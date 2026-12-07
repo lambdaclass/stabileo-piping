@@ -1,0 +1,257 @@
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+use crate::catalog::MaterialSpec;
+use crate::units::{WATER_DENSITY_20C, WATER_VAPOR_PRESSURE_20C, WATER_VISCOSITY_20C};
+
+pub type Vec3 = [f64; 3];
+pub type NodeId = usize;
+pub type EdgeId = usize;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Fluid {
+    pub name: String,
+    pub density_kg_m3: f64,
+    pub dynamic_viscosity_pa_s: f64,
+    pub vapor_pressure_pa: f64,
+}
+
+impl Fluid {
+    pub fn water_20c() -> Self {
+        Self {
+            name: "Water 20C".into(),
+            density_kg_m3: WATER_DENSITY_20C,
+            dynamic_viscosity_pa_s: WATER_VISCOSITY_20C,
+            vapor_pressure_pa: WATER_VAPOR_PRESSURE_20C,
+        }
+    }
+
+    pub fn hot_water_150c() -> Self {
+        Self {
+            name: "Water 150C".into(),
+            density_kg_m3: 917.0,
+            dynamic_viscosity_pa_s: 1.825e-4,
+            vapor_pressure_pa: 475_800.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HydraulicNodeKind {
+    /// Positive demand = outflow leaving the network (m³/s); negative = inflow.
+    Junction {
+        #[serde(default)]
+        demand_m3_s: f64,
+    },
+    /// Infinite source/sink with fixed total hydraulic head H = z + P/(ρg) (m).
+    Reservoir {
+        total_head_m: f64,
+    },
+    /// Tank with fixed water surface elevation = elevation_m + level_m (m).
+    Tank {
+        level_m: f64,
+        diameter_m: f64,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SupportKind {
+    Free,
+    Anchor,
+    Rest {
+        #[serde(default)]
+        friction: f64,
+    },
+    Guide {
+        #[serde(default)]
+        clearance_m: f64,
+        #[serde(default)]
+        friction: f64,
+    },
+    LineStop {
+        #[serde(default)]
+        clearance_m: f64,
+        #[serde(default)]
+        friction: f64,
+    },
+    Spring {
+        rate_kn_m: f64,
+    },
+    Flexible {
+        k_trans_kn_m: [f64; 3],
+        k_rot_knm_rad: [f64; 3],
+    },
+}
+
+impl Default for SupportKind {
+    fn default() -> Self {
+        Self::Free
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipingNode {
+    pub id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// Global coordinates [x, y, z] in meters, Z up.
+    pub position: Vec3,
+    pub hydraulic: HydraulicNodeKind,
+    #[serde(default)]
+    pub support: SupportKind,
+    /// Optional imposed thermal displacement in operating condition, meters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imposed_displacement_m: Option<Vec3>,
+    /// Optional external nodal load [fx, fy, fz, mx, my, mz] in kN and kN·m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_load_kn: Option<[f64; 6]>,
+}
+
+/// Parabolic pump curve: H(Q) = shutoff_head_m - r * Q^2 (m, for Q >= 0).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PumpCurve {
+    pub shutoff_head_m: f64,
+    pub design_flow_m3_s: f64,
+    pub design_head_m: f64,
+    #[serde(default)]
+    pub npsh_required_m: f64,
+}
+
+impl PumpCurve {
+    /// Coefficient r in H(Q) = H0 - r * Q^2, matching (design_flow, design_head).
+    pub fn resistance_coeff(&self) -> f64 {
+        (self.shutoff_head_m - self.design_head_m) / (self.design_flow_m3_s * self.design_flow_m3_s)
+    }
+
+    pub fn head_gain_m(&self, flow_m3_s: f64) -> f64 {
+        let q = flow_m3_s.max(0.0);
+        self.shutoff_head_m - self.resistance_coeff() * q * q
+    }
+
+    pub fn dhead_dq(&self, flow_m3_s: f64) -> f64 {
+        let q = flow_m3_s.max(0.0);
+        -2.0 * self.resistance_coeff() * q
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EdgeKind {
+    Pipe {
+        dn: u32,
+        schedule: String,
+        /// Absolute wall roughness (m), e.g. 4.5e-5 for commercial steel.
+        roughness_m: f64,
+        /// Sum of minor loss coefficients K along the run.
+        #[serde(default)]
+        minor_loss_k: f64,
+        /// Optional bend radius at the `to` node (m), e.g. 1.5 * OD.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        bend_radius_m: Option<f64>,
+        #[serde(default)]
+        insulation_thickness_m: f64,
+        #[serde(default)]
+        insulation_density_kg_m3: f64,
+    },
+    Pump {
+        curve: PumpCurve,
+        /// Nominal DN used for mechanical/velocity reference.
+        dn: u32,
+        schedule: String,
+    },
+    Valve {
+        dn: u32,
+        schedule: String,
+        minor_loss_k: f64,
+        #[serde(default = "default_true")]
+        open: bool,
+        #[serde(default)]
+        mass_kg: f64,
+    },
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipingEdge {
+    pub id: EdgeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub from: NodeId,
+    pub to: NodeId,
+    pub kind: EdgeKind,
+    pub material: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatingCondition {
+    pub id: String,
+    pub name: String,
+    pub temperature_c: f64,
+    pub pressure_pa: f64,
+    #[serde(default = "default_cycles")]
+    pub cycles: u64,
+}
+
+fn default_cycles() -> u64 {
+    7_000
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ObstacleBox {
+    pub id: String,
+    pub name: String,
+    pub min: Vec3,
+    pub max: Vec3,
+    #[serde(default)]
+    pub margin_m: f64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipingNetwork {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    pub name: String,
+    pub install_temperature_c: f64,
+    pub fluid: Fluid,
+    pub materials: BTreeMap<String, MaterialSpec>,
+    pub conditions: Vec<OperatingCondition>,
+    pub nodes: Vec<PipingNode>,
+    pub edges: Vec<PipingEdge>,
+    #[serde(default)]
+    pub obstacles: Vec<ObstacleBox>,
+}
+
+fn default_version() -> u32 {
+    1
+}
+
+impl PipingNetwork {
+    pub fn node(&self, id: NodeId) -> Option<&PipingNode> {
+        self.nodes.iter().find(|n| n.id == id)
+    }
+
+    pub fn edge(&self, id: EdgeId) -> Option<&PipingEdge> {
+        self.edges.iter().find(|e| e.id == id)
+    }
+
+    pub fn edge_length(&self, edge: &PipingEdge) -> Option<f64> {
+        let a = self.node(edge.from)?.position;
+        let b = self.node(edge.to)?.position;
+        let dx = b[0] - a[0];
+        let dy = b[1] - a[1];
+        let dz = b[2] - a[2];
+        Some((dx * dx + dy * dy + dz * dz).sqrt())
+    }
+}

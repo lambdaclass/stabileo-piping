@@ -1,0 +1,11 @@
+[package]
+name = "piping-optimize"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+serde.workspace = true
+piping-ir.workspace = true
+piping-hydraulics.workspace = true
+piping-stress.workspace = true

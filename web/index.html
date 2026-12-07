@@ -1,0 +1,161 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Stabileo Piping v2 — Isometric Hydraulics &amp; ASME B31.3 Viewer</title>
+  </head>
+  <body>
+    <div id="app" class="app-shell">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark" aria-hidden="true">◈</span>
+          <div>
+            <h1>Stabileo Piping <span class="version-pill">v2</span></h1>
+            <p class="subtitle" id="network-title">Loading sample network…</p>
+          </div>
+        </div>
+
+        <div class="toolbar">
+          <div class="segmented" role="group" aria-label="Pipe color mode">
+            <button type="button" class="seg-btn active" data-mode="stress">B31.3 Stress</button>
+            <button type="button" class="seg-btn" data-mode="velocity">Velocity (m/s)</button>
+            <button type="button" class="seg-btn" data-mode="head">Head (m)</button>
+          </div>
+
+          <button type="button" class="btn" id="btn-reset-view" title="Reset isometric camera">
+            Reset View
+          </button>
+          <label class="btn btn-primary" for="file-upload">
+            Load JSON Bundle
+            <input type="file" id="file-upload" accept=".json,application/json" hidden />
+          </label>
+          <button type="button" class="btn" id="btn-load-sample" title="Reload built-in pump-to-vessel sample">
+            Sample
+          </button>
+        </div>
+      </header>
+
+      <main class="workspace">
+        <section class="viewport-pane" aria-label="3D Isometric Pipe Viewer">
+          <div class="viewport-hud top-left" id="summary-strip"></div>
+
+          <div class="svg-stage" id="svg-stage">
+            <svg id="iso-svg" viewBox="0 0 960 680" preserveAspectRatio="xMidYMid meet"></svg>
+            <div id="hover-tooltip" class="tooltip" hidden></div>
+          </div>
+
+          <div class="viewport-hud bottom-left">
+            <div class="legend" id="color-legend"></div>
+          </div>
+
+          <div class="viewport-hud bottom-right hint">
+            Drag to orbit · Scroll to zoom · Click pipe or node to inspect · Drop JSON bundle anywhere
+          </div>
+        </section>
+
+        <aside class="inspector" aria-label="Engineering Inspector">
+          <section class="panel" id="cert-panel">
+            <div class="panel-header">
+              <h2>Verification Certificates</h2>
+              <span class="badge-chip" id="overall-verdict">—</span>
+            </div>
+            <div class="cert-grid" id="cert-cards"></div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>ASME B31.3 Stress</h2>
+              <span class="meta-text" id="stress-meta"></span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table" id="stress-table">
+                <thead>
+                  <tr>
+                    <th>Element</th>
+                    <th class="num">S<sub>L</sub> (MPa)</th>
+                    <th class="num">S<sub>E</sub> (MPa)</th>
+                    <th class="num">S<sub>A</sub> (MPa)</th>
+                    <th class="num">Ratio</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel">
+            <div class="panel-header">
+              <h2>Hydraulics &amp; NPSH</h2>
+              <span class="meta-text" id="hydraulics-meta"></span>
+            </div>
+            <div class="sub-tabs" role="tablist">
+              <button type="button" class="sub-tab active" data-htab="nodes">Nodes (Head / P)</button>
+              <button type="button" class="sub-tab" data-htab="edges">Pipes (Q / v / Δh)</button>
+              <button type="button" class="sub-tab" data-htab="pumps">Pumps (NPSH)</button>
+            </div>
+            <div class="table-wrap" id="hydraulics-nodes-wrap">
+              <table class="data-table" id="hydraulics-nodes-table">
+                <thead>
+                  <tr>
+                    <th>Node</th>
+                    <th>Kind</th>
+                    <th class="num">Head (m)</th>
+                    <th class="num">P (bar g)</th>
+                    <th class="num">Elev (m)</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="table-wrap" id="hydraulics-edges-wrap" hidden>
+              <table class="data-table" id="hydraulics-edges-table">
+                <thead>
+                  <tr>
+                    <th>Pipe</th>
+                    <th class="num">DN</th>
+                    <th class="num">Q (m³/h)</th>
+                    <th class="num">v (m/s)</th>
+                    <th class="num">Δh (m)</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+            <div class="table-wrap" id="hydraulics-pumps-wrap" hidden>
+              <table class="data-table" id="hydraulics-pumps-table">
+                <thead>
+                  <tr>
+                    <th>Pump</th>
+                    <th class="num">Head (m)</th>
+                    <th class="num">NPSHa (m)</th>
+                    <th class="num">NPSHr (m)</th>
+                    <th>Margin</th>
+                  </tr>
+                </thead>
+                <tbody></tbody>
+              </table>
+            </div>
+          </section>
+
+          <section class="panel" id="selection-panel">
+            <div class="panel-header">
+              <h2>Selection Detail</h2>
+              <span class="meta-text" id="selection-kind">None</span>
+            </div>
+            <div class="detail-body" id="selection-body">
+              <p class="muted">Click any pipe, pump, node, or obstacle in the isometric view.</p>
+            </div>
+          </section>
+        </aside>
+      </main>
+
+      <div id="drop-overlay" class="drop-overlay" hidden>
+        <div class="drop-card">Drop <code>piping-cli</code> JSON bundle to load</div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
