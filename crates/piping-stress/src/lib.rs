@@ -1,8 +1,14 @@
 //! ASME B31.3 / B31J piping stress analysis built on `dedaliano-engine`.
 
+pub mod api610;
 pub mod b31j;
 mod check;
 mod compiler;
+pub mod flanges;
+pub mod nozzles;
+pub mod occasional;
+pub mod springs;
+pub mod tees;
 
 use serde::{Deserialize, Serialize};
 
