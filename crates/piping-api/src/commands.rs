@@ -1,15 +1,40 @@
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
-use piping_ir::{validate_network, EdgeId, PipingNetwork, Vec3};
+use piping_interop::{import_cii, import_pcf};
+use piping_ir::{validate_network, EdgeId, OperatingCondition, PipingNetwork, Vec3};
 use piping_optimize::{
-    evaluate_coupled, optimize_diameters, place_supports_for_spans, size_expansion_loop,
-    CoupledConstraints,
+    evaluate_coupled, optimize_diameters, place_supports_for_spans, route_pipe_3d,
+    size_expansion_loop, CoupledConstraints, RouteRequest,
 };
+use piping_stress::api610::{check_api610, Api610NozzleInput};
+use piping_stress::flanges::{
+    b165_pressure_rating_kpa, equivalent_pressure_kpa, total_equivalent_pressure_kpa, FlangeClass,
+    FlangeMaterialGroup,
+};
+use piping_stress::occasional::{
+    recommended_hydrotest_pressure_pa, solve_hydrotest, solve_occasional, OccasionalLoadCase,
+};
+use piping_stress::springs::{
+    choose_spring, constant_hanger, max_rate_for, size_spring, standard_spring_catalog,
+    SpringSizing, MAX_VARIABILITY,
+};
+use piping_stress::tees::{branch_factors, BranchSpec, PipeDims, TeeLimit};
 use piping_stress::{solve_stress, StressOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::examples::{epanet_loop_example, pump_to_vessel_example};
 use crate::report::render_markdown_report;
+
+/// Normative provenance metadata attached to engineering code checks and tool schemas.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct CodeProvenance {
+    pub standard: String,
+    pub edition: String,
+    pub clause: String,
+    pub scope: String,
+    pub exclusions: Vec<String>,
+}
 
 /// Deterministic AI-agent typed command protocol.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +87,74 @@ pub enum Command {
         #[serde(default)]
         constraints: CoupledConstraints,
     },
+    /// Import an ISOGEN / Plant 3D / SmartPlant Piping Component File (PCF) into `PipingNetwork` IR.
+    ImportPcf { content: String },
+    /// Import a CAESAR II neutral file (`.cii`) into `PipingNetwork` IR.
+    ImportCii { content: String },
+    /// Run ASME B31.3 §302.3.6 occasional load-case stress analysis (seismic, wind, relief thrust).
+    SolveOccasional {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        #[serde(rename = "loadCase", alias = "load_case")]
+        load_case: OccasionalLoadCase,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Run ASME B31.3 §302.3.5 / §345 ambient water-filled hydrostatic test verification.
+    SolveHydrotest {
+        network: PipingNetwork,
+        #[serde(default, rename = "testPressurePa", alias = "test_pressure_pa")]
+        test_pressure_pa: Option<f64>,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Check ASME B16.5 flange leakage using the Kellogg equivalent pressure method.
+    CheckFlangeLeakage {
+        #[serde(rename = "flangeClass", alias = "flange_class")]
+        flange_class: FlangeClass,
+        #[serde(rename = "materialGroup", alias = "material_group")]
+        material_group: FlangeMaterialGroup,
+        #[serde(rename = "temperatureC", alias = "temperature_c")]
+        temperature_c: f64,
+        #[serde(rename = "designPressurePa", alias = "design_pressure_pa")]
+        design_pressure_pa: f64,
+        #[serde(rename = "gasketDiameterM", alias = "gasket_diameter_m")]
+        gasket_diameter_m: f64,
+        #[serde(rename = "axialForceKn", alias = "axial_force_kn")]
+        axial_force_kn: f64,
+        #[serde(rename = "bendingMomentKnm", alias = "bending_moment_knm")]
+        bending_moment_knm: f64,
+    },
+    /// Screen centrifugal pump nozzle loads against API 610 Table 5 and Annex F.
+    CheckApi610 {
+        suction: Api610NozzleInput,
+        #[serde(default)]
+        discharge: Option<Api610NozzleInput>,
+        #[serde(rename = "shaftAxis", alias = "shaft_axis")]
+        shaft_axis: Vec3,
+        #[serde(rename = "pumpCenter", alias = "pump_center")]
+        pump_center: Vec3,
+    },
+    /// Compute ASME B31J-2017 Table 1-1 branch/tee flexibility and stress intensification factors.
+    CheckBranchTee {
+        spec: BranchSpec,
+        run: PipeDims,
+        branch: PipeDims,
+        #[serde(default, rename = "flangesOnRun", alias = "flanges_on_run")]
+        flanges_on_run: u8,
+    },
+    /// Size and select a variable spring hanger from the standard MSS SP-58 catalog.
+    SizeSpringHanger {
+        #[serde(rename = "hotLoadKn", alias = "hot_load_kn")]
+        hot_load_kn: f64,
+        #[serde(rename = "thermalTravelM", alias = "thermal_travel_m")]
+        thermal_travel_m: f64,
+        #[serde(default, rename = "maxVariability", alias = "max_variability")]
+        max_variability: Option<f64>,
+    },
+    /// Route a collision-free 3D orthogonal pipe path around obstacle boxes and existing pipes.
+    RoutePipe3d { request: RouteRequest },
 }
 
 /// Uniform envelope returned by every command execution.
@@ -89,6 +182,81 @@ pub fn load_example(name: &str) -> Result<PipingNetwork, String> {
     }
 }
 
+fn provenance_occasional() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3".into(),
+        edition: "2022".into(),
+        clause: "§302.3.6 (Occasional Loads: S_L + S_occ <= k * S_h)".into(),
+        scope: "Linear-elastic 3D beam FEA superposition of sustained mechanical stress S_L and uniform seismic/wind acceleration or discrete nodal thrust occasional stress S_occ with default k = 1.33.".into(),
+        exclusions: vec![
+            "Response-spectrum modal dynamics, time-history integration, and nonlinear lift-off/friction gap supports under seismic loading are excluded.".into(),
+            "User remains responsible for selecting site seismic/wind g-levels and verifying partial code compliance is not a substitute for full B31.3 review.".into(),
+        ],
+    }
+}
+
+fn provenance_hydrotest() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3".into(),
+        edition: "2022".into(),
+        clause: "§302.3.5 / §345.2.1(a) / §345.4.2 (Hydrostatic Leak Test)".into(),
+        scope: "Ambient water-filled cold sustained longitudinal stress check (S_L_hydro <= 0.90 * Sy) and Barlow circumferential hoop stress check (P_T * D / (2t) <= Sy) on nominal uncorroded pipe wall, with automatic §345.4.2 minimum test pressure P_T = 1.5 * P * clamp(S_c / S_h, 1.0, 6.5) when omitted.".into(),
+        exclusions: vec![
+            "Pneumatic test rules (§345.5), hydrostatic elevation head variation across tall risers, and spring-hanger travel-stop pinning verification are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_flange_leakage() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B16.5 & Kellogg Equivalent Pressure Method".into(),
+        edition: "ASME B16.5-2020".into(),
+        clause: "Tables 2-1.1, 2-1.9, 2-2.1, 2-2.2, 2-2.3; Kellogg P_eq = P + 4*max(F,0)/(pi*G^2) + 16*|M|/(pi*G^3)".into(),
+        scope: "Screening check comparing Kellogg equivalent pressure against linearly interpolated ASME B16.5 pressure-temperature working pressure rating for Classes 150–2500 across Material Groups 1.1, 1.9, 2.1, 2.2, and 2.3.".into(),
+        exclusions: vec![
+            "ASME BPVC Section VIII Div. 1 Mandatory Appendix 2 flange stress calculations, ASME PCC-1 bolt-up torque/preload, and gasket seating/crushing checks (NC-3658.3 / EN 1591) are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_api610() -> CodeProvenance {
+    CodeProvenance {
+        standard: "API 610 / ISO 13709".into(),
+        edition: "11th ed. (Table 5) / 12th ed. (Table 4 & Annex F)".into(),
+        clause: "Table 5 nozzle load screening and Annex F.1.2 (a)–(c) eqs. (F.1)–(F.5)".into(),
+        scope: "Horizontal centrifugal pump suction/discharge nozzle screening in right-handed pump shaft coordinates (DN <= 400), with automatic Annex F interaction and pump-center load transfer when Table 5 is exceeded and two nozzles are supplied.".into(),
+        exclusions: vec![
+            "Nozzles larger than DN 400 require vendor-specified allowables.".into(),
+            "Acceptance under Annex F requires explicit purchaser/manufacturer approval and does not verify baseplate or pedestal grouting stiffness.".into(),
+        ],
+    }
+}
+
+fn provenance_branch_tee() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31J".into(),
+        edition: "2017".into(),
+        clause: "Table 1-1 Sketches 2.1–2.6, Notes (1) & (7), and Table 1-3 (Flanged-Run Stiffening)".into(),
+        scope: "Run and branch in-plane, out-of-plane, and torsional flexibility factors (k >= 1.0) and stress intensification factors (i >= 1.0) for welding tees, reinforced/unreinforced fabricated tees, extruded outlets, contour inserts, and welded-on fittings, with explicit geometric validity range checks.".into(),
+        exclusions: vec![
+            "Geometries outside B31J Table 1-1 validity limits (d/D > 1, R/T > 50, r/t > 50, or t/T > 1.2 for sketches 2.1/2.4/2.5) require FEA per ASME B31J §1-2.".into(),
+            "Area-replacement pressure reinforcement checks per ASME B31.3 §304.3 are not evaluated by this command.".into(),
+        ],
+    }
+}
+
+fn provenance_spring_hanger() -> CodeProvenance {
+    CodeProvenance {
+        standard: "MSS SP-58".into(),
+        edition: "2018".into(),
+        clause: "Variable Spring Hanger Sizing (<= 25% load variability, Fig. 82 / 268 / 98 travel series)".into(),
+        scope: "Cold/installation load calculation, load variability screening, maximum permissible spring rate, and stiffest-fit variable spring selection against a representative MSS SP-58 catalog (0.19–149.96 kN across 32 mm, 64 mm, and 127 mm travel ranges) with 6 mm travel-margin diagnostics.".into(),
+        exclusions: vec![
+            "Catalog figures are representative MSS SP-58 / Anvil-Grinnell bands; final procurement must confirm exact vendor load tables, hydrotest travel stops, and multi-condition locked-cold checks.".into(),
+        ],
+    }
+}
+
 /// Return MCP-compatible tool definitions describing every command in the protocol.
 pub fn describe_tools() -> Value {
     let network_schema = json!({
@@ -99,9 +267,65 @@ pub fn describe_tools() -> Value {
         "type": "object",
         "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive)."
     });
+    let stress_options_schema = json!({
+        "type": "object",
+        "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW, yCoeff, certifyLinear, useNonlinearContact)."
+    });
+    let vec3_schema = json!({
+        "type": "array",
+        "items": { "type": "number" },
+        "minItems": 3,
+        "maxItems": 3
+    });
+    let pipe_dims_schema = json!({
+        "type": "object",
+        "properties": {
+            "od": { "type": "number", "exclusiveMinimum": 0, "description": "Pipe outside diameter (m)." },
+            "wall": { "type": "number", "exclusiveMinimum": 0, "description": "Pipe nominal wall thickness (m)." }
+        },
+        "required": ["od", "wall"],
+        "additionalProperties": false
+    });
+    let api610_nozzle_schema = json!({
+        "type": "object",
+        "properties": {
+            "name": { "type": "string", "description": "Nozzle label (e.g. \"Suction\", \"Discharge\")." },
+            "dn": { "type": "integer", "minimum": 1, "description": "Flange nominal size DN (mm); Table 5 covers DN <= 400." },
+            "axis": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Nozzle axis direction vector [x, y, z] in global coordinates."
+            },
+            "at": {
+                "type": "array",
+                "items": { "type": "number" },
+                "minItems": 3,
+                "maxItems": 3,
+                "description": "Nozzle flange face coordinates [x, y, z] (m) in global coordinates."
+            },
+            "load": {
+                "type": "object",
+                "description": "6-component load applied by the piping onto the nozzle in global coordinates (kN and kN*m).",
+                "properties": {
+                    "fx": { "type": "number" },
+                    "fy": { "type": "number" },
+                    "fz": { "type": "number" },
+                    "mx": { "type": "number" },
+                    "my": { "type": "number" },
+                    "mz": { "type": "number" }
+                },
+                "required": ["fx", "fy", "fz", "mx", "my", "mz"],
+                "additionalProperties": false
+            }
+        },
+        "required": ["name", "dn", "axis", "at", "load"],
+        "additionalProperties": false
+    });
 
     json!({
-        "schemaVersion": "1.0",
+        "schemaVersion": "1.1",
         "protocol": "mcp-compatible",
         "server": "stabileo-piping-v2",
         "tools": [
@@ -167,15 +391,19 @@ pub fn describe_tools() -> Value {
             {
                 "name": "solveStress",
                 "description": "Solve 3D linear-elastic beam FEA and ASME B31.3 / B31J piping stress checks (SL sustained, SE thermal expansion vs SA allowable, wall thickness, and support reactions with Em/Ea scaling).",
+                "provenance": {
+                    "standard": "ASME B31.3 / B31J",
+                    "edition": "B31.3-2022 / B31J-2017",
+                    "clause": "§302.3.5, §304.1.2, §319.4, §319.5.1, §320.2",
+                    "scope": "3D beam FEA sustained (SL), displacement expansion range (SE vs SA), pressure design wall thickness, and support reactions.",
+                    "exclusions": ["Creep-regime piping, surge/water-hammer transients, and full B31.3 compliance certification are excluded."]
+                },
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "const": "solveStress" },
                         "network": network_schema,
-                        "options": {
-                            "type": "object",
-                            "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW, yCoeff, certifyLinear, useNonlinearContact)."
-                        }
+                        "options": stress_options_schema
                     },
                     "required": ["command", "network"],
                     "additionalProperties": false
@@ -261,6 +489,264 @@ pub fn describe_tools() -> Value {
                     "required": ["command", "network"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "importPcf",
+                "description": "Import an ISOGEN / AutoCAD Plant 3D / SmartPlant Piping Component File (PCF) into a validated PipingNetwork IR document with structured import warnings and summary.",
+                "provenance": {
+                    "standard": "ISOGEN PCF",
+                    "edition": "Neutral Exchange Format",
+                    "clause": "PIPE, ELBOW, BEND, TEE, VALVE, REDUCER, FLANGE, SUPPORT records",
+                    "scope": "Converts PCF piping geometry, nominal bores, bends, valves, reducers, and supports into PipingNetwork IR in SI units.",
+                    "exclusions": ["Custom vendor-proprietary PCF SKEY macros and process P&ID fluid properties not present in PCF require explicit review/override."]
+                },
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "importPcf" },
+                        "content": {
+                            "type": "string",
+                            "description": "Raw UTF-8 text content of the PCF file."
+                        }
+                    },
+                    "required": ["command", "content"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "importCii",
+                "description": "Import a CAESAR II neutral file (.cii) into a validated PipingNetwork IR document with structured import warnings and summary.",
+                "provenance": {
+                    "standard": "CAESAR II Neutral File (.cii)",
+                    "edition": "Hexagon / Intergraph Neutral Format",
+                    "clause": "#$ VERSION, CONTROL, ELEMENTS, AUX_DATA, BEND, RESTRANT, COORDS, UNITS",
+                    "scope": "Converts CAESAR II element connectivity, pipe diameters/walls, bends, restraints, temperatures, pressures, and unit blocks into PipingNetwork IR in SI units.",
+                    "exclusions": ["Dynamic time-history/spectrum cards, nonlinear soil-pipe cards, and custom SIF override tables are not imported automatically."]
+                },
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "importCii" },
+                        "content": {
+                            "type": "string",
+                            "description": "Raw UTF-8 text content of the CAESAR II .cii neutral file."
+                        }
+                    },
+                    "required": ["command", "content"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveOccasional",
+                "description": "Evaluate ASME B31.3 §302.3.6 occasional load cases (uniform seismic/wind g-acceleration and/or nodal PSV relief thrust forces) checking S_L + S_occ <= k * S_h across all edges and reporting combined support reactions.",
+                "provenance": provenance_occasional(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveOccasional" },
+                        "network": network_schema,
+                        "conditionIndex": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Optional zero-based operating condition index (defaults to 0)."
+                        },
+                        "loadCase": {
+                            "type": "object",
+                            "description": "OccasionalLoadCase specification (name, optional accelerationG [gx,gy,gz], optional nodalForcesN [[nodeId, [fx,fy,fz]]], optional kFactor defaulting to 1.33).",
+                            "properties": {
+                                "name": { "type": "string" },
+                                "accelerationG": vec3_schema,
+                                "nodalForcesN": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "array",
+                                        "minItems": 2,
+                                        "maxItems": 2
+                                    },
+                                    "description": "List of [nodeId, [fx_N, fy_N, fz_N]] discrete nodal thrust loads in Newtons."
+                                },
+                                "kFactor": { "type": "number", "exclusiveMinimum": 0 }
+                            },
+                            "required": ["name"],
+                            "additionalProperties": false
+                        },
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network", "loadCase"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveHydrotest",
+                "description": "Verify ambient water-filled hydrostatic testing per ASME B31.3 §302.3.5 / §345 (S_L_hydro <= 0.90 * Sy and hoop stress <= Sy). Automatically computes the §345.4.2 recommended test pressure from operating condition 0 when testPressurePa is omitted.",
+                "provenance": provenance_hydrotest(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveHydrotest" },
+                        "network": network_schema,
+                        "testPressurePa": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": "Optional hydrostatic test gage pressure (Pa). If omitted, computed per ASME B31.3 §345.4.2 from condition 0."
+                        },
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "checkFlangeLeakage",
+                "description": "Evaluate ASME B16.5 flange leakage using the Kellogg equivalent pressure method against ASME B16.5 pressure-temperature ratings (Classes 150–2500).",
+                "provenance": provenance_flange_leakage(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "checkFlangeLeakage" },
+                        "flangeClass": {
+                            "type": "string",
+                            "enum": ["class150", "class300", "class400", "class600", "class900", "class1500", "class2500"],
+                            "description": "ASME B16.5 flange pressure class."
+                        },
+                        "materialGroup": {
+                            "type": "string",
+                            "enum": ["group1_1", "group1_9", "group2_1", "group2_2", "group2_3"],
+                            "description": "ASME B16.5 material group (1.1 Carbon Steel, 1.9 1.25Cr-0.5Mo, 2.1 304, 2.2 316, 2.3 304L/316L)."
+                        },
+                        "temperatureC": { "type": "number", "description": "Design temperature (deg C)." },
+                        "designPressurePa": { "type": "number", "minimum": 0, "description": "Internal design gage pressure (Pa)." },
+                        "gasketDiameterM": { "type": "number", "exclusiveMinimum": 0, "description": "Gasket reaction diameter G (m)." },
+                        "axialForceKn": { "type": "number", "description": "External axial force F (kN; positive tension increases leakage equivalent pressure)." },
+                        "bendingMomentKnm": { "type": "number", "description": "External resultant bending moment M (kN*m)." }
+                    },
+                    "required": [
+                        "command",
+                        "flangeClass",
+                        "materialGroup",
+                        "temperatureC",
+                        "designPressurePa",
+                        "gasketDiameterM",
+                        "axialForceKn",
+                        "bendingMomentKnm"
+                    ],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "checkApi610",
+                "description": "Screen centrifugal pump suction (and optional discharge) nozzle loads against API 610 Table 5 and Annex F (interaction and pump-center transfer).",
+                "provenance": provenance_api610(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "checkApi610" },
+                        "suction": api610_nozzle_schema,
+                        "discharge": api610_nozzle_schema,
+                        "shaftAxis": {
+                            "type": "array",
+                            "items": { "type": "number" },
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Horizontal pump shaft axis direction [x, y, z] in global coordinates."
+                        },
+                        "pumpCenter": {
+                            "type": "array",
+                            "items": { "type": "number" },
+                            "minItems": 3,
+                            "maxItems": 3,
+                            "description": "Pump centerline intersection coordinates [x, y, z] (m) in global coordinates."
+                        }
+                    },
+                    "required": ["command", "suction", "shaftAxis", "pumpCenter"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "checkBranchTee",
+                "description": "Calculate ASME B31J-2017 Table 1-1 run and branch flexibility factors (k) and stress intensification factors (i) for branch connections, including geometric range-limit checks and Table 1-3 flanged-run stiffening.",
+                "provenance": provenance_branch_tee(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "checkBranchTee" },
+                        "spec": {
+                            "type": "object",
+                            "description": "Declared BranchSpec (nodeId, type, and optional padThickness, crotchRadius, fittingRadius in meters).",
+                            "properties": {
+                                "nodeId": { "type": "integer", "minimum": 0 },
+                                "type": {
+                                    "type": "string",
+                                    "enum": [
+                                        "weldingTee",
+                                        "reinforcedTee",
+                                        "fabricatedTee",
+                                        "extrudedOutlet",
+                                        "contourInsert",
+                                        "weldedOnFitting"
+                                    ]
+                                },
+                                "padThickness": { "type": "number", "minimum": 0 },
+                                "crotchRadius": { "type": "number", "minimum": 0 },
+                                "fittingRadius": { "type": "number", "minimum": 0 }
+                            },
+                            "required": ["nodeId", "type"],
+                            "additionalProperties": false
+                        },
+                        "run": pipe_dims_schema,
+                        "branch": pipe_dims_schema,
+                        "flangesOnRun": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "maximum": 2,
+                            "description": "Number of adjacent rigid/flanged ends on the run pipe (0, 1, or 2; defaults to 0)."
+                        }
+                    },
+                    "required": ["command", "spec", "run", "branch"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "sizeSpringHanger",
+                "description": "Size a variable spring hanger per MSS SP-58 (cold load, load variability, max permissible spring rate) and select the stiffest fitting catalog spring from the standard Fig. 82 / 268 / 98 series.",
+                "provenance": provenance_spring_hanger(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "sizeSpringHanger" },
+                        "hotLoadKn": {
+                            "type": "number",
+                            "description": "Operating (hot) downward load carried by the hanger (kN)."
+                        },
+                        "thermalTravelM": {
+                            "type": "number",
+                            "description": "Vertical pipe thermal displacement from cold to hot condition (m; positive upward)."
+                        },
+                        "maxVariability": {
+                            "type": "number",
+                            "exclusiveMinimum": 0,
+                            "description": "Optional maximum permitted load variability fraction (defaults to 0.25 per MSS SP-58)."
+                        }
+                    },
+                    "required": ["command", "hotLoadKn", "thermalTravelM"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "routePipe3d",
+                "description": "Compute a collision-free 3D orthogonal pipe route around AABB obstacles and existing pipes using a continuous Hanan coordinate lattice and bend-penalized A* search.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "routePipe3d" },
+                        "request": {
+                            "type": "object",
+                            "description": "RouteRequest (start, end, optional startDirection/endDirection, obstacles, existingPipes, options)."
+                        }
+                    },
+                    "required": ["command", "request"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -337,6 +823,379 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 details: None,
             },
         },
+        Command::ImportPcf { content } => from_result(import_pcf(&content)),
+        Command::ImportCii { content } => from_result(import_cii(&content)),
+        Command::SolveOccasional {
+            network,
+            condition_index,
+            load_case,
+            options,
+        } => {
+            let cond = if network.conditions.is_empty() {
+                if let Some(idx) = condition_index {
+                    if idx > 0 {
+                        return CommandResponse::Error {
+                            message: format!(
+                                "conditionIndex {idx} out of range (network has 0 operating conditions)."
+                            ),
+                            details: None,
+                        };
+                    }
+                }
+                OperatingCondition {
+                    id: "DEFAULT".into(),
+                    name: "Ambient".into(),
+                    temperature_c: network.install_temperature_c,
+                    pressure_pa: 0.0,
+                    cycles: 7_000,
+                }
+            } else {
+                let idx = condition_index.unwrap_or(0);
+                match network.conditions.get(idx) {
+                    Some(c) => c.clone(),
+                    None => {
+                        return CommandResponse::Error {
+                            message: format!(
+                                "conditionIndex {idx} out of range (network has {} operating condition(s)).",
+                                network.conditions.len()
+                            ),
+                            details: None,
+                        };
+                    }
+                }
+            };
+            let opts = options.unwrap_or_default();
+            match solve_occasional(&network, &cond, &load_case, &opts) {
+                Ok(res) => ok_with_provenance(&res, provenance_occasional()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveHydrotest {
+            network,
+            test_pressure_pa,
+            options,
+        } => {
+            let (p_test, recommended_used) = match test_pressure_pa {
+                Some(p) => (p, false),
+                None => {
+                    let Some(cond0) = network.conditions.first() else {
+                        return CommandResponse::Error {
+                            message: "Cannot compute recommended B31.3 §345.4.2 hydrotest pressure: network has no operating conditions and testPressurePa was omitted.".into(),
+                            details: None,
+                        };
+                    };
+                    let mut min_rec: Option<f64> = None;
+                    for edge in &network.edges {
+                        if let Some(mat) = network.materials.get(&edge.material) {
+                            let sc = mat.allowable_mpa(network.install_temperature_c);
+                            let sh = mat.allowable_mpa(cond0.temperature_c);
+                            let rec = recommended_hydrotest_pressure_pa(cond0.pressure_pa, sc, sh);
+                            min_rec = Some(match min_rec {
+                                Some(prev) => prev.min(rec),
+                                None => rec,
+                            });
+                        }
+                    }
+                    let p = min_rec.unwrap_or_else(|| {
+                        if let Some(mat) = network.materials.values().next() {
+                            let sc = mat.allowable_mpa(network.install_temperature_c);
+                            let sh = mat.allowable_mpa(cond0.temperature_c);
+                            recommended_hydrotest_pressure_pa(cond0.pressure_pa, sc, sh)
+                        } else {
+                            1.5 * cond0.pressure_pa.max(0.0)
+                        }
+                    });
+                    (p, true)
+                }
+            };
+            let opts = options.unwrap_or_default();
+            match solve_hydrotest(&network, p_test, &opts) {
+                Ok(res) => match serde_json::to_value(&res) {
+                    Ok(Value::Object(mut map)) => {
+                        map.insert("recommendedPressureUsed".into(), json!(recommended_used));
+                        map.insert(
+                            "provenance".into(),
+                            serde_json::to_value(provenance_hydrotest()).unwrap_or(Value::Null),
+                        );
+                        CommandResponse::Ok {
+                            data: Value::Object(map),
+                        }
+                    }
+                    Ok(other) => ok_with_provenance(&other, provenance_hydrotest()),
+                    Err(err) => CommandResponse::Error {
+                        message: format!("Failed to serialize hydrotest result: {err}"),
+                        details: None,
+                    },
+                },
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::CheckFlangeLeakage {
+            flange_class,
+            material_group,
+            temperature_c,
+            design_pressure_pa,
+            gasket_diameter_m,
+            axial_force_kn,
+            bending_moment_knm,
+        } => {
+            if !(gasket_diameter_m > 0.0 && gasket_diameter_m.is_finite()) {
+                return CommandResponse::Error {
+                    message: format!(
+                        "gasketDiameterM must be positive and finite, got {gasket_diameter_m}"
+                    ),
+                    details: None,
+                };
+            }
+            if !(design_pressure_pa >= 0.0 && design_pressure_pa.is_finite()) {
+                return CommandResponse::Error {
+                    message: format!(
+                        "designPressurePa must be non-negative and finite, got {design_pressure_pa}"
+                    ),
+                    details: None,
+                };
+            }
+            if !(temperature_c.is_finite()
+                && axial_force_kn.is_finite()
+                && bending_moment_knm.is_finite())
+            {
+                return CommandResponse::Error {
+                    message: "temperatureC, axialForceKn, and bendingMomentKnm must be finite."
+                        .into(),
+                    details: None,
+                };
+            }
+            let Some(rating_kpa) =
+                b165_pressure_rating_kpa(material_group, flange_class, temperature_c)
+            else {
+                return CommandResponse::Error {
+                    message: format!(
+                        "Temperature {temperature_c} C is outside the ASME B16.5 tabulated range for {material_group:?}."
+                    ),
+                    details: None,
+                };
+            };
+            let design_pressure_kpa = design_pressure_pa * 1e-3;
+            let external_eq_kpa =
+                equivalent_pressure_kpa(axial_force_kn, bending_moment_knm, gasket_diameter_m);
+            let total_eq_kpa = total_equivalent_pressure_kpa(
+                design_pressure_kpa,
+                axial_force_kn,
+                bending_moment_knm,
+                gasket_diameter_m,
+            );
+            let utilization_ratio = total_eq_kpa / rating_kpa;
+            let passed = utilization_ratio <= 1.0;
+
+            ok_json(&json!({
+                "flangeClass": flange_class,
+                "materialGroup": material_group,
+                "temperatureC": temperature_c,
+                "designPressureKpa": design_pressure_kpa,
+                "gasketDiameterM": gasket_diameter_m,
+                "axialForceKn": axial_force_kn,
+                "bendingMomentKnm": bending_moment_knm,
+                "b165RatingKpa": rating_kpa,
+                "b165RatingBar": rating_kpa / 100.0,
+                "externalEquivalentPressureKpa": external_eq_kpa,
+                "totalEquivalentPressureKpa": total_eq_kpa,
+                "utilizationRatio": utilization_ratio,
+                "passed": passed,
+                "provenance": provenance_flange_leakage(),
+            }))
+        }
+        Command::CheckApi610 {
+            suction,
+            discharge,
+            shaft_axis,
+            pump_center,
+        } => {
+            if !shaft_axis.iter().all(|v| v.is_finite())
+                || shaft_axis[0].hypot(shaft_axis[1]) == 0.0
+            {
+                return CommandResponse::Error {
+                    message: "shaftAxis must be a finite vector with a non-zero horizontal component."
+                        .into(),
+                    details: None,
+                };
+            }
+            if !pump_center.iter().all(|v| v.is_finite()) {
+                return CommandResponse::Error {
+                    message: "pumpCenter must contain finite coordinates.".into(),
+                    details: None,
+                };
+            }
+            let mut inputs = Vec::with_capacity(2);
+            inputs.push(suction);
+            if let Some(d) = discharge {
+                inputs.push(d);
+            }
+            let res = check_api610("Pump Nozzle Check", pump_center, shaft_axis, &inputs);
+            ok_with_provenance(&res, provenance_api610())
+        }
+        Command::CheckBranchTee {
+            spec,
+            run,
+            branch,
+            flanges_on_run,
+        } => {
+            if !(run.od > 0.0
+                && run.wall > 0.0
+                && 2.0 * run.wall < run.od
+                && run.od.is_finite()
+                && run.wall.is_finite())
+            {
+                return CommandResponse::Error {
+                    message: "run pipe dimensions must have finite od > 2*wall > 0.".into(),
+                    details: None,
+                };
+            }
+            if !(branch.od > 0.0
+                && branch.wall > 0.0
+                && 2.0 * branch.wall < branch.od
+                && branch.od.is_finite()
+                && branch.wall.is_finite())
+            {
+                return CommandResponse::Error {
+                    message: "branch pipe dimensions must have finite od > 2*wall > 0.".into(),
+                    details: None,
+                };
+            }
+            match branch_factors(spec.branch_type, run, branch, spec.geometry, flanges_on_run) {
+                Ok(factors) => ok_json(&json!({
+                    "inRange": true,
+                    "spec": spec,
+                    "run": run,
+                    "branch": branch,
+                    "flangesOnRun": flanges_on_run,
+                    "factors": factors,
+                    "outOfRangeLimit": Value::Null,
+                    "provenance": provenance_branch_tee(),
+                })),
+                Err(limit) => {
+                    let reason = match limit {
+                        TeeLimit::BranchOverRun => {
+                            "Branch mean diameter exceeds run mean diameter (d / D > 1.0)."
+                        }
+                        TeeLimit::RunSlenderness => {
+                            "Run pipe radius-to-thickness ratio exceeds ASME B31J limit (R / T > 50)."
+                        }
+                        TeeLimit::BranchSlenderness => {
+                            "Branch pipe radius-to-thickness ratio exceeds ASME B31J limit (r / t > 50)."
+                        }
+                        TeeLimit::BranchWall => {
+                            "Branch-to-run wall thickness ratio exceeds ASME B31J limit (t / T > 1.2) for this sketch."
+                        }
+                    };
+                    ok_json(&json!({
+                        "inRange": false,
+                        "spec": spec,
+                        "run": run,
+                        "branch": branch,
+                        "flangesOnRun": flanges_on_run,
+                        "factors": Value::Null,
+                        "outOfRangeLimit": limit,
+                        "limitDescription": reason,
+                        "provenance": provenance_branch_tee(),
+                    }))
+                }
+            }
+        }
+        Command::SizeSpringHanger {
+            hot_load_kn,
+            thermal_travel_m,
+            max_variability,
+        } => {
+            let max_var = max_variability.unwrap_or(MAX_VARIABILITY);
+            if !(hot_load_kn.is_finite() && thermal_travel_m.is_finite()) {
+                return CommandResponse::Error {
+                    message: "hotLoadKn and thermalTravelM must be finite.".into(),
+                    details: None,
+                };
+            }
+            if !(max_var.is_finite() && max_var > 0.0) {
+                return CommandResponse::Error {
+                    message: format!("maxVariability must be positive and finite, got {max_var}"),
+                    details: None,
+                };
+            }
+
+            let catalog = standard_spring_catalog();
+            let max_rate = max_rate_for(hot_load_kn, thermal_travel_m, max_var);
+            let max_rate_json = if max_rate.is_finite() {
+                json!(max_rate)
+            } else {
+                Value::Null
+            };
+
+            if let Some(selection) =
+                choose_spring(&catalog, hot_load_kn, thermal_travel_m, max_var)
+            {
+                let verified_loads = size_spring(
+                    &SpringSizing {
+                        hot_load_kn,
+                        travel_m: thermal_travel_m,
+                        rate_kn_m: selection.size.rate_kn_m,
+                    },
+                    max_var,
+                );
+                ok_json(&json!({
+                    "recommendedType": "variableSpring",
+                    "maxVariability": max_var,
+                    "maxPermissibleRateKnM": max_rate_json,
+                    "selectedSpring": selection,
+                    "loads": verified_loads,
+                    "constantHangerFallback": Value::Null,
+                    "catalogSizeCount": catalog.len(),
+                    "notes": Vec::<String>::new(),
+                    "provenance": provenance_spring_hanger(),
+                }))
+            } else if !(hot_load_kn > 0.0) {
+                let loads = size_spring(
+                    &SpringSizing {
+                        hot_load_kn,
+                        travel_m: thermal_travel_m,
+                        rate_kn_m: 0.0,
+                    },
+                    max_var,
+                );
+                ok_json(&json!({
+                    "recommendedType": "notHanging",
+                    "maxVariability": max_var,
+                    "maxPermissibleRateKnM": max_rate_json,
+                    "selectedSpring": Value::Null,
+                    "loads": loads,
+                    "constantHangerFallback": Value::Null,
+                    "catalogSizeCount": catalog.len(),
+                    "notes": [
+                        "Hot load is non-positive (uplift); a spring hanger cannot carry upward pipe load."
+                    ],
+                    "provenance": provenance_spring_hanger(),
+                }))
+            } else {
+                let fallback = constant_hanger(hot_load_kn, thermal_travel_m);
+                ok_json(&json!({
+                    "recommendedType": "constantForce",
+                    "maxVariability": max_var,
+                    "maxPermissibleRateKnM": max_rate_json,
+                    "selectedSpring": Value::Null,
+                    "loads": fallback,
+                    "constantHangerFallback": fallback,
+                    "catalogSizeCount": catalog.len(),
+                    "notes": [
+                        "No variable spring in the standard MSS SP-58 catalog fits both the load band and variability limit; select a constant-force hanger."
+                    ],
+                    "provenance": provenance_spring_hanger(),
+                }))
+            }
+        }
+        Command::RoutePipe3d { request } => from_result(route_pipe_3d(&request)),
     }
 }
 
@@ -361,6 +1220,27 @@ fn ok_json<T: Serialize>(value: &T) -> CommandResponse {
     match serde_json::to_value(value) {
         Ok(data) => CommandResponse::Ok { data },
         Err(err) => CommandResponse::Error {
+            message: format!("Failed to serialize command result: {err}"),
+            details: None,
+        },
+    }
+}
+
+fn ok_with_provenance<T: Serialize>(value: &T, provenance: CodeProvenance) -> CommandResponse {
+    match (serde_json::to_value(value), serde_json::to_value(provenance)) {
+        (Ok(Value::Object(mut map)), Ok(prov_val)) => {
+            map.insert("provenance".into(), prov_val);
+            CommandResponse::Ok {
+                data: Value::Object(map),
+            }
+        }
+        (Ok(data), Ok(prov_val)) => CommandResponse::Ok {
+            data: json!({
+                "result": data,
+                "provenance": prov_val,
+            }),
+        },
+        (Err(err), _) | (_, Err(err)) => CommandResponse::Error {
             message: format!("Failed to serialize command result: {err}"),
             details: None,
         },

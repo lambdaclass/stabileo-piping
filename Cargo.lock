@@ -162,6 +162,7 @@ name = "piping-api"
 version = "0.1.0"
 dependencies = [
  "piping-hydraulics",
+ "piping-interop",
  "piping-ir",
  "piping-optimize",
  "piping-stress",
