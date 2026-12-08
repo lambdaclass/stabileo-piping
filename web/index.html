@@ -3,49 +3,35 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stabileo Piping v2 — Live WASM Hydraulics &amp; ASME B31.3 Workbench</title>
+    <title>Stabileo Piping v2</title>
   </head>
   <body>
     <div id="app" class="app-shell">
-      <!-- Primary Header -->
+      <!-- Single 48px CAD Top Toolbar -->
       <header class="topbar">
-        <div class="brand">
-          <span class="brand-mark" aria-hidden="true">◈</span>
-          <div class="brand-meta">
-            <div class="brand-row">
-              <h1>Stabileo Piping <span class="version-pill">v2</span></h1>
-              <span class="engine-badge static" id="engine-badge" title="Rust WASM solver status">
-                <span class="pulse-dot"></span>
-                <span id="engine-badge-text">Initializing…</span>
-              </span>
-              <span class="solve-pill" id="solve-time-pill">—</span>
-            </div>
-            <p class="subtitle" id="network-title">Loading benchmark…</p>
+        <div class="topbar-left">
+          <div class="brand" title="Stabileo Piping v2 — Coupled Hydraulics &amp; ASME B31.3">
+            <span class="brand-mark" aria-hidden="true"></span>
+            <span class="brand-name">Stabileo Piping</span>
+            <span class="version-pill">v2</span>
           </div>
-        </div>
 
-        <div class="toolbar">
-          <div class="segmented" role="group" aria-label="Built-in benchmarks">
-            <button type="button" class="seg-btn active" id="btn-ex-pump" data-example="pump-to-vessel">
+          <span class="status-pill static" id="engine-status" title="Rust WASM solver status">
+            <span class="status-dot"></span>
+            <span id="engine-status-text">Loading…</span>
+          </span>
+
+          <div class="seg-group" role="group" aria-label="Built-in examples">
+            <button type="button" class="seg-btn active" data-example="pump-to-vessel">
               Pump-to-Vessel
             </button>
-            <button type="button" class="seg-btn" id="btn-ex-loop" data-example="loop-network">
+            <button type="button" class="seg-btn" data-example="loop-network">
               EPANET 2-Loop
             </button>
           </div>
 
-          <div class="segmented" role="group" aria-label="Pipe color mode">
-            <button type="button" class="seg-btn mode-btn active" data-mode="stress">B31.3 Stress</button>
-            <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
-            <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
-          </div>
-
-          <button type="button" class="btn" id="btn-reset-view" title="Fit &amp; reset isometric camera">
-            Fit View
-          </button>
-
-          <label class="btn btn-primary" for="file-upload" title="Import PCF, CAESAR II (.cii), or JSON">
-            Import .pcf / .cii / .json
+          <label class="tb-btn" for="file-upload" title="Import PCF, CAESAR II (.cii), or JSON">
+            Import
             <input
               type="file"
               id="file-upload"
@@ -53,145 +39,211 @@
               hidden
             />
           </label>
+        </div>
 
-          <button type="button" class="btn" id="btn-export-md" title="Download Markdown engineering report">
+        <div class="topbar-center">
+          <div class="seg-group" role="group" aria-label="3D viewport color mode">
+            <button type="button" class="seg-btn mode-btn" data-mode="model">Model</button>
+            <button type="button" class="seg-btn mode-btn active" data-mode="stress">B31.3</button>
+            <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
+            <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
+          </div>
+        </div>
+
+        <div class="topbar-right">
+          <button
+            type="button"
+            class="tb-btn"
+            id="btn-optimize-dn"
+            title="Optimize standard pipe diameters for minimum feasible cost"
+          >
+            Optimize DN
+          </button>
+          <button
+            type="button"
+            class="tb-btn"
+            id="btn-place-supports"
+            title="Auto-place intermediate supports per ASME B31.1 Table 121.5"
+          >
+            Supports
+          </button>
+          <button
+            type="button"
+            class="tb-btn tb-btn-accent"
+            id="btn-open-route"
+            title="3D collision-free orthogonal pipe auto-router"
+          >
+            3D Route
+          </button>
+          <button
+            type="button"
+            class="tb-btn"
+            id="btn-open-checks"
+            title="ASME B31.3 §302.3.6 Seismic 0.3g &amp; §345 Hydrotest"
+          >
+            Seismic
+          </button>
+          <button
+            type="button"
+            class="tb-btn"
+            id="btn-export-md"
+            title="Download Markdown engineering calculation report"
+          >
             Report .md
           </button>
-          <button type="button" class="btn" id="btn-export-json" title="Download PipingNetwork JSON bundle">
-            JSON
+          <button
+            type="button"
+            class="tb-btn"
+            id="btn-open-mcp"
+            title="AI / MCP 19-tool catalog and live JSON console"
+          >
+            MCP
+          </button>
+
+          <span class="tb-divider" aria-hidden="true"></span>
+
+          <button
+            type="button"
+            class="tb-btn tb-btn-ghost"
+            id="btn-toggle-inspector"
+            aria-expanded="true"
+            title="Toggle right engineering inspector"
+          >
+            Inspector ▸
           </button>
         </div>
       </header>
 
-      <!-- Interactive Engineering Action Bar -->
-      <section class="actionbar" aria-label="Live WASM Engineering Actions">
-        <div class="action-group">
-          <button type="button" class="btn btn-action" id="btn-optimize-dn" title="Optimize standard pipe diameters for minimum feasible cost">
-            ⚡ Optimize DN
-          </button>
-          <button type="button" class="btn btn-action" id="btn-place-supports" title="Auto-place intermediate rest supports per ASME B31.1 Table 121.5">
-            ⏚ Place Supports
-          </button>
-          <button type="button" class="btn btn-action" id="btn-add-loop" title="Insert and size a 4-bend thermal expansion U-loop on the selected pipe edge">
-            ⊔ Add U-Loop
-          </button>
-          <button type="button" class="btn btn-action accent" id="btn-open-route" title="Route a collision-free 3D orthogonal pipe around obstacles">
-            ⟐ 3D Auto-Route
-          </button>
-          <button type="button" class="btn btn-action" id="btn-run-checks" title="Run ASME B31.3 §302.3.6 Seismic 0.3g &amp; §345 Hydrotest checks">
-            ⛨ Seismic 0.3g / Hydrotest
-          </button>
-          <button type="button" class="btn btn-action" id="btn-open-mcp" title="Open AI / MCP 19-tool console">
-            ⌘ AI / MCP Console
-          </button>
-        </div>
+      <!-- Main CAD Workspace -->
+      <main class="workspace" id="workspace">
+        <!-- Hero 3D Viewport -->
+        <section class="viewport-pane" aria-label="3D Piping Viewport">
+          <div class="viewport-stage" id="viewport-stage"></div>
+          <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
 
-        <div class="cond-bar" aria-label="Operating condition quick editor">
-          <label class="inline-field">
-            <span>T</span>
-            <input type="number" id="op-temp" step="5" value="150" />
-            <span class="unit">°C</span>
-          </label>
-          <label class="inline-field">
-            <span>P</span>
-            <input type="number" id="op-press" step="0.5" min="0" value="15" />
-            <span class="unit">bar g</span>
-          </label>
-          <label class="inline-field">
-            <span>T<sub>inst</sub></span>
-            <input type="number" id="op-install" step="1" value="21" />
-            <span class="unit">°C</span>
-          </label>
-          <button type="button" class="btn btn-sm btn-primary" id="btn-resolve" title="Re-solve coupled hydraulics, B31.3 stress, and clearance">
-            Re-Solve
-          </button>
-        </div>
-      </section>
+          <!-- Top-left compact single-row KPI strip -->
+          <div class="hud-pill hud-top-left" id="kpi-strip"></div>
 
-      <!-- Main Split Workspace -->
-      <main class="workspace">
-        <!-- 3D Isometric Viewport -->
-        <section class="viewport-pane" aria-label="3D Isometric Pipe Viewer">
-          <div class="viewport-hud top-left" id="summary-strip"></div>
+          <!-- Top-right sleek vertical camera preset pill -->
+          <div class="hud-pill hud-top-right camera-rail" role="group" aria-label="Camera presets">
+            <button type="button" class="cam-btn" data-preset="iso" title="Isometric view">Iso</button>
+            <button type="button" class="cam-btn" data-preset="top" title="Top plan view">Top</button>
+            <button type="button" class="cam-btn" data-preset="front" title="Front elevation">Front</button>
+            <button type="button" class="cam-btn" data-preset="fit" title="Fit network to view">Fit</button>
+            <span class="cam-divider" aria-hidden="true"></span>
+            <button
+              type="button"
+              class="cam-btn active"
+              id="btn-toggle-labels"
+              aria-pressed="true"
+              title="Toggle 3D callout labels"
+            >
+              Labels
+            </button>
+          </div>
 
+          <!-- Bottom-left axis gizmo + horizontal legend pill -->
+          <div class="hud-bottom-left">
+            <canvas id="axis-gizmo" width="96" height="96" aria-label="3D orientation gizmo"></canvas>
+            <div class="hud-pill legend-pill" id="color-legend"></div>
+          </div>
+
+          <!-- Bottom-right subtle viewport hint -->
+          <div class="hud-bottom-right">
+            Drag to orbit · Right-drag to pan · Scroll to zoom · Drop .pcf / .cii / .json
+          </div>
+
+          <!-- Bottom-center toast notifications -->
           <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
-
-          <div class="svg-stage" id="svg-stage">
-            <svg id="iso-svg" viewBox="0 0 960 680" preserveAspectRatio="xMidYMid meet"></svg>
-            <div id="hover-tooltip" class="tooltip" hidden></div>
-          </div>
-
-          <div class="viewport-hud bottom-left">
-            <div class="legend" id="color-legend"></div>
-          </div>
-
-          <div class="viewport-hud bottom-right hint">
-            Drag to orbit · Shift+drag to pan · Scroll to zoom · Click to inspect/edit · Drop .pcf / .cii / .json
-          </div>
         </section>
 
-        <!-- Tabbed Engineering Inspector -->
-        <aside class="inspector" aria-label="Engineering Inspector">
+        <!-- Collapsible 360px Right Inspector -->
+        <aside class="inspector" id="inspector" aria-label="Engineering Inspector">
           <nav class="inspector-tabs" role="tablist" aria-label="Inspector sections">
-            <button type="button" class="itab active" data-tab="overview">Overview &amp; Certs</button>
-            <button type="button" class="itab" data-tab="stress">Stress B31.3</button>
-            <button type="button" class="itab" data-tab="hydraulics">Hydraulics</button>
-            <button type="button" class="itab" data-tab="edit">Edit &amp; Tools</button>
-            <button type="button" class="itab" data-tab="report">Report / MCP</button>
+            <button type="button" class="itab active" role="tab" aria-selected="true" data-tab="overview">
+              Overview
+            </button>
+            <button type="button" class="itab" role="tab" aria-selected="false" data-tab="stress">
+              Stress
+            </button>
+            <button type="button" class="itab" role="tab" aria-selected="false" data-tab="hydraulics">
+              Hydraulics
+            </button>
+            <button type="button" class="itab" role="tab" aria-selected="false" data-tab="edit">
+              Edit
+            </button>
           </nav>
 
-          <div class="inspector-scroll">
-            <!-- TAB 1: Overview & Certificates -->
+          <div class="inspector-body">
+            <!-- TAB 1: Overview -->
             <div class="tab-pane" id="tab-overview">
-              <section class="panel" id="cert-panel">
-                <div class="panel-header">
-                  <h2>Verification Certificates</h2>
-                  <span class="badge-chip" id="overall-verdict">—</span>
+              <section class="card">
+                <div class="card-head">
+                  <div>
+                    <h2>Operating Condition</h2>
+                    <p class="card-caption" id="network-title">Loading…</p>
+                  </div>
+                  <button type="button" class="btn btn-primary btn-xs" id="btn-solve">Solve</button>
                 </div>
-                <div class="cert-grid" id="cert-cards"></div>
+                <div class="op-grid">
+                  <label class="field">
+                    <span>T (°C)</span>
+                    <input type="number" id="op-temp" step="5" value="150" />
+                  </label>
+                  <label class="field">
+                    <span>P (bar g)</span>
+                    <input type="number" id="op-press" step="0.5" min="0" value="15" />
+                  </label>
+                  <label class="field">
+                    <span>T<sub>inst</sub> (°C)</span>
+                    <input type="number" id="op-install" step="1" value="21" />
+                  </label>
+                </div>
               </section>
 
-              <section class="panel" id="issues-panel" hidden>
-                <div class="panel-header">
+              <section class="card">
+                <div class="card-head">
+                  <h2>Compliance &amp; Certificates</h2>
+                  <span class="verdict-badge" id="overall-verdict">—</span>
+                </div>
+                <div class="cert-grid" id="cert-grid"></div>
+              </section>
+
+              <section class="card" id="issues-card" hidden>
+                <div class="card-head">
                   <h2>Violations &amp; Warnings</h2>
-                  <span class="meta-text" id="issues-count"></span>
+                  <span class="meta-label" id="issues-count"></span>
                 </div>
                 <div class="issues-list" id="issues-list"></div>
               </section>
 
-              <section class="panel" id="selection-panel">
-                <div class="panel-header">
-                  <h2>Selection Detail</h2>
-                  <div class="panel-actions">
-                    <span class="meta-text" id="selection-kind">None</span>
-                    <button type="button" class="btn btn-xs" id="btn-edit-selected" hidden>Edit →</button>
-                  </div>
+              <section class="card" id="selection-card" hidden>
+                <div class="card-head">
+                  <h2 id="selection-title">Selected Element</h2>
+                  <button type="button" class="btn btn-xs" id="btn-jump-edit">Edit →</button>
                 </div>
-                <div class="detail-body" id="selection-body">
-                  <p class="muted">Click any pipe, pump, node, or obstacle in the 3D view.</p>
-                </div>
+                <div id="selection-summary"></div>
               </section>
             </div>
 
-            <!-- TAB 2: Stress B31.3 & Reactions -->
+            <!-- TAB 2: Stress -->
             <div class="tab-pane" id="tab-stress" hidden>
-              <section class="panel">
-                <div class="panel-header">
-                  <h2>ASME B31.3 Element Stress</h2>
-                  <span class="meta-text" id="stress-meta"></span>
+              <section class="card">
+                <div class="card-head">
+                  <h2>ASME B31.3 Stress</h2>
+                  <span class="meta-label" id="stress-meta"></span>
                 </div>
-                <div class="table-wrap tall">
+                <div class="table-wrap">
                   <table class="data-table" id="stress-table">
                     <thead>
                       <tr>
-                        <th>Element</th>
+                        <th>Edge</th>
                         <th class="num">S<sub>L</sub></th>
                         <th class="num">S<sub>E</sub></th>
                         <th class="num">S<sub>A</sub></th>
                         <th class="num">k</th>
-                        <th class="num">SIF</th>
                         <th class="num">Ratio</th>
-                        <th>Status</th>
+                        <th class="center">OK</th>
                       </tr>
                     </thead>
                     <tbody></tbody>
@@ -199,20 +251,20 @@
                 </div>
               </section>
 
-              <section class="panel">
-                <div class="panel-header">
-                  <h2>Support Reactions (E<sub>m</sub>/E<sub>a</sub>)</h2>
-                  <span class="meta-text" id="reactions-meta"></span>
+              <section class="card">
+                <div class="card-head">
+                  <h2>Support Reactions</h2>
+                  <span class="meta-label" id="reactions-meta"></span>
                 </div>
                 <div class="table-wrap">
                   <table class="data-table" id="reactions-table">
                     <thead>
                       <tr>
                         <th>Node</th>
+                        <th>Type</th>
+                        <th class="num">SUS F<sub>z</sub></th>
+                        <th class="num">OPE |F|</th>
                         <th class="num">E<sub>m</sub>/E<sub>a</sub></th>
-                        <th class="num">SUS |F| (kN)</th>
-                        <th class="num">OPE F (kN)</th>
-                        <th class="num">OPE |M| (kN·m)</th>
                       </tr>
                     </thead>
                     <tbody></tbody>
@@ -223,16 +275,18 @@
 
             <!-- TAB 3: Hydraulics -->
             <div class="tab-pane" id="tab-hydraulics" hidden>
-              <section class="panel">
-                <div class="panel-header">
-                  <h2>Hydraulics &amp; NPSH</h2>
-                  <span class="meta-text" id="hydraulics-meta"></span>
+              <section class="card">
+                <div class="card-head">
+                  <h2>Hydraulics</h2>
+                  <span class="meta-label" id="hydraulics-meta"></span>
                 </div>
-                <div class="sub-tabs" role="tablist">
-                  <button type="button" class="sub-tab active" data-htab="nodes">Nodes (Head / P)</button>
-                  <button type="button" class="sub-tab" data-htab="edges">Pipes (Q / v / Δh)</button>
-                  <button type="button" class="sub-tab" data-htab="pumps">Pumps (NPSH)</button>
+
+                <div class="sub-pills" role="tablist" aria-label="Hydraulics tables">
+                  <button type="button" class="sub-pill active" data-htab="nodes">Nodes</button>
+                  <button type="button" class="sub-pill" data-htab="edges">Pipes</button>
+                  <button type="button" class="sub-pill" data-htab="pumps">Pumps NPSH</button>
                 </div>
+
                 <div class="table-wrap tall" id="hydraulics-nodes-wrap">
                   <table class="data-table" id="hydraulics-nodes-table">
                     <thead>
@@ -241,12 +295,13 @@
                         <th>Kind</th>
                         <th class="num">Head (m)</th>
                         <th class="num">P (bar g)</th>
-                        <th class="num">Elev (m)</th>
+                        <th class="num">Z (m)</th>
                       </tr>
                     </thead>
                     <tbody></tbody>
                   </table>
                 </div>
+
                 <div class="table-wrap tall" id="hydraulics-edges-wrap" hidden>
                   <table class="data-table" id="hydraulics-edges-table">
                     <thead>
@@ -261,15 +316,16 @@
                     <tbody></tbody>
                   </table>
                 </div>
+
                 <div class="table-wrap tall" id="hydraulics-pumps-wrap" hidden>
                   <table class="data-table" id="hydraulics-pumps-table">
                     <thead>
                       <tr>
                         <th>Pump</th>
                         <th class="num">Head (m)</th>
-                        <th class="num">NPSHa (m)</th>
-                        <th class="num">NPSHr (m)</th>
-                        <th>Margin</th>
+                        <th class="num">NPSHa</th>
+                        <th class="num">NPSHr</th>
+                        <th class="num">Margin</th>
                       </tr>
                     </thead>
                     <tbody></tbody>
@@ -278,24 +334,21 @@
               </section>
             </div>
 
-            <!-- TAB 4: Live Model Editor & Tools -->
+            <!-- TAB 4: Edit -->
             <div class="tab-pane" id="tab-edit" hidden>
-              <section class="panel">
-                <div class="panel-header">
-                  <h2 id="editor-title">Selected Element Editor</h2>
-                  <select id="quick-select" class="input-xs" aria-label="Jump to node or edge"></select>
+              <section class="card">
+                <div class="card-head">
+                  <h2 id="editor-title">Selection Editor</h2>
+                  <select id="quick-select" class="select-compact" aria-label="Select element"></select>
                 </div>
                 <div id="editor-body" class="editor-body">
-                  <p class="muted">Click a pipe, node, or obstacle in the 3D view (or pick from the dropdown) to edit it live.</p>
+                  <p class="empty-hint">Click any pipe, node, or obstacle in 3D to edit it live.</p>
                 </div>
               </section>
 
-              <section class="panel">
-                <div class="panel-header">
-                  <h2>Add Pipe Leg / Node</h2>
-                  <button type="button" class="btn btn-xs" id="btn-toggle-add-pipe">Toggle</button>
-                </div>
-                <form id="add-pipe-form" class="compact-form">
+              <details class="card disclosure">
+                <summary>+ Add Node &amp; Pipe</summary>
+                <form id="add-pipe-form" class="disclosure-body">
                   <div class="form-grid-2">
                     <label class="field">
                       <span>From Node</span>
@@ -307,30 +360,15 @@
                     </label>
                   </div>
                   <div class="form-grid-3">
-                    <label class="field">
-                      <span>ΔX (m)</span>
-                      <input type="number" id="add-dx" step="0.5" value="3.0" />
-                    </label>
-                    <label class="field">
-                      <span>ΔY (m)</span>
-                      <input type="number" id="add-dy" step="0.5" value="0.0" />
-                    </label>
-                    <label class="field">
-                      <span>ΔZ (m)</span>
-                      <input type="number" id="add-dz" step="0.5" value="0.0" />
-                    </label>
+                    <label class="field"><span>ΔX (m)</span><input type="number" id="add-dx" step="0.5" value="3.0" /></label>
+                    <label class="field"><span>ΔY (m)</span><input type="number" id="add-dy" step="0.5" value="0.0" /></label>
+                    <label class="field"><span>ΔZ (m)</span><input type="number" id="add-dz" step="0.5" value="0.0" /></label>
                   </div>
                   <div class="form-grid-3">
+                    <label class="field"><span>DN</span><select id="add-dn"></select></label>
+                    <label class="field"><span>Schedule</span><select id="add-schedule"></select></label>
                     <label class="field">
-                      <span>DN</span>
-                      <select id="add-dn"></select>
-                    </label>
-                    <label class="field">
-                      <span>Schedule</span>
-                      <select id="add-schedule"></select>
-                    </label>
-                    <label class="field">
-                      <span>End Support</span>
+                      <span>Support</span>
                       <select id="add-support">
                         <option value="free">Free</option>
                         <option value="rest" selected>Rest</option>
@@ -340,25 +378,16 @@
                       </select>
                     </label>
                   </div>
-                  <button type="submit" class="btn btn-sm btn-primary">+ Append Pipe &amp; Solve</button>
+                  <button type="submit" class="btn btn-primary btn-sm full-width">Append Pipe &amp; Solve</button>
                 </form>
-              </section>
+              </details>
 
-              <section class="panel">
-                <div class="panel-header">
-                  <h2>Add Obstacle Box</h2>
-                  <button type="button" class="btn btn-xs" id="btn-toggle-add-obs">Toggle</button>
-                </div>
-                <form id="add-obs-form" class="compact-form" hidden>
+              <details class="card disclosure">
+                <summary>+ Add Obstacle</summary>
+                <form id="add-obs-form" class="disclosure-body">
                   <div class="form-grid-2">
-                    <label class="field">
-                      <span>Obstacle Name</span>
-                      <input type="text" id="obs-name" value="Equipment Box" />
-                    </label>
-                    <label class="field">
-                      <span>Margin (m)</span>
-                      <input type="number" id="obs-margin" step="0.05" min="0" value="0.2" />
-                    </label>
+                    <label class="field"><span>Name</span><input type="text" id="obs-name" value="Equipment Box" /></label>
+                    <label class="field"><span>Margin (m)</span><input type="number" id="obs-margin" step="0.05" min="0" value="0.2" /></label>
                   </div>
                   <div class="form-grid-3">
                     <label class="field"><span>Min X</span><input type="number" id="obs-min-x" step="0.5" value="8.0" /></label>
@@ -370,64 +399,28 @@
                     <label class="field"><span>Max Y</span><input type="number" id="obs-max-y" step="0.5" value="1.0" /></label>
                     <label class="field"><span>Max Z</span><input type="number" id="obs-max-z" step="0.5" value="4.0" /></label>
                   </div>
-                  <button type="submit" class="btn btn-sm btn-primary">+ Add Obstacle &amp; Check Clearance</button>
+                  <button type="submit" class="btn btn-primary btn-sm full-width">Add Obstacle &amp; Check Clearance</button>
                 </form>
-              </section>
+              </details>
 
-              <section class="panel" id="quick-checks-panel">
-                <div class="panel-header">
-                  <h2>Occasional &amp; Hydrotest Summary</h2>
-                  <button type="button" class="btn btn-xs" id="btn-edit-run-checks">Run Checks</button>
-                </div>
-                <div id="quick-checks-card" class="muted">
-                  Run Seismic 0.3g &amp; Hydrotest checks from the top action bar to inspect §302.3.6 &amp; §345 compliance.
-                </div>
-              </section>
-            </div>
-
-            <!-- TAB 5: Engineering Report & AI/MCP Console -->
-            <div class="tab-pane" id="tab-report" hidden>
-              <div class="sub-tabs" role="tablist">
-                <button type="button" class="sub-tab rtab active" data-rtab="md">Engineering Report (.md)</button>
-                <button type="button" class="sub-tab rtab" data-rtab="mcp">AI / MCP Console (19 Tools)</button>
-              </div>
-
-              <section class="panel" id="report-md-panel">
-                <div class="panel-header">
-                  <h2>Calculation Report</h2>
-                  <div class="panel-actions">
-                    <button type="button" class="btn btn-xs" id="btn-copy-md">Copy</button>
+              <details class="card disclosure">
+                <summary>Markdown Report Preview</summary>
+                <div class="disclosure-body">
+                  <div class="row-actions">
+                    <button type="button" class="btn btn-xs" id="btn-copy-md">Copy Markdown</button>
                     <button type="button" class="btn btn-xs btn-primary" id="btn-dl-md-2">Download .md</button>
                   </div>
+                  <div class="markdown-preview" id="report-preview"></div>
                 </div>
-                <div class="markdown-body" id="report-preview"></div>
-              </section>
+              </details>
 
-              <section class="panel" id="mcp-panel" hidden>
-                <div class="panel-header">
-                  <h2>MCP Tool Catalog</h2>
-                  <span class="meta-text" id="mcp-tool-count">Loading…</span>
+              <details class="card disclosure">
+                <summary>Download JSON</summary>
+                <div class="disclosure-body">
+                  <p class="empty-hint" id="json-summary-text">Export the live network model and evaluation bundle.</p>
+                  <button type="button" class="btn btn-sm full-width" id="btn-export-json">Download Network JSON</button>
                 </div>
-                <div class="mcp-tools-list" id="mcp-tools-list"></div>
-
-                <div class="panel-header" style="margin-top:4px">
-                  <h2>Live JSON Command Runner</h2>
-                  <span class="meta-text" id="mcp-run-meta"></span>
-                </div>
-                <textarea
-                  id="mcp-input"
-                  class="code-editor"
-                  rows="8"
-                  spellcheck="false"
-                  aria-label="MCP JSON command payload"
-                >{"command": "describeTools"}</textarea>
-                <div class="panel-actions">
-                  <button type="button" class="btn btn-sm btn-primary" id="btn-mcp-run">▶ Run in WASM</button>
-                  <button type="button" class="btn btn-sm" id="btn-mcp-inject-net">Inject Current Network</button>
-                  <button type="button" class="btn btn-sm accent" id="btn-mcp-apply" hidden>Apply Returned Network</button>
-                </div>
-                <pre class="code-output" id="mcp-output">Click any tool above to load a template, then click Run in WASM.</pre>
-              </section>
+              </details>
             </div>
           </div>
         </aside>
@@ -435,31 +428,28 @@
 
       <!-- 3D Auto-Route Modal -->
       <div id="route-modal" class="modal-backdrop" hidden>
-        <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="route-modal-title">
-          <div class="modal-header">
-            <h2 id="route-modal-title">⟐ 3D Collision-Free Orthogonal Auto-Router</h2>
-            <button type="button" class="btn btn-xs" id="btn-close-route">✕</button>
+        <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="route-modal-title">
+          <div class="modal-head">
+            <h2 id="route-modal-title">3D Collision-Free Auto-Route</h2>
+            <button type="button" class="icon-close" data-close-modal="route-modal" aria-label="Close">×</button>
           </div>
           <form id="route-form" class="modal-body">
-            <div class="form-grid-2">
-              <label class="field">
+            <div class="form-grid-3">
+              <label class="field span-2">
                 <span>Line Name</span>
                 <input type="text" id="rt-name" value="Routed Rack Line L-301" />
               </label>
-              <div class="form-grid-2">
-                <label class="field">
-                  <span>DN</span>
-                  <select id="rt-dn"></select>
-                </label>
-                <label class="field">
-                  <span>Schedule</span>
-                  <select id="rt-sched"></select>
-                </label>
-              </div>
+              <label class="field">
+                <span>DN / Schedule</span>
+                <div class="inline-pair">
+                  <select id="rt-dn" aria-label="DN"></select>
+                  <select id="rt-sched" aria-label="Schedule"></select>
+                </div>
+              </label>
             </div>
 
             <div class="form-grid-2">
-              <fieldset class="coord-box">
+              <fieldset class="coord-fieldset">
                 <legend>Start Nozzle [X, Y, Z] (m)</legend>
                 <div class="form-grid-3">
                   <input type="number" id="rt-sx" step="0.5" value="0" aria-label="Start X" />
@@ -467,7 +457,7 @@
                   <input type="number" id="rt-sz" step="0.5" value="1.5" aria-label="Start Z" />
                 </div>
               </fieldset>
-              <fieldset class="coord-box">
+              <fieldset class="coord-fieldset">
                 <legend>End Nozzle [X, Y, Z] (m)</legend>
                 <div class="form-grid-3">
                   <input type="number" id="rt-ex" step="0.5" value="18" aria-label="End X" />
@@ -478,92 +468,89 @@
             </div>
 
             <div class="form-grid-4">
-              <label class="field">
-                <span>Rack Z (m)</span>
-                <input type="number" id="rt-rack-z" step="0.5" value="5.0" />
-              </label>
-              <label class="field">
-                <span>Clearance (m)</span>
-                <input type="number" id="rt-clearance" step="0.05" min="0.02" value="0.20" />
-              </label>
-              <label class="field">
-                <span>Bend Penalty (m)</span>
-                <input type="number" id="rt-bend" step="0.5" min="0" value="1.5" />
-              </label>
-              <label class="field checkbox-field">
+              <label class="field"><span>Rack Z (m)</span><input type="number" id="rt-rack-z" step="0.5" value="5.0" /></label>
+              <label class="field"><span>Clearance (m)</span><input type="number" id="rt-clearance" step="0.05" min="0.02" value="0.20" /></label>
+              <label class="field"><span>Bend Penalty (m)</span><input type="number" id="rt-bend" step="0.5" min="0" value="1.5" /></label>
+              <label class="field check-field">
                 <input type="checkbox" id="rt-auto-supports" checked />
                 <span>Auto B31.1 Supports</span>
               </label>
             </div>
 
             <div class="form-grid-4">
-              <label class="field">
-                <span>Temp (°C)</span>
-                <input type="number" id="rt-temp" step="5" value="120" />
-              </label>
-              <label class="field">
-                <span>Pressure (bar g)</span>
-                <input type="number" id="rt-press" step="0.5" value="10" />
-              </label>
-              <label class="field">
-                <span>Supply Head (m)</span>
-                <input type="number" id="rt-head" step="1" value="45" />
-              </label>
-              <label class="field">
-                <span>Demand (m³/h)</span>
-                <input type="number" id="rt-demand" step="5" value="120" />
-              </label>
+              <label class="field"><span>Temp (°C)</span><input type="number" id="rt-temp" step="5" value="120" /></label>
+              <label class="field"><span>Pressure (bar g)</span><input type="number" id="rt-press" step="0.5" value="10" /></label>
+              <label class="field"><span>Supply Head (m)</span><input type="number" id="rt-head" step="1" value="45" /></label>
+              <label class="field"><span>Demand (m³/h)</span><input type="number" id="rt-demand" step="5" value="120" /></label>
             </div>
 
-            <div class="obs-editor-header">
-              <span>Obstacle Envelopes</span>
-              <div class="panel-actions">
-                <button type="button" class="btn btn-xs" id="btn-rt-copy-obs">Copy Current Obstacles</button>
-                <button type="button" class="btn btn-xs" id="btn-rt-add-obs">+ Add Box</button>
+            <div class="field">
+              <div class="field-row-head">
+                <span>Obstacles JSON</span>
+                <button type="button" class="btn btn-xs" id="btn-rt-use-current">Use Current Obstacles</button>
               </div>
+              <textarea id="rt-obs-json" class="code-box" rows="5" spellcheck="false"></textarea>
             </div>
-            <div id="rt-obs-list" class="rt-obs-list"></div>
 
-            <div class="modal-footer">
-              <button type="button" class="btn" id="btn-cancel-route">Cancel</button>
-              <button type="submit" class="btn btn-primary">⟐ Route &amp; Solve Live in WASM</button>
+            <div class="modal-foot">
+              <button type="button" class="btn" data-close-modal="route-modal">Cancel</button>
+              <button type="submit" class="btn btn-primary">Route &amp; Solve</button>
             </div>
           </form>
         </div>
       </div>
 
-      <!-- Seismic & Hydrotest Modal -->
+      <!-- Seismic 0.3g & Hydrotest Modal -->
       <div id="checks-modal" class="modal-backdrop" hidden>
         <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="checks-modal-title">
-          <div class="modal-header">
-            <h2 id="checks-modal-title">⛨ ASME B31.3 Occasional Seismic &amp; Hydrotest Checks</h2>
-            <button type="button" class="btn btn-xs" id="btn-close-checks">✕</button>
+          <div class="modal-head">
+            <h2 id="checks-modal-title">ASME B31.3 Seismic 0.3g &amp; Hydrotest</h2>
+            <button type="button" class="icon-close" data-close-modal="checks-modal" aria-label="Close">×</button>
           </div>
           <div class="modal-body">
             <div class="form-grid-4">
-              <label class="field">
-                <span>Seismic g<sub>X</sub></span>
-                <input type="number" id="chk-gx" step="0.05" value="0.30" />
-              </label>
-              <label class="field">
-                <span>Seismic g<sub>Y</sub></span>
-                <input type="number" id="chk-gy" step="0.05" value="0.00" />
-              </label>
-              <label class="field">
-                <span>Seismic g<sub>Z</sub></span>
-                <input type="number" id="chk-gz" step="0.05" value="0.00" />
-              </label>
-              <label class="field">
-                <span>Hydrotest P (bar g, blank=auto)</span>
-                <input type="number" id="chk-hydro-p" step="1" placeholder="Auto §345.4.2" />
-              </label>
+              <label class="field"><span>Seismic g<sub>X</sub></span><input type="number" id="chk-gx" step="0.05" value="0.30" /></label>
+              <label class="field"><span>Seismic g<sub>Y</sub></span><input type="number" id="chk-gy" step="0.05" value="0.00" /></label>
+              <label class="field"><span>Seismic g<sub>Z</sub></span><input type="number" id="chk-gz" step="0.05" value="0.00" /></label>
+              <label class="field"><span>Hydrotest P (bar g)</span><input type="number" id="chk-hydro-p" step="1" placeholder="Auto §345.4.2" /></label>
             </div>
-            <div class="checks-results-grid" id="checks-modal-body">
-              <p class="muted">Running checks…</p>
+
+            <div class="checks-grid" id="checks-results">
+              <p class="empty-hint">Running ASME B31.3 occasional &amp; hydrotest checks…</p>
             </div>
-            <div class="modal-footer">
+
+            <div class="modal-foot">
               <button type="button" class="btn btn-primary" id="btn-rerun-checks">Re-Run Checks</button>
-              <button type="button" class="btn" id="btn-close-checks-2">Close</button>
+              <button type="button" class="btn" data-close-modal="checks-modal">Close</button>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- MCP / AI Console Modal -->
+      <div id="mcp-modal" class="modal-backdrop" hidden>
+        <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="mcp-modal-title">
+          <div class="modal-head">
+            <div>
+              <h2 id="mcp-modal-title">MCP / AI Tool Console</h2>
+              <span class="meta-label" id="mcp-tool-count">Discovering tools…</span>
+            </div>
+            <button type="button" class="icon-close" data-close-modal="mcp-modal" aria-label="Close">×</button>
+          </div>
+          <div class="modal-body mcp-layout">
+            <div class="mcp-catalog" id="mcp-tools-list"></div>
+            <div class="mcp-runner">
+              <div class="field-row-head">
+                <span>JSON Command Payload</span>
+                <span class="meta-label" id="mcp-run-meta"></span>
+              </div>
+              <textarea id="mcp-input" class="code-box" rows="9" spellcheck="false">{"command": "describeTools"}</textarea>
+              <div class="row-actions">
+                <button type="button" class="btn btn-primary btn-sm" id="btn-mcp-run">Run</button>
+                <button type="button" class="btn btn-sm" id="btn-mcp-inject">Inject Current Network</button>
+                <button type="button" class="btn btn-sm btn-ok" id="btn-mcp-apply" hidden>Apply Returned Network</button>
+              </div>
+              <pre class="code-output" id="mcp-output">Select a tool on the left to load a template, then click Run.</pre>
             </div>
           </div>
         </div>
@@ -572,7 +559,8 @@
       <!-- Full-window Drag & Drop Overlay -->
       <div id="drop-overlay" class="drop-overlay" hidden>
         <div class="drop-card">
-          Drop <code>.pcf</code>, <code>.cii</code>, or <code>.json</code> file to import &amp; solve live in WASM
+          <strong>Drop file to import &amp; solve</strong>
+          <span>Supports <code>.pcf</code>, <code>.cii</code>, and <code>.json</code></span>
         </div>
       </div>
     </div>
