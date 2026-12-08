@@ -1,0 +1,19 @@
+[package]
+name = "piping-wasm"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+piping-ir = { workspace = true }
+piping-hydraulics = { workspace = true }
+piping-stress = { workspace = true }
+piping-optimize = { workspace = true }
+piping-interop = { workspace = true }
+piping-api = { path = "../piping-api" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+wasm-bindgen = "0.2"

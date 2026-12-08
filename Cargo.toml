@@ -6,6 +6,7 @@ members = [
     "crates/piping-optimize",
     "crates/piping-interop",
     "crates/piping-api",
+    "crates/piping-wasm",
 ]
 resolver = "2"
 

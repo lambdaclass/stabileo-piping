@@ -2,5 +2,6 @@
 **/target
 /web/node_modules
 /web/dist
+/web/src/wasm
 /verify/.lake
 .DS_Store
