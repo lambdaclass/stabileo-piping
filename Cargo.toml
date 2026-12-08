@@ -4,6 +4,7 @@ members = [
     "crates/piping-hydraulics",
     "crates/piping-stress",
     "crates/piping-optimize",
+    "crates/piping-interop",
     "crates/piping-api",
 ]
 resolver = "2"
@@ -21,3 +22,4 @@ piping-ir = { path = "crates/piping-ir" }
 piping-hydraulics = { path = "crates/piping-hydraulics" }
 piping-stress = { path = "crates/piping-stress" }
 piping-optimize = { path = "crates/piping-optimize" }
+piping-interop = { path = "crates/piping-interop" }
