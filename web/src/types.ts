@@ -1,5 +1,11 @@
 export type Vec3 = [number, number, number];
 
+export const STANDARD_DNS = [
+  25, 40, 50, 65, 80, 100, 125, 150, 200, 250, 300, 350, 400, 450, 500, 600,
+] as const;
+
+export const STANDARD_SCHEDULES = ["10S", "30", "40", "STD", "80", "XS", "160"] as const;
+
 export interface Fluid {
   name: string;
   densityKgM3: number;
@@ -113,9 +119,27 @@ export interface PipingNetwork {
   obstacles: ObstacleBox[];
 }
 
+export interface CoupledConstraints {
+  maxStressRatio: number;
+  maxVelocityMS: number;
+  minPressurePa: number;
+  minClearanceM: number;
+  requireNpshPositive: boolean;
+}
+
+export const DEFAULT_CONSTRAINTS: CoupledConstraints = {
+  maxStressRatio: 0.9,
+  maxVelocityMS: 3.0,
+  minPressurePa: 0.0,
+  minClearanceM: 0.05,
+  requireNpshPositive: true,
+};
+
 export interface NodeHydraulicResult {
   nodeId: number;
   totalHeadM: number;
+  elevationM?: number;
+  pressureHeadM?: number;
   pressurePa: number;
   demandM3S: number;
 }
@@ -127,6 +151,8 @@ export interface EdgeHydraulicResult {
   headLossM: number;
   reynolds?: number;
   frictionFactor?: number;
+  npshAvailableM?: number;
+  npshMarginM?: number;
 }
 
 export interface PumpNpshResult {
@@ -143,6 +169,8 @@ export interface HydraulicCertificate {
   certified: boolean;
   maxMassResidual: number;
   maxEnergyResidual: number;
+  globalMassBalanceErrorM3S?: number;
+  solverBackend?: string;
   tolMass: number;
   tolEnergy: number;
   iterations?: number;
@@ -151,10 +179,12 @@ export interface HydraulicCertificate {
 
 export interface HydraulicsResult {
   converged: boolean;
+  iterations?: number;
   nodes: NodeHydraulicResult[];
   edges: EdgeHydraulicResult[];
   pumps: PumpNpshResult[];
   certificate: HydraulicCertificate;
+  warnings: string[];
 }
 
 export interface ElementStressResult {
@@ -168,14 +198,31 @@ export interface ElementStressResult {
   sustainedRatio: number;
   expansionRatio: number;
   governingRatio: number;
+  pressureThicknessOk: boolean;
+  flexibilityFactorK: number;
+  sifInPlane: number;
+  sifOutPlane: number;
   pass: boolean;
+}
+
+export interface SupportReactionResult {
+  nodeId: number;
+  susForceKn: Vec3;
+  susMomentKnm: Vec3;
+  opeForceKn: Vec3;
+  opeMomentKnm: Vec3;
+  reactionModulusRatio: number;
 }
 
 export interface LinearFemCertificate {
   certified: boolean;
-  residualNorm: number;
-  coercivityAlpha: number;
-  errorBound: number;
+  linearCertified: boolean;
+  absDispBoundM?: number;
+  relDispBound?: number;
+  note?: string;
+  residualNorm?: number;
+  coercivityAlpha?: number;
+  errorBound?: number;
   relativeErrorBound?: number;
   leanTheorem?: string;
   reason?: string;
@@ -183,21 +230,136 @@ export interface LinearFemCertificate {
 
 export interface StressResult {
   conditionId?: string;
+  converged: boolean;
   pass: boolean;
+  maxSlRatio: number;
+  maxSeRatio: number;
   maxRatio: number;
+  maxDisplacementM: number;
+  usedNonlinearContact: boolean;
   elements: ElementStressResult[];
+  reactions: SupportReactionResult[];
   certificate: LinearFemCertificate;
+  warnings: string[];
+}
+
+export interface ClearanceReport {
+  collisionCount: number;
+  minClearanceM: number;
+  collidingEdges: [number, string][];
 }
 
 export interface EvaluationResult {
+  feasible: boolean;
+  overallPass: boolean;
   hydraulics: HydraulicsResult;
   stress: StressResult;
-  overallPass?: boolean;
+  clearance: ClearanceReport;
+  longSpanEdges: number[];
+  maxVelocityMS: number;
+  minPressurePa: number;
+  estimatedCostUsd: number;
+  violations: string[];
 }
 
 export interface PipingBundle {
   network: PipingNetwork;
   evaluation: EvaluationResult;
+  report?: string;
+  importFormat?: string;
+  importWarnings?: string[];
+}
+
+export interface OccasionalEdgeResult {
+  edgeId: number;
+  slMpa: number;
+  sOccMpa: number;
+  totalStressMpa: number;
+  allowableMpa: number;
+  ratio: number;
+  passed: boolean;
+}
+
+export interface OccasionalStressResult {
+  caseName: string;
+  kFactor: number;
+  passed: boolean;
+  governingRatio: number;
+  maxDisplacementM: number;
+  maxOccDisplacementM: number;
+  edges: OccasionalEdgeResult[];
+  warnings: string[];
+}
+
+export interface HydrotestEdgeResult {
+  edgeId: number;
+  slHydroMpa: number;
+  slAllowableMpa: number;
+  slRatio: number;
+  hoopMpa: number;
+  hoopAllowableMpa: number;
+  hoopRatio: number;
+  governingRatio: number;
+  passed: boolean;
+}
+
+export interface HydrotestResult {
+  testPressurePa: number;
+  recommendedPressureUsed?: boolean;
+  passed: boolean;
+  maxSlRatio: number;
+  maxHoopRatio: number;
+  governingRatio: number;
+  maxDisplacementM: number;
+  edges: HydrotestEdgeResult[];
+  warnings: string[];
+}
+
+export interface RouteBuildRequest {
+  name: string;
+  start: Vec3;
+  end: Vec3;
+  dn: number;
+  schedule: string;
+  preferredElevationZ?: number | null;
+  minClearanceM: number;
+  bendPenaltyM: number;
+  obstacles: ObstacleBox[];
+  temperatureC: number;
+  pressurePa: number;
+  reservoirHeadM: number;
+  demandM3S: number;
+  autoPlaceSupports: boolean;
+}
+
+export interface RouteResult {
+  waypoints: Vec3[];
+  totalLengthM: number;
+  bendCount: number;
+  minClearanceM: number;
+  nodesExpanded: number;
+}
+
+export interface CodeProvenance {
+  standard: string;
+  edition: string;
+  clause: string;
+  scope: string;
+  exclusions: string[];
+}
+
+export interface McpToolDefinition {
+  name: string;
+  description: string;
+  provenance?: CodeProvenance;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpToolManifest {
+  schemaVersion: string;
+  protocol: string;
+  server: string;
+  tools: McpToolDefinition[];
 }
 
 export type ColorMode = "stress" | "velocity" | "head";
@@ -218,12 +380,16 @@ function asNum(v: unknown, fallback = 0): number {
   return typeof v === "number" && Number.isFinite(v) ? v : fallback;
 }
 
+function asOptNum(v: unknown): number | undefined {
+  return typeof v === "number" && Number.isFinite(v) ? v : undefined;
+}
+
 function asStr(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : fallback;
 }
 
-function asBool(v: unknown, fallback = false): boolean {
-  return typeof v === "boolean" ? v : fallback;
+function asStrArray(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
 
 function asVec3(v: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 {
@@ -233,6 +399,20 @@ function asVec3(v: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 {
   return fallback;
 }
 
+function asVec6(v: unknown): [number, number, number, number, number, number] | undefined {
+  if (Array.isArray(v) && v.length >= 6) {
+    return [
+      asNum(v[0]),
+      asNum(v[1]),
+      asNum(v[2]),
+      asNum(v[3]),
+      asNum(v[4]),
+      asNum(v[5]),
+    ];
+  }
+  return undefined;
+}
+
 function pickNum(r: Rec, keys: string[], fallback = 0): number {
   for (const k of keys) {
     if (typeof r[k] === "number" && Number.isFinite(r[k] as number)) {
@@ -240,6 +420,15 @@ function pickNum(r: Rec, keys: string[], fallback = 0): number {
     }
   }
   return fallback;
+}
+
+function pickOptNum(r: Rec, keys: string[]): number | undefined {
+  for (const k of keys) {
+    if (typeof r[k] === "number" && Number.isFinite(r[k] as number)) {
+      return r[k] as number;
+    }
+  }
+  return undefined;
 }
 
 function pickBool(r: Rec, keys: string[], fallback = false): boolean {
@@ -271,9 +460,9 @@ function normalizeSupport(raw: unknown): SupportKind {
   if (typeof raw === "string") {
     const k = raw.toLowerCase();
     if (k === "anchor") return { kind: "anchor" };
-    if (k === "rest") return { kind: "rest" };
-    if (k === "guide") return { kind: "guide" };
-    if (k === "linestop" || k === "line_stop") return { kind: "lineStop" };
+    if (k === "rest") return { kind: "rest", friction: 0 };
+    if (k === "guide") return { kind: "guide", clearanceM: 0, friction: 0 };
+    if (k === "linestop" || k === "line_stop") return { kind: "lineStop", clearanceM: 0, friction: 0 };
     return { kind: "free" };
   }
   const r = asRec(raw);
@@ -282,22 +471,22 @@ function normalizeSupport(raw: unknown): SupportKind {
     case "anchor":
       return { kind: "anchor" };
     case "rest":
-      return { kind: "rest", friction: pickNum(r, ["friction"]) };
+      return { kind: "rest", friction: pickNum(r, ["friction"], 0) };
     case "guide":
       return {
         kind: "guide",
-        clearanceM: pickNum(r, ["clearanceM", "clearance_m"]),
-        friction: pickNum(r, ["friction"]),
+        clearanceM: pickNum(r, ["clearanceM", "clearance_m"], 0),
+        friction: pickNum(r, ["friction"], 0),
       };
     case "lineStop":
     case "line_stop":
       return {
         kind: "lineStop",
-        clearanceM: pickNum(r, ["clearanceM", "clearance_m"]),
-        friction: pickNum(r, ["friction"]),
+        clearanceM: pickNum(r, ["clearanceM", "clearance_m"], 0),
+        friction: pickNum(r, ["friction"], 0),
       };
     case "spring":
-      return { kind: "spring", rateKnM: pickNum(r, ["rateKnM", "rate_kn_m"]) };
+      return { kind: "spring", rateKnM: pickNum(r, ["rateKnM", "rate_kn_m"], 100) };
     case "flexible":
       return {
         kind: "flexible",
@@ -336,21 +525,22 @@ function normalizeEdgeKind(raw: unknown): EdgeKind {
       massKg: pickNum(r, ["massKg", "mass_kg"], 0),
     };
   }
+  const bendRadiusM = pickOptNum(r, ["bendRadiusM", "bend_radius_m"]);
   return {
     kind: "pipe",
     dn: pickNum(r, ["dn"], 150),
     schedule: asStr(r.schedule, "40"),
     roughnessM: pickNum(r, ["roughnessM", "roughness_m"], 4.5e-5),
     minorLossK: pickNum(r, ["minorLossK", "minor_loss_k"], 0),
-    bendRadiusM: typeof r.bendRadiusM === "number" ? r.bendRadiusM : undefined,
+    ...(bendRadiusM !== undefined ? { bendRadiusM } : {}),
     insulationThicknessM: pickNum(r, ["insulationThicknessM", "insulation_thickness_m"], 0),
     insulationDensityKgM3: pickNum(r, ["insulationDensityKgM3", "insulation_density_kg_m3"], 0),
   };
 }
 
 /**
- * Normalizes a JSON bundle emitted by `piping-cli` (or uploaded by a user)
- * into a strongly typed `PipingBundle`.
+ * Normalizes a JSON bundle emitted by `piping-wasm`, `piping-api`, or `piping-cli`
+ * into a strongly typed `PipingBundle`, faithfully preserving every Rust solver field.
  */
 export function normalizeBundle(raw: unknown): PipingBundle {
   const root = asRec(raw);
@@ -365,12 +555,16 @@ export function normalizeBundle(raw: unknown): PipingBundle {
 
   const network: PipingNetwork = {
     version: pickNum(netRaw, ["version"], 1),
-    name: asStr(netRaw.name, "Uploaded Piping Network"),
+    name: asStr(netRaw.name, "Piping Network"),
     installTemperatureC: pickNum(netRaw, ["installTemperatureC", "install_temperature_c"], 21),
     fluid: {
       name: asStr(fluidRaw.name, "Process Fluid"),
       densityKgM3: pickNum(fluidRaw, ["densityKgM3", "density_kg_m3"], 998.2),
-      dynamicViscosityPaS: pickNum(fluidRaw, ["dynamicViscosityPaS", "dynamic_viscosity_pa_s"], 1.002e-3),
+      dynamicViscosityPaS: pickNum(
+        fluidRaw,
+        ["dynamicViscosityPaS", "dynamic_viscosity_pa_s"],
+        1.002e-3,
+      ),
       vaporPressurePa: pickNum(fluidRaw, ["vaporPressurePa", "vapor_pressure_pa"], 2338),
     },
     materials: (asRec(netRaw.materials) as Record<string, MaterialSpec>) ?? {},
@@ -386,22 +580,25 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     }),
     nodes: nodesRaw.map((n, idx) => {
       const nr = asRec(n);
+      const imposed = Array.isArray(nr.imposedDisplacementM ?? nr.imposed_displacement_m)
+        ? asVec3(nr.imposedDisplacementM ?? nr.imposed_displacement_m)
+        : undefined;
+      const extLoad = asVec6(nr.externalLoadKn ?? nr.external_load_kn);
       return {
         id: pickNum(nr, ["id"], idx + 1),
-        name: typeof nr.name === "string" ? nr.name : undefined,
+        ...(typeof nr.name === "string" ? { name: nr.name } : {}),
         position: asVec3(nr.position),
         hydraulic: normalizeHydraulicNode(nr.hydraulic),
         support: normalizeSupport(nr.support),
-        imposedDisplacementM: Array.isArray(nr.imposedDisplacementM)
-          ? asVec3(nr.imposedDisplacementM)
-          : undefined,
+        ...(imposed ? { imposedDisplacementM: imposed } : {}),
+        ...(extLoad ? { externalLoadKn: extLoad } : {}),
       };
     }),
     edges: edgesRaw.map((e, idx) => {
       const er = asRec(e);
       return {
         id: pickNum(er, ["id"], idx + 1),
-        name: typeof er.name === "string" ? er.name : undefined,
+        ...(typeof er.name === "string" ? { name: er.name } : {}),
         from: pickNum(er, ["from"], 1),
         to: pickNum(er, ["to"], 2),
         kind: normalizeEdgeKind(er.kind),
@@ -447,26 +644,41 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const tolEnergy = pickNum(hydCertRaw, ["tolEnergy", "tolEnergyM", "tol_energy", "tol_energy_m"], 1e-6);
   const maxMassResidual = pickNum(
     hydCertRaw,
-    ["maxMassResidual", "maxMassResidualM3S", "max_mass_residual", "max_mass_residual_m3_s"],
+    ["maxMassResidualM3S", "maxMassResidual", "max_mass_residual_m3_s", "max_mass_residual"],
     0,
   );
   const maxEnergyResidual = pickNum(
     hydCertRaw,
-    ["maxEnergyResidual", "maxEnergyResidualM", "max_energy_residual", "max_energy_residual_m"],
+    ["maxEnergyResidualM", "maxEnergyResidual", "max_energy_residual_m", "max_energy_residual"],
     0,
   );
+  const globalMassBalanceErrorM3S = pickOptNum(hydCertRaw, [
+    "globalMassBalanceErrorM3S",
+    "global_mass_balance_error_m3_s",
+  ]);
+  const solverBackend =
+    typeof hydCertRaw.solverBackend === "string"
+      ? hydCertRaw.solverBackend
+      : typeof hydCertRaw.solver_backend === "string"
+        ? hydCertRaw.solver_backend
+        : undefined;
+  const hydIterations = pickOptNum(hydRaw, ["iterations"]) ?? pickOptNum(hydCertRaw, ["iterations"]);
   const hydCertified = pickBool(
     hydCertRaw,
     ["certified", "accepted", "passed", "ok"],
     maxMassResidual <= tolMass && maxEnergyResidual <= tolEnergy,
   );
 
-  // Build pump NPSH entries either from explicit `hydraulics.pumps` or from `hydraulics.edges` with `npshMarginM`
+  // Build pump NPSH entries either from explicit `hydraulics.pumps` or from `hydraulics.edges`
   const derivedPumps: PumpNpshResult[] = hydPumpsRaw.map((p) => {
     const pr = asRec(p);
     const npsha = pickNum(pr, ["npshAvailableM", "npsh_available_m", "npshaM", "npsha"]);
     const npshr = pickNum(pr, ["npshRequiredM", "npsh_required_m", "npshrM", "npshr"]);
-    const margin = pickNum(pr, ["marginM", "npshMarginM", "margin_m", "npsh_margin_m"], npsha - npshr);
+    const margin = pickNum(
+      pr,
+      ["marginM", "npshMarginM", "margin_m", "npsh_margin_m"],
+      npsha - npshr,
+    );
     return {
       edgeId: pickNum(pr, ["edgeId", "edge_id", "id"]),
       name: typeof pr.name === "string" ? pr.name : undefined,
@@ -486,14 +698,17 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       const hasNpsh =
         typeof er.npshMarginM === "number" ||
         typeof er.npsh_margin_m === "number" ||
+        typeof er.npshAvailableM === "number" ||
         netEdge?.kind.kind === "pump";
       if (!hasNpsh) continue;
       const npshr =
         netEdge?.kind.kind === "pump"
           ? netEdge.kind.curve.npshRequiredM
           : pickNum(er, ["npshRequiredM", "npsh_required_m"], 0);
-      const margin = pickNum(er, ["npshMarginM", "npsh_margin_m", "marginM"], 0);
-      const npsha = pickNum(er, ["npshAvailableM", "npsh_available_m"], npshr + margin);
+      const npshaOpt = pickOptNum(er, ["npshAvailableM", "npsh_available_m"]);
+      const marginOpt = pickOptNum(er, ["npshMarginM", "npsh_margin_m", "marginM"]);
+      const margin = marginOpt ?? (npshaOpt !== undefined ? npshaOpt - npshr : 0);
+      const npsha = npshaOpt ?? npshr + margin;
       const headLoss = pickNum(er, ["headLossM", "head_loss_m"], 0);
       derivedPumps.push({
         edgeId,
@@ -509,14 +724,17 @@ export function normalizeBundle(raw: unknown): PipingBundle {
 
   const hydraulics: HydraulicsResult = {
     converged: pickBool(hydRaw, ["converged"], true),
+    iterations: hydIterations,
     nodes: hydNodesRaw.map((n, idx) => {
       const nr = asRec(n);
       const nodeId = pickNum(nr, ["nodeId", "node_id", "id"], network.nodes[idx]?.id ?? idx + 1);
       return {
         nodeId,
         totalHeadM: pickNum(nr, ["totalHeadM", "total_head_m", "headM", "head_m"]),
+        elevationM: pickOptNum(nr, ["elevationM", "elevation_m"]),
+        pressureHeadM: pickOptNum(nr, ["pressureHeadM", "pressure_head_m"]),
         pressurePa: pickNum(nr, ["pressurePa", "pressure_pa"], pickNum(nr, ["pressureBar"], 0) * 1e5),
-        demandM3S: pickNum(nr, ["demandM3S", "demand_m3_s", "demand"]),
+        demandM3S: pickNum(nr, ["netOutflowM3S", "net_outflow_m3_s", "demandM3S", "demand_m3_s", "demand"]),
       };
     }),
     edges: hydEdgesRaw.map((e, idx) => {
@@ -526,8 +744,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         flowM3S: pickNum(er, ["flowM3S", "flow_m3_s", "flow"]),
         velocityMS: pickNum(er, ["velocityMS", "velocity_m_s", "velocity"]),
         headLossM: pickNum(er, ["headLossM", "head_loss_m", "headLoss"]),
-        reynolds: typeof er.reynolds === "number" ? er.reynolds : undefined,
-        frictionFactor: typeof er.frictionFactor === "number" ? er.frictionFactor : undefined,
+        reynolds: asOptNum(er.reynolds),
+        frictionFactor: pickOptNum(er, ["frictionFactor", "friction_factor"]),
+        npshAvailableM: pickOptNum(er, ["npshAvailableM", "npsh_available_m"]),
+        npshMarginM: pickOptNum(er, ["npshMarginM", "npsh_margin_m"]),
       };
     }),
     pumps: derivedPumps,
@@ -535,25 +755,29 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       certified: hydCertified,
       maxMassResidual,
       maxEnergyResidual,
+      globalMassBalanceErrorM3S,
+      solverBackend,
       tolMass,
       tolEnergy,
-      iterations: typeof hydCertRaw.iterations === "number" ? hydCertRaw.iterations : undefined,
+      iterations: hydIterations,
       leanTheorem: asStr(
         hydCertRaw.leanTheorem ?? hydCertRaw.lean_theorem,
         "PipingVerify.cert_sound_mass_and_energy",
       ),
     },
+    warnings: asStrArray(hydRaw.warnings),
   };
 
-  // Stress
+  // Stress (maps Rust `StressResult` directly + legacy bundles)
   const stressRaw = asRec(evalRaw.stress ?? evalRaw.b313 ?? evalRaw.structural);
-  const stressElemsRaw = Array.isArray(stressRaw.elements)
-    ? stressRaw.elements
-    : Array.isArray(stressRaw.edges)
-      ? stressRaw.edges
+  const stressElemsRaw = Array.isArray(stressRaw.edges)
+    ? stressRaw.edges
+    : Array.isArray(stressRaw.elements)
+      ? stressRaw.elements
       : Array.isArray(stressRaw.checks)
         ? stressRaw.checks
         : [];
+  const reactionsRaw = Array.isArray(stressRaw.reactions) ? stressRaw.reactions : [];
   const femCertRaw = asRec(
     stressRaw.certificate ??
       stressRaw.femCertificate ??
@@ -570,12 +794,12 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     const saMpa = pickNum(r, ["saMpa", "sa_mpa", "allowableExpansionMpa"], 207);
     const sustainedRatio = pickNum(
       r,
-      ["sustainedRatio", "sustained_ratio", "slRatio", "sl_ratio"],
+      ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"],
       shMpa > 0 ? slMpa / shMpa : 0,
     );
     const expansionRatio = pickNum(
       r,
-      ["expansionRatio", "expansion_ratio", "seRatio", "se_ratio"],
+      ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"],
       saMpa > 0 ? seMpa / saMpa : 0,
     );
     const governingRatio = pickNum(
@@ -583,9 +807,14 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       ["governingRatio", "governing_ratio", "ratio", "maxRatio", "max_ratio"],
       Math.max(sustainedRatio, expansionRatio),
     );
+    const pressureThicknessOk = pickBool(
+      r,
+      ["pressureThicknessOk", "pressure_thickness_ok"],
+      true,
+    );
     return {
       edgeId: pickNum(r, ["edgeId", "edge_id", "id"], network.edges[idx]?.id ?? idx + 1),
-      nodeId: typeof r.nodeId === "number" ? r.nodeId : undefined,
+      nodeId: asOptNum(r.nodeId),
       label: typeof r.label === "string" ? r.label : undefined,
       slMpa,
       shMpa,
@@ -594,67 +823,183 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       sustainedRatio,
       expansionRatio,
       governingRatio,
-      pass: pickBool(r, ["pass", "passed", "ok"], governingRatio <= 1.0),
+      pressureThicknessOk,
+      flexibilityFactorK: pickNum(r, ["flexibilityFactorK", "flexibility_factor_k"], 1.0),
+      sifInPlane: pickNum(r, ["sifInPlane", "sif_in_plane"], 1.0),
+      sifOutPlane: pickNum(r, ["sifOutPlane", "sif_out_plane"], 1.0),
+      pass: pickBool(r, ["pass", "passed", "ok"], governingRatio <= 1.0 && pressureThicknessOk),
     };
   });
 
+  const reactions: SupportReactionResult[] = reactionsRaw.map((rx) => {
+    const r = asRec(rx);
+    return {
+      nodeId: pickNum(r, ["nodeId", "node_id"]),
+      susForceKn: asVec3(r.susForceKn ?? r.sus_force_kn),
+      susMomentKnm: asVec3(r.susMomentKnm ?? r.sus_moment_knm),
+      opeForceKn: asVec3(r.opeForceKn ?? r.ope_force_kn),
+      opeMomentKnm: asVec3(r.opeMomentKnm ?? r.ope_moment_knm),
+      reactionModulusRatio: pickNum(r, ["reactionModulusRatio", "reaction_modulus_ratio"], 1.0),
+    };
+  });
+
+  const maxSlRatio = pickNum(
+    stressRaw,
+    ["maxSlRatio", "max_sl_ratio"],
+    elements.reduce((m, e) => Math.max(m, e.sustainedRatio), 0),
+  );
+  const maxSeRatio = pickNum(
+    stressRaw,
+    ["maxSeRatio", "max_se_ratio"],
+    elements.reduce((m, e) => Math.max(m, e.expansionRatio), 0),
+  );
   const maxRatio = pickNum(
     stressRaw,
     ["maxRatio", "max_ratio", "governingRatio"],
     elements.reduce((m, e) => Math.max(m, e.governingRatio), 0),
   );
-
-  const residualNorm = pickNum(femCertRaw, ["residualNorm", "residual_norm", "maxResidual"], 0);
-  const coercivityAlpha = pickNum(femCertRaw, ["coercivityAlpha", "coercivity_alpha", "sigma", "alpha"], 1);
-  const errorBound = pickNum(
-    femCertRaw,
-    ["errorBound", "error_bound", "displacementBound"],
-    coercivityAlpha > 0 ? residualNorm / coercivityAlpha : 0,
+  const maxDisplacementM = pickNum(stressRaw, ["maxDisplacementM", "max_displacement_m"], 0);
+  const usedNonlinearContact = pickBool(
+    stressRaw,
+    ["usedNonlinearContact", "used_nonlinear_contact"],
+    false,
   );
 
+  const linearCertified = pickBool(
+    femCertRaw,
+    ["linearCertified", "linear_certified", "certified", "accepted", "passed", "ok"],
+    false,
+  );
+  const absDispBoundM = pickOptNum(femCertRaw, [
+    "absDispBoundM",
+    "abs_disp_bound_m",
+    "errorBound",
+    "error_bound",
+    "displacementBound",
+  ]);
+  const relDispBound = pickOptNum(femCertRaw, [
+    "relDispBound",
+    "rel_disp_bound",
+    "relativeErrorBound",
+    "relative_error_bound",
+  ]);
+  const residualNorm = pickOptNum(femCertRaw, ["residualNorm", "residual_norm", "maxResidual"]);
+  const coercivityAlpha = pickOptNum(femCertRaw, ["coercivityAlpha", "coercivity_alpha", "alpha"]);
+  const certNote =
+    typeof femCertRaw.note === "string"
+      ? femCertRaw.note
+      : typeof femCertRaw.reason === "string"
+        ? femCertRaw.reason
+        : undefined;
+
+  const stressPassed = pickBool(stressRaw, ["passed", "pass", "ok"], maxRatio <= 1.0);
+  const stressConverged = pickBool(stressRaw, ["converged"], true);
+
   const stress: StressResult = {
-    conditionId: asStr(stressRaw.conditionId ?? stressRaw.condition_id, network.conditions[0]?.id ?? "OPE1"),
-    pass: pickBool(stressRaw, ["pass", "passed", "ok"], maxRatio <= 1.0),
+    conditionId: asStr(
+      stressRaw.conditionId ?? stressRaw.condition_id,
+      network.conditions[0]?.id ?? "OPE1",
+    ),
+    converged: stressConverged,
+    pass: stressPassed,
+    maxSlRatio,
+    maxSeRatio,
     maxRatio,
+    maxDisplacementM,
+    usedNonlinearContact,
     elements,
+    reactions,
     certificate: {
-      certified: pickBool(femCertRaw, ["certified", "accepted", "passed", "ok"], true),
+      certified: linearCertified,
+      linearCertified,
+      absDispBoundM,
+      relDispBound,
+      note: certNote,
       residualNorm,
       coercivityAlpha,
-      errorBound,
-      relativeErrorBound:
-        typeof femCertRaw.relativeErrorBound === "number"
-          ? femCertRaw.relativeErrorBound
-          : undefined,
+      errorBound: absDispBoundM,
+      relativeErrorBound: relDispBound,
       leanTheorem: asStr(
         femCertRaw.leanTheorem ?? femCertRaw.lean_theorem,
         "Certify.certified_error_bound / PipingVerify.linear_error_bound",
       ),
-      reason: typeof femCertRaw.reason === "string" ? femCertRaw.reason : undefined,
+      reason: certNote,
     },
+    warnings: asStrArray(stressRaw.warnings),
   };
+
+  // Clearance
+  const clrRaw = asRec(evalRaw.clearance);
+  const collidingRaw = Array.isArray(clrRaw.collidingEdges ?? clrRaw.colliding_edges)
+    ? ((clrRaw.collidingEdges ?? clrRaw.colliding_edges) as unknown[])
+    : [];
+  const collidingEdges: [number, string][] = collidingRaw
+    .filter((entry): entry is [unknown, unknown] => Array.isArray(entry) && entry.length >= 2)
+    .map(([eid, desc]) => [asNum(eid), asStr(desc)]);
+
+  const clearance: ClearanceReport = {
+    collisionCount: pickNum(clrRaw, ["collisionCount", "collision_count"], collidingEdges.length),
+    minClearanceM: pickNum(clrRaw, ["minClearanceM", "min_clearance_m"], 1000.0),
+    collidingEdges,
+  };
+
+  const longSpanRaw = evalRaw.longSpanEdges ?? evalRaw.long_span_edges;
+  const longSpanEdges: number[] = Array.isArray(longSpanRaw)
+    ? longSpanRaw.filter((x): x is number => typeof x === "number")
+    : [];
+
+  const maxVelocityMS = pickNum(
+    evalRaw,
+    ["maxVelocityMS", "max_velocity_m_s"],
+    hydraulics.edges.reduce((m, e) => Math.max(m, Math.abs(e.velocityMS)), 0),
+  );
+  const minPressurePa = pickNum(
+    evalRaw,
+    ["minPressurePa", "min_pressure_pa"],
+    hydraulics.nodes.length > 0
+      ? hydraulics.nodes.reduce((m, n) => Math.min(m, n.pressurePa), Infinity)
+      : 0,
+  );
+  const estimatedCostUsd = pickNum(evalRaw, ["estimatedCostUsd", "estimated_cost_usd"], 0);
+  const violations = asStrArray(evalRaw.violations);
+
+  const defaultFeasible =
+    hydraulics.converged &&
+    hydraulics.certificate.certified &&
+    stress.converged &&
+    stress.pass &&
+    clearance.collisionCount === 0 &&
+    violations.length === 0 &&
+    hydraulics.pumps.every((p) => !p.cavitating);
+
+  const feasible = pickBool(evalRaw, ["feasible", "overallPass", "overall_pass"], defaultFeasible);
+
+  const report = typeof root.report === "string" ? root.report : undefined;
+  const importFormat = typeof root.format === "string" ? root.format : undefined;
+  const importWarnings = Array.isArray(root.warnings) ? asStrArray(root.warnings) : undefined;
 
   return {
     network,
     evaluation: {
+      feasible,
+      overallPass: feasible,
       hydraulics,
       stress,
-      overallPass: asBool(
-        evalRaw.overallPass ?? evalRaw.feasible,
-        hydraulics.converged &&
-          hydraulics.certificate.certified &&
-          stress.pass &&
-          stress.certificate.certified &&
-          hydraulics.pumps.every((p) => !p.cavitating),
-      ),
+      clearance,
+      longSpanEdges,
+      maxVelocityMS,
+      minPressurePa: Number.isFinite(minPressurePa) ? minPressurePa : 0,
+      estimatedCostUsd,
+      violations,
     },
+    ...(report !== undefined ? { report } : {}),
+    ...(importFormat !== undefined ? { importFormat } : {}),
+    ...(importWarnings && importWarnings.length > 0 ? { importWarnings } : {}),
   };
 }
 
 /**
- * Built-in `pump-to-vessel` sample dataset so the viewer renders immediately out-of-the-box.
- * DN150 Sch 40 ASTM A106 Gr. B hot-water transfer line (150 C, 15 bar g) with an elevated
- * pipe-rack U-loop routed around two structural/equipment obstacle envelopes.
+ * Built-in `pump-to-vessel` static preview fallback bundle when WASM is unavailable.
  */
 export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
   network: {
@@ -873,9 +1218,22 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
     ],
   },
   evaluation: {
+    feasible: true,
     overallPass: true,
+    clearance: {
+      collisionCount: 0,
+      minClearanceM: 0.72,
+      collidingEdges: [],
+    },
+    longSpanEdges: [],
+    maxVelocityMS: 2.85,
+    minPressurePa: 560_270,
+    estimatedCostUsd: 8940,
+    violations: [],
     hydraulics: {
       converged: true,
+      iterations: 7,
+      warnings: [],
       nodes: [
         { nodeId: 1, totalHeadM: 64.0, pressurePa: 562_250, demandM3S: -0.0532 },
         { nodeId: 2, totalHeadM: 63.78, pressurePa: 560_270, demandM3S: 0.0 },
@@ -891,7 +1249,7 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
       ],
       edges: [
         { edgeId: 1, flowM3S: 0.0532, velocityMS: 1.65, headLossM: 0.22, reynolds: 1.68e6, frictionFactor: 0.0147 },
-        { edgeId: 2, flowM3S: 0.0532, velocityMS: 2.85, headLossM: -46.64, reynolds: 2.21e6 },
+        { edgeId: 2, flowM3S: 0.0532, velocityMS: 2.85, headLossM: -46.64, reynolds: 2.21e6, npshAvailableM: 9.39, npshMarginM: 5.99 },
         { edgeId: 3, flowM3S: 0.0532, velocityMS: 2.85, headLossM: 1.38, reynolds: 2.21e6 },
         { edgeId: 4, flowM3S: 0.0532, velocityMS: 2.85, headLossM: 0.88, reynolds: 2.21e6, frictionFactor: 0.0155 },
         { edgeId: 5, flowM3S: 0.0532, velocityMS: 2.85, headLossM: 0.68, reynolds: 2.21e6, frictionFactor: 0.0155 },
@@ -916,36 +1274,50 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
         certified: true,
         maxMassResidual: 1.39e-14,
         maxEnergyResidual: 4.26e-12,
-        tolMass: 1e-9,
-        tolEnergy: 1e-7,
+        globalMassBalanceErrorM3S: 2.1e-15,
+        solverBackend: "static_preview",
+        tolMass: 1e-8,
+        tolEnergy: 1e-6,
         iterations: 7,
         leanTheorem: "PipingVerify.cert_sound_mass_and_energy",
       },
     },
     stress: {
       conditionId: "OPE1",
+      converged: true,
       pass: true,
+      maxSlRatio: 0.38,
+      maxSeRatio: 0.78,
       maxRatio: 0.78,
+      maxDisplacementM: 0.014,
+      usedNonlinearContact: true,
+      warnings: [],
       elements: [
-        { edgeId: 1, label: "L-101 Suction", slMpa: 28.4, shMpa: 138, seMpa: 34.2, saMpa: 207, sustainedRatio: 0.21, expansionRatio: 0.17, governingRatio: 0.21, pass: true },
-        { edgeId: 2, label: "P-101 Pump", slMpa: 31.0, shMpa: 138, seMpa: 41.5, saMpa: 207, sustainedRatio: 0.22, expansionRatio: 0.20, governingRatio: 0.22, pass: true },
-        { edgeId: 3, label: "XV-101 Valve", slMpa: 36.8, shMpa: 138, seMpa: 64.0, saMpa: 207, sustainedRatio: 0.27, expansionRatio: 0.31, governingRatio: 0.31, pass: true },
-        { edgeId: 4, label: "L-102 Riser", slMpa: 48.2, shMpa: 138, seMpa: 132.4, saMpa: 207, sustainedRatio: 0.35, expansionRatio: 0.64, governingRatio: 0.64, pass: true },
-        { edgeId: 5, label: "L-103 Header W", slMpa: 44.5, shMpa: 138, seMpa: 118.0, saMpa: 207, sustainedRatio: 0.32, expansionRatio: 0.57, governingRatio: 0.57, pass: true },
-        { edgeId: 6, label: "L-104 Loop Leg W", slMpa: 46.1, shMpa: 138, seMpa: 161.5, saMpa: 207, sustainedRatio: 0.33, expansionRatio: 0.78, governingRatio: 0.78, pass: true },
-        { edgeId: 7, label: "L-105 Loop Crown", slMpa: 42.0, shMpa: 138, seMpa: 109.7, saMpa: 207, sustainedRatio: 0.30, expansionRatio: 0.53, governingRatio: 0.53, pass: true },
-        { edgeId: 8, label: "L-106 Loop Leg E", slMpa: 45.8, shMpa: 138, seMpa: 155.3, saMpa: 207, sustainedRatio: 0.33, expansionRatio: 0.75, governingRatio: 0.75, pass: true },
-        { edgeId: 9, label: "L-107 Header E", slMpa: 41.2, shMpa: 138, seMpa: 91.1, saMpa: 207, sustainedRatio: 0.30, expansionRatio: 0.44, governingRatio: 0.44, pass: true },
-        { edgeId: 10, label: "L-108 Vessel Drop", slMpa: 52.6, shMpa: 138, seMpa: 147.0, saMpa: 207, sustainedRatio: 0.38, expansionRatio: 0.71, governingRatio: 0.71, pass: true },
+        { edgeId: 1, label: "L-101 Suction", slMpa: 28.4, shMpa: 138, seMpa: 34.2, saMpa: 207, sustainedRatio: 0.21, expansionRatio: 0.17, governingRatio: 0.21, pressureThicknessOk: true, flexibilityFactorK: 1.0, sifInPlane: 1.0, sifOutPlane: 1.0, pass: true },
+        { edgeId: 2, label: "P-101 Pump", slMpa: 31.0, shMpa: 138, seMpa: 41.5, saMpa: 207, sustainedRatio: 0.22, expansionRatio: 0.20, governingRatio: 0.22, pressureThicknessOk: true, flexibilityFactorK: 1.0, sifInPlane: 1.0, sifOutPlane: 1.0, pass: true },
+        { edgeId: 3, label: "XV-101 Valve", slMpa: 36.8, shMpa: 138, seMpa: 64.0, saMpa: 207, sustainedRatio: 0.27, expansionRatio: 0.31, governingRatio: 0.31, pressureThicknessOk: true, flexibilityFactorK: 1.0, sifInPlane: 1.0, sifOutPlane: 1.0, pass: true },
+        { edgeId: 4, label: "L-102 Riser", slMpa: 48.2, shMpa: 138, seMpa: 132.4, saMpa: 207, sustainedRatio: 0.35, expansionRatio: 0.64, governingRatio: 0.64, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+        { edgeId: 5, label: "L-103 Header W", slMpa: 44.5, shMpa: 138, seMpa: 118.0, saMpa: 207, sustainedRatio: 0.32, expansionRatio: 0.57, governingRatio: 0.57, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+        { edgeId: 6, label: "L-104 Loop Leg W", slMpa: 46.1, shMpa: 138, seMpa: 161.5, saMpa: 207, sustainedRatio: 0.33, expansionRatio: 0.78, governingRatio: 0.78, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+        { edgeId: 7, label: "L-105 Loop Crown", slMpa: 42.0, shMpa: 138, seMpa: 109.7, saMpa: 207, sustainedRatio: 0.30, expansionRatio: 0.53, governingRatio: 0.53, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+        { edgeId: 8, label: "L-106 Loop Leg E", slMpa: 45.8, shMpa: 138, seMpa: 155.3, saMpa: 207, sustainedRatio: 0.33, expansionRatio: 0.75, governingRatio: 0.75, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+        { edgeId: 9, label: "L-107 Header E", slMpa: 41.2, shMpa: 138, seMpa: 91.1, saMpa: 207, sustainedRatio: 0.30, expansionRatio: 0.44, governingRatio: 0.44, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+        { edgeId: 10, label: "L-108 Vessel Drop", slMpa: 52.6, shMpa: 138, seMpa: 147.0, saMpa: 207, sustainedRatio: 0.38, expansionRatio: 0.71, governingRatio: 0.71, pressureThicknessOk: true, flexibilityFactorK: 5.91, sifInPlane: 2.34, sifOutPlane: 1.95, pass: true },
+      ],
+      reactions: [
+        { nodeId: 1, susForceKn: [0.2, 0.0, 2.4], susMomentKnm: [0.0, 0.8, 0.0], opeForceKn: [-4.1, 1.2, 2.6], opeMomentKnm: [0.4, 2.1, -1.1], reactionModulusRatio: 0.961 },
+        { nodeId: 3, susForceKn: [-0.2, 0.0, 3.1], susMomentKnm: [0.0, -0.5, 0.0], opeForceKn: [5.4, -1.6, 3.4], opeMomentKnm: [-0.5, -1.9, 1.8], reactionModulusRatio: 0.961 },
+        { nodeId: 11, susForceKn: [0.0, 0.0, 2.9], susMomentKnm: [0.0, 0.6, 0.0], opeForceKn: [-1.3, 0.4, 3.1], opeMomentKnm: [0.2, 1.5, -0.7], reactionModulusRatio: 0.961 },
       ],
       certificate: {
         certified: true,
-        residualNorm: 2.74e-12,
-        coercivityAlpha: 148.5,
-        errorBound: 1.85e-14,
-        relativeErrorBound: 6.1e-12,
+        linearCertified: true,
+        absDispBoundM: 1.85e-14,
+        relDispBound: 6.1e-12,
+        note: "Static preview bundle (enable WASM for live solving).",
         leanTheorem: "Certify.certified_error_bound / PipingVerify.linear_error_bound",
       },
     },
   },
+  report: "# Static Preview\n\nBuild the Rust WASM module (`npm run build:wasm`) to generate live Markdown engineering calculation reports.",
 };

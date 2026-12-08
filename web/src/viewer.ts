@@ -57,7 +57,6 @@ export function velocityColor(v: number): string {
 export function headColor(head: number, minHead: number, maxHead: number): string {
   const span = Math.max(maxHead - minHead, 1e-6);
   const t = Math.max(0, Math.min(1, (head - minHead) / span));
-  // Smooth deep-blue -> cyan -> emerald -> amber ramp
   const stops: [number, number, number][] = [
     [37, 99, 235],
     [6, 182, 212],
@@ -112,6 +111,16 @@ function el<K extends keyof SVGElementTagNameMap>(
   return node;
 }
 
+function niceGridStep(span: number): number {
+  const raw = Math.max(span / 8, 0.5);
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const norm = raw / mag;
+  if (norm <= 1.5) return 1 * mag;
+  if (norm <= 3.5) return 2 * mag;
+  if (norm <= 7.5) return 5 * mag;
+  return 10 * mag;
+}
+
 export class IsometricPipeViewer {
   private readonly svg: SVGSVGElement;
   private readonly stage: HTMLElement;
@@ -126,6 +135,7 @@ export class IsometricPipeViewer {
   private center: Vec3 = [0, 0, 0];
   private scale = 30;
   private minZ = 0;
+  private spanXY = 20;
 
   private dragging = false;
   private dragMode: "orbit" | "pan" = "orbit";
@@ -145,10 +155,14 @@ export class IsometricPipeViewer {
     this.bindInteractions();
   }
 
-  public setBundle(bundle: PipingBundle): void {
+  public setBundle(bundle: PipingBundle, preserveCamera = false): void {
     this.bundle = bundle;
-    this.computeBounds();
-    this.resetView();
+    if (!preserveCamera) {
+      this.computeBounds();
+      this.resetView();
+    } else {
+      this.render();
+    }
   }
 
   public setColorMode(mode: ColorMode): void {
@@ -159,6 +173,11 @@ export class IsometricPipeViewer {
   public setSelection(target: SelectionTarget): void {
     this.selection = target;
     this.render();
+  }
+
+  public fitAndResetView(): void {
+    this.computeBounds();
+    this.resetView();
   }
 
   public resetView(): void {
@@ -208,13 +227,15 @@ export class IsometricPipeViewer {
       this.center = [0, 0, 0];
       this.scale = 30;
       this.minZ = 0;
+      this.spanXY = 20;
       return;
     }
 
     this.center = [(minX + maxX) / 2, (minY + maxY) / 2, (minZ + maxZ) / 2];
     this.minZ = Math.min(minZ, 0);
+    this.spanXY = Math.max(maxX - minX, maxY - minY, 6);
     const diag = Math.hypot(maxX - minX, maxY - minY, maxZ - minZ);
-    this.scale = diag > 1e-6 ? 560 / diag : 36;
+    this.scale = diag > 1e-6 ? 540 / diag : 36;
   }
 
   private project(p: Vec3): Projected {
@@ -227,7 +248,6 @@ export class IsometricPipeViewer {
     const cosP = Math.cos(this.camera.pitch);
     const sinP = Math.sin(this.camera.pitch);
 
-    // Rotate around Z (yaw), then tilt by pitch (Z-up piping coordinates)
     const rx = cx * cosY - cy * sinY;
     const ry = cx * sinY + cy * cosY;
     const rz = cz;
@@ -284,12 +304,19 @@ export class IsometricPipeViewer {
     this.stage.addEventListener("pointerup", endDrag);
     this.stage.addEventListener("pointercancel", endDrag);
 
+    this.svg.addEventListener("click", (ev) => {
+      if (this.dragDistance > 4) return;
+      if (ev.target === this.svg) {
+        this.callbacks.onSelect(null);
+      }
+    });
+
     this.stage.addEventListener(
       "wheel",
       (ev) => {
         ev.preventDefault();
         const factor = ev.deltaY < 0 ? 1.1 : 1 / 1.1;
-        this.camera.zoom = Math.max(0.35, Math.min(4.5, this.camera.zoom * factor));
+        this.camera.zoom = Math.max(0.25, Math.min(6.0, this.camera.zoom * factor));
         this.render();
       },
       { passive: false },
@@ -298,8 +325,8 @@ export class IsometricPipeViewer {
 
   private showTooltip(ev: MouseEvent, title: string, rows: [string, string][]): void {
     const rect = this.stage.getBoundingClientRect();
-    const x = Math.min(rect.width - 230, Math.max(12, ev.clientX - rect.left + 14));
-    const y = Math.min(rect.height - 130, Math.max(12, ev.clientY - rect.top + 14));
+    const x = Math.min(rect.width - 250, Math.max(12, ev.clientX - rect.left + 14));
+    const y = Math.min(rect.height - 150, Math.max(12, ev.clientY - rect.top + 14));
     this.tooltip.style.left = `${x}px`;
     this.tooltip.style.top = `${y}px`;
     this.tooltip.innerHTML =
@@ -332,19 +359,18 @@ export class IsometricPipeViewer {
     const stressMap = new Map<number, ElementStressResult>(
       evaluation.stress.elements.map((s) => [s.edgeId, s]),
     );
+    const collidingIds = new Set<number>(evaluation.clearance.collidingEdges.map(([id]) => id));
     const [minHead, maxHead] = this.getHeadRange();
+    const compactLabels = network.nodes.length > 24;
 
-    // 1. Subtle ground reference grid at Z = minZ
     this.renderGroundGrid();
 
-    // 2. Collect depth-sorted drawables (obstacles, pipes, nodes)
     interface Drawable {
       depth: number;
       draw: () => SVGElement;
     }
     const drawables: Drawable[] = [];
 
-    // Obstacle boxes
     for (const obs of network.obstacles) {
       const center: Vec3 = [
         (obs.min[0] + obs.max[0]) / 2,
@@ -358,7 +384,6 @@ export class IsometricPipeViewer {
       });
     }
 
-    // Pipe / pump / valve edges
     for (const edge of network.edges) {
       const a = nodeMap.get(edge.from);
       const b = nodeMap.get(edge.to);
@@ -381,21 +406,29 @@ export class IsometricPipeViewer {
 
       drawables.push({
         depth,
-        draw: () => this.buildEdgeGroup(edge, pa, pb, color, hEdge, sEdge, midHead),
+        draw: () =>
+          this.buildEdgeGroup(
+            edge,
+            pa,
+            pb,
+            color,
+            hEdge,
+            sEdge,
+            midHead,
+            collidingIds.has(edge.id),
+          ),
       });
     }
 
-    // Nodes (reservoirs, tanks, junctions, supports)
     for (const node of network.nodes) {
       const pn = this.project(node.position);
       const hNode = hydNodeMap.get(node.id);
       drawables.push({
         depth: pn.depth + 0.08,
-        draw: () => this.buildNodeGroup(node, pn, hNode),
+        draw: () => this.buildNodeGroup(node, pn, hNode, compactLabels),
       });
     }
 
-    // Painter's algorithm: far -> near (larger depth is further behind in our projection)
     drawables.sort((u, v) => v.depth - u.depth);
     const scene = el("g");
     for (const item of drawables) {
@@ -403,18 +436,19 @@ export class IsometricPipeViewer {
     }
     this.svg.appendChild(scene);
 
-    // 3. Axes triad gizmo in top-right of SVG
     this.renderAxesGizmo();
   }
 
   private renderGroundGrid(): void {
     const gridGroup = el("g", { opacity: "0.35" });
-    const halfSpan = 12;
-    const step = 3;
+    const step = niceGridStep(this.spanXY);
+    const halfCells = 5;
+    const halfSpan = step * halfCells;
     const cx = Math.round(this.center[0] / step) * step;
     const cy = Math.round(this.center[1] / step) * step;
 
-    for (let dx = -halfSpan; dx <= halfSpan; dx += step) {
+    for (let i = -halfCells; i <= halfCells; i++) {
+      const dx = i * step;
       const p1 = this.project([cx + dx, cy - halfSpan, this.minZ]);
       const p2 = this.project([cx + dx, cy + halfSpan, this.minZ]);
       gridGroup.appendChild(
@@ -428,7 +462,8 @@ export class IsometricPipeViewer {
         }),
       );
     }
-    for (let dy = -halfSpan; dy <= halfSpan; dy += step) {
+    for (let j = -halfCells; j <= halfCells; j++) {
+      const dy = j * step;
       const p1 = this.project([cx - halfSpan, cy + dy, this.minZ]);
       const p2 = this.project([cx + halfSpan, cy + dy, this.minZ]);
       gridGroup.appendChild(
@@ -483,9 +518,9 @@ export class IsometricPipeViewer {
       g.appendChild(
         el("polygon", {
           points,
-          fill: isSel ? "rgba(244, 114, 182, 0.24)" : "rgba(148, 163, 184, 0.12)",
+          fill: isSel ? "rgba(244, 114, 182, 0.24)" : "rgba(148, 163, 184, 0.13)",
           stroke: isSel ? "#f472b6" : "rgba(148, 163, 184, 0.45)",
-          "stroke-width": isSel ? 1.6 : 1,
+          "stroke-width": isSel ? 1.8 : 1,
           "stroke-dasharray": "4 3",
         }),
       );
@@ -529,13 +564,29 @@ export class IsometricPipeViewer {
     hEdge: EdgeHydraulicResult | undefined,
     sEdge: ElementStressResult | undefined,
     midHead: number,
+    isColliding: boolean,
   ): SVGGElement {
     const g = el("g", { style: "cursor:pointer" });
     const isSel = this.selection?.kind === "edge" && this.selection.id === edge.id;
     const dn = edge.kind.dn;
-    const baseWidth = Math.max(4.5, Math.min(11, 3 + dn / 45));
+    const baseWidth = Math.max(4.2, Math.min(11.5, 3 + dn / 45));
 
-    // Selection halo
+    if (isColliding) {
+      g.appendChild(
+        el("line", {
+          x1: pa.x.toFixed(1),
+          y1: pa.y.toFixed(1),
+          x2: pb.x.toFixed(1),
+          y2: pb.y.toFixed(1),
+          stroke: "#fb7185",
+          "stroke-opacity": 0.75,
+          "stroke-width": baseWidth + 8,
+          "stroke-dasharray": "6 4",
+          "stroke-linecap": "round",
+        }),
+      );
+    }
+
     if (isSel) {
       g.appendChild(
         el("line", {
@@ -544,14 +595,13 @@ export class IsometricPipeViewer {
           x2: pb.x.toFixed(1),
           y2: pb.y.toFixed(1),
           stroke: "#ffffff",
-          "stroke-opacity": 0.45,
-          "stroke-width": baseWidth + 6,
+          "stroke-opacity": 0.55,
+          "stroke-width": baseWidth + 6.5,
           "stroke-linecap": "round",
         }),
       );
     }
 
-    // Dark pipe casing outline for high contrast
     g.appendChild(
       el("line", {
         x1: pa.x.toFixed(1),
@@ -564,7 +614,6 @@ export class IsometricPipeViewer {
       }),
     );
 
-    // Main color-coded pipe stroke
     g.appendChild(
       el("line", {
         x1: pa.x.toFixed(1),
@@ -577,7 +626,6 @@ export class IsometricPipeViewer {
       }),
     );
 
-    // Subtle specular centerline highlight
     g.appendChild(
       el("line", {
         x1: pa.x.toFixed(1),
@@ -597,8 +645,7 @@ export class IsometricPipeViewer {
     const dy = pb.y - pa.y;
     const len = Math.hypot(dx, dy);
 
-    // Flow direction arrow on standard pipe runs
-    if (edge.kind.kind === "pipe" && len > 28) {
+    if (edge.kind.kind === "pipe" && len > 28 && Math.abs(hEdge?.flowM3S ?? 0) > 1e-8) {
       const sign = (hEdge?.flowM3S ?? 1) >= 0 ? 1 : -1;
       const ux = (dx / len) * sign;
       const uy = (dy / len) * sign;
@@ -618,7 +665,6 @@ export class IsometricPipeViewer {
       );
     }
 
-    // Pump symbol
     if (edge.kind.kind === "pump") {
       g.appendChild(
         el("circle", {
@@ -649,7 +695,6 @@ export class IsometricPipeViewer {
       g.appendChild(lbl);
     }
 
-    // Valve bowtie symbol
     if (edge.kind.kind === "valve") {
       const pts = `${(mx - 8).toFixed(1)},${(my - 6).toFixed(1)} ${(mx - 8).toFixed(1)},${(my + 6).toFixed(1)} ${(mx + 8).toFixed(1)},${(my - 6).toFixed(1)} ${(mx + 8).toFixed(1)},${(my + 6).toFixed(1)}`;
       g.appendChild(
@@ -682,7 +727,6 @@ export class IsometricPipeViewer {
       );
     }
 
-    // Invisible wide hit target for easy clicking
     g.appendChild(
       el("line", {
         x1: pa.x.toFixed(1),
@@ -701,13 +745,19 @@ export class IsometricPipeViewer {
       const ratio = sEdge ? `${(sEdge.governingRatio * 100).toFixed(1)}%` : "—";
       const sl = sEdge ? `${sEdge.slMpa.toFixed(1)} MPa` : "—";
       const se = sEdge ? `${sEdge.seMpa.toFixed(1)} MPa` : "—";
-      this.showTooltip(ev, `${edge.name ?? `Edge #${edge.id}`} (${edge.kind.kind.toUpperCase()})`, [
+      const kSif = sEdge
+        ? `k=${sEdge.flexibilityFactorK.toFixed(2)} · i=${sEdge.sifInPlane.toFixed(2)}/${sEdge.sifOutPlane.toFixed(2)}`
+        : "—";
+      const rows: [string, string][] = [
         ["Size", `DN${edge.kind.dn} Sch ${edge.kind.schedule}`],
         ["Flow / Vel", `${qM3h} m³/h · ${vel}`],
         ["Δh / Mid Head", `${dh} · ${midHead.toFixed(1)} m`],
         ["B31.3 SL / SE", `${sl} / ${se}`],
+        ["B31J k / SIF", kSif],
         ["Stress Ratio", ratio],
-      ]);
+      ];
+      if (isColliding) rows.push(["Clearance", "COLLISION DETECTED"]);
+      this.showTooltip(ev, `${edge.name ?? `Edge #${edge.id}`} (${edge.kind.kind.toUpperCase()})`, rows);
     });
     g.addEventListener("mouseleave", () => this.hideTooltip());
     g.addEventListener("click", (ev) => {
@@ -723,14 +773,13 @@ export class IsometricPipeViewer {
     node: PipingNode,
     pn: Projected,
     hNode: NodeHydraulicResult | undefined,
+    compactLabels: boolean,
   ): SVGGElement {
     const g = el("g", { style: "cursor:pointer" });
     const isSel = this.selection?.kind === "node" && this.selection.id === node.id;
 
-    // Support glyph underneath node
     this.appendSupportGlyph(g, node, pn);
 
-    // Reservoir / Tank vessel icon
     if (node.hydraulic.kind === "reservoir" || node.hydraulic.kind === "tank") {
       g.appendChild(
         el("rect", {
@@ -768,23 +817,25 @@ export class IsometricPipeViewer {
       );
     }
 
-    // Node tag
+    const showFullLabel =
+      !compactLabels || isSel || node.hydraulic.kind !== "junction" || node.support.kind === "anchor";
     const tag = el("text", {
       x: (pn.x + 9).toFixed(1),
       y: (pn.y - 7).toFixed(1),
       fill: isSel ? "#ffffff" : "#cbd5e1",
-      "font-size": 10,
+      "font-size": compactLabels && !isSel ? 9 : 10,
       "font-weight": isSel ? 700 : 500,
       "font-family": "ui-monospace, monospace",
     });
-    tag.textContent = node.name ? `N${node.id} ${node.name}` : `N${node.id}`;
+    tag.textContent =
+      showFullLabel && node.name ? `N${node.id} ${node.name}` : `N${node.id}`;
     g.appendChild(tag);
 
     g.addEventListener("mousemove", (ev) => {
       const head = hNode ? `${hNode.totalHeadM.toFixed(2)} m` : "—";
       const press = hNode ? `${(hNode.pressurePa / 1e5).toFixed(2)} bar g` : "—";
       this.showTooltip(ev, `Node N${node.id}${node.name ? ` — ${node.name}` : ""}`, [
-        ["Coords", `(${node.position.map((c) => c.toFixed(1)).join(", ")}) m`],
+        ["Coords", `(${node.position.map((c) => c.toFixed(2)).join(", ")}) m`],
         ["Hydraulic", node.hydraulic.kind],
         ["Support", node.support.kind],
         ["Head / P", `${head} · ${press}`],
@@ -809,7 +860,7 @@ export class IsometricPipeViewer {
         el("polygon", {
           points: `${pn.x.toFixed(1)},${(pn.y + 5).toFixed(1)} ${(pn.x - 8).toFixed(1)},${(pn.y + 18).toFixed(1)} ${(pn.x + 8).toFixed(1)},${(pn.y + 18).toFixed(1)}`,
           fill: "#ef4444",
-          "fill-opacity": 0.75,
+          "fill-opacity": 0.78,
           stroke: "#fca5a5",
           "stroke-width": 1.2,
         }),
