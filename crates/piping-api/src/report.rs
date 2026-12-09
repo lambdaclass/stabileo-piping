@@ -1028,14 +1028,19 @@ mod tests {
     use crate::examples::pump_to_vessel_example;
     use piping_optimize::{evaluate_coupled, CoupledConstraints};
 
-    /// `pump-to-vessel` made feasible: API 610 only reported, and the two long runs rested.
+    /// Feasible report fixture with cooler operation and linearized rests on the long runs.
     fn feasible_eval() -> (PipingNetwork, CoupledEvaluation) {
         let mut net = pump_to_vessel_example();
+        net.conditions[0].temperature_c = 110.0;
         for node in net.nodes.iter_mut().filter(|n| n.id == 13 || n.id == 16) {
             node.support = SupportKind::Rest { friction: 0.3 };
         }
         let constraints = CoupledConstraints {
             enforce_api610: false,
+            stress_options: Some(piping_stress::StressOptions {
+                use_nonlinear_contact: false,
+                ..Default::default()
+            }),
             ..CoupledConstraints::default()
         };
         let eval = evaluate_coupled(&net, &constraints).expect("coupled evaluation");

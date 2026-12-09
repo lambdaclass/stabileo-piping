@@ -416,6 +416,81 @@ fn network_pressure_check_does_not_pass_external_or_thick_wall_pressure() {
     assert!(!solve(&net).edges[0].pressure_thickness_ok);
 }
 
+#[test]
+fn bend_displacement_stress_uses_out_of_plane_sif_on_the_nominal_wall() {
+    let radius = 0.18;
+    let incoming_length = 0.24;
+    let mut net = l_network(1, Some(radius));
+    net.nodes[1].position[0] = incoming_length;
+    net.nodes[2].position[0] = incoming_length;
+    net.conditions[0].temperature_c = INSTALL_C;
+    net.nodes[2].imposed_displacement_m = Some([0.0, 0.0, 0.01]);
+    let opts = StressOptions { corrosion_allowance_m: 0.001, ..Default::default() };
+    let result = solve_stress(&net, &opts).unwrap();
+    let bend = &result.edges[0];
+    assert!(bend.sif_in_plane > bend.sif_out_plane);
+    let a = reaction(&result, 1);
+    let fz = a.ope_force_kn[2] - a.sus_force_kn[2];
+    let mx = a.ope_moment_knm[0] - a.sus_moment_knm[0];
+    let my = a.ope_moment_knm[1] - a.sus_moment_knm[1];
+    let sec = section();
+    let cut_moments = |x, y| [mx - y * fz, my + x * fz];
+    let straight = my.abs().max(cut_moments(incoming_length - radius, 0.0)[1].abs()).hypot(mx);
+    let mut expected: f64 = 0.0;
+    let step = FRAC_PI_2 / ENGINE_BEND_CHORDS as f64;
+    for i in 0..ENGINE_BEND_CHORDS {
+        let mid = (i as f64 + 0.5) * step;
+        for angle in [i as f64 * step, (i + 1) as f64 * step] {
+            let [mx, my] = cut_moments(incoming_length - radius * (1.0 - angle.sin()), radius * (1.0 - angle.cos()));
+            let mo = -mid.sin() * mx + mid.cos() * my;
+            let mt = mid.cos() * mx + mid.sin() * my;
+            expected = expected.max((bend.sif_out_plane * mo).hypot(mt));
+        }
+    }
+    assert!(expected > straight, "the bend governs: {expected} vs {straight}");
+    check("bend S_E per B31.3 eqs. (17) and (18)", bend.se_mpa, expected / (sec.z_m3 * 1000.0));
+    assert!(result.certificate.max_ratio_upper_bound.unwrap() >= result.max_ratio);
+
+    // Rotate the entire pipe and the imposed displacement about X. The fitting's
+    // in-plane bending axis is now oblique to the solver's default local axes.
+    let (sin, cos) = 0.5_f64.sin_cos();
+    let rotate = |[x, y, z]: [f64; 3]| [x, cos * y - sin * z, sin * y + cos * z];
+    for node in &mut net.nodes {
+        node.position = rotate(node.position);
+        node.imposed_displacement_m = node.imposed_displacement_m.map(rotate);
+    }
+    let tilted = solve_stress(&net, &opts).unwrap();
+    check("tilted bend S_E [MPa]", tilted.edges[0].se_mpa, bend.se_mpa);
+}
+
+#[test]
+fn tee_branch_displacement_stress_uses_directional_bending_and_axial_sifs() {
+    use piping_stress::tees::{branch_factors, BranchGeometry, BranchType, PipeDims};
+
+    let mut net = network("tee with branch displacement", vec![
+        [-2.5, 0.0, 0.0], [0.0, 0.0, 0.0], [2.5, 0.0, 0.0], [0.0, 3.0, 0.0],
+    ], true);
+    net.nodes[2].support = SupportKind::Anchor;
+    net.edges[2].from = 2;
+    net.nodes[3].imposed_displacement_m = Some([0.002, 0.003, 0.004]);
+    let result = solve(&net);
+    let branch = &result.edges[2];
+    assert!(branch.sif_out_plane > branch.sif_in_plane);
+
+    let a = reaction(&result, 4);
+    let [fx, fy, fz] = std::array::from_fn(|i| a.ope_force_kn[i] - a.sus_force_kn[i]);
+    let [mx, my, mz] = std::array::from_fn(|i| a.ope_moment_knm[i] - a.sus_moment_knm[i]);
+    let sec = section();
+    let dims = PipeDims { od: sec.od_m, wall: sec.wall_m };
+    let i_t = branch_factors(BranchType::FabricatedTee, dims, dims, BranchGeometry::default(), 0)
+        .unwrap().branch.i_t;
+    let sa = branch.sif_out_plane * fy.abs() / sec.area_m2;
+    let sb = (branch.sif_in_plane * (mz - 3.0 * fx))
+        .hypot(branch.sif_out_plane * (mx + 3.0 * fz)) / sec.z_m3;
+    let expected = (sa + sb).hypot(i_t * my / sec.z_m3) / 1000.0;
+    check("tee branch S_E per B31.3 eqs. (17) and (18)", branch.se_mpa, expected);
+}
+
 const L_QUANTITIES: [&str; 5] = [
     "B Fx [kN]",
     "B Fy [kN]",

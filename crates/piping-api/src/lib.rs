@@ -561,14 +561,13 @@ mod tests {
     }
 
     #[test]
-    fn solve_coupled_pump_to_vessel_meets_b31_3_but_fails_api610() {
+    fn solve_coupled_pump_to_vessel_reports_stress_nozzle_and_span_failures() {
         let net = pump_to_vessel_example();
         let cmd = json!({ "command": "solveCoupled", "network": net }).to_string();
         let data = parse_ok_response(&execute_json(&cmd));
 
         // The suction header runs straight between two pumps tied to anchored discharges,
-        // so its thermal growth loads both pump nozzles far past API 610. B31.3 alone passes;
-        // the coupled verdict must not.
+        // so its thermal growth exceeds both the pump nozzle and piping stress allowables.
         assert_eq!(
             data.get("feasible").and_then(Value::as_bool),
             Some(false),
@@ -582,15 +581,16 @@ mod tests {
             .collect();
         assert_eq!(api610.len(), 2, "both pumps fail API 610: {issues:?}");
         assert!(api610.iter().all(|i| i["edgeId"].is_u64()));
-        // The other failure is the B31.1 span between supports: RACK_MID → RACK_TURN (free
+        // The B31.1 span check also fails. RACK_MID → RACK_TURN (free
         // corner) → EXP_MID is 7.0 m and EXP_MID → riser (free) → SEP_INLET is 6.5 m of
         // horizontal pipe, against 5.2 m suggested for DN150 water.
         let others: Vec<_> = issues
             .iter()
             .filter(|i| i["severity"] == "fail" && i["source"] != "api610")
             .collect();
-        assert_eq!(others.len(), 1, "{issues:?}");
-        assert_eq!(others[0]["source"], "supports");
+        assert_eq!(others.len(), 2, "{issues:?}");
+        assert!(others.iter().any(|i| i["source"] == "stress"));
+        assert!(others.iter().any(|i| i["source"] == "supports"));
         assert_eq!(data["longSpanEdges"], json!([13, 14, 15, 16, 17]));
         assert_eq!(
             data.pointer("/hydraulics/certificate/certified")
@@ -598,11 +598,9 @@ mod tests {
             Some(true),
             "hydraulic certificate must pass"
         );
-        // The pipe stresses meet B31.3, but the stress verdict includes the API 610 nozzle
-        // loads, so it does not pass.
         assert!(
-            data.pointer("/stress/maxRatio").and_then(Value::as_f64).unwrap() <= 1.0,
-            "ASME B31.3 pipe stresses must be within the allowables"
+            data.pointer("/stress/maxRatio").and_then(Value::as_f64).unwrap() > 1.0,
+            "the B31.3 displacement stress range exceeds its allowable"
         );
         assert_eq!(
             data.pointer("/stress/passed").and_then(Value::as_bool),

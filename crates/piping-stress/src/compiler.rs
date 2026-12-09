@@ -20,8 +20,8 @@ use piping_ir::{
 
 use crate::b31j::b31j_bend_factors;
 use crate::tees::{
-    fittings_of, junction_sifs, pipe_junctions, tee_branch_fittings, FittingPipe, FittingSpec,
-    Junction, PipeLeg,
+    cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions, tee_branch_fittings,
+    FittingPipe, FittingSpec, Junction, PipeLeg,
 };
 use crate::StressOptions;
 
@@ -68,6 +68,10 @@ pub(crate) struct CompiledElementMeta {
     pub i_in_end: f64,
     pub i_out_end: f64,
     pub i_t_end: f64,
+    pub is_bend: bool,
+    /// Local (y, z) components of the normal to the fitting's bend plane, at each end.
+    pub in_plane_start: Option<[f64; 2]>,
+    pub in_plane_end: Option<[f64; 2]>,
 }
 
 /// Per-edge mechanical metadata in original `net.edges` order.
@@ -134,6 +138,7 @@ struct AcceptedBend {
     k_flex: f64,
     i_in: f64,
     i_out: f64,
+    normal: Vec3,
 }
 
 /// Distance from the origin beyond which the frame model is built about the plan centre.
@@ -523,6 +528,7 @@ pub(crate) fn compile_network(
             k_flex,
             i_in,
             i_out,
+            normal: cross3(e_r, e_t),
         });
     }
 
@@ -573,12 +579,15 @@ pub(crate) fn compile_network(
     let mut push_element = |node_i: usize,
                             node_j: usize,
                             re: &EdgeResolved<'_>,
-                            flexibility_factor: Option<f64>,
-                            bend_radius_for_leg: Option<f64>,
-                            i_in: f64,
-                            i_out: f64| {
+                            bend: Option<&AcceptedBend>| {
         let elem_id = next_elem_id;
         next_elem_id += 1;
+        let (i_in, i_out) = bend.map_or((1.0, 1.0), |b| (b.i_in, b.i_out));
+        let in_plane = bend.map(|b| {
+            let ex = normalize3(sub3(node_coords[&node_j], node_coords[&node_i]));
+            let (ey, ez) = default_local_yz(ex);
+            [dot3(b.normal, ey), dot3(b.normal, ez)]
+        });
 
         solver_elements.insert(
             elem_id.to_string(),
@@ -601,11 +610,11 @@ pub(crate) fn compile_network(
                 roll_angle: None,
             },
         );
-        if let Some(k) = flexibility_factor {
-            elem_flexibility.push((elem_id, k));
+        if let Some(b) = bend {
+            elem_flexibility.push((elem_id, b.k_flex));
         }
 
-        if re.is_rigid && bend_radius_for_leg.is_none() {
+        if re.is_rigid && bend.is_none() {
             rigid_elem_ids.push(elem_id);
         }
 
@@ -617,7 +626,7 @@ pub(crate) fn compile_network(
             wall: Some(re.dims.wall_m),
             rolled: false,
             rigid: re.is_rigid,
-            bend_radius: bend_radius_for_leg,
+            bend_radius: bend.and(re.bend_radius_m),
         });
         elem_fitting_pipe.insert(
             elem_id,
@@ -694,6 +703,9 @@ pub(crate) fn compile_network(
             i_in_end: i_in,
             i_out_end: i_out,
             i_t_end: 1.0,
+            is_bend: bend.is_some(),
+            in_plane_start: in_plane,
+            in_plane_end: in_plane,
         });
     };
 
@@ -701,7 +713,7 @@ pub(crate) fn compile_network(
     for (idx, re) in resolved_edges.iter().enumerate() {
         let ni = override_from[idx].unwrap_or(re.edge.from);
         let nj = override_to[idx].unwrap_or(re.edge.to);
-        push_element(ni, nj, re, None, None, 1.0, 1.0);
+        push_element(ni, nj, re, None);
     }
 
     // 8-chord bend arcs with B31J flexibility_factor and SIFs.
@@ -712,10 +724,7 @@ pub(crate) fn compile_network(
                 bend.arc_node_ids[seg],
                 bend.arc_node_ids[seg + 1],
                 re,
-                Some(bend.k_flex),
-                re.bend_radius_m,
-                bend.i_in,
-                bend.i_out,
+                Some(bend),
             );
         }
     }
@@ -757,11 +766,13 @@ pub(crate) fn compile_network(
                         em.i_in_start = em.i_in_start.max(si.i_in);
                         em.i_out_start = em.i_out_start.max(si.i_out);
                         em.i_t_start = em.i_t_start.max(si.i_t);
+                        em.in_plane_start = si.in_plane.or(em.in_plane_start);
                     }
                     if let Some(sj) = end_sifs.j {
                         em.i_in_end = em.i_in_end.max(sj.i_in);
                         em.i_out_end = em.i_out_end.max(sj.i_out);
                         em.i_t_end = em.i_t_end.max(sj.i_t);
+                        em.in_plane_end = sj.in_plane.or(em.in_plane_end);
                     }
                     em.i_in = em.i_in_start.max(em.i_in_end);
                     em.i_out = em.i_out_start.max(em.i_out_end);

@@ -173,6 +173,53 @@ pub(crate) struct EdgeSection {
     thrust_kn: f64,
 }
 
+struct ExpansionSifs {
+    i_in: f64,
+    i_out: f64,
+    i_t: f64,
+    i_a: f64,
+    in_plane: Option<[f64; 2]>,
+}
+
+impl ExpansionSifs {
+    fn at_end(element: &CompiledElementMeta, start: bool) -> Self {
+        let (i_in, i_out, i_t, in_plane) = if start {
+            (
+                element.i_in_start,
+                element.i_out_start,
+                element.i_t_start,
+                element.in_plane_start,
+            )
+        } else {
+            (
+                element.i_in_end,
+                element.i_out_end,
+                element.i_t_end,
+                element.in_plane_end,
+            )
+        };
+        // Eq. (17): bends use unity for axial stress; other components use their out-of-plane SIF.
+        let i_a = if element.is_bend { 1.0 } else { i_out };
+        Self {
+            i_in,
+            i_out,
+            i_t,
+            i_a,
+            in_plane,
+        }
+    }
+
+    fn envelope(&self, other: &Self) -> Self {
+        Self {
+            i_in: self.i_in.max(other.i_in),
+            i_out: self.i_out.max(other.i_out),
+            i_t: self.i_t.max(other.i_t),
+            i_a: self.i_a.max(other.i_a),
+            in_plane: self.in_plane.or(other.in_plane),
+        }
+    }
+}
+
 impl EdgeSection {
     /// Sustained longitudinal stress S_L (MPa) from member end forces (kN, kN·m). Grows with
     /// each force magnitude, so magnitudes widened by a bound give an upper bound.
@@ -196,12 +243,24 @@ impl EdgeSection {
         (s_a + s_b).hypot(2.0 * s_t)
     }
 
-    /// Displacement stress range S_E (MPa) from the range of member end forces.
-    fn expansion(&self, dn: f64, dmt: f64, dmy: f64, dmz: f64, i_max: f64, i_t: f64) -> f64 {
-        let s_a = dn.abs() / self.a_nom / 1000.0;
-        let s_b = (i_max * dmy.hypot(dmz)) / self.z_nom / 1000.0;
-        let s_t = (i_t * dmt.abs()) / (2.0 * self.z_nom) / 1000.0;
-        (s_a + s_b).hypot(2.0 * s_t)
+    /// B31.3 eqs. (17) and (18), MPa. A nonzero `error` encloses each force range.
+    fn expansion(&self, [n, mt, my, mz]: [f64; 4], sif: &ExpansionSifs, error: [f64; 4]) -> f64 {
+        let (mi, mo) = match sif.in_plane {
+            Some([ny, nz]) => {
+                let len = ny.hypot(nz);
+                let (ny, nz) = (ny / len, nz / len);
+                (ny * my + nz * mz, -nz * my + ny * mz)
+            }
+            // Straight members and concentric reducers have equal bending SIFs.
+            None => (my, mz),
+        };
+        let s_a = sif.i_a * (n.abs() + error[0]) / self.a_nom;
+        // The rotation preserves the moment error norm; the largest bending SIF bounds
+        // its amplification. Add it to the intensified norm by the triangle inequality.
+        let bending_error = sif.i_in.max(sif.i_out) * error[2].hypot(error[3]);
+        let s_b = ((sif.i_in * mi).hypot(sif.i_out * mo) + bending_error) / self.z_nom;
+        let two_s_t = sif.i_t * (mt.abs() + error[1]) / self.z_nom;
+        (s_a + s_b).hypot(two_s_t) / 1000.0
     }
 }
 
@@ -374,12 +433,12 @@ fn evaluate_compiled_results(
                 (
                     (fs.n_start, fs.mx_start, fs.my_start, fs.mz_start),
                     (fo.n_start, fo.mx_start, fo.my_start, fo.mz_start),
-                    (em.i_in_start, em.i_out_start, em.i_t_start),
+                    ExpansionSifs::at_end(em, true),
                 ),
                 (
                     (fs.n_end, fs.mx_end, fs.my_end, fs.mz_end),
                     (fo.n_end, fo.mx_end, fo.my_end, fo.mz_end),
-                    (em.i_in_end, em.i_out_end, em.i_t_end),
+                    ExpansionSifs::at_end(em, false),
                 ),
             ];
 
@@ -391,11 +450,10 @@ fn evaluate_compiled_results(
                 ratio_upper_bound = None;
             }
 
-            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), (i_in_e, i_out_e, i_t_e)) in ends
-            {
-                let i_max = i_in_e.max(i_out_e);
+            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif) in ends {
+                let i_max = sif.i_in.max(sif.i_out);
                 let i_sus = (0.75 * i_max).max(1.0);
-                let i_t_sus = (0.75 * i_t_e).max(1.0);
+                let i_t_sus = (0.75 * sif.i_t).max(1.0);
 
                 // Sustained longitudinal stress SL (ASME B31.3 para. 302.3.5 / 320.2).
                 let sl = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);
@@ -403,31 +461,20 @@ fn evaluate_compiled_results(
 
                 // Expansion stress range SE from (OPE - SUS) using nominal section & B31J SIFs.
                 // Per ASME B31.3 §319.5.1, cold spring C does NOT reduce SE.
-                let dn = n_o - n_s;
-                let dmt = mt_o - mt_s;
-                let dmy = my_o - my_s;
-                let dmz = mz_o - mz_s;
-                let se = sec.expansion(dn, dmt, dmy, dmz, i_max, i_t_e);
+                let d = [n_o - n_s, mt_o - mt_s, my_o - my_s, mz_o - mz_s];
+                let se = sec.expansion(d, &sif, [0.0; 4]);
 
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
                 let sa = allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
-                // Certified ratio: the same formulas with every force magnitude widened by its
-                // bound. SL and SE grow with each magnitude and SA shrinks as SL grows, so this
-                // bounds the ratio at the exact solution from above.
+                // Bound the stresses using the member force errors. SA shrinks as SL grows.
                 if let (Some(ub), Some((bs, bo))) = (ratio_upper_bound.as_mut(), element_bounds) {
                     let w = |v: f64, b: f64| v.abs() + b;
                     let sl_ub = sec.sustained(w(n_s, bs.n), w(mt_s, bs.t), w(my_s, bs.my), w(mz_s, bs.mz), i_sus, i_t_sus)
                         * (1.0 + FORMULA_ROUNDING);
-                    let se_ub = sec.expansion(
-                        w(dn, bs.n + bo.n),
-                        w(dmt, bs.t + bo.t),
-                        w(dmy, bs.my + bo.my),
-                        w(dmz, bs.mz + bo.mz),
-                        i_max,
-                        i_t_e,
-                    ) * (1.0 + FORMULA_ROUNDING);
+                    let error = [bs.n + bo.n, bs.t + bo.t, bs.my + bo.my, bs.mz + bo.mz];
+                    let se_ub = sec.expansion(d, &sif, error) * (1.0 + FORMULA_ROUNDING);
                     let sa_lb = allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
@@ -963,28 +1010,17 @@ fn operating_range(
                     }
                 };
                 for start in [true, false] {
-                    let (i_in, i_out, i_t) = if start {
-                        (
-                            em_a.i_in_start.max(em_b.i_in_start),
-                            em_a.i_out_start.max(em_b.i_out_start),
-                            em_a.i_t_start.max(em_b.i_t_start),
-                        )
-                    } else {
-                        (
-                            em_a.i_in_end.max(em_b.i_in_end),
-                            em_a.i_out_end.max(em_b.i_out_end),
-                            em_a.i_t_end.max(em_b.i_t_end),
-                        )
-                    };
-                    let i_max = i_in.max(i_out);
+                    let sif = ExpansionSifs::at_end(em_a, start)
+                        .envelope(&ExpansionSifs::at_end(em_b, start));
+                    let i_max = sif.i_in.max(sif.i_out);
                     let i_sus = (0.75 * i_max).max(1.0);
-                    let i_t_sus = (0.75 * i_t).max(1.0);
+                    let i_t_sus = (0.75 * sif.i_t).max(1.0);
                     let [sa_, oa, sb, ob] = [end(fsa, start), end(foa, start), end(fsb, start), end(fob, start)];
                     let sl = sec_a
                         .sustained(sa_[0], sa_[1], sa_[2], sa_[3], i_sus, i_t_sus)
                         .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus));
                     let d: [f64; 4] = std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]));
-                    let se = sec_a.expansion(d[0], d[1], d[2], d[3], i_max, i_t);
+                    let se = sec_a.expansion(d, &sif, [0.0; 4]);
                     let sa = allowable_range(f_cycle, sc, sh, sl);
                     let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
@@ -996,14 +1032,13 @@ fn operating_range(
                             .sustained(w(sa_[0], bsa.n), w(sa_[1], bsa.t), w(sa_[2], bsa.my), w(sa_[3], bsa.mz), i_sus, i_t_sus)
                             .max(sec_b.sustained(w(sb[0], bsb.n), w(sb[1], bsb.t), w(sb[2], bsb.my), w(sb[3], bsb.mz), i_sus, i_t_sus))
                             * (1.0 + FORMULA_ROUNDING);
-                        let se_ub = sec_a.expansion(
-                            w(d[0], bsa.n + boa.n + bsb.n + bob.n),
-                            w(d[1], bsa.t + boa.t + bsb.t + bob.t),
-                            w(d[2], bsa.my + boa.my + bsb.my + bob.my),
-                            w(d[3], bsa.mz + boa.mz + bsb.mz + bob.mz),
-                            i_max,
-                            i_t,
-                        ) * (1.0 + FORMULA_ROUNDING);
+                        let error = [
+                            bsa.n + boa.n + bsb.n + bob.n,
+                            bsa.t + boa.t + bsb.t + bob.t,
+                            bsa.my + boa.my + bsb.my + bob.my,
+                            bsa.mz + boa.mz + bsb.mz + bob.mz,
+                        ];
+                        let se_ub = sec_a.expansion(d, &sif, error) * (1.0 + FORMULA_ROUNDING);
                         let sa_lb = allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
                         *ub = ub.max(if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY });
                     }
