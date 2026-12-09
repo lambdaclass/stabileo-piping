@@ -58,6 +58,8 @@ fn pump(id: usize, from: usize, to: usize, dn: u32) -> PipingEdge {
             },
             dn,
             schedule: "40".into(),
+            suction_dn: None,
+            discharge_dn: None,
         },
         material: "a106".into(),
     }
@@ -142,5 +144,72 @@ fn nozzle_loads_exclude_pump_side_weight() {
         (discharge.applied.mr - m_ref_nm).abs() < 1e-6 * m_ref_nm,
         "discharge M = {} N·m, piping-side reference {m_ref_nm} N·m",
         discharge.applied.mr
+    );
+}
+
+/// Suction and discharge can be different sizes and Table 5 depends on size: each
+/// nozzle is checked at its own DN. A model that omits the nozzle sizes keeps the
+/// pump's `dn` for both.
+#[test]
+fn each_nozzle_is_checked_at_its_own_dn() {
+    let kind: EdgeKind = serde_json::from_value(serde_json::json!({
+        "kind": "pump",
+        "curve": {
+            "shutoffHeadM": 60.0,
+            "designFlowM3S": 0.02,
+            "designHeadM": 45.0,
+            "npshRequiredM": 3.0
+        },
+        "dn": 150,
+        "schedule": "40",
+        "suction_dn": 200,
+        "discharge_dn": 100
+    }))
+    .expect("pump with nozzle sizes");
+    let mut pump_edge = pump(1, 1, 2, 150);
+    pump_edge.kind = kind;
+    let net = network(
+        vec![
+            node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+            node(2, [1.0, 0.0, 0.0], SupportKind::Anchor),
+            node(3, [1.0, 3.0, 0.0], SupportKind::Free),
+        ],
+        vec![pump_edge, pipe(2, 2, 3, 100)],
+    );
+    let res = solve_stress(&net, &StressOptions::default()).expect("pump solve");
+    let check = &res.pump_checks[0];
+    assert_eq!(check.nozzles[0].dn, 200, "suction DN");
+    assert_eq!(check.nozzles[1].dn, 100, "discharge DN");
+
+    // Backward compatible: without nozzle sizes both nozzles use the pump's `dn`.
+    let net = network(
+        vec![
+            node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+            node(2, [1.0, 0.0, 0.0], SupportKind::Anchor),
+        ],
+        vec![pump(1, 1, 2, 150)],
+    );
+    let res = solve_stress(&net, &StressOptions::default()).expect("pump solve");
+    let check = &res.pump_checks[0];
+    assert_eq!(check.nozzles[0].dn, 150);
+    assert_eq!(check.nozzles[1].dn, 150);
+    assert!(!res.warnings.iter().any(|w| w.contains("API 610 pump")));
+
+    // Without nozzle sizes, a pipe of another size at a flange is flagged.
+    let net = network(
+        vec![
+            node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+            node(2, [1.0, 0.0, 0.0], SupportKind::Anchor),
+            node(3, [1.0, 3.0, 0.0], SupportKind::Free),
+        ],
+        vec![pump(1, 1, 2, 150), pipe(2, 2, 3, 100)],
+    );
+    let res = solve_stress(&net, &StressOptions::default()).expect("pump solve");
+    assert!(
+        res.warnings
+            .iter()
+            .any(|w| w.contains("discharge nozzle checked at DN 150") && w.contains("DN 100")),
+        "warnings: {:?}",
+        res.warnings
     );
 }

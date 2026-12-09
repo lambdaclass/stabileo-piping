@@ -112,7 +112,7 @@ pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<Vali
                     errors.push(ValidationError::InvalidRoughness { edge_id: e.id });
                 }
             }
-            EdgeKind::Pump { curve, dn, schedule } => {
+            EdgeKind::Pump { curve, dn, schedule, .. } => {
                 if lookup_pipe(*dn, schedule).is_none() {
                     errors.push(ValidationError::UnknownPipeSize {
                         edge_id: e.id,

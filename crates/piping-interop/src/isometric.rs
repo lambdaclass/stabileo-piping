@@ -1958,6 +1958,8 @@ mod tests {
                         },
                         dn: 150,
                         schedule: "40".to_string(),
+                        suction_dn: None,
+                        discharge_dn: None,
                     },
                     material: "a106".to_string(),
                 },

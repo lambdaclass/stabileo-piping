@@ -507,7 +507,13 @@ fn evaluate_pump_api610_checks(
 
     let mut checks = Vec::new();
     for edge in &net.edges {
-        let EdgeKind::Pump { dn, .. } = &edge.kind else {
+        let EdgeKind::Pump {
+            dn,
+            suction_dn,
+            discharge_dn,
+            ..
+        } = &edge.kind
+        else {
             continue;
         };
         let (Some(n_from), Some(n_to)) = (net.node(edge.from), net.node(edge.to)) else {
@@ -669,26 +675,45 @@ fn evaluate_pump_api610_checks(
             }
         };
 
+        // Table 5 allowables depend on the nozzle size, and suction and discharge are
+        // often different sizes: each nozzle is checked at its own DN, falling back to
+        // the pump's `dn` when the model does not give one.
+        let given = (suction_dn.is_some(), discharge_dn.is_some());
+        let suction_dn = suction_dn.unwrap_or(*dn);
+        let discharge_dn = discharge_dn.unwrap_or(*dn);
+        let pump_label = edge.name.clone().unwrap_or_else(|| format!("Pump {}", edge.id));
+        for (nozzle, node_id, nozzle_dn, given) in [
+            ("suction", n_from.id, suction_dn, given.0),
+            ("discharge", n_to.id, discharge_dn, given.1),
+        ] {
+            if given {
+                continue;
+            }
+            if let Some(pipe_dn) = attached_pipe_dn(net, node_id, edge.id) {
+                if pipe_dn != nozzle_dn {
+                    warnings.push(format!(
+                        "API 610 pump '{pump_label}': {nozzle} nozzle checked at DN {nozzle_dn} (pump size) but the attached pipe is DN {pipe_dn}; set the {nozzle} nozzle size if it differs."
+                    ));
+                }
+            }
+        }
+
         let suction = Api610NozzleInput {
             name: "Suction".into(),
-            dn: *dn,
+            dn: suction_dn,
             axis: adjacent_pipe_axis(n_from.id, pf),
             at: pf,
             load: extract_nozzle_load(n_from, true),
         };
         let discharge = Api610NozzleInput {
             name: "Discharge".into(),
-            dn: *dn,
+            dn: discharge_dn,
             axis: adjacent_pipe_axis(n_to.id, pt),
             at: pt,
             load: extract_nozzle_load(n_to, false),
         };
 
-        let label = edge
-            .name
-            .clone()
-            .unwrap_or_else(|| format!("Pump {}", edge.id));
-        let mut res = check_api610(label, centre, shaft, &[suction, discharge]);
+        let mut res = check_api610(pump_label, centre, shaft, &[suction, discharge]);
         res.edge_id = Some(edge.id);
         if res.passed == Some(false) {
             warnings.push(format!(
@@ -707,6 +732,20 @@ fn evaluate_pump_api610_checks(
         checks.push(res);
     }
     checks
+}
+
+/// DN of the pipe attached to a pump flange node, if exactly one size meets there.
+fn attached_pipe_dn(net: &PipingNetwork, node_id: NodeId, pump_edge: EdgeId) -> Option<u32> {
+    let mut sizes = net
+        .edges
+        .iter()
+        .filter(|e| e.id != pump_edge && (e.from == node_id || e.to == node_id))
+        .filter_map(|e| match &e.kind {
+            EdgeKind::Pipe { dn, .. } => Some(*dn),
+            _ => None,
+        });
+    let first = sizes.next()?;
+    sizes.all(|d| d == first).then_some(first)
 }
 
 fn envelope_component(a: f64, b: f64) -> f64 {

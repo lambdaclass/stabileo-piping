@@ -1574,6 +1574,8 @@ fn assemble_manifold_network(
                     curve,
                     dn: ps.dn,
                     schedule: schedule.to_string(),
+                    suction_dn: None,
+                    discharge_dn: None,
                 },
                 material: mat_key.clone(),
             });

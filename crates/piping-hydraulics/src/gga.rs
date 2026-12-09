@@ -436,6 +436,7 @@ pub fn solve_hydraulics(
                 curve,
                 dn,
                 schedule,
+                ..
             } => {
                 if !(curve.shutoff_head_m.is_finite()
                     && curve.design_head_m.is_finite()

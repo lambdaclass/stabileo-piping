@@ -163,6 +163,14 @@ pub enum EdgeKind {
         /// Nominal DN used for mechanical/velocity reference.
         dn: u32,
         schedule: String,
+        /// Suction nozzle flange size (DN) for the API 610 nozzle-load check, when it
+        /// differs from `dn`. `None` checks the suction nozzle at `dn`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        suction_dn: Option<u32>,
+        /// Discharge nozzle flange size (DN) for the API 610 nozzle-load check, when it
+        /// differs from `dn`. `None` checks the discharge nozzle at `dn`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        discharge_dn: Option<u32>,
     },
     Valve {
         dn: u32,

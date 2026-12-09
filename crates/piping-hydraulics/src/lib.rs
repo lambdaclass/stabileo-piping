@@ -345,6 +345,8 @@ mod tests {
                         curve,
                         dn: 150,
                         schedule: "40".into(),
+                        suction_dn: None,
+                        discharge_dn: None,
                     },
                     material: "a106".into(),
                 },
@@ -473,6 +475,8 @@ mod tests {
                 curve,
                 dn: 150,
                 schedule: "40".into(),
+                suction_dn: None,
+                discharge_dn: None,
             },
             material: "a106".into(),
         }

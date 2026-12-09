@@ -162,6 +162,8 @@ fn pump_to_tank() -> PipingNetwork {
                     },
                     dn: 150,
                     schedule: "40".into(),
+                    suction_dn: None,
+                    discharge_dn: None,
                 },
             ),
             pipe(3, 3, 4, 125, "40", 1.8),
