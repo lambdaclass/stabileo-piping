@@ -78,6 +78,12 @@ export function commandInputs(
       return edge;
     };
   };
+  const cirsocSite = (minimumZone: number) => {
+    const zone = select("Seismic zone", [0, 1, 2, 3, 4].filter((z) => z >= minimumZone)
+      .map((z) => [String(z), String(z)]), "4");
+    const soil = select("Soil class", ["SA", "SB", "SC", "SD", "SE"].map((s) => [s, s]), "SC");
+    return () => ({ zone: Number(zone.value), soil: soil.value });
+  };
 
   switch (command) {
     case "generateBom":
@@ -138,6 +144,61 @@ export function commandInputs(
       return () => {
         const [x, y] = directionVector(direction.value);
         return { command, spec: { sds: acceleration.valueAsNumber, roofHeightM: height.valueAsNumber }, directionXy: [x, y] };
+      };
+    }
+    case "solveCirsocSeismic": {
+      const site = cirsocSite(0);
+      const group = select("Host structure group", [["Ao", "Ao"], ["A", "A"], ["B", "B"]], "B");
+      const height = number("Host structure height (m)", 15, 0.01);
+      const base = number("Reference level Z (m)", 0);
+      const direction = select("Excitation direction", HORIZONTAL_DIRECTIONS);
+      const importance = select("Component importance", [["normal", "Normal"], ["high", "High"]]);
+      const vertical = select("Vertical action", [["none", "None"], ["permanentUp", "Permanent weight · up"],
+        ["permanentDown", "Permanent weight · down"], ["sensitiveUp", "Sensitive component · up"],
+        ["sensitiveDown", "Sensitive component · down"]]);
+      return () => {
+        const [x, y] = directionVector(direction.value);
+        return { command, directionXy: [x, y], spec: {
+          site: site(), group: group.value, structureHeightM: height.valueAsNumber, referenceZM: base.valueAsNumber,
+          highImportance: importance.value === "high", vertical: vertical.value,
+        } };
+      };
+    }
+    case "solveCirsocWind": {
+      const source = select("Basic wind speed", [["speed", "Enter speed"], ["city", "Use city table"]]);
+      const speed = number("Site speed (m/s)", 45, 0.01);
+      const city = document.createElement("input");
+      city.type = "text";
+      city.placeholder = "Comodoro Rivadavia";
+      add("City in Figure 1.5-1D", city);
+      const syncSource = () => {
+        const useCity = source.value === "city";
+        speed.disabled = useCity;
+        city.disabled = !useCity;
+        city.required = useCity;
+      };
+      source.addEventListener("change", syncSource);
+      syncSource();
+      const risk = select("Risk category", ["I", "II", "III", "IV"].map((category) => [category, category]), "II");
+      const exposure = select("Exposure", [["B", "B · Urban / suburban"], ["C", "C · Open terrain"],
+        ["D", "D · Unobstructed coast"]], "C");
+      const direction = select("Wind direction", HORIZONTAL_DIRECTIONS, "+Y");
+      const ground = number("Ground level Z (m)", 0);
+      const surface = select("Exposed pipe surface", [["smooth", "Smooth"], ["moderatelyRough", "Moderately rough"]]);
+      note("Uses the rigid-member gust factor of 0.85 and each pipe edge as an exposed member. The span must be at least eight exposed diameters.");
+      return () => ({ command, spec: {
+        ...(source.value === "city" ? { city: city.value.trim() } : { speedMS: speed.valueAsNumber }),
+        riskCategory: risk.value, exposure: exposure.value, direction: direction.value,
+        groundZM: ground.valueAsNumber, surface: surface.value,
+      } });
+    }
+    case "solveCirsocResponseSpectrum": {
+      const site = cirsocSite(1);
+      const direction = select("Ground excitation direction", HORIZONTAL_DIRECTIONS);
+      const rule = select("Combination", [["cqc", "CQC"], ["srss", "SRSS"]]);
+      return () => {
+        const [x, y] = directionVector(direction.value);
+        return { command, site: site(), directionXy: [x, y], combinationRule: rule.value };
       };
     }
     case "solveSlugOccasional": {

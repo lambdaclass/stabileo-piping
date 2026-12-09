@@ -27,6 +27,63 @@ mod tests {
         parsed.get("data").cloned().expect("ok response must include data")
     }
 
+    #[test]
+    fn cirsoc_commands_run_through_json_with_provenance() {
+        let mut network = pump_to_vessel_example();
+        network.nodes.truncate(2);
+        network.nodes[0].position = [0.0, 0.0, 10.0];
+        network.nodes[1].position = [6.0, 0.0, 10.0];
+        network.edges.retain(|edge| edge.from == 1 && edge.to == 2);
+        assert_eq!(network.edges.len(), 1);
+
+        let seismic = json!({
+            "command": "solveCirsocSeismic", "network": network, "conditionIndex": 0,
+            "directionXy": [0, 1],
+            "spec": {
+                "site": { "location": { "province": "Mendoza", "department": "Maipú" }, "soil": "SC" },
+                "group": "A", "structureHeightM": 18, "referenceZM": 1, "vertical": "permanentDown"
+            }
+        });
+        let data = parse_ok_response(&execute_json(&seismic.to_string()));
+        assert_eq!(data["coefficients"]["ca"], 0.37);
+        assert_eq!(data["gammaR"], 1.3);
+        assert_eq!(data["componentFactors"]["rp"], 6.0);
+        assert_eq!(data["vertical"], "permanentDown");
+        assert_eq!(data["kFactor"], 1.33);
+        assert!(data["reactions"][0]["occForceKn"][2].as_f64().unwrap() > 0.0);
+        assert!(data["provenance"]["clause"].as_str().unwrap().contains("[10.4]"));
+
+        let wind = json!({
+            "command": "solveCirsocWind", "network": network,
+            "spec": { "city": "Comodoro Rivadavia", "riskCategory": "II", "exposure": "C", "direction": "+Y" }
+        });
+        let data = parse_ok_response(&execute_json(&wind.to_string()));
+        assert_eq!(data["speedMS"], 82.7);
+        assert_eq!(data["kd"], 1.0);
+        let pipe_id = network.edges[0].id.to_string();
+        let qz = data["pipeLoads"][&pipe_id]["qzPa"].as_f64().unwrap();
+        assert!((qz - 4_186.228_906_531).abs() < 1e-6);
+        assert!(data["provenance"]["clause"].as_str().unwrap().contains("(I.1)"));
+
+        let spectrum = json!({
+            "command": "solveCirsocResponseSpectrum", "network": network,
+            "site": { "asG": 0.35, "soil": "SC" }, "directionXy": [0, 1],
+            "combinationRule": "srss", "modalOptions": { "dampingRatio": 0.02 }
+        });
+        let data = parse_ok_response(&execute_json(&spectrum.to_string()));
+        assert_eq!(data["combinationRule"], "srss");
+        assert_eq!(data["dampingRatio"], 0.02);
+        assert_eq!(data["coefficients"]["t3S"], 13.0);
+        assert!(data["modalSaG"].as_array().is_some_and(|modes| !modes.is_empty()));
+        assert!(data["provenance"]["edition"].as_str().unwrap().contains("2018"));
+
+        let mut invalid = seismic;
+        invalid["spec"]["site"]["soil"] = json!("SF");
+        let data: Value = serde_json::from_str(&execute_json(&invalid.to_string())).unwrap();
+        assert_eq!(data["status"], "error");
+        assert!(data["message"].as_str().unwrap().contains("site-specific"));
+    }
+
     fn minimal_cii_sample() -> String {
         let mut lines: Vec<String> = Vec::new();
         lines.push("#$ VERSION".into());
@@ -95,7 +152,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 38);
+        assert_eq!(tools.len(), 41);
 
         let names: Vec<&str> = tools
             .iter()
@@ -132,6 +189,9 @@ mod tests {
             "designSpringHangers",
             "solveSeismicAsce7",
             "solveWindAsce7",
+            "solveCirsocSeismic",
+            "solveCirsocWind",
+            "solveCirsocResponseSpectrum",
             "solveSlugOccasional",
             "solveModal",
             "solveResponseSpectrum",
@@ -147,6 +207,9 @@ mod tests {
         // Verify provenance metadata is present on code-check tools
         for code_tool in [
             "solveOccasional",
+            "solveCirsocSeismic",
+            "solveCirsocWind",
+            "solveCirsocResponseSpectrum",
             "solveHydrotest",
             "checkFlangeLeakage",
             "checkApi610",
@@ -1047,7 +1110,8 @@ SUPPORT
                 .expect("tools/list must respond");
         let list_val: Value = serde_json::from_str(&list_reply).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 38);
+        let manifest = describe_tools();
+        assert_eq!(tools.len(), manifest["tools"].as_array().unwrap().len());
         for tool in tools {
             let props = tool["inputSchema"]["properties"].as_object().unwrap();
             assert!(

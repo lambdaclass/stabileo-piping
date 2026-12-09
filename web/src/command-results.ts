@@ -8,6 +8,9 @@ export const COMMAND_TITLES: Record<NetworkCommand, string> = {
   solveResponseSpectrum: "Response Spectrum",
   solveSeismicAsce7: "ASCE 7 Seismic",
   solveWindAsce7: "ASCE 7 Wind",
+  solveCirsocSeismic: "CIRSOC Seismic",
+  solveCirsocWind: "CIRSOC Wind",
+  solveCirsocResponseSpectrum: "CIRSOC Response Spectrum",
   solveSlugOccasional: "Liquid Slug Impact",
   solveThermal: "Thermal Analysis",
   auditStress: "Stress Audit",
@@ -834,9 +837,12 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       break;
     case "solveWindAsce7":
     case "solveSeismicAsce7":
+    case "solveCirsocWind":
+    case "solveCirsocSeismic":
       renderOccasional(out, data);
       break;
     case "solveResponseSpectrum":
+    case "solveCirsocResponseSpectrum":
       renderSpectrum(out, data);
       break;
     case "solveSlugOccasional":

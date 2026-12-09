@@ -12,9 +12,14 @@ use piping_optimize::{
     RouteRequest,
 };
 use piping_stress::api610::{check_api610, Api610NozzleInput};
+use piping_stress::cirsoc::{
+    solve_cirsoc_response_spectrum, solve_cirsoc_seismic, solve_cirsoc_wind, CirsocSeismicSite,
+    CirsocSeismicSpec, CirsocWindSpec,
+};
 use piping_stress::diagnostics::audit_stress_result;
 use piping_stress::dynamics::{
-    solve_modal_piping, solve_response_spectrum, ModalOptions, ResponseSpectrumSpec,
+    solve_modal_piping, solve_response_spectrum, ModalCombinationRule, ModalOptions,
+    ResponseSpectrumSpec,
 };
 use piping_stress::flanges::{
     b165_pressure_rating_kpa, equivalent_pressure_kpa, total_equivalent_pressure_kpa, FlangeClass,
@@ -284,6 +289,37 @@ pub enum Command {
         spec: Asce7WindSpec,
         #[serde(default)]
         options: Option<StressOptions>,
+    },
+    /// Check ductile piping as a Chapter 10 nonstructural component.
+    SolveCirsocSeismic {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex")]
+        condition_index: Option<usize>,
+        spec: CirsocSeismicSpec,
+        #[serde(default = "default_dir_xy", rename = "directionXy")]
+        direction_xy: [f64; 2],
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Check exposed circular piping under CIRSOC 102-2025 wind.
+    SolveCirsocWind {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex")]
+        condition_index: Option<usize>,
+        spec: CirsocWindSpec,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Run horizontal piping response to the CIRSOC 103-I elastic ground spectrum.
+    SolveCirsocResponseSpectrum {
+        network: PipingNetwork,
+        site: CirsocSeismicSite,
+        #[serde(default, rename = "modalOptions")]
+        modal_options: ModalOptions,
+        #[serde(default = "default_dir_xy", rename = "directionXy")]
+        direction_xy: [f64; 2],
+        #[serde(default, rename = "combinationRule")]
+        combination_rule: ModalCombinationRule,
     },
     /// Run sequential liquid-slug bend momentum impact occasional envelope analysis.
     SolveSlugOccasional {
@@ -749,6 +785,43 @@ fn provenance_asce7_wind() -> CodeProvenance {
     }
 }
 
+fn provenance_cirsoc_seismic() -> CodeProvenance {
+    CodeProvenance {
+        standard: "INPRES-CIRSOC 103 Parte I & ASME B31.3".into(),
+        edition: "INPRES-CIRSOC 103-I (2018) & ASME B31.3 (2022)".into(),
+        clause: "§§2.2, 2.4, 2.5.2, 3.4, 3.5.2 [3.10], 3.7.4, 6.3 [6.15]–[6.16], 10.1–10.2 [10.1]–[10.4]; Tables 2.2, 3.1, 10.2 item 13; Annex A; B31.3 §302.3.6(a)".into(),
+        scope: "Elevation-dependent seismic load on ductile piping. One selected horizontal direction and optional signed vertical case. ASME B31.3 combines sustained and unfactored occasional stresses against k × Sh. The CIRSOC structural combinations [3.16]–[3.18] do not provide B31.3 load factors. Wind and earthquake are separate (§3.7.4).".into(),
+        exclusions: vec![
+            "Host structure, Chapter 10 eligibility and differential support motion, pump equipment seismic loads, anchorage design, and nonlinear contact response.".into(),
+            "SF sites and Zone 0 demands outside the implemented §2.5.2(b) height exemption require separate evaluation.".into(),
+        ],
+    }
+}
+
+fn provenance_cirsoc_wind() -> CodeProvenance {
+    CodeProvenance {
+        standard: "CIRSOC 102 & ASME B31.3".into(),
+        edition: "CIRSOC 102 (2025) & ASME B31.3 (2022)".into(),
+        clause: "§§1.5–1.9, 1.12, 1.13, 1.14; Fig. 1.5-1D city table; Tables 1.6-1, 1.9-1, 1.12-1, 1.13-1; (1.13-1); Annex I (I.1), Tables I.1, I.5 and I.6; B31.3 §302.3.6(a)".into(),
+        scope: "Wind on exposed circular piping using Kd = 1.00 and Annex I drag at the member centroid. ASME B31.3 combines sustained and unfactored occasional stresses against k × Sh, independently of seismic action. Appendix B building combinations are outside this check.".into(),
+        exclusions: vec![
+            "Map interpolation, special wind-region velocity studies, span/diameter < 8, rack and equipment drag, shielding, flexible gust analysis, ice and vortex-induced vibrations.".into(),
+        ],
+    }
+}
+
+fn provenance_cirsoc_spectrum() -> CodeProvenance {
+    CodeProvenance {
+        standard: "INPRES-CIRSOC 103 Parte I".into(),
+        edition: "INPRES-CIRSOC 103-I (2018)".into(),
+        clause: "§3.5.1 [3.1]–[3.9] and [3.11]–[3.14]; Tables 2.2, 3.1 and 3.2; Annex A".into(),
+        scope: "Horizontal elastic ground spectrum directly sampled at pipe modal periods. Reports piping modal accelerations, base shears and displacements with CQC or SRSS.".into(),
+        exclusions: vec![
+            "Floor response spectra, host-structure γr/R and Chapter 7 design checks, differential support motion, vertical spectra, and dynamic B31.3 stresses.".into(),
+        ],
+    }
+}
+
 fn provenance_dynamics() -> CodeProvenance {
     CodeProvenance {
         standard: "ASCE/SEI 7 & ASME B31.3".into(),
@@ -792,6 +865,27 @@ pub fn describe_tools() -> Value {
         "items": { "type": "number" },
         "minItems": 3,
         "maxItems": 3
+    });
+    let cirsoc_site_schema = json!({
+        "type": "object",
+        "properties": {
+            "zone": { "type": "integer", "minimum": 0, "maximum": 4 },
+            "asG": { "type": "number", "enum": [0.08, 0.15, 0.25, 0.35] },
+            "location": {
+                "type": "object",
+                "description": "Annex A province and department. Split departments require an explicit site zone.",
+                "properties": { "province": { "type": "string" }, "department": { "type": "string" } },
+                "required": ["province", "department"],
+                "additionalProperties": false
+            },
+            "soil": { "enum": ["SA", "SB", "SC", "SD", "SE"], "description": "Soil SF requires a site-specific study." }
+        },
+        "required": ["soil"],
+        "oneOf": [{ "required": ["zone"] }, { "required": ["asG"] }, { "required": ["location"] }],
+        "additionalProperties": false
+    });
+    let direction_xy_schema = json!({
+        "type": "array", "items": { "type": "number" }, "minItems": 2, "maxItems": 2, "default": [1, 0]
     });
     let pipe_dims_schema = json!({
         "type": "object",
@@ -1595,6 +1689,105 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "solveCirsocSeismic",
+                "description": "Check INPRES-CIRSOC 103-I Chapter 10 ductile piping as an ASME B31.3 occasional load case.",
+                "provenance": provenance_cirsoc_seismic(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "const": "solveCirsocSeismic" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0 },
+                        "directionXy": direction_xy_schema,
+                        "options": stress_options_schema,
+                        "spec": {
+                            "type": "object",
+                            "properties": {
+                                "site": cirsoc_site_schema,
+                                "group": { "enum": ["Ao", "A", "B"], "description": "Group C is outside Chapter 10." },
+                                "structureHeightM": { "type": "number", "exclusiveMinimum": 0, "description": "Total host structure height H above the reference level." },
+                                "referenceZM": { "type": "number", "default": 0 },
+                                "highImportance": { "type": "boolean", "default": false },
+                                "responseModificationRp": { "type": "number", "minimum": 1, "maximum": 6, "default": 6 },
+                                "vertical": { "enum": ["none", "permanentUp", "permanentDown", "sensitiveUp", "sensitiveDown"], "default": "none" },
+                                "contentsPermanent": { "type": "boolean", "default": false },
+                                "kFactor": { "type": "number", "exclusiveMinimum": 0, "default": 1.33 }
+                            },
+                            "required": ["site", "group", "structureHeightM"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["command", "network", "spec"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveCirsocWind",
+                "description": "Check CIRSOC 102-2025 wind on exposed circular piping as an ASME B31.3 occasional load case.",
+                "provenance": provenance_cirsoc_wind(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "const": "solveCirsocWind" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0 },
+                        "options": stress_options_schema,
+                        "spec": {
+                            "type": "object",
+                            "properties": {
+                                "city": { "type": "string", "description": "City from the Fig. 1.5-1D table." },
+                                "speedMS": { "type": "number", "exclusiveMinimum": 0, "description": "Site/category basic 3-second gust (m/s)." },
+                                "riskCategory": { "enum": ["I", "II", "III", "IV"] },
+                                "exposure": { "enum": ["B", "C", "D"] },
+                                "direction": { "enum": ["+X", "-X", "+Y", "-Y"], "default": "+X" },
+                                "groundZM": { "type": "number", "default": 0 },
+                                "terrainAltitudeM": { "type": "number" },
+                                "kzt": { "type": "number", "minimum": 1, "default": 1 },
+                                "gustFactorG": { "type": "number", "exclusiveMinimum": 0, "default": 0.85 },
+                                "surface": { "enum": ["smooth", "moderatelyRough"], "default": "smooth" },
+                                "members": {
+                                    "type": "object",
+                                    "description": "Physical member geometry keyed by pipe edge ID. Defaults to the edge length and midpoint.",
+                                    "additionalProperties": {
+                                        "type": "object",
+                                        "properties": {
+                                            "spanM": { "type": "number", "exclusiveMinimum": 0 },
+                                            "centroidZM": { "type": "number" }
+                                        },
+                                        "required": ["spanM"],
+                                        "additionalProperties": false
+                                    }
+                                },
+                                "kFactor": { "type": "number", "exclusiveMinimum": 0, "default": 1.33 }
+                            },
+                            "required": ["riskCategory", "exposure"],
+                            "oneOf": [{ "required": ["city"] }, { "required": ["speedMS"] }],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["command", "network", "spec"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveCirsocResponseSpectrum",
+                "description": "Use the INPRES-CIRSOC 103-I horizontal elastic design spectrum in the piping modal solver for Zones 1–4.",
+                "provenance": provenance_cirsoc_spectrum(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "const": "solveCirsocResponseSpectrum" },
+                        "network": network_schema,
+                        "site": cirsoc_site_schema,
+                        "directionXy": direction_xy_schema,
+                        "combinationRule": { "enum": ["cqc", "srss"], "default": "cqc" },
+                        "modalOptions": { "type": "object", "description": "Optional ModalOptions, with dampingRatio from 0 through 0.05 (default 0.05)." }
+                    },
+                    "required": ["command", "network", "site"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "solveSlugOccasional",
                 "description": "Evaluate sequential liquid-slug momentum impact forces F = DLF * rho * A * v^2 * (u_in - u_out) at every pipe bend/elbow and return the governing ASME B31.3 occasional stress envelope.",
                 "provenance": provenance_occasional(),
@@ -2376,6 +2569,68 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 },
             }
         }
+        Command::SolveCirsocSeismic {
+            network,
+            condition_index,
+            spec,
+            direction_xy,
+            options,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(cond) => cond,
+                Err(err) => return err,
+            };
+            match solve_cirsoc_seismic(
+                &network,
+                &cond,
+                &spec,
+                direction_xy,
+                &options.unwrap_or_default(),
+            ) {
+                Ok(result) => ok_with_provenance(&result, provenance_cirsoc_seismic()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveCirsocWind {
+            network,
+            condition_index,
+            spec,
+            options,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(cond) => cond,
+                Err(err) => return err,
+            };
+            match solve_cirsoc_wind(&network, &cond, &spec, &options.unwrap_or_default()) {
+                Ok(result) => ok_with_provenance(&result, provenance_cirsoc_wind()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveCirsocResponseSpectrum {
+            network,
+            site,
+            modal_options,
+            direction_xy,
+            combination_rule,
+        } => match solve_cirsoc_response_spectrum(
+            &network,
+            &modal_options,
+            &site,
+            direction_xy,
+            combination_rule,
+        ) {
+            Ok(result) => ok_with_provenance(&result, provenance_cirsoc_spectrum()),
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
         Command::SolveSlugOccasional {
             network,
             condition_index,

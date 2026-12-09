@@ -2,6 +2,7 @@
 
 pub mod api610;
 pub mod b31j;
+pub mod cirsoc;
 mod check;
 mod compiler;
 pub mod diagnostics;

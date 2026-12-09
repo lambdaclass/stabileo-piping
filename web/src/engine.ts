@@ -200,12 +200,24 @@ export type SurgeEventInput =
       inertia?: { inertiaKgM2: number; speedRpm: number; efficiency?: number; shutoffTorqueRatio?: number };
     };
 
+type CirsocSiteInput = { zone: number; soil: string };
+
 export type CommandRequest =
   | { command: "generateBom" | "exportPcf" | "auditStress" }
   | { command: "renderIsometricSvg"; includeStressRatios: boolean }
   | { command: "solveModal"; options: { numModes: number } }
   | { command: "solveWindAsce7"; spec: { speedMS: number; exposure: string; direction: string } }
   | { command: "solveSeismicAsce7"; spec: { sds: number; roofHeightM: number }; directionXy: [number, number] }
+  | { command: "solveCirsocSeismic"; directionXy: [number, number]; spec: {
+      site: CirsocSiteInput; group: string; structureHeightM: number; referenceZM: number;
+      highImportance: boolean; vertical: string;
+    } }
+  | { command: "solveCirsocWind"; spec: {
+      city?: string; speedMS?: number; riskCategory: string; exposure: string; direction: string;
+      groundZM: number; surface: string;
+    } }
+  | { command: "solveCirsocResponseSpectrum"; site: CirsocSiteInput; directionXy: [number, number];
+      combinationRule: string }
   | { command: "solveSlugOccasional"; spec: { velocity: { mode: "uniform"; velocity_m_s: number }; dlf: number } }
   | { command: "solveResponseSpectrum"; spectrum: {
       points?: { periodS: number; saG: number }[]; direction: Vec3; combinationRule: string;

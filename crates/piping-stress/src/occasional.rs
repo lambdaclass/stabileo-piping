@@ -900,38 +900,15 @@ pub fn solve_asce7_wind(
                 continue;
             }
 
-            let (ex, ey, ez) = compute_local_axes_3d(
-                ni.x, ni.y, ni.z, nj.x, nj.y, nj.z, None, None, None, None, false,
-            );
-            // Project wind direction strictly perpendicular to the element's pipe axis `ex`:
-            // `d_perp = wind_dir - (wind_dir . ex) * ex`, whose norm is `sin(theta)`.
-            let axial_proj = dot3(wind_dir, ex);
-            let d_perp = [
-                wind_dir[0] - axial_proj * ex[0],
-                wind_dir[1] - axial_proj * ex[1],
-                wind_dir[2] - axial_proj * ex[2],
-            ];
-            let q_global = [
-                w_wind_kn_m * d_perp[0],
-                w_wind_kn_m * d_perp[1],
-                w_wind_kn_m * d_perp[2],
-            ];
-            let qy = dot3(q_global, ey);
-            let qz = dot3(q_global, ez);
-            if qy.abs() <= 1e-18 && qz.abs() <= 1e-18 {
-                continue;
+            if let Some(load) = transverse_wind_load(
+                em.solver_element_id,
+                [ni.x, ni.y, ni.z],
+                [nj.x, nj.y, nj.z],
+                wind_dir,
+                w_wind_kn_m,
+            ) {
+                occ_loads.push(load);
             }
-            occ_loads.push(SolverLoad3D::Distributed(SolverDistributedLoad3D {
-                element_id: em.solver_element_id,
-                q_xi: 0.0,
-                q_xj: 0.0,
-                q_yi: qy,
-                q_yj: qy,
-                q_zi: qz,
-                q_zj: qz,
-                a: None,
-                b: None,
-            }));
         }
     }
 
@@ -952,6 +929,43 @@ pub fn solve_asce7_wind(
         occ_loads,
         warnings,
     )
+}
+
+/// Project cross-flow drag onto the pipe axes, including the transverse
+/// projected-length factor sine(theta) for a wind angle theta to the axis.
+pub(crate) fn transverse_wind_load(
+    element_id: usize,
+    ni: [f64; 3],
+    nj: [f64; 3],
+    wind_dir: [f64; 3],
+    line_load_kn_m: f64,
+) -> Option<SolverLoad3D> {
+    let (ex, ey, ez) = compute_local_axes_3d(
+        ni[0], ni[1], ni[2], nj[0], nj[1], nj[2], None, None, None, None, false,
+    );
+    let axial_proj = dot3(wind_dir, ex);
+    let d_perp = [
+        wind_dir[0] - axial_proj * ex[0],
+        wind_dir[1] - axial_proj * ex[1],
+        wind_dir[2] - axial_proj * ex[2],
+    ];
+    let q_global = d_perp.map(|component| line_load_kn_m * component);
+    let qy = dot3(q_global, ey);
+    let qz = dot3(q_global, ez);
+    if qy.abs() <= 1e-18 && qz.abs() <= 1e-18 {
+        return None;
+    }
+    Some(SolverLoad3D::Distributed(SolverDistributedLoad3D {
+        element_id,
+        q_xi: 0.0,
+        q_xj: 0.0,
+        q_yi: qy,
+        q_yj: qy,
+        q_zi: qz,
+        q_zj: qz,
+        a: None,
+        b: None,
+    }))
 }
 
 // ============================================================================
@@ -1491,7 +1505,7 @@ fn compute_edge_weights_map(
     Ok(edge_weights_kn_m)
 }
 
-fn element_midpoint_z(compiled: &CompiledModel, solver_element_id: usize) -> Option<f64> {
+pub(crate) fn element_midpoint_z(compiled: &CompiledModel, solver_element_id: usize) -> Option<f64> {
     let elem = compiled
         .sus_input
         .elements
@@ -1501,7 +1515,7 @@ fn element_midpoint_z(compiled: &CompiledModel, solver_element_id: usize) -> Opt
     Some(0.5 * (ni.z + nj.z))
 }
 
-fn global_element_distributed_load(
+pub(crate) fn global_element_distributed_load(
     compiled: &CompiledModel,
     solver_element_id: usize,
     q_global_kn_m: [f64; 3],
@@ -1587,7 +1601,7 @@ fn nodal_force_load_n(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn evaluate_occasional_with_sus(
+pub(crate) fn evaluate_occasional_with_sus(
     compiled: &CompiledModel,
     sus_results: &AnalysisResults3D,
     net: &PipingNetwork,

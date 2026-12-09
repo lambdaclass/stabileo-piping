@@ -78,6 +78,10 @@ pub(crate) struct CompiledElementMeta {
 pub(crate) struct CompiledEdgeMeta {
     pub edge_id: EdgeId,
     pub dims: PipeDimensions,
+    /// Modeled working weight including installed contents.
+    pub weight_kn_m: f64,
+    /// Modeled pipe, insulation and rigid-item weight with contents excluded.
+    pub permanent_weight_kn_m: f64,
     pub material_key: String,
     pub pressure_pa: f64,
     pub temperature_c: f64,
@@ -127,6 +131,7 @@ struct EdgeResolved<'a> {
     mat_id: usize,
     sec_id: usize,
     weight_kn_m: f64,
+    permanent_weight_kn_m: f64,
     thermal_strain: Option<f64>,
     bend_radius_m: Option<f64>,
     /// Flanged ends declared by an imported section (`None`: not declared, detect).
@@ -346,17 +351,21 @@ pub(crate) fn compile_network(
         } else {
             mass_per_m += valve_mass_kg.max(0.0) / len;
         }
+        let mut permanent_mass_per_m = mass_per_m;
         mass_per_m += dims.area_bore_m2 * fluid_density;
         let (ins_thick, ins_dens) = insulation;
         if ins_thick > 0.0 && ins_dens > 0.0 {
             let od_ins = dims.od_m + 2.0 * ins_thick;
-            mass_per_m += 0.25
+            let insulation_mass_per_m = 0.25
                 * PI
                 * (od_ins * od_ins - dims.od_m * dims.od_m)
                 * ins_dens
                 * insulation_factor;
+            mass_per_m += insulation_mass_per_m;
+            permanent_mass_per_m += insulation_mass_per_m;
         }
         let weight_kn_m = mass_per_m * GRAVITY / 1000.0;
+        let permanent_weight_kn_m = permanent_mass_per_m * GRAVITY / 1000.0;
 
         node_edges.entry(edge.from).or_default().push(edge_idx);
         node_edges.entry(edge.to).or_default().push(edge_idx);
@@ -387,6 +396,7 @@ pub(crate) fn compile_network(
             mat_id,
             sec_id,
             weight_kn_m,
+            permanent_weight_kn_m,
             thermal_strain,
             bend_radius_m,
             bend_flanged_ends: section.map(|section| section.bend_flanged_ends),
@@ -1435,6 +1445,8 @@ pub(crate) fn compile_network(
             CompiledEdgeMeta {
                 edge_id: re.edge.id,
                 dims: re.dims,
+                weight_kn_m: re.weight_kn_m,
+                permanent_weight_kn_m: re.permanent_weight_kn_m,
                 material_key: re.edge.material.clone(),
                 pressure_pa: re.pressure_pa,
                 temperature_c: re.temperature_c,

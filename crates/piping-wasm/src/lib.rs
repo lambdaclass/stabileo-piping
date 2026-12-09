@@ -574,7 +574,8 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools array");
-        assert_eq!(tools.len(), 38);
+        let manifest = describe_tools();
+        assert_eq!(tools, manifest["tools"].as_array().unwrap());
     }
 
     #[test]

@@ -381,6 +381,17 @@ pub fn solve_response_spectrum(
     if spectrum.points.is_empty() {
         return Err("Response spectrum must contain at least one (period, sa) point".into());
     }
+    solve_response_spectrum_with(net, modal_opts, spectrum, |period| {
+        interpolate_spectrum(&spectrum.points, period)
+    })
+}
+
+pub(crate) fn solve_response_spectrum_with(
+    net: &PipingNetwork,
+    modal_opts: &ModalOptions,
+    spectrum: &ResponseSpectrumSpec,
+    spectral_acceleration: impl Fn(f64) -> f64,
+) -> Result<ResponseSpectrumResult, String> {
     if !spectrum.direction.iter().all(|v| v.is_finite()) {
         return Err("Response spectrum direction contains non-finite values".into());
     }
@@ -436,7 +447,7 @@ pub fn solve_response_spectrum(
     }
 
     for mode in &raw_modal.modes {
-        let sa_g = interpolate_spectrum(&spectrum.points, mode.period) * spectrum.scale_factor;
+        let sa_g = spectral_acceleration(mode.period) * spectrum.scale_factor;
         let sa_mps2 = sa_g * GRAVITY;
         modal_sa_g.push(sa_g);
 
