@@ -8,9 +8,9 @@ use std::f64::consts::PI;
 use dedaliano_engine::element::compute_local_axes_3d;
 use dedaliano_engine::solver::contact::GapElement;
 use dedaliano_engine::types::{
-    MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D, SolverLoad3D,
-    SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D, SolverSupport3D,
-    SolverThermalLoad3D,
+    ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
+    SolverLoad3D, SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D,
+    SolverSupport3D, SolverThermalLoad3D,
 };
 use piping_ir::units::GRAVITY;
 use piping_ir::{
@@ -19,9 +19,38 @@ use piping_ir::{
 };
 
 use crate::b31j::b31j_bend_factors;
+use crate::tees::{
+    fittings_of, junction_sifs, pipe_junctions, tee_branch_fittings, FittingPipe, FittingSpec,
+    Junction, PipeLeg,
+};
 use crate::StressOptions;
 
 const BEND_CHORDS: usize = 8;
+
+/// Stiffness multiplier applied to rigidized valve and pump frame sections (`a, iy, iz, j`).
+pub const RIGID_STIFFNESS_FACTOR: f64 = 100.0;
+
+/// Zero-length connector translational rigidity (kN/m) for B31J branch rotational springs.
+const FITTING_RIGID_TRANS_STIFFNESS: f64 = 1.0e12;
+
+/// Closed-end internal pressure (Bourdon) axial strain for a thin-walled cylinder:
+/// `eps_bourdon = (P_mpa * (OD - t)) / (4 * t * E_mpa) * (1 - 2 * nu)`.
+pub fn bourdon_axial_strain(pressure_pa: f64, od_m: f64, wall_m: f64, e_mpa: f64, nu: f64) -> f64 {
+    let p_mpa = pressure_pa.max(0.0) * 1.0e-6;
+    if !(p_mpa > 0.0
+        && wall_m > 0.0
+        && wall_m < 0.5 * od_m
+        && e_mpa > 0.0
+        && p_mpa.is_finite()
+        && od_m.is_finite()
+        && wall_m.is_finite()
+        && e_mpa.is_finite()
+        && nu.is_finite())
+    {
+        return 0.0;
+    }
+    (p_mpa * (od_m - wall_m)) / (4.0 * wall_m * e_mpa) * (1.0 - 2.0 * nu)
+}
 
 /// Metadata linking each generated FEA frame element back to its `PipingEdge`
 /// and local B31J stress intensification / flexibility factors.
@@ -29,8 +58,16 @@ const BEND_CHORDS: usize = 8;
 pub(crate) struct CompiledElementMeta {
     pub solver_element_id: usize,
     pub edge_id: EdgeId,
+    /// Governing in-plane SIF across both ends (retained for `occasional.rs`).
     pub i_in: f64,
+    /// Governing out-of-plane SIF across both ends (retained for `occasional.rs`).
     pub i_out: f64,
+    pub i_in_start: f64,
+    pub i_out_start: f64,
+    pub i_t_start: f64,
+    pub i_in_end: f64,
+    pub i_out_end: f64,
+    pub i_t_end: f64,
 }
 
 /// Per-edge mechanical metadata in original `net.edges` order.
@@ -39,6 +76,8 @@ pub(crate) struct CompiledEdgeMeta {
     pub edge_id: EdgeId,
     pub dims: PipeDimensions,
     pub material_key: String,
+    pub pressure_pa: f64,
+    pub temperature_c: f64,
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
@@ -57,6 +96,7 @@ pub(crate) struct CompiledModel {
     pub edges: Vec<CompiledEdgeMeta>,
     /// ASME B31.3 §319.5.1 reaction modulus ratio `Em / Ea` per supported pipe node.
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
+    pub detected_tees: usize,
     pub warnings: Vec<String>,
 }
 
@@ -69,6 +109,9 @@ struct EdgeResolved<'a> {
     weight_kn_m: f64,
     bend_radius_m: Option<f64>,
     is_pipe: bool,
+    is_rigid: bool,
+    pressure_pa: f64,
+    temperature_c: f64,
     length: f64,
 }
 
@@ -221,6 +264,18 @@ pub(crate) fn compile_network(
         node_edges.entry(edge.from).or_default().push(edge_idx);
         node_edges.entry(edge.to).or_default().push(edge_idx);
 
+        let is_rigid = matches!(edge.kind, EdgeKind::Valve { .. } | EdgeKind::Pump { .. });
+        let pressure_pa = opts
+            .edge_pressures_pa
+            .get(&edge.id)
+            .copied()
+            .unwrap_or(cond.pressure_pa);
+        let temperature_c = opts
+            .edge_temperatures_c
+            .get(&edge.id)
+            .copied()
+            .unwrap_or(cond.temperature_c);
+
         resolved_edges.push(EdgeResolved {
             edge,
             dims,
@@ -230,6 +285,9 @@ pub(crate) fn compile_network(
             weight_kn_m,
             bend_radius_m,
             is_pipe,
+            is_rigid,
+            pressure_pa,
+            temperature_c,
             length: len,
         });
     }
@@ -406,7 +464,7 @@ pub(crate) fn compile_network(
             re_in.dims.od_m,
             re_in.dims.wall_m,
             radius,
-            cond.pressure_pa,
+            re_in.pressure_pa,
             re_in.mat.e_ambient(),
         );
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
@@ -456,12 +514,16 @@ pub(crate) fn compile_network(
     let mut sus_loads: Vec<SolverLoad3D> = Vec::new();
     let mut ope_loads: Vec<SolverLoad3D> = Vec::new();
     let mut compiled_elements: Vec<CompiledElementMeta> = Vec::new();
+    let mut pipe_legs: Vec<PipeLeg> = Vec::new();
+    let mut elem_fitting_pipe: HashMap<usize, FittingPipe> = HashMap::new();
+    let mut rigid_elem_ids: Vec<usize> = Vec::new();
     let mut next_elem_id: usize = 1;
 
     let mut push_element = |node_i: usize,
                             node_j: usize,
                             re: &EdgeResolved<'_>,
                             flexibility_factor: Option<f64>,
+                            bend_radius_for_leg: Option<f64>,
                             i_in: f64,
                             i_out: f64| {
         let elem_id = next_elem_id;
@@ -490,6 +552,29 @@ pub(crate) fn compile_network(
             },
         );
 
+        if re.is_rigid && bend_radius_for_leg.is_none() {
+            rigid_elem_ids.push(elem_id);
+        }
+
+        pipe_legs.push(PipeLeg {
+            id: elem_id,
+            node_i,
+            node_j,
+            od: Some(re.dims.od_m),
+            wall: Some(re.dims.wall_m),
+            rolled: false,
+            rigid: re.is_rigid,
+            bend_radius: bend_radius_for_leg,
+        });
+        elem_fitting_pipe.insert(
+            elem_id,
+            FittingPipe {
+                e_mpa: re.mat.e_ambient(),
+                i_m4: re.dims.moment_of_inertia_m4,
+                d_mean_m: re.dims.od_m - re.dims.wall_m,
+            },
+        );
+
         // Gravity distributed load in global -Z projected into the element's local axes.
         if re.weight_kn_m.abs() > 0.0 {
             let pi = node_coords[&node_i];
@@ -515,14 +600,24 @@ pub(crate) fn compile_network(
             ope_loads.push(dload);
         }
 
-        // Thermal load in OPE reproducing exact mat.thermal_strain(install, ope).
-        let eps_th = re
+        // Thermal load in OPE reproducing exact mat.thermal_strain(install, edge_t)
+        // plus optional closed-end Bourdon pressure elongation strain.
+        let mut eps_total = re
             .mat
-            .thermal_strain(net.install_temperature_c, cond.temperature_c);
-        if eps_th.abs() > 1e-15 {
+            .thermal_strain(net.install_temperature_c, re.temperature_c);
+        if opts.enable_bourdon {
+            eps_total += bourdon_axial_strain(
+                re.pressure_pa,
+                re.dims.od_m,
+                re.dims.wall_m,
+                re.mat.e_ambient(),
+                re.mat.nu,
+            );
+        }
+        if eps_total.abs() > 1e-15 {
             let (alpha_ref, dt_uniform) = thermal_alpha_dt(
-                eps_th,
-                cond.temperature_c - net.install_temperature_c,
+                eps_total,
+                re.temperature_c - net.install_temperature_c,
             );
             ope_loads.push(SolverLoad3D::Thermal(SolverThermalLoad3D {
                 element_id: elem_id,
@@ -540,6 +635,12 @@ pub(crate) fn compile_network(
             edge_id: re.edge.id,
             i_in,
             i_out,
+            i_in_start: i_in,
+            i_out_start: i_out,
+            i_t_start: 1.0,
+            i_in_end: i_in,
+            i_out_end: i_out,
+            i_t_end: 1.0,
         });
     };
 
@@ -547,7 +648,7 @@ pub(crate) fn compile_network(
     for (idx, re) in resolved_edges.iter().enumerate() {
         let ni = override_from[idx].unwrap_or(re.edge.from);
         let nj = override_to[idx].unwrap_or(re.edge.to);
-        push_element(ni, nj, re, None, 1.0, 1.0);
+        push_element(ni, nj, re, None, None, 1.0, 1.0);
     }
 
     // 8-chord bend arcs with B31J flexibility_factor and SIFs.
@@ -559,9 +660,81 @@ pub(crate) fn compile_network(
                 bend.arc_node_ids[seg + 1],
                 re,
                 Some(bend.k_flex),
+                re.bend_radius_m,
                 bend.i_in,
                 bend.i_out,
             );
+        }
+    }
+
+    // B31J tee & reducer auto-detection: per-end SIFs and branch rotational flexibility springs.
+    let mut detected_tees = 0usize;
+    let mut fitting_specs: Vec<FittingSpec> = Vec::new();
+    let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
+    for (idx, re) in resolved_edges.iter().enumerate() {
+        edge_idx_by_id.insert(re.edge.id, idx);
+    }
+    if opts.enable_tee_fittings {
+        let node_coords_btree: BTreeMap<usize, [f64; 3]> =
+            node_coords.iter().map(|(&k, &v)| (k, v)).collect();
+        let junctions = pipe_junctions(&pipe_legs, &node_coords_btree, &opts.branch_specs);
+        detected_tees = junctions
+            .iter()
+            .filter(|j| matches!(j, Junction::Tee { .. }))
+            .count();
+
+        if !junctions.is_empty() {
+            let sif_summary = junction_sifs(&pipe_legs, &junctions, Some(&node_coords_btree));
+            for oor in &sif_summary.out_of_range {
+                warnings.push(format!(
+                    "Node {}: B31J junction geometry outside formula limits ({:?}); default SIF = 1.0 applied.",
+                    oor.node_id, oor.limit
+                ));
+            }
+            for &nid in &sif_summary.undeclared {
+                warnings.push(format!(
+                    "Node {}: undeclared tee branch connection evaluated conservatively as FabricatedTee per ASME B31J Table 1-1 Note (7).",
+                    nid
+                ));
+            }
+
+            for em in &mut compiled_elements {
+                if let Some(end_sifs) = sif_summary.by_end.get(&em.solver_element_id) {
+                    if let Some(si) = end_sifs.i {
+                        em.i_in_start = em.i_in_start.max(si.i_in);
+                        em.i_out_start = em.i_out_start.max(si.i_out);
+                        em.i_t_start = em.i_t_start.max(si.i_t);
+                    }
+                    if let Some(sj) = end_sifs.j {
+                        em.i_in_end = em.i_in_end.max(sj.i_in);
+                        em.i_out_end = em.i_out_end.max(sj.i_out);
+                        em.i_t_end = em.i_t_end.max(sj.i_t);
+                    }
+                    em.i_in = em.i_in_start.max(em.i_in_end);
+                    em.i_out = em.i_out_start.max(em.i_out_end);
+
+                    if let Some(&edge_idx) = edge_idx_by_id.get(&em.edge_id) {
+                        let (k_f, i_in_e, i_out_e) = edge_bend_factors[edge_idx];
+                        edge_bend_factors[edge_idx] =
+                            (k_f, i_in_e.max(em.i_in), i_out_e.max(em.i_out));
+                    }
+                }
+            }
+
+            let node_fittings = tee_branch_fittings(&pipe_legs, &junctions);
+            for nf in &node_fittings {
+                if let Some(em) = compiled_elements
+                    .iter()
+                    .find(|m| m.solver_element_id == nf.element_id)
+                {
+                    if let Some(&edge_idx) = edge_idx_by_id.get(&em.edge_id) {
+                        let (k_f, i_in_e, i_out_e) = edge_bend_factors[edge_idx];
+                        edge_bend_factors[edge_idx] = (k_f.max(nf.factor), i_in_e, i_out_e);
+                    }
+                }
+            }
+            let translation = fittings_of(&node_fittings, |eid| elem_fitting_pipe.get(&eid).copied());
+            fitting_specs = translation.fittings;
         }
     }
 
@@ -610,9 +783,9 @@ pub(crate) fn compile_network(
             .get(&nid)
             .and_then(|idxs| idxs.first())
             .map(|&idx| {
-                let mat = resolved_edges[idx].mat;
-                let ea = mat.e_ambient();
-                let em = mat.modulus_mpa(cond.temperature_c);
+                let re = &resolved_edges[idx];
+                let ea = re.mat.e_ambient();
+                let em = re.mat.modulus_mpa(re.temperature_c);
                 if ea > 0.0 { em / ea } else { 1.0 }
             })
             .unwrap_or(1.0);
@@ -912,7 +1085,17 @@ pub(crate) fn compile_network(
         }
     }
 
-    let sus_input = build_solver_input(
+    // Rigidize valve and pump sections in the FEA model while preserving nominal dims in CompiledEdgeMeta.
+    if opts.rigidize_valves_and_pumps && !rigid_elem_ids.is_empty() {
+        apply_rigid_elements(
+            &mut solver_sections,
+            &mut solver_elements,
+            &rigid_elem_ids,
+            RIGID_STIFFNESS_FACTOR,
+        );
+    }
+
+    let mut sus_input = build_solver_input(
         solver_nodes.clone(),
         solver_materials.clone(),
         solver_sections.clone(),
@@ -920,7 +1103,7 @@ pub(crate) fn compile_network(
         sus_supports,
         sus_loads,
     );
-    let ope_input = build_solver_input(
+    let mut ope_input = build_solver_input(
         solver_nodes,
         solver_materials,
         solver_sections,
@@ -928,6 +1111,27 @@ pub(crate) fn compile_network(
         ope_supports,
         ope_loads,
     );
+
+    // Apply identical twin nodes & zero-length rotational connectors to SUS and OPE models.
+    if !fitting_specs.is_empty() {
+        let mut sus_next_node = next_node_id;
+        let mut sus_next_conn = 1usize;
+        apply_fittings(
+            &mut sus_input,
+            &fitting_specs,
+            &mut sus_next_node,
+            &mut sus_next_conn,
+        );
+
+        let mut ope_next_node = next_node_id;
+        let mut ope_next_conn = 1usize;
+        apply_fittings(
+            &mut ope_input,
+            &fitting_specs,
+            &mut ope_next_node,
+            &mut ope_next_conn,
+        );
+    }
 
     let edges = resolved_edges
         .iter()
@@ -938,6 +1142,8 @@ pub(crate) fn compile_network(
                 edge_id: re.edge.id,
                 dims: re.dims,
                 material_key: re.edge.material.clone(),
+                pressure_pa: re.pressure_pa,
+                temperature_c: re.temperature_c,
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
@@ -954,8 +1160,103 @@ pub(crate) fn compile_network(
         elements: compiled_elements,
         edges,
         node_modulus_ratio,
+        detected_tees,
         warnings,
     })
+}
+
+/// Inserts zero-length rotational flexibility connectors for ASME B31J branch connections:
+/// lifts each branch element's end at `f.node_id` onto a twin node at the exact same coordinates
+/// and connects `f.node_id` to `twin` with rigid translation (`1e12 kN/m`) and rotational stiffness
+/// `f.stiffness_knm_per_rad`.
+pub(crate) fn apply_fittings(
+    input: &mut SolverInput3D,
+    fittings: &[FittingSpec],
+    next_node_id: &mut usize,
+    next_connector_id: &mut usize,
+) {
+    for f in fittings {
+        let Some(at) = input.nodes.get(&f.node_id.to_string()).cloned() else {
+            continue;
+        };
+        let elem_key = f.element_id.to_string();
+        let Some(elem) = input.elements.get_mut(&elem_key) else {
+            continue;
+        };
+        if elem.node_i != f.node_id && elem.node_j != f.node_id {
+            continue;
+        }
+        let twin = *next_node_id;
+        *next_node_id += 1;
+        if elem.node_i == f.node_id {
+            elem.node_i = twin;
+        }
+        if elem.node_j == f.node_id {
+            elem.node_j = twin;
+        }
+        input.nodes.insert(
+            twin.to_string(),
+            SolverNode3D {
+                id: twin,
+                x: at.x,
+                y: at.y,
+                z: at.z,
+            },
+        );
+        let cid = *next_connector_id;
+        *next_connector_id += 1;
+        input.connectors.insert(
+            cid.to_string(),
+            ConnectorElement {
+                id: cid,
+                node_i: f.node_id,
+                node_j: twin,
+                k_axial: FITTING_RIGID_TRANS_STIFFNESS,
+                k_shear: FITTING_RIGID_TRANS_STIFFNESS,
+                k_shear_z: FITTING_RIGID_TRANS_STIFFNESS,
+                k_moment: f.stiffness_knm_per_rad,
+                k_bend_y: f.stiffness_knm_per_rad,
+                k_bend_z: f.stiffness_knm_per_rad,
+            },
+        );
+    }
+}
+
+/// Replaces each rigid component's solver section with a private copy scaled by `factor`
+/// (`a, iy, iz, j` × `factor`), leaving nominal pipe sections untouched for B31.3 stress checks.
+fn apply_rigid_elements(
+    sections: &mut HashMap<String, SolverSection3D>,
+    elements: &mut HashMap<String, SolverElement3D>,
+    element_ids: &[usize],
+    factor: f64,
+) {
+    let mut next_sec_id = sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
+    for &elem_id in element_ids {
+        let elem_key = elem_id.to_string();
+        let Some(sec_id) = elements.get(&elem_key).map(|e| e.section_id) else {
+            continue;
+        };
+        let Some(base_sec) = sections.get(&sec_id.to_string()).cloned() else {
+            continue;
+        };
+        let rigid_id = next_sec_id;
+        next_sec_id += 1;
+        let rigid_sec = SolverSection3D {
+            id: rigid_id,
+            name: base_sec
+                .name
+                .map(|n| format!("{n} (rigid x{factor:.0})")),
+            a: base_sec.a * factor,
+            iy: base_sec.iy * factor,
+            iz: base_sec.iz * factor,
+            j: base_sec.j * factor,
+            ..base_sec
+        };
+        sections.insert(rigid_id.to_string(), rigid_sec);
+        if let Some(elem) = elements.get_mut(&elem_key) {
+            elem.section_id = rigid_id;
+        }
+    }
 }
 
 fn build_solver_input(

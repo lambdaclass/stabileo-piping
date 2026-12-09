@@ -1,7 +1,10 @@
+use std::collections::HashMap;
+
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions, HydraulicResult};
 use piping_ir::units::STEEL_DENSITY_KG_M3;
-use piping_ir::{lookup_pipe, EdgeId, EdgeKind, PipingNetwork, SupportKind};
+use piping_ir::{lookup_pipe, EdgeId, EdgeKind, NodeId, PipingNetwork, SupportKind};
 use piping_stress::{solve_stress, StressOptions, StressResult};
+use piping_thermal::{solve_thermal, ThermalOptions, ThermalResult};
 use serde::{Deserialize, Serialize};
 
 use crate::clearance::{check_clearance, ClearanceReport};
@@ -18,6 +21,18 @@ pub struct CoupledConstraints {
     pub min_pressure_pa: f64,
     pub min_clearance_m: f64,
     pub require_npsh_positive: bool,
+    /// Feed per-edge mean hydraulic pressures `(P_from + P_to) / 2` into `piping-stress`.
+    pub couple_edge_pressures: bool,
+    /// Run steady-state 1D heat transfer (`piping-thermal`) and feed per-edge mean temperatures into `piping-stress`.
+    pub couple_thermal_profile: bool,
+    /// Fail feasibility if any edge outer surface exceeds `ThermalOptions::max_touch_temperature_c`.
+    pub enforce_touch_temperature: bool,
+    /// Optional overrides for `piping-thermal` heat-transfer analysis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal_options: Option<ThermalOptions>,
+    /// Optional overrides for `piping-stress` analysis.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_options: Option<StressOptions>,
 }
 
 impl Default for CoupledConstraints {
@@ -28,6 +43,11 @@ impl Default for CoupledConstraints {
             min_pressure_pa: 0.0,
             min_clearance_m: 0.05,
             require_npsh_positive: true,
+            couple_edge_pressures: true,
+            couple_thermal_profile: true,
+            enforce_touch_temperature: false,
+            thermal_options: None,
+            stress_options: None,
         }
     }
 }
@@ -37,6 +57,8 @@ impl Default for CoupledConstraints {
 pub struct CoupledEvaluation {
     pub feasible: bool,
     pub hydraulics: HydraulicResult,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub thermal: Option<ThermalResult>,
     pub stress: StressResult,
     pub clearance: ClearanceReport,
     pub long_span_edges: Vec<EdgeId>,
@@ -46,8 +68,9 @@ pub struct CoupledEvaluation {
     pub violations: Vec<String>,
 }
 
-/// Runs coupled hydraulic, mechanical stress, 3D clearance, and ASME B31.1 support-span
-/// checks on `net`, returning full solver results, estimated capital cost, and all violations.
+/// Runs coupled hydraulic, optional 1D thermal heat-transfer, mechanical stress,
+/// 3D clearance, and ASME B31.1 support-span checks on `net`, returning full solver
+/// results, estimated capital cost, and all violations.
 pub fn evaluate_coupled(
     net: &PipingNetwork,
     constraints: &CoupledConstraints,
@@ -57,7 +80,46 @@ pub fn evaluate_coupled(
         ..HydraulicOptions::default()
     };
     let hydraulics = solve_hydraulics(net, &hyd_opts)?;
-    let stress = solve_stress(net, &StressOptions::default())?;
+
+    let thermal = if constraints.couple_thermal_profile {
+        let t_opts = constraints.thermal_options.clone().unwrap_or_default();
+        Some(solve_thermal(net, &hydraulics, &t_opts)?)
+    } else {
+        None
+    };
+
+    let mut stress_opts = constraints.stress_options.clone().unwrap_or_default();
+
+    if constraints.couple_edge_pressures && hydraulics.converged {
+        let node_pressures: HashMap<NodeId, f64> = hydraulics
+            .nodes
+            .iter()
+            .map(|n| (n.node_id, n.pressure_pa))
+            .collect();
+        for edge in &net.edges {
+            if let (Some(&pf), Some(&pt)) =
+                (node_pressures.get(&edge.from), node_pressures.get(&edge.to))
+            {
+                let p_mean = (0.5 * (pf + pt)).max(0.0);
+                stress_opts.edge_pressures_pa.entry(edge.id).or_insert(p_mean);
+            }
+        }
+    }
+
+    if let Some(ref th) = thermal {
+        let has_active_flow = th.edges.iter().any(|e| e.mass_flow_kg_s.abs() > 0.0);
+        let has_explicit_sources = constraints
+            .thermal_options
+            .as_ref()
+            .is_some_and(|o| !o.source_temperatures_c.is_empty());
+        if has_active_flow || has_explicit_sources {
+            for (eid, t_mean) in th.edge_mean_temperatures_c() {
+                stress_opts.edge_temperatures_c.entry(eid).or_insert(t_mean);
+            }
+        }
+    }
+
+    let stress = solve_stress(net, &stress_opts)?;
     let clearance = check_clearance(net, constraints.min_clearance_m);
     let long_spans = long_span_edges(net);
 
@@ -91,6 +153,18 @@ pub fn evaluate_coupled(
             hydraulics.certificate.max_mass_residual_m3_s,
             hydraulics.certificate.max_energy_residual_m
         ));
+    }
+    if let Some(ref th) = thermal {
+        if !th.converged {
+            violations.push("thermal solver did not converge".to_string());
+        }
+        if constraints.enforce_touch_temperature && !th.burn_hazard_edges.is_empty() {
+            violations.push(format!(
+                "{} edge(s) exceed safe outer-surface touch temperature limit: {:?}",
+                th.burn_hazard_edges.len(),
+                th.burn_hazard_edges
+            ));
+        }
     }
     if !stress.converged {
         violations.push("stress solver did not converge".to_string());
@@ -152,6 +226,7 @@ pub fn evaluate_coupled(
     Ok(CoupledEvaluation {
         feasible,
         hydraulics,
+        thermal,
         stress,
         clearance,
         long_span_edges: long_spans,
@@ -221,4 +296,152 @@ fn estimate_network_cost_usd(net: &PipingNetwork) -> f64 {
     }
 
     steel_mass_kg * STEEL_COST_USD_PER_KG + (bend_count as f64) * BEND_COST_USD + support_cost_usd
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use piping_ir::{
+        Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge, PipingNode,
+    };
+    use std::collections::BTreeMap;
+
+    #[test]
+    fn evaluate_coupled_feeds_thermal_cooling_and_hydraulic_pressure_into_stress() {
+        // Long uninsulated hot water line (2 x 40 m = 80 m) at low flow rate so downstream
+        // pipe cools noticeably relative to upstream pipe -> edge 2 has strictly lower SE than edge 1!
+        let mut materials = BTreeMap::new();
+        materials.insert("a106".into(), MaterialSpec::a106_gr_b());
+
+        let pipe = |id, from, to| PipingEdge {
+            id,
+            name: Some(format!("P{id}")),
+            from,
+            to,
+            kind: EdgeKind::Pipe {
+                dn: 100,
+                schedule: "40".into(),
+                roughness_m: 4.5e-5,
+                minor_loss_k: 0.0,
+                bend_radius_m: None,
+                insulation_thickness_m: 0.0,
+                insulation_density_kg_m3: 0.0,
+            },
+            material: "a106".into(),
+        };
+
+        let net = PipingNetwork {
+            version: 1,
+            name: "coupled-thermal-stress".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::hot_water_150c(),
+            materials,
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 150C".into(),
+                temperature_c: 150.0,
+                pressure_pa: 2_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                PipingNode {
+                    id: 1,
+                    name: Some("SRC".into()),
+                    position: [0.0, 0.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Reservoir { total_head_m: 80.0 },
+                    support: SupportKind::Anchor,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+                PipingNode {
+                    id: 2,
+                    name: Some("MID".into()),
+                    position: [40.0, 0.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+                    support: SupportKind::Anchor,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+                PipingNode {
+                    id: 3,
+                    name: Some("END".into()),
+                    position: [80.0, 0.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Junction {
+                        demand_m3_s: 0.001,
+                    },
+                    support: SupportKind::Anchor,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+            ],
+            edges: vec![pipe(1, 1, 2), pipe(2, 2, 3)],
+            obstacles: vec![],
+        };
+
+        let coupled_eval =
+            evaluate_coupled(&net, &CoupledConstraints::default()).expect("coupled eval");
+        let thermal = coupled_eval
+            .thermal
+            .as_ref()
+            .expect("thermal result should be populated");
+        assert!(thermal.converged);
+        let t1 = thermal.edges.iter().find(|e| e.edge_id == 1).unwrap().t_mean_c;
+        let t2 = thermal.edges.iter().find(|e| e.edge_id == 2).unwrap().t_mean_c;
+        assert!(
+            t1 > t2 + 5.0,
+            "expected substantial cooling along bare 80 m line: t1={t1:.1} C, t2={t2:.1} C"
+        );
+
+        let se1 = coupled_eval
+            .stress
+            .edges
+            .iter()
+            .find(|e| e.edge_id == 1)
+            .unwrap()
+            .se_mpa;
+        let se2 = coupled_eval
+            .stress
+            .edges
+            .iter()
+            .find(|e| e.edge_id == 2)
+            .unwrap()
+            .se_mpa;
+        assert!(
+            se1 > se2 + 10.0,
+            "cooler downstream segment must have lower coupled thermal expansion stress: se1={se1:.1}, se2={se2:.1}"
+        );
+
+        // With touch temperature enforcement enabled, hot bare pipe must report burn-hazard violation.
+        let strict_eval = evaluate_coupled(
+            &net,
+            &CoupledConstraints {
+                enforce_touch_temperature: true,
+                ..CoupledConstraints::default()
+            },
+        )
+        .expect("strict touch eval");
+        assert!(
+            strict_eval
+                .violations
+                .iter()
+                .any(|v| v.contains("touch temperature")),
+            "expected touch temperature violation: {:?}",
+            strict_eval.violations
+        );
+
+        // With thermal coupling disabled, thermal is None and both edges see uniform 150 C SE.
+        let uncoupled = evaluate_coupled(
+            &net,
+            &CoupledConstraints {
+                couple_thermal_profile: false,
+                couple_edge_pressures: false,
+                ..CoupledConstraints::default()
+            },
+        )
+        .expect("uncoupled eval");
+        assert!(uncoupled.thermal.is_none());
+        let u_se1 = uncoupled.stress.edges.iter().find(|e| e.edge_id == 1).unwrap().se_mpa;
+        let u_se2 = uncoupled.stress.edges.iter().find(|e| e.edge_id == 2).unwrap().se_mpa;
+        assert!((u_se1 - u_se2).abs() < 1e-6);
+    }
 }

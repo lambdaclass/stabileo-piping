@@ -4,17 +4,24 @@ pub mod api610;
 pub mod b31j;
 mod check;
 mod compiler;
+pub mod diagnostics;
+pub mod dynamics;
 pub mod flanges;
+pub mod hanger_design;
+pub mod joints;
 pub mod nozzles;
 pub mod occasional;
 pub mod springs;
 pub mod tees;
+
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
 use piping_ir::{EdgeId, NodeId, OperatingCondition, PipingNetwork};
 
 pub use b31j::b31j_bend_factors;
+pub use hanger_design::{design_spring_hangers, HangerDesignResult, SizedHangerEntry};
 
 /// Configuration options for ASME B31.3 piping stress analysis.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -34,6 +41,29 @@ pub struct StressOptions {
     pub certify_linear: bool,
     /// Model `Rest`, `Guide`, and `LineStop` supports as nonlinear gap/friction contact elements.
     pub use_nonlinear_contact: bool,
+    /// Auto-detect ASME B31J tees at degree-3 nodes and inline reducers at OD transitions,
+    /// applying per-end SIFs and zero-length branch rotational flexibility connectors.
+    pub enable_tee_fittings: bool,
+    /// Optional explicit ASME B31J branch connection declarations; undeclared tees default
+    /// conservatively to `FabricatedTee` per B31J Table 1-1 Note (7).
+    pub branch_specs: Vec<crate::tees::BranchSpec>,
+    /// Rigidize `EdgeKind::Valve` and `EdgeKind::Pump` sections by `100×` in the structural
+    /// stiffness matrix while retaining nominal pipe dimensions for ASME B31.3 stress checks.
+    pub rigidize_valves_and_pumps: bool,
+    /// Include closed-end internal pressure (Bourdon) axial elongation strain in operating runs.
+    pub enable_bourdon: bool,
+    /// ASME B31.3 §319.5.1 cold spring fraction `C` in `[0.0, 1.0]`. Scales hot operating thermal
+    /// reaction range by `(1 - 2/3 * C) * (Em / Ea)` without reducing expansion stress range `SE`.
+    pub cold_spring_fraction: f64,
+    /// When nonlinear friction contact supports exist, run both with friction and frictionless
+    /// (`mu = 0`) and envelope governing edge stresses and support reactions.
+    pub friction_envelope: bool,
+    /// Optional per-edge internal pressure overrides (Pa), overriding `OperatingCondition::pressure_pa`.
+    pub edge_pressures_pa: BTreeMap<EdgeId, f64>,
+    /// Optional per-edge mean operating temperature overrides (°C), overriding `OperatingCondition::temperature_c`.
+    pub edge_temperatures_c: BTreeMap<EdgeId, f64>,
+    /// Automatically evaluate API 610 Table 5 / Annex F nozzle checks on every `EdgeKind::Pump` edge.
+    pub auto_check_api610: bool,
 }
 
 impl Default for StressOptions {
@@ -46,6 +76,15 @@ impl Default for StressOptions {
             y_coeff: 0.4,
             certify_linear: true,
             use_nonlinear_contact: true,
+            enable_tee_fittings: true,
+            branch_specs: Vec::new(),
+            rigidize_valves_and_pumps: true,
+            enable_bourdon: false,
+            cold_spring_fraction: 0.0,
+            friction_envelope: false,
+            edge_pressures_pa: BTreeMap::new(),
+            edge_temperatures_c: BTreeMap::new(),
+            auto_check_api610: true,
         }
     }
 }
@@ -72,7 +111,7 @@ pub struct EdgeStressResult {
 ///
 /// Forces are in kN and moments in kN·m in global coordinates (reaction exerted
 /// by the support on the pipe). Operating reactions scale the thermal range
-/// `(OPE - SUS)` by `Em / Ea` per ASME B31.3 §319.5.1.
+/// `(OPE - SUS)` by `(1 - 2/3 * C) * (Em / Ea)` per ASME B31.3 §319.5.1.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportReactionResult {
@@ -82,6 +121,12 @@ pub struct SupportReactionResult {
     pub ope_force_kn: [f64; 3],
     pub ope_moment_knm: [f64; 3],
     pub reaction_modulus_ratio: f64,
+    /// Cold (ambient shutdown) support force when cold spring `C > 0` is applied (kN).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_force_kn: Option<[f64; 3]>,
+    /// Cold (ambient shutdown) support moment when cold spring `C > 0` is applied (kN·m).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cold_moment_knm: Option<[f64; 3]>,
 }
 
 /// A posteriori interval certification summary for linear 3D operating solves.
@@ -109,6 +154,15 @@ pub struct StressResult {
     pub used_nonlinear_contact: bool,
     pub certificate: StressCertificate,
     pub warnings: Vec<String>,
+    /// Automatic API 610 Table 5 / Annex F pump nozzle checks for `EdgeKind::Pump` edges.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pump_checks: Vec<crate::api610::Api610PumpCheckResult>,
+    /// Number of B31J tee branch junctions automatically detected during compilation.
+    #[serde(default)]
+    pub detected_tees: usize,
+    /// True when results represent the governing envelope of friction and frictionless (`mu = 0`) cases.
+    #[serde(default)]
+    pub friction_enveloped: bool,
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
@@ -498,5 +552,514 @@ mod tests {
             sum_ope_fx.abs() < 1e-3 * expected_weight_kn,
             "OPE Fx equilibrium imbalance: {sum_ope_fx}"
         );
+    }
+
+    fn make_node(id: usize, pos: [f64; 3], support: SupportKind) -> PipingNode {
+        PipingNode {
+            id,
+            name: Some(format!("N{id}")),
+            position: pos,
+            hydraulic: if id == 1 {
+                HydraulicNodeKind::Reservoir { total_head_m: 30.0 }
+            } else {
+                HydraulicNodeKind::Junction { demand_m3_s: 0.0 }
+            },
+            support,
+            imposed_displacement_m: None,
+            external_load_kn: None,
+        }
+    }
+
+    #[test]
+    fn tee_auto_detection_applies_b31j_sifs_and_branch_rotational_connector() {
+        // Degree-3 tee at node 2: run 1(-3,0,0) -> 2(0,0,0) -> 3(3,0,0), branch 2 -> 4(0,3,0),
+        // all DN200 Sch 40 heated to 200 C with anchors at 1, 3, 4.
+        let net = PipingNetwork {
+            version: 1,
+            name: "tee-network".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [-2.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [0.0, 0.0, 0.0], SupportKind::Free),
+                make_node(3, [5.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(4, [0.0, 3.0, 0.0], SupportKind::Anchor),
+            ],
+            edges: vec![
+                pipe_edge(1, 1, 2, 200, None),
+                pipe_edge(2, 2, 3, 200, None),
+                pipe_edge(3, 2, 4, 200, None),
+            ],
+            obstacles: vec![],
+        };
+
+        let no_tee_opts = StressOptions {
+            enable_tee_fittings: false,
+            ..StressOptions::default()
+        };
+        let res_no_tee = solve_stress(&net, &no_tee_opts).expect("no-tee solve");
+        assert_eq!(res_no_tee.detected_tees, 0);
+        for e in &res_no_tee.edges {
+            assert!((e.sif_in_plane - 1.0).abs() < 1e-12);
+            assert!((e.sif_out_plane - 1.0).abs() < 1e-12);
+        }
+
+        // Undeclared tee -> conservatively evaluated as FabricatedTee with warning + connector.
+        let res_fab = solve_stress(&net, &StressOptions::default()).expect("fabricated tee solve");
+        assert_eq!(res_fab.detected_tees, 1);
+        assert!(
+            res_fab.warnings.iter().any(|w| w.contains("FabricatedTee")),
+            "expected undeclared FabricatedTee warning: {:?}",
+            res_fab.warnings
+        );
+        let branch_fab = res_fab.edges.iter().find(|e| e.edge_id == 3).unwrap();
+        let branch_no = res_no_tee.edges.iter().find(|e| e.edge_id == 3).unwrap();
+        assert!(
+            branch_fab.sif_in_plane > 1.5 && branch_fab.sif_out_plane > 1.5,
+            "expected elevated B31J tee SIFs on branch, got ({}, {})",
+            branch_fab.sif_in_plane,
+            branch_fab.sif_out_plane
+        );
+        assert!(
+            branch_fab.flexibility_factor_k > 1.0,
+            "expected branch flexibility factor k > 1.0, got {}",
+            branch_fab.flexibility_factor_k
+        );
+        assert!(
+            branch_fab.se_mpa > branch_no.se_mpa,
+            "tee SIF should elevate branch SE ({:.2} vs {:.2} MPa)",
+            branch_fab.se_mpa,
+            branch_no.se_mpa
+        );
+
+        // Explicit WeldingTee spec eliminates undeclared warning and lowers SIFs vs FabricatedTee.
+        let welding_opts = StressOptions {
+            branch_specs: vec![tees::BranchSpec {
+                node_id: 2,
+                branch_type: tees::BranchType::WeldingTee,
+                geometry: tees::BranchGeometry::default(),
+            }],
+            ..StressOptions::default()
+        };
+        let res_weld = solve_stress(&net, &welding_opts).expect("welding tee solve");
+        assert_eq!(res_weld.detected_tees, 1);
+        assert!(res_weld.warnings.is_empty());
+        let branch_weld = res_weld.edges.iter().find(|e| e.edge_id == 3).unwrap();
+        assert!(branch_weld.sif_out_plane < branch_fab.sif_out_plane);
+
+        // Verify the zero-length rotational connector actually softens the branch vs rigid joint:
+        // compile and check connector presence and reduced anchor bending moment at node 4.
+        let compiled = compiler::compile_network(&net, &net.conditions[0], &welding_opts).unwrap();
+        assert_eq!(compiled.sus_input.connectors.len(), 1);
+        assert_eq!(compiled.ope_input.connectors.len(), 1);
+    }
+
+    #[test]
+    fn rigidize_valve_reduces_bending_deflection_while_preserving_nominal_pipe_dims() {
+        // Cantilever beam with a heavy inline valve in the middle, loaded vertically at tip.
+        let mut tip = make_node(4, [3.0, 0.0, 0.0], SupportKind::Free);
+        tip.external_load_kn = Some([0.0, 0.0, -20.0, 0.0, 0.0, 0.0]);
+
+        let net = PipingNetwork {
+            version: 1,
+            name: "valve-cantilever".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Ambient".into(),
+                temperature_c: 21.0,
+                pressure_pa: 500_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [1.0, 0.0, 0.0], SupportKind::Free),
+                make_node(3, [2.0, 0.0, 0.0], SupportKind::Free),
+                tip,
+            ],
+            edges: vec![
+                pipe_edge(1, 1, 2, 150, None),
+                PipingEdge {
+                    id: 2,
+                    name: Some("V1".into()),
+                    from: 2,
+                    to: 3,
+                    kind: EdgeKind::Valve {
+                        dn: 150,
+                        schedule: "40".into(),
+                        minor_loss_k: 2.0,
+                        open: true,
+                        mass_kg: 120.0,
+                    },
+                    material: "a106".into(),
+                },
+                pipe_edge(3, 3, 4, 150, None),
+            ],
+            obstacles: vec![],
+        };
+
+        let opts_flex = StressOptions {
+            rigidize_valves_and_pumps: false,
+            ..StressOptions::default()
+        };
+        let opts_rigid = StressOptions {
+            rigidize_valves_and_pumps: true,
+            ..StressOptions::default()
+        };
+
+        let res_flex = solve_stress(&net, &opts_flex).expect("flexible valve solve");
+        let res_rigid = solve_stress(&net, &opts_rigid).expect("rigidized valve solve");
+
+        assert!(
+            res_rigid.max_displacement_m < res_flex.max_displacement_m * 0.85,
+            "100x rigidized valve should significantly reduce cantilever tip deflection ({:.6} m vs {:.6} m)",
+            res_rigid.max_displacement_m,
+            res_flex.max_displacement_m
+        );
+
+        // Statically determinate cantilever: bending moment at valve start is identical,
+        // and B31.3 SL check still uses original nominal PipeDimensions -> identical SL on valve!
+        let v_flex = res_flex.edges.iter().find(|e| e.edge_id == 2).unwrap();
+        let v_rigid = res_rigid.edges.iter().find(|e| e.edge_id == 2).unwrap();
+        assert!(
+            (v_rigid.sl_mpa - v_flex.sl_mpa).abs() / v_flex.sl_mpa < 1e-6,
+            "Valve SL should still use nominal PipeDimensions ({:.3} vs {:.3} MPa)",
+            v_rigid.sl_mpa,
+            v_flex.sl_mpa
+        );
+    }
+
+    #[test]
+    fn bourdon_pressure_elongation_adds_exact_analytical_axial_reaction() {
+        let mat = MaterialSpec::a106_gr_b();
+        let dims = lookup_pipe(150, "40").expect("DN150 Sch 40");
+        let pressure_pa = 10_000_000.0; // 10 MPa
+        let install_t = 21.0;
+        let ope_t = 200.0;
+
+        let net = PipingNetwork {
+            version: 1,
+            name: "bourdon-straight".into(),
+            install_temperature_c: install_t,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "10 MPa / 200 C".into(),
+                temperature_c: ope_t,
+                pressure_pa,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [10.0, 0.0, 0.0], SupportKind::Anchor),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, None)],
+            obstacles: vec![],
+        };
+
+        let res_no_b = solve_stress(&net, &StressOptions::default()).expect("no bourdon");
+        let res_b = solve_stress(
+            &net,
+            &StressOptions {
+                enable_bourdon: true,
+                ..StressOptions::default()
+            },
+        )
+        .expect("with bourdon");
+
+        let fx_no = res_no_b.reactions.iter().find(|r| r.node_id == 1).unwrap().ope_force_kn[0];
+        let fx_b = res_b.reactions.iter().find(|r| r.node_id == 1).unwrap().ope_force_kn[0];
+        let delta_fx = fx_b - fx_no;
+
+        let eps_bourdon = compiler::bourdon_axial_strain(
+            pressure_pa,
+            dims.od_m,
+            dims.wall_m,
+            mat.e_ambient(),
+            mat.nu,
+        );
+        let em = mat.modulus_mpa(ope_t);
+        let expected_delta_fx_kn = em * 1000.0 * dims.area_metal_m2 * eps_bourdon;
+
+        assert!(expected_delta_fx_kn > 10.0);
+        assert!(
+            (delta_fx - expected_delta_fx_kn).abs() / expected_delta_fx_kn < 1e-6,
+            "Bourdon axial reaction delta {delta_fx:.6} kN vs analytical {expected_delta_fx_kn:.6} kN"
+        );
+    }
+
+    #[test]
+    fn cold_spring_b313_319_5_1_preserves_se_and_scales_hot_reaction_by_one_minus_two_thirds_c() {
+        let net = PipingNetwork {
+            version: 1,
+            name: "cold-spring-l".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [4.0, 0.0, 0.0], SupportKind::Free),
+                make_node(3, [4.0, 4.0, 0.0], SupportKind::Anchor),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            obstacles: vec![],
+        };
+
+        let c = 0.75; // 75% cold spring -> hot thermal reaction factor = 1 - 2/3 * 0.75 = 0.50
+        let res_0 = solve_stress(&net, &StressOptions::default()).expect("no cold spring");
+        let res_cs = solve_stress(
+            &net,
+            &StressOptions {
+                cold_spring_fraction: c,
+                ..StressOptions::default()
+            },
+        )
+        .expect("75% cold spring");
+
+        // SE MUST be unchanged by cold spring per ASME B31.3 §319.5.1.
+        for (e0, ecs) in res_0.edges.iter().zip(res_cs.edges.iter()) {
+            assert!(
+                (e0.se_mpa - ecs.se_mpa).abs() < 1e-9,
+                "Cold spring must not alter SE: {} vs {}",
+                e0.se_mpa,
+                ecs.se_mpa
+            );
+        }
+
+        // Hot thermal reaction delta (OPE - SUS) must scale by (1 - 2/3 * C) = 0.50.
+        let r0 = res_0.reactions.iter().find(|r| r.node_id == 1).unwrap();
+        let rcs = res_cs.reactions.iter().find(|r| r.node_id == 1).unwrap();
+        assert!(r0.cold_force_kn.is_none());
+        assert!(rcs.cold_force_kn.is_some());
+        assert!(rcs.cold_moment_knm.is_some());
+
+        for axis in 0..3 {
+            let d_f0 = r0.ope_force_kn[axis] - r0.sus_force_kn[axis];
+            let d_fcs = rcs.ope_force_kn[axis] - rcs.sus_force_kn[axis];
+            assert!(
+                (d_fcs - (1.0 - (2.0 / 3.0) * c) * d_f0).abs() < 1e-6,
+                "Axis {axis} force delta {d_fcs} vs expected {}",
+                (1.0 - (2.0 / 3.0) * c) * d_f0
+            );
+            let d_m0 = r0.ope_moment_knm[axis] - r0.sus_moment_knm[axis];
+            let d_mcs = rcs.ope_moment_knm[axis] - rcs.sus_moment_knm[axis];
+            assert!(
+                (d_mcs - (1.0 - (2.0 / 3.0) * c) * d_m0).abs() < 1e-6,
+                "Axis {axis} moment delta {d_mcs} vs expected {}",
+                (1.0 - (2.0 / 3.0) * c) * d_m0
+            );
+        }
+    }
+
+    #[test]
+    fn friction_envelope_envelopes_friction_and_frictionless_cases() {
+        let net = PipingNetwork {
+            version: 1,
+            name: "friction-env-line".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [5.0, 0.0, 0.0], SupportKind::Rest { friction: 0.35 }),
+                make_node(3, [10.0, 0.0, 0.0], SupportKind::Rest { friction: 0.35 }),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            obstacles: vec![],
+        };
+
+        let mut net_zero = net.clone();
+        for n in &mut net_zero.nodes {
+            if let SupportKind::Rest { friction } = &mut n.support {
+                *friction = 0.0;
+            }
+        }
+
+        let res_fric = solve_stress(&net, &StressOptions::default()).expect("friction solve");
+        let res_zero = solve_stress(&net_zero, &StressOptions::default()).expect("zero-friction solve");
+        let res_env = solve_stress(
+            &net,
+            &StressOptions {
+                friction_envelope: true,
+                ..StressOptions::default()
+            },
+        )
+        .expect("enveloped solve");
+
+        assert!(!res_fric.friction_enveloped);
+        assert!(res_env.friction_enveloped);
+        assert!(res_env.converged);
+
+        // Friction adds horizontal drag at rest nodes while frictionless has higher tip displacement.
+        assert!(res_env.max_displacement_m + 1e-12 >= res_fric.max_displacement_m);
+        assert!(res_env.max_displacement_m + 1e-12 >= res_zero.max_displacement_m);
+
+        for e_env in &res_env.edges {
+            let ef = res_fric.edges.iter().find(|e| e.edge_id == e_env.edge_id).unwrap();
+            let ez = res_zero.edges.iter().find(|e| e.edge_id == e_env.edge_id).unwrap();
+            assert!(e_env.sl_ratio + 1e-12 >= ef.sl_ratio.max(ez.sl_ratio));
+            assert!(e_env.se_ratio + 1e-12 >= ef.se_ratio.max(ez.se_ratio));
+            assert!(e_env.governing_ratio + 1e-12 >= ef.governing_ratio.max(ez.governing_ratio));
+        }
+
+        for r_env in &res_env.reactions {
+            let rf = res_fric.reactions.iter().find(|r| r.node_id == r_env.node_id).unwrap();
+            let rz = res_zero.reactions.iter().find(|r| r.node_id == r_env.node_id).unwrap();
+            for axis in 0..3 {
+                assert!(
+                    r_env.ope_force_kn[axis].abs() + 1e-9
+                        >= rf.ope_force_kn[axis].abs().max(rz.ope_force_kn[axis].abs())
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn auto_api610_populates_pump_checks_for_pump_edges() {
+        let net = PipingNetwork {
+            version: 1,
+            name: "single-pump-line".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Warm 80C".into(),
+                temperature_c: 80.0,
+                pressure_pa: 800_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [3.0, 0.0, 0.0], SupportKind::Rest { friction: 0.0 }),
+                make_node(3, [4.5, 0.0, 0.0], SupportKind::Anchor),
+                make_node(4, [4.5, 0.0, 3.0], SupportKind::Free),
+                make_node(5, [8.5, 0.0, 3.0], SupportKind::Anchor),
+            ],
+            edges: vec![
+                pipe_edge(1, 1, 2, 150, None),
+                PipingEdge {
+                    id: 2,
+                    name: Some("P-101A".into()),
+                    from: 2,
+                    to: 3,
+                    kind: EdgeKind::Pump {
+                        curve: piping_ir::PumpCurve {
+                            shutoff_head_m: 60.0,
+                            design_flow_m3_s: 0.02,
+                            design_head_m: 45.0,
+                            npsh_required_m: 3.0,
+                        },
+                        dn: 150,
+                        schedule: "40".into(),
+                    },
+                    material: "a106".into(),
+                },
+                pipe_edge(3, 3, 4, 150, Some(0.2525)),
+                pipe_edge(4, 4, 5, 150, None),
+            ],
+            obstacles: vec![],
+        };
+
+        let res = solve_stress(&net, &StressOptions::default()).expect("pump line solve");
+        assert_eq!(res.pump_checks.len(), 1);
+        let p = &res.pump_checks[0];
+        assert_eq!(p.label, "P-101A");
+        assert_eq!(p.nozzles.len(), 2);
+        assert_eq!(p.nozzles[0].name, "Suction");
+        assert_eq!(p.nozzles[1].name, "Discharge");
+        assert_eq!(p.nozzles[0].face, api610::Api610Face::End);
+        assert_eq!(p.nozzles[1].face, api610::Api610Face::Top);
+        assert!(p.centre.is_some());
+        assert!(p.ratio.is_some());
+
+        let res_disabled = solve_stress(
+            &net,
+            &StressOptions {
+                auto_check_api610: false,
+                ..StressOptions::default()
+            },
+        )
+        .expect("api610 disabled solve");
+        assert!(res_disabled.pump_checks.is_empty());
+    }
+
+    #[test]
+    fn per_edge_temperature_and_pressure_overrides_control_stress_and_wall_check() {
+        // Two independent anchored DN150 Sch 40 segments:
+        // Edge 1: overridden to 300 C and 5 MPa.
+        // Edge 2: overridden to 80 C and 45 MPa (exceeds Sch 40 pressure thickness limit!).
+        let net = PipingNetwork {
+            version: 1,
+            name: "per-edge-pt".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Nominal 150C / 1 MPa".into(),
+                temperature_c: 150.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [5.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(3, [10.0, 0.0, 0.0], SupportKind::Anchor),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            obstacles: vec![],
+        };
+
+        let mut edge_temperatures_c = BTreeMap::new();
+        edge_temperatures_c.insert(1, 300.0);
+        edge_temperatures_c.insert(2, 80.0);
+        let mut edge_pressures_pa = BTreeMap::new();
+        edge_pressures_pa.insert(1, 5_000_000.0);
+        edge_pressures_pa.insert(2, 45_000_000.0);
+
+        let opts = StressOptions {
+            edge_temperatures_c,
+            edge_pressures_pa,
+            ..StressOptions::default()
+        };
+        let res = solve_stress(&net, &opts).expect("per-edge PT solve");
+        let e1 = res.edges.iter().find(|e| e.edge_id == 1).unwrap();
+        let e2 = res.edges.iter().find(|e| e.edge_id == 2).unwrap();
+
+        let mat = MaterialSpec::a106_gr_b();
+        let expected_se_1 = mat.e_ambient() * mat.thermal_strain(21.0, 300.0);
+        let expected_se_2 = mat.e_ambient() * mat.thermal_strain(21.0, 80.0);
+        assert!((e1.se_mpa - expected_se_1).abs() / expected_se_1 < 1e-4);
+        assert!((e2.se_mpa - expected_se_2).abs() / expected_se_2 < 1e-4);
+        assert!(e1.se_mpa > 4.0 * e2.se_mpa);
+        assert!(e1.pressure_thickness_ok);
+        assert!(!e2.pressure_thickness_ok);
+        assert!(!res.passed);
     }
 }

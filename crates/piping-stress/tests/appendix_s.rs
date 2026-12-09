@@ -145,6 +145,7 @@ fn asme_b313_appendix_s_example_1_s301_published_tables_and_equilibrium() {
         y_coeff: 0.4,
         certify_linear: true,
         use_nonlinear_contact: false,
+        ..StressOptions::default()
     };
 
     let res = solve_stress(&net, &linear_opts).expect("Appendix S1 linear solve");

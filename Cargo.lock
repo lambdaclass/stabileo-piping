@@ -204,6 +204,7 @@ dependencies = [
  "piping-hydraulics",
  "piping-ir",
  "piping-stress",
+ "piping-thermal",
  "serde",
 ]
 
@@ -212,6 +213,16 @@ name = "piping-stress"
 version = "0.1.0"
 dependencies = [
  "dedaliano-engine",
+ "piping-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "piping-thermal"
+version = "0.1.0"
+dependencies = [
+ "piping-hydraulics",
  "piping-ir",
  "serde",
  "serde_json",
