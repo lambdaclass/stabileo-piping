@@ -1,5 +1,6 @@
 pub mod catalog;
 pub mod model;
+pub mod pressure_design;
 pub mod units;
 pub mod validate;
 

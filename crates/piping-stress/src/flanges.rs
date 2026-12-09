@@ -743,6 +743,7 @@ pub struct PressureDesignInput {
 }
 
 /// Output of ASME B31.3 §304.1.2 / §304.2.1 pressure design evaluation.
+/// For a bend, one uniform minimum finished wall is checked at the governing intrados.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PressureDesign {
@@ -754,7 +755,7 @@ pub struct PressureDesign {
     pub available_m: f64,
     /// Bend intrados factor `I` per eq. (3d) (`1.0` for straight pipe).
     pub intrados_i: f64,
-    /// Maximum allowable working pressure at design temperature (kPa), if wall covers allowance.
+    /// Maximum allowable working pressure at design temperature (kPa) from the thin-wall equation.
     pub mawp_kpa: Option<f64>,
     /// Whether thin-wall equations (3a)/(3c) apply (`t < D/6` and `P / (S*E) <= 0.385`).
     pub in_range: bool,
@@ -763,15 +764,13 @@ pub struct PressureDesign {
 }
 
 /// ASME B31.3 eq. (3d) bend intrados thickness factor `I = (4*R1/D - 1) / (4*R1/D - 2)`.
+/// Returns NaN for invalid geometry or a radius at or inside `D/2`.
 pub fn intrados_factor(bend_radius_m: f64, od_m: f64) -> f64 {
-    if !(bend_radius_m > 0.0 && od_m > 0.0 && bend_radius_m.is_finite() && od_m.is_finite()) {
-        return 1.0;
-    }
-    let r = (4.0 * bend_radius_m) / od_m;
-    if r > 2.0 {
+    let r = 4.0 * (bend_radius_m / od_m);
+    if od_m > 0.0 && r.is_finite() && r > 2.0 {
         (r - 1.0) / (r - 2.0)
     } else {
-        1.0
+        f64::NAN
     }
 }
 
@@ -779,6 +778,8 @@ pub fn intrados_factor(bend_radius_m: f64, od_m: f64) -> f64 {
 /// by inverting eqs. (3a)/(3c) on the corroded minimum wall `t_avail = wall*(1 - tol) - c`:
 ///
 /// `MAWP = (2 * t_avail * S * E * W / I) / (D - 2 * t_avail * Y)`
+/// Returns `None` when the inverted pressure or net wall is outside the thin-wall domain.
+#[allow(clippy::too_many_arguments)]
 pub fn mawp_kpa(
     od_m: f64,
     wall_m: f64,
@@ -805,16 +806,15 @@ pub fn mawp_kpa(
     if !(t_avail > 0.0) {
         return Some(0.0);
     }
-    let i = bend_radius_m
-        .filter(|&r| r > 0.0)
-        .map(|r| intrados_factor(r, od_m))
-        .unwrap_or(1.0);
+    let i = bend_radius_m.map_or(1.0, |r| intrados_factor(r, od_m));
     let denom = od_m - 2.0 * t_avail * y_coeff;
     if !(denom > 0.0 && denom.is_finite()) {
         return None;
     }
-    let p_mpa = (2.0 * t_avail * (s_mpa * e_quality * w_weld / i)) / denom;
-    Some(p_mpa * 1000.0)
+    let se_mpa = s_mpa * e_quality;
+    let p_mpa = (2.0 * t_avail * (se_mpa * w_weld / i)) / denom;
+    piping_ir::pressure_design::thin_wall_equation_applies(p_mpa, se_mpa, t_avail, od_m)
+        .then_some(p_mpa * 1000.0)
 }
 
 /// Evaluates ASME B31.3 §304.1.2 / §304.2.1 pressure design wall thickness and MAWP.
@@ -831,20 +831,24 @@ pub fn pressure_design(p: &PressureDesignInput) -> Option<PressureDesign> {
         && (0.0..1.0).contains(&p.mill_tolerance)
         && p.od_m.is_finite()
         && p.wall_m.is_finite()
-        && p_mpa.is_finite())
+        && p_mpa.is_finite()
+        && p.s_mpa.is_finite()
+        && p.e_quality.is_finite()
+        && p.w_weld.is_finite()
+        && p.y_coeff.is_finite()
+        && p.allowance_m.is_finite())
     {
         return None;
     }
-    let intrados_i = p
-        .bend_radius_m
-        .filter(|&r| r > 0.0)
-        .map(|r| intrados_factor(r, p.od_m))
-        .unwrap_or(1.0);
-    let sew = p.s_mpa * p.e_quality * p.w_weld;
-    let t_m = (p_mpa * p.od_m) / (2.0 * (sew / intrados_i + p_mpa * p.y_coeff));
+    let intrados_i = p.bend_radius_m.map_or(1.0, |r| intrados_factor(r, p.od_m));
+    if !intrados_i.is_finite() {
+        return None;
+    }
+    let se_mpa = p.s_mpa * p.e_quality;
+    let t_m = crate::b31j::internal_pressure_thickness(p_mpa, p.od_m, se_mpa * p.w_weld / intrados_i, p.y_coeff);
     let tm_m = t_m + p.allowance_m;
     let available_m = p.wall_m * (1.0 - p.mill_tolerance);
-    let in_range = t_m < p.od_m / 6.0 && p_mpa / (p.s_mpa * p.e_quality) <= 0.385;
+    let in_range = piping_ir::pressure_design::thin_wall_equation_applies(p_mpa, se_mpa, t_m, p.od_m);
     let mawp = mawp_kpa(
         p.od_m,
         p.wall_m,
@@ -1356,6 +1360,58 @@ mod tests {
         assert_eq!(h.within_yield, Some(true));
         let h_low = hydrotest_check(0.4064, 0.00953, pt, 0.125, Some(100.0)).unwrap();
         assert_eq!(h_low.within_yield, Some(false));
+    }
+
+    #[test]
+    fn thin_wall_mawp_is_unavailable_outside_the_code_limits() {
+        let base = PressureDesignInput {
+            od_m: 0.3,
+            wall_m: 0.06,
+            bend_radius_m: None,
+            pressure_kpa: 38_500.0,
+            s_mpa: 100.0,
+            e_quality: 1.0,
+            w_weld: 1.0,
+            y_coeff: 0.5,
+            allowance_m: 0.0,
+            mill_tolerance: 0.0,
+        };
+        let at_limit = pressure_design(&base).unwrap();
+        assert!(at_limit.in_range);
+        assert_eq!(at_limit.mawp_kpa, None);
+        let high_pressure = pressure_design(&PressureDesignInput {
+            pressure_kpa: 38_501.0,
+            ..base
+        }).unwrap();
+        assert_eq!(high_pressure.pass, None);
+
+        let thick_wall = pressure_design(&PressureDesignInput {
+            od_m: 0.6,
+            wall_m: 0.1,
+            pressure_kpa: 25_000.0,
+            w_weld: 0.75,
+            y_coeff: 0.0,
+            ..base
+        }).unwrap();
+        assert_eq!(thick_wall.pass, None);
+        assert_eq!(thick_wall.mawp_kpa, None);
+    }
+
+    #[test]
+    fn inadmissible_bend_radius_is_not_rated_as_straight_pipe() {
+        let p = PressureDesignInput {
+            od_m: 0.3,
+            wall_m: 0.01,
+            bend_radius_m: Some(0.15),
+            pressure_kpa: 1_000.0,
+            s_mpa: 100.0,
+            e_quality: 1.0,
+            w_weld: 1.0,
+            y_coeff: 0.4,
+            allowance_m: 0.0,
+            mill_tolerance: 0.0,
+        };
+        assert!(pressure_design(&p).is_none());
     }
 
     #[test]

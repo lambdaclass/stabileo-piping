@@ -78,6 +78,8 @@ pub(crate) struct CompiledEdgeMeta {
     pub material_key: String,
     pub pressure_pa: f64,
     pub temperature_c: f64,
+    /// Radius of a bend actually generated on this edge, if any.
+    pub bend_radius_m: Option<f64>,
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
@@ -347,6 +349,7 @@ pub(crate) fn compile_network(
     let mut trimmed_corners: BTreeSet<NodeId> = BTreeSet::new();
     let mut extra_nodes: Vec<(usize, Vec3)> = Vec::new();
     let mut accepted_bends: Vec<AcceptedBend> = Vec::new();
+    let mut accepted_bend_radii = vec![None; resolved_edges.len()];
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
 
     for (&corner_id, connected) in &node_edges {
@@ -512,6 +515,7 @@ pub(crate) fn compile_network(
             re_in.mat.e_ambient(),
         );
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
+        accepted_bend_radii[in_idx] = Some(radius);
 
         accepted_bends.push(AcceptedBend {
             incoming_edge_idx: in_idx,
@@ -1231,6 +1235,7 @@ pub(crate) fn compile_network(
                 material_key: re.edge.material.clone(),
                 pressure_pa: re.pressure_pa,
                 temperature_c: re.temperature_c,
+                bend_radius_m: accepted_bend_radii[idx],
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,

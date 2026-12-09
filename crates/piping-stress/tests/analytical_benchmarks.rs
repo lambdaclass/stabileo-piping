@@ -369,6 +369,53 @@ fn l_network(segments: usize, radius: Option<f64>) -> PipingNetwork {
     net
 }
 
+#[test]
+fn network_pressure_check_uses_material_temperature_and_respects_an_override() {
+    let mut net = network("high-temperature Y", straight_points(3.0, 1), true);
+    let t = section().wall_m * 0.875;
+    let s = net.materials[MATERIAL].allowable_mpa(550.0);
+    net.conditions[0].temperature_c = 550.0;
+    net.conditions[0].pressure_pa = 2.0 * t * s * 1e6 / (section().od_m - 2.0 * t * 0.55);
+    assert!(solve(&net).edges[0].pressure_thickness_ok);
+    let opts = StressOptions { y_coeff: 0.4, ..Default::default() };
+    assert!(!solve_stress(&net, &opts).unwrap().edges[0].pressure_thickness_ok);
+}
+
+#[test]
+fn network_pressure_check_uses_the_bend_intrados() {
+    let radius = lookup_pipe(DN, SCHEDULE).unwrap().long_radius_m();
+    let mut straight = l_network(1, None);
+    let mut bend = l_network(1, Some(radius));
+    let t = section().wall_m * 0.875;
+    let s = straight.materials[MATERIAL].allowable_mpa(HOT_C);
+    let pressure_pa = 0.9 * 2.0 * t * s * 1e6 / (section().od_m - 0.8 * t);
+    straight.conditions[0].pressure_pa = pressure_pa;
+    bend.conditions[0].pressure_pa = pressure_pa;
+    assert!(solve(&straight).edges[0].pressure_thickness_ok);
+    let result = solve(&bend);
+    assert!(!result.edges[0].pressure_thickness_ok);
+    assert!(result.edges[1].pressure_thickness_ok);
+}
+
+#[test]
+fn network_pressure_check_does_not_pass_external_or_thick_wall_pressure() {
+    let mut net = network("pressure domain", straight_points(3.0, 1), true);
+    net.conditions[0].pressure_pa = -50_000.0;
+    assert!(!solve(&net).edges[0].pressure_thickness_ok);
+
+    net.edges[0].kind = EdgeKind::Pipe {
+        dn: 15,
+        schedule: "XXS".into(),
+        roughness_m: 4.5e-5,
+        minor_loss_k: 0.0,
+        bend_radius_m: None,
+        insulation_thickness_m: 0.0,
+        insulation_density_kg_m3: 0.0,
+    };
+    net.conditions[0].pressure_pa = 60_000_000.0;
+    assert!(!solve(&net).edges[0].pressure_thickness_ok);
+}
+
 const L_QUANTITIES: [&str; 5] = [
     "B Fx [kN]",
     "B Fy [kN]",

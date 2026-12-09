@@ -2224,7 +2224,10 @@ fn rated_pressure_pa(
         return None;
     }
     let denom = od_m - 2.0 * y * t;
-    (denom > 0.0).then(|| 2.0 * s_mpa * 1e6 * opts.weld_joint_factor * t / denom)
+    let se_mpa = s_mpa * opts.weld_joint_factor;
+    let p_mpa = 2.0 * se_mpa * t / denom;
+    piping_ir::pressure_design::thin_wall_equation_applies(p_mpa, se_mpa, t, od_m)
+        .then_some(p_mpa * 1e6)
 }
 
 fn compile(
@@ -2389,7 +2392,7 @@ fn compile(
         ));
     }
     if pipes.iter().any(|p| p.rated_pa.is_none()) {
-        warnings.push("Some pipes have no B31.3 eq. (3a) rating (wall consumed by mill tolerance and corrosion allowance); they are not checked.".into());
+        warnings.push("Some pipes have no B31.3 eq. (3a) rating because allowances consume the wall or the case is outside the thin-wall limits.".into());
     }
     let mut pipe_ends = vec![Vec::new(); node_ids.len()];
     for (pi, p) in pipes.iter().enumerate() {
@@ -2988,6 +2991,14 @@ impl Ord for OrdF64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn straight_pipe_rating_requires_thin_wall_equation_to_apply() {
+        let opts = SurgeOptions { mill_tolerance: 0.0, ..Default::default() };
+        assert!(rated_pressure_pa(0.6, 0.04, 100.0, 0.4, &opts).is_some());
+        assert!(rated_pressure_pa(0.6, 0.1, 100.0, 0.4, &opts).is_none());
+        assert!(rated_pressure_pa(0.6, 0.095, 100.0, 0.7, &opts).is_none());
+    }
+
     use std::collections::BTreeMap;
 
     use piping_ir::{

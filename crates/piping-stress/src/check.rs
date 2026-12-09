@@ -14,13 +14,13 @@ use crate::support_contact::{
 };
 use dedaliano_engine::solver::linear::solve_3d;
 use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D, Reaction3D};
-use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork, SupportKind, Vec3};
+use piping_ir::{EdgeId, EdgeKind, MaterialGrade, NodeId, OperatingCondition, PipingNetwork, SupportKind, Vec3};
 
 use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load6};
 use crate::b31j::{
     allowable_displacement_range_mpa as allowable_range, cycle_factor_f, max_stress_range_factor,
-    pressure_design_thickness_m,
 };
+use crate::flanges::{pressure_design, PressureDesignInput};
 use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
@@ -323,20 +323,32 @@ fn evaluate_compiled_results(
         };
 
         let sec = edge_section(net, opts, edge_meta)?;
-        let od = edge_meta.dims.od_m;
-        let t_nom = edge_meta.dims.wall_m;
-
-        let t_req = pressure_design_thickness_m(
-            edge_meta.pressure_pa,
-            od,
-            sh,
-            opts.quality_factor_e,
-            opts.weld_factor_w,
-            opts.y_coeff,
-            opts.corrosion_allowance_m,
-            opts.mill_tolerance,
-        );
-        let pressure_thickness_ok = t_nom >= t_req;
+        let design = pressure_design(&PressureDesignInput {
+            od_m: edge_meta.dims.od_m,
+            wall_m: edge_meta.dims.wall_m,
+            bend_radius_m: edge_meta.bend_radius_m,
+            pressure_kpa: edge_meta.pressure_pa / 1000.0,
+            s_mpa: sh,
+            e_quality: opts.quality_factor_e,
+            w_weld: opts.weld_factor_w,
+            y_coeff: match (opts.y_coeff, mat.grade) {
+                (-1.0, MaterialGrade::Custom) => 0.4,
+                (-1.0, _) => mat.y_coeff(edge_meta.temperature_c),
+                (y, _) => y,
+            },
+            allowance_m: opts.corrosion_allowance_m,
+            mill_tolerance: opts.mill_tolerance,
+        });
+        let pressure_pass = design.and_then(|d| d.pass);
+        if pressure_pass.is_none() {
+            let reason = if edge_meta.pressure_pa < 0.0 {
+                "negative gauge pressure requires a separate external-pressure check (§304.1.3/§304.2.4)"
+            } else {
+                "input or geometry outside the thin-wall pressure design check (§304.1.2/§304.2.1)"
+            };
+            warnings.push(format!("Edge {}: {reason}.", edge_meta.edge_id));
+        }
+        let pressure_thickness_ok = pressure_pass == Some(true);
 
         let mut best_sl = 0.0_f64;
         let mut best_sl_ratio = 0.0_f64;

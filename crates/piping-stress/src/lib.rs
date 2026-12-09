@@ -38,7 +38,8 @@ pub struct StressOptions {
     pub quality_factor_e: f64,
     /// Weld joint strength reduction factor `W` per ASME B31.3 para. 302.3.5.
     pub weld_factor_w: f64,
-    /// Temperature coefficient `Y` per ASME B31.3 Table 304.1.1 (0.4 for ferritic steels <= 482 C).
+    /// Override of the Table 304.1.1 `Y` coefficient. `-1.0` selects the material's
+    /// value at the edge metal temperature. Custom grades default to `0.4`.
     pub y_coeff: f64,
     /// When the linear solver path is used, certify the 3D operating solve via interval Cholesky.
     pub certify_linear: bool,
@@ -79,7 +80,7 @@ impl Default for StressOptions {
             mill_tolerance: 0.125,
             quality_factor_e: 1.0,
             weld_factor_w: 1.0,
-            y_coeff: 0.4,
+            y_coeff: -1.0,
             certify_linear: true,
             use_nonlinear_contact: true,
             enable_tee_fittings: true,

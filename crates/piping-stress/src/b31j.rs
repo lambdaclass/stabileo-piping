@@ -2,6 +2,7 @@
 //! ASME B31.3 cycle factor & pressure design thickness helpers.
 
 use piping_ir::MaterialSpec;
+use piping_ir::pressure_design::thin_wall_equation_applies;
 
 /// ASME B31J-2017 Table 1-1 item 1.1 bend flexibility and stress intensification
 /// factors `(k, i_in, i_out)`, including Note (4) internal pressure stiffening.
@@ -91,10 +92,12 @@ pub fn allowable_displacement_range_mpa(f: f64, sc_mpa: f64, sh_mpa: f64, sl_mpa
 
 /// Minimum required nominal wall thickness (m) for internal design pressure per
 /// ASME B31.3 para. 304.1.1 / 304.1.2 eq. (3a), including corrosion allowance
-/// and mill under-tolerance:
+/// (plus any erosion and mechanical allowances included in `corrosion_m`)
+/// and mill under-tolerance. Returns infinity outside the thin-wall equation's domain.
 ///
 /// `t_p = P * D / (2 * (S * E * W + P * Y))`
 /// `t_req_nom = (t_p + corrosion_m) / (1 - mill_tol)`
+#[allow(clippy::too_many_arguments)]
 pub fn pressure_design_thickness_m(
     p_pa: f64,
     od_m: f64,
@@ -105,19 +108,44 @@ pub fn pressure_design_thickness_m(
     corrosion_m: f64,
     mill_tol: f64,
 ) -> f64 {
-    let p_mpa = p_pa.max(0.0) * 1e-6;
-    let c = corrosion_m.max(0.0);
-    let mill_factor = 1.0 - mill_tol;
-    if !(od_m > 0.0 && mill_factor > 0.0 && p_mpa.is_finite()) {
+    if !(od_m.is_finite()
+        && od_m > 0.0
+        && s_mpa > 0.0
+        && e_quality > 0.0
+        && w_weld.is_finite()
+        && w_weld > 0.0
+        && y_coeff.is_finite()
+        && y_coeff >= 0.0
+        && corrosion_m.is_finite()
+        && corrosion_m >= 0.0
+        && (0.0..1.0).contains(&mill_tol))
+    {
         return f64::INFINITY;
     }
-    if p_mpa == 0.0 {
-        return c / mill_factor;
+    let p_mpa = p_pa / 1e6;
+    let se_mpa = s_mpa * e_quality;
+    let t_p = internal_pressure_thickness(p_mpa, od_m, se_mpa * w_weld, y_coeff);
+    if thin_wall_equation_applies(p_mpa, se_mpa, t_p, od_m) {
+        (t_p + corrosion_m) / (1.0 - mill_tol)
+    } else {
+        f64::INFINITY
     }
-    let denom = 2.0 * (s_mpa * e_quality * w_weld + p_mpa * y_coeff);
-    if !(denom > 0.0 && denom.is_finite()) {
-        return f64::INFINITY;
+}
+
+/// Eq. (3a) for straight pipe or eq. (3c) with `SEW / I` for a bend.
+pub(crate) fn internal_pressure_thickness(p_mpa: f64, od_m: f64, sew_over_i: f64, y: f64) -> f64 {
+    p_mpa * od_m / (2.0 * (sew_over_i + p_mpa * y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nominal_thickness_rejects_pressure_needing_special_consideration() {
+        let required = |p, w, y| pressure_design_thickness_m(p, 0.6, 100.0, 1.0, w, y, 0.0, 0.0);
+        assert!(required(38_500_000.0, 1.0, 0.5).is_finite());
+        assert!(required(38_501_000.0, 1.0, 0.5).is_infinite());
+        assert!(required(25_000_000.0, 0.75, 0.0).is_infinite());
     }
-    let t_p = (p_mpa * od_m) / denom;
-    (t_p + c) / mill_factor
 }
