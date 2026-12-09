@@ -661,13 +661,15 @@ mod tests {
         assert!(md.contains("## 1. Network Summary"));
         assert!(md.contains("## 2. Hydraulic Analysis"));
         assert!(md.contains("### Pump Operating Points & NPSH Margins"));
-        assert!(md.contains("## 3. ASME B31.3 Piping Stress Analysis"));
+        assert!(md.contains("## 3. Thermal Analysis"));
+        assert!(md.contains("## 4. ASME B31.3 Piping Stress Analysis"));
         assert!(md.contains("### Support Reactions"));
-        assert!(md.contains("## 4. Spatial Clearance, Obstacles & Support Spans"));
-        assert!(md.contains("## 5. Design Certificate & Compliance Summary"));
-        assert!(md.contains("## 6. Scope & Engineering Assumptions"));
+        assert!(md.contains("### API 610 Pump Nozzle Loads"));
+        assert!(md.contains("## 5. Spatial Clearance, Obstacles & Support Spans"));
+        assert!(md.contains("## 6. Compliance Summary & Certification"));
+        assert!(md.contains("## 7. Scope & Engineering Assumptions"));
         assert!(md.contains("| API 610 Pump Nozzle Loads | FAIL |"));
-        assert!(md.contains("| **Overall Coupled Design Certificate** | **FAIL** |"));
+        assert!(md.contains("| **Overall Coupled Evaluation** | **FAIL**"));
         assert!(md.contains("Engineering Review Items"));
     }
 

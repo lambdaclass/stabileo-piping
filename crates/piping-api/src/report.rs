@@ -3,6 +3,7 @@ use std::fmt::Write as _;
 
 use piping_ir::{EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind};
 use piping_optimize::CoupledEvaluation;
+use piping_stress::api610::{Api610Basis, Api610Face};
 
 /// Render a deterministic, publication-ready Markdown engineering calculation report
 /// from a `PipingNetwork` and its `CoupledEvaluation`.
@@ -20,17 +21,12 @@ pub fn render_markdown_report(net: &PipingNetwork, eval: &CoupledEvaluation) -> 
         .map(|e| (e.id, e.name.clone().unwrap_or_else(|| format!("E{}", e.id))))
         .collect();
 
-    let status_label = if eval.feasible {
-        "PASS (Design Feasible / Certified)"
-    } else {
-        "FAIL (One or More Constraints Violated)"
-    };
-
     let _ = writeln!(out, "# Piping Engineering Calculation Report");
     let _ = writeln!(out);
     let _ = writeln!(out, "**Network:** {}  ", net.name);
     let _ = writeln!(out, "**IR Schema Version:** {}  ", net.version);
-    let _ = writeln!(out, "**Certificate Status:** {status_label}  ");
+    let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval));
+    let _ = writeln!(out, "**Certification:** {}  ", certification_label(eval));
     let _ = writeln!(
         out,
         "**Estimated Capital Cost:** ${:.2} USD",
@@ -40,12 +36,119 @@ pub fn render_markdown_report(net: &PipingNetwork, eval: &CoupledEvaluation) -> 
 
     write_network_summary(&mut out, net, eval);
     write_hydraulic_section(&mut out, net, eval, &node_names, &edge_names);
+    write_thermal_section(&mut out, net, eval, &edge_names);
     write_stress_section(&mut out, net, eval, &node_names, &edge_names);
     write_clearance_section(&mut out, net, eval, &edge_names);
     write_certificate_section(&mut out, eval);
     write_disclaimer(&mut out);
 
     out
+}
+
+/// One reason the evaluation is not certified: a short label and the solver's own note.
+struct CertificationGap {
+    reason: String,
+    detail: Option<String>,
+}
+
+/// Why the evaluation's results are not certified; empty when they are.
+///
+/// Certified means every solve the verdict rests on carries an a posteriori certificate:
+/// the hydraulic mass/energy balance, the thermal energy balance (when the profile was
+/// computed, since it sets the stress temperatures), and the stress solve with a certified
+/// bound on the stress ratio. That covers floating-point solver error only, never modeling
+/// error, and says nothing about whether the design passes: that is the design check.
+fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
+    let mut gaps = Vec::new();
+    let mut gap = |reason: &str, detail: Option<String>| {
+        gaps.push(CertificationGap {
+            reason: reason.to_string(),
+            detail,
+        })
+    };
+    let hyd = &eval.hydraulics;
+    if !hyd.converged {
+        gap("hydraulic solve did not converge", None);
+    }
+    if !hyd.certificate.certified {
+        gap(
+            "hydraulic certificate failed",
+            Some(format!(
+                "max mass residual {:.3e} m³/s, max energy residual {:.3e} m",
+                hyd.certificate.max_mass_residual_m3_s, hyd.certificate.max_energy_residual_m
+            )),
+        );
+    }
+    if let Some(th) = &eval.thermal {
+        if !th.converged {
+            gap("thermal solve did not converge", None);
+        }
+        if !th.certificate.certified {
+            gap(
+                "thermal certificate failed",
+                Some(format!(
+                    "global energy balance error {:.3e} W",
+                    th.certificate.global_energy_balance_error_w
+                )),
+            );
+        }
+    }
+    let stress = &eval.stress;
+    let cert = &stress.certificate;
+    if !stress.converged {
+        gap("stress solve did not converge", None);
+    }
+    if !cert.linear_certified {
+        gap(
+            if stress.used_nonlinear_contact {
+                "stress solve not certified (nonlinear contact)"
+            } else {
+                "stress solve not certified"
+            },
+            Some(cert.note.clone()),
+        );
+    } else if cert.max_ratio_upper_bound.is_none() {
+        gap(
+            "no certified bound on the stress ratio",
+            Some(cert.note.clone()),
+        );
+    }
+    gaps
+}
+
+fn design_check_label(eval: &CoupledEvaluation) -> String {
+    let review = eval
+        .issues
+        .iter()
+        .filter(|i| i.severity == piping_optimize::IssueSeverity::Warn)
+        .count();
+    if eval.feasible {
+        format!(
+            "PASS (every constraint of the coupled evaluation is met; {review} engineering review item(s))"
+        )
+    } else {
+        format!(
+            "FAIL ({} constraint violation(s))",
+            eval.violations.len().max(1)
+        )
+    }
+}
+
+fn certification_label(eval: &CoupledEvaluation) -> String {
+    let gaps = certification_gaps(eval);
+    if gaps.is_empty() {
+        let solves = if eval.thermal.is_some() {
+            "hydraulic, thermal and stress solves"
+        } else {
+            "hydraulic and stress solves"
+        };
+        format!(
+            "CERTIFIED ({solves} certified a posteriori, with a certified stress-ratio bound; covers floating-point solver error only, not modeling error)"
+        )
+    } else {
+        let reasons: Vec<_> = gaps.iter().map(|g| g.reason.as_str()).collect();
+        format!("NOT CERTIFIED ({}; see §6)", reasons.join("; "))
+    }
 }
 
 fn write_network_summary(out: &mut String, net: &PipingNetwork, eval: &CoupledEvaluation) {
@@ -328,6 +431,204 @@ fn write_hydraulic_section(
     }
 }
 
+fn write_thermal_section(
+    out: &mut String,
+    net: &PipingNetwork,
+    eval: &CoupledEvaluation,
+    edge_names: &BTreeMap<EdgeId, String>,
+) {
+    let _ = writeln!(out, "## 3. Thermal Analysis");
+    let _ = writeln!(out);
+    let Some(th) = &eval.thermal else {
+        let _ = writeln!(
+            out,
+            "Thermal profile not computed (thermal coupling disabled): the stress analysis uses the operating-condition temperature on every edge, and no heat loss or surface temperature is reported."
+        );
+        let _ = writeln!(out);
+        return;
+    };
+    let cert = &th.certificate;
+
+    let _ = writeln!(
+        out,
+        "- **Solver Convergence:** {} in {} iteration(s) (backend: `{}`)",
+        if th.converged {
+            "Converged"
+        } else {
+            "NOT CONVERGED"
+        },
+        th.iterations,
+        cert.solver_backend
+    );
+    let _ = writeln!(
+        out,
+        "- **Thermal Certificate:** {} (max nodal enthalpy residual: {:.3e} W, max edge heat-balance residual: {:.3e} W, global energy balance error: {:.3e} W)",
+        if cert.certified { "CERTIFIED" } else { "FAILED" },
+        cert.max_nodal_enthalpy_residual_w,
+        cert.max_edge_heat_balance_residual_w,
+        cert.global_energy_balance_error_w
+    );
+    let _ = writeln!(
+        out,
+        "- **Total Heat Loss:** {:.1} kW | **Max Outer Surface Temperature:** {:.1} °C | **Above Touch-Temperature Limit:** {}",
+        th.total_heat_loss_kw,
+        th.max_surface_temp_c,
+        if th.burn_hazard_edges.is_empty() {
+            "none".to_string()
+        } else {
+            format!(
+                "{} edge(s) {:?}",
+                th.burn_hazard_edges.len(),
+                th.burn_hazard_edges
+            )
+        }
+    );
+    let _ = writeln!(
+        out,
+        "- **Coupling:** mean edge temperatures replace the operating-condition temperature in the stress analysis when the network carries flow or source temperatures are given explicitly."
+    );
+    let _ = writeln!(out);
+
+    let _ = writeln!(out, "### Edge Temperatures & Heat Loss");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Edge | Name | Mass Flow (kg/s) | T in (°C) | T out (°C) | T mean (°C) | Outer Surface (°C) | Heat Loss (kW) | Touch |"
+    );
+    let _ = writeln!(out, "|---:|---|---:|---:|---:|---:|---:|---:|---|");
+    let edge_map: BTreeMap<EdgeId, _> = th.edges.iter().map(|e| (e.edge_id, e)).collect();
+    for edge in &net.edges {
+        let Some(et) = edge_map.get(&edge.id) else {
+            continue;
+        };
+        let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
+        let _ = writeln!(
+            out,
+            "| {} | {} | {:.3} | {:.1} | {:.1} | {:.1} | {:.1} | {:.3} | {} |",
+            edge.id,
+            name,
+            et.mass_flow_kg_s,
+            et.t_in_c,
+            et.t_out_c,
+            et.t_mean_c,
+            et.outer_surface_temp_c,
+            et.heat_loss_w / 1000.0,
+            if et.touch_safe { "OK" } else { "HOT" }
+        );
+    }
+    let _ = writeln!(out);
+
+    if !th.warnings.is_empty() {
+        let _ = writeln!(out, "**Thermal Warnings:**");
+        for w in &th.warnings {
+            let _ = writeln!(out, "- {w}");
+        }
+        let _ = writeln!(out);
+    }
+}
+
+fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
+    let pumps = &eval.stress.pump_checks;
+    if pumps.is_empty() {
+        return;
+    }
+    let ratio = |r: Option<f64>| r.map_or("—".to_string(), |r| format!("{r:.3}"));
+    let basis = |b: Api610Basis| match b {
+        Api610Basis::Table5 => "Table 5",
+        Api610Basis::AnnexF => "Annex F",
+    };
+
+    let _ = writeln!(out, "### API 610 Pump Nozzle Loads");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Pump | Edge | Condition | Basis | Table 5 Ratio | Annex F Ratio | Centre F.3 / F.4 / F.5 | Governing Ratio | Status |"
+    );
+    let _ = writeln!(out, "|---|---:|---|---|---:|---:|---:|---:|---|");
+    for p in pumps {
+        let status = match p.passed {
+            Some(true) if p.requires_purchaser_approval => "PASS (Annex F, purchaser approval)",
+            Some(true) => "PASS",
+            Some(false) => "FAIL",
+            None => "NOT EVALUATED",
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} / {} / {} | {} | {} |",
+            p.label,
+            p.edge_id.map_or("—".to_string(), |e| e.to_string()),
+            p.condition_id.as_deref().unwrap_or("—"),
+            basis(p.basis),
+            ratio(p.table5),
+            ratio(p.annex_f),
+            ratio(p.frca),
+            ratio(p.myca),
+            ratio(p.mrca),
+            ratio(p.ratio),
+            status
+        );
+    }
+    let _ = writeln!(out);
+
+    let _ = writeln!(
+        out,
+        "| Pump | Nozzle | DN | Face | Applied F_R (N) | Table 5 F_R (N) | Applied M_R (N·m) | Table 5 M_R (N·m) | Max Component Ratio (Table 5) | Annex F 2× Ratio | Annex F Interaction | Status |"
+    );
+    let _ = writeln!(
+        out,
+        "|---|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---|"
+    );
+    for p in pumps {
+        for n in &p.nozzles {
+            let face = match n.face {
+                Api610Face::Top => "Top",
+                Api610Face::Side => "Side",
+                Api610Face::End => "End",
+            };
+            let status = match (n.table5_passed, n.annex_f_passed) {
+                (Some(true), _) => "PASS (Table 5)",
+                (_, Some(true)) => "Annex F only",
+                (Some(false), _) | (_, Some(false)) => "FAIL",
+                (None, None) => "NOT EVALUATED",
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {:.0} | {} | {:.0} | {} | {} | {} | {} | {} |",
+                p.label,
+                n.name,
+                n.dn,
+                face,
+                n.applied.fr,
+                n.table.map_or("—".to_string(), |t| format!("{:.0}", t.fr)),
+                n.applied.mr,
+                n.table.map_or("—".to_string(), |t| format!("{:.0}", t.mr)),
+                ratio(n.table5),
+                ratio(n.twice),
+                ratio(n.interaction),
+                status
+            );
+        }
+    }
+    let _ = writeln!(out);
+
+    let notes: Vec<_> = pumps
+        .iter()
+        .flat_map(|p| {
+            p.diagnostics
+                .iter()
+                .chain(p.nozzles.iter().flat_map(|n| n.diagnostics.iter()))
+                .map(move |d| (p.label.as_str(), d))
+        })
+        .collect();
+    if !notes.is_empty() {
+        let _ = writeln!(out, "**API 610 Notes:**");
+        for (label, d) in notes {
+            let _ = writeln!(out, "- {label}: {d}");
+        }
+        let _ = writeln!(out);
+    }
+}
+
 fn write_stress_section(
     out: &mut String,
     net: &PipingNetwork,
@@ -338,7 +639,7 @@ fn write_stress_section(
     let stress = &eval.stress;
     let cert = &stress.certificate;
 
-    let _ = writeln!(out, "## 3. ASME B31.3 Piping Stress Analysis");
+    let _ = writeln!(out, "## 4. ASME B31.3 Piping Stress Analysis");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -488,6 +789,8 @@ fn write_stress_section(
     }
     let _ = writeln!(out);
 
+    write_api610_section(out, eval);
+
     if !stress.warnings.is_empty() {
         let _ = writeln!(out, "**Stress Warnings:**");
         for w in &stress.warnings {
@@ -505,7 +808,7 @@ fn write_clearance_section(
 ) {
     let clr = &eval.clearance;
 
-    let _ = writeln!(out, "## 4. Spatial Clearance, Obstacles & Support Spans");
+    let _ = writeln!(out, "## 5. Spatial Clearance, Obstacles & Support Spans");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
@@ -573,7 +876,7 @@ fn write_clearance_section(
 }
 
 fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
-    let _ = writeln!(out, "## 5. Design Certificate & Compliance Summary");
+    let _ = writeln!(out, "## 6. Compliance Summary & Certification");
     let _ = writeln!(out);
     let _ = writeln!(out, "| Check | Status |");
     let _ = writeln!(out, "|---|---|");
@@ -626,11 +929,36 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
         "PASS"
     };
     let _ = writeln!(out, "| API 610 Pump Nozzle Loads | {api610} |");
+    let gaps = certification_gaps(eval);
     let _ = writeln!(
         out,
-        "| **Overall Coupled Design Certificate** | **{}** |",
-        if eval.feasible { "CERTIFIED / PASS" } else { "FAIL" }
+        "| **Overall Coupled Evaluation** | **{}**, {} |",
+        if eval.feasible { "PASS" } else { "FAIL" },
+        if gaps.is_empty() {
+            "CERTIFIED"
+        } else {
+            "NOT CERTIFIED"
+        }
     );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "The design check and the certification are separate statements. The design check says whether every constraint of the coupled evaluation is met. Certification says whether the numbers behind it carry an a posteriori bound on the solvers' floating-point error; it never covers modeling error."
+    );
+    if !gaps.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "**Not certified because:**");
+        for g in &gaps {
+            match &g.detail {
+                Some(d) => {
+                    let _ = writeln!(out, "- {}: {d}", g.reason);
+                }
+                None => {
+                    let _ = writeln!(out, "- {}", g.reason);
+                }
+            }
+        }
+    }
     let _ = writeln!(out);
 
     if eval.violations.is_empty() {
@@ -657,19 +985,28 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
 }
 
 fn write_disclaimer(out: &mut String) {
-    let _ = writeln!(out, "## 6. Scope & Engineering Assumptions");
+    let _ = writeln!(out, "## 7. Scope & Engineering Assumptions");
     let _ = writeln!(out);
     let _ = writeln!(
         out,
-        "1. **Hydraulics:** Steady-state, incompressible, single-phase Newtonian flow solved via the Todini-Pilati Global Gradient Algorithm (GGA) with Darcy-Weisbach Colebrook-White friction and lumped minor-loss coefficients ($K$). Hydraulic transients (water hammer), two-phase flashing, and pump dynamics beyond static NPSH margin are not modeled."
+        "This report covers the coupled evaluation only. Items listed below as not included are not checked here, and the design check above says nothing about them; the separate commands named for each carry their own verdicts."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "1. **Hydraulics:** Steady-state, incompressible, single-phase Newtonian flow solved via the Todini-Pilati Global Gradient Algorithm (GGA) with Darcy-Weisbach Colebrook-White friction and lumped minor-loss coefficients ($K$); pumps are checked for static NPSH margin. Not included in this evaluation: hydraulic transients and water hammer (`analyzeSurge`), two-phase flow (`analyzeMultiphase`)."
     );
     let _ = writeln!(
         out,
-        "2. **Stress Analysis (ASME B31.3 / B31J):** Linear-elastic 3D beam finite-element analysis (with nonlinear gap/friction contact for rest, guide, and line-stop supports) evaluating sustained stress ($S_L \\le S_h$), thermal expansion displacement stress range ($S_E \\le S_A$), minimum pressure wall thickness, and $E_m / E_a$ hot-to-cold modulus scaling on support reactions per ASME B31.3 §319.5.1. Occasional loads (wind, seismic, relief thrust), creep/fatigue beyond ASME B31.3 cycle factor $f$, local shell/nozzle WRC-107/537 flexibility, and bolted flange leakage checks are outside current scope."
+        "2. **Thermal:** When thermal coupling is enabled, steady-state 1D radial heat transfer and nodal enthalpy mixing (`solveThermal`) set the mean temperature of each edge for the stress analysis; otherwise the operating-condition temperature is used."
     );
     let _ = writeln!(
         out,
-        "3. **Engineering Responsibility:** These calculations are intended for automated sizing, coupled optimization, and preliminary engineering verification. Final Issued-for-Construction (IFC) piping designs must be independently reviewed and stamped by a licensed Professional Engineer (PE) in accordance with governing codes and project specifications."
+        "3. **Stress Analysis (ASME B31.3 / B31J):** 3D beam finite-element analysis (linear elastic, with nonlinear gap/friction contact for rest, guide, and line-stop supports) evaluating sustained stress ($S_L \\le S_h$), thermal expansion displacement stress range ($S_E \\le S_A$), minimum pressure wall thickness, $E_m / E_a$ hot-to-cold modulus scaling on support reactions per ASME B31.3 §319.5.1, and API 610 nozzle loads of the pumps in the network. Not included in this evaluation: occasional loads (`solveOccasional`, `solveWindAsce7`, `solveSeismicAsce7`, `solveSlugOccasional`, and surge leg forces through `analyzeSurge`), dynamic response (`solveModal`, `solveResponseSpectrum`), hydrostatic test (`solveHydrotest`), flange leakage (`checkFlangeLeakage`), pump nozzles screened with explicit pump axes and centre (`checkApi610`), pipeline codes B31.4 / B31.8 (`checkPipelineCode`), and expansion joints (`evaluateExpansionJoints`). Not available from any command: creep-range design and local vessel-shell stresses at nozzles (WRC 107/537)."
+    );
+    let _ = writeln!(
+        out,
+        "4. **Engineering Responsibility:** These calculations are intended for automated sizing, coupled optimization, and preliminary engineering verification. Final Issued-for-Construction (IFC) piping designs must be independently reviewed and stamped by a licensed Professional Engineer (PE) in accordance with governing codes and project specifications."
     );
 }
 
@@ -682,5 +1019,198 @@ fn support_kind_label(kind: &SupportKind) -> &'static str {
         SupportKind::LineStop { .. } => "LineStop",
         SupportKind::Spring { .. } => "Spring",
         SupportKind::Flexible { .. } => "Flexible",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::examples::pump_to_vessel_example;
+    use piping_optimize::{evaluate_coupled, CoupledConstraints};
+
+    /// `pump-to-vessel` made feasible: API 610 only reported, and the two long runs rested.
+    fn feasible_eval() -> (PipingNetwork, CoupledEvaluation) {
+        let mut net = pump_to_vessel_example();
+        for node in net.nodes.iter_mut().filter(|n| n.id == 13 || n.id == 16) {
+            node.support = SupportKind::Rest { friction: 0.3 };
+        }
+        let constraints = CoupledConstraints {
+            enforce_api610: false,
+            ..CoupledConstraints::default()
+        };
+        let eval = evaluate_coupled(&net, &constraints).expect("coupled evaluation");
+        assert!(
+            eval.feasible,
+            "fixture must be feasible: {:?}",
+            eval.violations
+        );
+        (net, eval)
+    }
+
+    fn line_starting<'a>(md: &'a str, prefix: &str) -> &'a str {
+        md.lines()
+            .find(|l| l.starts_with(prefix))
+            .unwrap_or_else(|| panic!("no line starting with {prefix:?} in:\n{md}"))
+    }
+
+    fn assert_not_certified(md: &str) {
+        assert!(!md.contains("Design Feasible / Certified"), "{md}");
+        assert!(!md.contains("CERTIFIED / PASS"), "{md}");
+        let header = line_starting(md, "**Certification:**");
+        assert!(header.contains("NOT CERTIFIED"), "{header}");
+        let overall = line_starting(md, "| **Overall Coupled Evaluation** |");
+        assert!(overall.contains("NOT CERTIFIED"), "{overall}");
+        assert!(line_starting(md, "**Design Check:**").contains("PASS"));
+    }
+
+    #[test]
+    fn feasible_evaluation_with_uncertified_stress_solve_is_not_reported_certified() {
+        let (net, mut eval) = feasible_eval();
+        eval.stress.certificate.linear_certified = false;
+        eval.stress.certificate.max_ratio_upper_bound = None;
+        eval.stress.certificate.note = "Uncertified: ill-conditioned".into();
+        let md = render_markdown_report(&net, &eval);
+        assert_not_certified(&md);
+        assert!(line_starting(&md, "**Certification:**").contains("stress solve not certified"));
+    }
+
+    #[test]
+    fn feasible_evaluation_with_failed_hydraulic_certificate_is_not_reported_certified() {
+        let (net, mut eval) = feasible_eval();
+        eval.hydraulics.certificate.certified = false;
+        let md = render_markdown_report(&net, &eval);
+        assert_not_certified(&md);
+        assert!(line_starting(&md, "**Certification:**").contains("hydraulic certificate failed"));
+    }
+
+    #[test]
+    fn certified_stress_solve_without_a_ratio_bound_is_not_reported_certified() {
+        // Certified displacements alone do not bound the stress ratio the verdict rests on.
+        let (net, mut eval) = feasible_eval();
+        eval.stress.certificate.linear_certified = true;
+        eval.stress.certificate.max_ratio_upper_bound = None;
+        let md = render_markdown_report(&net, &eval);
+        assert_not_certified(&md);
+        assert!(line_starting(&md, "**Certification:**")
+            .contains("no certified bound on the stress ratio"));
+    }
+
+    #[test]
+    fn feasible_and_fully_certified_evaluation_is_reported_certified() {
+        let (net, mut eval) = feasible_eval();
+        // Whatever the fixture's own solve gives, state the certified case explicitly.
+        eval.hydraulics.converged = true;
+        eval.hydraulics.certificate.certified = true;
+        eval.stress.certificate.linear_certified = true;
+        eval.stress.certificate.max_ratio_upper_bound = Some(eval.stress.max_ratio + 1e-9);
+        if let Some(th) = eval.thermal.as_mut() {
+            th.converged = true;
+            th.certificate.certified = true;
+        }
+        let md = render_markdown_report(&net, &eval);
+        let header = line_starting(&md, "**Certification:**");
+        assert!(
+            header.contains("CERTIFIED") && !header.contains("NOT CERTIFIED"),
+            "{header}"
+        );
+        let overall = line_starting(&md, "| **Overall Coupled Evaluation** |");
+        assert!(
+            overall.contains("PASS") && overall.contains("CERTIFIED"),
+            "{overall}"
+        );
+        assert!(!overall.contains("NOT CERTIFIED"), "{overall}");
+    }
+
+    #[test]
+    fn infeasible_evaluation_reports_fail_whatever_the_certificates_say() {
+        let (net, mut eval) = feasible_eval();
+        eval.feasible = false;
+        eval.violations
+            .push("stress ratio 1.2 exceeds limit 0.9".into());
+        let md = render_markdown_report(&net, &eval);
+        assert!(line_starting(&md, "**Design Check:**").contains("FAIL"));
+        assert!(line_starting(&md, "| **Overall Coupled Evaluation** |").contains("FAIL"));
+    }
+
+    #[test]
+    fn thermal_results_are_reported_when_the_profile_was_computed() {
+        let (net, eval) = feasible_eval();
+        let thermal = eval
+            .thermal
+            .as_ref()
+            .expect("thermal coupling is on by default");
+        let md = render_markdown_report(&net, &eval);
+        assert!(md.contains("## 3. Thermal Analysis"), "{md}");
+        assert!(md.contains("### Edge Temperatures & Heat Loss"), "{md}");
+        assert!(
+            md.contains(&format!("{:.1} kW", thermal.total_heat_loss_kw)),
+            "{md}"
+        );
+        let first = &thermal.edges[0];
+        assert!(
+            md.contains(&format!(
+                "| {} | {} |",
+                first.edge_id,
+                edge_label(&net, first.edge_id)
+            )),
+            "{md}"
+        );
+
+        let mut without = eval.clone();
+        without.thermal = None;
+        let md = render_markdown_report(&net, &without);
+        assert!(md.contains("## 3. Thermal Analysis"));
+        assert!(md.contains("Thermal profile not computed"), "{md}");
+    }
+
+    #[test]
+    fn api610_is_reported_per_pump_and_per_nozzle() {
+        let (net, eval) = feasible_eval();
+        let pump = eval
+            .stress
+            .pump_checks
+            .first()
+            .expect("pump-to-vessel has a pump");
+        let md = render_markdown_report(&net, &eval);
+        assert!(md.contains("### API 610 Pump Nozzle Loads"), "{md}");
+        for nozzle in &pump.nozzles {
+            let row = md
+                .lines()
+                .find(|l| l.starts_with(&format!("| {} | {} |", pump.label, nozzle.name)))
+                .unwrap_or_else(|| panic!("no row for nozzle {} in:\n{md}", nozzle.name));
+            if let Some(t) = nozzle.table {
+                assert!(row.contains(&format!("{:.0}", t.fr)), "{row}");
+            }
+            assert!(row.contains(&format!("{:.0}", nozzle.applied.fr)), "{row}");
+        }
+        assert!(md.contains("Table 5") || md.contains("Annex F"));
+    }
+
+    #[test]
+    fn scope_names_what_the_coupled_evaluation_leaves_to_other_commands() {
+        let (net, eval) = feasible_eval();
+        let md = render_markdown_report(&net, &eval);
+        let scope = &md[md
+            .find("Scope & Engineering Assumptions")
+            .expect("scope section")..];
+        assert!(!scope.contains("are outside current scope"), "{scope}");
+        assert!(!scope.contains("are not modeled."), "{scope}");
+        for cmd in [
+            "analyzeSurge",
+            "analyzeMultiphase",
+            "solveOccasional",
+            "checkFlangeLeakage",
+            "checkApi610",
+        ] {
+            assert!(scope.contains(cmd), "scope must point to `{cmd}`:\n{scope}");
+        }
+    }
+
+    fn edge_label(net: &PipingNetwork, id: EdgeId) -> String {
+        net.edges
+            .iter()
+            .find(|e| e.id == id)
+            .and_then(|e| e.name.clone())
+            .unwrap_or_else(|| format!("E{id}"))
     }
 }

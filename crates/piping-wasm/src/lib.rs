@@ -633,10 +633,11 @@ mod tests {
         let supported_json = serde_json::to_string(&supported).unwrap();
         let lenient_data = parse_ok(&evaluate_network_json(&supported_json, &lenient));
         assert_eq!(lenient_data["evaluation"]["feasible"].as_bool(), Some(true));
-        assert!(lenient_data["report"]
-            .as_str()
-            .unwrap()
-            .contains("CERTIFIED / PASS"));
+        // Feasible is a design-check pass; certification is reported separately.
+        let lenient_report = lenient_data["report"].as_str().unwrap();
+        assert!(lenient_report.contains("**Design Check:** PASS"));
+        assert!(lenient_report.contains("**Certification:**"));
+        assert!(!lenient_report.contains("CERTIFIED / PASS"));
 
         let tight_constraints = json!({ "maxVelocityMS": 0.01 }).to_string();
         let tight_data = parse_ok(&evaluate_network_json(&net_json, &tight_constraints));
