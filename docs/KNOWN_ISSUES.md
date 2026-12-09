@@ -14,7 +14,6 @@ These defects were found by an independent audit and then reproduced one by one 
 
 - Support contact: a friction rest can cycle between stuck-closed and lifted in the fixed-point contact iteration (seen at the tee rests of manifold router designs). It is now reported as not converged, so those designs come out infeasible; resolving it needs a better contact algorithm (active set with an exact Coulomb projection, or incremental loading).
 - Spring hangers carry no cold preload: after re-solving, they hold 5–8 % of the load they were sized for.
-- EJMA combined movements use the maximum ratio instead of the sum; torsion on bellows is dropped without warning.
 - Multiple operating conditions: there is no OPE_i − OPE_j range; reactions of non-governing conditions are lost; `evaluate_coupled` writes one hydraulic/thermal solution into every condition.
 - ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
 - B31.4 restrained lines omit torsion; B31.8 §833.8(b) does not separate cold and hot T.

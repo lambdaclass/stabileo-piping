@@ -99,7 +99,12 @@ pub struct JointMovement {
     pub lateral_m: f64,
     /// Relative angular bending rotation magnitude perpendicular to the joint axis (rad).
     pub angular_rad: f64,
-    /// Maximum single-axis movement utilization ratio against rated capacities.
+    /// Relative torsional twist about the joint axis (rad, signed). Bellows are not
+    /// designed to take torsion, so it is reported, never folded into the ratios.
+    #[serde(default)]
+    pub torsion_rad: f64,
+    /// Combined movement utilization: the sum of the per-component ratios against the
+    /// rated capacities (see [`movement_utilization`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub movement_utilization: Option<f64>,
     /// `Some(true)` when `movement_utilization <= 1.0`, `Some(false)` when exceeded,
@@ -158,6 +163,7 @@ pub struct JointEvaluationReport {
 /// - `axial_m = dot(du, e)` (positive = opening / extension)
 /// - `lateral_m = norm(du - axial_m * e)`
 /// - `angular_rad = norm(dr - dot(dr, e) * e)` (excludes torsional twist about `e`)
+/// - `torsion_rad = dot(dr, e)` (reported separately; bellows must not take torsion)
 ///
 /// Returns `None` if `pos_i` and `pos_j` coincide or contain non-finite coordinates.
 pub fn compute_joint_movement(
@@ -213,16 +219,30 @@ pub fn compute_joint_movement(
         axial_m,
         lateral_m,
         angular_rad,
+        torsion_rad: twist,
         movement_utilization: util,
         passed,
     })
 }
 
-/// Computes the governing single-axis movement utilization ratio for a bellows:
-/// `max(|axial_m| / rated_axial, |lateral_m| / rated_lateral, |angular_rad| / rated_angular)`
-/// across all provided ratings that are positive and finite.
+/// Computes the combined movement utilization of a bellows:
+/// `|axial_m| / rated_axial + |lateral_m| / rated_lateral + |angular_rad| / rated_angular`
+/// over the ratings that are given, positive and finite.
 ///
-/// Returns `None` when no valid ratings are given.
+/// EJMA reduces simultaneous movements to one equivalent axial movement per
+/// convolution, `e = e_x + e_y + e_θ`, and checks that sum (cycle life, rated
+/// movement). The bellows geometry needed to build `e_x`, `e_y` and `e_θ` directly
+/// (mean diameter, convolution count, live length) is not in [`ExpansionJointSpec`];
+/// the model only carries the manufacturer's rated movement for each component
+/// acting alone. Each `e_*` is proportional to its own movement, and each rated
+/// single movement is the one that uses up the whole rated `e`, so
+/// `x/x_rated + y/y_rated + θ/θ_rated = e / e_rated`: the sum of the ratios is the
+/// EJMA sum expressed in ratios. The maximum of the ratios, used before, accepts a
+/// joint whose components each fit but whose sum does not.
+///
+/// A component without a rating contributes nothing, so a partially rated joint is
+/// under-checked; the caller sees which ratings are missing in its spec. Returns
+/// `None` when no valid ratings are given.
 pub fn movement_utilization(
     axial_m: f64,
     lateral_m: f64,
@@ -231,7 +251,7 @@ pub fn movement_utilization(
     rated_lateral_m: Option<f64>,
     rated_angular_rad: Option<f64>,
 ) -> Option<f64> {
-    let mut best: Option<f64> = None;
+    let mut total: Option<f64> = None;
     for (val, rated) in [
         (axial_m.abs(), rated_axial_m),
         (lateral_m.abs(), rated_lateral_m),
@@ -240,11 +260,11 @@ pub fn movement_utilization(
         if let Some(r) = rated {
             if r.is_finite() && r > 0.0 {
                 let ratio = val / r;
-                best = Some(best.map_or(ratio, |prev| prev.max(ratio)));
+                total = Some(total.unwrap_or(0.0) + ratio);
             }
         }
     }
-    best
+    total
 }
 
 /// Computes the EJMA unrestrained bellows pressure thrust `F_p = P * A_eff / 1000.0` (kN)
@@ -322,6 +342,9 @@ pub fn extract_rod_forces(
     out
 }
 
+/// Twist below this (rad) is treated as numerical noise when warning about torsion.
+const TORSION_NOISE_RAD: f64 = 1e-6;
+
 /// Evaluates all expansion joints on a `PipingNetwork` for a solved load case:
 /// computes end-to-end movements, rated-movement utilization, EJMA pressure thrust,
 /// and tie-rod forces, returning a consolidated [`JointEvaluationReport`].
@@ -369,6 +392,15 @@ pub fn evaluate_expansion_joints(
         ) {
             (Some(pi), Some(pj), Some(di), Some(dj)) => {
                 if let Some(mv) = compute_joint_movement(pi, pj, di, dj, spec, case_id) {
+                    // The spec has no torsional rating, so there is no threshold to fail
+                    // against: warn only. The tolerance is a numerical noise floor, not
+                    // an EJMA limit.
+                    if mv.torsion_rad.abs() > TORSION_NOISE_RAD {
+                        warnings.push(format!(
+                            "{label} ({case_id}): torsion of {:.2e} rad about the bellows axis. Bellows are not designed to take torsion; this movement is not covered by the rated-movement check.",
+                            mv.torsion_rad
+                        ));
+                    }
                     if let Some(u) = mv.movement_utilization {
                         if u.is_finite() {
                             max_utilization = max_utilization.max(u);
@@ -376,7 +408,7 @@ pub fn evaluate_expansion_joints(
                         if mv.passed == Some(false) {
                             all_passed = false;
                             warnings.push(format!(
-                                "{label} ({case_id}): bellows movement utilization {:.1}% exceeds rated capacity (axial={:.4} m, lateral={:.4} m, angular={:.4} rad).",
+                                "{label} ({case_id}): combined bellows movement utilization {:.1}% exceeds rated capacity (axial={:.4} m, lateral={:.4} m, angular={:.4} rad).",
                                 u * 100.0,
                                 mv.axial_m,
                                 mv.lateral_m,
@@ -601,9 +633,10 @@ mod tests {
         assert!((mv.axial_m - 0.012).abs() < 1e-12);
         assert!((mv.lateral_m - 0.005).abs() < 1e-12);
         assert!((mv.angular_rad - 0.02).abs() < 1e-12);
-        // Max ratio: max(0.012/0.025=0.48, 0.005/0.010=0.50, 0.02/0.05=0.40) = 0.50
-        assert!((mv.movement_utilization.unwrap() - 0.50).abs() < 1e-12);
-        assert_eq!(mv.passed, Some(true));
+        assert!((mv.torsion_rad - 0.10).abs() < 1e-12);
+        // Sum of ratios: 0.012/0.025 + 0.005/0.010 + 0.02/0.05 = 0.48 + 0.50 + 0.40 = 1.38
+        assert!((mv.movement_utilization.unwrap() - 1.38).abs() < 1e-12);
+        assert_eq!(mv.passed, Some(false));
     }
 
     #[test]
@@ -612,8 +645,9 @@ mod tests {
             movement_utilization(-0.02, 0.005, 0.01, None, None, None),
             None
         );
+        // 0.030/0.025 + 0.005/0.010 = 1.20 + 0.50; the unrated angular term adds nothing.
         let u = movement_utilization(-0.030, 0.005, 0.01, Some(0.025), Some(0.010), None).unwrap();
-        assert!((u - 1.20).abs() < 1e-12);
+        assert!((u - 1.70).abs() < 1e-12);
     }
 
     #[test]
@@ -719,6 +753,34 @@ mod tests {
         assert!(report.passed);
         assert!(report.warnings.is_empty());
         assert_eq!(report.rod_forces.len(), 1);
-        assert!((report.max_utilization - 0.70).abs() < 1e-12);
+        // Movement: 0.005/0.025 + 0.004/0.010 + 0.01/0.05 = 0.80 governs the rods' 0.70.
+        assert!((report.max_utilization - 0.80).abs() < 1e-12);
+    }
+
+    #[test]
+    fn combined_movements_add_and_torsion_is_reported() {
+        // Regression: each component sits below its own rating (0.48, 0.50, 0.40),
+        // so the old max-of-ratios rule passed the joint at 50 %. EJMA combines the
+        // components into one equivalent axial movement per convolution by adding
+        // them, so the combined utilization is 0.48 + 0.50 + 0.40 = 1.38 and fails.
+        let u = movement_utilization(0.012, 0.005, 0.02, Some(0.025), Some(0.010), Some(0.050))
+            .unwrap();
+        assert!((u - 1.38).abs() < 1e-12, "combined utilization {u}");
+
+        // Torsion about the bellows axis must not be dropped silently.
+        let net = simple_network();
+        let spec = sample_spec(1, ExpansionJointKind::TiedUniversal, true);
+        let displacements = vec![
+            disp(1, [0.0, 0.0, 0.0], [0.0, 0.0, 0.0]),
+            disp(2, [0.001, 0.0, 0.0], [0.004, 0.0, 0.0]), // 0.004 rad twist about x
+        ];
+        let report =
+            evaluate_expansion_joints(&net, &[spec], &displacements, &[], 0.0, "OPE1");
+        assert!((report.movements[0].torsion_rad - 0.004).abs() < 1e-12);
+        assert!(
+            report.warnings.iter().any(|w| w.contains("torsion")),
+            "warnings: {:?}",
+            report.warnings
+        );
     }
 }

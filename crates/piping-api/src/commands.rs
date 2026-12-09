@@ -765,7 +765,7 @@ fn provenance_ejma() -> CodeProvenance {
         standard: "EJMA Standards & ASME B31.3".into(),
         edition: "EJMA 10th Edition / B31.3 Appendix X".into(),
         clause: "Bellows axial/lateral/angular movement decomposition, pressure thrust Fp = P * A_eff, and tie-rod load screening".into(),
-        scope: "Extracts relative bellows movements from 3D nodal displacements, checks manufacturer rated limits, computes unrestrained EJMA pressure thrust, and checks tie-rod tension.".into(),
+        scope: "Extracts relative bellows movements from 3D nodal displacements, checks the combined movement (sum of per-component ratios, EJMA e = e_x + e_y + e_θ) against manufacturer rated limits, warns on torsion about the bellows axis, computes unrestrained EJMA pressure thrust, and checks tie-rod tension.".into(),
         exclusions: vec![
             "Detailed bellows convolution meridional/circumferential fatigue life (EJMA C-3) and squirm buckling require manufacturer certification.".into(),
         ],
