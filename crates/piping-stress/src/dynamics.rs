@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use dedaliano_engine::solver::modal::{solve_modal_3d, ModalResult3D};
-use dedaliano_engine::types::{LineMass, SolverInput3D};
+use dedaliano_engine::types::{LineMass, SolverInput3D, SolverMaterial};
 use piping_ir::units::GRAVITY;
 use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork};
 use serde::{Deserialize, Serialize};
@@ -607,9 +607,15 @@ fn build_modal_solver_input(
         .collect();
 
     let mut densities: HashMap<String, f64> = HashMap::new();
+    // Rigidized valves and pumps carry a section area multiplied by `RIGID_STIFFNESS_FACTOR`,
+    // and the engine takes metal mass as `density * A`. Those elements get their own material,
+    // with the density divided by the same ratio, so their mass stays the nominal metal.
+    let mut scaled_materials: HashMap<(usize, u64), usize> = HashMap::new();
+    let mut next_material_id = solver_input.materials.values().map(|m| m.id).max().unwrap_or(0) + 1;
 
     for em in &compiled.elements {
-        let Some(solver_elem) = solver_input.elements.get(&em.solver_element_id.to_string()) else {
+        let elem_key = em.solver_element_id.to_string();
+        let Some(solver_elem) = solver_input.elements.get(&elem_key).cloned() else {
             continue;
         };
         let Some(&edge_meta) = edge_meta_by_id.get(&em.edge_id) else {
@@ -624,9 +630,45 @@ fn build_modal_solver_input(
             .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
 
         // Material density in kg/m³ (dedaliano-engine divides by 1000 internally to get t/m³).
-        densities
-            .entry(solver_elem.material_id.to_string())
-            .or_insert_with(|| mat.density_kg_m3.max(0.0));
+        let rho = mat.density_kg_m3.max(0.0);
+        let section_area = solver_input
+            .sections
+            .get(&solver_elem.section_id.to_string())
+            .map(|s| s.a)
+            .unwrap_or(edge_meta.dims.area_metal_m2);
+        let area_ratio = if edge_meta.dims.area_metal_m2 > 0.0 {
+            section_area / edge_meta.dims.area_metal_m2
+        } else {
+            1.0
+        };
+        if (area_ratio - 1.0).abs() > 1e-9 && area_ratio.is_finite() && area_ratio > 0.0 {
+            let key = (solver_elem.material_id, area_ratio.to_bits());
+            let scaled_id = match scaled_materials.get(&key) {
+                Some(&id) => id,
+                None => {
+                    let id = next_material_id;
+                    next_material_id += 1;
+                    let base = solver_input
+                        .materials
+                        .get(&solver_elem.material_id.to_string())
+                        .cloned()
+                        .ok_or_else(|| format!("Missing solver material {}", solver_elem.material_id))?;
+                    solver_input
+                        .materials
+                        .insert(id.to_string(), SolverMaterial { id, ..base });
+                    densities.insert(id.to_string(), rho / area_ratio);
+                    scaled_materials.insert(key, id);
+                    id
+                }
+            };
+            if let Some(e) = solver_input.elements.get_mut(&elem_key) {
+                e.material_id = scaled_id;
+            }
+        } else {
+            densities
+                .entry(solver_elem.material_id.to_string())
+                .or_insert(rho);
+        }
 
         // Added distributed mass along the element in kg/m -> converted to t/m for `LineMass`.
         let mut added_kg_m = 0.0_f64;
@@ -856,6 +898,40 @@ mod tests {
             edges,
             obstacles: vec![],
         }
+    }
+
+    /// A rigidized valve is stiffened by `RIGID_STIFFNESS_FACTOR` on its section area, but
+    /// its modal mass must stay the nominal pipe metal plus the valve's own mass.
+    #[test]
+    fn rigid_valve_keeps_its_nominal_mass_in_the_modal_model() {
+        let length_m = 6.0;
+        let mut net = cantilever_network(length_m, 6, 0.0);
+        let valve_mass_kg = 120.0;
+        net.edges[2].kind = EdgeKind::Valve {
+            dn: 150,
+            schedule: "40".into(),
+            minor_loss_k: 0.2,
+            open: true,
+            mass_kg: valve_mass_kg,
+        };
+
+        let mat = MaterialSpec::a106_gr_b();
+        let dims = lookup_pipe(150, "40").expect("DN150 Sch 40");
+        let expected_kg = dims.area_metal_m2 * mat.density_kg_m3 * length_m + valve_mass_kg;
+
+        let opts = ModalOptions {
+            num_modes: 4,
+            include_fluid_mass: false,
+            include_insulation_mass: false,
+            ..ModalOptions::default()
+        };
+        let res = solve_modal_piping(&net, &opts).expect("modal solve");
+        assert!(
+            (res.total_mass_kg - expected_kg).abs() / expected_kg < 1e-6,
+            "total_mass_kg {} vs expected {}",
+            res.total_mass_kg,
+            expected_kg
+        );
     }
 
     #[test]
