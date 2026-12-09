@@ -5,11 +5,17 @@
 //! Both importers convert into a validated [`piping_ir::PipingNetwork`] alongside
 //! structured [`ImportWarning`] diagnostics and an [`ImportSummary`].
 
+pub mod bom;
 pub mod cii;
+pub mod isometric;
 pub mod pcf;
+pub mod pcf_export;
 
+pub use bom::{generate_bom, render_bom_csv, render_bom_markdown, BomReport};
 pub use cii::import_cii;
+pub use isometric::{render_isometric_svg, IsometricSheetOptions};
 pub use pcf::import_pcf;
+pub use pcf_export::export_pcf;
 
 use piping_ir::{
     lookup_pipe, units::pa_to_head_m, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork,
