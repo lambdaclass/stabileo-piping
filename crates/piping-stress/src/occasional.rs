@@ -1,5 +1,7 @@
-//! ASME B31.3 §302.3.6 occasional load-case checking (seismic, wind, relief/PSV
-//! thrust) and ASME B31.3 §302.3.5 / §345 hydrostatic test verification.
+//! ASME B31.3 §302.3.6 occasional load-case checking (uniform seismic/wind,
+//! ASCE 7-16 / 7-22 Chapter 13 nonstructural seismic, ASCE 7-16 Chapter 26 wind
+//! velocity pressure profile, liquid slug bend momentum, relief/PSV thrust) and
+//! ASME B31.3 §302.3.5 / §345 hydrostatic test verification.
 
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
@@ -7,16 +9,17 @@ use std::f64::consts::PI;
 use dedaliano_engine::element::compute_local_axes_3d;
 use dedaliano_engine::solver::linear::solve_3d;
 use dedaliano_engine::types::{
-    Displacement3D, ElementForces3D, Reaction3D, SolverDistributedLoad3D, SolverLoad3D,
-    SolverNodalLoad3D,
+    AnalysisResults3D, Displacement3D, ElementForces3D, Reaction3D, SolverDistributedLoad3D,
+    SolverLoad3D, SolverNodalLoad3D,
 };
 use piping_ir::units::GRAVITY;
 use piping_ir::{
-    EdgeId, EdgeKind, Fluid, NodeId, OperatingCondition, PipeDimensions, PipingEdge, PipingNetwork,
+    lookup_pipe, EdgeId, EdgeKind, Fluid, NodeId, OperatingCondition, PipeDimensions, PipingEdge,
+    PipingNetwork,
 };
 use serde::{Deserialize, Serialize};
 
-use crate::compiler::{compile_network, CompiledElementMeta};
+use crate::compiler::{compile_network, CompiledElementMeta, CompiledModel};
 use crate::StressOptions;
 
 /// Default ASME B31.3 §302.3.6(a)(1) occasional allowable stress multiplier `k`.
@@ -260,255 +263,987 @@ pub fn solve_occasional(
                 if weight_kn_m.abs() == 0.0 {
                     continue;
                 }
-                let Some(elem) = compiled
-                    .sus_input
-                    .elements
-                    .get(&em.solver_element_id.to_string())
-                else {
-                    continue;
-                };
-                let Some(ni) = compiled.sus_input.nodes.get(&elem.node_i.to_string()) else {
-                    continue;
-                };
-                let Some(nj) = compiled.sus_input.nodes.get(&elem.node_j.to_string()) else {
-                    continue;
-                };
-                let (ex, ey, ez) = compute_local_axes_3d(
-                    ni.x, ni.y, ni.z, nj.x, nj.y, nj.z, None, None, None, None, false,
-                );
-                let q_global = [weight_kn_m * gx, weight_kn_m * gy, weight_kn_m * gz];
-                let qx = dot3(q_global, ex);
-                let qy = dot3(q_global, ey);
-                let qz = dot3(q_global, ez);
-                occ_loads.push(SolverLoad3D::Distributed(SolverDistributedLoad3D {
-                    element_id: em.solver_element_id,
-                    q_xi: qx,
-                    q_xj: qx,
-                    q_yi: qy,
-                    q_yj: qy,
-                    q_zi: qz,
-                    q_zj: qz,
-                    a: None,
-                    b: None,
-                }));
-            }
-        }
-    }
-
-    for &(node_id, [fx_n, fy_n, fz_n]) in &occ.nodal_forces_n {
-        if fx_n == 0.0 && fy_n == 0.0 && fz_n == 0.0 {
-            continue;
-        }
-        let target_node_id = if compiled.sus_input.nodes.contains_key(&node_id.to_string()) {
-            node_id
-        } else {
-            // If a corner node was trimmed into a curved bend arc, apply force to nearest arc node.
-            let orig_pos = net.node(node_id).unwrap().position;
-            let nearest = compiled
-                .sus_input
-                .nodes
-                .values()
-                .min_by(|a, b| {
-                    let da = dist_sq([a.x, a.y, a.z], orig_pos);
-                    let db = dist_sq([b.x, b.y, b.z], orig_pos);
-                    da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
-                })
-                .map(|n| n.id)
-                .ok_or_else(|| {
-                    format!(
-                        "Could not locate solver node for occasional force at node {}",
-                        node_id
-                    )
-                })?;
-            warnings.push(format!(
-                "Node {} was replaced by bend arc discretization; applied occasional force to nearest arc node {}.",
-                node_id, nearest
-            ));
-            nearest
-        };
-
-        occ_loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
-            node_id: target_node_id,
-            fx: fx_n * 1e-3,
-            fy: fy_n * 1e-3,
-            fz: fz_n * 1e-3,
-            mx: 0.0,
-            my: 0.0,
-            mz: 0.0,
-            bw: None,
-        }));
-    }
-
-    let mut occ_input = compiled.sus_input.clone();
-    occ_input.loads = occ_loads;
-
-    let sus_results = solve_3d(&compiled.sus_input)?;
-    let occ_results = solve_3d(&occ_input)?;
-
-    let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
-        .element_forces
-        .iter()
-        .map(|ef| (ef.element_id, ef))
-        .collect();
-    let occ_ef: HashMap<usize, &ElementForces3D> = occ_results
-        .element_forces
-        .iter()
-        .map(|ef| (ef.element_id, ef))
-        .collect();
-
-    let mut elems_by_edge: HashMap<EdgeId, Vec<&CompiledElementMeta>> = HashMap::new();
-    for em in &compiled.elements {
-        elems_by_edge.entry(em.edge_id).or_default().push(em);
-    }
-
-    let mut edge_results = Vec::with_capacity(compiled.edges.len());
-    let mut governing_ratio = 0.0_f64;
-
-    for edge_meta in &compiled.edges {
-        let mat = net
-            .materials
-            .get(&edge_meta.material_key)
-            .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
-        let sh = mat.allowable_mpa(cond.temperature_c);
-        let allowable = k_factor * sh;
-
-        let od = edge_meta.dims.od_m;
-        let t_nom = edge_meta.dims.wall_m;
-        let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
-        if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
-            return Err(format!(
-                "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
-                edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
-            ));
-        }
-        let id_corr = od - 2.0 * t_corr;
-        let a_corr = 0.25 * PI * (od * od - id_corr * id_corr);
-        let a_bore_corr = 0.25 * PI * id_corr * id_corr;
-        let z_corr = (PI / 32.0) * (od.powi(4) - id_corr.powi(4)) / od;
-
-        // Pressure axial end thrust P * A_bore in kN (included in SL, not in S_occ).
-        let thrust_kn = (cond.pressure_pa.max(0.0) * 1e-3) * a_bore_corr;
-
-        let mut best_sl = 0.0_f64;
-        let mut best_s_occ = 0.0_f64;
-        let mut best_total = 0.0_f64;
-        let mut best_ratio = 0.0_f64;
-
-        let elem_list = elems_by_edge
-            .get(&edge_meta.edge_id)
-            .map(Vec::as_slice)
-            .unwrap_or(&[]);
-
-        for em in elem_list {
-            let Some(fs) = sus_ef.get(&em.solver_element_id) else {
-                continue;
-            };
-            let Some(fo) = occ_ef.get(&em.solver_element_id) else {
-                continue;
-            };
-
-            let i_max = em.i_in.max(em.i_out);
-            let i_sus = (0.75 * i_max).max(1.0);
-
-            let ends = [
-                (
-                    (fs.n_start, fs.mx_start, fs.my_start, fs.mz_start),
-                    (fo.n_start, fo.mx_start, fo.my_start, fo.mz_start),
-                ),
-                (
-                    (fs.n_end, fs.mx_end, fs.my_end, fs.mz_end),
-                    (fo.n_end, fo.mx_end, fo.my_end, fo.mz_end),
-                ),
-            ];
-
-            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o)) in ends {
-                // Sustained longitudinal stress S_L (ASME B31.3 §302.3.5 / §320.2).
-                let s_a_sus = (n_s.abs() + thrust_kn) / a_corr / 1000.0;
-                let s_b_sus = (i_sus * my_s.hypot(mz_s)) / z_corr / 1000.0;
-                let s_t_sus = mt_s.abs() / (2.0 * z_corr) / 1000.0;
-                let sl = (s_a_sus + s_b_sus).hypot(2.0 * s_t_sus);
-
-                // Occasional longitudinal stress S_occ (ASME B31.3 §302.3.6; no pressure thrust).
-                let s_a_occ = n_o.abs() / a_corr / 1000.0;
-                let s_b_occ = (i_sus * my_o.hypot(mz_o)) / z_corr / 1000.0;
-                let s_t_occ = mt_o.abs() / (2.0 * z_corr) / 1000.0;
-                let s_occ = (s_a_occ + s_b_occ).hypot(2.0 * s_t_occ);
-
-                let total = sl + s_occ;
-                let ratio = if allowable > 0.0 {
-                    total / allowable
-                } else {
-                    f64::INFINITY
-                };
-
-                if ratio >= best_ratio {
-                    best_sl = sl;
-                    best_s_occ = s_occ;
-                    best_total = total;
-                    best_ratio = ratio;
+                if let Some(dload) = global_element_distributed_load(
+                    &compiled,
+                    em.solver_element_id,
+                    [weight_kn_m * gx, weight_kn_m * gy, weight_kn_m * gz],
+                ) {
+                    occ_loads.push(dload);
                 }
             }
         }
-
-        governing_ratio = governing_ratio.max(best_ratio);
-        edge_results.push(OccasionalEdgeResult {
-            edge_id: edge_meta.edge_id,
-            sl_mpa: best_sl,
-            s_occ_mpa: best_s_occ,
-            total_stress_mpa: best_total,
-            allowable_mpa: allowable,
-            ratio: best_ratio,
-            passed: best_ratio <= 1.0,
-        });
     }
 
-    let sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
-    let occ_rxn_map = aggregate_reactions(&occ_results.reactions, &compiled.ground_to_pipe);
-
-    let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
-    for &node_id in compiled.node_modulus_ratio.keys() {
-        let (sus_f, sus_m) = sus_rxn_map
-            .get(&node_id)
-            .copied()
-            .unwrap_or(([0.0; 3], [0.0; 3]));
-        let (occ_f, occ_m) = occ_rxn_map
-            .get(&node_id)
-            .copied()
-            .unwrap_or(([0.0; 3], [0.0; 3]));
-        reactions.push(OccasionalReactionResult {
-            node_id,
-            sus_force_kn: sus_f,
-            sus_moment_knm: sus_m,
-            occ_force_kn: occ_f,
-            occ_moment_knm: occ_m,
-            combined_force_kn: [
-                sus_f[0] + occ_f[0],
-                sus_f[1] + occ_f[1],
-                sus_f[2] + occ_f[2],
-            ],
-            combined_moment_knm: [
-                sus_m[0] + occ_m[0],
-                sus_m[1] + occ_m[1],
-                sus_m[2] + occ_m[2],
-            ],
-        });
+    for &(node_id, force_n) in &occ.nodal_forces_n {
+        if let Some(nload) = nodal_force_load_n(&compiled, net, node_id, force_n, &mut warnings)? {
+            occ_loads.push(nload);
+        }
     }
 
-    let max_occ_displacement_m = max_disp_magnitude(&occ_results.displacements);
-    let max_displacement_m =
-        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements);
-    let passed = edge_results.iter().all(|e| e.passed);
-
-    Ok(OccasionalStressResult {
-        case_name: occ.name.clone(),
+    let sus_results = solve_3d(&compiled.sus_input)?;
+    evaluate_occasional_with_sus(
+        &compiled,
+        &sus_results,
+        net,
+        cond,
+        opts,
+        occ.name.clone(),
         k_factor,
-        passed,
-        governing_ratio,
-        max_displacement_m,
-        max_occ_displacement_m,
-        edges: edge_results,
-        reactions,
+        occ_loads,
         warnings,
+    )
+}
+
+// ============================================================================
+// ASCE 7-16 & ASCE 7-22 Chapter 13 Nonstructural Component Seismic
+// ============================================================================
+
+/// ASCE 7 standard edition for Chapter 13 nonstructural component seismic design.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum Asce7Edition {
+    /// ASCE 7-16 §13.3.1 eq. (13.3-1..3).
+    #[serde(rename = "7-16", alias = "Asce7_16", alias = "asce7_16")]
+    Asce7_16,
+    /// ASCE 7-22 §13.3.1 eq. (13.3-1..5).
+    #[serde(rename = "7-22", alias = "Asce7_22", alias = "asce7_22")]
+    Asce7_22,
+}
+
+impl Default for Asce7Edition {
+    fn default() -> Self {
+        Self::Asce7_16
+    }
+}
+
+/// ASCE 7-16 / 7-22 Chapter 13 nonstructural component seismic load specification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Asce7SeismicSpec {
+    /// Standard edition (`7-16` or `7-22`).
+    pub edition: Asce7Edition,
+    /// Design short-period spectral response acceleration parameter `S_DS` (in `g`).
+    pub sds: f64,
+    /// Component importance factor `I_p` (typically `1.0` or `1.5`).
+    pub ip: f64,
+    /// ASCE 7-16 component amplification factor `a_p` (Table 13.6-1, typically `2.5`).
+    pub ap: f64,
+    /// ASCE 7-16 component response modification factor `R_p` (Table 13.6-1, e.g. `6.0` or `12.0`).
+    pub rp: f64,
+    /// ASCE 7-22 component resonance ductility factor `C_AR` (Table 13.6-1).
+    pub car: f64,
+    /// ASCE 7-22 component strength factor `R_po` (Table 13.6-1).
+    pub rpo: f64,
+    /// ASCE 7-22 structure ductility reduction factor `R_mu` (eq. 13.3-6, default `1.3`).
+    pub rmu: f64,
+    /// Optional ASCE 7-22 supporting structure fundamental period `T_a` (s) for `H_f` eq. (13.3-4);
+    /// when `None`, eq. (13.3-5) `H_f = 1 + 2.5 * (z / h)` is used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ta_s: Option<f64>,
+    /// Average roof height `h` of the supporting structure above `base_z_m` (m).
+    pub roof_height_m: f64,
+    /// Global Z elevation `z_base` of the supporting structure's base (m).
+    pub base_z_m: f64,
+    /// Strength-to-ASD factor (ASCE 7 §2.4.1 default `0.7`).
+    pub asd_factor: f64,
+    /// Whether to include concurrent vertical seismic acceleration `±0.2 * S_DS * asd_factor`.
+    pub include_vertical: bool,
+    /// Vertical acceleration sign/multiplier (`+1.0` or `-1.0`) when `include_vertical` is true.
+    pub vertical_sign: f64,
+    /// Optional ASME B31.3 §302.3.6 occasional allowable stress multiplier `k` (defaults to `1.33`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k_factor: Option<f64>,
+}
+
+impl Default for Asce7SeismicSpec {
+    fn default() -> Self {
+        Self {
+            edition: Asce7Edition::Asce7_16,
+            sds: 1.0,
+            ip: 1.0,
+            ap: 2.5,
+            rp: 6.0,
+            car: 1.0,
+            rpo: 1.5,
+            rmu: 1.3,
+            ta_s: None,
+            roof_height_m: 15.0,
+            base_z_m: 0.0,
+            asd_factor: 0.7,
+            include_vertical: false,
+            vertical_sign: 1.0,
+            k_factor: None,
+        }
+    }
+}
+
+impl Asce7SeismicSpec {
+    /// Constructs an ASCE 7-16 Chapter 13 nonstructural seismic specification (with `asd_factor = 0.7`).
+    pub fn asce7_16(sds: f64, ip: f64, ap: f64, rp: f64, roof_height_m: f64, base_z_m: f64) -> Self {
+        Self {
+            edition: Asce7Edition::Asce7_16,
+            sds,
+            ip,
+            ap,
+            rp,
+            roof_height_m,
+            base_z_m,
+            ..Self::default()
+        }
+    }
+
+    /// Constructs an ASCE 7-22 Chapter 13 nonstructural seismic specification (with `asd_factor = 0.7`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn asce7_22(
+        sds: f64,
+        ip: f64,
+        car: f64,
+        rpo: f64,
+        rmu: f64,
+        ta_s: Option<f64>,
+        roof_height_m: f64,
+        base_z_m: f64,
+    ) -> Self {
+        Self {
+            edition: Asce7Edition::Asce7_22,
+            sds,
+            ip,
+            car,
+            rpo,
+            rmu,
+            ta_s,
+            roof_height_m,
+            base_z_m,
+            ..Self::default()
+        }
+    }
+
+    /// Effective occasional allowable stress multiplier `k` (defaults to `1.33`).
+    pub fn effective_k_factor(&self) -> f64 {
+        self.k_factor.unwrap_or(DEFAULT_OCCASIONAL_K_FACTOR)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if !(self.sds.is_finite() && self.sds >= 0.0) {
+            return Err(format!("ASCE 7 sds must be finite and >= 0, got {}", self.sds));
+        }
+        if !(self.ip.is_finite() && self.ip > 0.0) {
+            return Err(format!("ASCE 7 ip must be finite and > 0, got {}", self.ip));
+        }
+        if !(self.roof_height_m.is_finite() && self.roof_height_m >= 0.0) {
+            return Err(format!(
+                "ASCE 7 roof_height_m must be finite and >= 0, got {}",
+                self.roof_height_m
+            ));
+        }
+        if !self.base_z_m.is_finite() {
+            return Err("ASCE 7 base_z_m must be finite".into());
+        }
+        if !(self.asd_factor.is_finite() && self.asd_factor > 0.0) {
+            return Err(format!(
+                "ASCE 7 asd_factor must be finite and > 0, got {}",
+                self.asd_factor
+            ));
+        }
+        if self.include_vertical && !self.vertical_sign.is_finite() {
+            return Err("ASCE 7 vertical_sign must be finite".into());
+        }
+        let k = self.effective_k_factor();
+        if !(k.is_finite() && k > 0.0) {
+            return Err(format!("ASCE 7 k_factor must be finite and > 0, got {}", k));
+        }
+        match self.edition {
+            Asce7Edition::Asce7_16 => {
+                if !(self.ap.is_finite() && self.ap > 0.0) {
+                    return Err(format!("ASCE 7-16 ap must be finite and > 0, got {}", self.ap));
+                }
+                if !(self.rp.is_finite() && self.rp > 0.0) {
+                    return Err(format!("ASCE 7-16 rp must be finite and > 0, got {}", self.rp));
+                }
+            }
+            Asce7Edition::Asce7_22 => {
+                if !(self.car.is_finite() && self.car > 0.0) {
+                    return Err(format!("ASCE 7-22 car must be finite and > 0, got {}", self.car));
+                }
+                if !(self.rpo.is_finite() && self.rpo > 0.0) {
+                    return Err(format!("ASCE 7-22 rpo must be finite and > 0, got {}", self.rpo));
+                }
+                if !(self.rmu.is_finite() && self.rmu > 0.0) {
+                    return Err(format!("ASCE 7-22 rmu must be finite and > 0, got {}", self.rmu));
+                }
+                if let Some(ta) = self.ta_s {
+                    if !(ta.is_finite() && ta > 0.0) {
+                        return Err(format!("ASCE 7-22 ta_s must be finite and > 0, got {}", ta));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Computes the horizontal seismic force coefficient `F_p / W_p` (in `g`, factored by `asd_factor`)
+/// at global element elevation `z_elem_m` per ASCE 7-16 eq. (13.3-1..3) or ASCE 7-22 eq. (13.3-1..5).
+pub fn asce7_horizontal_fp_wp(spec: &Asce7SeismicSpec, z_elem_m: f64) -> f64 {
+    if spec.sds <= 0.0 {
+        return 0.0;
+    }
+    let ratio = if spec.roof_height_m > 0.0 {
+        let z = (z_elem_m - spec.base_z_m).clamp(0.0, spec.roof_height_m);
+        z / spec.roof_height_m
+    } else {
+        0.0
+    };
+    let fp_raw = match spec.edition {
+        Asce7Edition::Asce7_16 => {
+            (0.4 * spec.ap * spec.sds * spec.ip / spec.rp) * (1.0 + 2.0 * ratio)
+        }
+        Asce7Edition::Asce7_22 => {
+            let hf = match spec.ta_s {
+                Some(ta) if ta > 0.0 => {
+                    let a1 = (1.0 / ta).min(2.5);
+                    let a2 = (1.0 - (0.4 / ta).powi(2)).max(0.0);
+                    1.0 + a1 * ratio + a2 * ratio.powi(10)
+                }
+                _ => 1.0 + 2.5 * ratio,
+            };
+            0.4 * spec.sds * spec.ip * (hf / spec.rmu) * (spec.car / spec.rpo)
+        }
+    };
+    let fp_min = 0.3 * spec.sds * spec.ip;
+    let fp_max = 1.6 * spec.sds * spec.ip;
+    fp_raw.clamp(fp_min, fp_max) * spec.asd_factor
+}
+
+/// Computes the concurrent vertical seismic force coefficient (in `g`, factored by `asd_factor`)
+/// per ASCE 7 §13.3.1.2 (`vertical_sign * 0.2 * S_DS * asd_factor` when `include_vertical` is enabled).
+pub fn asce7_vertical_fp_wp(spec: &Asce7SeismicSpec) -> f64 {
+    if spec.include_vertical && spec.sds > 0.0 {
+        spec.vertical_sign * 0.2 * spec.sds * spec.asd_factor
+    } else {
+        0.0
+    }
+}
+
+/// Solves an ASCE 7-16 / 7-22 Chapter 13 nonstructural component seismic occasional case,
+/// applying elevation-dependent inertia loads element-by-element at each element's midpoint height.
+pub fn solve_asce7_seismic(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    spec: &Asce7SeismicSpec,
+    direction_xy: [f64; 2],
+    opts: &StressOptions,
+) -> Result<OccasionalStressResult, String> {
+    spec.validate()?;
+    if !direction_xy.iter().all(|v| v.is_finite()) {
+        return Err("ASCE 7 direction_xy contains non-finite values".into());
+    }
+
+    let linear_opts = StressOptions {
+        use_nonlinear_contact: false,
+        certify_linear: false,
+        ..opts.clone()
+    };
+    let compiled = compile_network(net, cond, &linear_opts)?;
+    let warnings = compiled.warnings.clone();
+    let edge_weights_kn_m = compute_edge_weights_map(net, &compiled)?;
+
+    let gz = asce7_vertical_fp_wp(spec);
+    let mut occ_loads: Vec<SolverLoad3D> = Vec::new();
+
+    for em in &compiled.elements {
+        let weight_kn_m = edge_weights_kn_m.get(&em.edge_id).copied().unwrap_or(0.0);
+        if weight_kn_m.abs() == 0.0 {
+            continue;
+        }
+        let Some(z_mid) = element_midpoint_z(&compiled, em.solver_element_id) else {
+            continue;
+        };
+        let gh = asce7_horizontal_fp_wp(spec, z_mid);
+        let gx = gh * direction_xy[0];
+        let gy = gh * direction_xy[1];
+        if gx == 0.0 && gy == 0.0 && gz == 0.0 {
+            continue;
+        }
+        if let Some(dload) = global_element_distributed_load(
+            &compiled,
+            em.solver_element_id,
+            [weight_kn_m * gx, weight_kn_m * gy, weight_kn_m * gz],
+        ) {
+            occ_loads.push(dload);
+        }
+    }
+
+    let edition_str = match spec.edition {
+        Asce7Edition::Asce7_16 => "ASCE 7-16",
+        Asce7Edition::Asce7_22 => "ASCE 7-22",
+    };
+    let case_name = format!(
+        "Seismic {} (SDS={:.2}, dir=[{:.2}, {:.2}])",
+        edition_str, spec.sds, direction_xy[0], direction_xy[1]
+    );
+
+    let sus_results = solve_3d(&compiled.sus_input)?;
+    evaluate_occasional_with_sus(
+        &compiled,
+        &sus_results,
+        net,
+        cond,
+        opts,
+        case_name,
+        spec.effective_k_factor(),
+        occ_loads,
+        warnings,
+    )
+}
+
+// ============================================================================
+// ASCE 7-16 Chapter 26 Wind Velocity Pressure Profile
+// ============================================================================
+
+/// ASCE 7-16 §26.7 terrain exposure category.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum WindExposure {
+    /// Urban/suburban areas (`alpha = 7.0`, `z_g = 365.76 m`).
+    B,
+    /// Open terrain with scattered obstructions (`alpha = 9.5`, `z_g = 274.32 m`).
+    C,
+    /// Flat, unobstructed coastal/water surfaces (`alpha = 11.5`, `z_g = 213.36 m`).
+    D,
+}
+
+impl Default for WindExposure {
+    fn default() -> Self {
+        Self::C
+    }
+}
+
+impl WindExposure {
+    /// Returns `(alpha, z_g_m)` from ASCE 7-16 Table 26.11-1.
+    pub fn power_law_params(self) -> (f64, f64) {
+        match self {
+            Self::B => (7.0, 365.76),
+            Self::C => (9.5, 274.32),
+            Self::D => (11.5, 213.36),
+        }
+    }
+}
+
+/// Global horizontal wind direction.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+pub enum WindDirection {
+    #[serde(rename = "+X", alias = "PlusX", alias = "plusX")]
+    PlusX,
+    #[serde(rename = "-X", alias = "MinusX", alias = "minusX")]
+    MinusX,
+    #[serde(rename = "+Y", alias = "PlusY", alias = "plusY")]
+    PlusY,
+    #[serde(rename = "-Y", alias = "MinusY", alias = "minusY")]
+    MinusY,
+}
+
+impl Default for WindDirection {
+    fn default() -> Self {
+        Self::PlusX
+    }
+}
+
+impl WindDirection {
+    /// Unit vector in global coordinates `[x, y, z]`.
+    pub fn unit_vector(self) -> [f64; 3] {
+        match self {
+            Self::PlusX => [1.0, 0.0, 0.0],
+            Self::MinusX => [-1.0, 0.0, 0.0],
+            Self::PlusY => [0.0, 1.0, 0.0],
+            Self::MinusY => [0.0, -1.0, 0.0],
+        }
+    }
+
+    /// Short display label (`"+X"`, `"-X"`, `"+Y"`, `"-Y"`).
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::PlusX => "+X",
+            Self::MinusX => "-X",
+            Self::PlusY => "+Y",
+            Self::MinusY => "-Y",
+        }
+    }
+}
+
+/// ASCE 7-16 Chapter 26 wind profile specification for exposed piping.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Asce7WindSpec {
+    /// Basic wind speed `V` (m/s).
+    pub speed_m_s: f64,
+    /// Terrain exposure category (`B`, `C`, or `D`).
+    pub exposure: WindExposure,
+    /// Horizontal wind direction (`+X`, `-X`, `+Y`, or `-Y`).
+    pub direction: WindDirection,
+    /// Wind directionality factor `K_d` (ASCE 7-16 Table 26.6-1, default `0.95` for round pipes).
+    pub kd: f64,
+    /// Topographic factor `K_zt` (ASCE 7-16 §26.8, default `1.0`).
+    pub kzt: f64,
+    /// Gust-effect factor `G` (ASCE 7-16 §26.11, default `0.85`).
+    pub gust_factor_g: f64,
+    /// Force / shape drag coefficient `C_f` on exposed pipe outer diameter (default `0.7`).
+    pub force_coeff_cf: f64,
+    /// Global Z coordinate of ground elevation `ground_z` (m).
+    pub ground_z_m: f64,
+    /// Optional load factor (e.g. `0.6` for ASD `0.6 W`, defaults to `1.0`).
+    pub load_factor: f64,
+    /// Optional ASME B31.3 §302.3.6 occasional allowable stress multiplier `k` (defaults to `1.33`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub k_factor: Option<f64>,
+}
+
+impl Default for Asce7WindSpec {
+    fn default() -> Self {
+        Self {
+            speed_m_s: 45.0,
+            exposure: WindExposure::C,
+            direction: WindDirection::PlusY,
+            kd: 0.95,
+            kzt: 1.0,
+            gust_factor_g: 0.85,
+            force_coeff_cf: 0.7,
+            ground_z_m: 0.0,
+            load_factor: 1.0,
+            k_factor: None,
+        }
+    }
+}
+
+impl Asce7WindSpec {
+    /// Effective occasional allowable stress multiplier `k` (defaults to `1.33`).
+    pub fn effective_k_factor(&self) -> f64 {
+        self.k_factor.unwrap_or(DEFAULT_OCCASIONAL_K_FACTOR)
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        if !(self.speed_m_s.is_finite() && self.speed_m_s >= 0.0) {
+            return Err(format!(
+                "ASCE 7 wind speed_m_s must be finite and >= 0, got {}",
+                self.speed_m_s
+            ));
+        }
+        for (name, val) in [
+            ("kd", self.kd),
+            ("kzt", self.kzt),
+            ("gust_factor_g", self.gust_factor_g),
+            ("force_coeff_cf", self.force_coeff_cf),
+            ("load_factor", self.load_factor),
+            ("k_factor", self.effective_k_factor()),
+        ] {
+            if !(val.is_finite() && val > 0.0) {
+                return Err(format!(
+                    "ASCE 7 wind {name} must be finite and > 0, got {val}"
+                ));
+            }
+        }
+        if !self.ground_z_m.is_finite() {
+            return Err("ASCE 7 wind ground_z_m must be finite".into());
+        }
+        Ok(())
+    }
+}
+
+/// Computes the ASCE 7-16 Table 26.10-1 velocity pressure exposure coefficient `K_z`
+/// at `height_above_ground_m` (clamped between `4.572 m` [15 ft] and `z_g`).
+pub fn asce7_kz(exposure: WindExposure, height_above_ground_m: f64) -> f64 {
+    let (alpha, zg) = exposure.power_law_params();
+    let h = height_above_ground_m.clamp(4.572, zg);
+    2.01 * (h / zg).powf(2.0 / alpha)
+}
+
+/// Computes the ASCE 7-16 eq. (26.10-1) velocity pressure `q_z = 0.613 * K_z * K_zt * K_d * V^2`
+/// in Pascals (`N/m^2`) at global elevation `z_elem_m`.
+pub fn asce7_velocity_pressure_pa(wind: &Asce7WindSpec, z_elem_m: f64) -> f64 {
+    if wind.speed_m_s <= 0.0 {
+        return 0.0;
+    }
+    let kz = asce7_kz(wind.exposure, z_elem_m - wind.ground_z_m);
+    0.613 * kz * wind.kzt * wind.kd * wind.speed_m_s * wind.speed_m_s
+}
+
+/// Solves an ASCE 7-16 Chapter 26 wind occasional load case, applying transverse wind line loads
+/// `w_wind = q_z * G * C_f * D_outer` (where `D_outer = OD + 2 * t_ins`) perpendicular to each
+/// pipe element axis at its midpoint height above `ground_z_m`.
+pub fn solve_asce7_wind(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    wind: &Asce7WindSpec,
+    opts: &StressOptions,
+) -> Result<OccasionalStressResult, String> {
+    wind.validate()?;
+
+    let linear_opts = StressOptions {
+        use_nonlinear_contact: false,
+        certify_linear: false,
+        ..opts.clone()
+    };
+    let compiled = compile_network(net, cond, &linear_opts)?;
+    let warnings = compiled.warnings.clone();
+
+    let mut exposed_diameters_m: HashMap<EdgeId, f64> = HashMap::with_capacity(compiled.edges.len());
+    for edge_meta in &compiled.edges {
+        let edge = net
+            .edge(edge_meta.edge_id)
+            .ok_or_else(|| format!("Missing edge id {}", edge_meta.edge_id))?;
+        let ins_thick = match &edge.kind {
+            EdgeKind::Pipe {
+                insulation_thickness_m,
+                ..
+            } => insulation_thickness_m.max(0.0),
+            EdgeKind::Pump { .. } | EdgeKind::Valve { .. } => 0.0,
+        };
+        exposed_diameters_m.insert(edge_meta.edge_id, edge_meta.dims.od_m + 2.0 * ins_thick);
+    }
+
+    let wind_dir = wind.direction.unit_vector();
+    let mut occ_loads: Vec<SolverLoad3D> = Vec::new();
+
+    if wind.speed_m_s > 0.0 {
+        for em in &compiled.elements {
+            let d_outer = exposed_diameters_m.get(&em.edge_id).copied().unwrap_or(0.0);
+            if d_outer <= 0.0 {
+                continue;
+            }
+            let Some(elem) = compiled
+                .sus_input
+                .elements
+                .get(&em.solver_element_id.to_string())
+            else {
+                continue;
+            };
+            let Some(ni) = compiled.sus_input.nodes.get(&elem.node_i.to_string()) else {
+                continue;
+            };
+            let Some(nj) = compiled.sus_input.nodes.get(&elem.node_j.to_string()) else {
+                continue;
+            };
+            let z_mid = 0.5 * (ni.z + nj.z);
+            let qz_pa = asce7_velocity_pressure_pa(wind, z_mid);
+            // w_wind in N/m -> divide by 1000 for kN/m in SolverDistributedLoad3D.
+            let w_wind_kn_m = (qz_pa
+                * wind.gust_factor_g
+                * wind.force_coeff_cf
+                * d_outer
+                * wind.load_factor)
+                * 1e-3;
+            if w_wind_kn_m.abs() == 0.0 {
+                continue;
+            }
+
+            let (ex, ey, ez) = compute_local_axes_3d(
+                ni.x, ni.y, ni.z, nj.x, nj.y, nj.z, None, None, None, None, false,
+            );
+            // Project wind direction strictly perpendicular to the element's pipe axis `ex`:
+            // `d_perp = wind_dir - (wind_dir . ex) * ex`, whose norm is `sin(theta)`.
+            let axial_proj = dot3(wind_dir, ex);
+            let d_perp = [
+                wind_dir[0] - axial_proj * ex[0],
+                wind_dir[1] - axial_proj * ex[1],
+                wind_dir[2] - axial_proj * ex[2],
+            ];
+            let q_global = [
+                w_wind_kn_m * d_perp[0],
+                w_wind_kn_m * d_perp[1],
+                w_wind_kn_m * d_perp[2],
+            ];
+            let qy = dot3(q_global, ey);
+            let qz = dot3(q_global, ez);
+            if qy.abs() <= 1e-18 && qz.abs() <= 1e-18 {
+                continue;
+            }
+            occ_loads.push(SolverLoad3D::Distributed(SolverDistributedLoad3D {
+                element_id: em.solver_element_id,
+                q_xi: 0.0,
+                q_xj: 0.0,
+                q_yi: qy,
+                q_yj: qy,
+                q_zi: qz,
+                q_zj: qz,
+                a: None,
+                b: None,
+            }));
+        }
+    }
+
+    let case_name = format!(
+        "Wind {} ({:.1} m/s, Exp {:?})",
+        wind.direction.as_str(),
+        wind.speed_m_s,
+        wind.exposure
+    );
+    let sus_results = solve_3d(&compiled.sus_input)?;
+    evaluate_occasional_with_sus(
+        &compiled,
+        &sus_results,
+        net,
+        cond,
+        opts,
+        case_name,
+        wind.effective_k_factor(),
+        occ_loads,
+        warnings,
+    )
+}
+
+// ============================================================================
+// Liquid Slug Momentum Bend Forces & Sequential Occasional Envelope
+// ============================================================================
+
+/// Velocity input for liquid slug bend momentum evaluation.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "mode", rename_all = "camelCase")]
+pub enum SlugVelocityInput {
+    /// Uniform flow velocity (m/s) along each pipe edge (`from -> to` when positive).
+    Uniform { velocity_m_s: f64 },
+    /// Per-edge signed hydraulic velocities (m/s) from `piping-hydraulics` (`from -> to` positive).
+    PerEdge {
+        edge_velocities_m_s: BTreeMap<EdgeId, f64>,
+    },
+}
+
+/// Liquid slug impact specification for pipe bend checking.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlugSpec {
+    /// Optional liquid slug density `rho` (kg/m³). When `None`, uses `net.fluid.density_kg_m3`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slug_density_kg_m3: Option<f64>,
+    /// Uniform or per-edge velocity source (m/s).
+    pub velocity: SlugVelocityInput,
+    /// Dynamic load factor `dlf` (typically `1.0` to `2.0`).
+    pub dlf: f64,
+    /// Optional ASME B31.3 §302.3.6 occasional allowable stress multiplier `k` (defaults to `1.33`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub k_factor: Option<f64>,
+}
+
+impl SlugSpec {
+    /// Constructs a slug specification with uniform velocity `velocity_m_s` and dynamic load factor `dlf`.
+    pub fn uniform(velocity_m_s: f64, dlf: f64) -> Self {
+        Self {
+            slug_density_kg_m3: None,
+            velocity: SlugVelocityInput::Uniform { velocity_m_s },
+            dlf,
+            k_factor: None,
+        }
+    }
+
+    /// Constructs a slug specification from hydraulic per-edge velocities `edge_velocities_m_s` and `dlf`.
+    pub fn from_edge_velocities(edge_velocities_m_s: &BTreeMap<EdgeId, f64>, dlf: f64) -> Self {
+        Self {
+            slug_density_kg_m3: None,
+            velocity: SlugVelocityInput::PerEdge {
+                edge_velocities_m_s: edge_velocities_m_s.clone(),
+            },
+            dlf,
+            k_factor: None,
+        }
+    }
+
+    /// Overrides the liquid slug density `rho` (kg/m³), useful for two-phase / gas lines carrying liquid slugs.
+    pub fn with_slug_density(mut self, density_kg_m3: f64) -> Self {
+        self.slug_density_kg_m3 = Some(density_kg_m3);
+        self
+    }
+
+    /// Overrides the ASME B31.3 §302.3.6 occasional stress multiplier `k` (defaults to `1.33`).
+    pub fn with_k_factor(mut self, k_factor: f64) -> Self {
+        self.k_factor = Some(k_factor);
+        self
+    }
+
+    /// Effective occasional allowable stress multiplier `k` (defaults to `1.33`).
+    pub fn effective_k_factor(&self) -> f64 {
+        self.k_factor.unwrap_or(DEFAULT_OCCASIONAL_K_FACTOR)
+    }
+}
+
+/// Momentum thrust vector exerted by a liquid slug turning through a pipe bend.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlugBendForce {
+    /// Bend corner `NodeId`.
+    pub node_id: NodeId,
+    /// Incoming pipe `EdgeId` bringing the slug into `node_id`.
+    pub incoming_edge_id: EdgeId,
+    /// Outgoing pipe `EdgeId` leaving `node_id`.
+    pub outgoing_edge_id: EdgeId,
+    /// Incoming pipe internal bore area `A_bore` (m²).
+    pub bore_area_m2: f64,
+    /// Flow speed `|v|` entering the bend (m/s).
+    pub velocity_m_s: f64,
+    /// Dynamic load factor `dlf` applied.
+    pub dlf: f64,
+    /// Unit flow vector `u_in` entering the bend.
+    pub u_in: [f64; 3],
+    /// Unit flow vector `u_out` leaving the bend.
+    pub u_out: [f64; 3],
+    /// Global slug thrust force `F_slug = dlf * rho * A_bore * v^2 * (u_in - u_out)` in Newtons (N).
+    pub force_n: [f64; 3],
+    /// Resultant slug force magnitude `||F_slug||` in Newtons (N).
+    pub force_magnitude_n: f64,
+}
+
+/// Envelope across sequential one-bend-at-a-time liquid slug occasional load cases.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SlugEnvelopeResult {
+    /// Momentum thrust vectors at each detected bend corner.
+    pub bend_forces: Vec<SlugBendForce>,
+    /// Per-bend ASME B31.3 §302.3.6 occasional stress results (one load case per bend).
+    pub bend_cases: Vec<OccasionalStressResult>,
+    /// Corner `NodeId` of the worst (governing) bend, or `None` if no bends exist.
+    pub governing_bend_node: Option<NodeId>,
+    /// Maximum `(S_L + S_occ) / (k * S_h)` utilization ratio across all bends (`0.0` if no bends).
+    pub governing_ratio: f64,
+    /// True when every bend's occasional stress check passes.
+    pub passed: bool,
+}
+
+/// Computes liquid slug momentum thrust vectors `F_slug = dlf * rho * A_bore * v^2 * (u_in - u_out)`
+/// (in Newtons) at every 2-pipe bend corner in `net`.
+pub fn slug_bend_forces(net: &PipingNetwork, spec: &SlugSpec) -> Result<Vec<SlugBendForce>, String> {
+    if !(spec.dlf.is_finite() && spec.dlf >= 0.0) {
+        return Err(format!(
+            "Slug dlf must be finite and non-negative, got {}",
+            spec.dlf
+        ));
+    }
+    let rho = spec
+        .slug_density_kg_m3
+        .unwrap_or(net.fluid.density_kg_m3);
+    if !(rho.is_finite() && rho >= 0.0) {
+        return Err(format!(
+            "Slug density must be finite and non-negative, got {}",
+            rho
+        ));
+    }
+    match &spec.velocity {
+        SlugVelocityInput::Uniform { velocity_m_s } => {
+            if !velocity_m_s.is_finite() {
+                return Err("Slug uniform velocity_m_s must be finite".into());
+            }
+        }
+        SlugVelocityInput::PerEdge {
+            edge_velocities_m_s,
+        } => {
+            for (&eid, &v) in edge_velocities_m_s {
+                if !v.is_finite() {
+                    return Err(format!(
+                        "Slug velocity for edge {} must be finite, got {}",
+                        eid, v
+                    ));
+                }
+            }
+        }
+    }
+
+    let mut node_pos: BTreeMap<NodeId, [f64; 3]> = BTreeMap::new();
+    for n in &net.nodes {
+        node_pos.insert(n.id, n.position);
+    }
+
+    let mut node_incident: BTreeMap<NodeId, Vec<&PipingEdge>> = BTreeMap::new();
+    for e in &net.edges {
+        if !node_pos.contains_key(&e.from) || !node_pos.contains_key(&e.to) {
+            return Err(format!(
+                "Edge {} references unknown endpoint ({} -> {})",
+                e.id, e.from, e.to
+            ));
+        }
+        node_incident.entry(e.from).or_default().push(e);
+        node_incident.entry(e.to).or_default().push(e);
+    }
+
+    let signed_vel = |edge_id: EdgeId| -> f64 {
+        match &spec.velocity {
+            SlugVelocityInput::Uniform { velocity_m_s } => *velocity_m_s,
+            SlugVelocityInput::PerEdge {
+                edge_velocities_m_s,
+            } => edge_velocities_m_s.get(&edge_id).copied().unwrap_or(0.0),
+        }
+    };
+
+    let mut out = Vec::new();
+    for (&corner_id, connected) in &node_incident {
+        if connected.len() != 2 {
+            continue;
+        }
+        let (e0, e1) = (connected[0], connected[1]);
+        let (EdgeKind::Pipe {
+            dn: dn0,
+            schedule: ref sch0,
+            ..
+        }, EdgeKind::Pipe {
+            dn: dn1,
+            schedule: ref sch1,
+            ..
+        }) = (&e0.kind, &e1.kind)
+        else {
+            continue;
+        };
+
+        // Determine which pipe flows into `corner_id` and which flows out of `corner_id`.
+        let v0 = signed_vel(e0.id);
+        let v1 = signed_vel(e1.id);
+
+        let e0_enters = (v0 > 0.0 && e0.to == corner_id) || (v0 < 0.0 && e0.from == corner_id);
+        let e1_enters = (v1 > 0.0 && e1.to == corner_id) || (v1 < 0.0 && e1.from == corner_id);
+        let e0_leaves = (v0 >= 0.0 && e0.from == corner_id) || (v0 <= 0.0 && e0.to == corner_id);
+        let e1_leaves = (v1 >= 0.0 && e1.from == corner_id) || (v1 <= 0.0 && e1.to == corner_id);
+
+        let (in_edge, in_dn, in_sch, v_speed, out_edge) = if e0_enters && e1_leaves {
+            (e0, *dn0, sch0.as_str(), v0.abs(), e1)
+        } else if e1_enters && e0_leaves {
+            (e1, *dn1, sch1.as_str(), v1.abs(), e0)
+        } else {
+            // Zero velocity or opposing/diverging flows at this node.
+            continue;
+        };
+
+        let dims_in = lookup_pipe(in_dn, in_sch).ok_or_else(|| {
+            format!(
+                "Edge {} references unknown pipe size DN{} Sch '{}'",
+                in_edge.id, in_dn, in_sch
+            )
+        })?;
+        // verify outgoing pipe catalog lookup too
+        let (out_dn, out_sch) = match &out_edge.kind {
+            EdgeKind::Pipe { dn, schedule, .. } => (*dn, schedule.as_str()),
+            _ => unreachable!(),
+        };
+        if lookup_pipe(out_dn, out_sch).is_none() {
+            return Err(format!(
+                "Edge {} references unknown pipe size DN{} Sch '{}'",
+                out_edge.id, out_dn, out_sch
+            ));
+        }
+
+        let p_corner = node_pos[&corner_id];
+        let p_in_start = if in_edge.to == corner_id {
+            node_pos[&in_edge.from]
+        } else {
+            node_pos[&in_edge.to]
+        };
+        let p_out_end = if out_edge.from == corner_id {
+            node_pos[&out_edge.to]
+        } else {
+            node_pos[&out_edge.from]
+        };
+
+        let Some(u_in) = unit_vec(sub_vec(p_corner, p_in_start)) else {
+            continue;
+        };
+        let Some(u_out) = unit_vec(sub_vec(p_out_end, p_corner)) else {
+            continue;
+        };
+
+        let du = sub_vec(u_in, u_out);
+        let du_norm = (du[0] * du[0] + du[1] * du[1] + du[2] * du[2]).sqrt();
+        // Skip collinear straight continuations.
+        if du_norm <= 1e-3 {
+            continue;
+        }
+
+        let flux_n = spec.dlf * rho * dims_in.area_bore_m2 * v_speed * v_speed;
+        let force_n = [flux_n * du[0], flux_n * du[1], flux_n * du[2]];
+        let force_magnitude_n = flux_n * du_norm;
+
+        out.push(SlugBendForce {
+            node_id: corner_id,
+            incoming_edge_id: in_edge.id,
+            outgoing_edge_id: out_edge.id,
+            bore_area_m2: dims_in.area_bore_m2,
+            velocity_m_s: v_speed,
+            dlf: spec.dlf,
+            u_in,
+            u_out,
+            force_n,
+            force_magnitude_n,
+        });
+    }
+
+    Ok(out)
+}
+
+/// Evaluates liquid slug impact at each bend sequentially (one occasional load case per bend,
+/// mirroring `addSlugCases` in Stabileo v1) and returns all bend results plus the worst-bend envelope.
+pub fn solve_slug_occasional(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    spec: &SlugSpec,
+    opts: &StressOptions,
+) -> Result<SlugEnvelopeResult, String> {
+    let k_factor = spec.effective_k_factor();
+    if !(k_factor.is_finite() && k_factor > 0.0) {
+        return Err(format!(
+            "Slug k_factor must be positive and finite, got {}",
+            k_factor
+        ));
+    }
+
+    let bend_forces = slug_bend_forces(net, spec)?;
+    if bend_forces.is_empty() {
+        return Ok(SlugEnvelopeResult {
+            bend_forces,
+            bend_cases: Vec::new(),
+            governing_bend_node: None,
+            governing_ratio: 0.0,
+            passed: true,
+        });
+    }
+
+    let linear_opts = StressOptions {
+        use_nonlinear_contact: false,
+        certify_linear: false,
+        ..opts.clone()
+    };
+    let compiled = compile_network(net, cond, &linear_opts)?;
+    let sus_results = solve_3d(&compiled.sus_input)?;
+
+    let mut bend_cases = Vec::with_capacity(bend_forces.len());
+    let mut governing_bend_node: Option<NodeId> = None;
+    let mut governing_ratio = -1.0_f64;
+    let mut all_passed = true;
+
+    for bf in &bend_forces {
+        let mut warnings = compiled.warnings.clone();
+        let mut occ_loads = Vec::new();
+        if let Some(nload) =
+            nodal_force_load_n(&compiled, net, bf.node_id, bf.force_n, &mut warnings)?
+        {
+            occ_loads.push(nload);
+        }
+        let case_name = format!("Liquid Slug @ Node {} (DLF={:.2})", bf.node_id, bf.dlf);
+        let res = evaluate_occasional_with_sus(
+            &compiled,
+            &sus_results,
+            net,
+            cond,
+            opts,
+            case_name,
+            k_factor,
+            occ_loads,
+            warnings,
+        )?;
+        all_passed &= res.passed;
+        if res.governing_ratio > governing_ratio {
+            governing_ratio = res.governing_ratio;
+            governing_bend_node = Some(bf.node_id);
+        }
+        bend_cases.push(res);
+    }
+
+    Ok(SlugEnvelopeResult {
+        bend_forces,
+        bend_cases,
+        governing_bend_node,
+        governing_ratio: governing_ratio.max(0.0),
+        passed: all_passed,
     })
 }
 
@@ -670,6 +1405,310 @@ pub fn solve_hydrotest(
         reactions,
         warnings,
     })
+}
+
+fn compute_edge_weights_map(
+    net: &PipingNetwork,
+    compiled: &CompiledModel,
+) -> Result<HashMap<EdgeId, f64>, String> {
+    let mut edge_weights_kn_m: HashMap<EdgeId, f64> = HashMap::with_capacity(compiled.edges.len());
+    for edge_meta in &compiled.edges {
+        let edge = net
+            .edge(edge_meta.edge_id)
+            .ok_or_else(|| format!("Missing edge id {}", edge_meta.edge_id))?;
+        let w = edge_weight_kn_m(net, edge, &edge_meta.dims)?;
+        edge_weights_kn_m.insert(edge_meta.edge_id, w);
+    }
+    Ok(edge_weights_kn_m)
+}
+
+fn element_midpoint_z(compiled: &CompiledModel, solver_element_id: usize) -> Option<f64> {
+    let elem = compiled
+        .sus_input
+        .elements
+        .get(&solver_element_id.to_string())?;
+    let ni = compiled.sus_input.nodes.get(&elem.node_i.to_string())?;
+    let nj = compiled.sus_input.nodes.get(&elem.node_j.to_string())?;
+    Some(0.5 * (ni.z + nj.z))
+}
+
+fn global_element_distributed_load(
+    compiled: &CompiledModel,
+    solver_element_id: usize,
+    q_global_kn_m: [f64; 3],
+) -> Option<SolverLoad3D> {
+    let elem = compiled
+        .sus_input
+        .elements
+        .get(&solver_element_id.to_string())?;
+    let ni = compiled.sus_input.nodes.get(&elem.node_i.to_string())?;
+    let nj = compiled.sus_input.nodes.get(&elem.node_j.to_string())?;
+    let (ex, ey, ez) = compute_local_axes_3d(
+        ni.x, ni.y, ni.z, nj.x, nj.y, nj.z, None, None, None, None, false,
+    );
+    let qx = dot3(q_global_kn_m, ex);
+    let qy = dot3(q_global_kn_m, ey);
+    let qz = dot3(q_global_kn_m, ez);
+    Some(SolverLoad3D::Distributed(SolverDistributedLoad3D {
+        element_id: solver_element_id,
+        q_xi: qx,
+        q_xj: qx,
+        q_yi: qy,
+        q_yj: qy,
+        q_zi: qz,
+        q_zj: qz,
+        a: None,
+        b: None,
+    }))
+}
+
+fn nodal_force_load_n(
+    compiled: &CompiledModel,
+    net: &PipingNetwork,
+    node_id: NodeId,
+    [fx_n, fy_n, fz_n]: [f64; 3],
+    warnings: &mut Vec<String>,
+) -> Result<Option<SolverLoad3D>, String> {
+    if fx_n == 0.0 && fy_n == 0.0 && fz_n == 0.0 {
+        return Ok(None);
+    }
+    let target_node_id = if compiled.sus_input.nodes.contains_key(&node_id.to_string()) {
+        node_id
+    } else {
+        // If a corner node was trimmed into a curved bend arc, apply force to nearest arc node.
+        let orig_pos = net
+            .node(node_id)
+            .ok_or_else(|| format!("Unknown node id {}", node_id))?
+            .position;
+        let nearest = compiled
+            .sus_input
+            .nodes
+            .values()
+            .min_by(|a, b| {
+                let da = dist_sq([a.x, a.y, a.z], orig_pos);
+                let db = dist_sq([b.x, b.y, b.z], orig_pos);
+                da.partial_cmp(&db).unwrap_or(std::cmp::Ordering::Equal)
+            })
+            .map(|n| n.id)
+            .ok_or_else(|| {
+                format!(
+                    "Could not locate solver node for occasional force at node {}",
+                    node_id
+                )
+            })?;
+        warnings.push(format!(
+            "Node {} was replaced by bend arc discretization; applied occasional force to nearest arc node {}.",
+            node_id, nearest
+        ));
+        nearest
+    };
+
+    Ok(Some(SolverLoad3D::Nodal(SolverNodalLoad3D {
+        node_id: target_node_id,
+        fx: fx_n * 1e-3,
+        fy: fy_n * 1e-3,
+        fz: fz_n * 1e-3,
+        mx: 0.0,
+        my: 0.0,
+        mz: 0.0,
+        bw: None,
+    })))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn evaluate_occasional_with_sus(
+    compiled: &CompiledModel,
+    sus_results: &AnalysisResults3D,
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    case_name: String,
+    k_factor: f64,
+    occ_loads: Vec<SolverLoad3D>,
+    warnings: Vec<String>,
+) -> Result<OccasionalStressResult, String> {
+    let mut occ_input = compiled.sus_input.clone();
+    occ_input.loads = occ_loads;
+    let occ_results = solve_3d(&occ_input)?;
+
+    let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
+        .element_forces
+        .iter()
+        .map(|ef| (ef.element_id, ef))
+        .collect();
+    let occ_ef: HashMap<usize, &ElementForces3D> = occ_results
+        .element_forces
+        .iter()
+        .map(|ef| (ef.element_id, ef))
+        .collect();
+
+    let mut elems_by_edge: HashMap<EdgeId, Vec<&CompiledElementMeta>> = HashMap::new();
+    for em in &compiled.elements {
+        elems_by_edge.entry(em.edge_id).or_default().push(em);
+    }
+
+    let mut edge_results = Vec::with_capacity(compiled.edges.len());
+    let mut governing_ratio = 0.0_f64;
+
+    for edge_meta in &compiled.edges {
+        let mat = net
+            .materials
+            .get(&edge_meta.material_key)
+            .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
+        let sh = mat.allowable_mpa(cond.temperature_c);
+        let allowable = k_factor * sh;
+
+        let od = edge_meta.dims.od_m;
+        let t_nom = edge_meta.dims.wall_m;
+        let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
+        if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
+            return Err(format!(
+                "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
+                edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
+            ));
+        }
+        let id_corr = od - 2.0 * t_corr;
+        let a_corr = 0.25 * PI * (od * od - id_corr * id_corr);
+        let a_bore_corr = 0.25 * PI * id_corr * id_corr;
+        let z_corr = (PI / 32.0) * (od.powi(4) - id_corr.powi(4)) / od;
+
+        // Pressure axial end thrust P * A_bore in kN (included in SL, not in S_occ).
+        let thrust_kn = (cond.pressure_pa.max(0.0) * 1e-3) * a_bore_corr;
+
+        let mut best_sl = 0.0_f64;
+        let mut best_s_occ = 0.0_f64;
+        let mut best_total = 0.0_f64;
+        let mut best_ratio = 0.0_f64;
+
+        let elem_list = elems_by_edge
+            .get(&edge_meta.edge_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[]);
+
+        for em in elem_list {
+            let Some(fs) = sus_ef.get(&em.solver_element_id) else {
+                continue;
+            };
+            let Some(fo) = occ_ef.get(&em.solver_element_id) else {
+                continue;
+            };
+
+            let i_max = em.i_in.max(em.i_out);
+            let i_sus = (0.75 * i_max).max(1.0);
+
+            let ends = [
+                (
+                    (fs.n_start, fs.mx_start, fs.my_start, fs.mz_start),
+                    (fo.n_start, fo.mx_start, fo.my_start, fo.mz_start),
+                ),
+                (
+                    (fs.n_end, fs.mx_end, fs.my_end, fs.mz_end),
+                    (fo.n_end, fo.mx_end, fo.my_end, fo.mz_end),
+                ),
+            ];
+
+            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o)) in ends {
+                // Sustained longitudinal stress S_L (ASME B31.3 §302.3.5 / §320.2).
+                let s_a_sus = (n_s.abs() + thrust_kn) / a_corr / 1000.0;
+                let s_b_sus = (i_sus * my_s.hypot(mz_s)) / z_corr / 1000.0;
+                let s_t_sus = mt_s.abs() / (2.0 * z_corr) / 1000.0;
+                let sl = (s_a_sus + s_b_sus).hypot(2.0 * s_t_sus);
+
+                // Occasional longitudinal stress S_occ (ASME B31.3 §302.3.6; no pressure thrust).
+                let s_a_occ = n_o.abs() / a_corr / 1000.0;
+                let s_b_occ = (i_sus * my_o.hypot(mz_o)) / z_corr / 1000.0;
+                let s_t_occ = mt_o.abs() / (2.0 * z_corr) / 1000.0;
+                let s_occ = (s_a_occ + s_b_occ).hypot(2.0 * s_t_occ);
+
+                let total = sl + s_occ;
+                let ratio = if allowable > 0.0 {
+                    total / allowable
+                } else {
+                    f64::INFINITY
+                };
+
+                if ratio >= best_ratio {
+                    best_sl = sl;
+                    best_s_occ = s_occ;
+                    best_total = total;
+                    best_ratio = ratio;
+                }
+            }
+        }
+
+        governing_ratio = governing_ratio.max(best_ratio);
+        edge_results.push(OccasionalEdgeResult {
+            edge_id: edge_meta.edge_id,
+            sl_mpa: best_sl,
+            s_occ_mpa: best_s_occ,
+            total_stress_mpa: best_total,
+            allowable_mpa: allowable,
+            ratio: best_ratio,
+            passed: best_ratio <= 1.0,
+        });
+    }
+
+    let sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
+    let occ_rxn_map = aggregate_reactions(&occ_results.reactions, &compiled.ground_to_pipe);
+
+    let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
+    for &node_id in compiled.node_modulus_ratio.keys() {
+        let (sus_f, sus_m) = sus_rxn_map
+            .get(&node_id)
+            .copied()
+            .unwrap_or(([0.0; 3], [0.0; 3]));
+        let (occ_f, occ_m) = occ_rxn_map
+            .get(&node_id)
+            .copied()
+            .unwrap_or(([0.0; 3], [0.0; 3]));
+        reactions.push(OccasionalReactionResult {
+            node_id,
+            sus_force_kn: sus_f,
+            sus_moment_knm: sus_m,
+            occ_force_kn: occ_f,
+            occ_moment_knm: occ_m,
+            combined_force_kn: [
+                sus_f[0] + occ_f[0],
+                sus_f[1] + occ_f[1],
+                sus_f[2] + occ_f[2],
+            ],
+            combined_moment_knm: [
+                sus_m[0] + occ_m[0],
+                sus_m[1] + occ_m[1],
+                sus_m[2] + occ_m[2],
+            ],
+        });
+    }
+
+    let max_occ_displacement_m = max_disp_magnitude(&occ_results.displacements);
+    let max_displacement_m =
+        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements);
+    let passed = edge_results.iter().all(|e| e.passed);
+
+    Ok(OccasionalStressResult {
+        case_name,
+        k_factor,
+        passed,
+        governing_ratio,
+        max_displacement_m,
+        max_occ_displacement_m,
+        edges: edge_results,
+        reactions,
+        warnings,
+    })
+}
+
+fn sub_vec(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn unit_vec(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n > 1e-12 && n.is_finite() {
+        Some([v[0] / n, v[1] / n, v[2] / n])
+    } else {
+        None
+    }
 }
 
 fn edge_weight_kn_m(
@@ -993,5 +2032,259 @@ mod tests {
         let overpress = solve_hydrotest(&net, 25_000_000.0, &opts).unwrap();
         assert!(!overpress.passed);
         assert!(overpress.max_hoop_ratio > 1.0);
+    }
+
+    #[test]
+    fn asce7_16_and_7_22_seismic_coefficients_and_elevation_solve_match_chapter_13() {
+        // ASCE 7-16: SDS = 1.0, Ip = 1.5, ap = 2.5, Rp = 6.0, h = 20 m, base = 0 m, ASD = 0.7
+        // At z = 0: raw = (0.4 * 2.5 * 1.0 * 1.5 / 6.0) * 1 = 0.25 -> clamped to min 0.3 * 1.0 * 1.5 = 0.45 -> * 0.7 = 0.315
+        // At z = 10: raw = 0.25 * (1 + 2 * 0.5) = 0.50 -> in [0.45, 2.40] -> * 0.7 = 0.350
+        // At z = 25 (> h): z/h clamped to 1.0 -> raw = 0.25 * 3 = 0.75 -> * 0.7 = 0.525
+        let mut s16 = Asce7SeismicSpec::asce7_16(1.0, 1.5, 2.5, 6.0, 20.0, 0.0);
+        assert!((asce7_horizontal_fp_wp(&s16, 0.0) - 0.315).abs() < 1e-12);
+        assert!((asce7_horizontal_fp_wp(&s16, 10.0) - 0.350).abs() < 1e-12);
+        assert!((asce7_horizontal_fp_wp(&s16, 25.0) - 0.525).abs() < 1e-12);
+        assert_eq!(asce7_vertical_fp_wp(&s16), 0.0);
+
+        s16.include_vertical = true;
+        s16.vertical_sign = -1.0;
+        assert!((asce7_vertical_fp_wp(&s16) - (-0.14)).abs() < 1e-12);
+
+        // ASCE 7-22 without Ta (eq. 13.3-5): Hf = 1 + 2.5 * (z/h)
+        // SDS = 1.0, Ip = 1.0, CAR = 1.4, Rpo = 1.5, Rmu = 1.3, z/h = 1.0 -> Hf = 3.5
+        // raw = 0.4 * 1.0 * 1.0 * (3.5 / 1.3) * (1.4 / 1.5) = 1.0051282... * 0.7
+        let s22_no_ta = Asce7SeismicSpec::asce7_22(1.0, 1.0, 1.4, 1.5, 1.3, None, 20.0, 0.0);
+        let expected_22 = 0.4 * (3.5 / 1.3) * (1.4 / 1.5) * 0.7;
+        assert!((asce7_horizontal_fp_wp(&s22_no_ta, 20.0) - expected_22).abs() < 1e-12);
+
+        // ASCE 7-22 with Ta = 0.8 s (eq. 13.3-4) at z/h = 1.0:
+        // a1 = min(1/0.8, 2.5) = 1.25; a2 = max(0, 1 - (0.4/0.8)^2) = 0.75 -> Hf = 1 + 1.25 + 0.75 = 3.0
+        let s22_ta = Asce7SeismicSpec::asce7_22(1.0, 1.0, 1.4, 1.5, 1.3, Some(0.8), 20.0, 0.0);
+        let expected_22_ta = 0.4 * (3.0 / 1.3) * (1.4 / 1.5) * 0.7;
+        assert!((asce7_horizontal_fp_wp(&s22_ta, 20.0) - expected_22_ta).abs() < 1e-12);
+
+        // Horizontal cantilever at z = 10 m must match uniform `solve_occasional` at g = 0.350.
+        let mut net_low = cantilever_network(6.0, 150, Fluid::water_20c());
+        let mut net_high = net_low.clone();
+        for n in &mut net_high.nodes {
+            n.position[2] = 20.0;
+        }
+        for n in &mut net_low.nodes {
+            n.position[2] = 10.0;
+        }
+        let cond = net_low.conditions[0].clone();
+        let opts = StressOptions::default();
+
+        let s16_horiz = Asce7SeismicSpec::asce7_16(1.0, 1.5, 2.5, 6.0, 20.0, 0.0);
+        let res_low = solve_asce7_seismic(&net_low, &cond, &s16_horiz, [0.0, 1.0], &opts).unwrap();
+        let res_high =
+            solve_asce7_seismic(&net_high, &cond, &s16_horiz, [0.0, 1.0], &opts).unwrap();
+        let res_uniform = solve_occasional(
+            &net_low,
+            &cond,
+            &OccasionalLoadCase::seismic("Ref", [0.0, 0.350, 0.0]),
+            &opts,
+        )
+        .unwrap();
+
+        assert!(
+            (res_low.edges[0].s_occ_mpa - res_uniform.edges[0].s_occ_mpa).abs() < 1e-9,
+            "Constant-elevation ASCE 7 solve must match uniform seismic solve"
+        );
+        // Roof-level pipe (0.525 g) has 1.5x the occasional stress of mid-height pipe (0.350 g).
+        assert!(
+            (res_high.edges[0].s_occ_mpa / res_low.edges[0].s_occ_mpa - 1.5).abs() < 1e-9,
+            "Roof-level seismic S_occ should be 1.5x mid-height S_occ"
+        );
+    }
+
+    #[test]
+    fn asce7_wind_profile_transverse_projection_and_insulation_diameter_match_closed_form() {
+        // Cantilever along +X at z = 10 m with 50 mm insulation; wind in +Y vs wind in +X.
+        let length_m = 5.0;
+        let ins_t = 0.050;
+        let mut net = cantilever_network(length_m, 200, Fluid::water_20c());
+        for n in &mut net.nodes {
+            n.position[2] = 10.0;
+        }
+        if let EdgeKind::Pipe {
+            insulation_thickness_m,
+            ..
+        } = &mut net.edges[0].kind
+        {
+            *insulation_thickness_m = ins_t;
+        }
+        let cond = &net.conditions[0];
+        let opts = StressOptions::default();
+
+        let wind_y = Asce7WindSpec {
+            speed_m_s: 50.0,
+            exposure: WindExposure::C,
+            direction: WindDirection::PlusY,
+            kd: 0.95,
+            kzt: 1.0,
+            gust_factor_g: 0.85,
+            force_coeff_cf: 0.8,
+            ground_z_m: 0.0,
+            load_factor: 1.0,
+            k_factor: None,
+        };
+        let res_y = solve_asce7_wind(&net, cond, &wind_y, &opts).unwrap();
+
+        let dims = lookup_pipe(200, "40").unwrap();
+        let d_outer = dims.od_m + 2.0 * ins_t;
+        let qz = asce7_velocity_pressure_pa(&wind_y, 10.0);
+        let w_kn_m = qz * 0.85 * 0.8 * d_outer * 1e-3;
+        let expected_fy_kn = -w_kn_m * length_m;
+        let expected_mz_knm = 0.5 * w_kn_m * length_m * length_m;
+        let expected_s_occ = expected_mz_knm / dims.section_modulus_m3 / 1000.0;
+
+        assert!((res_y.reactions[0].occ_force_kn[1] - expected_fy_kn).abs() < 1e-6);
+        assert!((res_y.edges[0].s_occ_mpa - expected_s_occ).abs() / expected_s_occ < 1e-6);
+
+        // Wind parallel to pipe axis (+X on an X-directed pipe) must produce zero wind load!
+        let wind_x = Asce7WindSpec {
+            direction: WindDirection::PlusX,
+            ..wind_y
+        };
+        let res_x = solve_asce7_wind(&net, cond, &wind_x, &opts).unwrap();
+        assert!(res_x.edges[0].s_occ_mpa < 1e-12);
+        assert!(res_x.max_occ_displacement_m < 1e-12);
+    }
+
+    #[test]
+    fn liquid_slug_bend_forces_and_sequential_envelope_match_momentum_formula() {
+        let dims = lookup_pipe(150, "40").unwrap();
+        // Z-shaped 2-bend line: 1(0,0,0) -> 2(4,0,0) -> 3(4,3,0) -> 4(8,3,0)
+        // Anchor at 1, Free at 2 and 3, Rest at 4 so Bend 2 has a longer lever arm to Anchor 1 or vice-versa.
+        let net = PipingNetwork {
+            version: 1,
+            name: "z-slug".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Normal".into(),
+                temperature_c: 80.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                PipingNode {
+                    id: 1,
+                    name: Some("A1".into()),
+                    position: [0.0, 0.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Reservoir { total_head_m: 30.0 },
+                    support: SupportKind::Anchor,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+                PipingNode {
+                    id: 2,
+                    name: Some("BEND1".into()),
+                    position: [4.0, 0.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+                    support: SupportKind::Free,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+                PipingNode {
+                    id: 3,
+                    name: Some("BEND2".into()),
+                    position: [4.0, 3.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+                    support: SupportKind::Free,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+                PipingNode {
+                    id: 4,
+                    name: Some("A2".into()),
+                    position: [6.0, 3.0, 0.0],
+                    hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+                    support: SupportKind::Anchor,
+                    imposed_displacement_m: None,
+                    external_load_kn: None,
+                },
+            ],
+            edges: vec![
+                PipingEdge {
+                    id: 1,
+                    name: Some("P1".into()),
+                    from: 1,
+                    to: 2,
+                    kind: EdgeKind::Pipe {
+                        dn: 150,
+                        schedule: "40".into(),
+                        roughness_m: 4.5e-5,
+                        minor_loss_k: 0.0,
+                        bend_radius_m: Some(dims.long_radius_m()),
+                        insulation_thickness_m: 0.0,
+                        insulation_density_kg_m3: 0.0,
+                    },
+                    material: "a106".into(),
+                },
+                PipingEdge {
+                    id: 2,
+                    name: Some("P2".into()),
+                    from: 2,
+                    to: 3,
+                    kind: EdgeKind::Pipe {
+                        dn: 150,
+                        schedule: "40".into(),
+                        roughness_m: 4.5e-5,
+                        minor_loss_k: 0.0,
+                        bend_radius_m: Some(dims.long_radius_m()),
+                        insulation_thickness_m: 0.0,
+                        insulation_density_kg_m3: 0.0,
+                    },
+                    material: "a106".into(),
+                },
+                pipe_edge(3, 3, 4, 150, "40"),
+            ],
+            obstacles: vec![],
+        };
+
+        let v = 8.0; // 8 m/s liquid slug
+        let dlf = 2.0;
+        let spec = SlugSpec::uniform(v, dlf);
+        let forces = slug_bend_forces(&net, &spec).unwrap();
+        assert_eq!(forces.len(), 2);
+
+        let flux = dlf * WATER_DENSITY_20C * dims.area_bore_m2 * v * v;
+        // Bend at node 2: u_in = +X [1,0,0], u_out = +Y [0,1,0] -> F = flux * [1, -1, 0]
+        assert_eq!(forces[0].node_id, 2);
+        assert!((forces[0].force_n[0] - flux).abs() < 1e-6);
+        assert!((forces[0].force_n[1] + flux).abs() < 1e-6);
+        assert!(forces[0].force_n[2].abs() < 1e-12);
+        assert!((forces[0].force_magnitude_n - flux * 2.0_f64.sqrt()).abs() < 1e-6);
+
+        // Bend at node 3: u_in = +Y [0,1,0], u_out = +X [1,0,0] -> F = flux * [-1, 1, 0]
+        assert_eq!(forces[1].node_id, 3);
+        assert!((forces[1].force_n[0] + flux).abs() < 1e-6);
+        assert!((forces[1].force_n[1] - flux).abs() < 1e-6);
+
+        // Per-edge velocity map with identical speed produces identical forces.
+        let mut vel_map = BTreeMap::new();
+        vel_map.insert(1, v);
+        vel_map.insert(2, v);
+        vel_map.insert(3, v);
+        let forces_map =
+            slug_bend_forces(&net, &SlugSpec::from_edge_velocities(&vel_map, dlf)).unwrap();
+        assert_eq!(forces, forces_map);
+
+        // Sequential occasional envelope solves 2 separate bend cases and selects governing bend.
+        let env =
+            solve_slug_occasional(&net, &net.conditions[0], &spec, &StressOptions::default())
+                .unwrap();
+        assert_eq!(env.bend_cases.len(), 2);
+        assert!(env.governing_bend_node == Some(2) || env.governing_bend_node == Some(3));
+        let max_case_ratio = env
+            .bend_cases
+            .iter()
+            .map(|c| c.governing_ratio)
+            .fold(0.0_f64, f64::max);
+        assert!((env.governing_ratio - max_case_ratio).abs() < 1e-12);
     }
 }
