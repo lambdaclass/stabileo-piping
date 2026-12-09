@@ -1033,6 +1033,9 @@ const MOD_AUSTENITIC_GPA: &[f64] = &[
 ];
 
 /// Table A-1M basic allowable stress temperature grids (°C) and allowables (MPa).
+/// Top of the ambient column of ASME B31.3-2022 Table A-1M, "Min. Temp. to 40" °C.
+const TABLE_A_1M_AMBIENT_MAX_C: f64 = 40.0;
+
 const CARBON_T: &[f64] = &[
     40.0, 65.0, 100.0, 150.0, 200.0, 250.0, 300.0, 325.0, 350.0, 375.0, 400.0, 425.0, 450.0, 475.0,
     500.0, 525.0, 550.0, 575.0, 600.0,
@@ -1419,9 +1422,10 @@ pub struct MaterialSpec {
     pub density_kg_m3: f64,
     /// Fallback linear thermal expansion coefficient (1/C) for Custom grade.
     pub alpha_per_c: f64,
-    /// Ambient allowable Sc, MPa (used for Custom grade).
+    /// Ambient allowable Sc, MPa (used for Custom grade, up to 40 °C: see
+    /// [`MaterialSpec::allowable_mpa`]).
     pub sc_mpa: f64,
-    /// Operating allowable Sh, MPa (used for Custom grade).
+    /// Operating allowable Sh, MPa (used for Custom grade above 40 °C).
     pub sh_mpa: f64,
     pub sy_mpa: f64,
 }
@@ -1908,10 +1912,14 @@ impl MaterialSpec {
     }
 
     /// Basic allowable stress S at `temp_c`, MPa (ASME B31.3-2022 Table A-1M).
+    ///
+    /// A `Custom` grade has two values: `sc_mpa` over the ambient band of Table A-1M, whose
+    /// first column is "Min. Temp. to 40" °C (table grades also keep that value up to 40 °C),
+    /// and `sh_mpa` above it.
     pub fn allowable_mpa(&self, temp_c: f64) -> f64 {
         match grade_meta(self.grade) {
             None => {
-                if temp_c <= REFERENCE_TEMP_C {
+                if temp_c <= TABLE_A_1M_AMBIENT_MAX_C {
                     self.sc_mpa
                 } else {
                     self.sh_mpa
@@ -2237,6 +2245,35 @@ mod tests {
         assert_eq!(custom.allowable_mpa(200.0), 120.0);
         assert_eq!(custom.yield_strength_mpa(300.0), 250.0);
         assert!((custom.thermal_strain(20.0, 120.0) - 1.5e-3).abs() < 1e-12);
+    }
+
+    /// B31.3-2022 Table A-1M tabulates one ambient allowable for "Min. Temp. to 40" °C, and a
+    /// table grade keeps that value up to 40 °C. A `Custom` grade's S_c must hold over the
+    /// same band: an installation at 70 °F (21.11 °C) is ambient, and S_c is the allowable at
+    /// the minimum metal temperature of the cycle (§302.3.5(d)).
+    #[test]
+    fn custom_ambient_allowable_holds_up_to_40_c_like_table_a_1m() {
+        let custom = MaterialSpec {
+            name: "Custom".into(),
+            grade: MaterialGrade::Custom,
+            e_ambient_mpa: 203_395.0,
+            nu: 0.292,
+            density_kg_m3: 7_833.4,
+            alpha_per_c: 1.3014e-5,
+            sc_mpa: 137.90,
+            sh_mpa: 119.28,
+            sy_mpa: 241.0,
+        };
+        for t in [-29.0, 21.0, 21.11, 25.0, 40.0] {
+            assert_eq!(custom.allowable_mpa(t), 137.90, "{t} C");
+        }
+        for t in [40.01, 65.0, 315.56] {
+            assert_eq!(custom.allowable_mpa(t), 119.28, "{t} C");
+        }
+        // Table grades: the first tabulated temperature is the top of that band.
+        let a106 = MaterialSpec::a106_gr_b();
+        assert_eq!(a106.allowable_mpa(21.11), a106.allowable_mpa(40.0));
+        assert_eq!(a106.allowable_mpa(-29.0), a106.allowable_mpa(40.0));
     }
 
     #[test]

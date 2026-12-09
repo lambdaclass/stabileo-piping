@@ -1064,10 +1064,10 @@ fn tutorial_a_flanged_bypass_elbow_sifs() {
 
 /// Allowable displacement stress range, eq. (1b) liberal: CAESAR's allowable at node 10 is
 /// 1.25 (Sc + Sh) - S_L = 46625 - 1137.9 = 45487.1 psi. On a straight edge whose S_L and S_E
-/// govern at the same station (12, at the anchor) ours is S_A + S_L = 43250 = 2.5 Sh: a
-/// `Custom` material returns Sc only at or below 21.0 C, and the 70 F installation is 21.11 C.
+/// govern at the same station (12, at the anchor) ours is S_A + S_L. The 70 F installation
+/// (21.11 C) is in the ambient band of Table A-1M ("Min. Temp. to 40"), so the `Custom`
+/// material gives S_c there (before the fix it gave S_h above 21.0 C: 43250 = 2.5 S_h).
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: S_A + S_L 43250 psi vs 1.25(Sc+Sh) = 46625 (-7.2%); Custom material uses Sh for Sc above 21.0 C, install is 21.11 C"]
 fn tutorial_a_allowable_displacement_stress_range() {
     let res = sus_model();
     // The formula itself, from CAESAR's printed values.
