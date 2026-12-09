@@ -1,103 +1,105 @@
-# Auditoría de Paridad v1 → v2, Recuperación de Corrida e Integración Completa
+# Auditoría del Roadmap, Paridad v1 → v2, Recuperación de Corrida e Integración Completa
 
 **Fecha:** 2026-12-08  
 **Repositorio:** `stabileo-piping-v2`  
-**Rango de commits:** `c9ddbf2..0e0ac78` (+ este documento)
+**Documento fuente de visión/ideas:** `stabileo_piping_roadmap.md` (*Plataforma de ingeniería AI-native: Stabileo y piping industrial*) + investigación de ruteo automático (TU Delft / `LaurensOTU/Pipe_routing_tool_software`)  
+**Rango de commits de esta entrega:** `967349e..0e0ac78` (+ este documento)
+
+> Este archivo sirve tanto de registro de auditoría como de **guía de handoff** para que otro agente o vos desde otra PC puedan retomar exactamente desde el estado actual sin perder contexto.
 
 ---
 
-## 1. Diagnóstico forense de la corrida interrumpida (12:30–13:02 ART)
+## 1. Análisis del documento de ideas (`stabileo_piping_roadmap.md`) y la investigación de ruteo
 
-Al retomar el repositorio tras el corte de la sesión previa, se inspeccionaron tanto el árbol de trabajo (`git status` / `git diff`) como los transcripts de los 5 subagentes lanzados a las **12:30 ART** del 2026-12-08.
+### 1.1 Ideas clave adoptadas en la arquitectura de `stabileo-piping-v2`
 
-| # | Bloque asignado | Sesión previa | Pasos / Última actividad | Estado exacto al cortarse |
+1. **Arquitectura AI-native con núcleos deterministas separados** (Secciones 1–2 del roadmap):
+   - La IA traduce requisitos de ingeniería a un IR tipado (`piping-ir`), sin sustituir a los solvers.
+   - Separación estricta en 8 crates Rust compilables a native y `wasm32-unknown-unknown`: `dedaliano-engine` (reutilizado desde `stabileo-piping/engine`) → `piping-ir` → `piping-hydraulics` / `piping-thermal` / `piping-stress` → `piping-optimize` → `piping-interop` → `piping-api` (CLI + MCP JSON-RPC 2.0) / `piping-wasm` → `web/`.
+2. **Separación de niveles para ruteo + normas (idea de la tesis de TU Delft / `LaurensOTU/Pipe_routing_tool_software`)**:
+   - **No meter ASME B31.3 dentro de A\***: las reglas espaciales/de seguridad (obstáculos AABB, holgura mínima, elevación de racks, separación caño-caño, penalidad por codos) son locales $O(1)$ y las resuelve A\* sobre una **grilla continua de Hanan 3D** (`router.rs` / `manifold.rs`) sin discretización tosca en vóxeles.
+   - Las normas mecánicas/hidráulicas (ASME B31.3 $S_L/S_E/S_O$, API 610, B16.5, NPSH, luces B31.1, temperatura superficial) son globales y no aditivas: se evalúan en un **bucle externo acoplado** (`evaluate_coupled`, `optimize_diameters`, `size_expansion_loop`, `design_spring_hangers`).
+3. **Caso insignia del roadmap (Sección 5)**:
+   - *"Conectar dos bombas a un recipiente separador, minimizando el costo de construcción, manteniendo el caudal requerido, contemplando la expansión térmica, respetando las distancias libres y verificando los requisitos aplicables de ASME B31.3."*
+   - Ahora cubierto de punta a punta por `route_manifold_3d` (`manifold.rs`) + `evaluate_coupled` + `optimize_diameters` + `size_expansion_loop`.
+4. **Provenance normativo explícito y certificados verificables** (Secciones 3–4 del roadmap):
+   - Cada herramienta normativa en `piping-api` adjunta `CodeProvenance` (norma, edición, cláusula, alcance y exclusiones explícitas).
+   - Certificados independientes a posteriori en hidráulica (`HydraulicCertificate`), térmica (`ThermalCertificate`), estructural lineal (`certify_linear_3d` por intervalos) y auditoría de firmabilidad (`audit_stress_result` → `Pass / Fail / Incomplete`).
+
+---
+
+### 1.2 Contraste paso a paso contra la Sección 9 del roadmap ("Primeros pasos prácticos")
+
+| Paso del `.md` | Estado antes de esta tanda | Estado actual (`main`) | Realidad verificada en el repositorio |
+|---|---|---|---|
+| **1. Auditar Stabileo y reutilizar sin asumir API** | ✅ Hecho (sin `.md` formal) | ✅ **Hecho** | Reutilización directa de `dedaliano-engine` (`sparse_cholesky`, `solve_3d`, `solve_contact_3d`, `certify_linear_3d`, `solve_modal_3d`, `LoadSession3D` de cáscaras, `ConnectorElement`). *(Aún conviene agregar una nota formal de licencias AGPL/dependencias en `docs/` antes de una estrategia comercial).* |
+| **2. Modelo de red en unidades SI** | ✅ Hecho | ✅ **Hecho** | `crates/piping-ir/src/{model.rs, units.rs, validate.rs, catalog.rs}`: SI estrictas, 22 DN B36.10M/19M, 17 materiales B31.3-2022, bridas B16.5, válvulas B16.10. *(Detalle: `f64` con sufijo `_m`/`_pa`, no newtypes dimensionales en tiempo de compilación).* |
+| **3. Red hidráulica incompresible Darcy–Weisbach** | ✅ Hecho | ✅ **Hecho** | `crates/piping-hydraulics`: Todini–Pilati GGA, Colebrook–White $C^1$, curvas de bombas, NPSH y `HydraulicCertificate`. |
+| **4. Validar con soluciones conocidas y EPANET** | 🟡 Parcial | 🟡 **Parcial** | 4 benchmarks analíticos/literatura en `epanet_benchmarks.rs` + 6 en `appendix_s.rs` (ASME B31.3 App. S1) + analíticos Euler–Bernoulli (modal), NTU (térmica) y API 610 Anexo F Ej. 1A. **Pendiente:** correr comparación automática contra binario real de EPANET (`Net1`/`Net3`) y casos externos de CAESAR II/AutoPIPE. |
+| **5. Lean 4: matriz de incidencia y certificados** | ⏸️ Pausado | ⏸️ **Pausado** | Esqueleto y teoremas iniciales en `verify/PipingVerify/{Incidence.lean, HydraulicsCert.lean}` (pausado por decisión previa; aún sin compilar con `lake` ni checker ejecutable conectado al output JSON de Rust). |
+| **6. Interfaz web sencilla + API de comandos tipados** | ✅ Hecho (19 tools) | ✅ **Ampliado (32 tools)** | 32 comandos tipados en `piping-api`, servidor MCP JSON-RPC 2.0 (`mcp.rs`), `piping-wasm` con 7 exports dedicados extra, y workbench `web/` con visor Three.js 3D (`viewer3d.ts`). *(Pendiente: agregar botones/paneles en `web/` para los 13 comandos nuevos y previsualización del isométrico SVG/BOM).* |
+| **7. Separar núcleo matemático, modelo físico, UI y agente** | ✅ Hecho | ✅ **Hecho** | 8 crates independientes y testeables + `verify/` + `web/`. |
+
+---
+
+### 1.3 Contraste contra Secciones 2, 3 y 6 del roadmap (Módulos técnicos)
+
+| Módulo del `.md` | Estado antes de esta tanda | Estado actual (`main`) | Implementación y pruebas |
+|---|---|---|---|
+| Geometría, catálogos, PCF / CAESAR II import | ✅ Hecho | ✅ **Hecho** | `piping-ir`, `piping-interop/src/{pcf.rs, cii.rs}` |
+| Stress lineal + codos B31J + expansión térmica + contacto/fricción | ✅ Hecho | ✅ **Hecho** | `piping-stress/src/{compiler.rs, check.rs, b31j.rs}` |
+| Tees/ramales B31J + conectores rotacionales (`apply_fittings`) | 🟠 Portado pero **desconectado** | ✅ **Integrado** | `tees.rs` enchufado a `compiler.rs` / `check.rs` con SIFs por extremo y conectores cero-largo |
+| Rigidización 100× válvulas/bombas + Bourdon + cold spring §319.5.1 + envolvente fricción | 🟠 Portado parcial / **desconectado** | ✅ **Integrado** | `compiler.rs` + `check.rs` + `StressOptions` |
+| Resortes MSS SP-58 en 2 corridas (`hanger-design.ts`) | 🟠 Solo catálogo aislado | ✅ **Integrado** | `crates/piping-stress/src/hanger_design.rs` (`design_spring_hangers`) |
+| Bombas API 610 automático + boquillas cáscara 3D FEA | 🟠 Aislado | ✅ **API 610 automático** | `StressResult.pump_checks` automático en cada `EdgeKind::Pump`; `nozzles.rs` (10 tests shell 3D) disponible |
+| Acople hidráulica + térmica → stress tramo a tramo | ❌ Desacoplado (P y T uniformes) | ✅ **Integrado** | `evaluate_coupled` pasa presiones medias hidráulicas y $T(x)$ térmico tramo por tramo a `solve_stress` |
+| Solver térmico 1D estacionario $T(x)$ | ❌ No implementado | ✅ **Implementado** | `crates/piping-thermal` (NTU, Dittus–Boelter, Churchill–Bernstein, mezcla entálpica, tacto ≤ 60 °C, certificado) |
+| Cargas ocasionales ASCE 7 (sismo altura, viento) + slug en codos | 🟠 Solo uniforme / PSV / hydro | ✅ **Implementado** | `crates/piping-stress/src/occasional.rs` (ASCE 7-16/7-22, viento $K_z$, slug $\rho A v^2(\hat u_{\text{in}} - \hat u_{\text{out}})$) |
+| Juntas de expansión / fuelles EJMA y tensores | ❌ No implementado | ✅ **Implementado** | `crates/piping-stress/src/joints.rs` (`joint-moves.ts` + empuje $P \cdot A_{\text{eff}}$) |
+| Vibraciones: Modal 3D + Espectro sísmico CQC / SRSS | ❌ No expuesto | ✅ **Implementado** | `crates/piping-stress/src/dynamics.rs` sobre `dedaliano-engine::solver::modal::solve_modal_3d` |
+| Auditoría de firma / completitud (`Pass / Fail / Incomplete`) | ❌ No implementado | ✅ **Implementado** | `crates/piping-stress/src/diagnostics.rs` (`issues.ts` + `audit_stress_result`) |
+| Entregables: Export PCF + Isométrico A3 SVG + BOM/MTO | ❌ No implementado | ✅ **Implementado** | `crates/piping-interop/src/{pcf_export.rs, isometric.rs, bom.rs}` |
+| Ruteo 3D multi-terminal con colector + tees (caso Sección 5) | ❌ Solo punto-a-punto A→B | ✅ **Implementado** | `crates/piping-optimize/src/manifold.rs` (`route_manifold_3d`) |
+| Optimización mixta entera (MILP) de tipos/posiciones de soportes | ❌ No implementado | 🔲 **Pendiente** | Hoy `spans.rs` aplica luces B31.1 + `hanger_design.rs` dimensiona resortes en nodos dados |
+| Certificación por intervalos con contacto no lineal | ❌ Solo vía lineal | 🔲 **Pendiente** | `certify_linear_3d` certifica casos lineales; contacto no lineal aún sin cota formal |
+| Golpe de ariete (EDP hiperbólicas) y flujo multifásico | ❌ Horizonte 12–24 m | 🔲 **Pendiente** | No iniciado (fuera de alcance del núcleo estacionario) |
+| Normas adicionales ASME B31.4 y B31.8 | ❌ Horizonte 12–24 m | 🔲 **Pendiente** | Hoy cubierto ASME B31.3-2022, B31J-2017, B16.5-2020, API 610, MSS SP-58, ASCE 7-16/7-22, EJMA, ISO 13732-1 |
+
+---
+
+## 2. Diagnóstico forense de la corrida interrumpida (2026-12-08, 12:30–13:02 ART)
+
+Al retomar el repositorio tras el corte de la sesión previa (`4f1dc52e-a392-4b09-a064-1546475a6d38`), se inspeccionaron el árbol de trabajo y los transcripts de los 5 subagentes lanzados a las **12:30 ART**:
+
+| # | Bloque asignado | Subagente previo | Pasos / Última actividad | Estado exacto al cortarse |
 |---|---|---|---|---|
 | 1 | Cadena B31.3 / B31J (`piping-stress` + `piping-optimize`) | `7a5ba445-c158-4a3f-ba33-dbd30d54b9e4` | 72 pasos (12:30 → 12:59) | Seguía leyendo `dedaliano-engine/src/solver/assembly.rs`. **No escribió ni modificó ningún archivo.** |
-| 2 | Módulos restantes de v1 + Dinámica (`occasional.rs`, `joints.rs`, `dynamics.rs`, `diagnostics.rs`) | `efafa1d6-0ab1-4c84-8e1f-baeed2d9924b` | 58 pasos (12:30 → 13:02) | Completó **`crates/piping-stress/src/occasional.rs`** (+1539 / -246 líneas: sismo ASCE 7-16/7-22 por altura, perfil de viento ASCE 7-16 y slug líquido en codos). Se cortó **antes de crear `joints.rs`, `dynamics.rs` y `diagnostics.rs`**. |
-| 3 | Solver térmico 1D (`crates/piping-thermal`) | `212264c1-5ac2-4329-9744-f7f7dbbc19b4` | 31 pasos (12:30 → 12:54) | **Único bloque terminado por completo**: creó `Cargo.toml` y `src/lib.rs` (1795 líneas). Faltaba incorporarlo al `Cargo.toml` del workspace y correr sus tests. |
-| 4 | Entregables (`pcf_export.rs`, `isometric.rs`, `bom.rs`) | `5544c5f8-0a8b-4740-957b-fae65c7930ff` | 31 pasos (12:30 → 13:02) | Escribió completos los **3 archivos** (`pcf_export.rs`: 1212 líneas, `isometric.rs`: 2163 líneas, `bom.rs`: 1164 líneas), pero se cortó justo antes de exportarlos en `piping-interop/src/lib.rs`, compilar y testear. |
+| 2 | Módulos v1 restantes + Dinámica (`occasional.rs`, `joints.rs`, `dynamics.rs`, `diagnostics.rs`) | `efafa1d6-0ab1-4c84-8e1f-baeed2d9924b` | 58 pasos (12:30 → 13:02) | Completó **`occasional.rs`** (+1539 / -246 líneas). Se cortó **antes de crear `joints.rs`, `dynamics.rs` y `diagnostics.rs`**. |
+| 3 | Solver térmico 1D (`crates/piping-thermal`) | `212264c1-5ac2-4329-9744-f7f7dbbc19b4` | 31 pasos (12:30 → 12:54) | **Único bloque terminado por completo**: creó `Cargo.toml` y `src/lib.rs` (1795 líneas). Faltaba incorporarlo al workspace y testearlo. |
+| 4 | Entregables (`pcf_export.rs`, `isometric.rs`, `bom.rs`) | `5544c5f8-0a8b-4740-957b-fae65c7930ff` | 31 pasos (12:30 → 13:02) | Escribió completos los **3 archivos** (4539 líneas totales), pero se cortó justo antes de exportarlos en `lib.rs` y testear. |
 | 5 | Ruteador 3D multi-terminal con colector (`manifold.rs`) | `a3516ad3-5bde-452d-a9e3-da9eb5557b40` | 30 pasos (12:30 → 13:02) | Seguía leyendo `piping-ir/src/units.rs`. **No llegó a crear `manifold.rs`.** |
 
-### Conclusión del diagnóstico
-No se perdió el trabajo ya escrito en disco (~8.635 líneas en `piping-thermal`, `pcf_export.rs`, `isometric.rs`, `bom.rs` y `occasional.rs`), pero faltaba:
-1. Integrar, depurar y validar los bloques 3, 4 y la mitad hecha del bloque 2.
-2. Implementar los bloques faltantes (Bloque 1 completo, `joints.rs` / `dynamics.rs` / `diagnostics.rs` del Bloque 2, y `manifold.rs` del Bloque 5).
-3. Exponer todas las capacidades nuevas en `piping-api` (CLI + servidor MCP JSON-RPC 2.0) y `piping-wasm`.
+---
+
+## 3. Trabajo ejecutado en esta sesión
+
+### A. Recuperación y corrección de lo ya escrito en disco
+- **`piping-thermal` (`967349e`)**: sumado al workspace `Cargo.toml`; ajustada la altura del reservorio 2 (`42.0 m → 44.8 m`, demanda `0.04 m³/s`) en el test `y_junction_mixing_conserves_enthalpy_and_certifies_global_energy_balance` para que ambos reservorios aporten caudal al nodo en Y sin reflujo; **5/5 tests OK**.
+- **`piping-interop` (`3502951`)**: exportados `bom`, `isometric` y `pcf_export` en `lib.rs`; corregidos **19 literales `r#"..."#`** con colores hexadecimales `"#..."` en `isometric.rs` a `r##"..."##`; **26/26 tests OK**.
+- **`occasional.rs` (`028a6b7`)**: validados los **7/7 tests** de ASCE 7-16/7-22 sismo por altura, viento ASCE 7-16, slug líquido en codos, empuje PSV e hydrotest.
+
+### B. Implementación nueva (3 subagentes en paralelo sin solapamiento de archivos)
+- **`joints.rs`, `dynamics.rs`, `diagnostics.rs` (`028a6b7`)**: movimientos/empuje EJMA y tensores, modal 3D + espectro ASCE 7 CQC/SRSS sobre `dedaliano-engine` (verificadas unidades de masa `kg/m³` y `t/m`), y auditoría `Pass / Fail / Incomplete`.
+- **Integración B31.3 / B31J + `hanger_design.rs` + acople P/T (`75c1643`)**: auto-detección de tees/reductores con conectores rotacionales cero-largo, rigidización 100× de válvulas/bombas, Bourdon axial, cold spring §319.5.1, envolvente con/sin fricción, API 610 automático en bombas, dimensionamiento de resortes MSS SP-58 en 2 corridas y acople hidráulico + térmico `T(x)` en `evaluate_coupled`.
+- **`manifold.rs` (`d45ea9c`)**: ruteador 3D multi-terminal de colectores para $N \ge 2$ bombas/fuentes hacia recipiente evitando obstáculos y cañerías existentes, dimensionamiento por continuidad, tees ortogonales y verificación acoplada.
+
+### C. Exposición API, MCP y WASM (`0e0ac78`)
+- **`piping-api`**: ampliado de **19 → 32 comandos/herramientas MCP JSON-RPC 2.0** con provenance normativo (`solveThermal`, `exportPcf`, `renderIsometricSvg`, `generateBom`, `routeManifold3d`, `designSpringHangers`, `solveSeismicAsce7`, `solveWindAsce7`, `solveSlugOccasional`, `solveModal`, `solveResponseSpectrum`, `auditStress`, `evaluateExpansionJoints`).
+- **`piping-wasm`**: añadidos 7 exports `#[wasm_bindgen]` directos (`solve_thermal_json`, `export_pcf_json`, `render_isometric_svg_json`, `generate_bom_json`, `route_manifold_json`, `solve_modal_json`, `design_spring_hangers_json`), manteniendo `execute_command_json` y `describe_tools_json` para las 32 herramientas.
 
 ---
 
-## 2. Trabajo realizado
-
-### A. Recuperación, depuración e integración de bloques existentes
-
-- **`piping-thermal` (commit `967349e`)**
-  - Incorporado `crates/piping-thermal` a `[workspace.members]` y `[workspace.dependencies]` en `Cargo.toml`.
-  - Corregido el caso de prueba `y_junction_mixing_conserves_enthalpy_and_certifies_global_energy_balance` en `crates/piping-thermal/src/lib.rs`: con un reservorio a 42 m frente a otro a 45 m y baja demanda, la pérdida de carga hidráulica dejaba el nodo de mezcla por encima de 42 m e invertía el flujo hacia el segundo reservorio; se ajustó a `44.8 m` y `0.04 m³/s` para garantizar aporte real de ambos reservorios al nodo en Y.
-  - Verificación: **5/5 tests en verde** (solución analítica NTU exacta, mezcla en Y, cañería aislada vs desnuda con screening de contacto ≤ 60 °C, tramo estanco y lazo de recirculación).
-
-- **`piping-interop` — PCF, Isométrico A3 SVG y BOM/MTO (commit `3502951`)**
-  - Exportados `pub mod bom; pub mod isometric; pub mod pcf_export;` y re-exports en `crates/piping-interop/src/lib.rs`.
-  - Corregidos **19 literales raw string `r#"..."#`** en `crates/piping-interop/src/isometric.rs` que contenían atributos SVG con colores hexadecimales (`fill="#ffffff"`, `stroke="#333333"`, etc.) interpretados como fin de literal; convertidos a `r##"..."##`.
-  - Verificación: **26/26 tests en verde** (round-trip `export_pcf` → `import_pcf`, proyección isométrica 30°, motor de anticolisión `Taken`, rótulo y 6 bandas B31.3, y BOM/MTO en JSON/CSV/Markdown).
-
-- **`piping-stress/src/occasional.rs` (incluido en commit `028a6b7`)**
-  - Verificados los **7/7 tests** de cargas ocasionales: sismo por altura ASCE 7-16 y ASCE 7-22 Capítulo 13, perfil de viento ASCE 7-16 con diámetro aislado, fuerzas de impacto por slug líquido en codos (`DLF · ρ · A · v² · (û_in - û_out)`) con envolvente secuencial, empuje PSV y prueba hidrostática B31.3 §345.
-
----
-
-### B. Implementación de los bloques faltantes (3 frentes en paralelo sin solapamiento)
-
-1. **Módulos restantes de v1 + Dinámica 3D (`commit 028a6b7`)**
-   - `crates/piping-stress/src/joints.rs`: descomposición vectorial de movimientos de fuelles (axial, lateral, angular excluyendo torsión), utilización respecto a límites del fabricante, empuje de presión EJMA (`F_p = P · A_eff`) y verificación de tensores (`TieRodForce`), portado desde `joint-moves.ts`.
-   - `crates/piping-stress/src/dynamics.rs`: análisis modal 3D sobre `dedaliano_engine::solver::modal::solve_modal_3d` con masas de cañería + fluido + aislación + válvulas (verificadas unidades `kg/m³` y `t/m` de `mass_matrix.rs`), verificación de participación de masa modal ≥ 90%, espectro de diseño ASCE 7 Capítulo 11 y combinación modal **CQC (Der Kiureghian 1981)** y **SRSS**. Validado contra frecuencia fundamental analítica Euler–Bernoulli de ménsula (< 2% error) y corte basal `M_eff · Sa(T_1)`.
-   - `crates/piping-stress/src/diagnostics.rs`: auditoría de completitud y firmabilidad (`PipingVerdict::{Pass, Fail, Incomplete}`), catálogo de 21 `PipingIssueKind`, lectura y filtrado de contradicciones de contacto (`blocking_contradictions`, `read_contradiction`, `frozen_supports`) y `audit_stress_result`, portado desde `issues.ts`.
-
-2. **Integración completa de la cadena ASME B31.3 / B31J + Acople P/T (`commit 75c1643`)**
-   - `crates/piping-stress/src/compiler.rs`:
-     - Auto-detección de tees en nodos de 3 ramas y reductores en línea mediante `tees::{pipe_junctions, junction_sifs, tee_branch_fittings, fittings_of}`, aplicando SIFs diferenciados por extremo (`i_in`, `i_out`, `i_t`) y conectores rotacionales de largo cero (`apply_fittings` con `k_trans = 1e12`, `k_rot = E·I / (k·d)` sobre nodos gemelos en `SUS` y `OPE`).
-     - Rigidización `100×` (`RIGID_STIFFNESS_FACTOR = 100.0`) de `EdgeKind::Valve` y `EdgeKind::Pump` (`apply_rigid_elements`) manteniendo las dimensiones nominales del caño para el chequeo B31.3.
-     - Elongación axial de Bourdon (`ε = P·D_m / (4·t·E) · (1 − 2ν)`) inyectada en deformación térmica de `OPE`.
-     - Soporte de presiones y temperaturas tramo por tramo (`edge_pressures_pa`, `edge_temperatures_c`) para rigidez por presión B31J, Bourdon, dilatación térmica, espesor de diseño, empuje axial y `Em / Ea`.
-   - `crates/piping-stress/src/check.rs`:
-     - Cold spring ASME B31.3 §319.5.1 (`cold_spring_fraction`): mantiene `SE` sin crédito y escala reacciones calientes por `(1 − 2/3·C)·(Em / Ea)`, reportando reacciones frías.
-     - Envolvente con/sin fricción (`friction_envelope`): corre el caso con fricción y el caso sin fricción (`μ = 0`) y envuelve tensiones y reacciones por componente conservando signo gobernante.
-     - Chequeo **API 610** automático (Tabla 5 + Anexo F) en cada arista `EdgeKind::Pump`, poblado en `StressResult.pump_checks`.
-   - `crates/piping-stress/src/hanger_design.rs`:
-     - Dimensionamiento automático en **2 corridas** de resortes MSS SP-58 (`design_spring_hangers`, portado desde `hanger-design.ts`): Corrida 1 peso restringido (`hot_load_kn`) + Corrida 2 expansión libre con carga constante ascendente (`travel_m = uz_ope - uz_sus`) + selección automática de catálogo Fig. 82/268/98 o recomendación de esfuerzo constante y retorno de `PipingNetwork` actualizado.
-   - `crates/piping-optimize/src/coupled.rs` + `Cargo.toml`:
-     - Integración de `piping-thermal` dentro de `evaluate_coupled`: las presiones medias por tramo desde `piping-hydraulics` y las temperaturas medias `T(x)` desde `piping-thermal` alimentan directamente a `piping-stress`.
-
-3. **Ruteador 3D multi-terminal con colector (`commit d45ea9c`)**
-   - `crates/piping-optimize/src/manifold.rs` + `lib.rs`:
-     - `route_manifold_3d` y `select_dn_for_flow`: conecta automáticamente `N ≥ 2` fuentes o bombas con colector + tees ortogonales de 90° hacia el recipiente destino esquivando obstáculos 3D y cañerías existentes mediante la grilla Hanan + A* de `router.rs`.
-     - Dimensiona cada ramal según su caudal y el colector por continuidad (`Q_header = Σ Q_i`, asegurando `DN_header ≥ max(DN_branch)` para validez B31J), inserta bombas y válvulas de aislamiento con pesos de catálogo, agrega soportes por vano máximo y verifica hidráulica + NPSH + clearance + B31.3 con `evaluate_coupled`.
-
----
-
-### C. Exposición en API, MCP JSON-RPC 2.0 y WASM (`commit 0e0ac78`)
-
-- **`crates/piping-api`** (`Cargo.toml`, `src/commands.rs`, `src/lib.rs`):
-  - Ampliado el protocolo tipado de **19 → 32 herramientas** (CLI + MCP `tools/list` y `tools/call`) con `CodeProvenance` normativo explícito.
-  - 13 comandos nuevos:
-    1. `solveThermal`
-    2. `exportPcf`
-    3. `renderIsometricSvg` (con coloreo automático por ratio B31.3 opcional)
-    4. `generateBom` (JSON + CSV + Markdown)
-    5. `routeManifold3d`
-    6. `designSpringHangers`
-    7. `solveSeismicAsce7`
-    8. `solveWindAsce7`
-    9. `solveSlugOccasional`
-    10. `solveModal`
-    11. `solveResponseSpectrum`
-    12. `auditStress`
-    13. `evaluateExpansionJoints`
-- **`crates/piping-wasm`** (`Cargo.toml`, `src/lib.rs`):
-  - Expone los 32 comandos vía `execute_command_json` / `describe_tools_json` y suma 7 wrappers directos `#[wasm_bindgen]`: `solve_thermal_json`, `export_pcf_json`, `render_isometric_svg_json`, `generate_bom_json`, `route_manifold_json`, `solve_modal_json` y `design_spring_hangers_json`.
-
----
-
-## 3. Verificación final
+## 4. Verificación final
 
 | Crate | Suite | Resultado |
 |---|---|---|
@@ -114,7 +116,37 @@ No se perdió el trabajo ya escrito en disco (~8.635 líneas en `piping-thermal`
 
 ---
 
-## 4. Commits aplicados en `main`
+## 5. Handoff: cómo seguir desde otra PC u otro agente
+
+### Requisito local de entorno
+`Cargo.toml` referencia el motor estructural mediante ruta relativa:
+```toml
+dedaliano-engine = { path = "../stabileo-piping/engine", default-features = false }
+```
+En cualquier máquina nueva, clonar `stabileo-piping` (v1) junto a `stabileo-piping-v2` en el mismo directorio padre antes de correr `cargo test --workspace`.
+
+### Comandos rápidos de verificación
+```bash
+# Suite rápida (~2s, omite los 10 tests lentos de shell 3D FEA en debug)
+cargo test --workspace -- --skip nozzles::tests
+
+# Suite completa incluyendo shell 3D FEA (más rápido en --release)
+cargo test --workspace --release
+
+# Verificación WASM
+cargo check -p piping-wasm --target wasm32-unknown-unknown
+```
+
+### Próximos frentes de mayor impacto pendientes del roadmap
+1. **Conectar las nuevas capacidades a `web/`**: reconstruir el paquete `wasm-pack` y exponer en la UI Three.js los nuevos flujos (ruteador de colector multi-bomba, visor/descarga de isométrico A3 SVG, tabla/CSV de BOM, exportación PCF, perfil térmico $T(x)$, modos propios 3D, auditoría `Pass/Fail/Incomplete` y resortes en 2 corridas).
+2. **Validación externa automatizada**: correr casos `Net1`/`Net3` contra el binario real de **EPANET** y benchmarks publicados de **CAESAR II / AutoPIPE** (incluyendo tees B31J, Bourdon, cold spring y resortes).
+3. **Verificación formal Lean 4 (`verify/`)**: retomar `HydraulicsCert.lean` e `Incidence.lean`, compilar con `lake` y conectar un verificador ejecutable sobre certificados JSON emitidos por `piping-hydraulics` y `piping-stress`.
+4. **Optimización avanzada de soportes y heurísticas de instalabilidad**: incorporar penalización difusa de instalabilidad/zonas prohibidas (estilo TU Delft) en `router.rs`/`manifold.rs` y optimización combinatoria de tipos/posiciones de soportes (guías, topes, resortes) contra B31.3 + API 610 + bridas B16.5.
+5. **Horizonte extendido**: golpe de ariete transitorio, flujo multifásico, ASME B31.4 / B31.8 y auditoría formal de licencias.
+
+---
+
+## 6. Historial de commits en `main`
 
 1. `967349e` — `Add steady-state 1D cylindrical pipe thermal solver crate (piping-thermal)`
 2. `3502951` — `Add PCF exporter, ISO A3 SVG isometric renderer, and BOM/MTO generator in piping-interop`
@@ -122,3 +154,4 @@ No se perdió el trabajo ya escrito en disco (~8.635 líneas en `piping-thermal`
 4. `75c1643` — `Integrate full ASME B31.3/B31J stress chain, 2-pass MSS SP-58 spring hangers, and coupled P/T feed`
 5. `d45ea9c` — `Add 3D multi-terminal manifold router with obstacle avoidance and coupled verification`
 6. `0e0ac78` — `Expose thermal, deliverables, dynamics, joints, hangers, audit, and manifold routing across API, MCP (32 tools), and WASM`
+7. `8d447cc` — versión inicial de este documento (actualizado en el commit siguiente con el análisis completo del roadmap y handoff).
