@@ -2,6 +2,7 @@
 members = [
     "crates/piping-ir",
     "crates/piping-hydraulics",
+    "crates/piping-thermal",
     "crates/piping-stress",
     "crates/piping-optimize",
     "crates/piping-interop",
@@ -21,6 +22,7 @@ serde_json = { version = "1.0", features = ["float_roundtrip"] }
 dedaliano-engine = { path = "../stabileo-piping/engine", default-features = false }
 piping-ir = { path = "crates/piping-ir" }
 piping-hydraulics = { path = "crates/piping-hydraulics" }
+piping-thermal = { path = "crates/piping-thermal" }
 piping-stress = { path = "crates/piping-stress" }
 piping-optimize = { path = "crates/piping-optimize" }
 piping-interop = { path = "crates/piping-interop" }
