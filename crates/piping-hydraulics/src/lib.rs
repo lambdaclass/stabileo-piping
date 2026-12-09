@@ -587,6 +587,45 @@ mod tests {
         assert!((cert.max_closed_link_flow_m3_s - 0.01).abs() < 1e-15);
     }
 
+    /// The certificate checks a valve with control against the status the solver
+    /// reports: relabelling an ACTIVE PRV as OPEN (its throttling loss is not the
+    /// open-valve loss) or CLOSED (it carries flow) must not certify.
+    #[test]
+    fn certificate_rejects_a_valve_status_that_does_not_match_the_solution() {
+        let prv = piping_ir::ValveControl {
+            valve_type: piping_ir::ValveType::Prv,
+            setpoint_pa: Some(2.0e5),
+            ..Default::default()
+        };
+        let mut edges = vec![make_valve(1, 1, 2, 100, true), make_valve(2, 2, 3, 100, true)];
+        if let EdgeKind::Valve { control, .. } = &mut edges[1].kind {
+            *control = Some(prv);
+        }
+        let net = make_network(
+            "prv-status",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 60.0 }),
+                make_node(2, [1.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(3, [2.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.01 }),
+            ],
+            edges,
+        );
+        let res = solve_hydraulics(&net, &HydraulicOptions::default()).unwrap();
+        assert!(res.certificate.certified);
+        assert_eq!(res.edges[1].valve.as_ref().unwrap().status, ValveStatus::Active);
+        for wrong in [ValveStatus::Open, ValveStatus::Closed] {
+            let mut edges = res.edges.clone();
+            edges[1].valve.as_mut().unwrap().status = wrong;
+            let cert = crate::certificate::verify_hydraulics(&net, &res.nodes, &edges, true, "test".into());
+            assert!(!cert.certified, "{wrong:?} must not certify");
+            assert!(!cert.valves[0].passed);
+        }
+        let mut edges = res.edges.clone();
+        edges[1].valve = None;
+        let cert = crate::certificate::verify_hydraulics(&net, &res.nodes, &edges, true, "test".into());
+        assert!(!cert.certified, "a control valve without a reported status must not certify");
+    }
+
     /// Reservoir at 5 m -> pump (shutoff 36 m) -> tank at 60 m. The pump cannot lift
     /// 55 m, so as in EPANET it closes (its built-in check valve holds) and carries no
     /// flow. It used to run backwards with a head gain of H0 + r q^2 and certify.
