@@ -2396,18 +2396,23 @@ mod tests {
 
         assert!(res.evaluation.hydraulics.converged);
         assert!(res.evaluation.hydraulics.certificate.certified);
-        assert!(res.evaluation.stress.converged);
         assert!(
             res.evaluation.stress.detected_tees >= 2,
             "expected at least 2 B31J 3-way tees in 3-source manifold, got {}",
             res.evaluation.stress.detected_tees
         );
         assert_eq!(res.evaluation.clearance.collision_count, 0);
-        assert!(
-            res.evaluation.feasible,
-            "expected feasible 3-source manifold, got violations: {:?}",
-            res.evaluation.violations
-        );
+        // Known issue (docs/KNOWN_ISSUES.md): the friction rests at the two tees cycle between
+        // stuck-closed and lifted in the OPE contact iteration. That used to be reported as
+        // converged and feasible; it must be reported as not converged until the contact
+        // algorithm resolves it.
+        assert!(!res.evaluation.stress.converged);
+        assert!(!res.evaluation.feasible);
+        assert!(res
+            .evaluation
+            .violations
+            .iter()
+            .any(|v| v.contains("did not converge")));
     }
 
     #[test]
@@ -2580,6 +2585,8 @@ mod tests {
             res.evaluation.clearance.colliding_edges
         );
         assert!(res.evaluation.hydraulics.converged);
-        assert!(res.evaluation.stress.converged);
+        // Known issue (docs/KNOWN_ISSUES.md): same stuck/lifted cycle of the tee rests as in
+        // the three-source manifold; reported as not converged, no longer hidden.
+        assert!(!res.evaluation.stress.converged);
     }
 }

@@ -8,7 +8,6 @@ These defects were found by an independent audit and then reproduced one by one 
 
 | Area | Defect | Where |
 |---|---|---|
-| Support contact | A gap frozen after `max_flips` oscillations is reported `converged = true` | `support_contact.rs` |
 | Occasional loads | With plan coordinates translated (e.g. UTM), point loads on trimmed bends fall on an end anchor (`S_occ` 871.6 MPa → 0) | `compiler.rs` (plan offset), `occasional.rs` |
 | Occasional loads | Uplift is checked only on `Rest`; guides and line stops that lift off pass | `occasional.rs` (`lifted_rests`) |
 | B31.4 / B31.8 | `checkPipelineCode` can pass while incomplete (missing Su skips §833.8; no edges gives `maxRatio: 0`) and ignores `converged` | `pipeline_codes.rs`, `commands.rs` |
@@ -20,6 +19,7 @@ These defects were found by an independent audit and then reproduced one by one 
 
 ## Results that are wrong but not reported as a pass
 
+- Support contact: a friction rest can cycle between stuck-closed and lifted in the fixed-point contact iteration (seen at the tee rests of manifold router designs). It is now reported as not converged, so those designs come out infeasible; resolving it needs a better contact algorithm (active set with an exact Coulomb projection, or incremental loading).
 - Spring hangers carry no cold preload: after re-solving, they hold 5–8 % of the load they were sized for.
 - EJMA combined movements use the maximum ratio instead of the sum; torsion on bellows is dropped without warning.
 - Multiple operating conditions: there is no OPE_i − OPE_j range; reactions of non-governing conditions are lost; `evaluate_coupled` writes one hydraulic/thermal solution into every condition.

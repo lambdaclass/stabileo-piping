@@ -932,6 +932,49 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
     };
     let u_iter = std::mem::replace(&mut u, read_u(&raw));
 
+    // A gap that hit `max_flips` stopped changing because it was frozen, not because the
+    // contact state settled. If the final solution disagrees with the status it was frozen
+    // in (open/closed, or stuck/sliding), that state was never a solution: not converged.
+    let mut frozen_inconsistent = Vec::new();
+    for (gi, g) in gaps.iter().enumerate() {
+        if !frozen_gaps[gi] || held[gi] {
+            continue;
+        }
+        let would_close = rel(gi, g.normal(), &u) < -g.initial_gap;
+        let mut consistent = would_close == st.closed[gi];
+        let (first, second) = g.friction_axes();
+        if consistent && st.closed[gi] {
+            if let (Some(mu), Some(a)) = (g.mu(), first) {
+                let stuck = st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0;
+                let would_stick = match second {
+                    Some(b) => {
+                        let (s1, s2) = slip_return_map_2(
+                            mu * g.stiffness * (rel(gi, a, &u) - st.offset[gi]),
+                            mu * g.stiffness * (rel(gi, b, &u) - st.offset_2[gi]),
+                            mu * normal_force(gi, &u),
+                            !stuck,
+                        );
+                        s1 == 0.0 && s2 == 0.0
+                    }
+                    None => {
+                        slip_return_map(
+                            mu * g.stiffness * (rel(gi, a, &u) - st.offset[gi]),
+                            mu * normal_force(gi, &u),
+                            !stuck,
+                        ) == 0.0
+                    }
+                };
+                consistent = would_stick == stuck;
+            }
+        }
+        if !consistent {
+            frozen_inconsistent.push(g.id);
+        }
+    }
+    if !frozen_inconsistent.is_empty() {
+        converged = false;
+    }
+
     let certificate = linear_cert.map(|linear| {
         let Some(b) = linear.abs_bound() else {
             return ContactCertificate {
@@ -1005,6 +1048,12 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
                 ));
             }
         }
+    }
+    if !frozen_inconsistent.is_empty() {
+        diagnostics.push(format!(
+            "Contact not converged: frozen gap(s) {:?} disagree with the final solution.",
+            frozen_inconsistent
+        ));
     }
     if diagnostics.is_empty() {
         diagnostics.push("No contact oscillations detected.".into());
@@ -1285,6 +1334,27 @@ mod tests {
     fn tip(res: &ContactResult3D) -> [f64; 3] {
         let d = res.results.displacements.iter().find(|d| d.node_id == 2).expect("tip");
         [d.ux, d.uy, d.uz]
+    }
+
+    /// A gap whose status stops changing because it hit `max_flips` is not a converged
+    /// contact state: the solve must say so instead of reporting `converged`.
+    #[test]
+    fn a_gap_frozen_by_max_flips_is_not_converged() {
+        let res = solve_contact_3d(&ContactInput3D {
+            solver: cantilever(0.0, 0.0, -10.0),
+            gap_elements: vec![rest(None)],
+            max_iter: Some(60),
+            tolerance: Some(1e-9),
+            max_flips: Some(0),
+            initial_state: None,
+            freeze_state: false,
+            settle_gaps: Vec::new(),
+            certify: false,
+        })
+        .expect("contact solve");
+        assert!(res.gap_status[0].frozen, "test premise: the gap must freeze");
+        assert!(!res.converged, "a frozen gap was reported converged");
+        assert!(res.diagnostics.iter().any(|d| d.contains("not converged")));
     }
 
     #[test]
