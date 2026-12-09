@@ -1,5 +1,5 @@
 //! ASME B31J-2017 branch connections (sketches 2.1–2.6), concentric/eccentric reducers
-//! (items 3.1–3.2), closely/widely spaced miter bends (items 1.2–1.3), flanged-end bend
+//! (item 3.1), closely/widely spaced miter bends (items 1.2–1.3), flanged-end bend
 //! and branch corrections (Figure 1-5 and Table 1-3), topology junction detection, and
 //! local rotational fitting stiffness (`E * I / (k * d)`).
 
@@ -665,16 +665,16 @@ pub fn miter_bend_factors(
 }
 
 // ---------------------------------------------------------------------------
-// ASME B31J-2017 Table 1-1 Items 3.1 & 3.2: Concentric and eccentric reducers
+// ASME B31J-2017 Table 1-1 Item 3.1: Concentric and eccentric reducers
 // ---------------------------------------------------------------------------
 
-/// Reducer type under ASME B31J-2017 Table 1-1 items 3.1 and 3.2.
+/// ASME B16.9 reducer type. ASME B31J-2017 Table 1-1 item 3.1 covers both with the same
+/// equations.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum ReducerKind {
-    /// Item 3.1: ASME B16.9 concentric reducer.
     Concentric,
-    /// Item 3.2: ASME B16.9 eccentric reducer.
+    /// Note (11): take the dimensions where the cone angle `alpha` is largest.
     Eccentric,
 }
 
@@ -712,7 +712,7 @@ pub struct ReducerFactors {
     pub i_t: f64,
 }
 
-/// ASME B31J-2017 Table 1-1 item 3.1 concentric reducer SIFs from large `(D1, T1)` and small
+/// ASME B31J-2017 Table 1-1 item 3.1 reducer SIFs from large `(D1, T1)` and small
 /// `(D2, T2)` end dimensions (m).
 ///
 /// Defaults `alpha`, `r2`, and `L2` per Note (11) when omitted, raises the SIF for a short
@@ -757,22 +757,16 @@ pub fn reducer_factors(
     })
 }
 
-/// ASME B31J-2017 Table 1-1 item 3.2 eccentric reducer SIFs (`i_in = i_out = 2.0`, `i_t = 1.0`),
-/// or dispatches to [`reducer_factors`] for [`ReducerKind::Concentric`].
+/// ASME B31J-2017 Table 1-1 item 3.1 SIFs for either reducer kind. The table has no separate
+/// eccentric item: Note (11) evaluates an eccentric reducer with the same equations, using the
+/// dimensions where `alpha` is largest, which the caller passes in `given`.
 pub fn reducer_factors_for_kind(
-    kind: ReducerKind,
+    _kind: ReducerKind,
     large: PipeDims,
     small: PipeDims,
     given: ReducerGeometry,
 ) -> Result<ReducerFactors, ReducerLimit> {
-    match kind {
-        ReducerKind::Concentric => reducer_factors(large, small, given),
-        ReducerKind::Eccentric => Ok(ReducerFactors {
-            i_in: 2.0,
-            i_out: 2.0,
-            i_t: 1.0,
-        }),
-    }
+    reducer_factors(large, small, given)
 }
 
 // ---------------------------------------------------------------------------
@@ -1643,16 +1637,37 @@ mod tests {
             Err(ReducerLimit::ConeAngle)
         );
 
-        let ecc = reducer_factors_for_kind(
-            ReducerKind::Eccentric,
-            large,
-            small,
-            ReducerGeometry::default(),
-        )
-        .unwrap();
-        assert_eq!(ecc.i_in, 2.0);
-        assert_eq!(ecc.i_out, 2.0);
-        assert_eq!(ecc.i_t, 1.0);
+    }
+
+    #[test]
+    fn eccentric_reducer_uses_the_item_3_1_equations() {
+        // B31J-2017 Table 1-1 has no item 3.2: item 3.1 covers concentric and eccentric
+        // reducers, with an eccentric reducer's dimensions taken where alpha is largest.
+        let large = PipeDims {
+            od: 0.3239,
+            wall: 0.00953,
+        };
+        let small = PipeDims {
+            od: 0.2191,
+            wall: 0.00818,
+        };
+        // A tight knuckle and the default short small-end cylinder give i_t > 1.
+        let sharp = ReducerGeometry {
+            knuckle: Some(0.02),
+            ..Default::default()
+        };
+        let concentric = reducer_factors(large, small, sharp).unwrap();
+        let alpha = 60.0 * (0.3239 / 0.2191 - 1.0);
+        let term = (alpha * 0.00818 / 0.00953_f64).powf(0.8) * (0.2191_f64 / 0.00818).powf(0.25) * (0.2191 / 0.02);
+        let length_factor = 2.0 - 0.1 * 0.2191 / (0.2191_f64 * 0.00818).sqrt();
+        assert_close(concentric.i_t, (0.3 + 0.0015 * term) * length_factor, 1e-9);
+        assert!(concentric.i_t > 1.1);
+        for geometry in [ReducerGeometry::default(), sharp] {
+            assert_eq!(
+                reducer_factors_for_kind(ReducerKind::Eccentric, large, small, geometry),
+                reducer_factors(large, small, geometry)
+            );
+        }
     }
 
     #[test]
