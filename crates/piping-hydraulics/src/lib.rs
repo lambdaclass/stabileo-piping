@@ -445,4 +445,318 @@ mod tests {
         assert!((res.edges[1].flow_m3_s - demand).abs() < 1e-8);
         assert!(res.edges[3].flow_m3_s.abs() < 1e-8);
     }
+
+    fn make_valve(id: EdgeId, from: NodeId, to: NodeId, dn: u32, open: bool) -> PipingEdge {
+        PipingEdge {
+            id,
+            name: Some(format!("V{}", id)),
+            from,
+            to,
+            kind: EdgeKind::Valve {
+                dn,
+                schedule: "40".into(),
+                minor_loss_k: 2.0,
+                open,
+                mass_kg: 15.0,
+            },
+            material: "a106".into(),
+        }
+    }
+
+    fn make_pump(id: EdgeId, from: NodeId, to: NodeId, curve: PumpCurve) -> PipingEdge {
+        PipingEdge {
+            id,
+            name: Some(format!("PUMP{}", id)),
+            from,
+            to,
+            kind: EdgeKind::Pump {
+                curve,
+                dn: 150,
+                schedule: "40".into(),
+            },
+            material: "a106".into(),
+        }
+    }
+
+    /// Reservoir -> pipe -> closed valve -> junction with a demand. No steady state
+    /// exists: the only way to feed the demand is through the closed valve. It used to
+    /// converge with 0.01 m3/s through the valve, p ~ -9e13 Pa and `certified: true`.
+    #[test]
+    fn demand_isolated_behind_closed_valve_is_rejected() {
+        let net = make_network(
+            "stranded-demand",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 30.0 }),
+                make_node(2, [50.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(3, [51.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.01 }),
+            ],
+            vec![make_pipe(1, 1, 2, 100, 4.5e-5, 0.0), make_valve(2, 2, 3, 100, false)],
+        );
+
+        match solve_hydraulics(&net, &HydraulicOptions::default()) {
+            Ok(res) => panic!(
+                "stranded demand must be rejected; got converged={} certified={} valve q={}",
+                res.converged, res.certificate.certified, res.edges[1].flow_m3_s
+            ),
+            Err(msg) => {
+                assert!(msg.contains("closed"), "error should name the cause: {msg}");
+                assert!(msg.contains('3'), "error should name the stranded node: {msg}");
+            }
+        }
+    }
+
+    /// A section cut off by closed valves with no demand has no determined head (the
+    /// trapped pressure is unknown). It used to fail with an opaque "Singular hydraulic
+    /// Schur complement" error; it is now rejected up front, naming the nodes and valves.
+    #[test]
+    fn zero_demand_section_isolated_by_closed_valve_is_a_clear_error() {
+        let net = make_network(
+            "isolated-idle-branch",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 30.0 }),
+                make_node(2, [50.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.02 }),
+                make_node(3, [51.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(4, [90.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+            ],
+            vec![
+                make_pipe(1, 1, 2, 100, 4.5e-5, 0.0),
+                make_valve(2, 2, 3, 100, false),
+                make_pipe(3, 3, 4, 100, 4.5e-5, 0.0),
+            ],
+        );
+
+        let msg = solve_hydraulics(&net, &HydraulicOptions::default())
+            .expect_err("an isolated section has no determined head");
+        assert!(msg.contains("closed valve"), "{msg}");
+        assert!(msg.contains("3, 4"), "error should list the isolated nodes: {msg}");
+        assert!(!msg.contains("Singular"), "{msg}");
+    }
+
+    /// The certificate must not accept flow through a closed valve, whatever the solver
+    /// reports: closed links are checked for |q| ~ 0 instead of being skipped.
+    #[test]
+    fn certificate_rejects_flow_through_closed_valve() {
+        let net = make_network(
+            "closed-valve-flow",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 30.0 }),
+                make_node(2, [1.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.01 }),
+            ],
+            vec![make_valve(1, 1, 2, 100, false)],
+        );
+        let nodes = vec![
+            NodeHydraulicResult {
+                node_id: 1,
+                total_head_m: 30.0,
+                elevation_m: 0.0,
+                pressure_head_m: 30.0,
+                pressure_pa: 294_000.0,
+                net_outflow_m3_s: -0.01,
+            },
+            NodeHydraulicResult {
+                node_id: 2,
+                total_head_m: 30.0 - 1e10,
+                elevation_m: 0.0,
+                pressure_head_m: 30.0 - 1e10,
+                pressure_pa: -9.8e13,
+                net_outflow_m3_s: 0.01,
+            },
+        ];
+        let edges = vec![EdgeHydraulicResult {
+            edge_id: 1,
+            flow_m3_s: 0.01,
+            velocity_m_s: 1.2,
+            reynolds: 1.0e5,
+            friction_factor: 0.0,
+            head_loss_m: 1e10,
+            npsh_available_m: None,
+            npsh_margin_m: None,
+        }];
+        let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, true, "test".into());
+        assert!(!cert.certified, "flow through a closed valve must not certify");
+        assert!((cert.max_closed_link_flow_m3_s - 0.01).abs() < 1e-15);
+    }
+
+    /// Reservoir at 5 m -> pump (shutoff 36 m) -> tank at 60 m. The pump cannot lift
+    /// 55 m, so as in EPANET it closes (its built-in check valve holds) and carries no
+    /// flow. It used to run backwards with a head gain of H0 + r q^2 and certify.
+    #[test]
+    fn pump_against_head_above_shutoff_closes_like_epanet() {
+        let curve = PumpCurve {
+            shutoff_head_m: 36.0,
+            design_flow_m3_s: 0.03,
+            design_head_m: 27.0,
+            npsh_required_m: 3.5,
+        };
+        let net = make_network(
+            "pump-xhead",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 5.0 }),
+                make_node(2, [10.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(3, [12.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(
+                    4,
+                    [112.0, 0.0, 55.0],
+                    HydraulicNodeKind::Tank { level_m: 5.0, diameter_m: 4.0 },
+                ),
+            ],
+            vec![
+                make_pipe(1, 1, 2, 150, 4.5e-5, 0.5),
+                make_pump(2, 2, 3, curve),
+                make_pipe(3, 3, 4, 150, 4.5e-5, 1.5),
+            ],
+        );
+
+        let res = solve_hydraulics(&net, &HydraulicOptions::default()).expect("solve");
+        let q = res.edges[1].flow_m3_s;
+        assert!(res.converged);
+        assert!(q.abs() < 1e-8, "a pump that cannot deliver the head must carry no flow, got {q}");
+        assert!(res.certificate.certified);
+        // Heads on both sides are the fixed heads they are connected to.
+        assert!((res.nodes[1].total_head_m - 5.0).abs() < 1e-6);
+        assert!((res.nodes[2].total_head_m - 60.0).abs() < 1e-6);
+        assert!(
+            res.warnings.iter().any(|w| w.contains("Pump edge 2") && w.contains("closed")),
+            "missing closed-pump warning: {:?}",
+            res.warnings
+        );
+    }
+
+    /// The closed pump must reopen once the downstream head drops below shutoff, so a
+    /// pump that is needed is not left shut. Same network, tank at 25 m.
+    #[test]
+    fn pump_with_reachable_head_stays_open() {
+        let curve = PumpCurve {
+            shutoff_head_m: 36.0,
+            design_flow_m3_s: 0.03,
+            design_head_m: 27.0,
+            npsh_required_m: 3.5,
+        };
+        let net = make_network(
+            "pump-open",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 5.0 }),
+                make_node(2, [10.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(3, [12.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(
+                    4,
+                    [112.0, 0.0, 20.0],
+                    HydraulicNodeKind::Tank { level_m: 5.0, diameter_m: 4.0 },
+                ),
+            ],
+            vec![
+                make_pipe(1, 1, 2, 150, 4.5e-5, 0.5),
+                make_pump(2, 2, 3, curve),
+                make_pipe(3, 3, 4, 150, 4.5e-5, 1.5),
+            ],
+        );
+        let res = solve_hydraulics(&net, &HydraulicOptions::default()).expect("solve");
+        assert!(res.converged && res.certificate.certified);
+        assert!(res.edges[1].flow_m3_s > 0.0);
+        assert!(!res.warnings.iter().any(|w| w.contains("closed")));
+    }
+
+    /// When a higher fixed head takes over the pump discharge, the pump must shut
+    /// (EPANET XHEAD) instead of running backwards, and reopen when it is needed again.
+    #[test]
+    fn pump_shuts_when_a_higher_head_takes_over_its_discharge() {
+        let curve = PumpCurve {
+            shutoff_head_m: 36.0,
+            design_flow_m3_s: 0.03,
+            design_head_m: 27.0,
+            npsh_required_m: 3.5,
+        };
+        let build = |tank_valve_open: bool| {
+            make_network(
+                "pump-takeover",
+                vec![
+                    make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 5.0 }),
+                    make_node(2, [10.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    make_node(3, [12.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    make_node(
+                        4,
+                        [13.0, 0.0, 55.0],
+                        HydraulicNodeKind::Tank { level_m: 5.0, diameter_m: 4.0 },
+                    ),
+                    make_node(6, [12.0, 50.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.01 }),
+                ],
+                vec![
+                    make_pipe(1, 1, 2, 150, 4.5e-5, 0.5),
+                    make_pump(2, 2, 3, curve),
+                    make_valve(3, 3, 4, 100, tank_valve_open),
+                    make_pipe(4, 3, 6, 100, 4.5e-5, 0.0),
+                ],
+            )
+        };
+
+        // Tank valved off: the pump is the only feed and delivers the demand.
+        let res = solve_hydraulics(&build(false), &HydraulicOptions::default()).expect("solve");
+        assert!(res.converged && res.certificate.certified);
+        assert!((res.edges[1].flow_m3_s - 0.01).abs() < 1e-8);
+
+        // Tank valve open: the 60 m tank sets the discharge head, above shutoff, so the
+        // pump shuts and the demand is fed back from the tank through the valve.
+        let res = solve_hydraulics(&build(true), &HydraulicOptions::default()).expect("solve");
+        assert!(res.converged && res.certificate.certified);
+        assert!(
+            res.edges[1].flow_m3_s.abs() < 1e-8,
+            "pump must shut, got q = {}",
+            res.edges[1].flow_m3_s
+        );
+        assert!((res.edges[2].flow_m3_s + 0.01).abs() < 1e-8);
+    }
+
+    /// The certificate checks the pump's check-valve law independently: reverse flow
+    /// through a pump is never a valid steady state.
+    #[test]
+    fn certificate_rejects_reverse_flow_through_pump() {
+        let curve = PumpCurve {
+            shutoff_head_m: 36.0,
+            design_flow_m3_s: 0.03,
+            design_head_m: 27.0,
+            npsh_required_m: 3.5,
+        };
+        let net = make_network(
+            "pump-reverse",
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 5.0 }),
+                make_node(2, [1.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 60.0 }),
+            ],
+            vec![make_pump(1, 1, 2, curve)],
+        );
+        // Old solver answer: r|q|q - H0 = h_from - h_to = -55 m -> q = -sqrt(19/r) < 0.
+        let r = curve.resistance_coeff();
+        let q = -(19.0_f64 / r).sqrt();
+        let nodes = vec![
+            NodeHydraulicResult {
+                node_id: 1,
+                total_head_m: 5.0,
+                elevation_m: 0.0,
+                pressure_head_m: 5.0,
+                pressure_pa: 49_000.0,
+                net_outflow_m3_s: -q,
+            },
+            NodeHydraulicResult {
+                node_id: 2,
+                total_head_m: 60.0,
+                elevation_m: 0.0,
+                pressure_head_m: 60.0,
+                pressure_pa: 588_000.0,
+                net_outflow_m3_s: q,
+            },
+        ];
+        let edges = vec![EdgeHydraulicResult {
+            edge_id: 1,
+            flow_m3_s: q,
+            velocity_m_s: 0.0,
+            reynolds: 0.0,
+            friction_factor: 0.0,
+            head_loss_m: -55.0,
+            npsh_available_m: None,
+            npsh_margin_m: None,
+        }];
+        let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, true, "test".into());
+        assert!(!cert.certified, "reverse flow through a pump must not certify");
+        assert!((cert.max_closed_link_flow_m3_s + q).abs() < 1e-12);
+    }
 }

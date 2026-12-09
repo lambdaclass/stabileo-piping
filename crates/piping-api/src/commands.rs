@@ -888,7 +888,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "solveHydraulics",
-                "description": "Solve steady-state incompressible pipe network hydraulics (Todini-Pilati GGA, Darcy-Weisbach Colebrook-White friction, minor losses, pump curves, node heads/pressures, velocities, NPSH margins, and mass/energy certificate).",
+                "description": "Solve steady-state incompressible pipe network hydraulics (Todini-Pilati GGA, Darcy-Weisbach Colebrook-White friction, minor losses, pump curves, node heads/pressures, velocities, NPSH margins, and mass/energy certificate). Closed valves carry no flow; a pump never runs backwards (as in EPANET it shuts when the head rise exceeds its shutoff head). A node that reaches every Reservoir/Tank only through closed valves is an error. The certificate also requires zero flow through closed links (maxClosedLinkFlowM3S).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

@@ -2,7 +2,9 @@
 //!
 //! Re-evaluates nodal mass conservation, global mass balance, and per-edge
 //! Darcy–Weisbach / valve / pump energy balance directly from the network
-//! topology and solved nodal heads and edge flows.
+//! topology and solved nodal heads and edge flows. Closed links are checked too:
+//! a closed valve must carry no flow, and a pump either runs forward on its curve
+//! or is shut (no flow, head rise across it at least its shutoff head).
 
 use std::collections::HashMap;
 
@@ -23,11 +25,15 @@ pub struct HydraulicCertificate {
     pub max_mass_residual_m3_s: f64,
     pub max_energy_residual_m: f64,
     pub global_mass_balance_error_m3_s: f64,
+    /// Largest flow a closed link carries: |q| on closed valves and the reverse flow
+    /// max(0, -q) on pumps, which hold like a check valve. Must be ~0 to certify.
+    #[serde(default)]
+    pub max_closed_link_flow_m3_s: f64,
     pub solver_backend: String,
 }
 
-/// Independently verify nodal mass balance, global mass balance, and open-edge
-/// energy balance against the raw `PipingNetwork` definition.
+/// Independently verify nodal mass balance, global mass balance, open-edge energy
+/// balance and zero flow through closed links against the raw `PipingNetwork`.
 pub(crate) fn verify_hydraulics(
     net: &PipingNetwork,
     nodes: &[NodeHydraulicResult],
@@ -88,19 +94,27 @@ pub(crate) fn verify_hydraulics(
 
     let global_mass_balance_error_m3_s = (fixed_head_inflow_sum - junction_demand_sum).abs();
 
-    // Independently evaluate energy residual |(H_from - H_to) - h_e(q_e)| on open edges.
+    // Independently evaluate energy residual |(H_from - H_to) - h_e(q_e)| on open edges,
+    // and the flow carried by closed links (closed valves, pumps running backwards).
     let rho = net.fluid.density_kg_m3;
     let mu = net.fluid.dynamic_viscosity_pa_s;
     let mut max_energy_residual_m = 0.0_f64;
+    let mut max_closed_link_flow_m3_s = 0.0_f64;
+    let mut record_closed_flow = |flow: f64| {
+        if flow.is_nan() || flow > max_closed_link_flow_m3_s {
+            max_closed_link_flow_m3_s = flow;
+        }
+    };
 
     for edge in &net.edges {
-        if matches!(edge.kind, EdgeKind::Valve { open: false, .. }) {
-            continue;
-        }
-
         let h_from = node_heads.get(&edge.from).copied().unwrap_or(f64::NAN);
         let h_to = node_heads.get(&edge.to).copied().unwrap_or(f64::NAN);
         let q = edge_flows.get(&edge.id).copied().unwrap_or(f64::NAN);
+
+        if matches!(edge.kind, EdgeKind::Valve { open: false, .. }) {
+            record_closed_flow(q.abs());
+            continue;
+        }
 
         let h_e = match &edge.kind {
             EdgeKind::Pipe {
@@ -152,8 +166,20 @@ pub(crate) fn verify_hydraulics(
             }
             EdgeKind::Valve { open: false, .. } => continue,
             EdgeKind::Pump { curve, .. } => {
-                let r = curve.resistance_coeff();
-                r * q.abs() * q - curve.shutoff_head_m
+                // A pump never runs backwards: reverse flow counts as flow through a
+                // closed link. Running (q > tol) it must sit on its curve; shut
+                // (|q| <= tol) the head rise across it must be at least its shutoff head.
+                record_closed_flow((-q).max(0.0));
+                if q > MASS_CERT_TOL_M3_S {
+                    let r = curve.resistance_coeff();
+                    r * q * q - curve.shutoff_head_m
+                } else {
+                    let shut_res = (curve.shutoff_head_m - (h_to - h_from)).max(0.0);
+                    if shut_res.is_nan() || shut_res > max_energy_residual_m {
+                        max_energy_residual_m = shut_res;
+                    }
+                    continue;
+                }
             }
         };
 
@@ -164,6 +190,7 @@ pub(crate) fn verify_hydraulics(
     }
 
     let all_finite = fixed_heads_ok
+        && max_closed_link_flow_m3_s.is_finite()
         && max_mass_residual_m3_s.is_finite()
         && max_energy_residual_m.is_finite()
         && global_mass_balance_error_m3_s.is_finite()
@@ -177,13 +204,15 @@ pub(crate) fn verify_hydraulics(
     let certified = converged
         && all_finite
         && max_mass_residual_m3_s <= MASS_CERT_TOL_M3_S
-        && max_energy_residual_m <= ENERGY_CERT_TOL_M;
+        && max_energy_residual_m <= ENERGY_CERT_TOL_M
+        && max_closed_link_flow_m3_s <= MASS_CERT_TOL_M3_S;
 
     HydraulicCertificate {
         certified,
         max_mass_residual_m3_s,
         max_energy_residual_m,
         global_mass_balance_error_m3_s,
+        max_closed_link_flow_m3_s,
         solver_backend,
     }
 }

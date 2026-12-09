@@ -1777,6 +1777,7 @@ mod tests {
                 max_mass_residual_m3_s: 0.0,
                 max_energy_residual_m: 0.0,
                 global_mass_balance_error_m3_s: 0.0,
+                max_closed_link_flow_m3_s: 0.0,
                 solver_backend: "synthetic_recirc".into(),
             },
             warnings: Vec::new(),

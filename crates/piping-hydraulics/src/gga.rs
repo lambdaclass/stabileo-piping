@@ -20,7 +20,10 @@ use crate::friction::darcy_friction_and_deriv;
 
 const PIPE_DERIV_FLOOR: f64 = 1e-9;
 const PUMP_DERIV_FLOOR: f64 = 1e-6;
-const CLOSED_VALVE_RESISTANCE: f64 = 1e12;
+/// Linear resistance (m per m3/s) of a closed link: closed valves and shut pumps.
+/// It keeps the link in the Schur complement with a negligible conductance, as
+/// EPANET does with `CBIG`; the certificate then requires |q| ~ 0 on every one.
+const CLOSED_LINK_RESISTANCE: f64 = 1e12;
 const BACKEND_SPARSE_CHOL: &str = "dedaliano_engine::linalg::sparse_cholesky";
 const BACKEND_DENSE_LU: &str = "dense_lu";
 
@@ -87,6 +90,9 @@ enum CompiledEdgeKind {
     },
     Pump {
         curve: PumpCurve,
+        /// Shut because the head across it exceeds its shutoff head: like EPANET
+        /// (`XHEAD`), a pump never runs backwards, its check valve holds instead.
+        closed: bool,
     },
     Valve {
         minor_loss_k: f64,
@@ -155,19 +161,19 @@ fn eval_edge(edge: &CompiledEdge, q: f64, rho: f64, mu: f64) -> EdgeEval {
                     friction_factor: 0.0,
                 }
             } else {
-                EdgeEval {
-                    head_loss_m: CLOSED_VALVE_RESISTANCE * q,
-                    dh_dq: CLOSED_VALVE_RESISTANCE,
-                    velocity_m_s,
-                    reynolds,
-                    friction_factor: 0.0,
-                }
+                closed_link_eval(q, velocity_m_s, reynolds)
             }
         }
-        CompiledEdgeKind::Pump { curve } => {
+        CompiledEdgeKind::Pump { closed: true, .. } => closed_link_eval(q, velocity_m_s, reynolds),
+        CompiledEdgeKind::Pump {
+            curve,
+            closed: false,
+        } => {
             let r = curve.resistance_coeff();
             // Head gain H_p(Q) = H0 - r Q^2 for Q >= 0; smooth odd extension for Q < 0
             // so h_e(Q) = r |Q| Q - H0 is C1-monotone with dh_e/dQ = 2 r |Q| + floor > 0.
+            // The extension only keeps Newton smooth while iterating: a pump that ends up
+            // with Q < 0 is shut by `update_pump_status`, so no result runs one backwards.
             let head_loss_m = r * q.abs() * q - curve.shutoff_head_m;
             let dh_dq = 2.0 * r * q.abs() + PUMP_DERIV_FLOOR;
             EdgeEval {
@@ -179,6 +185,45 @@ fn eval_edge(edge: &CompiledEdge, q: f64, rho: f64, mu: f64) -> EdgeEval {
             }
         }
     }
+}
+
+fn closed_link_eval(q: f64, velocity_m_s: f64, reynolds: f64) -> EdgeEval {
+    EdgeEval {
+        head_loss_m: CLOSED_LINK_RESISTANCE * q,
+        dh_dq: CLOSED_LINK_RESISTANCE,
+        velocity_m_s,
+        reynolds,
+        friction_factor: 0.0,
+    }
+}
+
+fn is_closed_link(kind: &CompiledEdgeKind) -> bool {
+    matches!(
+        kind,
+        CompiledEdgeKind::Valve { open: false, .. } | CompiledEdgeKind::Pump { closed: true, .. }
+    )
+}
+
+/// EPANET's pump status rule: a pump shuts when the head rise across it exceeds its
+/// shutoff head (it could only deliver that head running backwards), and reopens when
+/// the head rise drops back below shutoff. Returns whether any status changed.
+fn update_pump_status(edges: &mut [CompiledEdge], heads: &[f64], head_tol_m: f64) -> bool {
+    let mut changed = false;
+    for edge in edges.iter_mut() {
+        if let CompiledEdgeKind::Pump { curve, closed } = &mut edge.kind {
+            let head_rise = heads[edge.to_idx] - heads[edge.from_idx];
+            let should_close = if *closed {
+                head_rise >= curve.shutoff_head_m - head_tol_m
+            } else {
+                head_rise > curve.shutoff_head_m + head_tol_m
+            };
+            if should_close != *closed {
+                *closed = should_close;
+                changed = true;
+            }
+        }
+    }
+    changed
 }
 
 fn eval_residuals(
@@ -205,7 +250,7 @@ fn eval_residuals(
         let ev = eval_edge(edge, q, rho, mu);
         let f1 = ev.head_loss_m + heads[edge.to_idx] - heads[edge.from_idx];
         energy_norm2_sq += f1 * f1;
-        if !matches!(edge.kind, CompiledEdgeKind::Valve { open: false, .. }) {
+        if !is_closed_link(&edge.kind) {
             let abs_f1 = f1.abs();
             if abs_f1.is_nan() || abs_f1 > max_open_energy_res {
                 max_open_energy_res = abs_f1;
@@ -222,6 +267,24 @@ fn eval_residuals(
     }
 
     (max_mass_res, max_open_energy_res, energy_norm2_sq.sqrt())
+}
+
+fn reachable_from(sources: &[usize], adj: &[Vec<usize>]) -> Vec<bool> {
+    let mut reachable = vec![false; adj.len()];
+    let mut queue = VecDeque::new();
+    for &idx in sources {
+        reachable[idx] = true;
+        queue.push_back(idx);
+    }
+    while let Some(u) = queue.pop_front() {
+        for &v in &adj[u] {
+            if !reachable[v] {
+                reachable[v] = true;
+                queue.push_back(v);
+            }
+        }
+    }
+    reachable
 }
 
 /// Solve steady-state hydraulics of a `PipingNetwork` using the Todini–Pilati
@@ -311,9 +374,11 @@ pub fn solve_hydraulics(
         heads[idx] = mean_fixed_head;
     }
 
-    // Compile edges and build undirected adjacency for fixed-head reachability check.
+    // Compile edges and build undirected adjacency for fixed-head reachability checks:
+    // `adj` over every edge, `open_adj` without closed valves.
     let mut edge_ids_seen: HashMap<EdgeId, ()> = HashMap::with_capacity(net.edges.len());
     let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    let mut open_adj: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
     let mut compiled_edges: Vec<CompiledEdge> = Vec::with_capacity(net.edges.len());
 
     for edge in &net.edges {
@@ -332,6 +397,10 @@ pub fn solve_hydraulics(
 
         adj[from_idx].push(to_idx);
         adj[to_idx].push(from_idx);
+        if !matches!(edge.kind, EdgeKind::Valve { open: false, .. }) {
+            open_adj[from_idx].push(to_idx);
+            open_adj[to_idx].push(from_idx);
+        }
 
         let (dn, schedule, kind) = match &edge.kind {
             EdgeKind::Pipe {
@@ -378,7 +447,14 @@ pub fn solve_hydraulics(
                 {
                     return Err(format!("Invalid pump curve on edge {}", edge.id));
                 }
-                (*dn, schedule.as_str(), CompiledEdgeKind::Pump { curve: *curve })
+                (
+                    *dn,
+                    schedule.as_str(),
+                    CompiledEdgeKind::Pump {
+                        curve: *curve,
+                        closed: false,
+                    },
+                )
             }
             EdgeKind::Valve {
                 dn,
@@ -420,20 +496,7 @@ pub fn solve_hydraulics(
 
     // Verify every node is reachable from at least one fixed-head node so the
     // Schur complement matrix A D^(-1) A^T is nonsingular and SPD.
-    let mut reachable = vec![false; n_nodes];
-    let mut queue = VecDeque::new();
-    for &idx in &fixed_head_indices {
-        reachable[idx] = true;
-        queue.push_back(idx);
-    }
-    while let Some(u) = queue.pop_front() {
-        for &v in &adj[u] {
-            if !reachable[v] {
-                reachable[v] = true;
-                queue.push_back(v);
-            }
-        }
-    }
+    let reachable = reachable_from(&fixed_head_indices, &adj);
     for (idx, &ok) in reachable.iter().enumerate() {
         if !ok {
             return Err(format!(
@@ -443,13 +506,54 @@ pub fn solve_hydraulics(
         }
     }
 
+    // A node that reaches a fixed head only through closed valves has no steady state:
+    // a demand there could only be fed through a closed valve, and with no demand its
+    // trapped head is undetermined. Solving anyway used to push the demand through the
+    // valve (|p| ~ 1e14 Pa, certified) or hit a singular Schur complement.
+    let open_reachable = reachable_from(&fixed_head_indices, &open_adj);
+    if open_reachable.iter().any(|&ok| !ok) {
+        let isolated: Vec<usize> = (0..n_nodes).filter(|&i| !open_reachable[i]).collect();
+        let node_list = isolated
+            .iter()
+            .map(|&i| net.nodes[i].id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let valve_list = compiled_edges
+            .iter()
+            .filter(|e| {
+                matches!(e.kind, CompiledEdgeKind::Valve { open: false, .. })
+                    && open_reachable[e.from_idx] != open_reachable[e.to_idx]
+            })
+            .map(|e| e.id.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let stranded_demand: f64 = isolated
+            .iter()
+            .filter_map(|&i| node_to_u[i].map(|iu| demands_u[iu]))
+            .sum();
+        let consequence = if isolated
+            .iter()
+            .any(|&i| node_to_u[i].is_some_and(|iu| demands_u[iu] != 0.0))
+        {
+            format!(
+                "their demand ({stranded_demand:.6} m3/s in total) could only be supplied through a closed valve"
+            )
+        } else {
+            "their head is undetermined (trapped pressure)".to_string()
+        };
+        return Err(format!(
+            "Node(s) {node_list} reach a fixed-head Reservoir or Tank only through closed valve(s) {valve_list}: \
+             {consequence}. Open a valve or remove the isolated section from the hydraulic model."
+        ));
+    }
+
     // Initialize flows to non-zero physical values for nonsingular initial Jacobian.
     let n_edges = compiled_edges.len();
     let n_u = u_to_node.len();
     let mut flows: Vec<f64> = compiled_edges
         .iter()
         .map(|e| match e.kind {
-            CompiledEdgeKind::Pump { curve } => 0.5 * curve.design_flow_m3_s,
+            CompiledEdgeKind::Pump { curve, .. } => 0.5 * curve.design_flow_m3_s,
             CompiledEdgeKind::Valve { open: false, .. } => 0.0,
             CompiledEdgeKind::Pipe { .. } | CompiledEdgeKind::Valve { open: true, .. } => {
                 0.1 * e.area_bore_m2
@@ -650,6 +754,11 @@ pub fn solve_hydraulics(
             && final_mass_res <= opts.flow_tolerance_m3_s
             && final_energy_res <= opts.head_tolerance_m
         {
+            // Like EPANET, re-check pump status on a converged solution and keep
+            // iterating if any pump has to shut or reopen.
+            if update_pump_status(&mut compiled_edges, &heads, opts.head_tolerance_m) {
+                continue;
+            }
             converged = true;
             iterations = iter;
             break;
@@ -700,7 +809,9 @@ pub fn solve_hydraulics(
         let ev = eval_edge(edge, q, rho, mu);
 
         let (npsh_available_m, npsh_margin_m) = match edge.kind {
-            CompiledEdgeKind::Pump { curve } => {
+            CompiledEdgeKind::Pump { curve, closed } => {
+                // The suction is the from node: the edge orientation is the pump's
+                // delivery direction, and a pump never runs backwards (it shuts).
                 let suction_pressure_pa = node_results[edge.from_idx].pressure_pa;
                 let npsh_avail =
                     (suction_pressure_pa + ATM_PA - net.fluid.vapor_pressure_pa) / (rho * GRAVITY);
@@ -711,7 +822,14 @@ pub fn solve_hydraulics(
                         edge.id, npsh_avail, curve.npsh_required_m
                     ));
                 }
-                if q < 0.0 {
+                if closed {
+                    warnings.push(format!(
+                        "Pump edge {} is shut: the head rise across it ({:.2} m) exceeds its shutoff head ({:.2} m), so it delivers no flow (check valve closed)",
+                        edge.id,
+                        heads[edge.to_idx] - heads[edge.from_idx],
+                        curve.shutoff_head_m
+                    ));
+                } else if q < 0.0 {
                     warnings.push(format!(
                         "Pump edge {} operating in reverse flow ({:.6} m3/s)",
                         edge.id, q
