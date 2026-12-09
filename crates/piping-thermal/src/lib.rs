@@ -601,11 +601,20 @@ fn solve_thermal_with_default_source(
 ) -> Result<ThermalResult, String> {
     validate_options_and_fluid(net, opts)?;
 
-    if !hydraulics.converged {
-        warnings.push(
-            "HydraulicResult is marked unconverged; thermal conservation residuals may reflect hydraulic mass imbalance."
-                .into(),
-        );
+    // The thermal solution is built on the hydraulic flows: it cannot be certified
+    // when they are not (see `verify_thermal`).
+    if !(hydraulics.converged && hydraulics.certificate.certified) {
+        let cause = if hydraulics.converged {
+            "is not certified"
+        } else {
+            "did not converge"
+        };
+        warnings.push(format!(
+            "Thermal result not certified: the hydraulic solution it uses {cause} \
+             (max energy residual {:.3e} m, max mass residual {:.3e} m3/s).",
+            hydraulics.certificate.max_energy_residual_m,
+            hydraulics.certificate.max_mass_residual_m3_s
+        ));
     }
 
     let n_nodes = net.nodes.len();
@@ -1225,7 +1234,12 @@ fn verify_thermal(
         .max(1.0);
     let cert_tol_w = 1.0e-2_f64.max(1.0e-6 * scale_w);
 
+    // A thermal result is only as good as the flows it was computed from: its own
+    // balances can close exactly on an unconverged or uncertified hydraulic solution.
+    let hydraulics_certified = hydraulics.converged && hydraulics.certificate.certified;
+
     let certified = converged
+        && hydraulics_certified
         && all_finite
         && max_nodal_enthalpy_residual_w <= cert_tol_w
         && max_edge_heat_balance_residual_w <= cert_tol_w
@@ -1792,5 +1806,63 @@ mod tests {
         // Node 2 mixes fresh hot feed (~110 C) with cooled recycle (< Node 2 temp)
         assert!(res.nodes[1].temperature_c < res.edges[0].t_out_c);
         assert!(res.nodes[1].temperature_c > 20.0);
+    }
+
+    /// Thermal results are computed from the hydraulic flows, so they cannot be
+    /// certified on top of hydraulics that did not converge or did not certify. A
+    /// one-iteration hydraulic solve (energy residual of metres) used to give
+    /// `converged: true, certified: true` here with only a warning.
+    #[test]
+    fn thermal_is_not_certified_on_unconverged_hydraulics() {
+        let net = make_network(
+            "unconverged-hydraulics",
+            Fluid::hot_water_150c(),
+            120.0,
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], HydraulicNodeKind::Reservoir { total_head_m: 40.0 }),
+                make_node(2, [100.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(3, [200.0, 30.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(4, [200.0, -30.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                make_node(5, [300.0, 0.0, 0.0], HydraulicNodeKind::Junction { demand_m3_s: 0.02 }),
+            ],
+            vec![
+                make_pipe_edge(1, 1, 2, 150, 0.03, "a106"),
+                make_pipe_edge(2, 2, 3, 100, 0.03, "a106"),
+                make_pipe_edge(3, 3, 5, 100, 0.03, "a106"),
+                make_pipe_edge(4, 2, 4, 80, 0.03, "a106"),
+                make_pipe_edge(5, 4, 5, 80, 0.03, "a106"),
+            ],
+        );
+
+        let hyd = solve_hydraulics(
+            &net,
+            &HydraulicOptions {
+                max_iterations: 1,
+                ..HydraulicOptions::default()
+            },
+        )
+        .expect("one-iteration hydraulics");
+        assert!(!hyd.converged);
+        assert!(!hyd.certificate.certified);
+
+        let res = solve_thermal(&net, &hyd, &ThermalOptions::default()).expect("thermal solve");
+        // The thermal solver itself converges on the flows it was given ...
+        assert!(res.converged);
+        // ... but the result rests on an unconverged hydraulic solution.
+        assert!(
+            !res.certificate.certified,
+            "thermal must not certify on unconverged hydraulics"
+        );
+        assert!(
+            res.warnings.iter().any(|w| w.contains("not certified")),
+            "missing warning: {:?}",
+            res.warnings
+        );
+
+        // With converged, certified hydraulics the same network certifies.
+        let hyd = solve_hydraulics(&net, &HydraulicOptions::default()).expect("hydraulics");
+        assert!(hyd.converged && hyd.certificate.certified);
+        let res = solve_thermal(&net, &hyd, &ThermalOptions::default()).expect("thermal solve");
+        assert!(res.converged && res.certificate.certified);
     }
 }

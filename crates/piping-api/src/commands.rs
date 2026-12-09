@@ -1451,7 +1451,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "solveThermal",
-                "description": "Solve steady-state 1D cylindrical pipe heat transfer (conduction, internal Dittus-Boelter & external Churchill-Bernstein convection, radiation) and nodal enthalpy mixing from hydraulic flows, with ISO 13732-1 contact burn screening (<= 60 C) and energy conservation certificate.",
+                "description": "Solve steady-state 1D cylindrical pipe heat transfer (conduction, internal Dittus-Boelter & external Churchill-Bernstein convection, radiation) and nodal enthalpy mixing from hydraulic flows, with ISO 13732-1 contact burn screening (<= 60 C) and energy conservation certificate. The certificate also requires the hydraulic solution it uses to be converged and certified.",
                 "provenance": provenance_thermal(),
                 "inputSchema": {
                     "type": "object",
