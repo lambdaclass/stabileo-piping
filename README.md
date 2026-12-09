@@ -57,10 +57,14 @@ bounds (`certify_linear_3d`, `force_bounds_3d`) come from upstream unchanged. Wh
 piping is built here on the engine's public API, in `crates/piping-stress`:
 
 - **Support contact** (`support_contact.rs`): one-way rest/guide/line-stop gaps with Coulomb
-  friction in one or two directions, solved by an active-set iteration; the sustained case is
-  solved holding the operating support state (vertical supports held, horizontal ones settle),
-  and contradictions are reported as `Held state: ...` diagnostics. Each pass only refactors the
-  free stiffness plus the gap springs; the reported results come from a full `solve_3d`.
+  friction in one or two directions, solved by a semi-smooth Newton method on the model condensed
+  onto the gap nodes (exact Coulomb return mapping, exact tangent, line search that stops at the
+  kinks of the contact law; load increments as a fallback). The sustained case is solved holding
+  the operating support state (vertical supports held, horizontal ones settle), and contradictions
+  are reported as `Held state: ...` diagnostics. The reported results come from a full `solve_3d`
+  of the final support state, and the solve is converged only if that solution satisfies the
+  contact conditions (no penetration of an open gap, no tension in a closed one, stick within
+  μN, slip at μN against the slip).
 - **B31J flexibility factors**: bends and branch connections get per-element sections with
   `Iy/k`, `Iz/k`.
 - **Held vertical restraint** of skewed guides and line stops in the linear path (stiff `kz`).
