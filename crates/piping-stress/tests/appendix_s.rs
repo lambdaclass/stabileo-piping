@@ -95,9 +95,13 @@ fn make_pipe(
 //
 // Reaction sign convention: `SupportReactionResult` reports the force the
 // support applies to the pipe, while Tables S301.5.2, S302.5 and S303.7 report
-// "reactions ... on the supports and anchors". Forces therefore compare as
-// `our_force == -published_force`; the published moments match our sign
-// directly (both examples reproduce them that way, see the assertions).
+// "reactions ... on the supports and anchors" (Note (2): forces and moments
+// acting on the restraints). Forces therefore compare as
+// `our_force == -published_force`. Moments flip twice: once for the same
+// restraint-vs-pipe reason, and once because the coordinate mapping above swaps
+// Y and Z: that is a reflection, under which moments (pseudovectors) change sign,
+// so ASME MZ ↔ −our MY. The net effect is that published moments compare with our
+// sign directly. Magnitudes are unaffected by the reflection.
 //
 // Quantities that Appendix S publishes but `StressResult` does not expose, and
 // that are therefore not checked here:
