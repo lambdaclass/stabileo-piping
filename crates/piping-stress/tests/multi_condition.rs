@@ -163,3 +163,40 @@ fn operating_range_under_friction_envelope() {
         assert!(e.se_range.as_ref().unwrap().from_condition.is_some());
     }
 }
+
+/// Each condition's own edge stresses and the range between the two conditions are kept
+/// next to the envelope: the per-condition ones equal solving that condition alone, and the
+/// range between them is the closed form Ea·|ε_hot − ε_cold|.
+#[test]
+fn per_condition_stresses_and_ranges_are_kept() {
+    let opts = StressOptions::default();
+    let both = anchored_line(vec![condition("HOT", HOT_C), condition("COLD", COLD_C)]);
+    let res = solve_stress(&both, &opts).unwrap();
+
+    let ids: Vec<_> = res.condition_stresses.iter().map(|c| c.condition_id.as_str()).collect();
+    assert_eq!(ids, ["HOT", "COLD"]);
+    for c in &res.condition_stresses {
+        let cond = both.conditions.iter().find(|k| k.id == c.condition_id).unwrap().clone();
+        let alone = solve_stress(&anchored_line(vec![cond]), &opts).unwrap();
+        assert_eq!(c.edges, alone.edges, "condition {}", c.condition_id);
+    }
+
+    assert_eq!(res.condition_ranges.len(), 1);
+    let range = &res.condition_ranges[0];
+    assert_eq!((range.from_condition.as_str(), range.to_condition.as_str()), ("HOT", "COLD"));
+    let mat = MaterialSpec::a106_gr_b();
+    let expected = mat.e_ambient() * mat.thermal_strain(COLD_C, HOT_C);
+    let edge_ids: Vec<_> = range.edges.iter().map(|e| e.edge_id).collect();
+    assert_eq!(edge_ids, [1, 2]);
+    for e in &range.edges {
+        assert!((e.se_mpa - expected).abs() < 1e-5 * expected, "edge {}: {} vs {expected}", e.edge_id, e.se_mpa);
+        assert!((e.se_ratio - e.se_mpa / e.sa_mpa).abs() < 1e-12);
+        // The envelope takes this range, the largest one.
+        let env = res.edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        assert_eq!(env.se_mpa, e.se_mpa);
+    }
+
+    // A single condition reports neither.
+    let hot_only = solve_stress(&anchored_line(vec![condition("HOT", HOT_C)]), &opts).unwrap();
+    assert!(hot_only.condition_stresses.is_empty() && hot_only.condition_ranges.is_empty());
+}

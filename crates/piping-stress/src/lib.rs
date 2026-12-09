@@ -206,6 +206,37 @@ pub struct ExpansionRange {
     pub to_condition: String,
 }
 
+/// B31.3 edge stresses of one operating condition on its own, before the envelope over
+/// conditions: S_L of its sustained case and S_E of its range against the installed state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionStresses {
+    pub condition_id: String,
+    pub edges: Vec<EdgeStressResult>,
+}
+
+/// Displacement stress range S_E of one edge between two operating conditions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RangeEdgeStress {
+    pub edge_id: EdgeId,
+    pub se_mpa: f64,
+    pub sa_mpa: f64,
+    pub se_ratio: f64,
+    /// Sustained state of the range (see [`EdgeStressResult::se_support_state`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_support_state: Option<SustainedSupportState>,
+}
+
+/// The displacement stress ranges of every edge between two operating conditions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionRangeStresses {
+    pub from_condition: String,
+    pub to_condition: String,
+    pub edges: Vec<RangeEdgeStress>,
+}
+
 /// Support reactions computed for one operating condition.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -384,6 +415,14 @@ pub struct StressResult {
     /// The range between two conditions is the difference of their `ope`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub condition_displacements: Vec<ConditionDisplacements>,
+    /// With several operating conditions: the edge stresses of each one on its own, in input
+    /// order (`edges` holds their envelope).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub condition_stresses: Vec<ConditionStresses>,
+    /// With several operating conditions: the displacement stress range of every edge between
+    /// each pair of conditions whose structural models match, in input order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub condition_ranges: Vec<ConditionRangeStresses>,
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a

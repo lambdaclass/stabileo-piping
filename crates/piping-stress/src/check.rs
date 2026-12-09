@@ -26,8 +26,9 @@ use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
 use crate::{
-    BendPoint, ConditionDisplacements, ConditionReactions, EdgeStressResult, NodalDisplacement,
-    NodeDisplacementResult, ExpansionRange, StressCertificate, StressOptions,
+    BendPoint, ConditionDisplacements, ConditionRangeStresses, ConditionReactions,
+    ConditionStresses, EdgeStressResult, NodalDisplacement, NodeDisplacementResult,
+    ExpansionRange, RangeEdgeStress, StressCertificate, StressOptions,
     StressResult, SupportReactionResult, SustainedSupportState,
 };
 
@@ -761,6 +762,8 @@ fn evaluate_compiled_results(
         condition_reactions: Vec::new(),
         displacements: nodal_displacements(net, compiled, sus_results, ope_results, sus_installed),
         condition_displacements: Vec::new(),
+        condition_stresses: Vec::new(),
+        condition_ranges: Vec::new(),
     })
 }
 
@@ -1472,6 +1475,35 @@ pub(crate) fn envelope_conditions(
             displacements: r.displacements.clone(),
         })
         .collect();
+    out.condition_stresses = runs
+        .iter()
+        .map(|(r, sol)| ConditionStresses {
+            condition_id: sol.cond.id.clone(),
+            edges: r.edges.clone(),
+        })
+        .collect();
+    out.condition_ranges = ranges
+        .iter()
+        .filter_map(|(from, to, per_edge)| {
+            let from = (*from)?;
+            let mut edges: Vec<RangeEdgeStress> = per_edge
+                .iter()
+                .map(|(&edge_id, r)| RangeEdgeStress {
+                    edge_id,
+                    se_mpa: r.se_mpa,
+                    sa_mpa: r.sa_mpa,
+                    se_ratio: r.se_ratio,
+                    se_support_state: r.se_support_state,
+                })
+                .collect();
+            edges.sort_by_key(|e| e.edge_id);
+            Some(ConditionRangeStresses {
+                from_condition: from.to_owned(),
+                to_condition: (*to).to_owned(),
+                edges,
+            })
+        })
+        .collect();
     Ok(out)
 }
 
@@ -1689,6 +1721,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         condition_reactions: Vec::new(),
         displacements: a.displacements,
         condition_displacements: Vec::new(),
+        condition_stresses: Vec::new(),
+        condition_ranges: Vec::new(),
     }
 }
 
