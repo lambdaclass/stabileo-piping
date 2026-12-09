@@ -8,7 +8,6 @@ These defects were found by an independent audit and then reproduced one by one 
 
 | Area | Defect | Where |
 |---|---|---|
-| Occasional loads | With plan coordinates translated (e.g. UTM), point loads on trimmed bends fall on an end anchor (`S_occ` 871.6 MPa → 0) | `compiler.rs` (plan offset), `occasional.rs` |
 | Occasional loads | Uplift is checked only on `Rest`; guides and line stops that lift off pass | `occasional.rs` (`lifted_rests`) |
 | Hydrotest (disputed) | The recommended test pressure caps S_T/S at 6.5. One review says B31.3-2022 §345.4.2 has no such cap; earlier editions had "R_R = S_T/S or 6.5, whichever is less". To be settled against the purchased text before changing it | `occasional.rs` |
 | Hydraulics | A demand isolated behind a closed valve converges with flow through the valve and `certified: true` | `gga.rs`, `certificate.rs` |

@@ -98,6 +98,10 @@ pub(crate) struct CompiledModel {
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
     pub detected_tees: usize,
     pub warnings: Vec<String>,
+    /// Plan translation subtracted from every node's x, y when the model was built about the
+    /// plan centre (`[0, 0]` otherwise). Positions taken from the network must have it
+    /// subtracted before they are compared with solver node coordinates.
+    pub plan_offset: [f64; 2],
 }
 
 struct EdgeResolved<'a> {
@@ -152,6 +156,7 @@ pub(crate) fn compile_network(
     // contact spring arms. The frame model is translation invariant, so far from the origin
     // it is built about the plan centre. z stays absolute: wind and seismic use it as height.
     let centred;
+    let offset = plan_offset(net).unwrap_or([0.0, 0.0]);
     let net = match plan_offset(net) {
         Some([cx, cy]) => {
             let mut copy = net.clone();
@@ -1202,6 +1207,7 @@ pub(crate) fn compile_network(
         node_modulus_ratio,
         detected_tees,
         warnings,
+        plan_offset: offset,
     })
 }
 

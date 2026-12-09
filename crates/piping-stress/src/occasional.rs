@@ -1534,10 +1534,12 @@ fn nodal_force_load_n(
         node_id
     } else {
         // If a corner node was trimmed into a curved bend arc, apply force to nearest arc node.
-        let orig_pos = net
+        let p = net
             .node(node_id)
             .ok_or_else(|| format!("Unknown node id {}", node_id))?
             .position;
+        // Solver nodes are about the plan centre when the plant coordinates are far out.
+        let orig_pos = [p[0] - compiled.plan_offset[0], p[1] - compiled.plan_offset[1], p[2]];
         let nearest = compiled
             .sus_input
             .nodes
@@ -2208,6 +2210,47 @@ mod tests {
         let res_x = solve_asce7_wind(&net, cond, &wind_x, &opts).unwrap();
         assert!(res_x.edges[0].s_occ_mpa < 1e-12);
         assert!(res_x.max_occ_displacement_m < 1e-12);
+    }
+
+    /// The frame model is built about the plan centre far from the origin. A point load on a
+    /// bend corner (trimmed into arc nodes) must land on the same arc node whatever the plant
+    /// coordinates, so the occasional stress is translation invariant.
+    #[test]
+    fn a_bend_corner_load_is_translation_invariant_in_plant_coordinates() {
+        let dims = lookup_pipe(150, "40").unwrap();
+        let mut net = cantilever_network(4.0, 150, Fluid::water_20c());
+        net.nodes.push(PipingNode {
+            id: 3,
+            name: Some("TIP".into()),
+            position: [4.0, 3.0, 0.0],
+            hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+            support: SupportKind::Anchor,
+            imposed_displacement_m: None,
+            external_load_kn: None,
+        });
+        if let EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[0].kind {
+            *bend_radius_m = Some(dims.long_radius_m());
+        }
+        net.edges.push(pipe_edge(2, 2, 3, 150, "40"));
+        let opts = StressOptions::default();
+        let load = OccasionalLoadCase::nodal_thrust("Thrust at bend", 2, [0.0, 0.0, 30_000.0]);
+
+        let local = solve_occasional(&net, &net.conditions[0], &load, &opts).unwrap();
+        let mut far = net.clone();
+        for n in &mut far.nodes {
+            n.position[0] += 500_000.0;
+            n.position[1] += 6_000_000.0;
+        }
+        let utm = solve_occasional(&far, &far.conditions[0], &load, &opts).unwrap();
+
+        let worst = |r: &OccasionalStressResult| r.edges.iter().map(|e| e.s_occ_mpa).fold(0.0, f64::max);
+        assert!(worst(&local) > 1.0, "test premise: the load must stress the line");
+        assert!(
+            (worst(&utm) - worst(&local)).abs() < 1e-6 * worst(&local),
+            "S_occ {} in plant coordinates vs {} near the origin",
+            worst(&utm),
+            worst(&local)
+        );
     }
 
     #[test]
