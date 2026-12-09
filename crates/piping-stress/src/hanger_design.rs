@@ -226,8 +226,11 @@ pub fn design_spring_hangers(
             choose_spring(&catalog, hot_load_kn, primary_travel_m, max_variability)
         {
             if let Some(node_mut) = updated_network.nodes.iter_mut().find(|n| n.id == nid) {
+                // The preset makes the re-solved model carry the sized loads: the cold load
+                // at the installed position and about the hot load after the travel.
                 node_mut.support = SupportKind::Spring {
                     rate_kn_m: sel.size.rate_kn_m,
+                    cold_load_kn: Some(sel.loads.cold_load_kn),
                 };
             }
             for w in &sel.warnings {
@@ -365,7 +368,7 @@ mod tests {
                     name: Some("RISER_TOP_HGR".into()),
                     position: [0.0, 0.0, riser_height_m],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
-                    support: SupportKind::Spring { rate_kn_m: 100.0 },
+                    support: SupportKind::Spring { rate_kn_m: 100.0, cold_load_kn: None },
                     imposed_displacement_m: None,
                     external_load_kn: None,
                 },
@@ -374,7 +377,7 @@ mod tests {
                     name: Some("HORIZ_HGR".into()),
                     position: [6.0, 0.0, riser_height_m],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
-                    support: SupportKind::Spring { rate_kn_m: 100.0 },
+                    support: SupportKind::Spring { rate_kn_m: 100.0, cold_load_kn: None },
                     imposed_displacement_m: None,
                     external_load_kn: None,
                 },
@@ -443,7 +446,8 @@ mod tests {
             assert_eq!(
                 updated_node.support,
                 SupportKind::Spring {
-                    rate_kn_m: sel.size.rate_kn_m
+                    rate_kn_m: sel.size.rate_kn_m,
+                    cold_load_kn: Some(sel.loads.cold_load_kn),
                 }
             );
         }
@@ -466,5 +470,135 @@ mod tests {
             "expected constant-force recommendation warning: {:?}",
             design.warnings
         );
+    }
+}
+
+#[cfg(test)]
+mod preload_tests {
+    use super::*;
+    use crate::springs::MAX_VARIABILITY;
+    use crate::solve_stress;
+    use piping_ir::{EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, PipingEdge, PipingNode};
+
+    fn node(id: NodeId, position: [f64; 3], support: SupportKind) -> PipingNode {
+        PipingNode {
+            id,
+            name: None,
+            position,
+            hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+            support,
+            imposed_displacement_m: None,
+            external_load_kn: None,
+        }
+    }
+
+    fn network(nodes: Vec<PipingNode>, temperature_c: f64) -> PipingNetwork {
+        let mut materials = BTreeMap::new();
+        materials.insert("a106".into(), MaterialSpec::a106_gr_b());
+        let edges = nodes
+            .windows(2)
+            .enumerate()
+            .map(|(i, w)| PipingEdge {
+                id: i + 1,
+                name: None,
+                from: w[0].id,
+                to: w[1].id,
+                kind: EdgeKind::Pipe {
+                    dn: 200,
+                    schedule: "40".into(),
+                    roughness_m: 4.5e-5,
+                    minor_loss_k: 0.0,
+                    bend_radius_m: None,
+                    insulation_thickness_m: 0.05,
+                    insulation_density_kg_m3: 120.0,
+                },
+                material: "a106".into(),
+            })
+            .collect();
+        PipingNetwork {
+            version: 1,
+            name: "spring-preload".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials,
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot".into(),
+                temperature_c,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes,
+            edges,
+            obstacles: vec![],
+        }
+    }
+
+    fn spring_fz(res: &crate::StressResult, nid: NodeId) -> (f64, f64) {
+        let r = res.reactions.iter().find(|r| r.node_id == nid).expect("spring reaction");
+        (r.sus_force_kn[2], r.ope_force_kn[2])
+    }
+
+    /// A sized spring re-solved in the model must carry the load it was sized for, not the
+    /// few percent its stiffness alone picks up from the sag.
+    #[test]
+    fn sized_spring_on_horizontal_span_carries_its_hot_load_after_resolve() {
+        let net = network(
+            vec![
+                node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                node(2, [6.0, 0.0, 0.0], SupportKind::Spring { rate_kn_m: 100.0, cold_load_kn: None }),
+                node(3, [12.0, 0.0, 0.0], SupportKind::Anchor),
+            ],
+            200.0,
+        );
+        let opts = StressOptions::default();
+        let design = design_spring_hangers(&net, &[], &opts, MAX_VARIABILITY).expect("design");
+        let h = &design.hangers[0];
+        assert_eq!(h.recommended_kind, HangerKind::Spring);
+        let hot = h.row.hot_load_kn;
+        let cold = h.row.cold_load_kn;
+        assert!(hot > 2.0, "hot load {hot}");
+        // Straight anchored line: no vertical travel, so cold = hot.
+        assert!((cold - hot).abs() < 0.01 * hot, "cold {cold} hot {hot}");
+
+        let res = solve_stress(&design.updated_network, &opts).expect("re-solve");
+        let (sus, ope) = spring_fz(&res, 2);
+        assert!((sus - cold).abs() < 0.02 * cold, "SUS spring force {sus} kN vs cold load {cold} kN");
+        assert!((ope - hot).abs() < 0.02 * hot, "OPE spring force {ope} kN vs hot load {hot} kN");
+    }
+
+    /// With vertical travel the cold load differs from the hot load by k·travel; the re-solved
+    /// model must reproduce both ends: the cold load in SUS and the hot load in OPE, up to the
+    /// spring's own stiffness against the rest of the system.
+    #[test]
+    fn sized_spring_with_travel_carries_cold_load_in_sus_and_hot_load_in_ope() {
+        let net = network(
+            vec![
+                node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                node(2, [0.0, 0.0, 6.0], SupportKind::Spring { rate_kn_m: 100.0, cold_load_kn: None }),
+                node(3, [6.0, 0.0, 6.0], SupportKind::Spring { rate_kn_m: 100.0, cold_load_kn: None }),
+                node(4, [12.0, 0.0, 6.0], SupportKind::Anchor),
+            ],
+            250.0,
+        );
+        let opts = StressOptions::default();
+        let design = design_spring_hangers(&net, &[], &opts, MAX_VARIABILITY).expect("design");
+        let res = solve_stress(&design.updated_network, &opts).expect("re-solve");
+        for h in &design.hangers {
+            assert_eq!(h.recommended_kind, HangerKind::Spring);
+            let (hot, cold) = (h.row.hot_load_kn, h.row.cold_load_kn);
+            assert!(cold > hot, "upward travel must give cold > hot ({cold} vs {hot})");
+            let (sus, ope) = spring_fz(&res, h.node_id);
+            assert!(
+                (sus - cold).abs() < 0.03 * cold,
+                "node {}: SUS spring force {sus:.3} kN vs cold load {cold:.3} kN",
+                h.node_id
+            );
+            assert!(
+                (ope - hot).abs() < 0.03 * hot,
+                "node {}: OPE spring force {ope:.3} kN vs hot load {hot:.3} kN",
+                h.node_id
+            );
+        }
     }
 }

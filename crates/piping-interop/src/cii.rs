@@ -1083,6 +1083,7 @@ fn combine_parts(
             .sum();
         return SupportKind::Spring {
             rate_kn_m: total_rate,
+            cold_load_kn: None,
         };
     }
 
@@ -3002,7 +3003,7 @@ mod tests {
         // Spring hanger at 40: 2 * (50 / 1.7512 * 0.17512683) ~= 10 kN/m
         assert!(matches!(
             res.network.node(40).unwrap().support,
-            SupportKind::Spring { rate_kn_m } if (rate_kn_m - 10.0).abs() < 0.05
+            SupportKind::Spring { rate_kn_m, .. } if (rate_kn_m - 10.0).abs() < 0.05
         ));
         // CNODE joined 110 into 50
         assert!(res.network.node(110).is_none());

@@ -892,7 +892,7 @@ mod tests {
                     name: None,
                     position: [18.0, 3.535_533_9, 9.535_533_9],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.02 },
-                    support: SupportKind::Spring { rate_kn_m: 150.0 },
+                    support: SupportKind::Spring { rate_kn_m: 150.0, cold_load_kn: None },
                     imposed_displacement_m: None,
                     external_load_kn: None,
                 },

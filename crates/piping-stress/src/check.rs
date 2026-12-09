@@ -371,8 +371,10 @@ fn evaluate_compiled_results(
 
     // Aggregate support reactions mapped to original pipe nodes, scaling thermal range by
     // (1 - 2/3 * C) * (Em / Ea) per ASME B31.3 §319.5.1.
-    let sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
-    let ope_rxn_map = aggregate_reactions(&ope_results.reactions, &compiled.ground_to_pipe);
+    let mut sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
+    let mut ope_rxn_map = aggregate_reactions(&ope_results.reactions, &compiled.ground_to_pipe);
+    compiled.add_spring_preloads(&mut sus_rxn_map);
+    compiled.add_spring_preloads(&mut ope_rxn_map);
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
     let hot_cs_scale = 1.0 - (2.0 / 3.0) * cold_spring;
 

@@ -11,7 +11,7 @@ None known: every entry found by the audit has been fixed with a regression test
 ## Results that are wrong but not reported as a pass
 
 - Support contact: a friction rest can cycle between stuck-closed and lifted in the fixed-point contact iteration (seen at the tee rests of manifold router designs). It is now reported as not converged, so those designs come out infeasible; resolving it needs a better contact algorithm (active set with an exact Coulomb projection, or incremental loading).
-- Spring hangers carry no cold preload: after re-solving, they hold 5–8 % of the load they were sized for.
+- Spring hanger preset in the web editor: `design_spring_hangers` now writes the preset (`cold_load_kn`) into the sized model and the solver applies it, but `web/src/types.ts` and `web/src/engine.ts` keep only `rate_kn_m` when they read and write a spring, so a sized model that goes through the web editor is re-solved without preset and its springs again hold only what their stiffness picks up.
 - Multiple operating conditions: there is no OPE_i − OPE_j range; reactions of non-governing conditions are lost; `evaluate_coupled` writes one hydraulic/thermal solution into every condition.
 - ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
 - B31.4 restrained lines omit torsion; B31.8 §833.8(b) does not separate cold and hot T.

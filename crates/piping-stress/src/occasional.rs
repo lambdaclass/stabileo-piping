@@ -297,8 +297,10 @@ pub(crate) fn occasional_solutions(
 /// runs) whose reaction reverses under SUS ± OCC or OPE ± OCC: the support lifts off, so the
 /// linear occasional solve, which holds it bilaterally, is not valid there.
 pub(crate) fn lifted_rests(_net: &PipingNetwork, sol: &OccasionalSolutions) -> Vec<NodeId> {
-    let sus = aggregate_reactions(&sol.sus.reactions, &sol.compiled.ground_to_pipe);
-    let ope = aggregate_reactions(&sol.ope.reactions, &sol.compiled.ground_to_pipe);
+    let mut sus = aggregate_reactions(&sol.sus.reactions, &sol.compiled.ground_to_pipe);
+    let mut ope = aggregate_reactions(&sol.ope.reactions, &sol.compiled.ground_to_pipe);
+    sol.compiled.add_spring_preloads(&mut sus);
+    sol.compiled.add_spring_preloads(&mut ope);
     let occ = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
     sol.compiled
         .vertical_bearings
@@ -1445,7 +1447,8 @@ pub fn solve_hydrotest(
         });
     }
 
-    let rxn_map = aggregate_reactions(&hydro_results.reactions, &compiled.ground_to_pipe);
+    let mut rxn_map = aggregate_reactions(&hydro_results.reactions, &compiled.ground_to_pipe);
+    compiled.add_spring_preloads(&mut rxn_map);
     let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
     for &node_id in compiled.node_modulus_ratio.keys() {
         let (force_kn, moment_knm) = rxn_map
@@ -1719,7 +1722,8 @@ fn evaluate_occasional_with_sus(
         });
     }
 
-    let sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
+    let mut sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
+    compiled.add_spring_preloads(&mut sus_rxn_map);
     let occ_rxn_map = aggregate_reactions(&occ_results.reactions, &compiled.ground_to_pipe);
 
     let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());

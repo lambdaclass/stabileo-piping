@@ -105,6 +105,10 @@ pub(crate) struct CompiledModel {
     /// Pipe nodes that sit on a one-way vertical bearing (rests, and guides and line stops on
     /// non-vertical runs): they carry weight downward and lift off if the reaction reverses.
     pub vertical_bearings: Vec<NodeId>,
+    /// Preset (cold) load of each preloaded spring hanger, kN upward on the pipe. It is applied
+    /// as a nodal load in both `sus_input` and `ope_input`, so it is missing from the engine's
+    /// reactions and must be added to the reported vertical support force at that node.
+    pub spring_preloads: BTreeMap<NodeId, f64>,
 }
 
 struct EdgeResolved<'a> {
@@ -857,6 +861,7 @@ pub(crate) fn compile_network(
     let mut next_support_id: usize = 1;
     let mut next_gap_id: usize = 1;
     let mut vertical_bearings: Vec<NodeId> = Vec::new();
+    let mut spring_preloads: BTreeMap<NodeId, f64> = BTreeMap::new();
 
     for (&nid, &n) in &node_map {
         if trimmed_corners.contains(&nid) {
@@ -882,13 +887,36 @@ pub(crate) fn compile_network(
                 sus_supports.insert(sid.to_string(), base.clone());
                 ope_supports.insert(sid.to_string(), with_imposed_disp(base, imposed));
             }
-            SupportKind::Spring { rate_kn_m } => {
+            SupportKind::Spring {
+                rate_kn_m,
+                cold_load_kn,
+            } => {
                 let sid = next_support_id;
                 next_support_id += 1;
                 let mut sup = plain_support(nid, [false; 6]);
                 sup.kz = Some(rate_kn_m.max(1e-6));
                 sus_supports.insert(sid.to_string(), sup.clone());
                 ope_supports.insert(sid.to_string(), sup);
+                // Preset: the hanger pushes the pipe up with its cold load at the modelled
+                // (installed) position, and the stiffness above takes `-k·uz` off it, so the
+                // hanger force is `cold_load_kn - k·uz` in every case solved on this model.
+                // The engine reports only the stiffness part as a reaction; the preset is added
+                // back to the reported support force from `spring_preloads`.
+                if let Some(preset) = cold_load_kn.filter(|c| c.is_finite() && *c != 0.0) {
+                    let nload = SolverLoad3D::Nodal(SolverNodalLoad3D {
+                        node_id: nid,
+                        fx: 0.0,
+                        fy: 0.0,
+                        fz: preset,
+                        mx: 0.0,
+                        my: 0.0,
+                        mz: 0.0,
+                        bw: None,
+                    });
+                    sus_loads.push(nload.clone());
+                    ope_loads.push(nload);
+                    spring_preloads.insert(nid, preset);
+                }
             }
             SupportKind::Flexible {
                 k_trans_kn_m,
@@ -1223,7 +1251,19 @@ pub(crate) fn compile_network(
         warnings,
         plan_offset: offset,
         vertical_bearings,
+        spring_preloads,
     })
+}
+
+impl CompiledModel {
+    /// Adds each spring hanger's preset load to the vertical force of an aggregated
+    /// `node -> (force, moment)` reaction map of a case solved with the preset applied
+    /// (SUS, OPE, hydrotest). Pure occasional cases, which carry no preset, must not use it.
+    pub(crate) fn add_spring_preloads(&self, map: &mut BTreeMap<NodeId, ([f64; 3], [f64; 3])>) {
+        for (&nid, &preset) in &self.spring_preloads {
+            map.entry(nid).or_insert(([0.0; 3], [0.0; 3])).0[2] += preset;
+        }
+    }
 }
 
 /// Inserts zero-length rotational flexibility connectors for ASME B31J branch connections:

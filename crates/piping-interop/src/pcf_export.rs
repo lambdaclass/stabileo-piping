@@ -752,7 +752,7 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                 writeln!(out, "    NAME LINE-STOP-{}", node.id).unwrap();
                 writeln!(out, "    SKEY STOP").unwrap();
             }
-            SupportKind::Spring { rate_kn_m } => {
+            SupportKind::Spring { rate_kn_m, .. } => {
                 writeln!(out, "    NAME SPRG-{}", node.id).unwrap();
                 writeln!(out, "    SKEY SPRG").unwrap();
                 if *rate_kn_m > 0.0 {
@@ -867,7 +867,7 @@ mod tests {
                     name: Some("SPR-4".to_string()),
                     position: [12.0, 0.0, 6.0],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
-                    support: SupportKind::Spring { rate_kn_m: 125.0 },
+                    support: SupportKind::Spring { rate_kn_m: 125.0, cold_load_kn: None },
                     imposed_displacement_m: None,
                     external_load_kn: None,
                 },
@@ -1184,7 +1184,7 @@ mod tests {
             .nodes
             .iter()
             .filter(|n| {
-                matches!(n.support, SupportKind::Spring { rate_kn_m } if (rate_kn_m - 125.0).abs() < 1e-3)
+                matches!(n.support, SupportKind::Spring { rate_kn_m, .. } if (rate_kn_m - 125.0).abs() < 1e-3)
             })
             .count();
         assert_eq!(n_anch, 2);

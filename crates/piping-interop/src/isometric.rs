@@ -534,7 +534,7 @@ fn support_label_and_detail(support: &SupportKind) -> Option<(&'static str, Stri
             }
             Some(("Line Stop", parts.join(" · "), "lineStop"))
         }
-        SupportKind::Spring { rate_kn_m } => Some((
+        SupportKind::Spring { rate_kn_m, .. } => Some((
             "Spring Hanger",
             format!("k = {:.1} kN/m", rate_kn_m),
             "spring",
@@ -1905,7 +1905,7 @@ mod tests {
                     name: None,
                     position: [7.5, 0.0, 5.25],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
-                    support: SupportKind::Spring { rate_kn_m: 180.0 },
+                    support: SupportKind::Spring { rate_kn_m: 180.0, cold_load_kn: None },
                     imposed_displacement_m: None,
                     external_load_kn: None,
                 },

@@ -550,7 +550,7 @@ mod tests {
     fn flexible_and_spring_supports_may_be_downgraded_to_a_guide() {
         for kind in [
             SupportKind::Flexible { k_trans_kn_m: [10.0, 10.0, 10.0], k_rot_knm_rad: [0.0; 3] },
-            SupportKind::Spring { rate_kn_m: 50.0 },
+            SupportKind::Spring { rate_kn_m: 50.0, cold_load_kn: None },
         ] {
             let moves = prune_moves(&kind);
             assert!(moves.iter().any(|m| matches!(m, SupportKind::Guide { .. })), "{kind:?}: {moves:?}");

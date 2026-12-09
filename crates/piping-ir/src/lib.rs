@@ -15,6 +15,18 @@ mod tests {
     use super::*;
     use std::collections::BTreeMap;
 
+    /// Spring JSON written before the preset field existed still loads, as a bare stiffness,
+    /// and a spring without a preset serializes as before.
+    #[test]
+    fn spring_without_cold_load_keeps_loading_and_round_trips() {
+        let old: SupportKind = serde_json::from_str(r#"{"kind":"spring","rate_kn_m":120.0}"#).unwrap();
+        assert_eq!(old, SupportKind::Spring { rate_kn_m: 120.0, cold_load_kn: None });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"kind":"spring","rate_kn_m":120.0}"#);
+        let preset = SupportKind::Spring { rate_kn_m: 120.0, cold_load_kn: Some(5.5) };
+        let back: SupportKind = serde_json::from_str(&serde_json::to_string(&preset).unwrap()).unwrap();
+        assert_eq!(back, preset);
+    }
+
     #[test]
     fn lookup_standard_dn200_sch40_matches_asme_b36_10m() {
         let p = lookup_pipe(200, "40").expect("DN200 Sch 40 must exist");

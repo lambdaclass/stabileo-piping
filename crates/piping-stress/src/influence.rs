@@ -234,7 +234,9 @@ pub fn sustained_influence(
         let coefficients = unit_u.iter().map(|u| u.get(&node.id).copied().unwrap_or(0.0)).collect();
         vertical.push((node.id, Affine { base: b, coefficients }));
     }
-    let total_load_kn = base.reactions.iter().map(|r| r.fz).sum::<f64>();
+    // Preloaded spring hangers carry their preset on top of the engine's reaction.
+    let total_load_kn = base.reactions.iter().map(|r| r.fz).sum::<f64>()
+        + compiled.spring_preloads.values().sum::<f64>();
     Ok(SustainedInfluence { candidates: candidates.to_vec(), ends, vertical_displacements_m: vertical, total_load_kn })
 }
 

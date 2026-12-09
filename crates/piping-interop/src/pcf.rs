@@ -513,7 +513,10 @@ impl InternalRestraint {
                 clearance_m,
                 friction,
             },
-            InternalRestraint::Spring { rate_kn_m } => SupportKind::Spring { rate_kn_m },
+            InternalRestraint::Spring { rate_kn_m } => SupportKind::Spring {
+                rate_kn_m,
+                cold_load_kn: None,
+            },
             InternalRestraint::Custom(dofs) => SupportKind::Flexible {
                 k_trans_kn_m: [
                     if dofs[0] { RIGID_STIFFNESS_KN_M } else { 0.0 },
@@ -2466,7 +2469,7 @@ PIPE
             .network
             .nodes
             .iter()
-            .any(|n| matches!(n.support, SupportKind::Spring { rate_kn_m } if (rate_kn_m - 250.0).abs() < 1e-6)));
+            .any(|n| matches!(n.support, SupportKind::Spring { rate_kn_m, .. } if (rate_kn_m - 250.0).abs() < 1e-6)));
         assert!(res
             .network
             .nodes

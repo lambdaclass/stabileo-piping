@@ -77,8 +77,22 @@ pub enum SupportKind {
         #[serde(default)]
         friction: f64,
     },
+    /// Variable spring hanger acting on the vertical (Z) degree of freedom.
+    ///
+    /// The force it exerts upward on the pipe is `cold_load_kn - rate_kn_m * uz`, where `uz`
+    /// is the vertical displacement (positive upward, m) from the modelled geometry, which is
+    /// taken as the installed (cold) position. A spring sized for a hot load `H` with
+    /// installed-to-operating travel `Δ` (positive upward) has `cold_load_kn = H + rate_kn_m·Δ`
+    /// (MSS SP-58 sign convention, see `piping_stress::springs::size_spring`), so it carries
+    /// the cold load at the installed position and about `H` once it has moved `Δ`.
+    ///
+    /// Without `cold_load_kn` (JSON written before the field existed, or a spring not yet
+    /// sized) the hanger is a bare stiffness with no preset: it only picks up `-rate·uz`.
     Spring {
         rate_kn_m: f64,
+        /// Preset (installation, cold) load, kN, positive when the hanger pushes the pipe up.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cold_load_kn: Option<f64>,
     },
     Flexible {
         k_trans_kn_m: [f64; 3],
