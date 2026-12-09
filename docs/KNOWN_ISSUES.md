@@ -1,12 +1,24 @@
 # Known issues
 
-Last updated: 2026-12-09, after the ASME B31.3-2022 §302.3 / Table A-1M audit.
+Last updated: 2026-12-09, after the ASME B31.3-2022 audits of §302.3 / Table A-1M and of pressure design and flexibility (§304, §319).
 
-These defects were found by an independent audit and then reproduced one by one against the code (most of them through `piping-cli`). Until each one is fixed, **a `passed: true`, `PASS` or `certified: true` from the affected paths must not be trusted**. Each fix lands with a regression test that fails before it, and the entry is then removed from this list.
+This file records reproduced defects and limits identified by the audits. Treat pass and certification results as valid only within the checks and assumptions used to produce them.
 
 ## Verdicts that can claim a pass that is not there
 
-None known: every entry found by the audit has been fixed with a regression test.
+- B31.3 §319.3.6 and §319.4.4. Branch or reducer geometry beyond the B31J correlation limits triggers a warning and leaves the affected SIFs at unity. A passing stress result needs a verified SIF for that fitting.
+- B31.3 §319.4.4(a) and §319.2.2(b)(4). The flexibility solver uses each material's reference modulus at 21 °C. When differences in operating moduli significantly redistribute stresses, the Code calls for a solve with segment operating moduli and per-segment rescaling to the reference modulus. The solver has no such mode.
+- B31.3 §319.2.3(b). Ranges between operating conditions subtract each condition's held sustained solution. If supports open or close between conditions, the displacement range needs the difference of the full states, including the change in sustained load distribution.
+
+## B31.3 design checks that require separate input or analysis
+
+- §304.1.1–§304.1.2. Pressure design takes the aggregate allowance `c` and the purchase specification's mill under-tolerance as inputs. Include thread or groove depth, erosion, corrosion, and the 0.5 mm allowance where the machined cut tolerance is unspecified. The straight-pipe check uses the OD method in eq. (3a). Eq. (3b) would require the maximum permitted bore. Thick-wall `Y` and the special analysis at `t ≥ D/6` or `P/(SE) > 0.385` are outside the thin-wall check. The stress solver defaults to `Y = 0.4` for custom materials and accepts an explicit override. Surge ratings for custom materials assume the ferritic row.
+- §304.1.2. The network wall check uses each condition's pressure and metal temperature or the supplied per-edge overrides. The caller must include the design pressure and temperature combinations in those inputs.
+- §304.1.3 and §304.2.4. External-pressure wall and stiffening checks require ASME BPVC VIII-1 UG-28 through UG-30, including the B31.3 stress exception for `D/t < 10`. Negative gauge pressure leaves the internal wall check unverified. External pressure above atmosphere needs separate input and analysis.
+- §304.2.1–§304.2.3. The stress model checks a single uniform wall at the governing bend intrados. It has no finished-wall measurements by station, bend thinning profile, manufactured elbow qualification, or miter pressure design per eqs. (4a)–(5). The surge rating applies the straight-pipe equation with a configurable quality factor `E` and assumes `W = 1`.
+- §319.3.1–§319.3.2. Table C-1M has no exact expansion row for A335 P5 (5Cr–½Mo) or P91 (9Cr–1Mo–V). The catalog uses the 5Cr–1Mo and 9Cr–1Mo rows respectively. Table C-6M divides carbon steels at 0.30% carbon and the catalog assumes the higher-carbon row for A106 Gr C. Check these selections against authoritative material or heat data. Expansion outside the C-1M grid uses the nearest endpoint's mean coefficient, and the permissive modulus lookup clamps outside C-6M. Custom grades rely on user-supplied constant properties.
+- §319.3.6 and §319.4.4. Verify B31J factors against the applicable edition. The bend compiler supplies a unit torsional SIF, applies legacy B31J-2017 bend and pressure-stiffening correlations, and has no miter element that consumes the standalone miter factors. Where a range spans two pressures it uses the larger factor in each direction.
+- §319.4.1. The solver always performs formal analysis. The empirical eq. (16) screen and the two service-history and comparison exemptions are not implemented.
 
 ## Results that are wrong but not reported as a pass
 
