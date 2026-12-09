@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { formatLoadComponents } from "./types.ts";
 import type {
   EdgeHydraulicResult,
   ElementStressResult,
@@ -107,6 +108,7 @@ const COLOR_COLLISION = 0xdc2626;
 const COLOR_SELECTION_EMISSIVE = 0xf59e0b;
 const COLOR_SELECTION_EDGE = 0xf59e0b;
 const COLOR_FLOW_ARROW = 0x0f172a;
+const COLOR_POINT_LOAD = 0x9f2f39;
 
 /** ASME B36.10M / B36.19M DN (mm) to outside diameter (m). */
 const ASME_DN_OD_M: Record<number, number> = {
@@ -254,8 +256,8 @@ function createBackdropTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d");
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    grad.addColorStop(0, "#ffffff");
-    grad.addColorStop(1, "#d3dbe3");
+    grad.addColorStop(0, "#fafcfe");
+    grad.addColorStop(1, "#e5edf5");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -306,7 +308,7 @@ interface ElbowSpec {
 
 interface LabelEntry {
   anchor: THREE.Vector3;
-  el: HTMLDivElement;
+  el: HTMLButtonElement;
   key: string;
   priority: number;
   showByDefault: boolean;
@@ -384,6 +386,7 @@ export class PipingViewer3D {
   private colorMode: ViewColorMode = "stress";
   private selection: SelectionTarget = null;
   private headRange: [number, number] = [0, 100];
+  private renderedBends = 0;
 
   // Tracked materials for instant color-mode & selection updates without rebuilding geometry
   private edgePrimaryMaterials = new Map<number, THREE.MeshStandardMaterial[]>();
@@ -394,7 +397,7 @@ export class PipingViewer3D {
 
   // Scene bounds
   private boundsCenter = new THREE.Vector3(0, 0, 0);
-  private readonly modelBounds = new THREE.Box3();
+  private modelPoints: THREE.Vector3[] = [];
   private boundsDiag = 20;
   private boundsMinZ = 0;
   private boundsSpanXY = 20;
@@ -447,7 +450,7 @@ export class PipingViewer3D {
     // Z-up perspective camera
     this.viewWidth = Math.max(1, stage.clientWidth || 800);
     this.viewHeight = Math.max(1, stage.clientHeight || 600);
-    this.camera = new THREE.PerspectiveCamera(40, this.viewWidth / this.viewHeight, 0.05, 5000);
+    this.camera = new THREE.PerspectiveCamera(24, this.viewWidth / this.viewHeight, 0.05, 5000);
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(16, -18, 13);
 
@@ -556,7 +559,7 @@ export class PipingViewer3D {
     this.headRange = this.computeHeadRange(bundle);
     this.computeBounds(bundle);
     this.rebuildScene();
-    this.modelBounds.setFromObject(this.modelGroup);
+    this.modelPoints = this.getModelFitPoints();
     this.hoveredKey = null;
     this.hideTooltip();
 
@@ -610,6 +613,10 @@ export class PipingViewer3D {
         Math.max(this.visualPipeRadius(edge.kind.dn) * 3, this.boundsDiag * 0.04),
       );
     }
+  }
+
+  public get bendCount(): number {
+    return this.renderedBends;
   }
 
   public getHeadRange(): [number, number] {
@@ -809,26 +816,41 @@ export class PipingViewer3D {
     this.controls.maxDistance = Math.max(this.boundsDiag * 12, 600);
   }
 
-  private computeFitDistance(box: THREE.Box3, target: THREE.Vector3, dir: THREE.Vector3): number {
-    const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
-    const vTan = Math.tan(halfFovRad) * 0.83;
-    const hTan = vTan * this.camera.aspect;
-    const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
-    const up = new THREE.Vector3().crossVectors(dir, right);
-    const corner = new THREE.Vector3();
-    let distance = this.controls.minDistance;
+  private getModelFitPoints(): THREE.Vector3[] {
+    this.modelGroup.updateMatrixWorld(true);
+    const points: THREE.Vector3[] = [];
+    this.modelGroup.traverse((part) => {
+      if (!(part instanceof THREE.Mesh)) return;
+      part.geometry.computeBoundingBox();
+      const box = part.geometry.boundingBox;
+      if (box && !box.isEmpty()) points.push(...this.boxCorners(box).map((point) => point.applyMatrix4(part.matrixWorld)));
+    });
+    return points;
+  }
+
+  private boxCorners(box: THREE.Box3): THREE.Vector3[] {
+    const corners: THREE.Vector3[] = [];
     for (const x of [box.min.x, box.max.x]) {
       for (const y of [box.min.y, box.max.y]) {
-        for (const z of [box.min.z, box.max.z]) {
-          corner.set(x, y, z).sub(target);
-          const depth = corner.dot(dir);
-          distance = Math.max(distance,
-            depth + Math.abs(corner.dot(right)) / hTan,
-            depth + Math.abs(corner.dot(up)) / vTan,
-            depth + this.camera.near * 2,
-          );
-        }
+        for (const z of [box.min.z, box.max.z]) corners.push(new THREE.Vector3(x, y, z));
       }
+    }
+    return corners;
+  }
+
+  private computeFitDistance(points: readonly THREE.Vector3[], target: THREE.Vector3, dir: THREE.Vector3): number {
+    const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
+    const vTan = Math.tan(halfFovRad) * (this.viewWidth < 600 ? 0.66 : 0.77);
+    const hTan = Math.tan(halfFovRad) * this.camera.aspect * 0.88;
+    const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
+    const up = new THREE.Vector3().crossVectors(dir, right);
+    const offset = new THREE.Vector3();
+    let distance = this.controls.minDistance;
+    for (const point of points) {
+      offset.copy(point).sub(target);
+      const depth = offset.dot(dir);
+      distance = Math.max(distance, depth + Math.abs(offset.dot(right)) / hTan,
+        depth + Math.abs(offset.dot(up)) / vTan, depth + this.camera.near * 2);
     }
     return distance;
   }
@@ -840,7 +862,8 @@ export class PipingViewer3D {
 
   private focusPoints(points: THREE.Vector3[], padding: number): void {
     this.framingPreset = null;
-    this.frameBounds(new THREE.Box3().setFromPoints(points).expandByScalar(padding), this.currentViewDirection(), true);
+    const bounds = new THREE.Box3().setFromPoints(points).expandByScalar(padding);
+    this.framePoints(this.boxCorners(bounds), this.currentViewDirection(), true);
   }
 
   private applyCameraPreset(preset: CameraPreset, animate: boolean): void {
@@ -867,15 +890,21 @@ export class PipingViewer3D {
         break;
     }
 
-    const bounds = this.modelBounds.isEmpty()
-      ? new THREE.Box3().setFromCenterAndSize(this.boundsCenter, new THREE.Vector3(12, 12, 12))
-      : this.modelBounds;
-    this.frameBounds(bounds, dir, animate);
+    const points = this.modelPoints.length ? this.modelPoints
+      : this.boxCorners(new THREE.Box3().setFromCenterAndSize(this.boundsCenter, new THREE.Vector3(12, 12, 12)));
+    this.framePoints(points, dir, animate);
   }
 
-  private frameBounds(bounds: THREE.Box3, dir: THREE.Vector3, animate: boolean): void {
-    const target = bounds.getCenter(new THREE.Vector3());
-    const desiredPos = target.clone().addScaledVector(dir, this.computeFitDistance(bounds, target, dir));
+  private framePoints(points: THREE.Vector3[], dir: THREE.Vector3, animate: boolean): void {
+    // Center in camera space so empty corners of a world-space box do not drive framing.
+    const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
+    const up = new THREE.Vector3().crossVectors(dir, right);
+    const projected = new THREE.Box3();
+    const coords = new THREE.Vector3();
+    for (const point of points) projected.expandByPoint(coords.set(point.dot(right), point.dot(up), point.dot(dir)));
+    projected.getCenter(coords);
+    const target = right.multiplyScalar(coords.x).addScaledVector(up, coords.y).addScaledVector(dir, coords.z);
+    const desiredPos = target.clone().addScaledVector(dir, this.computeFitDistance(points, target, dir));
 
     if (!animate) {
       this.cameraAnim = null;
@@ -902,9 +931,7 @@ export class PipingViewer3D {
   // ---------------------------------------------------------------------------
 
   private visualPipeRadius(dn: number): number {
-    const od = getPipeOdM(dn);
-    const minVisualRadius = Math.max(0.035, this.boundsDiag * 0.0045);
-    return Math.max(od * 0.5, minVisualRadius);
+    return getPipeOdM(dn) * 0.5;
   }
 
   private getEdgeColorHex(edge: PipingEdge): number {
@@ -916,8 +943,9 @@ export class PipingViewer3D {
     if (!this.lookup) return COLOR_STEEL_PIPE;
 
     if (this.colorMode === "stress") {
-      const s = this.lookup.stress.get(edge.id);
-      return new THREE.Color(stressRatioColor(s?.governingRatio ?? 0)).getHex();
+      const ratio = this.lookup.stress.get(edge.id)?.governingRatio;
+      return ratio === undefined || !Number.isFinite(ratio) ? COLOR_STEEL_PIPE
+        : new THREE.Color(stressRatioColor(ratio)).getHex();
     }
     if (this.colorMode === "velocity") {
       const h = this.lookup.hydEdges.get(edge.id);
@@ -969,6 +997,7 @@ export class PipingViewer3D {
     this.highlightedMaterials = [];
     this.highlightedObstacle = null;
     this.clearLabels();
+    this.renderedBends = 0;
 
     if (!this.bundle || !this.lookup) return;
     const { network } = this.bundle;
@@ -1222,11 +1251,14 @@ export class PipingViewer3D {
       }
     }
 
+    this.renderedBends = elbowByNode.size;
     // 2. Build smooth curved 3D elbows (split into 2 half-arcs so each half maps to its edge)
     for (const elbow of elbowByNode.values()) {
       this.buildSmoothElbow(elbow, weldMat);
     }
 
+    const loads = new Map<number, { text: string; anchor: THREE.Vector3 }>();
+    const loadMaterial = new THREE.MeshBasicMaterial({ color: COLOR_POINT_LOAD });
     // 3. Build nodes (junctions, vessels/reservoirs, and 3D supports)
     for (const node of network.nodes) {
       const edgesAtNode = incident.get(node.id) ?? [];
@@ -1256,6 +1288,11 @@ export class PipingViewer3D {
 
       const pNode = vec3ToThree(node.position);
       const supportAnchor = elbow ? elbow.midpoint : pNode;
+      const components = formatLoadComponents(node.externalLoadKn);
+      if (components.length && node.externalLoadKn) {
+        const anchor = this.buildPointLoad(node.externalLoadKn, supportAnchor, maxR, loadMaterial);
+        loads.set(node.id, { text: components.join(" · "), anchor });
+      }
 
       // Watertight joint sphere for tees, miter bends, endpoints, or clickable node markers
       const needsJointSphere =
@@ -1300,7 +1337,7 @@ export class PipingViewer3D {
     }
 
     // 5. Build DOM node & pump labels
-    this.buildLabels(network.nodes, network.edges, elbowByNode);
+    this.buildLabels(network.nodes, network.edges, elbowByNode, loads);
 
     // Ensure flow arrows visibility matches current mode
     this.flowArrowsGroup.visible = this.colorMode === "velocity" || this.colorMode === "head";
@@ -1349,7 +1386,7 @@ export class PipingViewer3D {
     const mat = new THREE.LineBasicMaterial({
       vertexColors: true,
       transparent: true,
-      opacity: 0.78,
+      opacity: 0.46,
       depthWrite: false,
     });
 
@@ -2142,10 +2179,35 @@ export class PipingViewer3D {
     this.labelEntries = [];
   }
 
+  private buildPointLoad(
+    load: NonNullable<PipingNode["externalLoadKn"]>,
+    point: THREE.Vector3,
+    pipeRadius: number,
+    material: THREE.MeshBasicMaterial,
+  ): THREE.Vector3 {
+    const force = new THREE.Vector3(load[0], load[1], load[2]);
+    if (force.lengthSq() < 1e-12) return point.clone().addScaledVector(WORLD_Z, pipeRadius * 3);
+    const dir = force.normalize();
+    const length = Math.max(pipeRadius * 4, this.boundsDiag * 0.032);
+    const headLength = length * 0.3;
+    const tip = point.clone().addScaledVector(dir, -pipeRadius * 1.15);
+    const tail = tip.clone().addScaledVector(dir, -length);
+    const orientation = makeYAlignedQuaternion(dir);
+    const shaft = new THREE.Mesh(new THREE.CylinderGeometry(length * 0.025, length * 0.025, length - headLength, 8), material);
+    shaft.position.copy(tail).addScaledVector(dir, (length - headLength) / 2);
+    shaft.quaternion.copy(orientation);
+    const head = new THREE.Mesh(new THREE.ConeGeometry(length * 0.095, headLength, 12), material);
+    head.position.copy(tip).addScaledVector(dir, -headLength / 2);
+    head.quaternion.copy(orientation);
+    this.modelGroup.add(shaft, head);
+    return tail;
+  }
+
   private buildLabels(
     nodes: PipingNode[],
     edges: PipingEdge[],
     elbowByNode: Map<number, ElbowSpec>,
+    loads: Map<number, { text: string; anchor: THREE.Vector3 }>,
   ): void {
     this.clearLabels();
     if (!this.lookup) return;
@@ -2156,10 +2218,13 @@ export class PipingViewer3D {
 
     for (const node of nodes) {
       const priority = node.hydraulic.kind !== "junction" ? 3 : node.support.kind !== "free" ? 2 : 0;
-      const showByDefault = nodes.length <= 30 || priority > 0 || !!node.name?.trim() || adjacentToEquipment.has(node.id);
+      const showByDefault = nodes.length <= 30 || priority > 0 || adjacentToEquipment.has(node.id);
       const anchor = (elbowByNode.get(node.id)?.midpoint ?? vec3ToThree(node.position)).clone();
       anchor.z += this.visualPipeRadius(150) * 1.45;
-      this.addLabel(node.name?.trim() || `N${node.id}`, `node:${node.id}`, anchor, priority, showByDefault);
+      const target = { kind: "node", id: node.id } as const;
+      this.addLabel(`N${node.id}`, target, anchor, priority, showByDefault, node.name);
+      const load = loads.get(node.id);
+      if (load) this.addLabel(load.text, target, load.anchor, 3, true, undefined, true);
     }
 
     for (const edge of edges) {
@@ -2169,25 +2234,35 @@ export class PipingViewer3D {
       if (!a || !b) continue;
       const anchor = vec3ToThree(a.position).lerp(vec3ToThree(b.position), 0.5);
       anchor.z += this.visualPipeRadius(edge.kind.dn) * 2.8;
-      this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, `edge:${edge.id}`, anchor, 3, true);
+      this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, { kind: "edge", id: edge.id }, anchor, 3, true);
     }
     this.labelsDirty = true;
   }
 
-  private addLabel(text: string, key: string, anchor: THREE.Vector3, priority: number, showByDefault: boolean): void {
-    const el = document.createElement("div");
-    el.className = priority === 3 ? "viewer-label equipment" : "viewer-label";
+  private addLabel(
+    text: string,
+    target: Exclude<SelectionTarget, null>,
+    anchor: THREE.Vector3,
+    priority: number,
+    showByDefault: boolean,
+    description?: string,
+    load = false,
+  ): void {
+    const el = document.createElement("button");
+    el.type = "button";
+    el.className = load ? "viewer-label load" : priority === 3 ? "viewer-label equipment" : "viewer-label";
     el.textContent = text;
-    el.title = text;
+    el.title = description ? `${text} · ${description}` : text;
+    el.addEventListener("click", () => this.callbacks.onSelect(target));
     this.labelsOverlay.appendChild(el);
-    this.labelEntries.push({ anchor, el, key, priority, showByDefault, width: 0, height: 0 });
+    this.labelEntries.push({ anchor, el, key: `${target.kind}:${target.id}`, priority, showByDefault, width: 0, height: 0 });
   }
 
   private updateLabelsProjection(): void {
     if (!this.showLabels || !this.labelEntries.length) return;
     const selectedKey = targetKey(this.selection);
     const interactionRank = (entry: LabelEntry) => entry.key === selectedKey ? 2 : entry.key === this.hoveredKey ? 1 : 0;
-    const priority = (entry: LabelEntry) => Math.max(entry.priority, interactionRank(entry) > 0 ? 1 : 0);
+    const priority = (entry: LabelEntry) => entry.priority + interactionRank(entry) * 4;
     const ordered = [...this.labelEntries].sort((a, b) => priority(b) - priority(a) || interactionRank(b) - interactionRank(a));
     const placed: LabelRect[] = [];
     const halfW = this.viewWidth / 2;

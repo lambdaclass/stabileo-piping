@@ -37,6 +37,16 @@ export interface PipingNode {
   externalLoadKn?: [number, number, number, number, number, number];
 }
 
+export function formatLoadComponents(load: PipingNode["externalLoadKn"]): string[] {
+  const names = ["FX", "FY", "FZ", "MX", "MY", "MZ"];
+  return (load ?? []).flatMap((value, axis) => {
+    if (!Number.isFinite(value) || value === 0) return [];
+    const magnitude = Math.abs(value) < 0.01 ? value.toExponential(1)
+      : value.toLocaleString("en-US", { maximumFractionDigits: 2, useGrouping: false });
+    return [`${names[axis]} ${value > 0 ? "+" : ""}${magnitude} ${axis < 3 ? "kN" : "kN·m"}`];
+  });
+}
+
 export interface PumpCurve {
   shutoffHeadM: number;
   designFlowM3S: number;
