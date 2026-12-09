@@ -1119,7 +1119,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "optimizeSupportsExact",
-                "description": "Proven-optimal rest layout for the linear sustained case: a mixed-integer second-order cone program solved by branch and bound (Clarabel relaxations). Member forces and displacements are affine in the candidate reactions (influence coefficients from the stress engine); a rest holds u_z = 0 and only pushes up; ASME B31.3 SL ≤ maxStressRatio·Sh at every element end in every operating condition is a cone constraint; optional maxSagM bounds every vertical displacement. Minimizes rest cost. Returns the chosen rests, cost, lower bound and optimality flag, reactions, the predicted SL ratio, the layout network and its full coupled evaluation (thermal, nozzles, friction and gaps are judged there, not in the model).",
+                "description": "Proven-optimal rest layout for the linear sustained case: a mixed-integer second-order cone program solved by branch and bound (Clarabel relaxations). Member forces and displacements are affine in the candidate reactions (influence coefficients from the stress engine); a rest holds u_z = 0 and only pushes up, with big-M bounds on reactions and displacements that hold in every layout; ASME B31.3 SL ≤ maxStressRatio·Sh at every element end in every operating condition is a cone constraint; optional maxSagM bounds every vertical displacement. Minimizes rest cost. Only exact solver statuses prune or prove infeasibility: optimal is true only when the search closed and no layout solve ended AlmostSolved, AlmostPrimalInfeasible or failed (otherwise lowerBoundUsd also covers those layouts and the notes say so). Returns the chosen rests, cost, lower bound and optimality flag, reactions, the predicted SL ratio, the layout network and its full coupled evaluation (thermal, nozzles, friction and gaps are judged there, not in the model).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1128,7 +1128,7 @@ pub fn describe_tools() -> Value {
                         "constraints": constraints_schema,
                         "options": {
                             "type": "object",
-                            "description": "Optional ExactSupportOptions: candidates ([] = every free or rest node whose edges are all pipes, bend corners dropped), protectedNodes ([]), maxSagM (none), maxNodes (2000)."
+                            "description": "Optional ExactSupportOptions: candidates ([] = every free or rest node whose edges are all pipes, bend corners dropped), protectedNodes ([]), maxSagM (0.0025 m; null drops it), maxNodes (2000)."
                         }
                     },
                     "required": ["command", "network"],
