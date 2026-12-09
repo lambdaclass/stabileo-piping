@@ -331,6 +331,11 @@ fn options(contact: bool, tees: bool) -> StressOptions {
         use_nonlinear_contact: contact,
         enable_tee_fittings: tees,
         branch_specs: vec![welding(10), welding(25)],
+        // The bypass elbows are "1 - Single Flange" in CAESAR, "flanged on the end closest to
+        // the gate valve". The compiler detects the one at 605 (0.5 in of straight to the
+        // valve); the one at 620 has 5.5 in of straight to the valve, more than the 2.21 in
+        // adjacency length of the 6" STD line, and is declared here as CAESAR declares it.
+        flanged_bend_ends: BTreeMap::from([(16, 1)]),
         ..StressOptions::default()
     }
 }
@@ -569,7 +574,8 @@ const SUS_STRAIGHT: &[(&str, f64, f64, f64)] = &[
 ];
 /// CASE 4 (SUS) bend SIFs on the 8" elbows (28-29, 29-30, 33-34, 34-35).
 const SIF_8IN_ELBOW: (f64, f64) = (2.429, 2.024);
-/// CASE 4 (SUS) SIFs of the single-flanged 6" bypass elbows (603-604, 604-605).
+/// CASE 4 (SUS) SIFs of the single-flanged 6" bypass elbows (603-604, 604-605 and 618-619,
+/// 619-620).
 const SIF_6IN_FLANGED_ELBOW: (f64, f64) = (1.794, 1.495);
 /// CASE 4 (SUS) SIFs of the 8x6 welding tees at 10 and 25, on all three legs.
 const SIF_WELDING_TEE: (f64, f64) = (1.996, 2.328);
@@ -975,9 +981,9 @@ fn tutorial_a_sustained_check_envelopes_both_support_states() {
 /// The solver's own expansion check at the node 10 tee: B31J-2017 welding tee factors and
 /// a range taken against the held sustained state, against CAESAR's Appendix D tee and a range
 /// against the installed state. With CAESAR's tee SIFs on our moments, the held-state range
-/// alone gives 15 837 psi (-1.1%), so the tee factors carry the difference.
+/// alone gives 15 846 psi (-1.0%), so the tee factors carry the difference.
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: S_E at node 10 11434 psi vs 16004.9 (-29%); B31J run SIF i_o 1.000 vs Appendix D 2.328 (held-SUS range: 15837 vs 16200 with Appendix D SIFs)"]
+#[ignore = "disagrees with CAESAR II Tutorial A: S_E at node 10 11442 psi vs 16004.9 (-29%); B31J run SIF i_o 1.000 vs Appendix D 2.328 (held-SUS range: 15846 vs 16210 with Appendix D SIFs)"]
 fn tutorial_a_expansion_check_as_reported_by_the_solver() {
     let res = solve(true, true);
     // Part due to the range convention alone, with CAESAR's tee SIFs on our moments.
@@ -1035,10 +1041,13 @@ fn tutorial_a_welding_tee_sifs() {
     assert_all("welding tee SIFs", &oks);
 }
 
-/// 6" bypass elbows, flanged on the valve side. The compiler does not apply the flanged-end
-/// factor c (B31J Note (2), see KNOWN_ISSUES), so the bend is evaluated as unflanged.
+/// 6" bypass elbows, flanged on the valve side: B31J-2017 Table 1-1 Note (2) multiplies k and
+/// i by c = h^(1/6) (Figure 1-5, one end flanged). CAESAR uses the pre-B31J Table D300, whose
+/// Note (4) corrects k and i by C1 from Chart B for flanges at one or both ends (B31.3-2014);
+/// its 1.794/1.495 equal 0.9·c/h^(2/3) and 0.75·c/h^(2/3) with c = h^(1/6) to four digits.
+/// Edge 13 (bend at 605) is detected from the gate valve, edge 16 (bend at 620) is declared in
+/// `flanged_bend_ends` (see `options`).
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: 6in single-flanged elbow i_i/i_o 2.260/1.883 vs 1.794/1.495 (flanged-end factor not applied)"]
 fn tutorial_a_flanged_bypass_elbow_sifs() {
     let res = sus_model();
     let mut oks = Vec::new();

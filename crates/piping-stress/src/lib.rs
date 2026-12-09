@@ -51,6 +51,11 @@ pub struct StressOptions {
     /// Optional explicit ASME B31J branch connection declarations; undeclared tees default
     /// conservatively to `FabricatedTee` per B31J Table 1-1 Note (7).
     pub branch_specs: Vec<crate::tees::BranchSpec>,
+    /// Number of flanged or rigid ends (0, 1 or 2) of a bend, keyed by the edge that carries
+    /// `bend_radius_m`, for the ASME B31J-2017 Table 1-1 Note (2) factor `c`. Overrides the
+    /// count the compiler detects from adjacent valve and pump edges; bends not listed keep
+    /// the detected count.
+    pub flanged_bend_ends: BTreeMap<EdgeId, u8>,
     /// Rigidize `EdgeKind::Valve` and `EdgeKind::Pump` sections by `100×` in the structural
     /// stiffness matrix while retaining nominal pipe dimensions for ASME B31.3 stress checks.
     pub rigidize_valves_and_pumps: bool,
@@ -85,6 +90,7 @@ impl Default for StressOptions {
             use_nonlinear_contact: true,
             enable_tee_fittings: true,
             branch_specs: Vec::new(),
+            flanged_bend_ends: BTreeMap::new(),
             rigidize_valves_and_pumps: true,
             enable_bourdon: false,
             cold_spring_fraction: 0.0,

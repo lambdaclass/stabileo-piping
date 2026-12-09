@@ -18,10 +18,9 @@ use piping_ir::{
     PipingEdge, PipingNetwork, PipingNode, SupportKind, Vec3,
 };
 
-use crate::b31j::b31j_bend_factors;
 use crate::tees::{
-    cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions, tee_branch_fittings,
-    FittingPipe, FittingSpec, Junction, PipeLeg,
+    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
+    tee_branch_fittings, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
 use crate::StressOptions;
 
@@ -512,13 +511,38 @@ pub(crate) fn compile_network(
         }
 
         let re_in = &resolved_edges[in_idx];
-        let (k_flex, i_in, i_out) = b31j_bend_factors(
+        let rigid_ends: Vec<(NodeId, EdgeId)> = [(far_in, len1), (far_out, len2)]
+            .into_iter()
+            .filter_map(|(far, len)| {
+                rigid_at_bend_end(&resolved_edges, &node_edges, far, len - tangent, re_in.dims)
+                    .map(|rigid| (far, rigid))
+            })
+            .collect();
+        let declared = opts.flanged_bend_ends.get(&re_in.edge.id).map(|&n| n.min(2));
+        let flanged_ends = declared.unwrap_or(rigid_ends.len() as u8);
+        let (k_flex, i_in, i_out) = bend_factors(
             re_in.dims.od_m,
             re_in.dims.wall_m,
             radius,
-            re_in.pressure_pa,
+            re_in.pressure_pa / 1000.0,
             re_in.mat.e_ambient(),
-        );
+            flanged_ends,
+        )
+        .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
+        if flanged_ends > 0 {
+            let source = match declared {
+                Some(_) => "declared in flanged_bend_ends".to_string(),
+                None => rigid_ends
+                    .iter()
+                    .map(|(far, rigid)| format!("edge {rigid} at node {far}"))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+            };
+            warnings.push(format!(
+                "Bend at node {} (edge {}): treated as flanged on {} end(s) ({}); B31J-2017 Table 1-1 Note (2) factor c applied to k, i_i and i_o.",
+                corner_id, re_in.edge.id, flanged_ends, source
+            ));
+        }
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
         accepted_bend_radii[in_idx] = Some(radius);
 
@@ -1719,6 +1743,32 @@ fn compute_support_penalties(
         out.insert(start, penalty);
     }
     out
+}
+
+/// Rigid component attached to a bend end, for ASME B31J-2017 Table 1-1 Note (2): the id of
+/// the valve or pump edge that continues the bend leg in line at `far`, when the straight pipe
+/// between the tangent point and `far` (`straight_m`) is no longer than `0.1·D^1.4/T^0.4`.
+/// Note (2) says "attached" and gives no length; that one is the length within which B31J
+/// calls a rigid component adjacent to a branch connection (paragraph after Note (7)), with
+/// `D` the mean diameter and `T` the wall of the bend's pipe.
+fn rigid_at_bend_end(
+    edges: &[EdgeResolved<'_>],
+    node_edges: &BTreeMap<NodeId, Vec<usize>>,
+    far: NodeId,
+    straight_m: f64,
+    dims: PipeDimensions,
+) -> Option<EdgeId> {
+    let mean_d = dims.od_m - dims.wall_m;
+    let adjacent_m = 0.1 * mean_d.powf(1.4) / dims.wall_m.powf(0.4);
+    let at_far = node_edges.get(&far)?;
+    if straight_m.is_nan() || straight_m > adjacent_m || at_far.len() != 2 {
+        return None;
+    }
+    at_far
+        .iter()
+        .map(|&idx| &edges[idx])
+        .find(|re| re.is_rigid)
+        .map(|re| re.edge.id)
 }
 
 fn other_node(edge: &PipingEdge, node: NodeId) -> NodeId {
