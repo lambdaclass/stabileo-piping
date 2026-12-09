@@ -400,6 +400,10 @@ function asStr(v: unknown, fallback = ""): string {
   return typeof v === "string" ? v : fallback;
 }
 
+function asOptStr(v: unknown): string | undefined {
+  return typeof v === "string" ? v : undefined;
+}
+
 function asStrArray(v: unknown): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string") : [];
 }
@@ -772,10 +776,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       tolMass,
       tolEnergy,
       iterations: hydIterations,
-      leanTheorem: asStr(
-        hydCertRaw.leanTheorem ?? hydCertRaw.lean_theorem,
-        "PipingVerify.cert_sound_mass_and_energy",
-      ),
+      leanTheorem: asOptStr(hydCertRaw.leanTheorem ?? hydCertRaw.lean_theorem),
     },
     warnings: asStrArray(hydRaw.warnings),
   };
@@ -936,10 +937,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       coercivityAlpha,
       errorBound: absDispBoundM,
       relativeErrorBound: relDispBound,
-      leanTheorem: asStr(
-        femCertRaw.leanTheorem ?? femCertRaw.lean_theorem,
-        "Certify.certified_error_bound / PipingVerify.linear_error_bound",
-      ),
+      leanTheorem: asOptStr(femCertRaw.leanTheorem ?? femCertRaw.lean_theorem),
       reason: certNote,
     },
     warnings: asStrArray(stressRaw.warnings),
@@ -1323,7 +1321,6 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
         tolMass: 1e-8,
         tolEnergy: 1e-6,
         iterations: 7,
-        leanTheorem: "PipingVerify.cert_sound_mass_and_energy",
       },
     },
     stress: {
@@ -1359,7 +1356,6 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
         absDispBoundM: 1.85e-14,
         relDispBound: 6.1e-12,
         note: "Static preview bundle (enable WASM for live solving).",
-        leanTheorem: "Certify.certified_error_bound / PipingVerify.linear_error_bound",
       },
     },
   },
