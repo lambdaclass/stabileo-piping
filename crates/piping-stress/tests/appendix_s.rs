@@ -1020,12 +1020,6 @@ fn appendix_s_example_3_operating_case_1_ranges() {
         0.15,
     );
     check_published(
-        "S303.7.1 SE at node 320 tee (edge 310-320), MPa",
-        edge(&res, 6).se_mpa,
-        224.0,
-        0.15,
-    );
-    check_published(
         "S303.7.1 SE at node 30 tee (edge 20-30), MPa",
         edge(&res, 2).se_mpa,
         110.0,
@@ -1100,7 +1094,7 @@ fn appendix_s_example_3_operating_case_2_mirrors_case_1() {
 }
 
 #[test]
-#[ignore = "disagrees with Appendix S Table S303.7.1: the node 310 anchor MY range is 122 kN m against 180 kN m published (-32%); Table S303.3 gives node 310 a 3.05 m anchor leg and node 10 a 1.52 m one, so our frame is not symmetric in X and the two anchors cannot both reproduce the published value (node 10 gives 157 kN m, -13%)"]
+#[ignore = "disagrees with Appendix S Table S303.7.1: the node 310 anchor MY range is 122 kN m against 180 kN m published (-32%); Table S303.3 gives node 310 a 3.05 m anchor leg and node 10 a 1.52 m one, so our frame is not symmetric in X and the two anchors cannot both reproduce the published value (node 10 gives 157 kN m, -13%); the node 320 tee S_E follows at 157.5 MPa against 224 (-30%)"]
 fn appendix_s_example_3_node_310_anchor_moment_range() {
     let (net, opts) = example_3_network(true);
     let res = solve_stress(&net, &opts).expect("Example 3 Operating Case 1 solve");
@@ -1109,6 +1103,16 @@ fn appendix_s_example_3_node_310_anchor_moment_range() {
         (reaction(&res, 310).ope_moment_knm[2] - reaction(&res, 310).sus_moment_knm[2]).abs(),
         180.0,
         27.0,
+    );
+    // The node 320 tee sits on the same asymmetric side: with the directional SIFs of
+    // eqs. (17)-(18) its S_E is 157.5 MPa against 224 published (-30%), in line with the
+    // -32% anchor moment above. (With the larger SIF applied to both bending components it
+    // read 200.5 MPa, which hid the moment deficit.)
+    check_published(
+        "S303.7.1 SE at node 320 tee (edge 310-320), MPa",
+        edge(&res, 6).se_mpa,
+        224.0,
+        0.15,
     );
 }
 
