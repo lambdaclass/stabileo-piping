@@ -691,10 +691,11 @@ fn provenance_branch_tee() -> CodeProvenance {
     CodeProvenance {
         standard: "ASME B31J".into(),
         edition: "2017".into(),
-        clause: "Table 1-1 Sketches 2.1–2.6, Notes (1) & (7), and Table 1-3 (Flanged-Run Stiffening)".into(),
+        clause: "Table 1-1 Sketches 2.1–2.6 with General Note (b)(1) and Notes (7), (9) and (10), and Table 1-3 (Flanged-Run Stiffening)".into(),
         scope: "Run and branch in-plane, out-of-plane, and torsional flexibility factors (k >= 1.0) and stress intensification factors (i >= 1.0) for welding tees, reinforced/unreinforced fabricated tees, extruded outlets, contour inserts, and welded-on fittings, with explicit geometric validity range checks.".into(),
         exclusions: vec![
-            "Geometries outside B31J Table 1-1 validity limits (d/D > 1, R/T > 50, r/t > 50, or t/T > 1.2 for sketches 2.1/2.4/2.5) require FEA per ASME B31J §1-2.".into(),
+            "Outside the Note (7) limits checked here (d/D > 1, R/T > 50, r/t > 50, or t/T > 1.2 for sketches 2.1/2.4/2.5) Table 1-1 gives no factors; develop them by test or verified numerical analysis (ASME B31J Nonmandatory Appendices A and B, B31.3-2022 §319.3.6).".into(),
+            "Note (7) conditions not checked: branch axis normal to within 5 deg of the run surface, run T and D kept for two run diameters each side, and Tc/T > 1.1 for sketches 2.1/2.4/2.5. The optional reductions of Notes (6), (8) and (10) (size-on-size i_ob × 0.75) are not applied.".into(),
             "Area-replacement pressure reinforcement checks per ASME B31.3 §304.3 are not evaluated by this command.".into(),
         ],
     }
