@@ -10,6 +10,7 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 piping-ir = { workspace = true }
 piping-hydraulics = { workspace = true }
+piping-thermal = { workspace = true }
 piping-stress = { workspace = true }
 piping-optimize = { workspace = true }
 piping-interop = { workspace = true }

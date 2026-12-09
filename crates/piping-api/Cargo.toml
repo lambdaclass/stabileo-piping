@@ -13,6 +13,8 @@ serde.workspace = true
 serde_json.workspace = true
 piping-ir.workspace = true
 piping-hydraulics.workspace = true
+piping-thermal.workspace = true
 piping-stress.workspace = true
 piping-optimize.workspace = true
 piping-interop = { workspace = true }
+dedaliano-engine = { workspace = true }

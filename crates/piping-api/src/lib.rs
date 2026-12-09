@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 pub mod commands;
 pub mod examples;
 pub mod mcp;
@@ -93,7 +95,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 32);
 
         let names: Vec<&str> = tools
             .iter()
@@ -119,6 +121,19 @@ mod tests {
             "checkBranchTee",
             "sizeSpringHanger",
             "routePipe3d",
+            "solveThermal",
+            "exportPcf",
+            "renderIsometricSvg",
+            "generateBom",
+            "routeManifold3d",
+            "designSpringHangers",
+            "solveSeismicAsce7",
+            "solveWindAsce7",
+            "solveSlugOccasional",
+            "solveModal",
+            "solveResponseSpectrum",
+            "auditStress",
+            "evaluateExpansionJoints",
         ] {
             assert!(
                 names.contains(&expected),
@@ -573,7 +588,7 @@ SUPPORT
                 .expect("tools/list must respond");
         let list_val: Value = serde_json::from_str(&list_reply).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 32);
         for tool in tools {
             let props = tool["inputSchema"]["properties"].as_object().unwrap();
             assert!(
@@ -699,5 +714,75 @@ SUPPORT
         assert!(data["waypoints"].as_array().unwrap().len() >= 4);
         assert!(data["bendCount"].as_u64().unwrap() >= 2);
         assert!(data["minClearanceM"].as_f64().unwrap() >= 0.15 - 1e-4);
+    }
+
+    #[test]
+    fn thermal_pcf_isometric_bom_modal_audit_and_manifold_commands_execute_cleanly() {
+        let net = pump_to_vessel_example();
+
+        // 1. solveThermal
+        let th_cmd = json!({ "command": "solveThermal", "network": net }).to_string();
+        let th_data = parse_ok_response(&execute_json(&th_cmd));
+        assert_eq!(
+            th_data.pointer("/thermal/certificate/certified").and_then(Value::as_bool),
+            Some(true)
+        );
+        assert!(th_data["edgeMeanTemperaturesC"].is_object());
+
+        // 2. exportPcf
+        let pcf_cmd = json!({ "command": "exportPcf", "network": net }).to_string();
+        let pcf_data = parse_ok_response(&execute_json(&pcf_cmd));
+        assert!(pcf_data["pcf"].as_str().unwrap().contains("UNITS-CO-ORDS MM"));
+
+        // 3. renderIsometricSvg (with automatic stress ratio coloring)
+        let iso_cmd = json!({
+            "command": "renderIsometricSvg",
+            "network": net,
+            "includeStressRatios": true
+        })
+        .to_string();
+        let iso_data = parse_ok_response(&execute_json(&iso_cmd));
+        let svg = iso_data["svg"].as_str().unwrap();
+        assert!(svg.contains("<svg "));
+        assert!(svg.contains("viewBox=\"0 0 1189 841\""));
+
+        // 4. generateBom
+        let bom_cmd = json!({ "command": "generateBom", "network": net }).to_string();
+        let bom_data = parse_ok_response(&execute_json(&bom_cmd));
+        assert!(bom_data["csv"].as_str().unwrap().contains("Section,Description"));
+        assert!(bom_data["markdown"].as_str().unwrap().contains("# Bill of Materials"));
+
+        // 5. solveModal
+        let modal_cmd = json!({
+            "command": "solveModal",
+            "network": net,
+            "options": { "numModes": 6 }
+        })
+        .to_string();
+        let modal_data = parse_ok_response(&execute_json(&modal_cmd));
+        assert!(modal_data["fundamentalFrequencyHz"].as_f64().unwrap() > 0.0);
+
+        // 6. auditStress
+        let audit_cmd = json!({ "command": "auditStress", "network": net }).to_string();
+        let audit_data = parse_ok_response(&execute_json(&audit_cmd));
+        assert!(audit_data.pointer("/audit/verdict").and_then(Value::as_str).is_some());
+
+        // 7. routeManifold3d
+        let man_cmd = json!({
+            "command": "routeManifold3d",
+            "request": {
+                "name": "Dual-Source Collector",
+                "sources": [
+                    { "id": "S1", "position": [0.0, 0.0, 1.0], "flowM3S": 0.015, "reservoirHeadM": 35.0 },
+                    { "id": "S2", "position": [4.0, 0.0, 1.0], "flowM3S": 0.015, "reservoirHeadM": 35.0 }
+                ],
+                "destination": { "name": "VESSEL", "position": [6.0, 8.0, 4.0] },
+                "obstacles": []
+            }
+        })
+        .to_string();
+        let man_data = parse_ok_response(&execute_json(&man_cmd));
+        assert_eq!(man_data.pointer("/result/teeNodeIds").and_then(Value::as_array).map(|a| a.len()), Some(2));
+        assert!(man_data["report"].as_str().unwrap().contains("# Piping Engineering Calculation Report"));
     }
 }

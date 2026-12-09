@@ -1,24 +1,36 @@
+use dedaliano_engine::types::{Displacement3D, ElementForces3D};
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
-use piping_interop::{import_cii, import_pcf};
-use piping_ir::{validate_network, EdgeId, OperatingCondition, PipingNetwork, Vec3};
+use piping_interop::{
+    export_pcf, generate_bom, import_cii, import_pcf, render_bom_csv, render_bom_markdown,
+    render_isometric_svg, IsometricSheetOptions,
+};
+use piping_ir::{validate_network, EdgeId, NodeId, OperatingCondition, PipingNetwork, Vec3};
 use piping_optimize::{
-    evaluate_coupled, optimize_diameters, place_supports_for_spans, route_pipe_3d,
-    size_expansion_loop, CoupledConstraints, RouteRequest,
+    evaluate_coupled, optimize_diameters, place_supports_for_spans, route_manifold_3d,
+    route_pipe_3d, size_expansion_loop, CoupledConstraints, ManifoldRequest, RouteRequest,
 };
 use piping_stress::api610::{check_api610, Api610NozzleInput};
+use piping_stress::diagnostics::audit_stress_result;
+use piping_stress::dynamics::{
+    solve_modal_piping, solve_response_spectrum, ModalOptions, ResponseSpectrumSpec,
+};
 use piping_stress::flanges::{
     b165_pressure_rating_kpa, equivalent_pressure_kpa, total_equivalent_pressure_kpa, FlangeClass,
     FlangeMaterialGroup,
 };
+use piping_stress::joints::{evaluate_expansion_joints, ExpansionJointSpec};
 use piping_stress::occasional::{
-    recommended_hydrotest_pressure_pa, solve_hydrotest, solve_occasional, OccasionalLoadCase,
+    recommended_hydrotest_pressure_pa, solve_asce7_seismic, solve_asce7_wind, solve_hydrotest,
+    solve_occasional, solve_slug_occasional, Asce7SeismicSpec, Asce7WindSpec, OccasionalLoadCase,
+    SlugSpec,
 };
 use piping_stress::springs::{
     choose_spring, constant_hanger, max_rate_for, size_spring, standard_spring_catalog,
     SpringSizing, MAX_VARIABILITY,
 };
 use piping_stress::tees::{branch_factors, BranchSpec, PipeDims, TeeLimit};
-use piping_stress::{solve_stress, StressOptions};
+use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
+use piping_thermal::{solve_thermal, ThermalOptions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
@@ -155,6 +167,101 @@ pub enum Command {
     },
     /// Route a collision-free 3D orthogonal pipe path around obstacle boxes and existing pipes.
     RoutePipe3d { request: RouteRequest },
+    /// Solve steady-state 1D cylindrical heat transfer and nodal enthalpy mixing from hydraulic flows.
+    SolveThermal {
+        network: PipingNetwork,
+        #[serde(default)]
+        options: ThermalOptions,
+    },
+    /// Export a `PipingNetwork` to standard ISOGEN metric PCF text.
+    ExportPcf { network: PipingNetwork },
+    /// Render an ISO A3 annotated engineering isometric drawing in SVG with optional B31.3 stress colors.
+    RenderIsometricSvg {
+        network: PipingNetwork,
+        #[serde(default)]
+        options: IsometricSheetOptions,
+        #[serde(default, rename = "includeStressRatios", alias = "include_stress_ratios")]
+        include_stress_ratios: bool,
+    },
+    /// Generate a Bill of Materials / Material Take-Off (BOM/MTO) schedule in JSON, CSV, and Markdown.
+    GenerateBom { network: PipingNetwork },
+    /// Route a multi-terminal 3D manifold connecting N >= 2 pumps/sources via collector + tees to a destination.
+    RouteManifold3d { request: ManifoldRequest },
+    /// Run 2-pass MSS SP-58 automatic spring hanger sizing (restrained weight + free thermal travel).
+    DesignSpringHangers {
+        network: PipingNetwork,
+        #[serde(default, rename = "hangerNodes", alias = "hanger_nodes")]
+        hanger_nodes: Vec<NodeId>,
+        #[serde(default)]
+        options: Option<StressOptions>,
+        #[serde(default, rename = "maxVariability", alias = "max_variability")]
+        max_variability: Option<f64>,
+    },
+    /// Run ASCE 7-16 / 7-22 Chapter 13 elevation-dependent seismic occasional stress analysis.
+    SolveSeismicAsce7 {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        spec: Asce7SeismicSpec,
+        #[serde(default = "default_dir_xy", rename = "directionXy", alias = "direction_xy")]
+        direction_xy: [f64; 2],
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Run ASCE 7-16 Chapter 26/29 height-profiled wind occasional stress analysis.
+    SolveWindAsce7 {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        spec: Asce7WindSpec,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Run sequential liquid-slug bend momentum impact occasional envelope analysis.
+    SolveSlugOccasional {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        spec: SlugSpec,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// Run 3D modal vibration analysis (natural frequencies, periods, and directional mass participation).
+    SolveModal {
+        network: PipingNetwork,
+        #[serde(default)]
+        options: ModalOptions,
+    },
+    /// Run 3D seismic response-spectrum analysis with CQC or SRSS modal combination.
+    SolveResponseSpectrum {
+        network: PipingNetwork,
+        #[serde(default, rename = "modalOptions", alias = "modal_options")]
+        modal_options: ModalOptions,
+        spectrum: ResponseSpectrumSpec,
+    },
+    /// Run ASME B31.3 stress analysis and produce an engineering sign-off completeness audit (Pass/Fail/Incomplete).
+    AuditStress {
+        network: PipingNetwork,
+        #[serde(default)]
+        options: StressOptions,
+    },
+    /// Evaluate expansion joint bellows movements, EJMA pressure thrust, and tie-rod forces.
+    EvaluateExpansionJoints {
+        network: PipingNetwork,
+        specs: Vec<ExpansionJointSpec>,
+        #[serde(default)]
+        displacements: Vec<Displacement3D>,
+        #[serde(default)]
+        forces: Vec<ElementForces3D>,
+        #[serde(default, rename = "pressurePa", alias = "pressure_pa")]
+        pressure_pa: Option<f64>,
+        #[serde(default, rename = "caseId", alias = "case_id")]
+        case_id: Option<String>,
+    },
+}
+
+fn default_dir_xy() -> [f64; 2] {
+    [1.0, 0.0]
 }
 
 /// Uniform envelope returned by every command execution.
@@ -253,6 +360,66 @@ fn provenance_spring_hanger() -> CodeProvenance {
         scope: "Cold/installation load calculation, load variability screening, maximum permissible spring rate, and stiffest-fit variable spring selection against a representative MSS SP-58 catalog (0.19–149.96 kN across 32 mm, 64 mm, and 127 mm travel ranges) with 6 mm travel-margin diagnostics.".into(),
         exclusions: vec![
             "Catalog figures are representative MSS SP-58 / Anvil-Grinnell bands; final procurement must confirm exact vendor load tables, hydrotest travel stops, and multi-condition locked-cold checks.".into(),
+        ],
+    }
+}
+
+fn provenance_thermal() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ISO 13732-1 / OSHA / Incropera-DeWitt 1D Cylindrical Heat Transfer".into(),
+        edition: "ISO 13732-1:2006".into(),
+        clause: "Cylindrical radial conduction/convection/radiation + NTU axial profile + 60 C contact burn screening".into(),
+        scope: "Steady-state single-phase incompressible pipe network temperature profile T(x) coupled to hydraulic mass flows with First-Law enthalpy balance certification.".into(),
+        exclusions: vec![
+            "Two-phase condensation/flashing, buried soil conduction, and transient cooldown/startup thermal shock are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_asce7_seismic() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASCE/SEI 7 & ASME B31.3".into(),
+        edition: "ASCE 7-16 / 7-22 Ch. 13 & B31.3-2022 §302.3.6".into(),
+        clause: "ASCE 7 §13.3.1 elevation-dependent Fp/Wp horizontal & vertical seismic acceleration".into(),
+        scope: "Element-by-element midpoint elevation seismic inertia loads combined with sustained mechanical stress SL against k * Sh.".into(),
+        exclusions: vec![
+            "Nonlinear seismic gap impact and piping-structure dynamic soil interaction are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_asce7_wind() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASCE/SEI 7 & ASME B31.3".into(),
+        edition: "ASCE 7-16 Ch. 26/29 & B31.3-2022 §302.3.6".into(),
+        clause: "Kz(z) exposure profile (B/C/D), qz velocity pressure, and cylindrical drag over insulated OD".into(),
+        scope: "Height-profiled transverse wind drag loads projected onto each pipe element axis combined with sustained mechanical stress SL.".into(),
+        exclusions: vec![
+            "Vortex-induced vibration (VIV) aeroelastic lock-in and shielding between closely spaced rack pipes are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_dynamics() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASCE/SEI 7 & ASME B31.3".into(),
+        edition: "ASCE 7-22 Ch. 11/12 & Der Kiureghian (1981) CQC".into(),
+        clause: "3D finite-element generalized eigenvalue modal analysis and CQC / SRSS response-spectrum combination".into(),
+        scope: "Natural frequencies, periods, directional effective mass participation ratios (90% completeness check), and modal response-spectrum displacements and base shears.".into(),
+        exclusions: vec![
+            "Multi-support independent seismic anchor motion (SAM) and nonlinear contact friction during dynamic excitation are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_ejma() -> CodeProvenance {
+    CodeProvenance {
+        standard: "EJMA Standards & ASME B31.3".into(),
+        edition: "EJMA 10th Edition / B31.3 Appendix X".into(),
+        clause: "Bellows axial/lateral/angular movement decomposition, pressure thrust Fp = P * A_eff, and tie-rod load screening".into(),
+        scope: "Extracts relative bellows movements from 3D nodal displacements, checks manufacturer rated limits, computes unrestrained EJMA pressure thrust, and checks tie-rod tension.".into(),
+        exclusions: vec![
+            "Detailed bellows convolution meridional/circumferential fatigue life (EJMA C-3) and squirm buckling require manufacturer certification.".into(),
         ],
     }
 }
@@ -747,6 +914,230 @@ pub fn describe_tools() -> Value {
                     "required": ["command", "request"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "solveThermal",
+                "description": "Solve steady-state 1D cylindrical pipe heat transfer (conduction, internal Dittus-Boelter & external Churchill-Bernstein convection, radiation) and nodal enthalpy mixing from hydraulic flows, with ISO 13732-1 contact burn screening (<= 60 C) and energy conservation certificate.",
+                "provenance": provenance_thermal(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveThermal" },
+                        "network": network_schema,
+                        "options": {
+                            "type": "object",
+                            "description": "Optional ThermalOptions (ambientTemperatureC, windSpeedMS, fluidSpecificHeatJKgK, insulationConductivityWMK, maxTouchTemperatureC, sourceTemperaturesC)."
+                        }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "exportPcf",
+                "description": "Export a PipingNetwork IR model to standard ISOGEN metric PCF (Piping Component File) text with pipes, elbows, tees, reducers, valves, supports, and MATERIALS catalog.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "exportPcf" },
+                        "network": network_schema
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "renderIsometricSvg",
+                "description": "Render an annotated ISO A3 (1189x841 mm) engineering isometric drawing in SVG with 30-degree projection, collision-avoiding labels, dimensions, elevations, support symbols, North arrow, title block, and optional ASME B31.3 6-band stress ratio color coding.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "renderIsometricSvg" },
+                        "network": network_schema,
+                        "options": {
+                            "type": "object",
+                            "description": "Optional IsometricSheetOptions (title, project, client, drawingNumber, revision, date, designer, edgeRatios, nodeRatios, embed)."
+                        },
+                        "includeStressRatios": {
+                            "type": "boolean",
+                            "description": "When true and options.edgeRatios is empty, automatically solves B31.3 stress to color-code pipes by governing stress ratio."
+                        }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "generateBom",
+                "description": "Generate an aggregated Bill of Materials / Material Take-Off (BOM/MTO) schedule covering pipes, butt-weld fittings (elbows, tees, reducers), valves/pumps, structural supports, and thermal insulation in JSON, CSV, and Markdown.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "generateBom" },
+                        "network": network_schema
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "routeManifold3d",
+                "description": "Automatically route a multi-terminal 3D collector manifold connecting N >= 2 pumps/sources via orthogonal tees and header to a destination vessel around 3D obstacles, sizing branch vs header DNs by continuity and verifying hydraulics, NPSH, clearance, and ASME B31.3 stress.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "routeManifold3d" },
+                        "request": {
+                            "type": "object",
+                            "description": "ManifoldRequest (name, sources (>=2), destination, obstacles, optional fluid/material/options)."
+                        }
+                    },
+                    "required": ["command", "request"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "designSpringHangers",
+                "description": "Perform 2-pass MSS SP-58 automatic spring hanger sizing (Pass 1 restrained weight hot load + Pass 2 free thermal travel), selecting catalog Fig. 82/268/98 variable springs or constant-force hangers and returning the updated PipingNetwork.",
+                "provenance": provenance_spring_hanger(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "designSpringHangers" },
+                        "network": network_schema,
+                        "hangerNodes": {
+                            "type": "array",
+                            "items": { "type": "integer", "minimum": 0 },
+                            "description": "Optional node IDs to size as spring hangers (if empty, auto-detects all Spring support nodes)."
+                        },
+                        "options": stress_options_schema,
+                        "maxVariability": { "type": "number", "exclusiveMinimum": 0 }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveSeismicAsce7",
+                "description": "Evaluate ASCE 7-16 / 7-22 Chapter 13 elevation-dependent nonstructural seismic occasional loads (Fp/Wp varying with height z/h) combined with ASME B31.3 sustained stress SL.",
+                "provenance": provenance_asce7_seismic(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveSeismicAsce7" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0 },
+                        "spec": { "type": "object", "description": "Asce7SeismicSpec (edition, sdsG, ip, ap, rp, buildingHeightM, groundZM, includeVertical, ...)." },
+                        "directionXy": {
+                            "type": "array",
+                            "items": { "type": "number" },
+                            "minItems": 2,
+                            "maxItems": 2,
+                            "description": "Horizontal seismic excitation unit direction [dx, dy] (defaults to [1, 0])."
+                        },
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network", "spec"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveWindAsce7",
+                "description": "Evaluate ASCE 7-16 height-profiled wind pressure (Kz exposure B/C/D, qz, cylindrical drag over insulated OD) projected transversely onto pipe elements and combined with ASME B31.3 sustained stress SL.",
+                "provenance": provenance_asce7_wind(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveWindAsce7" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0 },
+                        "spec": { "type": "object", "description": "Asce7WindSpec (basicWindSpeedMS, exposure, directionXy, groundZM, gustFactor, forceCoeffCf, ...)." },
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network", "spec"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveSlugOccasional",
+                "description": "Evaluate sequential liquid-slug momentum impact forces F = DLF * rho * A * v^2 * (u_in - u_out) at every pipe bend/elbow and return the governing ASME B31.3 occasional stress envelope.",
+                "provenance": provenance_occasional(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveSlugOccasional" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0 },
+                        "spec": { "type": "object", "description": "SlugSpec (uniformVelocityMS or edgeVelocitiesMS, dlf, fluidDensityKgM3, kFactor)." },
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network", "spec"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveModal",
+                "description": "Perform 3D finite-element modal vibration analysis of the piping network (including metal, fluid, insulation, and valve masses) returning natural frequencies, periods, and 90% directional mass participation checks.",
+                "provenance": provenance_dynamics(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveModal" },
+                        "network": network_schema,
+                        "options": { "type": "object", "description": "Optional ModalOptions (numModes, includeFluidMass, includeInsulationMass, dampingRatio, minMassParticipation)." }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveResponseSpectrum",
+                "description": "Perform 3D seismic response-spectrum analysis over extracted piping modes using CQC (Der Kiureghian) or SRSS modal combination, reporting directional base shears and nodal peak displacements.",
+                "provenance": provenance_dynamics(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveResponseSpectrum" },
+                        "network": network_schema,
+                        "modalOptions": { "type": "object", "description": "Optional ModalOptions." },
+                        "spectrum": { "type": "object", "description": "ResponseSpectrumSpec (points [{periodS, saG}], direction [dx,dy,dz], dampingRatio, combinationRule: cqc|srss, scaleFactor)." }
+                    },
+                    "required": ["command", "network", "spectrum"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "auditStress",
+                "description": "Solve ASME B31.3 stress and run a strict engineering sign-off completeness audit returning verdict (pass | fail | incomplete), signable flag, and open issue diagnostics.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "auditStress" },
+                        "network": network_schema,
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "evaluateExpansionJoints",
+                "description": "Evaluate expansion joint bellows axial/lateral/angular movements, manufacturer rated movement utilization, EJMA unrestrained pressure thrust Fp = P * A_eff, and tie-rod forces.",
+                "provenance": provenance_ejma(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "evaluateExpansionJoints" },
+                        "network": network_schema,
+                        "specs": { "type": "array", "items": { "type": "object" }, "description": "List of ExpansionJointSpec definitions." },
+                        "displacements": { "type": "array", "items": { "type": "object" }, "description": "Optional solved 3D nodal displacements." },
+                        "forces": { "type": "array", "items": { "type": "object" }, "description": "Optional solved 3D element forces for tie-rod checks." },
+                        "pressurePa": { "type": "number", "minimum": 0 },
+                        "caseId": { "type": "string" }
+                    },
+                    "required": ["command", "network", "specs"],
+                    "additionalProperties": false
+                }
             }
         ]
     })
@@ -1196,6 +1587,244 @@ pub fn execute(cmd: Command) -> CommandResponse {
             }
         }
         Command::RoutePipe3d { request } => from_result(route_pipe_3d(&request)),
+        Command::SolveThermal { network, options } => {
+            match solve_hydraulics(&network, &HydraulicOptions::default()) {
+                Ok(hydraulics) => match solve_thermal(&network, &hydraulics, &options) {
+                    Ok(thermal) => {
+                        let edge_temps = thermal.edge_mean_temperatures_c();
+                        ok_with_provenance(
+                            &json!({
+                                "thermal": thermal,
+                                "hydraulics": hydraulics,
+                                "edgeMeanTemperaturesC": edge_temps,
+                            }),
+                            provenance_thermal(),
+                        )
+                    }
+                    Err(message) => CommandResponse::Error {
+                        message,
+                        details: None,
+                    },
+                },
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::ExportPcf { network } => match export_pcf(&network) {
+            Ok(pcf) => ok_json(&json!({
+                "pcf": pcf,
+                "lineCount": pcf.lines().count(),
+                "byteLength": pcf.len(),
+            })),
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
+        Command::RenderIsometricSvg {
+            network,
+            mut options,
+            include_stress_ratios,
+        } => {
+            if include_stress_ratios && options.edge_ratios.is_empty() {
+                if let Ok(stress) = solve_stress(&network, &StressOptions::default()) {
+                    for e in &stress.edges {
+                        options.edge_ratios.insert(e.edge_id, e.governing_ratio);
+                    }
+                }
+            }
+            let svg = render_isometric_svg(&network, &options);
+            ok_json(&json!({
+                "svg": svg,
+                "sheetWidthMm": piping_interop::isometric::SHEET_WIDTH,
+                "sheetHeightMm": piping_interop::isometric::SHEET_HEIGHT,
+                "options": options,
+            }))
+        }
+        Command::GenerateBom { network } => {
+            let bom = generate_bom(&network);
+            let csv = render_bom_csv(&bom);
+            let markdown = render_bom_markdown(&bom);
+            ok_json(&json!({
+                "bom": bom,
+                "csv": csv,
+                "markdown": markdown,
+            }))
+        }
+        Command::RouteManifold3d { request } => match route_manifold_3d(&request) {
+            Ok(res) => {
+                let report = render_markdown_report(&res.network, &res.evaluation);
+                ok_json(&json!({
+                    "result": res,
+                    "report": report,
+                }))
+            }
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
+        Command::DesignSpringHangers {
+            network,
+            hanger_nodes,
+            options,
+            max_variability,
+        } => {
+            let opts = options.unwrap_or_default();
+            let max_var = max_variability.unwrap_or(MAX_VARIABILITY);
+            match design_spring_hangers(&network, &hanger_nodes, &opts, max_var) {
+                Ok(res) => ok_with_provenance(&res, provenance_spring_hanger()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveSeismicAsce7 {
+            network,
+            condition_index,
+            spec,
+            direction_xy,
+            options,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(err) => return err,
+            };
+            let opts = options.unwrap_or_default();
+            match solve_asce7_seismic(&network, &cond, &spec, direction_xy, &opts) {
+                Ok(res) => ok_with_provenance(&res, provenance_asce7_seismic()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveWindAsce7 {
+            network,
+            condition_index,
+            spec,
+            options,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(err) => return err,
+            };
+            let opts = options.unwrap_or_default();
+            match solve_asce7_wind(&network, &cond, &spec, &opts) {
+                Ok(res) => ok_with_provenance(&res, provenance_asce7_wind()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveSlugOccasional {
+            network,
+            condition_index,
+            spec,
+            options,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(err) => return err,
+            };
+            let opts = options.unwrap_or_default();
+            match solve_slug_occasional(&network, &cond, &spec, &opts) {
+                Ok(res) => ok_with_provenance(&res, provenance_occasional()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveModal { network, options } => match solve_modal_piping(&network, &options) {
+            Ok(res) => ok_with_provenance(&res, provenance_dynamics()),
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
+        Command::SolveResponseSpectrum {
+            network,
+            modal_options,
+            spectrum,
+        } => match solve_response_spectrum(&network, &modal_options, &spectrum) {
+            Ok(res) => ok_with_provenance(&res, provenance_dynamics()),
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
+        Command::AuditStress { network, options } => match solve_stress(&network, &options) {
+            Ok(stress) => {
+                let audit = audit_stress_result(&network, &stress, &options);
+                ok_json(&json!({
+                    "audit": audit,
+                    "stress": stress,
+                }))
+            }
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
+        Command::EvaluateExpansionJoints {
+            network,
+            specs,
+            displacements,
+            forces,
+            pressure_pa,
+            case_id,
+        } => {
+            let p_pa = pressure_pa.unwrap_or_else(|| {
+                network
+                    .conditions
+                    .first()
+                    .map(|c| c.pressure_pa)
+                    .unwrap_or(0.0)
+            });
+            let cid = case_id.unwrap_or_else(|| "OPE".to_string());
+            let report =
+                evaluate_expansion_joints(&network, &specs, &displacements, &forces, p_pa, &cid);
+            ok_with_provenance(&report, provenance_ejma())
+        }
+    }
+}
+
+fn resolve_condition(
+    network: &PipingNetwork,
+    condition_index: Option<usize>,
+) -> Result<OperatingCondition, CommandResponse> {
+    if network.conditions.is_empty() {
+        if let Some(idx) = condition_index {
+            if idx > 0 {
+                return Err(CommandResponse::Error {
+                    message: format!(
+                        "conditionIndex {idx} out of range (network has 0 operating conditions)."
+                    ),
+                    details: None,
+                });
+            }
+        }
+        Ok(OperatingCondition {
+            id: "DEFAULT".into(),
+            name: "Ambient".into(),
+            temperature_c: network.install_temperature_c,
+            pressure_pa: 0.0,
+            cycles: 7_000,
+        })
+    } else {
+        let idx = condition_index.unwrap_or(0);
+        network.conditions.get(idx).cloned().ok_or_else(|| CommandResponse::Error {
+            message: format!(
+                "conditionIndex {idx} out of range (network has {} operating condition(s)).",
+                network.conditions.len()
+            ),
+            details: None,
+        })
     }
 }
 

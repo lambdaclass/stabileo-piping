@@ -6,14 +6,23 @@
 use piping_api::{
     describe_tools, execute_json, load_example, render_markdown_report, CommandResponse,
 };
-use piping_interop::{detect_and_import, ImportFormat, ImportSummary, ImportWarning};
+use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
+use piping_interop::{
+    detect_and_import, export_pcf, generate_bom, render_bom_csv, render_bom_markdown,
+    render_isometric_svg, ImportFormat, ImportSummary, ImportWarning, IsometricSheetOptions,
+};
 use piping_ir::{
-    validate_network, Fluid, MaterialSpec, ObstacleBox, OperatingCondition, PipingNetwork, Vec3,
+    validate_network, Fluid, MaterialSpec, NodeId, ObstacleBox, OperatingCondition, PipingNetwork,
+    Vec3,
 };
 use piping_optimize::{
-    build_routed_network, evaluate_coupled, place_supports_for_spans, route_pipe_3d,
-    CoupledConstraints, RouteOptions, RouteRequest,
+    build_routed_network, evaluate_coupled, place_supports_for_spans, route_manifold_3d,
+    route_pipe_3d, CoupledConstraints, ManifoldRequest, RouteOptions, RouteRequest,
 };
+use piping_stress::dynamics::{solve_modal_piping, ModalOptions};
+use piping_stress::springs::MAX_VARIABILITY;
+use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
+use piping_thermal::{solve_thermal, ThermalOptions};
 use serde::Deserialize;
 use serde_json::{json, Value};
 use wasm_bindgen::prelude::*;
@@ -371,6 +380,168 @@ pub fn route_and_build_network_json(req_json: &str) -> String {
     }))
 }
 
+/// Solve steady-state 1D cylindrical pipe heat transfer & nodal mixing from hydraulic flows.
+#[wasm_bindgen]
+pub fn solve_thermal_json(network_json: &str, options_json: &str) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let trimmed = options_json.trim();
+    let options: ThermalOptions = if trimmed.is_empty() || trimmed == "{}" {
+        ThermalOptions::default()
+    } else {
+        match serde_json::from_str(trimmed) {
+            Ok(o) => o,
+            Err(err) => return err_response(format!("Invalid thermal options JSON: {err}"), None),
+        }
+    };
+    let hydraulics = match solve_hydraulics(&network, &HydraulicOptions::default()) {
+        Ok(h) => h,
+        Err(msg) => return err_response(msg, None),
+    };
+    let thermal = match solve_thermal(&network, &hydraulics, &options) {
+        Ok(t) => t,
+        Err(msg) => return err_response(msg, None),
+    };
+    let edge_temps = thermal.edge_mean_temperatures_c();
+    ok_response(json!({
+        "thermal": thermal,
+        "hydraulics": hydraulics,
+        "edgeMeanTemperaturesC": edge_temps,
+    }))
+}
+
+/// Export a `PipingNetwork` JSON document to standard ISOGEN metric PCF text.
+#[wasm_bindgen]
+pub fn export_pcf_json(network_json: &str) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    match export_pcf(&network) {
+        Ok(pcf) => ok_response(json!({
+            "pcf": pcf,
+            "lineCount": pcf.lines().count(),
+            "byteLength": pcf.len(),
+        })),
+        Err(msg) => err_response(msg, None),
+    }
+}
+
+/// Render an annotated ISO A3 isometric engineering drawing SVG for a `PipingNetwork`.
+#[wasm_bindgen]
+pub fn render_isometric_svg_json(network_json: &str, options_json: &str) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let trimmed = options_json.trim();
+    let mut options: IsometricSheetOptions = if trimmed.is_empty() || trimmed == "{}" {
+        IsometricSheetOptions::default()
+    } else {
+        match serde_json::from_str(trimmed) {
+            Ok(o) => o,
+            Err(err) => return err_response(format!("Invalid isometric options JSON: {err}"), None),
+        }
+    };
+    if options.edge_ratios.is_empty() {
+        if let Ok(stress) = solve_stress(&network, &StressOptions::default()) {
+            for e in &stress.edges {
+                options.edge_ratios.insert(e.edge_id, e.governing_ratio);
+            }
+        }
+    }
+    let svg = render_isometric_svg(&network, &options);
+    ok_response(json!({
+        "svg": svg,
+        "sheetWidthMm": piping_interop::isometric::SHEET_WIDTH,
+        "sheetHeightMm": piping_interop::isometric::SHEET_HEIGHT,
+        "options": options,
+    }))
+}
+
+/// Generate a BOM / Material Take-Off schedule (JSON, CSV, and Markdown) from a `PipingNetwork`.
+#[wasm_bindgen]
+pub fn generate_bom_json(network_json: &str) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let bom = generate_bom(&network);
+    let csv = render_bom_csv(&bom);
+    let markdown = render_bom_markdown(&bom);
+    ok_response(json!({
+        "bom": bom,
+        "csv": csv,
+        "markdown": markdown,
+    }))
+}
+
+/// Route a multi-terminal 3D collector manifold connecting N >= 2 pumps/sources to a destination.
+#[wasm_bindgen]
+pub fn route_manifold_json(request_json: &str) -> String {
+    let request: ManifoldRequest = match serde_json::from_str(request_json) {
+        Ok(r) => r,
+        Err(err) => return err_response(format!("Invalid manifold request JSON: {err}"), None),
+    };
+    match route_manifold_3d(&request) {
+        Ok(res) => {
+            let report = render_markdown_report(&res.network, &res.evaluation);
+            ok_response(json!({
+                "result": res,
+                "report": report,
+            }))
+        }
+        Err(msg) => err_response(msg, None),
+    }
+}
+
+/// Run 3D modal vibration analysis on a `PipingNetwork`.
+#[wasm_bindgen]
+pub fn solve_modal_json(network_json: &str, options_json: &str) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let trimmed = options_json.trim();
+    let options: ModalOptions = if trimmed.is_empty() || trimmed == "{}" {
+        ModalOptions::default()
+    } else {
+        match serde_json::from_str(trimmed) {
+            Ok(o) => o,
+            Err(err) => return err_response(format!("Invalid modal options JSON: {err}"), None),
+        }
+    };
+    match solve_modal_piping(&network, &options) {
+        Ok(res) => ok_response(serde_json::to_value(&res).unwrap_or(Value::Null)),
+        Err(msg) => err_response(msg, None),
+    }
+}
+
+/// Run 2-pass MSS SP-58 spring hanger sizing on a `PipingNetwork`.
+#[wasm_bindgen]
+pub fn design_spring_hangers_json(network_json: &str, hanger_nodes_json: &str) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let trimmed = hanger_nodes_json.trim();
+    let hanger_nodes: Vec<NodeId> = if trimmed.is_empty() || trimmed == "[]" {
+        Vec::new()
+    } else {
+        match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(err) => return err_response(format!("Invalid hangerNodes JSON: {err}"), None),
+        }
+    };
+    match design_spring_hangers(&network, &hanger_nodes, &StressOptions::default(), MAX_VARIABILITY)
+    {
+        Ok(res) => ok_response(serde_json::to_value(&res).unwrap_or(Value::Null)),
+        Err(msg) => err_response(msg, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -403,7 +574,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools array");
-        assert_eq!(tools.len(), 19);
+        assert_eq!(tools.len(), 32);
     }
 
     #[test]
@@ -573,5 +744,39 @@ SUPPORT
 
         let err: Value = serde_json::from_str(&execute_command_json("{not json")).unwrap();
         assert_eq!(err["status"].as_str(), Some("error"));
+    }
+
+    #[test]
+    fn wasm_exports_thermal_pcf_isometric_bom_modal_and_manifold() {
+        let net = piping_api::pump_to_vessel_example();
+        let net_json = serde_json::to_string(&net).unwrap();
+
+        let th = parse_ok(&solve_thermal_json(&net_json, ""));
+        assert_eq!(th["thermal"]["certificate"]["certified"].as_bool(), Some(true));
+
+        let pcf = parse_ok(&export_pcf_json(&net_json));
+        assert!(pcf["pcf"].as_str().unwrap().contains("UNITS-BORE MM"));
+
+        let iso = parse_ok(&render_isometric_svg_json(&net_json, "{}"));
+        assert!(iso["svg"].as_str().unwrap().contains("viewBox=\"0 0 1189 841\""));
+
+        let bom = parse_ok(&generate_bom_json(&net_json));
+        assert!(bom["csv"].as_str().unwrap().contains("TOTAL,Total Pipe Length"));
+
+        let modal = parse_ok(&solve_modal_json(&net_json, r#"{"numModes":4}"#));
+        assert!(modal["fundamentalFrequencyHz"].as_f64().unwrap() > 0.0);
+
+        let man_req = json!({
+            "name": "WASM Manifold",
+            "sources": [
+                { "id": "A", "position": [0.0, 0.0, 1.0], "flowM3S": 0.015, "reservoirHeadM": 35.0 },
+                { "id": "B", "position": [4.0, 0.0, 1.0], "flowM3S": 0.015, "reservoirHeadM": 35.0 }
+            ],
+            "destination": { "name": "DEST", "position": [6.0, 7.0, 3.0] },
+            "obstacles": []
+        })
+        .to_string();
+        let man = parse_ok(&route_manifold_json(&man_req));
+        assert_eq!(man["result"]["teeNodeIds"].as_array().unwrap().len(), 2);
     }
 }
