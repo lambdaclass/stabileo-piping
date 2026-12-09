@@ -988,29 +988,25 @@ class PipingWorkbenchApp {
       }
     }
 
-    const rackRaw = byId<HTMLInputElement>("rt-rack-z").value.trim();
+    const readNumber = (id: string, fallback: number) => {
+      const number = byId<HTMLInputElement>(id).valueAsNumber;
+      return Number.isFinite(number) ? number : fallback;
+    };
+    const rackZ = byId<HTMLInputElement>("rt-rack-z").valueAsNumber;
     const req: RouteBuildRequest = {
       name: byId<HTMLInputElement>("rt-name").value.trim() || "Routed Line",
-      start: [
-        Number(byId<HTMLInputElement>("rt-sx").value) || 0,
-        Number(byId<HTMLInputElement>("rt-sy").value) || 0,
-        Number(byId<HTMLInputElement>("rt-sz").value) || 0,
-      ],
-      end: [
-        Number(byId<HTMLInputElement>("rt-ex").value) || 10,
-        Number(byId<HTMLInputElement>("rt-ey").value) || 0,
-        Number(byId<HTMLInputElement>("rt-ez").value) || 0,
-      ],
+      start: [readNumber("rt-sx", 0), readNumber("rt-sy", 0), readNumber("rt-sz", 0)],
+      end: [readNumber("rt-ex", 10), readNumber("rt-ey", 0), readNumber("rt-ez", 0)],
       dn: Number(byId<HTMLSelectElement>("rt-dn").value) || 150,
       schedule: byId<HTMLSelectElement>("rt-sched").value || "40",
-      preferredElevationZ: rackRaw === "" ? null : Number(rackRaw),
-      minClearanceM: Math.max(0.02, Number(byId<HTMLInputElement>("rt-clearance").value) || 0.2),
-      bendPenaltyM: Math.max(0, Number(byId<HTMLInputElement>("rt-bend").value) || 1.5),
+      preferredElevationZ: Number.isFinite(rackZ) ? rackZ : null,
+      minClearanceM: Math.max(0.02, readNumber("rt-clearance", 0.2)),
+      bendPenaltyM: Math.max(0, readNumber("rt-bend", 1.5)),
       obstacles,
-      temperatureC: Number(byId<HTMLInputElement>("rt-temp").value) || 120,
-      pressurePa: (Number(byId<HTMLInputElement>("rt-press").value) || 10) * 1e5,
-      reservoirHeadM: Number(byId<HTMLInputElement>("rt-head").value) || 45,
-      demandM3S: (Number(byId<HTMLInputElement>("rt-demand").value) || 120) / 3600,
+      temperatureC: readNumber("rt-temp", 120),
+      pressurePa: readNumber("rt-press", 10) * 1e5,
+      reservoirHeadM: readNumber("rt-head", 45),
+      demandM3S: readNumber("rt-demand", 120) / 3600,
       autoPlaceSupports: byId<HTMLInputElement>("rt-auto-supports").checked,
     };
 
@@ -2117,7 +2113,7 @@ class PipingWorkbenchApp {
 
     const obs = net.obstacles.find((o) => o.id === sel.id);
     if (!obs) return;
-    this.renderObstacleEditor(titleEl, bodyEl, net, obs);
+    this.renderObstacleEditor(titleEl, bodyEl, obs);
   }
 
   private renderEdgeEditor(
@@ -2127,11 +2123,11 @@ class PipingWorkbenchApp {
     edge: PipingEdge,
   ): void {
     titleEl.textContent = `Edit E${edge.id}`;
-    const dnOpts = STANDARD_DNS.map(
+    const dnOpts = [...new Set<number>([...STANDARD_DNS, edge.kind.dn])].sort((a, b) => a - b).map(
       (d) => `<option value="${d}" ${edge.kind.dn === d ? "selected" : ""}>DN${d}</option>`,
     ).join("");
-    const schedOpts = STANDARD_SCHEDULES.map(
-      (s) => `<option value="${s}" ${edge.kind.schedule === s ? "selected" : ""}>Sch ${s}</option>`,
+    const schedOpts = [...new Set([...STANDARD_SCHEDULES, edge.kind.schedule])].map(
+      (s) => `<option value="${escapeHtml(s)}" ${edge.kind.schedule === s ? "selected" : ""}>Sch ${escapeHtml(s)}</option>`,
     ).join("");
 
     let specificHtml = "";
@@ -2189,7 +2185,10 @@ class PipingWorkbenchApp {
       </div>
     `;
 
+    const edgeId = edge.id;
     const commitEdge = () => {
+      const edge = this.bundle.network.edges.find((item) => item.id === edgeId);
+      if (!edge) return;
       edge.name = byId<HTMLInputElement>("ed-e-name").value.trim() || undefined;
       edge.kind.dn = Number(byId<HTMLSelectElement>("ed-e-dn").value) || edge.kind.dn;
       edge.kind.schedule = byId<HTMLSelectElement>("ed-e-sched").value;
@@ -2231,7 +2230,9 @@ class PipingWorkbenchApp {
     }
 
     byId<HTMLButtonElement>("btn-ed-del-edge").addEventListener("click", () => {
-      net.edges = net.edges.filter((e) => e.id !== edge.id);
+      const current = this.bundle.network;
+      if (current.edges.length <= 1) return;
+      current.edges = current.edges.filter((item) => item.id !== edgeId);
       this.selection = null;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
@@ -2252,7 +2253,8 @@ class PipingWorkbenchApp {
       supParam = node.support.rateKnM;
     }
 
-    const isReservoir = node.hydraulic.kind === "reservoir";
+    const hydraulicLabel = { reservoir: "Head (m)", junction: "Demand (m³/h)", tank: "Level (m)" } as const;
+    const hydraulicKind = node.hydraulic.kind;
     const hydVal =
       node.hydraulic.kind === "reservoir"
         ? node.hydraulic.totalHeadM
@@ -2272,6 +2274,7 @@ class PipingWorkbenchApp {
             <option value="guide" ${supKind === "guide" ? "selected" : ""}>Guide</option>
             <option value="lineStop" ${supKind === "lineStop" ? "selected" : ""}>Line Stop</option>
             <option value="spring" ${supKind === "spring" ? "selected" : ""}>Spring</option>
+            ${supKind === "flexible" ? '<option value="flexible" selected>Flexible</option>' : ""}
           </select>
         </label>
       </div>
@@ -2285,18 +2288,22 @@ class PipingWorkbenchApp {
         <label class="field">
           <span>Hydraulic BC</span>
           <select id="ed-n-hyd">
-            <option value="junction" ${!isReservoir ? "selected" : ""}>Junction</option>
-            <option value="reservoir" ${isReservoir ? "selected" : ""}>Reservoir</option>
+            <option value="junction" ${hydraulicKind === "junction" ? "selected" : ""}>Junction</option>
+            <option value="reservoir" ${hydraulicKind === "reservoir" ? "selected" : ""}>Reservoir</option>
+            ${hydraulicKind === "tank" ? '<option value="tank" selected>Tank</option>' : ""}
           </select>
         </label>
         <label class="field">
-          <span id="ed-n-hyd-lbl">${isReservoir ? "Head (m)" : "Demand (m³/h)"}</span>
-          <input type="number" id="ed-n-hyd-val" step="1" value="${hydVal.toFixed(1)}" />
+          <span id="ed-n-hyd-lbl">${hydraulicLabel[hydraulicKind]}</span>
+          <input type="number" id="ed-n-hyd-val" step="1" value="${hydVal}" />
         </label>
       </div>
     `;
 
+    const nodeId = node.id;
     const commitNode = () => {
+      const node = this.bundle.network.nodes.find((item) => item.id === nodeId);
+      if (!node) return;
       node.name = byId<HTMLInputElement>("ed-n-name").value.trim() || undefined;
       node.position = [
         Number(byId<HTMLInputElement>("ed-n-x").value) || 0,
@@ -2305,17 +2312,19 @@ class PipingWorkbenchApp {
       ];
       const sk = byId<HTMLSelectElement>("ed-n-sup").value;
       const param = Math.max(0, Number(byId<HTMLInputElement>("ed-n-sup-param").value) || 0);
-      node.support = buildSupport(sk, param);
+      const support = node.support;
+      if (support.kind !== sk) node.support = buildSupport(sk, param);
+      else if (support.kind === "rest" || support.kind === "guide" || support.kind === "lineStop") support.friction = param;
+      else if (support.kind === "spring") support.rateKnM = Math.max(1, param);
 
       const hk = byId<HTMLSelectElement>("ed-n-hyd").value;
-      const hv = Number(byId<HTMLInputElement>("ed-n-hyd-val").value) || 0;
-      if (hk === "reservoir") {
-        node.hydraulic = { kind: "reservoir", totalHeadM: hv };
-        byId<HTMLElement>("ed-n-hyd-lbl").textContent = "Head (m)";
-      } else {
-        node.hydraulic = { kind: "junction", demandM3S: hv / 3600 };
-        byId<HTMLElement>("ed-n-hyd-lbl").textContent = "Demand (m³/h)";
+      const hv = byId<HTMLInputElement>("ed-n-hyd-val").valueAsNumber;
+      if (Number.isFinite(hv)) {
+        if (hk === "reservoir") node.hydraulic = { kind: "reservoir", totalHeadM: hv };
+        else if (hk === "tank" && node.hydraulic.kind === "tank") node.hydraulic.levelM = hv;
+        else if (hk === "junction") node.hydraulic = { kind: "junction", demandM3S: hv / 3600 };
       }
+      byId("ed-n-hyd-lbl").textContent = hydraulicLabel[node.hydraulic.kind];
       this.scheduleLiveResolve();
     };
 
@@ -2327,7 +2336,6 @@ class PipingWorkbenchApp {
   private renderObstacleEditor(
     titleEl: HTMLElement,
     bodyEl: HTMLElement,
-    net: PipingNetwork,
     obs: ObstacleBox,
   ): void {
     titleEl.textContent = `Edit ${obs.id}`;
@@ -2351,7 +2359,10 @@ class PipingWorkbenchApp {
       </div>
     `;
 
+    const obstacleId = obs.id;
     const commitObs = () => {
+      const obs = this.bundle.network.obstacles.find((item) => item.id === obstacleId);
+      if (!obs) return;
       obs.name = byId<HTMLInputElement>("ed-o-name").value.trim() || obs.id;
       obs.marginM = Math.max(0, Number(byId<HTMLInputElement>("ed-o-m").value) || 0);
       obs.min = [
@@ -2369,7 +2380,8 @@ class PipingWorkbenchApp {
 
     bodyEl.querySelectorAll("input").forEach((ctrl) => ctrl.addEventListener("change", commitObs));
     byId<HTMLButtonElement>("btn-ed-del-obs").addEventListener("click", () => {
-      net.obstacles = net.obstacles.filter((o) => o.id !== obs.id);
+      const network = this.bundle.network;
+      network.obstacles = network.obstacles.filter((item) => item.id !== obstacleId);
       this.selection = null;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
@@ -2498,7 +2510,7 @@ class PipingWorkbenchApp {
   private exportJson(): void {
     downloadText(
       `${slugify(this.bundle.network.name)}.json`,
-      JSON.stringify(this.bundle, null, 2),
+      JSON.stringify({ ...this.bundle, network: toWasmNetwork(this.bundle.network) }, null, 2),
       "application/json;charset=utf-8",
     );
     this.toast("ok", "Exported JSON", "Downloaded PipingBundle JSON.");

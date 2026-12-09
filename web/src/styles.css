@@ -1483,9 +1483,13 @@ textarea:focus {
 .tab-pane .card { min-width: 0; }
 .tab-pane .card-head { gap: 8px; }
 .tab-pane .table-wrap { max-height: 350px; }
-.line-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 27%); gap: 16px; align-items: start; }
-.line-grid, .selection-pane { min-width: 0; }
-.selection-pane { border-left: 1px solid var(--border); padding-left: 14px; }
+#tab-line { height: 100%; grid-template-rows: minmax(0, 1fr); padding-bottom: 11px; }
+.line-layout { display: grid; grid-template-columns: minmax(0, 1fr) minmax(285px, 27%); gap: 16px; min-height: 0; }
+.line-grid, .selection-pane { min-width: 0; min-height: 0; }
+.line-grid, #runs-grid, #points-grid { display: flex; flex-direction: column; }
+#runs-grid, #points-grid { flex: 1; min-height: 0; }
+.line-grid .dock-heading { flex: none; }
+.selection-pane { border-left: 1px solid var(--border); padding-left: 14px; overflow: auto; }
 .selection-pane .card { border: 0; background: #f6f9fd; }
 .selection-pane .card-head { align-items: center; gap: 8px; }
 .selection-pane .select-compact { min-width: 0; max-width: 61%; }
@@ -1496,7 +1500,8 @@ textarea:focus {
 #cases-table, #supports-table { min-width: 460px; }
 #line-table { min-width: 695px; }
 #points-table { min-width: 590px; }
-#tab-line .table-wrap { max-height: 510px; }
+#tab-line .table-wrap { flex: 1; min-height: 0; max-height: none; }
+#tab-line tr.clickable { scroll-margin-top: 28px; }
 .data-table th { padding: 6px 10px; color: #4a6481; background: #edf3fa; }
 .data-table td { padding: 4px 10px; height: 27px; }
 .data-table tbody tr:nth-child(even) { background: #f8fafd; }
@@ -1566,9 +1571,10 @@ textarea:focus {
   .ribbon { padding-inline: 8px; }
   .ribbon-group { padding-inline: 5px; }
   .ribbon-btn { min-width: 53px; padding-inline: 5px; }
+  #tab-line { height: auto; grid-template-rows: auto; }
   .line-layout, .case-layout { grid-template-columns: minmax(0, 1fr); gap: 9px; }
   .selection-pane { border-left: none; padding-left: 0; }
-  #tab-line .table-wrap { max-height: 250px; }
+  #tab-line .table-wrap { max-height: 208px; }
   .tab-pane { padding-inline: 9px; }
   .inspector-tabs { padding-inline: 7px; gap: 1px; }
   .itab { padding-inline: 7px; }

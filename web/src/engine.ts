@@ -140,6 +140,24 @@ export function toWasmNetwork(network: PipingNetwork) {
   };
 }
 
+/** Older browser exports kept the viewer's camelCase fields inside tagged node kinds. */
+function toImportWireText(content: string): string {
+  if (!content.trimStart().startsWith("{")) return content;
+  let bundle: Partial<PipingBundle> | null;
+  try {
+    bundle = JSON.parse(content) as Partial<PipingBundle> | null;
+  } catch {
+    return content;
+  }
+  const nodes = bundle?.network?.nodes;
+  if (!bundle?.evaluation || !Array.isArray(nodes) || !nodes.some((node) => {
+    const hydraulic = node?.hydraulic;
+    return hydraulic && typeof hydraulic === "object" &&
+      ("demandM3S" in hydraulic || "totalHeadM" in hydraulic || "levelM" in hydraulic);
+  })) return content;
+  return JSON.stringify({ network: toWasmNetwork(normalizeBundle(bundle).network) });
+}
+
 export interface SupportChange {
   nodeId: number;
   from: { kind: string };
@@ -301,7 +319,7 @@ export class PipingEngine {
         solveMs: this.lastSolveMs,
       };
     }
-    const raw = unwrapEnvelope(wasmApi.import_text_and_solve_json(content));
+    const raw = unwrapEnvelope(wasmApi.import_text_and_solve_json(toImportWireText(content)));
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const bundle = normalizeBundle(raw);
     const warnings = Array.isArray(rec.warnings)
