@@ -295,7 +295,7 @@ fn evaluate_compiled_results(
         // Table A-1M only gives allowables between the grade's limits; past them the
         // interpolation clamps, so the ratio would be computed against a value the code
         // does not grant.
-        let temperature_within_limits = match mat.temperature_limits_c() {
+        let temperature_within_limits = match mat.temperature_limits_c(edge_meta.dims.wall_m) {
             None => true,
             Some((t_min, t_max)) => {
                 let mut ok = true;
@@ -312,8 +312,9 @@ fn evaluate_compiled_results(
                     } else if t < t_min {
                         ok = false;
                         warnings.push(format!(
-                            "Edge {}: {label} metal temperature {t:.1} °C is below the {t_min:.0} °C minimum of Table A-1M for this material; ASME B31.3 §323.2.2 (impact testing) must be assessed.",
-                            edge_meta.edge_id
+                            "Edge {}: {label} metal temperature {t:.1} °C is below the {t_min:.0} °C minimum of Table A-1M for this material at its {:.1} mm nominal wall; ASME B31.3 §323.2.2 (impact testing) must be assessed.",
+                            edge_meta.edge_id,
+                            edge_meta.dims.wall_m * 1000.0
                         ));
                     }
                 }

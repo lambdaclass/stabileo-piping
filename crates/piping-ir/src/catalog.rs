@@ -1044,9 +1044,51 @@ const CARBON_60KSI_MPA: &[f64] = &[
 const A106C_MPA: &[f64] = &[
     161.0, 161.0, 161.0, 161.0, 158.0, 151.0, 144.0, 139.0, 135.0, 122.0, 101.0, 83.8, 82.7,
 ];
-const API5LX52_MPA: &[f64] = &[
-    152.0, 152.0, 152.0, 152.0, 152.0, 152.0, 152.0, 146.0, 140.0, 134.0, 126.0,
+/// API 5L L360 (X52) PSL 1, Table A-1M line 57 of the carbon steel pipe: tabulated to the
+/// 300 °C column, maximum temperature 260 °C.
+const API5LX52_MPA: &[f64] = &[153.0, 153.0, 153.0, 153.0, 153.0, 153.0, 153.0];
+
+/// Table 323.2.2A: nominal thickness (mm) and lowest exemption temperature (°C) of curves A
+/// and B of Figure 323.2.2A, for the letter entries of the Min. Temp. column of Table A-1M.
+const CURVE_T_MM: &[f64] = &[
+    6.4, 7.9, 9.5, 10.0, 11.1, 12.7, 14.3, 15.9, 17.5, 19.1, 20.6, 22.2, 23.8, 25.4, 27.0, 28.6,
+    30.2, 31.8, 33.3, 34.9, 36.5, 38.1, 39.7, 41.3, 42.9, 44.5, 46.0, 47.6, 49.2, 50.8, 52.4, 54.0,
+    55.6, 57.2, 58.7, 60.3, 61.9, 63.5, 65.1, 66.7, 68.3, 69.9, 71.4, 73.0, 74.6, 76.2,
 ];
+const CURVE_A_C: &[f64] = &[
+    -8.0, -8.0, -8.0, -8.0, -4.0, 0.0, 3.0, 6.0, 9.0, 12.0, 14.0, 16.0, 18.0, 20.0, 22.0, 24.0,
+    25.0, 27.0, 28.0, 29.0, 30.0, 31.0, 32.0, 33.0, 34.0, 34.0, 36.0, 36.0, 37.0, 37.0, 38.0, 38.0,
+    39.0, 39.0, 39.0, 40.0, 41.0, 41.0, 41.0, 42.0, 42.0, 42.0, 42.0, 43.0, 43.0, 43.0,
+];
+const CURVE_B_C: &[f64] = &[
+    -29.0, -29.0, -29.0, -29.0, -29.0, -29.0, -22.0, -17.0, -13.0, -9.0, -7.0, -4.0, -2.0, 1.0,
+    2.0, 4.0, 6.0, 7.0, 8.0, 9.0, 9.0, 11.0, 12.0, 13.0, 14.0, 14.0, 15.0, 16.0, 17.0, 17.0, 18.0,
+    18.0, 19.0, 19.0, 20.0, 21.0, 21.0, 22.0, 22.0, 23.0, 23.0, 23.0, 24.0, 24.0, 25.0, 25.0,
+];
+
+/// Entry of the Min. Temp. column of Table A-1M.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum MinTemp {
+    /// A temperature, °C.
+    Fixed(f64),
+    /// Curve A of Figure 323.2.2A.
+    CurveA,
+    /// Curve B of Figure 323.2.2A.
+    CurveB,
+}
+
+impl MinTemp {
+    /// Minimum temperature (°C) at a nominal thickness. The curves are interpolated linearly
+    /// in Table 323.2.2A and held flat outside it (below 6.4 mm and above 76.2 mm, where the
+    /// table gives no value).
+    fn at(self, nominal_wall_m: f64) -> f64 {
+        match self {
+            MinTemp::Fixed(t) => t,
+            MinTemp::CurveA => interp(CURVE_T_MM, CURVE_A_C, nominal_wall_m * 1000.0),
+            MinTemp::CurveB => interp(CURVE_T_MM, CURVE_B_C, nominal_wall_m * 1000.0),
+        }
+    }
+}
 
 const ALLOY_T: &[f64] = &[
     40.0, 65.0, 100.0, 125.0, 150.0, 175.0, 200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 375.0,
@@ -1164,7 +1206,7 @@ struct GradeMeta {
     expansion: ExpansionGroup,
     modulus: ModulusGroup,
     family: AlloyFamily,
-    min_temp_c: f64,
+    min_temp: MinTemp,
     max_temp_c: f64,
     su_mpa: f64,
     allow_t: &'static [f64],
@@ -1175,13 +1217,14 @@ struct GradeMeta {
 fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
     match grade {
         MaterialGrade::Custom => None,
+        // Table A-1M lines 30 (A53 B), 31 (A106 B) and 37 (API 5L B, Su 415 MPa): min. temp. "B".
         MaterialGrade::A106GrB | MaterialGrade::A53GrB | MaterialGrade::Api5LGrB => Some(GradeMeta {
             expansion: ExpansionGroup::Carbon,
             modulus: ModulusGroup::Carbon,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::CurveB,
             max_temp_c: 593.0,
-            su_mpa: 414.0,
+            su_mpa: if grade == MaterialGrade::Api5LGrB { 415.0 } else { 414.0 },
             allow_t: CARBON_T,
             allow_mpa: CARBON_60KSI_MPA,
             sy_mpa: SY_CARBON_35KSI,
@@ -1190,7 +1233,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Carbon,
             modulus: ModulusGroup::Carbon,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -46.0,
+            min_temp: MinTemp::Fixed(-46.0),
             max_temp_c: 593.0,
             su_mpa: 414.0,
             allow_t: CARBON_T,
@@ -1201,20 +1244,21 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Carbon,
             modulus: ModulusGroup::CarbonHigh,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::CurveB,
             max_temp_c: 427.0,
             su_mpa: 483.0,
             allow_t: &CARBON_T[..A106C_MPA.len()],
             allow_mpa: A106C_MPA,
             sy_mpa: SY_A106C,
         }),
+        // L360 PSL 1 (Table A-1M line 57, Note (63)): min. temp. "A", Su 460 MPa, max. 260 °C.
         MaterialGrade::Api5LX52 => Some(GradeMeta {
             expansion: ExpansionGroup::Carbon,
             modulus: ModulusGroup::Carbon,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
-            max_temp_c: 400.0,
-            su_mpa: 455.0,
+            min_temp: MinTemp::CurveA,
+            max_temp_c: 260.0,
+            su_mpa: 460.0,
             allow_t: &CARBON_T[..API5LX52_MPA.len()],
             allow_mpa: API5LX52_MPA,
             sy_mpa: SY_API5LX52,
@@ -1223,7 +1267,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Carbon,
             modulus: ModulusGroup::Cr2,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::Fixed(-29.0),
             max_temp_c: 649.0,
             su_mpa: 414.0,
             allow_t: ALLOY_T,
@@ -1234,7 +1278,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Carbon,
             modulus: ModulusGroup::Cr3,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::Fixed(-29.0),
             max_temp_c: 649.0,
             su_mpa: 414.0,
             allow_t: ALLOY_T,
@@ -1245,7 +1289,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Cr5,
             modulus: ModulusGroup::Cr9,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::Fixed(-29.0),
             max_temp_c: 649.0,
             su_mpa: 414.0,
             allow_t: ALLOY_T,
@@ -1256,7 +1300,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Cr9,
             modulus: ModulusGroup::Cr9,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::Fixed(-29.0),
             max_temp_c: 649.0,
             su_mpa: 414.0,
             allow_t: ALLOY_T,
@@ -1267,7 +1311,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Cr9,
             modulus: ModulusGroup::Cr9,
             family: AlloyFamily::Ferritic,
-            min_temp_c: -29.0,
+            min_temp: MinTemp::Fixed(-29.0),
             max_temp_c: 649.0,
             su_mpa: 586.0,
             allow_t: ALLOY_T,
@@ -1278,7 +1322,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Austenitic,
             modulus: ModulusGroup::Austenitic,
             family: AlloyFamily::Austenitic,
-            min_temp_c: -254.0,
+            min_temp: MinTemp::Fixed(-254.0),
             max_temp_c: 816.0,
             su_mpa: 517.0,
             allow_t: STAINLESS_T,
@@ -1289,7 +1333,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Austenitic,
             modulus: ModulusGroup::Austenitic,
             family: AlloyFamily::Austenitic,
-            min_temp_c: -254.0,
+            min_temp: MinTemp::Fixed(-254.0),
             max_temp_c: 816.0,
             su_mpa: 483.0,
             allow_t: STAINLESS_T,
@@ -1300,7 +1344,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Austenitic,
             modulus: ModulusGroup::Austenitic,
             family: AlloyFamily::Austenitic,
-            min_temp_c: -254.0,
+            min_temp: MinTemp::Fixed(-254.0),
             max_temp_c: 816.0,
             su_mpa: 517.0,
             allow_t: STAINLESS_T,
@@ -1311,7 +1355,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Austenitic,
             modulus: ModulusGroup::Austenitic,
             family: AlloyFamily::Austenitic,
-            min_temp_c: -254.0,
+            min_temp: MinTemp::Fixed(-254.0),
             max_temp_c: 816.0,
             su_mpa: 483.0,
             allow_t: STAINLESS_T,
@@ -1322,7 +1366,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Austenitic,
             modulus: ModulusGroup::Austenitic,
             family: AlloyFamily::Austenitic,
-            min_temp_c: -254.0,
+            min_temp: MinTemp::Fixed(-254.0),
             max_temp_c: 816.0,
             su_mpa: 515.0,
             allow_t: STAINLESS_T,
@@ -1333,7 +1377,7 @@ fn grade_meta(grade: MaterialGrade) -> Option<GradeMeta> {
             expansion: ExpansionGroup::Austenitic,
             modulus: ModulusGroup::Austenitic,
             family: AlloyFamily::Austenitic,
-            min_temp_c: -254.0,
+            min_temp: MinTemp::Fixed(-254.0),
             max_temp_c: 816.0,
             su_mpa: 517.0,
             allow_t: STAINLESS_T,
@@ -1461,8 +1505,8 @@ impl MaterialSpec {
             nu: 0.3,
             density_kg_m3: 7_850.0,
             alpha_per_c: 1.21e-5,
-            sc_mpa: 152.0,
-            sh_mpa: 152.0,
+            sc_mpa: 153.0,
+            sh_mpa: 153.0,
             sy_mpa: 359.0,
         }
     }
@@ -1911,9 +1955,13 @@ impl MaterialSpec {
         grade_meta(self.grade).map(|m| m.su_mpa)
     }
 
-    /// Table A-1M minimum and maximum metal temperature limits `(min_c, max_c)`.
-    pub fn temperature_limits_c(&self) -> Option<(f64, f64)> {
-        grade_meta(self.grade).map(|m| (m.min_temp_c, m.max_temp_c))
+    /// Table A-1M minimum and maximum metal temperature limits `(min_c, max_c)` for a component
+    /// of the given nominal wall thickness (m). A letter in the Min. Temp. column is a curve of
+    /// Figure 323.2.2A, read in Table 323.2.2A at that thickness (e.g. curve B: −29 °C up to
+    /// 12.7 mm, −13 °C at 17.5 mm). Below the minimum the material needs impact testing or one
+    /// of the exemptions of §323.2.2.
+    pub fn temperature_limits_c(&self, nominal_wall_m: f64) -> Option<(f64, f64)> {
+        grade_meta(self.grade).map(|m| (m.min_temp.at(nominal_wall_m), m.max_temp_c))
     }
 
     /// Temperature coefficient `Y` for `t < D/6` per ASME B31.3 Table 304.1.1,
@@ -2238,5 +2286,40 @@ mod tests {
                 .unwrap_or_else(|| panic!("failed to parse '{}'", mat.name));
             assert_eq!(parsed.grade, mat.grade);
         }
+    }
+
+    /// API 5L X52 is grade L360 (Table A-1M Note (63)); PSL 1 is line 57 of the carbon steel
+    /// pipe: Su 460 MPa, S = 153 MPa to the 300 °C column, maximum 260 °C, minimum curve A.
+    #[test]
+    fn api5l_x52_follows_table_a1m_l360_psl1() {
+        let x52 = MaterialSpec::api5l_x52();
+        for t in [40.0, 100.0, 200.0, 250.0, 260.0] {
+            assert_eq!(x52.allowable_mpa(t), 153.0, "{t} °C");
+        }
+        assert!(x52.try_allowable_mpa(260.0).is_some());
+        assert!(x52.try_allowable_mpa(261.0).is_none());
+        assert_eq!(x52.tensile_strength_mpa(), Some(460.0));
+        assert_eq!(x52.temperature_limits_c(0.010), Some((-8.0, 260.0)));
+        assert_eq!(MaterialSpec::api5l_gr_b().tensile_strength_mpa(), Some(415.0));
+    }
+
+    /// Minimum temperatures of Table A-1M: a letter is a curve of Table 323.2.2A, read at the
+    /// nominal wall; a number is used as is.
+    #[test]
+    fn minimum_temperatures_follow_table_323_2_2a_curves() {
+        let a106 = MaterialSpec::a106_gr_b();
+        assert_eq!(a106.temperature_limits_c(0.00711), Some((-29.0, 593.0)));
+        assert_eq!(a106.temperature_limits_c(0.0127), Some((-29.0, 593.0)));
+        let (t_min, _) = a106.temperature_limits_c(0.01748).unwrap();
+        assert!((t_min - (-17.0 + 4.0 * (17.48 - 15.9) / 1.6)).abs() < 1e-9, "{t_min}");
+        let t_min = |m: MaterialSpec, wall_m: f64| m.temperature_limits_c(wall_m).unwrap().0;
+        assert!((t_min(a106.clone(), 0.0254) - 1.0).abs() < 1e-9);
+        assert!((t_min(MaterialSpec::a106_gr_c(), 0.0254) - 1.0).abs() < 1e-9);
+        assert!((t_min(MaterialSpec::a53_gr_b(), 0.0191) - (-9.0)).abs() < 1e-9);
+        assert!((t_min(MaterialSpec::api5l_x52(), 0.0127) - 0.0).abs() < 1e-9);
+        // Numeric minimums do not depend on the wall.
+        assert_eq!(MaterialSpec::a333_gr_6().temperature_limits_c(0.03), Some((-46.0, 593.0)));
+        assert_eq!(MaterialSpec::a335_p91().temperature_limits_c(0.03), Some((-29.0, 649.0)));
+        assert_eq!(MaterialSpec::a312_tp316l().temperature_limits_c(0.03), Some((-254.0, 816.0)));
     }
 }

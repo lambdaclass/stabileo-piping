@@ -24,6 +24,16 @@ fn node(id: usize, x: f64, support: SupportKind) -> PipingNode {
 
 /// DN150 Sch 40 line, 10 m between two anchors, with a free node at mid-span.
 fn anchored_line(mat: MaterialSpec, install_c: f64, cond: OperatingCondition) -> PipingNetwork {
+    anchored_line_of(150, "40", mat, install_c, cond)
+}
+
+fn anchored_line_of(
+    dn: u32,
+    schedule: &str,
+    mat: MaterialSpec,
+    install_c: f64,
+    cond: OperatingCondition,
+) -> PipingNetwork {
     let mut materials = BTreeMap::new();
     materials.insert("m".into(), mat);
     let pipe = |id, from, to| PipingEdge {
@@ -32,8 +42,8 @@ fn anchored_line(mat: MaterialSpec, install_c: f64, cond: OperatingCondition) ->
         from,
         to,
         kind: EdgeKind::Pipe {
-            dn: 150,
-            schedule: "40".into(),
+            dn,
+            schedule: schedule.into(),
             roughness_m: 4.5e-5,
             minor_loss_k: 0.0,
             bend_radius_m: None,
@@ -165,4 +175,31 @@ fn occasional_check_uses_each_edge_temperature_and_pressure() {
             s.sl_mpa
         );
     }
+}
+
+/// Table A-1M gives "B" as the minimum temperature of A106 B: curve B of Figure 323.2.2A
+/// (Table 323.2.2A), −29 °C up to 12.7 mm of nominal thickness and warmer beyond. A DN 300
+/// Sch 80 line (17.48 mm) reaches −13 °C, so −20 °C is below its minimum; a DN 150 Sch 40
+/// line (7.11 mm) is not.
+#[test]
+fn minimum_temperature_of_curve_b_grades_follows_the_wall_thickness() {
+    let cold = || condition(-20.0, 7_000);
+    let thin = solve_stress(
+        &anchored_line_of(150, "40", MaterialSpec::a106_gr_b(), 21.0, cold()),
+        &StressOptions::default(),
+    )
+    .unwrap();
+    assert!(thin.edges.iter().all(|e| e.temperature_within_limits));
+
+    let thick = solve_stress(
+        &anchored_line_of(300, "80", MaterialSpec::a106_gr_b(), 21.0, cold()),
+        &StressOptions::default(),
+    )
+    .unwrap();
+    assert!(
+        thick.edges.iter().all(|e| !e.temperature_within_limits),
+        "DN 300 Sch 80 A106 B at −20 °C is below curve B; warnings: {:?}",
+        thick.warnings
+    );
+    assert!(!thick.passed);
 }
