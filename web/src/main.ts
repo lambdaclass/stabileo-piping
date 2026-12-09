@@ -1745,7 +1745,15 @@ class PipingWorkbenchApp {
     verdict.textContent = !worstRun ? `${prefix}No B31.3 stress ratios reported.`
       : matchesWorst ? `${prefix}Worst B31.3 ratio is ${ratio(stress.maxRatio)} at ${run(worstRun.edgeId)}${worstCheck ? ` for ${worstCheck}` : ""}.`
       : `${prefix}Worst reported B31.3 ratio is ${ratio(stress.maxRatio)}. Governing run was unavailable.`;
-    verdict.dataset.tone = stress.maxRatio > 1 ? "fail" : (!stress.converged ? "warn" : "neutral");
+    // The stress verdict also covers API 610 nozzles and Table A-1M temperature limits, so a
+    // B31.3 ratio under 100 % does not by itself mean the check passed.
+    if (worstRun && !stress.pass) {
+      const failingPumps = (stress.pumpChecks ?? []).filter((p) => p.passed !== true).map((p) => p.label);
+      verdict.textContent += failingPumps.length
+        ? ` Stress check FAILS: API 610 nozzle loads not met at ${failingPumps.join(", ")}.`
+        : stress.maxRatio > 1 ? "" : " Stress check FAILS: see Issues.";
+    }
+    verdict.dataset.tone = stress.maxRatio > 1 || !stress.pass ? "fail" : (!stress.converged ? "warn" : "neutral");
     this.setGridRows("stress-summary", governing.map((item) => `<tr class="clickable" data-select-edge="${item.id}">
       <td>${item.name}</td><td>${this.rowButton(`E${item.id}`, edgeNames.get(item.id) || undefined)}</td>
       <td class="num"><span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(item.ratio)}"></span>${ratio(item.ratio)}</span></td></tr>`),
