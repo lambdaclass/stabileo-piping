@@ -10,8 +10,7 @@ These defects were found by an independent audit and then reproduced one by one 
 |---|---|---|
 | Occasional loads | With plan coordinates translated (e.g. UTM), point loads on trimmed bends fall on an end anchor (`S_occ` 871.6 MPa → 0) | `compiler.rs` (plan offset), `occasional.rs` |
 | Occasional loads | Uplift is checked only on `Rest`; guides and line stops that lift off pass | `occasional.rs` (`lifted_rests`) |
-| B31.4 / B31.8 | `checkPipelineCode` can pass while incomplete (missing Su skips §833.8; no edges gives `maxRatio: 0`) and ignores `converged` | `pipeline_codes.rs`, `commands.rs` |
-| Hydrotest | The recommended test pressure is capped at 6.5 × P, which B31.3-2022 §345.4.2 does not contain | `occasional.rs` |
+| Hydrotest (disputed) | The recommended test pressure caps S_T/S at 6.5. One review says B31.3-2022 §345.4.2 has no such cap; earlier editions had "R_R = S_T/S or 6.5, whichever is less". To be settled against the purchased text before changing it | `occasional.rs` |
 | Hydraulics | A demand isolated behind a closed valve converges with flow through the valve and `certified: true` | `gga.rs`, `certificate.rs` |
 | Thermal | `certified = true` on top of unconverged hydraulics | `piping-thermal` |
 | Exact supports (MISOCP) | The reaction bound `4·Σfz` is not valid (reproduced: a feasible cantilever declared infeasible); near-integer nodes are dropped without branching; `AlmostSolved` results are treated as exact while reporting `optimal: true` | `support_milp.rs`, `influence.rs` |

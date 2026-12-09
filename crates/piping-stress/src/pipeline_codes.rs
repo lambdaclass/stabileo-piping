@@ -334,6 +334,8 @@ pub(crate) fn evaluate_pipeline_code(
         let e_mod = mat.e_ambient();
         let alpha = mat.equivalent_alpha(net.install_temperature_c, meta.temperature_c);
         let delta_t = meta.temperature_c - net.install_temperature_c;
+        // False when a check the code requires could not be run on this edge.
+        let mut complete = true;
         let mut checks = vec![check(
             "Hoop stress",
             match pipeline.code {
@@ -412,10 +414,13 @@ pub(crate) fn evaluate_pipeline_code(
                             sa.max(0.0),
                         ));
                     }
-                    None => warnings.push(format!(
-                        "Edge {}: material '{}' has no tensile strength; B31.8 §833.8 expansion range not checked.",
-                        meta.edge_id, meta.material_key
-                    )),
+                    None => {
+                        complete = false;
+                        warnings.push(format!(
+                            "Edge {}: material '{}' has no tensile strength; B31.8 §833.8 expansion range not checked, so the edge cannot pass.",
+                            meta.edge_id, meta.material_key
+                        ));
+                    }
                 }
             }
         }
@@ -434,8 +439,11 @@ pub(crate) fn evaluate_pipeline_code(
             thermal_stress_mpa: e_mod * alpha * delta_t,
             checks,
             governing_ratio,
-            passed: governing_ratio <= 1.0,
+            passed: complete && governing_ratio <= 1.0,
         });
+    }
+    if edges.is_empty() {
+        warnings.push("No pipe edges to check against the pipeline code; nothing passes.".into());
     }
     if !beyond_scope.is_empty() {
         warnings.insert(
@@ -456,7 +464,7 @@ pub(crate) fn evaluate_pipeline_code(
         edition: edition.into(),
         restraint: pipeline.restraint,
         design_factor,
-        passed: edges.iter().all(|e| e.passed),
+        passed: !edges.is_empty() && edges.iter().all(|e| e.passed),
         edges,
         max_ratio,
         warnings,

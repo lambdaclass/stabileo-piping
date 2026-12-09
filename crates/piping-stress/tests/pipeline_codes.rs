@@ -321,3 +321,40 @@ fn a_rest_that_lifts_off_leaves_the_occasional_case_unverified() {
     let res = &check_pipeline_occasional(&net, &linear(), &opts, &[down]).unwrap()[0];
     assert!(res.verified && res.lifted_rests.is_empty());
 }
+
+/// B31.8 §833.8 needs Su; without it the expansion range is not checked, and an incomplete
+/// check must not pass.
+#[test]
+fn a_skipped_expansion_check_does_not_pass() {
+    let mut net = line();
+    let mut custom = MaterialSpec::api5l_x52();
+    custom.grade = piping_ir::MaterialGrade::Custom;
+    assert!(custom.tensile_strength_mpa().is_none(), "test premise: no Su");
+    net.materials.insert("x52".into(), custom);
+    let res = run(
+        &net,
+        PipelineCode::B31_8 { location_class: LocationClass::Class1Div2 },
+        AxialRestraint::Unrestrained,
+    );
+    assert!(res.max_ratio <= 1.0, "test premise: the checks that ran pass ({})", res.max_ratio);
+    assert!(res.warnings.iter().any(|w| w.contains("§833.8")));
+    assert!(!res.passed, "B31.8 passed without its expansion check");
+}
+
+/// With no pipe to check there is nothing that passes.
+#[test]
+fn a_check_with_no_pipe_edges_does_not_pass() {
+    let mut net = line();
+    for e in &mut net.edges {
+        e.kind = EdgeKind::Valve {
+            dn: DN,
+            schedule: SCHEDULE.into(),
+            minor_loss_k: 0.2,
+            open: true,
+            mass_kg: 0.0,
+        };
+    }
+    let res = run(&net, PipelineCode::B31_4, AxialRestraint::Restrained);
+    assert!(res.edges.is_empty(), "test premise: no pipe edges");
+    assert!(!res.passed, "an empty pipeline check passed");
+}

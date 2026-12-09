@@ -708,7 +708,7 @@ pub(crate) fn envelope_pipeline(
         }
     }
     a.max_ratio = a.edges.iter().map(|e| e.governing_ratio).fold(0.0, f64::max);
-    a.passed = a.edges.iter().all(|e| e.passed);
+    a.passed = !a.edges.is_empty() && a.edges.iter().all(|e| e.passed);
     for w in b.warnings {
         if !a.warnings.contains(&w) {
             a.warnings.push(w);

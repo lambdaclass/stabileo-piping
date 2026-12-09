@@ -1798,6 +1798,8 @@ pub fn execute(cmd: Command) -> CommandResponse {
                                 map.insert("steadyMaxRatio".into(), json!(p.max_ratio));
                             }
                             map.insert("converged".into(), json!(res.converged));
+                            // A verdict on a stress solve that did not converge proves nothing.
+                            map.insert("passed".into(), json!(all_passed && res.converged));
                             map.insert("maxDisplacementM".into(), json!(res.max_displacement_m));
                             map.insert("solverWarnings".into(), json!(res.warnings));
                             map.insert("provenance".into(), json!(provenance_pipeline(code)));
