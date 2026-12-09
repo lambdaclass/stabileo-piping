@@ -1,0 +1,146 @@
+//! API 610 nozzle loads must be the loads the piping imposes on each nozzle.
+
+use std::collections::BTreeMap;
+
+use piping_ir::{
+    EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge,
+    PipingNetwork, PipingNode, PumpCurve, SupportKind,
+};
+use piping_stress::{solve_stress, StressOptions};
+
+fn node(id: usize, pos: [f64; 3], support: SupportKind) -> PipingNode {
+    PipingNode {
+        id,
+        name: Some(format!("N{id}")),
+        position: pos,
+        hydraulic: if id == 1 {
+            HydraulicNodeKind::Reservoir { total_head_m: 30.0 }
+        } else {
+            HydraulicNodeKind::Junction { demand_m3_s: 0.0 }
+        },
+        support,
+        imposed_displacement_m: None,
+        external_load_kn: None,
+    }
+}
+
+fn pipe(id: usize, from: usize, to: usize, dn: u32) -> PipingEdge {
+    PipingEdge {
+        id,
+        name: Some(format!("P{id}")),
+        from,
+        to,
+        kind: EdgeKind::Pipe {
+            dn,
+            schedule: "40".into(),
+            roughness_m: 4.5e-5,
+            minor_loss_k: 0.0,
+            bend_radius_m: None,
+            insulation_thickness_m: 0.0,
+            insulation_density_kg_m3: 0.0,
+        },
+        material: "a106".into(),
+    }
+}
+
+fn pump(id: usize, from: usize, to: usize, dn: u32) -> PipingEdge {
+    PipingEdge {
+        id,
+        name: Some("P-101".into()),
+        from,
+        to,
+        kind: EdgeKind::Pump {
+            curve: PumpCurve {
+                shutoff_head_m: 60.0,
+                design_flow_m3_s: 0.02,
+                design_head_m: 45.0,
+                npsh_required_m: 3.0,
+            },
+            dn,
+            schedule: "40".into(),
+        },
+        material: "a106".into(),
+    }
+}
+
+fn network(nodes: Vec<PipingNode>, edges: Vec<PipingEdge>) -> PipingNetwork {
+    let mut materials = BTreeMap::new();
+    materials.insert("a106".into(), MaterialSpec::a106_gr_b());
+    PipingNetwork {
+        version: 1,
+        name: "api610-nozzle-loads".into(),
+        install_temperature_c: 21.0,
+        fluid: Fluid::water_20c(),
+        materials,
+        // Ambient, unpressurised: the only load is weight.
+        conditions: vec![OperatingCondition {
+            id: "OPE1".into(),
+            name: "Ambient".into(),
+            temperature_c: 21.0,
+            pressure_pa: 0.0,
+            cycles: 7_000,
+        }],
+        nodes,
+        edges,
+        obstacles: vec![],
+    }
+}
+
+fn norm(v: [f64; 3]) -> f64 {
+    (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt()
+}
+
+/// Pump between two anchored nozzles; the discharge carries a 3 m horizontal
+/// cantilever and the suction carries nothing. The pump body's own weight is
+/// carried by its anchors and must not appear in either nozzle load: the suction
+/// load is zero and the discharge load equals the anchor reaction of the same
+/// cantilever without the pump.
+#[test]
+fn nozzle_loads_exclude_pump_side_weight() {
+    let with_pump = network(
+        vec![
+            node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+            node(2, [1.0, 0.0, 0.0], SupportKind::Anchor),
+            node(3, [1.0, 3.0, 0.0], SupportKind::Free),
+        ],
+        vec![pump(1, 1, 2, 150), pipe(2, 2, 3, 150)],
+    );
+    let res = solve_stress(&with_pump, &StressOptions::default()).expect("pump solve");
+    let check = &res.pump_checks[0];
+    let suction = &check.nozzles[0];
+    let discharge = &check.nozzles[1];
+
+    let cantilever = network(
+        vec![
+            node(1, [1.0, 0.0, 0.0], SupportKind::Anchor),
+            node(3, [1.0, 3.0, 0.0], SupportKind::Free),
+        ],
+        vec![pipe(2, 1, 3, 150)],
+    );
+    let reference = solve_stress(&cantilever, &StressOptions::default()).expect("cantilever");
+    let r = reference
+        .reactions
+        .iter()
+        .find(|r| r.node_id == 1)
+        .expect("anchor reaction");
+    let f_ref_n = norm(r.ope_force_kn) * 1000.0;
+    let m_ref_nm = norm(r.ope_moment_knm) * 1000.0;
+    assert!(f_ref_n > 100.0, "test premise: the cantilever has weight ({f_ref_n} N)");
+
+    assert!(
+        suction.applied.fr < 1e-6 * f_ref_n && suction.applied.mr < 1e-6 * m_ref_nm,
+        "suction carries no piping but reports F = {} N, M = {} N·m",
+        suction.applied.fr,
+        suction.applied.mr
+    );
+    assert!(
+        (discharge.applied.fr - f_ref_n).abs() < 1e-6 * f_ref_n,
+        "discharge F = {} N, piping-side reference {f_ref_n} N",
+        discharge.applied.fr
+    );
+    assert!(
+        (discharge.applied.mr - m_ref_nm).abs() < 1e-6 * m_ref_nm,
+        "discharge M = {} N·m, piping-side reference {m_ref_nm} N·m",
+        discharge.applied.mr
+    );
+}

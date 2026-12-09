@@ -558,50 +558,81 @@ fn evaluate_pump_api610_checks(
             ]
         };
 
+        // Load the node transmits into the pump element at this flange, in global axes,
+        // with the operating range scaled by `hot_factor` like the support reactions.
+        let pump_end_load = |is_start: bool, hot_factor: f64| -> Option<Load6> {
+            let (fs, fo) = (pump_fs?, pump_fo?);
+            let scaled = |s: f64, o: f64| s + hot_factor * (o - s);
+            let (f_loc, m_loc) = if is_start {
+                (
+                    [
+                        -scaled(fs.n_start, fo.n_start),
+                        scaled(fs.vy_start, fo.vy_start),
+                        scaled(fs.vz_start, fo.vz_start),
+                    ],
+                    [
+                        scaled(fs.mx_start, fo.mx_start),
+                        scaled(fs.my_start, fo.my_start),
+                        scaled(fs.mz_start, fo.mz_start),
+                    ],
+                )
+            } else {
+                (
+                    [
+                        scaled(fs.n_end, fo.n_end),
+                        -scaled(fs.vy_end, fo.vy_end),
+                        -scaled(fs.vz_end, fo.vz_end),
+                    ],
+                    [
+                        -scaled(fs.mx_end, fo.mx_end),
+                        -scaled(fs.my_end, fo.my_end),
+                        -scaled(fs.mz_end, fo.mz_end),
+                    ],
+                )
+            };
+            Some(Load6::from_vectors(local_to_global(f_loc), local_to_global(m_loc)))
+        };
+
+        // API 610 Table 5 limits the loads the piping imposes on the nozzle, so the
+        // pump body's own weight (the pump element, between the two flanges) must stay
+        // out. Equilibrium of the flange node: what the pipe side delivers to it
+        // (attached pipe end forces plus any load applied at the flange) equals what
+        // the node passes into the pump element minus the support reaction at the
+        // node, `L_pump − R`. On a free flange `R = 0` and that is the pump element's
+        // end force. On an anchored or flexible flange the support stands for the
+        // pump casing, so the reaction alone, `−R`, also carries the share of the pump
+        // weight that the pump element hands to that node (≈ W/2 per nozzle); adding
+        // `L_pump` removes it. The pump term uses the node's modulus ratio so both
+        // terms are scaled the same way.
         let extract_nozzle_load = |node: &piping_ir::PipingNode, is_start: bool| -> Load6 {
-            if matches!(
+            let supported = matches!(
                 node.support,
                 SupportKind::Anchor | SupportKind::Flexible { .. }
-            ) {
-                if let Some(r) = rxn_by_node.get(&node.id) {
-                    return Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
+            );
+            let rxn = rxn_by_node.get(&node.id).filter(|_| supported);
+            let node_hot_factor = compiled
+                .node_modulus_ratio
+                .get(&node.id)
+                .map_or(hot_factor, |ratio| hot_cs_scale * ratio);
+            match (rxn, pump_end_load(is_start, node_hot_factor)) {
+                (Some(r), Some(l)) => {
+                    let minus_r = Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
+                    Load6::new(
+                        minus_r.fx + l.fx,
+                        minus_r.fy + l.fy,
+                        minus_r.fz + l.fz,
+                        minus_r.mx + l.mx,
+                        minus_r.my + l.my,
+                        minus_r.mz + l.mz,
+                    )
                 }
+                (Some(r), None) => Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm),
+                (None, Some(_)) => pump_end_load(is_start, hot_factor).unwrap_or_else(Load6::zero),
+                (None, None) => rxn_by_node
+                    .get(&node.id)
+                    .map(|r| Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm))
+                    .unwrap_or_else(Load6::zero),
             }
-            if let (Some(fs), Some(fo)) = (pump_fs, pump_fo) {
-                let scaled = |s: f64, o: f64| s + hot_factor * (o - s);
-                let (f_loc, m_loc) = if is_start {
-                    (
-                        [
-                            -scaled(fs.n_start, fo.n_start),
-                            scaled(fs.vy_start, fo.vy_start),
-                            scaled(fs.vz_start, fo.vz_start),
-                        ],
-                        [
-                            scaled(fs.mx_start, fo.mx_start),
-                            scaled(fs.my_start, fo.my_start),
-                            scaled(fs.mz_start, fo.mz_start),
-                        ],
-                    )
-                } else {
-                    (
-                        [
-                            scaled(fs.n_end, fo.n_end),
-                            -scaled(fs.vy_end, fo.vy_end),
-                            -scaled(fs.vz_end, fo.vz_end),
-                        ],
-                        [
-                            -scaled(fs.mx_end, fo.mx_end),
-                            -scaled(fs.my_end, fo.my_end),
-                            -scaled(fs.mz_end, fo.mz_end),
-                        ],
-                    )
-                };
-                return Load6::from_vectors(local_to_global(f_loc), local_to_global(m_loc));
-            }
-            if let Some(r) = rxn_by_node.get(&node.id) {
-                return Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
-            }
-            Load6::zero()
         };
 
         let adjacent_pipe_axis = |node_id: NodeId, pos: Vec3| -> Vec3 {
