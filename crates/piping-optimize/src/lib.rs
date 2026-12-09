@@ -1,11 +1,16 @@
 pub mod clearance;
 pub mod coupled;
+pub mod manifold;
 pub mod router;
 pub mod sizing;
 pub mod spans;
 
 pub use clearance::{check_clearance, ClearanceReport};
 pub use coupled::{evaluate_coupled, CoupledConstraints, CoupledEvaluation};
+pub use manifold::{
+    route_manifold_3d, select_dn_for_flow, BranchSizingSummary, HeaderSegmentSummary,
+    ManifoldDestination, ManifoldOptions, ManifoldRequest, ManifoldResult, ManifoldSource,
+};
 pub use router::{build_routed_network, route_pipe_3d, RouteOptions, RouteRequest, RouteResult};
 pub use sizing::{optimize_diameters, size_expansion_loop, OptimizationOutcome};
 pub use spans::{long_span_edges, place_supports_for_spans, suggested_max_span_m};
