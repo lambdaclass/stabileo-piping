@@ -256,8 +256,8 @@ pub enum ValveType {
 ///
 /// `open: false` on the edge still fixes the valve CLOSED. Otherwise the steady-state
 /// solver sets the ACTIVE/OPEN/CLOSED status of PRV/PSV/FCV and check valves with the
-/// EPANET 2.2 rules (`hydstatus.c`), re-checked on each converged solution; a throttle
-/// valve is open unless `opening` is 0.
+/// EPANET 2.2 rules (`hydstatus.c`), checked during the iterations and again on each
+/// converged solution; a throttle valve is open unless `opening` is 0.
 ///
 /// The Cv/Kv relation is the incompressible, non-choked liquid form only (no piping
 /// geometry factor F_P, no viscosity correction, no compressible-flow expansion

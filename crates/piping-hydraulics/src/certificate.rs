@@ -176,12 +176,12 @@ pub(crate) fn verify_hydraulics(
                     rho,
                 },
             );
-            match (check.status, check.residual_unit.as_str()) {
-                (Some(ValveStatus::Closed), _) => record_closed_flow(check.residual),
-                (Some(ValveStatus::Open), _) => {
-                    if check.residual.is_nan() || check.residual > max_energy_residual_m {
-                        max_energy_residual_m = check.residual;
-                    }
+            match check.status {
+                Some(ValveStatus::Closed) => record_closed_flow(check.residual),
+                Some(ValveStatus::Open)
+                    if check.residual.is_nan() || check.residual > max_energy_residual_m =>
+                {
+                    max_energy_residual_m = check.residual;
                 }
                 _ => {}
             }
