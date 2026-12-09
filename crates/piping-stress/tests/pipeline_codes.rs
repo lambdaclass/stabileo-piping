@@ -322,6 +322,55 @@ fn a_rest_that_lifts_off_leaves_the_occasional_case_unverified() {
     assert!(res.verified && res.lifted_rests.is_empty());
 }
 
+/// Guides and line stops on a horizontal run bear on the steel from above like a rest, so
+/// an occasional load that lifts the pipe off them must leave the case unverified too.
+#[test]
+fn a_guide_or_line_stop_that_lifts_off_leaves_the_occasional_case_unverified() {
+    for kind in [SupportKind::Guide { clearance_m: 0.0, friction: 0.0 }, SupportKind::LineStop { clearance_m: 0.0, friction: 0.0 }] {
+        let mut net = line();
+        for (i, n) in net.nodes.iter_mut().enumerate() {
+            n.support = match i {
+                0 => SupportKind::Anchor,
+                i if i == SEGMENTS => kind.clone(),
+                _ => SupportKind::Free,
+            };
+        }
+        let tip = net.nodes[SEGMENTS].id;
+        let case = OccasionalLoadCase::nodal_thrust("Uplift", tip, [0.0, 0.0, 30_000.0]);
+        let opts = PipelineCheckOptions::new(PipelineCode::B31_4);
+        let res = &check_pipeline_occasional(&net, &linear(), &opts, &[case]).unwrap()[0];
+        assert_eq!(res.lifted_rests, vec![tip], "{kind:?}");
+        assert!(!res.verified && !res.passed, "{kind:?}");
+    }
+}
+
+/// The occasional load also acts on the operating state. Here a 6 m riser grows upward and
+/// unloads the rest at the end of the 4 m horizontal leg, so a load the sustained reaction
+/// would hold still lifts the pipe off once hot.
+#[test]
+fn a_rest_unloaded_by_thermal_growth_lifts_off_under_ope_plus_occ() {
+    let mut net = line();
+    for (i, n) in net.nodes.iter_mut().enumerate() {
+        n.position = if i <= 6 { [0.0, 0.0, i as f64] } else { [(i - 6) as f64, 0.0, 6.0] };
+        n.support = match i {
+            0 => SupportKind::Anchor,
+            i if i == SEGMENTS => SupportKind::Rest { friction: 0.0 },
+            _ => SupportKind::Free,
+        };
+    }
+    net.conditions[0].temperature_c = 120.0;
+    let tip = net.nodes[SEGMENTS].id;
+    let case = OccasionalLoadCase::nodal_thrust("Small", tip, [0.0, 0.0, 2_000.0]);
+    let base = solve_stress(&net, &linear()).unwrap();
+    let r = base.reactions.iter().find(|r| r.node_id == tip).unwrap();
+    let (sus, ope) = (r.sus_force_kn[2], r.ope_force_kn[2]);
+    assert!(sus > 2.0 && ope < 2.0, "premise: SUS {sus} kN holds 2 kN, OPE {ope} kN does not");
+    let opts = PipelineCheckOptions::new(PipelineCode::B31_4);
+    let res = &check_pipeline_occasional(&net, &linear(), &opts, &[case]).unwrap()[0];
+    assert_eq!(res.lifted_rests, vec![tip]);
+    assert!(!res.verified && !res.passed);
+}
+
 /// B31.8 §833.8 needs Su; without it the expansion range is not checked, and an incomplete
 /// check must not pass.
 #[test]

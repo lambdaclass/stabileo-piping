@@ -291,19 +291,24 @@ pub(crate) fn occasional_solutions(
     Ok(OccasionalSolutions { compiled, sus, ope, occ, warnings })
 }
 
-/// Pipe nodes whose rest lifts off under SUS ± OCC (downward reaction on a bilateral rest).
-pub(crate) fn lifted_rests(net: &PipingNetwork, sol: &OccasionalSolutions) -> Vec<NodeId> {
+/// Pipe nodes on a one-way vertical bearing (rests, and guides and line stops on horizontal
+/// runs) whose reaction reverses under SUS ± OCC or OPE ± OCC: the support lifts off, so the
+/// linear occasional solve, which holds it bilaterally, is not valid there.
+pub(crate) fn lifted_rests(_net: &PipingNetwork, sol: &OccasionalSolutions) -> Vec<NodeId> {
     let sus = aggregate_reactions(&sol.sus.reactions, &sol.compiled.ground_to_pipe);
+    let ope = aggregate_reactions(&sol.ope.reactions, &sol.compiled.ground_to_pipe);
     let occ = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
-    net.nodes
+    sol.compiled
+        .vertical_bearings
         .iter()
-        .filter(|n| matches!(n.support, piping_ir::SupportKind::Rest { .. }))
-        .filter(|n| {
-            let fz_sus = sus.get(&n.id).map_or(0.0, |r| r.0[2]);
-            let fz_occ = occ.get(&n.id).map_or(0.0, |r| r.0[2]);
-            fz_sus - fz_occ.abs() < -1e-9 * (1.0 + fz_sus.abs())
+        .copied()
+        .filter(|id| {
+            let fz_occ = occ.get(id).map_or(0.0, |r| r.0[2]).abs();
+            [&sus, &ope].iter().any(|base| {
+                let fz = base.get(id).map_or(0.0, |r| r.0[2]);
+                fz - fz_occ < -1e-9 * (1.0 + fz.abs())
+            })
         })
-        .map(|n| n.id)
         .collect()
 }
 

@@ -102,6 +102,9 @@ pub(crate) struct CompiledModel {
     /// plan centre (`[0, 0]` otherwise). Positions taken from the network must have it
     /// subtracted before they are compared with solver node coordinates.
     pub plan_offset: [f64; 2],
+    /// Pipe nodes that sit on a one-way vertical bearing (rests, and guides and line stops on
+    /// non-vertical runs): they carry weight downward and lift off if the reaction reverses.
+    pub vertical_bearings: Vec<NodeId>,
 }
 
 struct EdgeResolved<'a> {
@@ -853,12 +856,23 @@ pub(crate) fn compile_network(
     let mut ground_to_pipe: HashMap<usize, NodeId> = HashMap::new();
     let mut next_support_id: usize = 1;
     let mut next_gap_id: usize = 1;
+    let mut vertical_bearings: Vec<NodeId> = Vec::new();
 
     for (&nid, &n) in &node_map {
         if trimmed_corners.contains(&nid) {
             continue;
         }
         let imposed = n.imposed_displacement_m;
+        match n.support {
+            SupportKind::Rest { .. } => vertical_bearings.push(n.id),
+            SupportKind::Guide { .. } | SupportKind::LineStop { .. } => {
+                let run = pipe_run_direction(nid, &node_edges, &resolved_edges, &node_map);
+                if run[2].abs() <= 0.95 {
+                    vertical_bearings.push(n.id);
+                }
+            }
+            _ => {}
+        }
         match n.support {
             SupportKind::Free => {}
             SupportKind::Anchor => {
@@ -1208,6 +1222,7 @@ pub(crate) fn compile_network(
         detected_tees,
         warnings,
         plan_offset: offset,
+        vertical_bearings,
     })
 }
 
