@@ -312,6 +312,7 @@ fn tutor_a() -> PipingNetwork {
             pipe(18, 621, 25, 150, None),
         ],
         obstacles: vec![],
+        stress_data: Default::default(),
     }
 }
 

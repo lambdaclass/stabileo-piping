@@ -79,6 +79,7 @@ fn riser_line(rest: SupportKind) -> PipingNetwork {
         nodes,
         edges,
         obstacles: vec![],
+        stress_data: Default::default(),
     }
 }
 

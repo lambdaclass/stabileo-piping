@@ -125,6 +125,7 @@ fn elbow_between(valve_in: bool, valve_out: bool, gap_in: f64, gap_out: f64) -> 
         nodes,
         edges,
         obstacles: vec![],
+        stress_data: Default::default(),
     }
 }
 
