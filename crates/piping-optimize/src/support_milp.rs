@@ -25,7 +25,7 @@ use clarabel::solver::{
     DefaultSettingsBuilder, DefaultSolver, IPSolver, SolverStatus, SupportedConeT,
 };
 use piping_ir::{EdgeKind, NodeId, OperatingCondition, PipingNetwork, SupportKind};
-use piping_stress::influence::{sustained_influence, SustainedInfluence};
+use piping_stress::influence::{sustained_influence, InfluenceError, SustainedInfluence};
 use piping_stress::StressOptions;
 use serde::{Deserialize, Serialize};
 
@@ -260,22 +260,17 @@ pub fn optimize_supports_exact(
     };
     // Drop automatic candidates that are not frame nodes (bend corners).
     let influences = loop {
-        let attempt: Result<Vec<_>, String> =
+        let attempt: Result<Vec<_>, InfluenceError> =
             conditions.iter().map(|c| sustained_influence(net, c, &stress_opts, &candidates)).collect();
         match attempt {
             Ok(v) => break v,
-            Err(e) if opts.candidates.is_empty() && e.contains("is not a node of the frame model") => {
-                let bad: NodeId = e
-                    .split_whitespace()
-                    .nth(2)
-                    .and_then(|s| s.parse().ok())
-                    .ok_or(e.clone())?;
+            Err(InfluenceError::NotAFrameNode(bad)) if opts.candidates.is_empty() => {
                 candidates.retain(|&c| c != bad);
                 if candidates.is_empty() {
                     return Err("optimizeSupportsExact: no candidate node is on a straight run".into());
                 }
             }
-            Err(e) => return Err(e),
+            Err(e) => return Err(e.to_string()),
         }
     };
     let nc = candidates.len();

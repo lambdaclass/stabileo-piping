@@ -3,7 +3,7 @@
 //! In the linear sustained case (weight and pressure, bilateral supports) every member force
 //! and displacement is affine in the reactions of the candidate supports. This module builds
 //! that affine map with the same compiled model and solver as the stress check: one solve with
-//! every candidate free, then one per candidate with a unit upward force there. A layout is
+//! every candidate free, then one per candidate with only a unit upward force there. A layout is
 //! then "candidate i supported ⇔ u_z(i) = 0 with reaction R_i", and the ASME B31.3 sustained
 //! stress SL at each element end is a convex (second-order cone) function of the reactions.
 
@@ -79,22 +79,54 @@ pub struct SustainedInfluence {
     pub total_load_kn: f64,
 }
 
+/// Why the influence of a set of candidates cannot be built.
+#[derive(Debug, Clone, PartialEq)]
+pub enum InfluenceError {
+    /// The candidate is not a node of the network.
+    UnknownCandidate(NodeId),
+    /// The candidate is not a node of the frame model: a bend corner is replaced by its arc.
+    NotAFrameNode(NodeId),
+    /// The model could not be compiled or solved.
+    Model(String),
+}
+
+impl std::fmt::Display for InfluenceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::UnknownCandidate(id) => write!(f, "Candidate node {id} is not in the network"),
+            Self::NotAFrameNode(id) => write!(
+                f,
+                "Candidate node {id} is not a node of the frame model (a bend corner is replaced by its arc); pick a node on a straight run"
+            ),
+            Self::Model(msg) => f.write_str(msg),
+        }
+    }
+}
+
+impl std::error::Error for InfluenceError {}
+
+impl From<String> for InfluenceError {
+    fn from(msg: String) -> Self {
+        Self::Model(msg)
+    }
+}
+
 /// Influence of the candidate supports on the linear sustained case of `cond`. The candidates
 /// are freed; every other support keeps its kind, modelled bilaterally (no lift-off, gaps or
 /// friction), as in the linear stress solve.
+///
+/// The coefficients of candidate j are the response to a unit upward force at j alone (every
+/// sustained load cleared), not the difference between a loaded solve with and without it:
+/// that difference cancels the base response and loses its digits when the loads are large.
 pub fn sustained_influence(
     net: &PipingNetwork,
     cond: &OperatingCondition,
     opts: &StressOptions,
     candidates: &[NodeId],
-) -> Result<SustainedInfluence, String> {
+) -> Result<SustainedInfluence, InfluenceError> {
     let mut freed = net.clone();
     for &id in candidates {
-        let node = freed
-            .nodes
-            .iter_mut()
-            .find(|n| n.id == id)
-            .ok_or_else(|| format!("Candidate node {id} is not in the network"))?;
+        let node = freed.nodes.iter_mut().find(|n| n.id == id).ok_or(InfluenceError::UnknownCandidate(id))?;
         node.support = SupportKind::Free;
     }
     let mut linear = opts.clone();
@@ -104,17 +136,23 @@ pub fn sustained_influence(
     let compiled = compile_network(&freed, cond, &linear)?;
     for &id in candidates {
         if !compiled.sus_input.nodes.contains_key(&id.to_string()) {
-            return Err(format!(
-                "Candidate node {id} is not a node of the frame model (a bend corner is replaced by its arc); pick a node on a straight run"
-            ));
+            return Err(InfluenceError::NotAFrameNode(id));
         }
     }
     let base = solve_3d(&compiled.sus_input).map_err(|e| {
-        format!("The sustained model with every candidate free cannot be solved ({e}); keep enough fixed supports (anchors, guides) for stability")
+        InfluenceError::Model(format!(
+            "The sustained model with every candidate free cannot be solved ({e}); keep enough fixed supports (anchors, guides) for stability"
+        ))
     })?;
+    // The same structure with no load and no prescribed support displacement.
+    let mut unloaded = compiled.sus_input.clone();
+    unloaded.loads.clear();
+    for sup in unloaded.supports.values_mut() {
+        (sup.dx, sup.dy, sup.dz, sup.drx, sup.dry, sup.drz) = (None, None, None, None, None, None);
+    }
     let mut unit = Vec::with_capacity(candidates.len());
     for &id in candidates {
-        let mut input = compiled.sus_input.clone();
+        let mut input = unloaded.clone();
         input.loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
             node_id: id,
             fx: 0.0,
@@ -125,7 +163,7 @@ pub fn sustained_influence(
             mz: 0.0,
             bw: None,
         }));
-        unit.push(solve_3d(&input)?);
+        unit.push(solve_3d(&input).map_err(InfluenceError::Model)?);
     }
 
     let forces = |r: &AnalysisResults3D| -> HashMap<usize, [f64; 8]> {
@@ -140,7 +178,7 @@ pub fn sustained_influence(
     let unit_f: Vec<_> = unit.iter().map(forces).collect();
     let affine = |elem: usize, k: usize| -> Option<Affine> {
         let b = base_f.get(&elem)?[k];
-        let coefficients = unit_f.iter().map(|u| u.get(&elem).map(|f| f[k] - b)).collect::<Option<Vec<_>>>()?;
+        let coefficients = unit_f.iter().map(|u| u.get(&elem).map(|f| f[k])).collect::<Option<Vec<_>>>()?;
         Some(Affine { base: b, coefficients })
     };
 
@@ -149,7 +187,7 @@ pub fn sustained_influence(
         let mat = net
             .materials
             .get(&edge_meta.material_key)
-            .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
+            .ok_or_else(|| InfluenceError::Model(format!("Missing material '{}'", edge_meta.material_key)))?;
         let sh = mat.allowable_mpa(edge_meta.temperature_c);
         let is_rigid_pump = linear.rigidize_valves_and_pumps
             && net.edge(edge_meta.edge_id).is_some_and(|e| matches!(e.kind, EdgeKind::Pump { .. }));
@@ -157,7 +195,7 @@ pub fn sustained_influence(
         let od = edge_meta.dims.od_m;
         let t_corr = edge_meta.dims.wall_m - linear.corrosion_allowance_m.max(0.0);
         if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
-            return Err(format!("Edge {}: corrosion allowance exceeds the wall", edge_meta.edge_id));
+            return Err(InfluenceError::Model(format!("Edge {}: corrosion allowance exceeds the wall", edge_meta.edge_id)));
         }
         let id_corr = od - 2.0 * t_corr;
         let area = 0.25 * PI * (od * od - id_corr * id_corr) * casing;
@@ -193,9 +231,119 @@ pub fn sustained_influence(
     let mut vertical = Vec::new();
     for node in &net.nodes {
         let Some(&b) = base_u.get(&node.id) else { continue };
-        let coefficients = unit_u.iter().map(|u| u.get(&node.id).map_or(0.0, |v| v - b)).collect();
+        let coefficients = unit_u.iter().map(|u| u.get(&node.id).copied().unwrap_or(0.0)).collect();
         vertical.push((node.id, Affine { base: b, coefficients }));
     }
     let total_load_kn = base.reactions.iter().map(|r| r.fz).sum::<f64>();
     Ok(SustainedInfluence { candidates: candidates.to_vec(), ends, vertical_displacements_m: vertical, total_load_kn })
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use piping_ir::{Fluid, HydraulicNodeKind, MaterialSpec, PipingEdge, PipingNode};
+
+    use super::*;
+
+    /// DN50 water line through `points`, anchored at both ends; `bend` sets a bend radius on
+    /// the edge into node 2.
+    fn line(points: &[[f64; 3]], bend: Option<f64>) -> PipingNetwork {
+        let mut materials = BTreeMap::new();
+        materials.insert("a106".into(), MaterialSpec::a106_gr_b());
+        let n = points.len();
+        let nodes = points
+            .iter()
+            .enumerate()
+            .map(|(i, &position)| PipingNode {
+                id: i + 1,
+                name: None,
+                position,
+                hydraulic: if i == 0 {
+                    piping_ir::HydraulicNodeKind::Reservoir { total_head_m: 60.0 }
+                } else {
+                    HydraulicNodeKind::Junction { demand_m3_s: if i == n - 1 { 0.001 } else { 0.0 } }
+                },
+                support: if i == 0 || i == n - 1 { SupportKind::Anchor } else { SupportKind::Free },
+                imposed_displacement_m: None,
+                external_load_kn: None,
+            })
+            .collect();
+        let edges = (1..n)
+            .map(|i| PipingEdge {
+                id: i,
+                name: None,
+                from: i,
+                to: i + 1,
+                kind: EdgeKind::Pipe {
+                    dn: 50,
+                    schedule: "40".into(),
+                    roughness_m: 4.5e-5,
+                    minor_loss_k: 0.0,
+                    bend_radius_m: if i == 1 { bend } else { None },
+                    insulation_thickness_m: 0.0,
+                    insulation_density_kg_m3: 0.0,
+                },
+                material: "a106".into(),
+            })
+            .collect();
+        PipingNetwork {
+            version: 1,
+            name: "influence".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials,
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Ambient".into(),
+                temperature_c: 21.0,
+                pressure_pa: 0.0,
+                cycles: 7_000,
+            }],
+            nodes,
+            edges,
+            obstacles: Vec::new(),
+        }
+    }
+
+    fn linear() -> StressOptions {
+        StressOptions { use_nonlinear_contact: false, certify_linear: false, ..Default::default() }
+    }
+
+    #[test]
+    fn influence_coefficients_do_not_depend_on_the_base_loads() {
+        // The model is linear: the response to a unit force at a candidate is the same with
+        // or without the sustained loads. A huge point load elsewhere must not leak into the
+        // coefficients through cancellation.
+        let points: Vec<[f64; 3]> = (0..=8).map(|i| [1.5 * i as f64, 0.0, 3.0]).collect();
+        let plain = line(&points, None);
+        let mut loaded = plain.clone();
+        loaded.nodes[2].external_load_kn = Some([0.0, 0.0, -1.0e9, 0.0, 0.0, 0.0]);
+        let candidates = [4, 6];
+        let a = sustained_influence(&plain, &plain.conditions[0], &linear(), &candidates).unwrap();
+        let b = sustained_influence(&loaded, &loaded.conditions[0], &linear(), &candidates).unwrap();
+        let close = |x: &[f64], y: &[f64]| {
+            let scale = x.iter().chain(y).fold(0.0_f64, |m, v| m.max(v.abs()));
+            x.iter().zip(y).all(|(p, q)| (p - q).abs() <= 1e-9 * scale)
+        };
+        for ((na, ua), (nb, ub)) in a.vertical_displacements_m.iter().zip(&b.vertical_displacements_m) {
+            assert_eq!(na, nb);
+            assert!(close(&ua.coefficients, &ub.coefficients), "node {na}: {:?} vs {:?}", ua.coefficients, ub.coefficients);
+        }
+        assert_eq!(a.ends.len(), b.ends.len());
+        for (ea, eb) in a.ends.iter().zip(&b.ends) {
+            for (fa, fb) in [(&ea.axial_kn, &eb.axial_kn), (&ea.moment_y_knm, &eb.moment_y_knm), (&ea.moment_z_knm, &eb.moment_z_knm)] {
+                assert!(close(&fa.coefficients, &fb.coefficients), "edge {}: {:?} vs {:?}", ea.edge_id, fa.coefficients, fb.coefficients);
+            }
+        }
+    }
+
+    #[test]
+    fn a_bend_corner_candidate_is_reported_as_such() {
+        let net = line(&[[0.0, 0.0, 3.0], [4.0, 0.0, 3.0], [4.0, 4.0, 3.0]], Some(0.3));
+        let err = sustained_influence(&net, &net.conditions[0], &linear(), &[2]).unwrap_err();
+        assert_eq!(err, InfluenceError::NotAFrameNode(2));
+        let err = sustained_influence(&net, &net.conditions[0], &linear(), &[9]).unwrap_err();
+        assert_eq!(err, InfluenceError::UnknownCandidate(9));
+    }
 }
