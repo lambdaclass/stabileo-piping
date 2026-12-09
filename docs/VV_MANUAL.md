@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `729607aa11e89dc2acbafa5eda8b5b895229aa3c` |
+| Source revision | `13e8222e55da73d9fa33b34aead1382eec2175b8` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -69,12 +69,12 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [appendix_s](#appendix-s) | published example | 13 / 13 | 3 | 59 | 56 |
 | [caesar_tutorial_a](#caesar-tutorial-a) | code-to-code | 11 / 11 | 2 | 207 | 196 |
 | [nrc_benchmarks](#nrc-benchmarks) | code-to-code | 6 / 6 | 1 | 136 | 135 |
-| [epanet_reference](#epanet-reference) | code-to-code | 2 / 2 | 0 | 24 | 24 |
+| [epanet_reference](#epanet-reference) | code-to-code | 3 / 3 | 0 | 46 | 46 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 0 | 0 |
-| **Total** | | **117 / 117** | **6** | **971** | **956** |
+| **Total** | | **118 / 118** | **6** | **993** | **978** |
 
-All 117 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 118 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -1710,6 +1710,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 |---|---|---|
 | `two_loop_gravity_matches_epanet` | — | pass |
 | `pump_to_tank_matches_epanet` | — | pass |
+| `control_valves_match_epanet` | — | pass |
 
 <details><summary><code>two_loop_gravity_matches_epanet</code>: 15 quantities, 15 inside tolerance</summary>
 
@@ -1746,6 +1747,35 @@ Suites whose tests compare through assertions without the recording helpers appe
 | pump_to_tank E2 flow, m³/s | 0.0372430 | 0.0372789 | 3.59008e-5 | 0.096% | rel 0.25% | yes |
 | pump_to_tank E3 flow, m³/s | 0.0372430 | 0.0372789 | 3.59008e-5 | 0.096% | rel 0.25% | yes |
 | pump_to_tank E4 flow, m³/s | 0.0282430 | 0.0282789 | 3.59028e-5 | 0.127% | rel 0.25% | yes |
+
+</details>
+
+<details><summary><code>control_valves_match_epanet</code>: 22 quantities, 22 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| control_valves N1 total head, m | 70.0000 | 70.0000 | 0 | 0 | abs 0.015 | yes |
+| control_valves N2 total head, m | 64.6425 | 64.6455 | 0.00302278 | 4.7e-5 | abs 0.015 | yes |
+| control_valves N3 total head, m | 28.5389 | 28.5389 | 1.29999e-6 | 4.6e-8 | abs 0.015 | yes |
+| control_valves N4 total head, m | 28.3499 | 28.3500 | 1.04043e-4 | 3.7e-6 | abs 0.015 | yes |
+| control_valves N5 total head, m | 50.8622 | 50.8622 | -1.52002e-6 | 3.0e-8 | abs 0.015 | yes |
+| control_valves N6 total head, m | 39.9476 | 39.9506 | 0.00303261 | 7.6e-5 | abs 0.015 | yes |
+| control_valves N7 total head, m | 25.0000 | 25.0000 | 0 | 0 | abs 0.015 | yes |
+| control_valves N8 total head, m | 63.3900 | 63.3975 | 0.00755789 | 0.012% | abs 0.015 | yes |
+| control_valves N9 total head, m | 29.2076 | 29.2056 | -0.00201350 | 6.9e-5 | abs 0.015 | yes |
+| control_valves N10 total head, m | 40.0000 | 40.0000 | 0 | 0 | abs 0.015 | yes |
+| control_valves N11 total head, m | 64.6403 | 64.6433 | 0.00302117 | 4.7e-5 | abs 0.015 | yes |
+| control_valves E1 flow, m³/s | 0.0467846 | 0.0468826 | 9.79660e-5 | 0.209% | rel 0.5% | yes |
+| control_valves E2 flow, m³/s | 0.00699996 | 0.00700000 | 4.29884e-8 | 6.1e-6 | rel 0.5% | yes |
+| control_valves E3 flow, m³/s | 0.00299996 | 0.00300000 | 4.29884e-8 | 1.4e-5 | rel 0.5% | yes |
+| control_valves E4 flow, m³/s | 0.0337846 | 0.0338826 | 9.79590e-5 | 0.290% | rel 0.5% | yes |
+| control_valves E5 flow, m³/s | 0.0337846 | 0.0338826 | 9.79590e-5 | 0.290% | rel 0.5% | yes |
+| control_valves E6 flow, m³/s | 0.0337846 | 0.0338826 | 9.79590e-5 | 0.290% | rel 0.5% | yes |
+| control_valves E7 flow, m³/s | 0.00500003 | 0.00500000 | -3.20000e-8 | 6.4e-6 | rel 0.5% | yes |
+| control_valves E8 flow, m³/s | 0.00500003 | 0.00500000 | -3.20000e-8 | 6.4e-6 | rel 0.5% | yes |
+| control_valves E9 flow, m³/s | 0.00300003 | 0.00300000 | -3.20000e-8 | 1.1e-5 | rel 0.5% | yes |
+| control_valves E10 flow (closed), m³/s | 0 | -1.16500e-11 | -1.16500e-11 | — | abs 1.0e-9 | yes |
+| control_valves E11 flow, m³/s | 0.00100000 | 0.00100000 | 0 | 0 | rel 0.5% | yes |
 
 </details>
 
@@ -1904,7 +1934,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 729607aa11e89dc2acbafa5eda8b5b895229aa3c
+git checkout 13e8222e55da73d9fa33b34aead1382eec2175b8
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
