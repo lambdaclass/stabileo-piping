@@ -1,0 +1,11 @@
+# OWA EPANET 2.2.0 (v2.2), commit 4d8d82ddc260fce216af9321fc3d9a4646ac6827
+# N: total head (m), E: signed flow in INP link direction (m^3/s)
+N1	8.000000
+N2	7.290549
+N3	40.967766
+N4	34.906429
+N5	31.000000
+E1	0.037243000
+E2	0.037243000
+E3	0.037243000
+E4	0.028242998

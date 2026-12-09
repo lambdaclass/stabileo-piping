@@ -3,14 +3,20 @@
 //! Implements C1-continuous Darcy–Weisbach friction (laminar, Hermite transition,
 //! and exact Colebrook–White turbulent), the Todini–Pilati Global Gradient
 //! Algorithm (GGA) backed by `dedaliano_engine::linalg`, and independent
-//! post-solve mass and energy balance certification.
+//! post-solve mass and energy balance certification, plus water hammer transients by
+//! the method of characteristics (`surge`).
 
 pub mod certificate;
 pub mod friction;
 pub mod gga;
+pub mod multiphase;
+pub mod surge;
 
 pub use certificate::HydraulicCertificate;
 pub use friction::darcy_friction_factor;
+pub use surge::{
+    analyze_surge, korteweg_wave_speed, CavityModel, CavitySummary, DemandModel, PipeRestraint, PumpInertia, PumpRundownResult, SizedAirValve, SizedAirValveResult, SurgeEvent, SurgeOptions, SurgeResult,
+};
 pub use gga::{
     solve_hydraulics, EdgeHydraulicResult, HydraulicOptions, HydraulicResult, NodeHydraulicResult,
 };

@@ -1,0 +1,53 @@
+[TITLE]
+two_loop_gravity
+
+[JUNCTIONS]
+; ID  elevation_m  demand_L/s
+N2 20 6
+N3 25 11
+N4 22 8
+N5 28 18
+N6 26 16
+N7 29 12
+
+[RESERVOIRS]
+; ID  head_m
+N1 66
+
+[PIPES]
+; ID  from  to  length_m  diameter_mm  roughness_mm  K  status
+E1 N1 N2 180.011110768 254.560000 0.045000000 1.2 Open
+E2 N2 N3 120.104121495 154.080000 0.045000000 0.8 Open
+E3 N2 N4 105.019045892 202.740000 0.045000000 0.5 Open
+E4 N5 N4 120.149906367 122.240000 0.045000000 1.3 Open
+E5 N4 N6 135.059246259 154.080000 0.045000000 0.6 Open
+E6 N6 N7 120.037494142 102.260000 0.045000000 0.7 Open
+E7 N3 N5 105.042848400 154.080000 0.045000000 0.4 Open
+E8 N5 N7 135.003703653 128.200000 0.045000000 1.1 Open
+
+[OPTIONS]
+Units LPS
+Headloss D-W
+Viscosity 0.982262457655
+Demand Model DDA
+Quality None
+Trials 100
+Accuracy 0.000001
+HeadError 0.000001
+FlowChange 0.000001
+
+[TIMES]
+Duration 0
+
+[REPORT]
+Summary No
+Nodes All
+Links All
+Demand No
+Pressure No
+Head Precision 6
+Velocity No
+Headloss No
+Flow Precision 6
+
+[END]

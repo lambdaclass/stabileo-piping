@@ -1,0 +1,58 @@
+[TITLE]
+pump_to_tank
+
+[JUNCTIONS]
+; ID  elevation_m  demand_L/s
+N2 1 0
+N3 1 0
+N4 11 9
+
+[RESERVOIRS]
+; ID  head_m
+N1 8
+
+[TANKS]
+; ID  elevation_m  initial_m  min_m  max_m  diameter_m  min_volume_m3
+N5 26 5 0 10 4 0
+
+[PIPES]
+; ID  from  to  length_m  diameter_mm  roughness_mm  K  status
+E1 N1 N2 25.337718919 154.080000 0.045000000 0.7 Open
+E3 N3 N4 93.536089292 128.200000 0.045000000 1.8 Open
+E4 N4 N5 101.118742081 128.200000 0.045000000 2.2 Open
+
+[PUMPS]
+E2 N2 N3 HEAD C2
+
+[CURVES]
+; ID  flow_L/s  head_m (power fit C = 2)
+C2 0.000000000 45.000000000
+C2 35.000000000 35.000000000
+C2 52.500000000 22.500000000
+
+[OPTIONS]
+Units LPS
+Headloss D-W
+Viscosity 0.982262457655
+Demand Model DDA
+Quality None
+Trials 100
+Accuracy 0.000001
+HeadError 0.000001
+FlowChange 0.000001
+
+[TIMES]
+Duration 0
+
+[REPORT]
+Summary No
+Nodes All
+Links All
+Demand No
+Pressure No
+Head Precision 6
+Velocity No
+Headloss No
+Flow Precision 6
+
+[END]
