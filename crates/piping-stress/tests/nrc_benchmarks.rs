@@ -517,6 +517,7 @@ fn rel_err(actual: f64, expected: f64) -> f64 {
 /// Prints one comparison-table row and asserts the relative error is within `tol`.
 fn check(label: &str, actual: f64, expected: f64, tol: f64) {
     let e = rel_err(actual, expected);
+    piping_vv::record(env!("CARGO_CRATE_NAME"), label, expected, actual, piping_vv::Tol::Rel(tol), e <= tol);
     println!("  {label:<44} published {expected:>14.6}  ours {actual:>14.6}  rel {:.3}%  (tol {:.1}%)", e * 100.0, tol * 100.0);
     assert!(
         e <= tol,
@@ -527,6 +528,14 @@ fn check(label: &str, actual: f64, expected: f64, tol: f64) {
 /// Same, with an absolute floor for tiny components (translations printed to 1e-4 in).
 fn check_abs(label: &str, actual: f64, expected: f64, tol: f64, abs_floor: f64) {
     let e = (actual - expected).abs() / abs_floor.max(expected.abs());
+    piping_vv::record_with(
+        env!("CARGO_CRATE_NAME"),
+        label,
+        expected,
+        actual,
+        &format!("rel {}% of max(|D|, {abs_floor})", tol * 100.0),
+        e <= tol,
+    );
     println!("  {label:<44} published {expected:>14.6}  ours {actual:>14.6}  err {:.3}%  (tol {:.1}% of max(|pub|, {abs_floor:.4}))", e * 100.0, tol * 100.0);
     assert!(
         e <= tol,

@@ -12,6 +12,8 @@ A clean-slate, **pure-piping** coupled engineering platform combining:
 
 > **Known issues:** some verdict paths can report a pass that is not there. See [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) before relying on a `PASS`.
 
+> **Verification and validation:** [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md) collects every benchmark (closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, the NRC problems, EPANET 2.2, ...) with its reference, computed value, error and tolerance, following ASME V&V 10 / V&V 20. It is generated from the tests: `cargo run --release -p piping-vv --bin vv-manual`. It is not a certification.
+
 ## Architecture Overview
 
 ```text
@@ -85,6 +87,7 @@ To move to a newer engine, bump `rev` and re-run the test suite.
 | `crates/piping-interop` | PCF import/export, isometric SVG and bill of materials. |
 | `crates/piping-api` | Binary `piping-cli`, the typed JSON command API (38 commands) and an MCP JSON-RPC 2.0 server for AI agents (deterministic JSON bundles `{ network, evaluation }`). |
 | `crates/piping-wasm` | The same API compiled to `wasm32-unknown-unknown` for the browser workbench. |
+| `crates/piping-vv` | Records of the benchmark comparisons (JSON lines, written by the tests when `PIPING_VV_OUT` is set) and the `vv-manual` generator of `docs/VV_MANUAL.md`. |
 | `verify/` | Formal Lean 4 (`v4.34.1` + `mathlib4`) library `PipingVerify` certifying graph conservation laws, hydraulic certificates, and linear error bounds. |
 | `web/` | Zero-bloat Vite 6 + TypeScript interactive isometric SVG 3D viewer for `{ network, evaluation }` JSON bundles. |
 
@@ -115,7 +118,13 @@ lake build PipingVerify
 ```bash
 # Run the coupled pump-to-vessel example and save a JSON bundle for the web viewer
 cargo run -p piping-api --bin piping-cli -- --example pump-to-vessel > pump-to-vessel.json
+# The calculation report, with the per-element ASME B31.3 clause table, as printable HTML
+cargo run -p piping-api --bin piping-cli -- --example pump-to-vessel --report-html > report.html
 ```
+
+The `generateReport` command returns the same report as Markdown and HTML, plus the rows of
+the per-element code compliance table (`elementChecks`); given `occasional` load cases and a
+`hydrotestPressurePa`, it adds those checks to the table.
 
 `pump-to-vessel` passes ASME B31.3 but **fails API 610**: its 5 m suction header runs straight
 between two pumps whose discharges are anchored, so at 150 °C its thermal growth loads both

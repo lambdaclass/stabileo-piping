@@ -380,6 +380,14 @@ fn compare_reference(net: PipingNetwork, head_tolerance_m: f64, flow_relative_to
         let id = node.node_id;
         let expected = epanet.remove(format!("N{id}").as_str()).unwrap();
         let error = (node.total_head_m - expected).abs();
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("{name} N{id} total head, m"),
+            expected,
+            node.total_head_m,
+            piping_vv::Tol::Abs(head_tolerance_m),
+            error <= head_tolerance_m,
+        );
         assert!(
             error <= head_tolerance_m,
             "{name} N{id}: v2 head {:.9} m, EPANET {expected:.9} m, error {error:.6} m > {head_tolerance_m} m",
@@ -399,6 +407,14 @@ fn compare_reference(net: PipingNetwork, head_tolerance_m: f64, flow_relative_to
             "{name} E{id}: relative comparison needs nonzero reference flow"
         );
         let relative_error = (edge.flow_m3_s - expected).abs() / expected.abs();
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("{name} E{id} flow, m³/s"),
+            expected,
+            edge.flow_m3_s,
+            piping_vv::Tol::Rel(flow_relative_tolerance),
+            relative_error <= flow_relative_tolerance,
+        );
         assert!(
             relative_error <= flow_relative_tolerance,
             "{name} E{id}: v2 flow {:.9} m³/s, EPANET {expected:.9} m³/s, relative error {relative_error:.6} > {flow_relative_tolerance}",

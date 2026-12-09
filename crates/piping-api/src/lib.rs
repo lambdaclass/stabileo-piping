@@ -1,7 +1,9 @@
 #![recursion_limit = "256"]
 
+pub mod clauses;
 pub mod commands;
 pub mod examples;
+pub mod html;
 pub mod mcp;
 pub mod report;
 
@@ -9,7 +11,9 @@ pub use commands::{
     describe_tools, execute, execute_json, load_example, CodeProvenance, Command, CommandResponse,
 };
 pub use examples::{epanet_loop_example, pump_to_vessel_example};
-pub use report::render_markdown_report;
+pub use clauses::{element_checks, ElementCheck, ReportExtras};
+pub use html::render_html_report;
+pub use report::{render_markdown_report, render_markdown_report_with};
 
 #[cfg(test)]
 mod tests {

@@ -1,0 +1,10 @@
+[package]
+name = "piping-vv"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Verification & validation records of the benchmark tests and the generator of docs/VV_MANUAL.md"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true

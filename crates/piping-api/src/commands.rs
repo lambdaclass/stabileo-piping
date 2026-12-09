@@ -44,7 +44,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::examples::{epanet_loop_example, pump_to_vessel_example};
-use crate::report::{render_markdown_report, render_vessel_nozzle_markdown};
+use crate::clauses::{element_checks, ReportExtras};
+use crate::html::render_html_report;
+use crate::report::{render_markdown_report, render_markdown_report_with, render_vessel_nozzle_markdown};
 
 /// Normative provenance metadata attached to engineering code checks and tool schemas.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,11 +170,22 @@ pub enum Command {
         #[serde(default)]
         constraints: CoupledConstraints,
     },
-    /// Run coupled evaluation and generate a complete Markdown engineering calculation report.
+    /// Run coupled evaluation and generate a complete Markdown engineering calculation report
+    /// (and the same report as printable HTML), with the per-element code compliance table.
+    /// Optional occasional load cases and a hydrotest pressure add their checks to that table.
     GenerateReport {
         network: PipingNetwork,
         #[serde(default)]
         constraints: CoupledConstraints,
+        /// ASME B31.3 §302.3.6 occasional load cases to check and report.
+        #[serde(default)]
+        occasional: Vec<OccasionalLoadCase>,
+        /// Operating condition of the occasional cases (zero-based, default 0).
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        /// Hydrostatic test pressure to check and report (Pa).
+        #[serde(default, rename = "hydrotestPressurePa", alias = "hydrotest_pressure_pa")]
+        hydrotest_pressure_pa: Option<f64>,
     },
     /// Import an ISOGEN / Plant 3D / SmartPlant Piping Component File (PCF) into `PipingNetwork` IR.
     ImportPcf { content: String },
@@ -1439,13 +1452,28 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "generateReport",
-                "description": "Run coupled hydraulic/stress/clearance analysis and render a complete Markdown engineering calculation report alongside the structured evaluation.",
+                "description": "Run coupled hydraulic/stress/clearance analysis and render a complete Markdown engineering calculation report (`markdown`), the same report as a standalone printable HTML page (`html`, print to PDF from a browser) and the per-element code compliance rows (`elementChecks`: element, check, equation, ASME B31.3-2022 / B31J-2017 clause and whether it was verified against the text, computed, allowable, ratio, governing load case, support state, SIF and its source), alongside the structured evaluation. Optional occasional load cases and a hydrotest pressure add their checks to the table.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "const": "generateReport" },
                         "network": network_schema,
-                        "constraints": constraints_schema
+                        "constraints": constraints_schema,
+                        "occasional": {
+                            "type": "array",
+                            "description": "Optional ASME B31.3 §302.3.6 occasional load cases (same shape as solveOccasional's loadCase), run with constraints.stressOptions.",
+                            "items": { "type": "object" }
+                        },
+                        "conditionIndex": {
+                            "type": "integer",
+                            "minimum": 0,
+                            "description": "Operating condition of the occasional cases (zero-based, default 0)."
+                        },
+                        "hydrotestPressurePa": {
+                            "type": "number",
+                            "minimum": 0,
+                            "description": "Optional hydrostatic test pressure (Pa) to check and report."
+                        }
                     },
                     "required": ["command", "network"],
                     "additionalProperties": false
@@ -2277,13 +2305,50 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::GenerateReport {
             network,
             constraints,
+            occasional,
+            condition_index,
+            hydrotest_pressure_pa,
         } => match evaluate_coupled(&network, &constraints) {
             Ok(eval) => {
-                let markdown = render_markdown_report(&network, &eval);
+                let opts = constraints.stress_options.clone().unwrap_or_default();
+                let mut extras = ReportExtras::default();
+                if !occasional.is_empty() {
+                    let cond = match select_condition(&network, condition_index) {
+                        Ok(c) => c,
+                        Err(message) => return CommandResponse::Error { message, details: None },
+                    };
+                    for case in &occasional {
+                        match solve_occasional(&network, &cond, case, &opts) {
+                            Ok(r) => extras.occasional.push(r),
+                            Err(message) => {
+                                return CommandResponse::Error {
+                                    message: format!("Occasional case '{}': {message}", case.name),
+                                    details: None,
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(p) = hydrotest_pressure_pa {
+                    match solve_hydrotest(&network, p, &opts) {
+                        Ok(r) => extras.hydrotest = Some(r),
+                        Err(message) => {
+                            return CommandResponse::Error {
+                                message: format!("Hydrotest: {message}"),
+                                details: None,
+                            }
+                        }
+                    }
+                }
+                let markdown = render_markdown_report_with(&network, &eval, &extras);
+                let html = render_html_report(&network, &eval, &extras);
+                let element_checks = element_checks(&network, &eval, &extras);
                 match serde_json::to_value(&eval) {
                     Ok(evaluation) => CommandResponse::Ok {
                         data: json!({
                             "markdown": markdown,
+                            "html": html,
+                            "elementChecks": element_checks,
                             "evaluation": evaluation,
                         }),
                     },

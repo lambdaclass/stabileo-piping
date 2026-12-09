@@ -31,7 +31,17 @@ const COMPRESSIBLE_FLUID: TwoPhaseFluid = TwoPhaseFluid {
     ..FLUID
 };
 
+#[track_caller]
 fn close(actual: f64, expected: f64, tolerance: f64) {
+    let at = std::panic::Location::caller();
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        &format!("value checked at multiphase_reference.rs:{}", at.line()),
+        expected,
+        actual,
+        piping_vv::Tol::Abs(tolerance),
+        (actual - expected).abs() <= tolerance,
+    );
     assert!(
         (actual - expected).abs() <= tolerance,
         "got {actual:.12e}, expected {expected:.12e} ± {tolerance:.3e}"

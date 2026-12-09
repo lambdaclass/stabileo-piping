@@ -22,7 +22,8 @@ use crate::tees::{
     bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
     tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
-use crate::StressOptions;
+use crate::tees::EndSifSource;
+use crate::{SifSource, StressOptions};
 
 const BEND_CHORDS: usize = 8;
 
@@ -90,6 +91,8 @@ pub(crate) struct CompiledEdgeMeta {
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
+    /// Component that gives `sif_in_plane` / `sif_out_plane`.
+    pub sif_source: SifSource,
 }
 
 /// Complete compiled structural problem for one operating condition.
@@ -423,6 +426,7 @@ pub(crate) fn compile_network(
     let mut bend_points: Vec<(NodeId, [usize; 3])> = Vec::new();
     let mut accepted_bend_radii = vec![None; resolved_edges.len()];
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
+    let mut edge_sif_source: Vec<SifSource> = vec![SifSource::StraightPipe; resolved_edges.len()];
 
     for (&corner_id, connected) in &node_edges {
         // Check whether any incoming pipe at this corner requests a bend radius.
@@ -625,6 +629,7 @@ pub(crate) fn compile_network(
             ));
         }
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
+        edge_sif_source[in_idx] = SifSource::Bend { flanged_ends };
         accepted_bend_radii[in_idx] = Some(radius);
 
         accepted_bends.push(AcceptedBend {
@@ -826,6 +831,9 @@ pub(crate) fn compile_network(
             .map(|arc| {
                 let (k_flex, i_in, i_out) = resolved_bend_factors(re, arc.radius_m);
                 edge_bend_factors[idx] = (k_flex, i_in, i_out);
+                edge_sif_source[idx] = SifSource::Bend {
+                    flanged_ends: re.bend_flanged_ends.unwrap_or(0).min(2),
+                };
                 accepted_bend_radii[idx] = Some(arc.radius_m);
                 AcceptedBend {
                     incoming_edge_idx: idx,
@@ -893,6 +901,8 @@ pub(crate) fn compile_network(
                 ));
             }
 
+            let member_nodes: HashMap<usize, (usize, usize)> =
+                pipe_legs.iter().map(|l| (l.id, (l.node_i, l.node_j))).collect();
             for em in &mut compiled_elements {
                 if let Some(end_sifs) = sif_summary.by_end.get(&em.solver_element_id) {
                     if let Some(si) = end_sifs.i {
@@ -912,6 +922,22 @@ pub(crate) fn compile_network(
 
                     if let Some(&edge_idx) = edge_idx_by_id.get(&em.edge_id) {
                         let (k_f, i_in_e, i_out_e) = edge_bend_factors[edge_idx];
+                        // The junction SIF that exceeds the edge's own names the source.
+                        let current = i_in_e.max(i_out_e);
+                        let ends = [(end_sifs.i, true), (end_sifs.j, false)];
+                        let governing = ends
+                            .iter()
+                            .filter_map(|&(sif, start)| sif.map(|s| (s, start)))
+                            .filter(|(s, _)| s.i_in.max(s.i_out) > current)
+                            .max_by(|a, b| a.0.i.total_cmp(&b.0.i));
+                        if let Some((sif, start)) = governing {
+                            let node = member_nodes
+                                .get(&em.solver_element_id)
+                                .map(|&(ni, nj)| if start { ni } else { nj });
+                            if let Some(node_id) = node {
+                                edge_sif_source[edge_idx] = junction_sif_source(sif.source, node_id, &junctions);
+                            }
+                        }
                         edge_bend_factors[edge_idx] =
                             (k_f, i_in_e.max(em.i_in), i_out_e.max(em.i_out));
                     }
@@ -1442,6 +1468,7 @@ pub(crate) fn compile_network(
         .enumerate()
         .map(|(idx, re)| {
             let (k_flex, i_in, i_out) = edge_bend_factors[idx];
+            let sif_source = edge_sif_source[idx];
             CompiledEdgeMeta {
                 edge_id: re.edge.id,
                 dims: re.dims,
@@ -1454,6 +1481,7 @@ pub(crate) fn compile_network(
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
+                sif_source,
             }
         })
         .collect();
@@ -1718,6 +1746,29 @@ fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverS
         }
     }
     sup
+}
+
+/// SIF source of a junction end at `node_id`, with the declared branch type of a tee.
+fn junction_sif_source(source: EndSifSource, node_id: NodeId, junctions: &[Junction]) -> SifSource {
+    let branch_type = || {
+        junctions.iter().find_map(|j| match *j {
+            Junction::Tee {
+                node_id: n,
+                branch_type,
+                ..
+            } if n == node_id => Some(branch_type),
+            _ => None,
+        })
+    };
+    match source {
+        EndSifSource::TeeRun | EndSifSource::TeeBranch => SifSource::Tee {
+            node_id,
+            branch: source == EndSifSource::TeeBranch,
+            branch_type: branch_type().flatten(),
+        },
+        EndSifSource::Reducer => SifSource::Reducer { node_id },
+        EndSifSource::Flange => SifSource::Flange { node_id },
+    }
 }
 
 fn resolved_bend_factors(edge: &EdgeResolved<'_>, radius_m: f64) -> (f64, f64, f64) {

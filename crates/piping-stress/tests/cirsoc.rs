@@ -12,8 +12,18 @@ use piping_stress::occasional::{
 };
 use piping_stress::StressOptions;
 
+#[track_caller]
 fn close(actual: f64, expected: f64) {
     let tolerance = 1e-8 * expected.abs().max(1.0);
+    let at = std::panic::Location::caller();
+    piping_vv::record_with(
+        env!("CARGO_CRATE_NAME"),
+        &format!("value checked at cirsoc.rs:{}", at.line()),
+        expected,
+        actual,
+        "1e-8·max(|D|, 1)",
+        (actual - expected).abs() <= tolerance,
+    );
     assert!(
         (actual - expected).abs() <= tolerance,
         "got {actual}, expected {expected}"

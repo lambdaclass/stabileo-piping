@@ -144,6 +144,31 @@ where
         .collect())
 }
 
+/// Component that gives the stress intensification factors reported for an edge
+/// (`EdgeStressResult::sif_in_plane` / `sif_out_plane`, the largest over the edge).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(tag = "kind", rename_all = "camelCase", rename_all_fields = "camelCase")]
+pub enum SifSource {
+    /// Straight pipe with no fitting at its ends: i = 1.
+    #[default]
+    StraightPipe,
+    /// Pipe bend or welding elbow, ASME B31J-2017 Table 1-1 item 1.1, with the Note (2) factor
+    /// c when `flanged_ends > 0`.
+    Bend { flanged_ends: u8 },
+    /// Branch connection at `node_id`, ASME B31J-2017 Table 1-1 items 2.1–2.6: the run legs
+    /// (`branch == false`) or the branch leg. `branch_type` is `None` when undeclared (evaluated
+    /// as item 2.3 per Note (7)).
+    Tee {
+        node_id: NodeId,
+        branch: bool,
+        branch_type: Option<piping_ir::BranchType>,
+    },
+    /// Concentric or eccentric reducer at `node_id`, ASME B31J-2017 Table 1-1 item 3.1.
+    Reducer { node_id: NodeId },
+    /// Flange joint at `node_id`, ASME B31J-2017 Table 1-1 items 4.3–5.1.
+    Flange { node_id: NodeId },
+}
+
 /// Governing ASME B31.3 stress check results for one `PipingEdge`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -159,6 +184,13 @@ pub struct EdgeStressResult {
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
+    /// Component that gives `sif_in_plane` / `sif_out_plane`.
+    #[serde(default)]
+    pub sif_source: SifSource,
+    /// ASME B31.3 §304.1.2 / §304.2.1 pressure design thickness check of the governing
+    /// condition (`None` when the input lies outside the thin-wall equations).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_design: Option<flanges::PressureDesign>,
     pub governing_ratio: f64,
     /// Whether the operating and installation metal temperatures lie within the material's
     /// ASME B31.3 Table A-1M limits. Outside them the tabulated allowables do not apply.
@@ -973,6 +1005,16 @@ mod tests {
         assert!(res_weld.warnings.is_empty());
         let branch_weld = res_weld.edges.iter().find(|e| e.edge_id == 3).unwrap();
         assert!(branch_weld.sif_out_plane < branch_fab.sif_out_plane);
+        // The SIF source names the tee, its leg and its declared type (undeclared: `None`).
+        let tee = |branch, branch_type| SifSource::Tee {
+            node_id: 2,
+            branch,
+            branch_type,
+        };
+        assert_eq!(branch_weld.sif_source, tee(true, Some(tees::BranchType::WeldingTee)));
+        assert_eq!(branch_fab.sif_source, tee(true, None));
+        let run_weld = res_weld.edges.iter().find(|e| e.edge_id == 1).unwrap();
+        assert_eq!(run_weld.sif_source, tee(false, Some(tees::BranchType::WeldingTee)));
 
         // Verify the zero-length rotational connector actually softens the branch vs rigid joint:
         // compile and check connector presence and reduced anchor bending moment at node 4.

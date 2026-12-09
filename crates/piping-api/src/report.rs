@@ -6,9 +6,21 @@ use piping_optimize::CoupledEvaluation;
 use piping_stress::api610::{Api610Basis, Api610Face};
 use piping_stress::nozzles::{LocalStressCategory, VesselNozzleReport};
 
+use crate::clauses::{element_checks, write_clause_section, ReportExtras};
+
 /// Render a deterministic, publication-ready Markdown engineering calculation report
 /// from a `PipingNetwork` and its `CoupledEvaluation`.
 pub fn render_markdown_report(net: &PipingNetwork, eval: &CoupledEvaluation) -> String {
+    render_markdown_report_with(net, eval, &ReportExtras::default())
+}
+
+/// [`render_markdown_report`] with occasional and hydrotest results added to the per-element
+/// code compliance table.
+pub fn render_markdown_report_with(
+    net: &PipingNetwork,
+    eval: &CoupledEvaluation,
+    extras: &ReportExtras,
+) -> String {
     let mut out = String::with_capacity(8192);
 
     let node_names: BTreeMap<NodeId, String> = net
@@ -38,7 +50,7 @@ pub fn render_markdown_report(net: &PipingNetwork, eval: &CoupledEvaluation) -> 
     write_network_summary(&mut out, net, eval);
     write_hydraulic_section(&mut out, net, eval, &node_names, &edge_names);
     write_thermal_section(&mut out, net, eval, &edge_names);
-    write_stress_section(&mut out, net, eval, &node_names, &edge_names);
+    write_stress_section(&mut out, net, eval, extras, &node_names, &edge_names);
     write_clearance_section(&mut out, net, eval, &edge_names);
     write_certificate_section(&mut out, eval);
     write_disclaimer(&mut out);
@@ -646,6 +658,7 @@ fn write_stress_section(
     out: &mut String,
     net: &PipingNetwork,
     eval: &CoupledEvaluation,
+    extras: &ReportExtras,
     node_names: &BTreeMap<NodeId, String>,
     edge_names: &BTreeMap<EdgeId, String>,
 ) {
@@ -747,6 +760,8 @@ fn write_stress_section(
         }
     }
     let _ = writeln!(out);
+
+    write_clause_section(out, &element_checks(net, eval, extras), extras);
 
     // Support Reactions (with Em/Ea scaling per ASME B31.3 §319.5.1)
     let _ = writeln!(
@@ -1088,7 +1103,7 @@ fn write_disclaimer(out: &mut String) {
     );
     let _ = writeln!(
         out,
-        "3. **Stress Analysis (ASME B31.3 / B31J):** 3D beam finite-element analysis (linear elastic, with nonlinear gap/friction contact for rest, guide, and line-stop supports) evaluating sustained stress ($S_L \\le S_h$), thermal expansion displacement stress range ($S_E \\le S_A$), minimum pressure wall thickness, $E_m / E_a$ hot-to-cold modulus scaling on support reactions per ASME B31.3 §319.5.1, and API 610 nozzle loads of the pumps in the network. Not included in this evaluation: occasional loads (`solveOccasional`, `solveWindAsce7`, `solveSeismicAsce7`, `solveSlugOccasional`, and surge leg forces through `analyzeSurge`), dynamic response (`solveModal`, `solveResponseSpectrum`), hydrostatic test (`solveHydrotest`), flange leakage (`checkFlangeLeakage`), pump nozzles screened with explicit pump axes and centre (`checkApi610`), pipeline codes B31.4 / B31.8 (`checkPipelineCode`), expansion joints (`evaluateExpansionJoints`), and local vessel-shell stresses at nozzles (`checkVesselNozzles`: ASME VIII-2 Part 5 elastic stress classification on a shell finite-element model of a radial nozzle on a cylinder, $P_L \\le 1.5S$ and $P_L+P_b+Q \\le 3S$; it is not WRC 107/537 or WRC 297). Not available from any command: creep-range design."
+        "3. **Stress Analysis (ASME B31.3 / B31J):** 3D beam finite-element analysis (linear elastic, with nonlinear gap/friction contact for rest, guide, and line-stop supports) evaluating sustained stress ($S_L \\le S_h$), thermal expansion displacement stress range ($S_E \\le S_A$), minimum pressure wall thickness, $E_m / E_a$ hot-to-cold modulus scaling on support reactions per ASME B31.3 §319.5.1, and API 610 nozzle loads of the pumps in the network. Occasional load cases and the hydrostatic test enter this report only when `generateReport` is given `occasional` cases or a `hydrotestPressurePa` (rows in the per-element code compliance table). Not included in this evaluation: occasional loads (`solveOccasional`, `solveWindAsce7`, `solveSeismicAsce7`, `solveSlugOccasional`, and surge leg forces through `analyzeSurge`), dynamic response (`solveModal`, `solveResponseSpectrum`), hydrostatic test (`solveHydrotest`), flange leakage (`checkFlangeLeakage`), pump nozzles screened with explicit pump axes and centre (`checkApi610`), pipeline codes B31.4 / B31.8 (`checkPipelineCode`), expansion joints (`evaluateExpansionJoints`), and local vessel-shell stresses at nozzles (`checkVesselNozzles`: ASME VIII-2 Part 5 elastic stress classification on a shell finite-element model of a radial nozzle on a cylinder, $P_L \\le 1.5S$ and $P_L+P_b+Q \\le 3S$; it is not WRC 107/537 or WRC 297). Not available from any command: creep-range design."
     );
     let _ = writeln!(
         out,

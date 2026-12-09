@@ -325,6 +325,7 @@ version = "0.1.0"
 dependencies = [
  "dedaliano-engine",
  "piping-ir",
+ "piping-vv",
  "serde",
  "serde_json",
 ]
@@ -365,6 +366,7 @@ dependencies = [
  "dedaliano-engine",
  "piping-interop",
  "piping-ir",
+ "piping-vv",
  "serde",
  "serde_json",
 ]
@@ -375,6 +377,14 @@ version = "0.1.0"
 dependencies = [
  "piping-hydraulics",
  "piping-ir",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "piping-vv"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
 ]

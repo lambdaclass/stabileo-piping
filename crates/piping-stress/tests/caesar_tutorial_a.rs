@@ -389,6 +389,14 @@ fn row(what: &str, caesar: f64, ours: f64, rel: f64, abs: f64) -> bool {
     let tol = (rel * caesar.abs()).max(abs);
     let err = ours - caesar;
     let ok = err.abs() <= tol;
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        what,
+        caesar,
+        ours,
+        piping_vv::Tol::RelOrAbs(rel, abs),
+        ok,
+    );
     let pct = if caesar != 0.0 {
         format!("{:>8.2}%", 100.0 * err / caesar.abs())
     } else {

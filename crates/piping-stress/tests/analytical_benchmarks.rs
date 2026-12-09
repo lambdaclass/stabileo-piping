@@ -149,6 +149,14 @@ fn displacement(result: &StressResult, id: NodeId) -> &NodeDisplacementResult {
 /// Absolute check for displacements whose exact value is zero, relative to a scale.
 fn check_zero(label: &str, actual: f64, scale: f64) {
     println!("{label}: analytical 0, solver {actual:.3e}");
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        label,
+        0.0,
+        actual,
+        piping_vv::Tol::Abs(REL_TOL * scale),
+        actual.abs() <= REL_TOL * scale,
+    );
     assert!(actual.abs() <= REL_TOL * scale, "{label}: {actual:.3e} vs 0 (scale {scale:.3e})");
 }
 
@@ -164,6 +172,14 @@ fn report(label: &str, actual: f64, expected: f64) -> f64 {
 
 fn check(label: &str, actual: f64, expected: f64) {
     let error = report(label, actual, expected);
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        label,
+        expected,
+        actual,
+        piping_vv::Tol::Rel(REL_TOL),
+        error <= REL_TOL,
+    );
     assert!(
         error <= REL_TOL,
         "{label}: {actual:.12} vs {expected:.12} (relative error {error:.3e})"

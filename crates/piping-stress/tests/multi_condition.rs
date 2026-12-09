@@ -85,6 +85,14 @@ fn expansion_range_between_hot_and_cold_operating_conditions_governs() {
     let hot_only = solve_stress(&anchored_line(vec![condition("HOT", HOT_C)]), &opts).unwrap();
     let se_hot = hot_only.edges[0].se_mpa;
     let expected_hot = ea * mat.thermal_strain(INSTALL_C, HOT_C);
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "S_E HOT vs installed = Ea·|ε(HOT)|, MPa",
+        expected_hot,
+        se_hot,
+        piping_vv::Tol::Rel(1e-5),
+        (se_hot - expected_hot).abs() < 1e-5 * expected_hot,
+    );
     assert!((se_hot - expected_hot).abs() < 1e-5 * expected_hot, "{se_hot} vs {expected_hot}");
 
     let both = anchored_line(vec![condition("HOT", HOT_C), condition("COLD", COLD_C)]);
@@ -92,6 +100,14 @@ fn expansion_range_between_hot_and_cold_operating_conditions_governs() {
     let expected_range = ea * mat.thermal_strain(COLD_C, HOT_C);
     assert!(expected_range > 1.2 * expected_hot);
     for e in &res.edges {
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} S_E HOT–COLD = Ea·|ε(HOT) − ε(COLD)|, MPa", e.edge_id),
+            expected_range,
+            e.se_mpa,
+            piping_vv::Tol::Rel(1e-5),
+            (e.se_mpa - expected_range).abs() < 1e-5 * expected_range,
+        );
         assert!(
             (e.se_mpa - expected_range).abs() < 1e-5 * expected_range,
             "edge {}: S_E {:.2} MPa, expected the HOT–COLD range {:.2} MPa (HOT vs installed alone is {:.2})",

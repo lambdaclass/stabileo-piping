@@ -21,7 +21,7 @@ use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load
 use crate::b31j::{
     allowable_displacement_range_mpa as allowable_range, cycle_factor_f, max_stress_range_factor,
 };
-use crate::flanges::{pressure_design, PressureDesignInput};
+use crate::flanges::{pressure_design, PressureDesign, PressureDesignInput};
 use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
@@ -184,6 +184,15 @@ pub(crate) struct EdgeSection {
     z_corr: f64,
     /// Pressure axial end thrust P·A_bore, kN.
     thrust_kn: f64,
+}
+
+/// Of two pressure design checks of one edge, the one with the smaller margin
+/// `available - tm`, so the reported wall check is the governing one.
+fn thinner_margin(a: Option<PressureDesign>, b: Option<PressureDesign>) -> Option<PressureDesign> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.available_m - y.tm_m < x.available_m - x.tm_m { y } else { x }),
+        (x, y) => x.or(y),
+    }
 }
 
 struct ExpansionSifs {
@@ -593,6 +602,8 @@ fn evaluate_compiled_results(
             flexibility_factor_k: edge_meta.flexibility_factor_k,
             sif_in_plane: edge_meta.sif_in_plane,
             sif_out_plane: edge_meta.sif_out_plane,
+            sif_source: edge_meta.sif_source,
+            pressure_design: design.filter(|d| d.pass.is_some()),
             governing_ratio,
             temperature_within_limits,
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
@@ -1411,8 +1422,12 @@ pub(crate) fn envelope_conditions(
                 edge.sl_support_state = e.sl_support_state;
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
+            edge.pressure_design = thinner_margin(edge.pressure_design, e.pressure_design);
             edge.temperature_within_limits &= e.temperature_within_limits;
             edge.flexibility_factor_k = edge.flexibility_factor_k.max(e.flexibility_factor_k);
+            if e.sif_in_plane.max(e.sif_out_plane) > edge.sif_in_plane.max(edge.sif_out_plane) {
+                edge.sif_source = e.sif_source;
+            }
             edge.sif_in_plane = edge.sif_in_plane.max(e.sif_in_plane);
             edge.sif_out_plane = edge.sif_out_plane.max(e.sif_out_plane);
             ub = ub.zip(e.governing_ratio_upper_bound).map(|(x, y)| x.max(y));
@@ -1594,6 +1609,12 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                 flexibility_factor_k: ea.flexibility_factor_k.max(eb.flexibility_factor_k),
                 sif_in_plane: ea.sif_in_plane.max(eb.sif_in_plane),
                 sif_out_plane: ea.sif_out_plane.max(eb.sif_out_plane),
+                sif_source: if eb.sif_in_plane.max(eb.sif_out_plane) > ea.sif_in_plane.max(ea.sif_out_plane) {
+                    eb.sif_source
+                } else {
+                    ea.sif_source
+                },
+                pressure_design: thinner_margin(ea.pressure_design, eb.pressure_design),
                 governing_ratio: sl_ratio.max(se_ratio),
                 temperature_within_limits: ea.temperature_within_limits
                     && eb.temperature_within_limits,

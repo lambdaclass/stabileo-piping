@@ -145,16 +145,23 @@ fn b31_8_restrained_matches_closed_form() {
         .iter()
         .map(|r| r.operating_bending_mpa)
         .fold(0.0, f64::max);
+    let vv = |what: &str, d: f64, s: f64, tol: f64| {
+        piping_vv::record(env!("CARGO_CRATE_NAME"), what, d, s, piping_vv::Tol::Rel(tol), rel(s, d) < tol)
+    };
+    vv("B31.8 end bending S_B = w·L²/12/Z, MPa", e.end_bending, max_bending, 1e-6);
     assert!(
         rel(max_bending, e.end_bending) < 1e-6,
         "SB {max_bending} vs w·L²/12/Z {}",
         e.end_bending
     );
     for r in &res.edges {
+        let p = 2.0 * e.smys * e.t / e.od * 0.72 * 1e6;
+        vv(&format!("edge {} B31.8 hoop P·D/(2t), MPa", r.edge_id), e.hoop, r.hoop_stress_mpa, 1e-12);
+        vv(&format!("edge {} B31.8 §841.1.1(a) design pressure, Pa", r.edge_id), p, r.design_pressure_pa, 1e-12);
+        vv(&format!("edge {} restrained thermal E·α·ΔT, MPa", r.edge_id), e.thermal, r.thermal_stress_mpa, 1e-12);
         assert!(rel(r.hoop_stress_mpa, e.hoop) < 1e-12);
         assert_eq!(r.temperature_factor, 1.0);
         // §841.1.1(a): P = 2·S·t/D·F·E·T.
-        let p = 2.0 * e.smys * e.t / e.od * 0.72 * 1e6;
         assert!(rel(r.design_pressure_pa, p) < 1e-12);
         assert!(rel(r.thermal_stress_mpa, e.thermal) < 1e-12);
         // §833.2–833.4 with both signs of SB.

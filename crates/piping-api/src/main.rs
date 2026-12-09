@@ -17,8 +17,8 @@ piping-cli — Deterministic Piping Hydraulics, ASME B31.3 Stress & Optimization
 USAGE:
     piping-cli --mcp
     piping-cli --describe-tools
-    piping-cli --example <pump-to-vessel|loop-network> [--report]
-    piping-cli --import <file.pcf|file.cii> [--report]
+    piping-cli --example <pump-to-vessel|loop-network> [--report | --report-html]
+    piping-cli --import <file.pcf|file.cii> [--report | --report-html]
     piping-cli --input <file.json>
     piping-cli < command.json
     piping-cli --help
@@ -33,6 +33,8 @@ OPTIONS:
                            validate the resulting PipingNetwork IR, and run coupled analysis.
     --report               With --example or --import, print a Markdown engineering calculation
                            report instead of raw JSON.
+    --report-html          With --example or --import, print the same report as a standalone
+                           printable HTML page (print it to PDF from a browser).
     --input <FILE>         Read a Command JSON payload from <FILE> and print CommandResponse JSON.
     -h, --help             Show this help message."
     );
@@ -58,6 +60,7 @@ fn run() -> Result<String, String> {
     let mut example_name: Option<String> = None;
     let mut import_path: Option<String> = None;
     let mut want_report = false;
+    let mut want_html = false;
     let mut input_path: Option<String> = None;
 
     let mut i = 0;
@@ -75,6 +78,9 @@ fn run() -> Result<String, String> {
             }
             "--report" => {
                 want_report = true;
+            }
+            "--report-html" => {
+                want_html = true;
             }
             "--example" => {
                 i += 1;
@@ -118,7 +124,7 @@ fn run() -> Result<String, String> {
 
     if let Some(name) = example_name {
         let network = load_example(&name)?;
-        return run_network_action(network, want_report, None);
+        return run_network_action(network, want_report || want_html, want_html, None);
     }
 
     if let Some(path) = import_path {
@@ -138,7 +144,7 @@ fn run() -> Result<String, String> {
             "summary": imported.summary,
             "warnings": imported.warnings,
         });
-        return run_network_action(imported.network, want_report, Some(import_meta));
+        return run_network_action(imported.network, want_report || want_html, want_html, Some(import_meta));
     }
 
     if let Some(path) = input_path {
@@ -153,6 +159,7 @@ fn run() -> Result<String, String> {
 fn run_network_action(
     network: piping_ir::PipingNetwork,
     want_report: bool,
+    want_html: bool,
     import_meta: Option<serde_json::Value>,
 ) -> Result<String, String> {
     let constraints = CoupledConstraints::default();
@@ -160,10 +167,13 @@ fn run_network_action(
         match execute(Command::GenerateReport {
             network,
             constraints,
+            occasional: Vec::new(),
+            condition_index: None,
+            hydrotest_pressure_pa: None,
         }) {
             CommandResponse::Ok { data } => {
                 let md = data
-                    .get("markdown")
+                    .get(if want_html { "html" } else { "markdown" })
                     .and_then(|v| v.as_str())
                     .ok_or_else(|| "Report response missing 'markdown' field.".to_string())?;
                 Ok(md.to_string())

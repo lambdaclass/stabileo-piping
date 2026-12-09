@@ -8,6 +8,7 @@ members = [
     "crates/piping-interop",
     "crates/piping-api",
     "crates/piping-wasm",
+    "crates/piping-vv",
 ]
 resolver = "2"
 
@@ -28,3 +29,4 @@ piping-thermal = { path = "crates/piping-thermal" }
 piping-stress = { path = "crates/piping-stress" }
 piping-optimize = { path = "crates/piping-optimize" }
 piping-interop = { path = "crates/piping-interop" }
+piping-vv = { path = "crates/piping-vv" }

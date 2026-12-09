@@ -129,6 +129,14 @@ fn check_published(what: &str, ours: f64, published: f64, tol_rel: f64) {
         rel * 100.0,
         tol_rel * 100.0
     );
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        what,
+        published,
+        ours,
+        piping_vv::Tol::Rel(tol_rel),
+        rel <= tol_rel,
+    );
     assert!(
         rel <= tol_rel,
         "{what}: published {published}, got {ours} (relative error {:.2}% > {:.1}%)",
@@ -144,6 +152,14 @@ fn check_published_abs(what: &str, ours: f64, published: f64, tol_abs: f64) {
         "{what:<58} published {published:>10.4}  ours {ours:>10.4}  abs err {:>9.4}  tol {:>6.4}",
         (ours - published).abs(),
         tol_abs
+    );
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        what,
+        published,
+        ours,
+        piping_vv::Tol::Abs(tol_abs),
+        (ours - published).abs() <= tol_abs,
     );
     assert!(
         (ours - published).abs() <= tol_abs,

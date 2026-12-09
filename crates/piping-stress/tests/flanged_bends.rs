@@ -155,6 +155,20 @@ fn assert_bend(res: &StressResult, flanged: u8) {
     let e = res.edges.iter().find(|e| e.edge_id == BEND_EDGE).unwrap();
     let (k, ii, io) = expected(flanged);
     let close = |a: f64, b: f64| (a - b).abs() <= 1e-9 * b;
+    for (what, got, want) in [
+        ("k", e.flexibility_factor_k, k),
+        ("i_i", e.sif_in_plane, ii),
+        ("i_o", e.sif_out_plane, io),
+    ] {
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("{what} of the elbow with {flanged} flanged end(s)"),
+            want,
+            got,
+            piping_vv::Tol::Rel(1e-9),
+            close(got, want),
+        );
+    }
     assert!(
         close(e.flexibility_factor_k, k) && close(e.sif_in_plane, ii) && close(e.sif_out_plane, io),
         "{flanged} flanged end(s): k, i_i, i_o = {:.4}, {:.4}, {:.4}, expected {k:.4}, {ii:.4}, {io:.4}",
@@ -253,4 +267,14 @@ fn explicit_flanged_end_count_overrides_detection() {
     let res = solve(&far, &declared);
     assert_bend(&res, 2);
     assert!(flanged_warning(&res).is_some(), "{:?}", res.warnings);
+}
+
+/// The edge result names the bend as the source of its SIFs, with its flanged ends.
+#[test]
+fn the_bend_is_reported_as_the_sif_source_with_its_flanged_ends() {
+    for (valve_in, valve_out, n) in [(false, false, 0), (false, true, 1), (true, true, 2)] {
+        let res = solve(&elbow_between(valve_in, valve_out, 0.005, 0.005), &linear());
+        let e = res.edges.iter().find(|e| e.edge_id == BEND_EDGE).unwrap();
+        assert_eq!(e.sif_source, piping_stress::SifSource::Bend { flanged_ends: n });
+    }
 }
