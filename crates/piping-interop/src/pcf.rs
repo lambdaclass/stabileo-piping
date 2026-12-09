@@ -2112,7 +2112,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         obstacles: Vec::new(),
     };
 
-    finalize_network(&mut network, &mut warnings, op_pressure);
+    finalize_network(&mut network, &mut warnings, op_pressure, false);
 
     if network.nodes.is_empty() || network.edges.is_empty() {
         return Err("PCF file produced no non-degenerate piping edges".to_string());

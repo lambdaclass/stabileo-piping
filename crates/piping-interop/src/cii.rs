@@ -1,6 +1,6 @@
 //! CAESAR II Neutral File (`.cii`) parser and importer.
 //!
-//! Parses CAESAR II v11 fixed-layout neutral files (`#$ VERSION`, `#$ CONTROL`, `#$ ELEMENTS`,
+//! Parses CAESAR II fixed-layout neutral files (`#$ VERSION`, `#$ CONTROL`, `#$ ELEMENTS`,
 //! `#$ AUX_DATA`, `#$ BEND`, `#$ RESTRANT`, `#$ DISPLMNT`, `#$ FORCMNT`, `#$ UNIFORM`, `#$ WIND`,
 //! `#$ RIGID`, `#$ SIF&TEES`, `#$ ALLOWBLS`, `#$ REDUCERS`, `#$ MISCEL_1`, `#$ COORDS`, `#$ UNITS`)
 //! and converts them into a validated [`piping_ir::PipingNetwork`].
@@ -8,8 +8,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use piping_ir::{
-    units::GRAVITY, EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, NodeId, OperatingCondition,
-    PipingEdge, PipingNetwork, PipingNode, SupportKind, Vec3,
+    units::GRAVITY, BranchType, EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, NodeId,
+    OperatingCondition, PipingEdge, PipingNetwork, PipingNode, StressBendArc, StressEdgeCase,
+    StressModelData, StressSection, SupportKind, Vec3,
 };
 use serde::{Deserialize, Serialize};
 
@@ -19,11 +20,6 @@ use crate::{
 };
 
 const ELEMENT_LINES: usize = 15;
-const RESTRAINT_SLOTS: usize = 6;
-const RESTRAINT_SLOT_LINES: usize = 4;
-const SIF_LINES: usize = 10;
-const SIF_SLOT_LINES: usize = 5;
-const BEND_LINES: usize = 3;
 const DISPLACEMENT_LINES: usize = 10;
 const FORCE_LINES: usize = 10;
 const PACKED: usize = 6;
@@ -31,7 +27,11 @@ const EXECUTION_LINES: usize = 4;
 const NOZZLE_LINES: usize = 4;
 const HANGER_LINES: usize = 4;
 
-const FREE_DOF: f64 = 9999.0;
+const FREE_DOF: f64 = 9999.99;
+
+fn displacement_specified(value: f64) -> bool {
+    (value - FREE_DOF).abs() > 1e-6
+}
 const M_PER_IN: f64 = 0.0254;
 const KPA_PER_PSI: f64 = 6.894757;
 const KG_M3_PER_LB_IN3: f64 = 27_679.9;
@@ -178,6 +178,8 @@ pub struct CiiBendNode {
 pub struct CiiBend {
     pub radius: f64,
     pub bend_type: f64,
+    #[serde(default)]
+    pub auxiliary_parameters: bool,
     pub nodes: Vec<CiiBendNode>,
 }
 
@@ -214,6 +216,8 @@ pub struct CiiSif {
 pub struct CiiReducer {
     pub od: f64,
     pub wall: f64,
+    #[serde(default)]
+    pub transition_parameters: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -282,10 +286,37 @@ pub struct CiiRaw {
     pub unit_labels: Vec<String>,
     pub coords: Vec<CiiCoord>,
     pub sections: BTreeMap<String, usize>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub format_warnings: Vec<ImportWarning>,
 }
 
 /// Zero-dependency scanner matching `[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[EeDd][-+]?\d+)?`.
 fn parse_numbers(line: &str) -> Vec<f64> {
+    // FORTRAN 2X,6G13.6 fields can touch. A scanner cannot tell e.g. an exponent
+    // from an unsigned number that occupies its entire following field.
+    let line = line.trim_end_matches(' ');
+    if line.starts_with("  ")
+        && line.is_ascii()
+        && line.len() > 2
+        && (line.len() - 2).is_multiple_of(13)
+    {
+        let fields: Option<Vec<f64>> = line.as_bytes()[2..]
+            .as_chunks::<13>()
+            .0
+            .iter()
+            .map(|field| {
+                let token = std::str::from_utf8(field).ok()?.trim();
+                token
+                    .replace(['D', 'd'], "E")
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
+            })
+            .collect();
+        if let Some(fields) = fields {
+            return fields;
+        }
+    }
     let bytes = line.as_bytes();
     let len = bytes.len();
     let mut i = 0usize;
@@ -298,9 +329,7 @@ fn parse_numbers(line: &str) -> Vec<f64> {
             || ((b == b'+' || b == b'-')
                 && i + 1 < len
                 && (bytes[i + 1].is_ascii_digit()
-                    || (bytes[i + 1] == b'.'
-                        && i + 2 < len
-                        && bytes[i + 2].is_ascii_digit())));
+                    || (bytes[i + 1] == b'.' && i + 2 < len && bytes[i + 2].is_ascii_digit())));
 
         if !starts_num {
             i += 1;
@@ -404,18 +433,24 @@ fn split_sections(input: &str) -> BTreeMap<String, RawSection> {
     sections
 }
 
-fn parse_hangers(
-    misc: &[String],
-    elements: usize,
-    nozzles: usize,
-    count: usize,
-) -> Vec<CiiHanger> {
+fn parse_hangers(misc: &[String], elements: usize, nozzles: usize, count: usize) -> Vec<CiiHanger> {
     if count == 0 || misc.is_empty() {
         return Vec::new();
     }
     let packed = |n: usize| n.div_ceil(PACKED);
-    let mut at = packed(elements) + nozzles * NOZZLE_LINES + 2;
-    if at >= misc.len() {
+    let Some(mut at) = nozzles
+        .checked_mul(NOZZLE_LINES)
+        .and_then(|n| n.checked_add(packed(elements) + 2))
+    else {
+        return Vec::new();
+    };
+    let Some(hanger_rows) = count
+        .checked_mul(HANGER_LINES + 1)
+        .and_then(|n| n.checked_add(5 * packed(count)))
+    else {
+        return Vec::new();
+    };
+    if at.saturating_add(hanger_rows) > misc.len() {
         return Vec::new();
     }
 
@@ -472,54 +507,149 @@ fn parse_hangers(
 /// Parse a CAESAR II neutral file (`.cii`) into its raw structured sections.
 pub fn parse_cii_raw(input: &str) -> CiiRaw {
     let sec_map = split_sections(input);
-    let lines_of = |name: &str| -> &[String] {
-        sec_map
-            .get(name)
-            .map(|s| s.lines.as_slice())
-            .unwrap_or(&[])
+    let lines_of =
+        |name: &str| -> &[String] { sec_map.get(name).map(|s| s.lines.as_slice()).unwrap_or(&[]) };
+
+    let version = lines_of("VERSION")
+        .first()
+        .and_then(|l| parse_numbers(l).get(1).copied());
+    let control: Vec<Vec<f64>> = lines_of("CONTROL")
+        .iter()
+        .map(|l| parse_numbers(l))
+        .collect();
+    let first_control = |i| {
+        control
+            .first()
+            .and_then(|r| r.get(i))
+            .copied()
+            .unwrap_or(0.0) as usize
     };
+    let aux_count = |i: usize| {
+        control
+            .get(1 + i / PACKED)
+            .and_then(|r| r.get(i % PACKED))
+            .copied()
+            .unwrap_or(0.0) as usize
+    };
+    let legacy = version.is_some_and(|v| (v - 4.5).abs() < 1e-6);
+    let element_lines = if legacy { 9 } else { ELEMENT_LINES };
+    let bend_lines_per_block = if legacy { 2 } else { 3 };
+    let compact_v12_restraints = version == Some(12.0)
+        && aux_count(3) > 0
+        && lines_of("RESTRANT").len() == aux_count(3).saturating_mul(12);
+    let (restraint_slots, restraint_slot_lines) = if legacy {
+        (4, 2)
+    } else if compact_v12_restraints {
+        (6, 2)
+    } else {
+        (6, 4)
+    };
+    let rigid_fields = match version {
+        Some(4.5 | 12.0) => 1,
+        _ => 2,
+    };
+    let (allowable_lines, allowable_fields) = if version.is_some_and(|v| v >= 14.0) {
+        (28, 168)
+    } else {
+        (26, 153)
+    };
+    let sif_slot_lines = if version.is_some_and(|v| v >= 13.0) {
+        7
+    } else {
+        5
+    };
+    let reducer_lines = if version.is_some_and(|v| v >= 13.0) {
+        2
+    } else {
+        1
+    };
+    let mut format_warnings = Vec::new();
+    if compact_v12_restraints {
+        format_warnings.push(ImportWarning::new(
+            "ciiCompactRestraints",
+            "Used the two-line v12 restraint slots based on the CONTROL count",
+            sec_map.get("RESTRANT").map(|section| section.start_line),
+        ));
+    }
+    for (section, width, count) in [
+        ("ELEMENTS", element_lines, first_control(0)),
+        ("BEND", bend_lines_per_block, aux_count(0)),
+        ("RIGID", 1, aux_count(1)),
+        (
+            "RESTRANT",
+            restraint_slots * restraint_slot_lines,
+            aux_count(3),
+        ),
+        ("DISPLMNT", 2 * DISPLACEMENT_LINES, aux_count(4)),
+        ("FORCMNT", 2 * FORCE_LINES, aux_count(5)),
+        ("SIF&TEES", 2 * sif_slot_lines, aux_count(10)),
+        ("ALLOWBLS", allowable_lines, aux_count(9)),
+        ("REDUCERS", reducer_lines, first_control(4)),
+    ] {
+        let actual = lines_of(section).len();
+        if actual % width != 0 || (count > 0 && count.saturating_mul(width) != actual) {
+            format_warnings.push(ImportWarning::new("ciiRecordCount",
+                format!("{section} has {actual} lines (expected {width} per record, CONTROL count {count})"),
+                sec_map.get(section).map(|section| section.start_line)));
+        }
+    }
 
     // ELEMENTS
     let mut elements = Vec::new();
+    let mut extra_element_inputs = false;
     if let Some(el_sec) = sec_map.get("ELEMENTS") {
         let mut i = 0usize;
-        while i + ELEMENT_LINES <= el_sec.lines.len() {
-            let b = &el_sec.lines[i..i + ELEMENT_LINES];
+        while i + element_lines <= el_sec.lines.len() {
+            let b = &el_sec.lines[i..i + element_lines];
             let r0 = parse_numbers(&b[0]);
             let r1 = parse_numbers(&b[1]);
             let r2 = parse_numbers(&b[2]);
             let r3 = parse_numbers(&b[3]);
             let r4 = parse_numbers(&b[4]);
             let r5 = parse_numbers(&b[5]);
+            extra_element_inputs |= r5
+                .get(2..)
+                .is_some_and(|values| values.iter().any(|&v| v != 0.0))
+                || (!legacy
+                    && b[6..9]
+                        .iter()
+                        .flat_map(|line| parse_numbers(line))
+                        .any(|v| v != 0.0));
 
             let mut pointers = Vec::with_capacity(15);
-            pointers.extend(parse_numbers(&b[12]));
-            pointers.extend(parse_numbers(&b[13]));
-            pointers.extend(parse_numbers(&b[14]));
+            let aux_start = if legacy { 6 } else { 12 };
+            for line in &b[aux_start..] {
+                pointers.extend(parse_numbers(line));
+            }
+            if [r0.len(), r1.len(), r2.len(), r3.len(), r4.len(), r5.len()]
+                .iter()
+                .any(|&width| width != 6)
+                || pointers.len() < 13
+                || r0.iter().take(2).any(|&id| id <= 0.0 || id.fract() != 0.0)
+            {
+                format_warnings.push(ImportWarning::new(
+                    "ciiElementFields",
+                    format!(
+                        "ELEMENTS record {} has unexpected numeric field counts",
+                        elements.len() + 1
+                    ),
+                    Some(el_sec.start_line + i),
+                ));
+            }
             let ptr = |idx: usize| -> usize {
-                pointers
-                    .get(idx)
-                    .copied()
-                    .unwrap_or(0.0)
-                    .round()
-                    .max(0.0) as usize
+                pointers.get(idx).copied().unwrap_or(0.0).round().max(0.0) as usize
             };
 
-            let mut temps = [0.0; 9];
-            for k in 0..3 {
-                temps[k] = r1.get(3 + k).copied().unwrap_or(0.0);
-            }
-            for k in 0..6 {
-                temps[3 + k] = r2.get(k).copied().unwrap_or(0.0);
-            }
-
-            let mut press = [0.0; 9];
-            for k in 0..6 {
-                press[k] = r3.get(k).copied().unwrap_or(0.0);
-            }
-            for k in 0..3 {
-                press[6 + k] = r4.get(k).copied().unwrap_or(0.0);
-            }
+            let temps = std::array::from_fn(|k| {
+                if k < 3 { r1.get(3 + k) } else { r2.get(k - 3) }
+                    .copied()
+                    .unwrap_or(0.0)
+            });
+            let press = std::array::from_fn(|k| {
+                if k < 6 { r3.get(k) } else { r4.get(k - 6) }
+                    .copied()
+                    .unwrap_or(0.0)
+            });
 
             elements.push(CiiElement {
                 index: elements.len(),
@@ -560,16 +690,24 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
                     equipment: ptr(14),
                 },
             });
-            i += ELEMENT_LINES;
+            i += element_lines;
         }
+    }
+
+    if extra_element_inputs {
+        format_warnings.push(ImportWarning::new(
+            "ciiElementOptions",
+            "ELEMENTS includes mill tolerance, seam weld, hydro pressure, hot modulus or other extended data outside the structural import",
+            sec_map.get("ELEMENTS").map(|section| section.start_line),
+        ));
     }
 
     // BEND
     let mut bends = Vec::new();
     let bend_lines = lines_of("BEND");
     let mut i = 0;
-    while i + BEND_LINES <= bend_lines.len() {
-        let v: Vec<f64> = bend_lines[i..i + BEND_LINES]
+    while i + bend_lines_per_block <= bend_lines.len() {
+        let v: Vec<f64> = bend_lines[i..i + bend_lines_per_block]
             .iter()
             .flat_map(|l| parse_numbers(l))
             .collect();
@@ -584,31 +722,49 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         bends.push(CiiBend {
             radius: v.first().copied().unwrap_or(0.0),
             bend_type: v.get(1).copied().unwrap_or(0.0),
+            auxiliary_parameters: v.iter().skip(8).any(|&v| v != 0.0 && v != 1.0),
             nodes,
         });
-        i += BEND_LINES;
+        i += bend_lines_per_block;
     }
 
     // RIGID
     let rigids: Vec<CiiRigid> = lines_of("RIGID")
         .iter()
-        .map(|l| parse_numbers(l))
-        .filter(|v| v.len() >= 2)
-        .map(|v| CiiRigid {
-            weight: v[0],
-            rigid_type: v[1],
+        .enumerate()
+        .map(|(idx, line)| {
+            let values = parse_numbers(line);
+            if values.len() != rigid_fields {
+                format_warnings.push(ImportWarning::new(
+                    "ciiRigidFields",
+                    format!(
+                        "RIGID record {} has {} fields; expected {rigid_fields}",
+                        idx + 1,
+                        values.len()
+                    ),
+                    sec_map.get("RIGID").map(|section| section.start_line + idx),
+                ));
+            }
+            CiiRigid {
+                weight: values.first().copied().unwrap_or(-1.0),
+                rigid_type: if rigid_fields == 2 {
+                    values.get(1).copied().unwrap_or(0.0)
+                } else {
+                    0.0
+                },
+            }
         })
         .collect();
 
     // RESTRANT
     let mut restraints = Vec::new();
     let rl = lines_of("RESTRANT");
-    let block_lines = RESTRAINT_SLOTS * RESTRAINT_SLOT_LINES;
+    let block_lines = restraint_slots * restraint_slot_lines;
     let mut i = 0;
     while i + block_lines <= rl.len() {
         let mut block = Vec::new();
-        for k in 0..RESTRAINT_SLOTS {
-            let at = i + k * RESTRAINT_SLOT_LINES;
+        for k in 0..restraint_slots {
+            let at = i + k * restraint_slot_lines;
             let row0 = parse_numbers(&rl[at]);
             let node = row0.first().copied().unwrap_or(0.0).round().max(0.0) as usize;
             let rtype = row0.get(1).copied().unwrap_or(0.0).round() as i32;
@@ -628,10 +784,11 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
                     c.get(1).copied().unwrap_or(0.0),
                     c.get(2).copied().unwrap_or(0.0),
                 ],
-                tag: rl
-                    .get(at + 2)
-                    .map(|l| strip_tag_prefix(l))
-                    .unwrap_or_default(),
+                tag: if restraint_slot_lines == 2 {
+                    String::new()
+                } else {
+                    strip_tag_prefix(&rl[at + 2])
+                },
             });
         }
         restraints.push(block);
@@ -642,16 +799,22 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
     let mut sifs = Vec::new();
     let sl = lines_of("SIF&TEES");
     let mut i = 0;
-    while i + SIF_LINES <= sl.len() {
+    while i + 2 * sif_slot_lines <= sl.len() {
         let mut slots = Vec::new();
-        for at in [i, i + SIF_SLOT_LINES] {
-            let nums = parse_numbers(&sl[at]);
+        for at in [i, i + sif_slot_lines] {
+            let nums: Vec<_> = sl[at..at + sif_slot_lines]
+                .iter()
+                .flat_map(|line| parse_numbers(line))
+                .collect();
             let node = nums.first().copied().unwrap_or(0.0).round().max(0.0) as usize;
             if node == 0 {
                 continue;
             }
             let sif_type = nums.get(1).copied().unwrap_or(0.0).round() as i32;
-            let stated = nums.iter().skip(2).any(|&v| v != 0.0);
+            let stated = nums
+                .iter()
+                .skip(2)
+                .any(|&v| v != 0.0 && displacement_specified(v));
             slots.push(CiiSif {
                 node,
                 sif_type,
@@ -659,7 +822,7 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
             });
         }
         sifs.push(slots);
-        i += SIF_LINES;
+        i += 2 * sif_slot_lines;
     }
 
     // DISPLMNT
@@ -678,11 +841,11 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         let mut moved = false;
         for row in &dl[i + 1..i + DISPLACEMENT_LINES] {
             let nums = parse_numbers(row);
-            let mut vec6 = [FREE_DOF + 1.0; 6];
+            let mut vec6 = [FREE_DOF; 6];
             for k in 0..6 {
                 if let Some(&val) = nums.get(k) {
                     vec6[k] = val;
-                    if val < FREE_DOF {
+                    if displacement_specified(val) {
                         held[k] = true;
                         if val != 0.0 {
                             moved = true;
@@ -701,7 +864,8 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         i += DISPLACEMENT_LINES;
     }
 
-    // FORCMNT (10-line slots: node line + 9 vectors of 6 force/moment components)
+    // v12 and v13 document internal array widths of 38 and 110 respectively.
+    // Both specify 55 serialized values per node: one node line and nine vectors.
     let mut forces = Vec::new();
     let fl = lines_of("FORCMNT");
     let mut i = 0;
@@ -713,13 +877,23 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
             .round()
             .max(0.0) as usize;
         let mut vectors = Vec::with_capacity(9);
-        for row in &fl[i + 1..i + FORCE_LINES] {
+        for (slot, row) in fl[i + 1..i + FORCE_LINES].iter().enumerate() {
             let nums = parse_numbers(row);
-            let mut vec6 = [0.0; 6];
-            for k in 0..6 {
-                vec6[k] = nums.get(k).copied().unwrap_or(0.0);
+            if nums.len() != 6 {
+                format_warnings.push(ImportWarning::new(
+                    "ciiForceFields",
+                    format!(
+                        "FORCMNT vector {} at node {node} could not be decoded; skipped the vector",
+                        slot + 1
+                    ),
+                    sec_map
+                        .get("FORCMNT")
+                        .map(|section| section.start_line + i + 1 + slot),
+                ));
+                vectors.push([0.0; 6]);
+            } else {
+                vectors.push(std::array::from_fn(|k| nums[k]));
             }
-            vectors.push(vec6);
         }
         forces.push(CiiForce { node, vectors });
         i += FORCE_LINES;
@@ -740,57 +914,73 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         .filter(|v| !v.is_empty())
         .collect();
 
-    // ALLOWBLS
+    // ALLOWBLS is retained for inspection. It does not override the solver's code tables.
     let allowables: Vec<CiiAllowable> = lines_of("ALLOWBLS")
-        .chunks(2)
-        .filter_map(|chunk| {
-            let vals: Vec<f64> = chunk.iter().flat_map(|l| parse_numbers(l)).collect();
-            if vals.is_empty() {
-                None
-            } else {
-                Some(CiiAllowable {
-                    sc: vals.first().copied().unwrap_or(0.0),
-                    sh: vals.get(1).copied().unwrap_or(0.0),
-                    values: vals,
-                })
+        .chunks_exact(allowable_lines)
+        .enumerate()
+        .map(|(idx, chunk)| {
+            let values: Vec<f64> = chunk.iter().flat_map(|l| parse_numbers(l)).collect();
+            if values.len() != allowable_fields {
+                format_warnings.push(ImportWarning::new(
+                    "ciiAllowableFields",
+                    format!(
+                        "ALLOWBLS record {} has {} fields; expected {allowable_fields}",
+                        idx + 1,
+                        values.len()
+                    ),
+                    sec_map
+                        .get("ALLOWBLS")
+                        .map(|section| section.start_line + idx * allowable_lines),
+                ));
+            }
+            CiiAllowable {
+                sc: values.first().copied().unwrap_or(0.0),
+                sh: values.get(1).copied().unwrap_or(0.0),
+                values,
             }
         })
         .collect();
 
     // REDUCERS
     let reducers: Vec<CiiReducer> = lines_of("REDUCERS")
-        .iter()
-        .map(|l| parse_numbers(l))
-        .filter(|v| v.len() >= 2)
-        .map(|v| CiiReducer {
-            od: v[0],
-            wall: v[1],
+        .chunks_exact(reducer_lines)
+        .map(|rows| {
+            let v: Vec<_> = rows.iter().flat_map(|line| parse_numbers(line)).collect();
+            CiiReducer {
+                od: v.first().copied().unwrap_or(0.0),
+                wall: v.get(1).copied().unwrap_or(0.0),
+                transition_parameters: v.iter().skip(2).any(|&v| v != 0.0),
+            }
         })
         .collect();
 
     // CONTROL & MISCEL_1
-    let control: Vec<Vec<f64>> = lines_of("CONTROL").iter().map(|l| parse_numbers(l)).collect();
     let misc = lines_of("MISCEL_1");
-    let nozzles = control
-        .first()
-        .and_then(|r| r.get(1))
-        .copied()
-        .unwrap_or(0.0)
-        .round()
-        .max(0.0) as usize;
-    let hanger_count = control
-        .first()
-        .and_then(|r| r.get(2))
-        .copied()
-        .unwrap_or(0.0)
-        .round()
-        .max(0.0) as usize;
-    let hangers = parse_hangers(misc, elements.len(), nozzles, hanger_count);
+    let hanger_count = first_control(2);
+    let hangers = if legacy {
+        Vec::new()
+    } else {
+        parse_hangers(misc, elements.len(), first_control(1), hanger_count)
+    };
+    if hangers.len() != hanger_count || hangers.iter().any(|h| h.node == 0) {
+        format_warnings.push(ImportWarning::new(
+            "ciiHangerRecords",
+            format!("Could not read one or more of the {hanger_count} hanger records in MISCEL_1"),
+            None,
+        ));
+    }
+    if first_control(1) > 0 {
+        format_warnings.push(ImportWarning::new(
+            "ciiNozzleFlex",
+            "Nozzle flexibility records in MISCEL_1 were not applied",
+            None,
+        ));
+    }
     let z_up = control
         .get(2)
         .and_then(|r| r.get(5))
         .map(|&v| v.round() as i32 == 1);
-    let ambient = if misc.len() >= EXECUTION_LINES {
+    let ambient = if !legacy && misc.len() >= EXECUTION_LINES {
         parse_numbers(&misc[misc.len() - EXECUTION_LINES + 1])
             .get(2)
             .copied()
@@ -830,11 +1020,6 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         })
         .collect();
 
-    // VERSION
-    let version = lines_of("VERSION")
-        .first()
-        .and_then(|l| parse_numbers(l).get(1).copied());
-
     let sections = sec_map
         .into_iter()
         .map(|(k, v)| (k, v.lines.len()))
@@ -860,6 +1045,7 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         unit_labels,
         coords,
         sections,
+        format_warnings,
     }
 }
 
@@ -867,41 +1053,62 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
 // Internal conversion structures
 // ---------------------------------------------------------------------------
 
-fn restraint_type_name(t: i32) -> String {
-    match t {
-        1 => "ANC".into(),
-        2 => "X".into(),
-        3 => "Y".into(),
-        4 => "Z".into(),
-        5 => "RX".into(),
-        6 => "RY".into(),
-        7 => "RZ".into(),
-        8 => "GUI".into(),
-        9 => "LIM".into(),
-        13 => "+X".into(),
-        14 => "+Y".into(),
-        15 => "+Z".into(),
-        16 => "-X".into(),
-        17 => "-Y".into(),
-        18 => "-Z".into(),
-        other => format!("#{}", other),
-    }
+fn restraint_type_name(code: i32) -> String {
+    const NAMES: [&str; 62] = [
+        "ANC", "X", "Y", "Z", "RX", "RY", "RZ", "GUI", "LIM", "XSNB", "YSNB", "ZSNB", "+X", "+Y",
+        "+Z", "-X", "-Y", "-Z", "+RX", "+RY", "+RZ", "-RX", "-RY", "-RZ", "+LIM", "-LIM", "XROD",
+        "YROD", "ZROD", "+XROD", "+YROD", "+ZROD", "-XROD", "-YROD", "-ZROD", "X2", "Y2", "Z2",
+        "RX2", "RY2", "RZ2", "+X2", "+Y2", "+Z2", "-X2", "-Y2", "-Z2", "+RX2", "+RY2", "+RZ2",
+        "-RX2", "-RY2", "-RZ2", "XSPR", "YSPR", "ZSPR", "+XSNB", "+YSNB", "+ZSNB", "-XSNB",
+        "-YSNB", "-ZSNB",
+    ];
+    NAMES
+        .get((code as usize).wrapping_sub(1))
+        .map_or_else(|| format!("code {code}"), |name| (*name).into())
 }
 
-fn sif_branch_name(t: i32) -> Option<&'static str> {
-    match t {
-        1 => Some("reinforcedTee"),
-        2 => Some("fabricatedTee"),
-        3 => Some("weldingTee"),
-        4 => Some("contourInsert"),
-        5 => Some("weldedOnFitting"),
-        6 => Some("extrudedOutlet"),
+fn sif_type_name(code: i32) -> String {
+    const NAMES: [&str; 17] = [
+        "reinforced fabricated tee",
+        "unreinforced fabricated tee",
+        "welding tee",
+        "sweepolet",
+        "weldolet",
+        "extruded tee",
+        "butt weld",
+        "socket weld without undercut",
+        "as-welded socket weld",
+        "tapered transition",
+        "threaded joint",
+        "double-welded slip-on flange",
+        "lap joint",
+        "BF Sweepolet",
+        "BF Latrolet",
+        "BF Insert Weldolet",
+        "full-encirclement tee",
+    ];
+    NAMES
+        .get((code as usize).wrapping_sub(1))
+        .map_or_else(|| format!("code {code}"), |name| (*name).into())
+}
+
+fn sif_branch_type(code: i32) -> Option<(BranchType, &'static str)> {
+    match code {
+        1 => Some((BranchType::ReinforcedTee, "reinforcedTee")),
+        2 => Some((BranchType::FabricatedTee, "fabricatedTee")),
+        3 => Some((BranchType::WeldingTee, "weldingTee")),
+        4 => Some((BranchType::ContourInsert, "contourInsert")),
+        5 => Some((BranchType::WeldedOnFitting, "weldedOnFitting")),
+        6 => Some((BranchType::ExtrudedOutlet, "extrudedOutlet")),
         _ => None,
     }
 }
 
 #[derive(Debug, Clone)]
 struct CiiSegment {
+    source_idx: usize,
+    od_m: f64,
+    wall_m: f64,
     from: NodeId,
     to: NodeId,
     delta: Vec3,
@@ -910,6 +1117,8 @@ struct CiiSegment {
     insulation_thickness_m: f64,
     insulation_density_kg_m3: f64,
     bend_radius_m: Option<f64>,
+    bend_flanged_ends: u8,
+    bend_arc: Option<StressBendArc>,
     rigid_mass_kg: Option<f64>,
 }
 
@@ -919,7 +1128,7 @@ enum CiiPartKind {
     Rest,
     Guide,
     LineStop,
-    Spring { rate_kn_m: f64 },
+    Spring { rate_kn_m: f64, cold_load_kn: f64 },
     Custom([bool; 6]),
 }
 
@@ -986,7 +1195,17 @@ fn combine_parts(
         .any(|p| matches!(p.kind, CiiPartKind::Spring { .. }));
 
     if let Some(gp) = guide_part {
-        if along == Some(2) || has_rest || has_spring {
+        let compatible = list.iter().all(|part| {
+            is_across(part) || is_axial(part) || matches!(part.kind, CiiPartKind::Rest)
+        });
+        if compatible && (along == Some(2) || has_rest) && !has_spring {
+            for part in list
+                .iter()
+                .filter(|part| part.sense.is_some() || part.flex_stiffness.is_some())
+            {
+                warnings.push(ImportWarning::new("ciiSupportApproximation",
+                    format!("Combined guide uses hard, bilateral lateral and axial restraints; review {}", part.at), None));
+            }
             let clearance_m = list
                 .iter()
                 .filter(|p| is_across(p))
@@ -1007,14 +1226,14 @@ fn combine_parts(
             };
         }
         // Horizontal guide alone (without vertical rest/spring): lateral restraint only.
-        if gp.gap_m.is_some() {
+        if list.len() == 1 && gp.gap_m.is_some() {
             warnings.push(ImportWarning::new(
                 "ciiGap",
                 format!("Gap on lateral-only guide {} ignored", gp.at),
                 None,
             ));
         }
-        if let Some(al) = along {
+        if let Some(al) = along.filter(|_| list.len() == 1 && gp.sense.is_none()) {
             let mut k_trans = [0.0; 3];
             if al == 0 || al == 1 {
                 let lat = if al == 0 { 1 } else { 0 };
@@ -1028,11 +1247,24 @@ fn combine_parts(
     }
 
     // 3. Axial stop (LIM or axial +/- stop) with or without Rest -> SupportKind::LineStop
-    let has_axial = list.iter().any(|p| is_axial(p));
+    let has_axial = list.iter().any(&is_axial);
     let all_rest_or_axial = list
         .iter()
         .all(|p| matches!(p.kind, CiiPartKind::Rest) || is_axial(p));
-    if has_axial && all_rest_or_axial {
+    if has_axial && has_rest && all_rest_or_axial {
+        for part in list
+            .iter()
+            .filter(|part| part.sense.is_some() || part.flex_stiffness.is_some())
+        {
+            warnings.push(ImportWarning::new(
+                "ciiSupportApproximation",
+                format!(
+                    "Combined line stop uses a hard, bilateral axial restraint; review {}",
+                    part.at
+                ),
+                None,
+            ));
+        }
         let clearance_m = list
             .iter()
             .filter(|p| is_axial(p))
@@ -1077,13 +1309,20 @@ fn combine_parts(
         let total_rate: f64 = list
             .iter()
             .filter_map(|p| match p.kind {
-                CiiPartKind::Spring { rate_kn_m } => Some(rate_kn_m),
+                CiiPartKind::Spring { rate_kn_m, .. } => Some(rate_kn_m),
+                _ => None,
+            })
+            .sum();
+        let preload: f64 = list
+            .iter()
+            .filter_map(|p| match p.kind {
+                CiiPartKind::Spring { cold_load_kn, .. } => Some(cold_load_kn),
                 _ => None,
             })
             .sum();
         return SupportKind::Spring {
             rate_kn_m: total_rate,
-            cold_load_kn: None,
+            cold_load_kn: (preload > 0.0).then_some(preload),
         };
     }
 
@@ -1094,7 +1333,10 @@ fn combine_parts(
         if p.sense.is_some() {
             warnings.push(ImportWarning::new(
                 "ciiOneWay",
-                format!("One-way stop {} approximated as double-acting restraint", p.at),
+                format!(
+                    "One-way stop {} approximated as double-acting restraint",
+                    p.at
+                ),
                 None,
             ));
         }
@@ -1118,9 +1360,24 @@ fn combine_parts(
                 }
             }
             CiiPartKind::Rest => {
+                warnings.push(ImportWarning::new(
+                    "ciiSupportApproximation",
+                    format!("Combined rest {} uses a bilateral vertical restraint", p.at),
+                    None,
+                ));
                 k_trans[2] = k_trans[2].max(RIGID_STIFFNESS_KN_M);
             }
-            CiiPartKind::Spring { rate_kn_m } => {
+            CiiPartKind::Spring {
+                rate_kn_m,
+                cold_load_kn,
+            } => {
+                if *cold_load_kn != 0.0 {
+                    warnings.push(ImportWarning::new(
+                        "ciiSupportApproximation",
+                        format!("Cold preload for combined hanger {} is unavailable", p.at),
+                        None,
+                    ));
+                }
                 k_trans[2] = k_trans[2].max(if *rate_kn_m > 0.0 {
                     *rate_kn_m
                 } else {
@@ -1134,9 +1391,9 @@ fn combine_parts(
             }
             CiiPartKind::Guide => {
                 if let Some(al) = along {
-                    for j in 0..3 {
+                    for (j, rate) in k_trans.iter_mut().enumerate() {
                         if j != al {
-                            k_trans[j] = k_trans[j].max(k_val);
+                            *rate = rate.max(k_val);
                         }
                     }
                 }
@@ -1157,6 +1414,198 @@ fn combine_parts(
     }
 }
 
+/// Replace a virtual vertex with the two tangencies and chorded circular arc.
+#[allow(clippy::too_many_arguments)]
+fn expand_bend(
+    incoming: usize,
+    bend: &CiiBend,
+    attachment: bool,
+    ids: &HashMap<usize, NodeId>,
+    segments: &mut Vec<CiiSegment>,
+    positions: &mut HashMap<NodeId, Vec3>,
+    station_ids: &mut HashMap<usize, NodeId>,
+    allocate: &mut impl FnMut() -> NodeId,
+    warnings: &mut Vec<ImportWarning>,
+) -> bool {
+    let before = segments[incoming].clone();
+    let corner = before.to;
+    let mut adjacent = segments
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| *i != incoming && s.from != s.to && (s.from == corner || s.to == corner));
+    let Some((next, after)) = adjacent.next() else {
+        return false;
+    };
+    if adjacent.next().is_some() || before.rigid_mass_kg.is_some() || after.rigid_mass_kg.is_some()
+    {
+        return false;
+    }
+    let Some(radius) = before.bend_radius_m else {
+        return false;
+    };
+    let forward = after.from == corner;
+    let out_delta = if forward {
+        after.delta
+    } else {
+        mul3(after.delta, -1.0)
+    };
+    let len_in = norm3(before.delta);
+    let len_out = norm3(out_delta);
+    let u = mul3(before.delta, 1.0 / len_in);
+    let v = mul3(out_delta, 1.0 / len_out);
+    let cos = dot3(u, v).clamp(-1.0, 1.0);
+    let angle = cos.acos();
+    let tangent = radius * (angle / 2.0).tan();
+    const TANGENT_TOL_M: f64 = 1e-6;
+    if !(angle > 1e-3
+        && angle < std::f64::consts::PI - 1e-3
+        && tangent <= len_in.min(len_out) + TANGENT_TOL_M)
+    {
+        return false;
+    }
+    let starts_at_from = len_in - tangent <= TANGENT_TOL_M;
+    let ends_at_next = len_out - tangent <= TANGENT_TOL_M;
+    if !attachment && !starts_at_from && !ends_at_next {
+        return false;
+    }
+    let next_node = if forward { after.to } else { after.from };
+
+    let e_n = mul3(sub3(v, mul3(u, cos)), 1.0 / angle.sin());
+    let normal = [
+        u[1] * e_n[2] - u[2] * e_n[1],
+        u[2] * e_n[0] - u[0] * e_n[2],
+        u[0] * e_n[1] - u[1] * e_n[0],
+    ];
+    let vertex = positions[&corner];
+    let start = sub3(vertex, mul3(u, tangent));
+    let arc_at = |a: f64| {
+        add3(
+            start,
+            add3(
+                mul3(u, radius * a.sin()),
+                mul3(e_n, radius * (1.0 - a.cos())),
+            ),
+        )
+    };
+
+    let near = if starts_at_from {
+        before.from
+    } else {
+        let id = allocate();
+        positions.insert(id, start);
+        id
+    };
+    let far_position = if ends_at_next {
+        positions[&next_node]
+    } else {
+        add3(vertex, mul3(v, tangent))
+    };
+    positions.insert(corner, far_position);
+    segments[incoming].to = near;
+    segments[incoming].delta = mul3(u, (len_in - tangent).max(0.0));
+    segments[incoming].bend_radius_m = None;
+    segments[incoming].bend_flanged_ends = 0;
+    let after = &mut segments[next];
+    after.delta = mul3(after.delta, ((len_out - tangent) / len_out).max(0.0));
+    if ends_at_next {
+        // The far tangent coincides with the next pipe node. Keep the elbow number
+        // and preserve the next node's attachments through its alias.
+        for segment in segments.iter_mut() {
+            if segment.from == next_node {
+                segment.from = corner;
+            }
+            if segment.to == next_node {
+                segment.to = corner;
+            }
+        }
+        for (&source, &id) in ids {
+            if id == next_node {
+                station_ids.insert(source, corner);
+            }
+        }
+        for id in station_ids.values_mut().filter(|id| **id == next_node) {
+            *id = corner;
+        }
+    }
+    // Do not send a zero-length straight beam to the structural compiler.
+    for idx in [incoming, next] {
+        if segments[idx].from == segments[idx].to {
+            segments[idx].delta = [0.0; 3];
+        }
+    }
+
+    let mut stations = vec![(0.0, near), (angle, corner)];
+    for station in &bend.nodes {
+        // This sentinel accompanies the automatically generated first station.
+        // Its angle is inferred from the default midpoint used by CAESAR.
+        let a = if (station.angle + 2.0202).abs() < 1e-6 {
+            warnings.push(ImportWarning::new(
+                "ciiBendStationAssumed",
+                format!(
+                    "Bend station {} uses the negative automatic angle marker; assumed midpoint",
+                    station.node
+                ),
+                None,
+            ));
+            angle / 2.0
+        } else {
+            station.angle.to_radians()
+        };
+        if !(-1e-5..=angle + 1e-5).contains(&a)
+            || ids.get(&station.node).is_some_and(|&id| id != corner)
+        {
+            warnings.push(ImportWarning::new(
+                "ciiBendNode",
+                format!(
+                    "Bend station {} conflicts with the arc or an existing pipe node",
+                    station.node
+                ),
+                None,
+            ));
+            continue;
+        }
+        let id = if let Some(&(_, id)) = stations.iter().find(|&&(pos, _)| (pos - a).abs() < 1e-5) {
+            id
+        } else {
+            let id = station.node;
+            positions.insert(id, arc_at(a));
+            stations.push((a, id));
+            id
+        };
+        station_ids.insert(station.node, id);
+    }
+    for k in 1..8 {
+        let a = angle * k as f64 / 8.0;
+        if stations.iter().all(|&(pos, _)| (pos - a).abs() >= 1e-5) {
+            let id = allocate();
+            positions.insert(id, arc_at(a));
+            stations.push((a, id));
+        }
+    }
+    stations.sort_by(|a, b| a.0.total_cmp(&b.0));
+    for pair in stations.windows(2) {
+        let from = pair[0].1;
+        let to = pair[1].1;
+        segments.push(CiiSegment {
+            from,
+            to,
+            delta: sub3(positions[&to], positions[&from]),
+            bend_radius_m: None,
+            bend_arc: Some(StressBendArc {
+                radius_m: radius,
+                normal,
+            }),
+            ..before.clone()
+        });
+    }
+    warnings.push(ImportWarning::new(
+        "ciiBendNode",
+        format!("Modeled physical bend stations at node {corner}"),
+        None,
+    ));
+    true
+}
+
 // ---------------------------------------------------------------------------
 // Public CAESAR II importer
 // ---------------------------------------------------------------------------
@@ -1164,13 +1613,66 @@ fn combine_parts(
 /// Parse a CAESAR II neutral file (`.cii`) and convert it into a validated [`PipingNetwork`].
 pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     let raw = parse_cii_raw(input);
-    let mut warnings: Vec<ImportWarning> = Vec::new();
+    let mut warnings = raw.format_warnings.clone();
 
     if raw.elements.is_empty() {
         return Err("CAESAR II neutral file contains no ELEMENTS".to_string());
     }
 
+    if warnings.iter().any(|w| {
+        w.code == "ciiElementFields"
+            || (w.code == "ciiRecordCount" && w.message.starts_with("ELEMENTS "))
+    }) {
+        return Err(format!(
+            "Invalid CAESAR II ELEMENTS layout: {}",
+            warnings
+                .iter()
+                .filter(|w| w.message.starts_with("ELEMENTS "))
+                .map(|w| w.message.as_str())
+                .collect::<Vec<_>>()
+                .join("; ")
+        ));
+    }
+    if !matches!(
+        raw.version,
+        Some(4.5 | 11.0 | 12.0 | 13.0 | 14.0 | 15.0 | 15.1)
+    ) {
+        warnings.push(ImportWarning::new(
+            "ciiVersion",
+            "Unrecognized or absent VERSION; trying the documented standard layout",
+            None,
+        ));
+    }
     let f = raw.units.unwrap_or(ENGLISH_UNITS);
+    for index in [
+        U_LENGTH,
+        U_FORCE,
+        U_MOMENT,
+        U_TEMP_SCALE,
+        U_PRESSURE,
+        U_MODULUS,
+        U_PIPE_DENSITY,
+        U_INS_DENSITY,
+        U_FLUID_DENSITY,
+        U_STIFFNESS,
+        U_ROT_STIFFNESS,
+        U_DIAMETER,
+        U_WALL,
+    ] {
+        if f[index] <= 0.0 {
+            return Err(format!(
+                "Invalid CAESAR II UNITS conversion factor {}",
+                index + 1
+            ));
+        }
+    }
+    if raw.units.is_none() {
+        warnings.push(ImportWarning::new(
+            "ciiUnitsAssumed",
+            "No complete UNITS table; using English units",
+            None,
+        ));
+    }
     let length_m = |v: f64| convert_unit(v, f[U_LENGTH], LENGTH_M_TABLE, M_PER_IN);
     let diameter_mm = |v: f64| convert_unit(v, f[U_DIAMETER], LENGTH_M_TABLE, M_PER_IN) * 1000.0;
     let wall_mm = |v: f64| convert_unit(v, f[U_WALL], LENGTH_M_TABLE, M_PER_IN) * 1000.0;
@@ -1183,9 +1685,8 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     };
     let kpa = |v: f64| convert_unit(v, f[U_PRESSURE], PRESSURE_KPA_TABLE, KPA_PER_PSI);
     let mpa = |v: f64| convert_unit(v, f[U_MODULUS], PRESSURE_KPA_TABLE, KPA_PER_PSI) / 1000.0;
-    let density_kg_m3 = |v: f64, idx: usize| {
-        convert_unit(v, f[idx], DENSITY_KG_M3_TABLE, KG_M3_PER_LB_IN3)
-    };
+    let density_kg_m3 =
+        |v: f64, idx: usize| convert_unit(v, f[idx], DENSITY_KG_M3_TABLE, KG_M3_PER_LB_IN3);
     let force_n = |v: f64| convert_unit(v, f[U_FORCE], FORCE_N_TABLE, N_PER_LBF);
     let moment_nm = |v: f64| convert_unit(v, f[U_MOMENT], MOMENT_NM_TABLE, NM_PER_IN_LB);
     let stiffness_kn_m = |v: f64| (v / f[U_STIFFNESS]) * 0.17512683;
@@ -1201,9 +1702,15 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
 
     let install_temp_c = raw
         .ambient
-        .filter(|&a| a.is_finite() && a != 0.0)
         .map(|a| round_dec(celsius(a), 3))
-        .unwrap_or(21.0);
+        .unwrap_or_else(|| {
+            warnings.push(ImportWarning::new(
+                "assumedTemperature",
+                "Ambient temperature unavailable; using 21 C",
+                None,
+            ));
+            21.0
+        });
 
     let source_units = if raw.units.is_some() {
         let parts: Vec<&str> = [2usize, 8, 10]
@@ -1219,6 +1726,27 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     } else {
         "English".to_string()
     };
+
+    for e in &raw.elements {
+        for (section, pointer, count) in [
+            ("BEND", e.aux.bend, raw.bends.len()),
+            ("RIGID", e.aux.rigid, raw.rigids.len()),
+            ("RESTRANT", e.aux.restraint, raw.restraints.len()),
+            ("DISPLMNT", e.aux.displacement, raw.displacements.len() / 2),
+            ("FORCMNT", e.aux.force, raw.forces.len() / 2),
+            ("SIF&TEES", e.aux.sif, raw.sifs.len()),
+            ("REDUCERS", e.aux.reducer, raw.reducers.len()),
+            ("ALLOWBLS", e.aux.allowable, raw.allowables.len()),
+        ] {
+            if pointer > count {
+                warnings.push(ImportWarning::new(
+                    "ciiAuxPointer",
+                    format!("{section} pointer {pointer} exceeds its {count} records"),
+                    Some(e.line),
+                ));
+            }
+        }
+    }
 
     // Determine vertical axis (Y-up vs Z-up).
     let mut votes_y = 0usize;
@@ -1248,8 +1776,13 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     warnings.push(ImportWarning::new(
         "ciiVertical",
         format!(
-            "CAESAR II vertical axis detected as {} (converted to Z-up)",
-            if y_up { "Y" } else { "Z" }
+            "CAESAR II vertical axis {} ({}; converted to Z-up)",
+            if y_up { "Y" } else { "Z" },
+            if raw.z_up.is_some() {
+                "CONTROL"
+            } else {
+                "inferred from restraint codes"
+            }
         ),
         None,
     ));
@@ -1261,10 +1794,48 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         ids.entry(e.to).or_insert(e.to);
     }
 
+    // A zero-length node-to-node record has no beam kinematics. Retain its
+    // connectivity and its nodal auxiliaries by joining the coincident ends.
+    let mut coincident = 0;
+    for e in &raw.elements {
+        if e.delta != [0.0; 3] || e.from == e.to || e.aux.expansion_joint != 0 || e.aux.offset != 0
+        {
+            continue;
+        }
+        let (keep, gone) = (ids[&e.from], ids[&e.to]);
+        if keep != gone {
+            for id in ids.values_mut().filter(|id| **id == gone) {
+                *id = keep;
+            }
+            coincident += 1;
+        }
+        if e.aux.bend != 0 || e.aux.reducer != 0 || e.aux.rigid != 0 {
+            warnings.push(ImportWarning::new(
+                "ciiCoincidentAux",
+                format!(
+                    "Bend, reducer or rigid data on zero-length element {}-{} cannot be modeled",
+                    e.from, e.to
+                ),
+                Some(e.line),
+            ));
+        }
+    }
+    if coincident > 0 {
+        warnings.push(ImportWarning::new(
+            "ciiCoincidentNodes",
+            format!("Joined the ends of {coincident} zero-length elements"),
+            None,
+        ));
+    }
+
     let mut joined_restraints: HashSet<(usize, usize)> = HashSet::new();
     for block in &raw.restraints {
         for r in block {
-            if r.restraint_type != 1 || r.connecting_node == 0 {
+            if r.restraint_type != 1
+                || r.connecting_node == 0
+                || r.gap != 0.0
+                || (r.stiffness != 0.0 && english_stiffness(r.stiffness, false) < RIGID_ENGLISH)
+            {
                 continue;
             }
             if let (Some(&keep), Some(&gone)) = (ids.get(&r.node), ids.get(&r.connecting_node)) {
@@ -1280,7 +1851,20 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         }
     }
 
-    let mut next_new_id: NodeId = ids.values().copied().max().unwrap_or(0) + 10;
+    let max_id = ids
+        .keys()
+        .copied()
+        .chain(
+            raw.bends
+                .iter()
+                .flat_map(|b| b.nodes.iter().map(|n| n.node)),
+        )
+        .max()
+        .unwrap_or(0);
+    if max_id > NodeId::MAX / 2 {
+        return Err("CAESAR II node number exceeds the supported range".into());
+    }
+    let mut next_new_id = max_id + 10;
     let mut alloc_node_id = || -> NodeId {
         let id = next_new_id;
         next_new_id += 10;
@@ -1305,11 +1889,15 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             warnings.push(ImportWarning::new(
                 "ciiPipeNotExact",
                 format!(
-                    "Pipe {:.1}x{:.2} mm approximated as DN {} Sch {}",
+                    "Pipe {:.1}x{:.2} mm shown as DN {} Sch {} in the catalog; stress uses the source dimensions",
                     od, wall, dn, sched
                 ),
                 Some(line),
             ));
+        }
+        if wall / od < 1e-4 && wall > 0.0 && od > 0.0 {
+            warnings.push(ImportWarning::new("ciiThinWall",
+                format!("Wall/OD ratio {:.2e} comes from the declared UNITS; verify the unusually thin wall before using the results", wall / od), Some(line)));
         }
         pipe_cache.insert(key, (dn, sched.clone()));
         (dn, sched)
@@ -1319,10 +1907,11 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     let mut thermal_strains: Vec<f64> = Vec::new();
     for e in &raw.elements {
         for &t in &e.temperatures {
-            if t != 0.0 && t.abs() < THERMAL_STRAIN_THRESHOLD {
-                if !thermal_strains.iter().any(|&x| (x - t).abs() < 1e-12) {
-                    thermal_strains.push(t);
-                }
+            if t != 0.0
+                && t.abs() < THERMAL_STRAIN_THRESHOLD
+                && !thermal_strains.iter().any(|&x| (x - t).abs() < 1e-12)
+            {
+                thermal_strains.push(t);
             }
         }
     }
@@ -1341,13 +1930,32 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         ));
     }
 
+    let pressure_present: [bool; 9] =
+        std::array::from_fn(|slot| raw.elements.iter().any(|e| e.pressures[slot] != 0.0));
     let used_slots: Vec<usize> = (0..9)
-        .filter(|&i| {
-            raw.elements
-                .iter()
-                .any(|e| e.temperatures[i] != 0.0 || e.pressures[i] != 0.0)
+        .filter(|&slot| {
+            raw.elements.iter().any(|e| e.temperatures[slot] != 0.0)
+                || pressure_present[slot]
+                || raw.displacements.iter().any(|d| {
+                    d.node != 0
+                        && d.vectors[slot]
+                            .iter()
+                            .any(|&v| displacement_specified(v) && v != 0.0)
+                })
+                || raw
+                    .forces
+                    .iter()
+                    .any(|f| f.node != 0 && f.vectors[slot].iter().any(|&v| v != 0.0))
         })
         .collect();
+    let pressure_raw = |e: &CiiElement, slot: usize, has_pressure: bool| {
+        if !has_pressure && e.temperatures[slot] != 0.0 {
+            e.pressures[0]
+        } else {
+            e.pressures[slot]
+        }
+    };
+    let mut stress_data = StressModelData::default();
 
     let mut borrowed_p1_slots: Vec<String> = Vec::new();
     let conditions: Vec<OperatingCondition> = if used_slots.is_empty() {
@@ -1385,24 +1993,20 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                     install_temp_c
                 };
 
-                let mut max_p_kpa = 0.0_f64;
-                let mut borrowed = false;
-                for e in &raw.elements {
-                    let own = e.pressures[slot];
-                    let p_raw = if own == 0.0 && e.temperatures[slot] != 0.0 && e.pressures[0] > 0.0
-                    {
-                        borrowed = true;
-                        e.pressures[0]
-                    } else {
-                        own
-                    };
-                    if p_raw > 0.0 {
-                        max_p_kpa = max_p_kpa.max(kpa(p_raw));
-                    }
-                }
-                if borrowed {
+                let has_pressure = pressure_present[slot];
+                if !has_pressure
+                    && raw
+                        .elements
+                        .iter()
+                        .any(|e| pressure_raw(e, slot, has_pressure) != 0.0)
+                {
                     borrowed_p1_slots.push(format!("T{}", slot + 1));
                 }
+                let max_p_kpa = raw
+                    .elements
+                    .iter()
+                    .map(|e| kpa(pressure_raw(e, slot, has_pressure)))
+                    .fold(f64::NEG_INFINITY, f64::max);
                 OperatingCondition {
                     id: format!("OPE{}", slot + 1),
                     name: format!("Operating {}", slot + 1),
@@ -1528,7 +2132,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         ]);
         let (dn, schedule) = resolve_pipe(e.od, e.wall, e.line, &mut warnings);
         let ins_thk = if e.insulation > 0.0 {
-            round_dec(length_m(e.insulation), 6)
+            length_m(e.insulation)
         } else {
             0.0
         };
@@ -1542,36 +2146,34 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             0.0
         };
 
-        let bend_radius_m = if e.aux.bend > 0 {
-            let b_idx = e.aux.bend - 1;
-            let r = raw
-                .bends
-                .get(b_idx)
-                .filter(|b| b.radius > 0.0)
-                .map(|b| length_m(b.radius))
-                .unwrap_or_else(|| 1.5 * dn as f64 / 1000.0);
-            bend_of.insert(segments.len(), b_idx);
-            Some(round_dec(r, 6))
-        } else {
-            None
-        };
-
-        let rigid_mass_kg = if e.aux.rigid > 0 {
-            let w_raw = raw
-                .rigids
-                .get(e.aux.rigid - 1)
-                .map(|r| r.weight)
-                .unwrap_or(0.0);
-            if w_raw > 0.0 {
-                Some(round_dec(force_n(w_raw) / GRAVITY, 4))
+        let bend_radius_m = raw.bends.get(e.aux.bend.wrapping_sub(1)).and_then(|bend| {
+            if bend.radius > 0.0 {
+                bend_of.insert(segments.len(), e.aux.bend - 1);
+                Some(length_m(bend.radius))
             } else {
+                warnings.push(ImportWarning::new(
+                    "ciiBendRadius",
+                    "Non-positive bend radius; using a straight corner",
+                    Some(e.line),
+                ));
                 None
             }
-        } else {
-            None
-        };
+        });
+        let rigid_mass_kg = raw.rigids.get(e.aux.rigid.wrapping_sub(1)).map(|rigid| {
+            if rigid.weight < 0.0 {
+                warnings.push(ImportWarning::new(
+                    "ciiRigidWeight",
+                    "Negative rigid weight; treating as weightless",
+                    Some(e.line),
+                ));
+            }
+            force_n(rigid.weight.max(0.0)) / GRAVITY
+        });
 
         segments.push(CiiSegment {
+            source_idx: e.index,
+            od_m: diameter_mm(e.od) / 1000.0,
+            wall_m: wall_mm(e.wall) / 1000.0,
             from: ids[&e.from],
             to: ids[&e.to],
             delta,
@@ -1580,28 +2182,44 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             insulation_thickness_m: ins_thk,
             insulation_density_kg_m3: ins_rho,
             bend_radius_m,
+            bend_flanged_ends: raw.bends.get(e.aux.bend.wrapping_sub(1)).map_or(0, |bend| {
+                match bend.bend_type {
+                    0.0 => 0,
+                    1.0 => 1,
+                    2.0 => 2,
+                    code => {
+                        warnings.push(ImportWarning::new("ciiBendType",
+                            format!("Unknown BEND flange code {code}; modeled without flange correction"), Some(e.line)));
+                        0
+                    }
+                }
+            }),
+            bend_arc: None,
             rigid_mass_kg,
         });
     }
 
     // Reconstruct 3D node positions via BFS from `#$ COORDS` seeds and element deltas.
     let mut positions: HashMap<NodeId, Vec3> = HashMap::new();
-    let walk_from = |start: NodeId,
-                     start_pos: Vec3,
-                     segments: &[CiiSegment],
-                     positions: &mut HashMap<NodeId, Vec3>| {
+    let mut incident: HashMap<NodeId, Vec<&CiiSegment>> = HashMap::new();
+    for segment in &segments {
+        incident.entry(segment.from).or_default().push(segment);
+        incident.entry(segment.to).or_default().push(segment);
+    }
+    let walk_from = |start, start_pos, positions: &mut HashMap<NodeId, Vec3>| {
         positions.insert(start, start_pos);
-        let mut queue = VecDeque::new();
-        queue.push_back(start);
-        while let Some(k) = queue.pop_front() {
-            let pk = positions[&k];
-            for s in segments {
-                if s.from == k && !positions.contains_key(&s.to) {
-                    positions.insert(s.to, add3(pk, s.delta));
-                    queue.push_back(s.to);
-                } else if s.to == k && !positions.contains_key(&s.from) {
-                    positions.insert(s.from, sub3(pk, s.delta));
-                    queue.push_back(s.from);
+        let mut queue = VecDeque::from([start]);
+        while let Some(node) = queue.pop_front() {
+            let pos = positions[&node];
+            for segment in &incident[&node] {
+                let (peer, target) = if segment.from == node {
+                    (segment.to, add3(pos, segment.delta))
+                } else {
+                    (segment.from, sub3(pos, segment.delta))
+                };
+                if let std::collections::hash_map::Entry::Vacant(entry) = positions.entry(peer) {
+                    entry.insert(target);
+                    queue.push_back(peer);
                 }
             }
         }
@@ -1609,16 +2227,26 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
 
     for c in &raw.coords {
         if let Some(&id) = ids.get(&c.node) {
-            if !positions.contains_key(&id) {
-                let seed = to_z_up([length_m(c.at[0]), length_m(c.at[1]), length_m(c.at[2])]);
-                walk_from(id, seed, &segments, &mut positions);
+            let seed = to_z_up([length_m(c.at[0]), length_m(c.at[1]), length_m(c.at[2])]);
+            match positions.get(&id) {
+                None => walk_from(id, seed, &mut positions),
+                Some(&pos) if norm3(sub3(pos, seed)) > CLOSURE_NOTE_M => {
+                    warnings.push(ImportWarning::new(
+                        "ciiCoordinateMismatch",
+                        format!(
+                            "COORDS for node {} disagrees with the element deltas",
+                            c.node
+                        ),
+                        None,
+                    ))
+                }
+                _ => (),
             }
         }
     }
-    for i in 0..segments.len() {
-        let from_id = segments[i].from;
-        if !positions.contains_key(&from_id) {
-            walk_from(from_id, [0.0, 0.0, 0.0], &segments, &mut positions);
+    for segment in &segments {
+        if !positions.contains_key(&segment.from) {
+            walk_from(segment.from, [0.0, 0.0, 0.0], &mut positions);
         }
     }
 
@@ -1670,11 +2298,13 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             to: new_id,
             delta: first_delta,
             bend_radius_m: None,
+            rigid_mass_kg: orig.rigid_mass_kg.map(|m| m * from_start / len),
             ..orig.clone()
         };
         let second = CiiSegment {
             from: new_id,
             delta: second_delta,
+            rigid_mass_kg: orig.rigid_mass_kg.map(|m| m * (len - from_start) / len),
             ..orig
         };
 
@@ -1706,7 +2336,12 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         let Some(red) = raw.reducers.get(e.aux.reducer - 1) else {
             continue;
         };
-        if !(red.od > 0.0) {
+        if red.od <= 0.0 {
+            warnings.push(ImportWarning::new(
+                "ciiReducerSkipped",
+                "Reducer has no positive far-end diameter",
+                Some(e.line),
+            ));
             continue;
         }
         let idx = e.index + extra_splits;
@@ -1716,8 +2351,14 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         let far_wall = if red.wall > 0.0 { red.wall } else { e.wall };
         let (far_dn, far_sched) = resolve_pipe(red.od, far_wall, e.line, &mut warnings);
         let near_dn = segments[idx].dn;
-        let near_sched = segments[idx].schedule.clone();
-        if far_dn == near_dn && far_sched == near_sched {
+        if (diameter_mm(red.od) / 1000.0 - segments[idx].od_m).abs() < 1e-9
+            && (wall_mm(far_wall) / 1000.0 - segments[idx].wall_m).abs() < 1e-9
+        {
+            warnings.push(ImportWarning::new(
+                "ciiReducerSkipped",
+                "Reducer end dimensions match",
+                Some(e.line),
+            ));
             continue;
         }
         let half = norm3(segments[idx].delta) * 0.5;
@@ -1735,6 +2376,8 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             reducer_count += 1;
             segments[idx + 1].dn = far_dn;
             segments[idx + 1].schedule = far_sched;
+            segments[idx + 1].od_m = diameter_mm(red.od) / 1000.0;
+            segments[idx + 1].wall_m = wall_mm(far_wall) / 1000.0;
             warnings.push(ImportWarning::new(
                 "ciiReducer",
                 format!(
@@ -1746,68 +2389,63 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         }
     }
 
-    // Resolve a CAESAR node to a NodeId, splitting at a bend tangent if it sits on a bend corner/arc.
-    let resolve_support_node = |caesar_node: usize,
-                                segments: &mut Vec<CiiSegment>,
-                                bend_of: &mut BTreeMap<usize, usize>,
-                                positions: &mut HashMap<NodeId, Vec3>,
-                                warnings: &mut Vec<ImportWarning>,
-                                alloc: &mut dyn FnMut() -> NodeId|
-     -> Option<NodeId> {
-        let mapped = ids.get(&caesar_node).copied();
-        let is_bend_to = mapped
-            .is_some_and(|mid| bend_of.keys().any(|&i| segments[i].to == mid));
-
-        if let Some(mid) = mapped {
-            if !is_bend_to {
-                return Some(mid);
-            }
-        }
-
-        // Check if `caesar_node` is a bend far node or an intermediate node in `raw.bends`.
-        let entries: Vec<(usize, usize)> = bend_of.iter().map(|(&k, &b)| (k, b)).collect();
-        for (seg_idx, bend_idx) in entries {
-            let bend = raw.bends.get(bend_idx);
-            let inside = bend
-                .and_then(|b| b.nodes.iter().find(|n| n.node == caesar_node))
-                .cloned();
-            let matches_to = mapped.is_some_and(|mid| segments[seg_idx].to == mid);
-            if !matches_to && inside.is_none() {
-                continue;
-            }
-            let next_idx = segments
+    // Expand a bend when a real attachment needs a node on its arc. The regular
+    // virtual-corner representation remains suitable for bends without attachments.
+    let mentioned: HashSet<_> = raw
+        .restraints
+        .iter()
+        .flatten()
+        .map(|r| r.node)
+        .chain(raw.hangers.iter().map(|h| h.node))
+        .chain(
+            raw.displacements
                 .iter()
-                .enumerate()
-                .position(|(k, x)| k != seg_idx && x.from == segments[seg_idx].to)?;
-            let radius = segments[seg_idx].bend_radius_m?;
-            let u = mul3(segments[seg_idx].delta, 1.0 / norm3(segments[seg_idx].delta));
-            let v = mul3(segments[next_idx].delta, 1.0 / norm3(segments[next_idx].delta));
-            let theta = dot3(u, v).clamp(-1.0, 1.0).acos();
-            let tangent = radius * (theta / 2.0).tan();
-            warnings.push(ImportWarning::new(
-                "ciiBendNode",
-                format!(
-                    "Support at bend node {} shifted to bend tangent point",
-                    caesar_node
-                ),
-                None,
-            ));
-            let id = if inside.as_ref().is_some_and(|n| n.angle == 0.0) {
-                let d = norm3(segments[seg_idx].delta) - tangent;
-                split_segment(seg_idx, d, segments, bend_of, positions, alloc)
-            } else {
-                split_segment(next_idx, tangent, segments, bend_of, positions, alloc)
-            };
-            return Some(id);
+                .filter(|d| d.held.iter().any(|&h| h))
+                .map(|d| d.node),
+        )
+        .chain(
+            raw.forces
+                .iter()
+                .filter(|f| f.vectors.iter().flatten().any(|&v| v != 0.0))
+                .map(|f| f.node),
+        )
+        .collect();
+    let mut station_ids = HashMap::new();
+    for (&incoming, &bend_index) in &bend_of {
+        let bend = &raw.bends[bend_index];
+        let corner_node = raw.elements[segments[incoming].source_idx].to;
+        let attachment = mentioned.contains(&corner_node)
+            || bend
+                .nodes
+                .iter()
+                .any(|station| mentioned.contains(&station.node));
+        let placed = expand_bend(
+            incoming,
+            bend,
+            attachment,
+            &ids,
+            &mut segments,
+            &mut positions,
+            &mut station_ids,
+            &mut alloc_node_id,
+            &mut warnings,
+        );
+        if !placed && attachment {
+            warnings.push(ImportWarning::new("ciiBendNode",
+                format!("Bend at node {corner_node} has an ambiguous or short tangent; using the virtual corner where possible"),
+                None));
         }
-
-        None
+    }
+    let resolve_support_node = |caesar_node| {
+        station_ids
+            .get(&caesar_node)
+            .or_else(|| ids.get(&caesar_node))
+            .copied()
     };
 
     // Collect restraint parts, spring hangers, displacements, and external nodal forces.
     let mut parts_by_node: HashMap<NodeId, Vec<CiiRestraintPart>> = HashMap::new();
     let mut imposed_disp: HashMap<NodeId, Vec3> = HashMap::new();
-    let mut external_loads: HashMap<NodeId, [f64; 6]> = HashMap::new();
     let mut branch_labels: HashMap<NodeId, &'static str> = HashMap::new();
 
     let axis_at = |id: NodeId, segments: &[CiiSegment]| -> Option<Vec3> {
@@ -1818,8 +2456,9 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     };
 
     // 1. Restraints (`#$ RESTRANT`)
+    let mut seen_restraint_blocks = HashSet::new();
     for e in &raw.elements {
-        if e.aux.restraint == 0 {
+        if e.aux.restraint == 0 || !seen_restraint_blocks.insert(e.aux.restraint) {
             continue;
         }
         let Some(block) = raw.restraints.get(e.aux.restraint - 1) else {
@@ -1837,14 +2476,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 ));
                 continue;
             }
-            let Some(node_id) = resolve_support_node(
-                r.node,
-                &mut segments,
-                &mut bend_of,
-                &mut positions,
-                &mut warnings,
-                &mut alloc_node_id,
-            ) else {
+            let Some(node_id) = resolve_support_node(r.node) else {
                 warnings.push(ImportWarning::new(
                     "ciiRestraintSkipped",
                     format!(
@@ -1878,22 +2510,23 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                     Some(e.line),
                 ));
             }
-            let rotational = (5..=7).contains(&r.restraint_type);
-            let flex_stiffness =
-                if r.stiffness > 0.0 && english_stiffness(r.stiffness, rotational) < RIGID_ENGLISH {
-                    warnings.push(ImportWarning::new(
-                        "ciiStiffness",
-                        format!("Flexible restraint stiffness preserved on {}", at),
-                        Some(e.line),
-                    ));
-                    Some(if rotational {
-                        rot_stiffness_knm_rad(r.stiffness)
-                    } else {
-                        stiffness_kn_m(r.stiffness)
-                    })
+            let rotational = matches!(r.restraint_type, 5..=7 | 19..=24);
+            let flex_stiffness = if r.stiffness > 0.0
+                && english_stiffness(r.stiffness, rotational) < RIGID_ENGLISH
+            {
+                warnings.push(ImportWarning::new(
+                    "ciiStiffness",
+                    format!("Flexible restraint stiffness preserved on {}", at),
+                    Some(e.line),
+                ));
+                Some(if rotational {
+                    rot_stiffness_knm_rad(r.stiffness)
                 } else {
-                    None
-                };
+                    stiffness_kn_m(r.stiffness)
+                })
+            } else {
+                None
+            };
 
             let friction = if r.friction > 0.0 {
                 Some(r.friction)
@@ -1938,7 +2571,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                         })
                     }
                 }
-                9 => {
+                9 | 25 | 26 => {
                     if axis.and_then(axis_of).is_none() {
                         warnings.push(ImportWarning::new(
                             "ciiSkewed",
@@ -1953,7 +2586,11 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                             at,
                             friction,
                             gap_m,
-                            sense: None,
+                            sense: match r.restraint_type {
+                                25 => Some('+'),
+                                26 => Some('-'),
+                                _ => None,
+                            },
                             flex_stiffness,
                         })
                     }
@@ -1972,8 +2609,13 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                         flex_stiffness,
                     })
                 }
-                5..=7 => {
-                    let k = (r.restraint_type - 5) as usize;
+                5..=7 | 19..=24 => {
+                    let (k, sense) = match r.restraint_type {
+                        19..=21 => (r.restraint_type - 19, Some('+')),
+                        22..=24 => (r.restraint_type - 22, Some('-')),
+                        _ => (r.restraint_type - 5, None),
+                    };
+                    let k = k as usize;
                     let mut dofs = [false; 6];
                     dofs[3 + axis_map[k]] = true;
                     Some(CiiRestraintPart {
@@ -1982,7 +2624,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                         at,
                         friction,
                         gap_m,
-                        sense: None,
+                        sense,
                         flex_stiffness,
                     })
                 }
@@ -2035,14 +2677,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         if h.node == 0 {
             continue;
         }
-        let Some(node_id) = resolve_support_node(
-            h.node,
-            &mut segments,
-            &mut bend_of,
-            &mut positions,
-            &mut warnings,
-            &mut alloc_node_id,
-        ) else {
+        let Some(node_id) = resolve_support_node(h.node) else {
             warnings.push(ImportWarning::new(
                 "ciiRestraintSkipped",
                 format!("Hanger at node {} could not be placed", h.node),
@@ -2059,7 +2694,10 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             .entry(node_id)
             .or_default()
             .push(CiiRestraintPart {
-                kind: CiiPartKind::Spring { rate_kn_m },
+                kind: CiiPartKind::Spring {
+                    rate_kn_m,
+                    cold_load_kn: force_n(h.cold_load.max(0.0)) * h.count as f64 / 1000.0,
+                },
                 label: "spring".into(),
                 at: format!("{} HANGER", h.node),
                 friction: None,
@@ -2095,16 +2733,20 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     }
 
     // 3. Displacements (`#$ DISPLMNT`)
+    if raw.displacements.iter().any(|d| d.node > 0 && d.moved) {
+        warnings.push(ImportWarning::new("ciiDisplacementUnits",
+            "DISPLMNT translations use the UNITS length factor and rotations are interpreted as degrees", None));
+    }
+    let mut seen_displacement_blocks = HashSet::new();
     for e in &raw.elements {
-        if e.aux.displacement == 0 {
+        if e.aux.displacement == 0 || !seen_displacement_blocks.insert(e.aux.displacement) {
             continue;
         }
-        let start = (e.aux.displacement - 1) * 2;
-        let end = (start + 2).min(raw.displacements.len());
-        if start >= raw.displacements.len() {
+        let start = (e.aux.displacement - 1).saturating_mul(2);
+        let Some(block) = raw.displacements.get(start..start.saturating_add(2)) else {
             continue;
-        }
-        for d in &raw.displacements[start..end] {
+        };
+        for d in block {
             if d.node == 0 || !d.held.iter().any(|&h| h) {
                 continue;
             }
@@ -2114,24 +2756,19 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                     .iter()
                     .any(|b| b.nodes.iter().any(|bn| bn.node == d.node));
             let node_id = if on_pipe {
-                resolve_support_node(
-                    d.node,
-                    &mut segments,
-                    &mut bend_of,
-                    &mut positions,
-                    &mut warnings,
-                    &mut alloc_node_id,
-                )
+                resolve_support_node(d.node)
+            } else if raw.sections.get("EQUIPMNT").is_some_and(|&n| n > 0) {
+                warnings.push(ImportWarning::new("ciiDisplacementOff",
+                    format!("Off-pipe displacement node {} approximated at end {} of its owner element; equipment flexibility is unavailable", d.node, e.to),
+                    Some(e.line)));
+                ids.get(&e.to).copied()
             } else {
                 warnings.push(ImportWarning::new(
                     "ciiDisplacementOff",
-                    format!(
-                        "Off-pipe displacement node {} applied to element end {}",
-                        d.node, e.to
-                    ),
+                    format!("Off-pipe displacement node {} could not be placed", d.node),
                     Some(e.line),
                 ));
-                ids.get(&e.to).copied()
+                None
             };
             let Some(node_id) = node_id else {
                 continue;
@@ -2166,100 +2803,103 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                     flex_stiffness: None,
                 });
 
-            // Imposed translational displacement (take first non-zero active vector, prioritizing D1).
-            for (k, v) in d.vectors.iter().enumerate() {
-                let given = |x: f64| if x < FREE_DOF { x } else { 0.0 };
-                let moved = to_z_up([
-                    length_m(given(v[0])),
-                    length_m(given(v[1])),
-                    length_m(given(v[2])),
-                ]);
-                let turned = (3..6).any(|i| given(v[i]) != 0.0);
-                if turned {
+            // Held DOFs omitted in a particular vector stay fixed at zero in CAESAR.
+            for cond in &conditions {
+                let slot = cond.id[3..].parse::<usize>().unwrap() - 1;
+                let v = d.vectors[slot];
+                let mut movement = [None; 6];
+                for (k, &held) in d.held.iter().enumerate() {
+                    if held {
+                        let factor = if y_up && k % 3 == 2 { -1.0 } else { 1.0 };
+                        let value = if displacement_specified(v[k]) {
+                            v[k]
+                        } else {
+                            0.0
+                        };
+                        let value = if k < 3 {
+                            length_m(value)
+                        } else {
+                            value.to_radians()
+                        };
+                        movement[3 * (k / 3) + axis_map[k % 3]] = Some(factor * value);
+                    }
+                }
+                let entry = stress_data
+                    .cases
+                    .entry(cond.id.clone())
+                    .or_default()
+                    .movements
+                    .entry(node_id)
+                    .or_insert([None; 6]);
+                for (existing, next) in entry.iter_mut().zip(movement) {
+                    if let Some(v) = next {
+                        if existing.is_some_and(|old| old != v) {
+                            warnings.push(ImportWarning::new(
+                                "ciiMovementConflict",
+                                format!(
+                                    "Conflicting prescribed movement at node {} in {}",
+                                    d.node, cond.id
+                                ),
+                                Some(e.line),
+                            ));
+                        } else {
+                            *existing = Some(v);
+                        }
+                    }
+                }
+                let moved = std::array::from_fn(|i| movement[i].unwrap_or(0.0));
+                if movement.iter().flatten().any(|&x| x != 0.0) {
+                    imposed_disp.entry(node_id).or_insert(moved);
                     warnings.push(ImportWarning::new(
-                        "ciiRotationMoved",
-                        format!("Imposed rotation at {} D{} is not modeled", d.node, k + 1),
+                        "ciiMovement",
+                        format!("Displacement at node {} applied in {}", d.node, cond.id),
                         Some(e.line),
                     ));
                 }
-                if moved.iter().all(|&x| x == 0.0) {
-                    continue;
-                }
-                let cond_id = format!("OPE{}", k + 1);
-                if !conditions.iter().any(|c| c.id == cond_id) {
-                    warnings.push(ImportWarning::new(
-                        "ciiMovementUnused",
-                        format!(
-                            "Displacement vector {} D{} has no matching operating condition",
-                            d.node,
-                            k + 1
-                        ),
-                        Some(e.line),
-                    ));
-                    continue;
-                }
-                imposed_disp.entry(node_id).or_insert([
-                    round_dec(moved[0], 9),
-                    round_dec(moved[1], 9),
-                    round_dec(moved[2], 9),
-                ]);
-                warnings.push(ImportWarning::new(
-                    "ciiMovement",
-                    format!(
-                        "{} D{} -> {}: {:.2}, {:.2}, {:.2} mm",
-                        d.node,
-                        k + 1,
-                        cond_id,
-                        moved[0] * 1000.0,
-                        moved[1] * 1000.0,
-                        moved[2] * 1000.0
-                    ),
-                    Some(e.line),
-                ));
             }
         }
     }
 
-    // 4. Nodal forces & moments (`#$ FORCMNT`)
+    // 4. Nodal forces & moments. The neutral file does not define combinations;
+    // each active Fn is grouped with the corresponding Tn/Pn/Dn in the synthesized case.
+    let mut seen_force_blocks = HashSet::new();
     for e in &raw.elements {
-        if e.aux.force == 0 {
+        if e.aux.force == 0 || !seen_force_blocks.insert(e.aux.force) {
             continue;
         }
-        let start = (e.aux.force - 1) * 2;
-        let end = (start + 2).min(raw.forces.len());
-        if start >= raw.forces.len() {
+        let start = (e.aux.force - 1).saturating_mul(2);
+        let Some(block) = raw.forces.get(start..start.saturating_add(2)) else {
             continue;
-        }
-        for fc in &raw.forces[start..end] {
-            if fc.node == 0 {
-                continue;
-            }
-            let Some(&node_id) = ids.get(&fc.node) else {
+        };
+        for fc in block
+            .iter()
+            .filter(|fc| fc.node != 0 && fc.vectors.iter().flatten().any(|&v| v != 0.0))
+        {
+            let Some(node_id) = resolve_support_node(fc.node) else {
+                warnings.push(ImportWarning::new(
+                    "ciiForceSkipped",
+                    format!("Force node {} could not be placed", fc.node),
+                    Some(e.line),
+                ));
                 continue;
             };
-            if let Some(v) = fc.vectors.first() {
-                if v.iter().any(|&x| x != 0.0) {
-                    let f_kn = to_z_up([
-                        force_n(v[0]) / 1000.0,
-                        force_n(v[1]) / 1000.0,
-                        force_n(v[2]) / 1000.0,
-                    ]);
-                    let m_knm = to_z_up([
-                        moment_nm(v[3]) / 1000.0,
-                        moment_nm(v[4]) / 1000.0,
-                        moment_nm(v[5]) / 1000.0,
-                    ]);
-                    external_loads.insert(
-                        node_id,
-                        [
-                            round_dec(f_kn[0], 6),
-                            round_dec(f_kn[1], 6),
-                            round_dec(f_kn[2], 6),
-                            round_dec(m_knm[0], 6),
-                            round_dec(m_knm[1], 6),
-                            round_dec(m_knm[2], 6),
-                        ],
-                    );
+            for (slot, v) in fc
+                .vectors
+                .iter()
+                .enumerate()
+                .filter(|(_, v)| v.iter().any(|&x| x != 0.0))
+            {
+                let f_kn = to_z_up([force_n(v[0]), force_n(v[1]), force_n(v[2])]);
+                let m_knm = to_z_up([moment_nm(v[3]), moment_nm(v[4]), moment_nm(v[5])]);
+                let load = stress_data
+                    .cases
+                    .entry(format!("OPE{}", slot + 1))
+                    .or_default()
+                    .loads
+                    .entry(node_id)
+                    .or_insert([0.0; 6]);
+                for (dst, value) in load.iter_mut().zip(f_kn.into_iter().chain(m_knm)) {
+                    *dst += value / 1000.0;
                 }
             }
         }
@@ -2279,12 +2919,23 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 if x.sif_type == 0 {
                     continue;
                 }
-                match (sif_branch_name(x.sif_type), ids.get(&x.node)) {
-                    (Some(bt), Some(&nid)) => {
-                        branch_labels.insert(nid, bt);
+                match (sif_branch_type(x.sif_type), resolve_support_node(x.node)) {
+                    (Some((branch, label)), Some(nid)) => {
+                        if let Some(old) = stress_data.branches.get(&nid) {
+                            if *old != branch {
+                                unread_notes.push(format!("conflicting SIF types at {}", x.node));
+                            }
+                        } else {
+                            branch_labels.insert(nid, label);
+                            stress_data.branches.insert(nid, branch);
+                        }
                     }
                     _ => {
-                        unread_notes.push(format!("SIF {} {}", x.sif_type, x.node));
+                        unread_notes.push(format!(
+                            "SIF {} at {}",
+                            sif_type_name(x.sif_type),
+                            x.node
+                        ));
                     }
                 }
             }
@@ -2298,10 +2949,17 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         .filter(|e| e.aux.expansion_joint > 0)
         .map(|e| format!("EXPJT {}-{}", e.from, e.to))
         .collect();
-    for sec_name in [
-        "EXPJT", "UNIFORM", "WIND", "OFFSETS", "ALLOWBLS", "FLANGES", "EQUIPMNT",
+    for (sec_name, referenced) in [
+        ("EXPJT", !expjt_runs.is_empty()),
+        ("UNIFORM", raw.elements.iter().any(|e| e.aux.uniform > 0)),
+        ("WIND", raw.elements.iter().any(|e| e.aux.wind > 0)),
+        ("OFFSETS", raw.elements.iter().any(|e| e.aux.offset > 0)),
+        ("ALLOWBLS", raw.elements.iter().any(|e| e.aux.allowable > 0)),
+        ("FLANGES", raw.elements.iter().any(|e| e.aux.flange > 0)),
+        ("EQUIPMNT", raw.elements.iter().any(|e| e.aux.equipment > 0)),
+        ("NODENAME", raw.elements.iter().any(|e| e.aux.node_name > 0)),
     ] {
-        if raw.sections.get(sec_name).copied().unwrap_or(0) > 0 {
+        if referenced || raw.sections.get(sec_name).copied().unwrap_or(0) > 0 {
             if sec_name == "EXPJT" && !expjt_runs.is_empty() {
                 unread_notes.extend(expjt_runs.clone());
             } else {
@@ -2309,8 +2967,45 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             }
         }
     }
-    if raw.bends.iter().any(|b| b.bend_type != 0.0) {
-        unread_notes.push("BEND type".to_string());
+    if raw.bends.iter().any(|b| b.auxiliary_parameters) {
+        unread_notes.push("BEND miter/weld/section/override data".to_string());
+    }
+    if raw.reducers.iter().any(|r| r.transition_parameters) {
+        unread_notes.push("REDUCERS transition parameters".to_string());
+    }
+    if raw.rigids.iter().any(|r| r.rigid_type != 0.0) {
+        unread_notes.push("RIGID subtype".to_string());
+    }
+    for (name, &rows) in &raw.sections {
+        if rows > 0
+            && !matches!(
+                name.as_str(),
+                "VERSION"
+                    | "CONTROL"
+                    | "ELEMENTS"
+                    | "AUX_DATA"
+                    | "BEND"
+                    | "RIGID"
+                    | "RESTRANT"
+                    | "DISPLMNT"
+                    | "FORCMNT"
+                    | "SIF&TEES"
+                    | "REDUCERS"
+                    | "MISCEL_1"
+                    | "COORDS"
+                    | "UNITS"
+                    | "EXPJT"
+                    | "UNIFORM"
+                    | "WIND"
+                    | "OFFSETS"
+                    | "ALLOWBLS"
+                    | "FLANGES"
+                    | "EQUIPMNT"
+                    | "NODENAME"
+            )
+        {
+            unread_notes.push(name.clone());
+        }
     }
     if !unread_notes.is_empty() {
         warnings.push(ImportWarning::new(
@@ -2351,7 +3046,29 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             let pos = positions.get(&id).copied().unwrap_or([0.0, 0.0, 0.0]);
             let support = match parts_by_node.get(&id) {
                 Some(list) if !list.is_empty() => {
-                    let s = combine_parts(list, axis_at(id, &segments), &mut warnings);
+                    let axis = axis_at(id, &segments);
+                    let s = combine_parts(list, axis, &mut warnings);
+                    if let SupportKind::Flexible { k_trans_kn_m, k_rot_knm_rad } = s {
+                        let fixed = std::array::from_fn(|k| {
+                            let rate = if k < 3 { k_trans_kn_m[k] } else { k_rot_knm_rad[k - 3] };
+                            rate == RIGID_STIFFNESS_KN_M
+                        });
+                        if fixed.iter().any(|&b| b) {
+                            stress_data.fixed_dofs.insert(id, fixed);
+                        }
+                    }
+                    if matches!(s, SupportKind::Guide { .. }) {
+                        let along = axis.and_then(axis_of);
+                        let has_axial = |p: &&CiiRestraintPart| {
+                            p.kind == CiiPartKind::LineStop || matches!(&p.kind, CiiPartKind::Custom(dofs)
+                                if along.is_some_and(|a| dofs.iter().enumerate().all(|(i, &b)| b == (i == a))))
+                        };
+                        if let Some(clearance) = list.iter().filter(has_axial)
+                            .map(|p| p.gap_m.unwrap_or(0.0)).reduce(f64::min)
+                        {
+                            stress_data.guide_stops.insert(id, clearance);
+                        }
+                    }
                     if list.len() > 1 {
                         warnings.push(ImportWarning::new(
                             "supportsMerged",
@@ -2388,7 +3105,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
                 support,
                 imposed_displacement_m: imposed_disp.get(&id).copied(),
-                external_load_kn: external_loads.get(&id).copied(),
+                external_load_kn: None,
             }
         })
         .collect();
@@ -2438,6 +3155,47 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     let mut materials = BTreeMap::new();
     materials.insert("a106".to_string(), base_mat);
 
+    for (i, s) in segments.iter().enumerate() {
+        let e = &raw.elements[s.source_idx];
+        stress_data.sections.insert(
+            i + 1,
+            StressSection {
+                od_m: s.od_m,
+                wall_m: s.wall_m,
+                fluid_density_kg_m3: density_kg_m3(e.fluid_density, U_FLUID_DENSITY).max(0.0),
+                rigid_mass_kg: s.rigid_mass_kg,
+                insulation_thickness_m: s.insulation_thickness_m,
+                insulation_density_kg_m3: s.insulation_density_kg_m3,
+                bend_arc: s.bend_arc,
+                bend_flanged_ends: s.bend_flanged_ends,
+            },
+        );
+        for cond in &conditions {
+            let slot = cond.id[3..].parse::<usize>().unwrap() - 1;
+            let t = e.temperatures[slot];
+            let direct_strain = t != 0.0 && t.abs() < THERMAL_STRAIN_THRESHOLD;
+            stress_data
+                .cases
+                .entry(cond.id.clone())
+                .or_default()
+                .edges
+                .insert(
+                    i + 1,
+                    StressEdgeCase {
+                        temperature_c: if t == 0.0 || direct_strain {
+                            install_temp_c
+                        } else {
+                            celsius(t)
+                        },
+                        pressure_pa: kpa(pressure_raw(e, slot, pressure_present[slot])) * 1000.0,
+                        thermal_strain: direct_strain.then_some(t),
+                    },
+                );
+        }
+    }
+    warnings.push(ImportWarning::new("ciiLoadCases",
+        "Synthesized OPE cases from same-index T/P/D/F fields. Blank temperatures use ambient; flags for source load combinations are unavailable.", None));
+
     let mut network = PipingNetwork {
         version: 1,
         name: "Imported CAESAR II".to_string(),
@@ -2447,10 +3205,34 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
         conditions,
         nodes: ir_nodes,
         edges: ir_edges,
+        stress_data,
         obstacles: Vec::new(),
     };
 
-    finalize_network(&mut network, &mut warnings, max_design_pressure_pa);
+    finalize_network(&mut network, &mut warnings, max_design_pressure_pa, true);
+    let live_edges: HashSet<_> = network.edges.iter().map(|e| e.id).collect();
+    let live_nodes: HashSet<_> = network.nodes.iter().map(|n| n.id).collect();
+    network
+        .stress_data
+        .sections
+        .retain(|id, _| live_edges.contains(id));
+    network
+        .stress_data
+        .branches
+        .retain(|id, _| live_nodes.contains(id));
+    network
+        .stress_data
+        .guide_stops
+        .retain(|id, _| live_nodes.contains(id));
+    network
+        .stress_data
+        .fixed_dofs
+        .retain(|id, _| live_nodes.contains(id));
+    for case in network.stress_data.cases.values_mut() {
+        case.edges.retain(|id, _| live_edges.contains(id));
+        case.movements.retain(|id, _| live_nodes.contains(id));
+        case.loads.retain(|id, _| live_nodes.contains(id));
+    }
 
     if network.nodes.is_empty() || network.edges.is_empty() {
         return Err("CAESAR II file produced no non-degenerate piping edges".to_string());
@@ -2723,9 +3505,7 @@ mod tests {
             body.push(row(&[red_ptr as f64, 0.0, 0.0]));
         }
 
-        let packed_rows = |vals: &[f64]| -> Vec<String> {
-            vals.chunks(6).map(row).collect()
-        };
+        let packed_rows = |vals: &[f64]| -> Vec<String> { vals.chunks(6).map(row).collect() };
 
         let mut misc: Vec<String> = Vec::new();
         if !hangers.is_empty() {
@@ -2873,12 +3653,18 @@ mod tests {
         assert_eq!(res.summary.bend_count, 1);
 
         // Supports: 10 Anchor, 20 Rest(0.3), 40 Anchor.
-        assert!(matches!(res.network.node(10).unwrap().support, SupportKind::Anchor));
+        assert!(matches!(
+            res.network.node(10).unwrap().support,
+            SupportKind::Anchor
+        ));
         assert!(matches!(
             res.network.node(20).unwrap().support,
             SupportKind::Rest { friction } if (friction - 0.3).abs() < 1e-6
         ));
-        assert!(matches!(res.network.node(40).unwrap().support, SupportKind::Anchor));
+        assert!(matches!(
+            res.network.node(40).unwrap().support,
+            SupportKind::Anchor
+        ));
     }
 
     #[test]
@@ -3046,7 +3832,10 @@ mod tests {
         validate_network(&res.network).expect("must validate");
 
         // Node 10 held all 6 DOFs -> Anchor
-        assert!(matches!(res.network.node(10).unwrap().support, SupportKind::Anchor));
+        assert!(matches!(
+            res.network.node(10).unwrap().support,
+            SupportKind::Anchor
+        ));
         // Node 30 imposed displacement: Y-up (5, 4, 2) mm -> Z-up (0.005, -0.002, 0.004) m
         let d30 = res
             .network
@@ -3059,23 +3848,16 @@ mod tests {
         assert!((d30[2] - 0.004).abs() < 1e-6);
 
         // External force at 30: Y-up (1000, 2000, 0) N -> Z-up (1.0, 0.0, 2.0) kN
-        let f30 = res
-            .network
-            .node(30)
-            .unwrap()
-            .external_load_kn
-            .expect("external force at 30");
+        let f30 = res.network.stress_data.cases["OPE1"].loads[&30];
         assert!((f30[0] - 1.0).abs() < 1e-4);
         assert!(f30[1].abs() < 1e-4);
         assert!((f30[2] - 2.0).abs() < 1e-4);
 
-        // Support on bend far node 20 was shifted to a new tangent node.
+        // The far node moves to the physical tangency and keeps its support.
         assert!(res.warnings.iter().any(|w| w.code == "ciiBendNode"));
-        assert!(res
-            .network
-            .nodes
-            .iter()
-            .any(|n| n.id != 20 && matches!(n.support, SupportKind::Rest { .. })));
+        let far = res.network.node(20).unwrap();
+        assert_eq!(far.position, [3.0, -0.1524, 0.0]);
+        assert!(matches!(far.support, SupportKind::Rest { .. }));
     }
 
     #[test]
@@ -3123,7 +3905,11 @@ mod tests {
         text.push_str("\r\n#$ ALLOWBLS\r\n");
         text.push_str(&row(&[138.0, 129.0, 0.0, 0.0, 0.0, 0.0]));
         text.push_str("\r\n");
-        text.push_str(&row(&[241.0, 0.0, 0.0, 0.0, 0.0, 0.0]));
+        for _ in 0..24 {
+            text.push_str(&row(&[0.0; 6]));
+            text.push_str("\r\n");
+        }
+        text.push_str(&row(&[0.0; 3]));
 
         let raw = parse_cii_raw(&text);
         assert_eq!(raw.z_up, Some(true));
@@ -3156,5 +3942,549 @@ mod tests {
     #[test]
     fn import_empty_cii_returns_error() {
         assert!(import_cii("#$ VERSION\n     5    11  1256\n").is_err());
+    }
+    #[test]
+    fn regression_fixed_width_adjacent_unsigned_field() {
+        // A full-width unsigned field follows a negative exponent field without whitespace.
+        let line = format!("  {:>13}{:>13}", "-3.200000E-04", "87654321.4321");
+        assert_eq!(parse_numbers(&line), vec![-0.00032, 87654321.4321]);
+    }
+
+    #[test]
+    fn regression_legacy_records_preserve_elements_and_restraints() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 101,
+                    to: 203,
+                    d: [1200.0, 0.0, 300.0],
+                    restraints: vec![anc(101)],
+                    rigid: Some(80.0),
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 203,
+                    to: 509,
+                    d: [0.0, 2300.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let file = file.replace(&row(&[5.0, 11.0, 1256.0]), &row(&[4.0, 4.5, 172.0]));
+        let (prefix, rest) = file.split_once("#$ ELEMENTS\r\n").unwrap();
+        let (elements, rest) = rest.split_once("#$ AUX_DATA\r\n").unwrap();
+        let lines: Vec<_> = elements.lines().collect();
+        let converted = lines
+            .chunks_exact(15)
+            .flat_map(|r| r[..6].iter().chain(&r[12..]))
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let file = format!("{prefix}#$ ELEMENTS\r\n{converted}\r\n#$ AUX_DATA\r\n{rest}");
+        let (prefix, rest) = file.split_once("#$ RESTRANT\r\n").unwrap();
+        let (supports, rest) = rest.split_once("#$ DISPLMNT\r\n").unwrap();
+        let lines: Vec<_> = supports.lines().collect();
+        let converted = lines
+            .chunks_exact(4)
+            .take(4)
+            .flat_map(|r| &r[..2])
+            .copied()
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let file = format!("{prefix}#$ RESTRANT\r\n{converted}\r\n#$ DISPLMNT\r\n{rest}")
+            .replace(&row(&[80.0, 1.0]), &row(&[80.0]));
+        let result = import_cii(&file).unwrap();
+        assert_eq!(result.summary.component_count, 2);
+        assert_eq!(result.summary.valve_count, 1);
+        assert!(matches!(
+            result.network.node(101).unwrap().support,
+            SupportKind::Anchor
+        ));
+        assert_eq!(result.network.node(509).unwrap().position, [1.2, 2.3, 0.3]);
+    }
+
+    #[test]
+    fn regression_extended_sif_and_reducer_records_keep_pointer_alignment() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 51,
+                    to: 82,
+                    d: [1300.0, 0.0, 0.0],
+                    reducer: Some((88.9, 5.49)),
+                    sif: vec![(51, 3)],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 82,
+                    to: 114,
+                    d: [0.0, 1000.0, 0.0],
+                    reducer: Some((60.3, 3.91)),
+                    sif: vec![(82, 5)],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let file = file.replace(&row(&[5.0, 11.0, 1256.0]), &row(&[5.0, 14.0, 172.0]));
+        let (prefix, rest) = file.split_once("#$ SIF&TEES\r\n").unwrap();
+        let (sifs, rest) = rest.split_once("#$ REDUCERS\r\n").unwrap();
+        let lines: Vec<_> = sifs.lines().collect();
+        let mut sifs = String::new();
+        for slot in lines.chunks_exact(5) {
+            sifs.push_str(&slot.join("\r\n"));
+            sifs.push_str("\r\n");
+            sifs.push_str(&row(&[0.0; 6]));
+            sifs.push_str("\r\n");
+            sifs.push_str(&row(&[0.0; 6]));
+            sifs.push_str("\r\n");
+        }
+        let (reducers, rest) = rest.split_once("#$ MISCEL_1\r\n").unwrap();
+        let reducers = reducers
+            .lines()
+            .map(|r| format!("{r}\r\n{}\r\n", row(&[0.0; 5])))
+            .collect::<String>();
+        let file =
+            format!("{prefix}#$ SIF&TEES\r\n{sifs}#$ REDUCERS\r\n{reducers}#$ MISCEL_1\r\n{rest}");
+        let result = import_cii(&file).unwrap();
+        assert_eq!(result.summary.reducer_count, 2);
+        let value = serde_json::to_value(result.network).unwrap();
+        assert_eq!(value["stressData"]["branches"]["82"], "weldedOnFitting");
+    }
+
+    #[test]
+    fn regression_versioned_allowable_rigid_and_force_records() {
+        for (version, allowable_fields, rigid) in [
+            (12.0, 153, vec![75.0]),
+            (13.0, 153, vec![75.0, 2.0]),
+            (14.0, 168, vec![75.0, 2.0]),
+        ] {
+            let mut file = format!(
+                "#$ VERSION\n{}\n#$ RIGID\n{}\n",
+                row(&[5.0, version, 0.0]),
+                row(&rigid)
+            );
+            file += "#$ ALLOWBLS\n";
+            for cold in [120.0, 135.0] {
+                let mut allowable = vec![0.0; allowable_fields];
+                allowable[..2].copy_from_slice(&[cold, cold - 3.0]);
+                for chunk in allowable.chunks(6) {
+                    file += &row(chunk);
+                    file += "\n";
+                }
+            }
+            file += "#$ FORCMNT\n";
+            for node in [39.0, 87.0] {
+                file += &format!("{}\n", row(&[node]));
+                for i in 0..9 {
+                    // The second component fills the fixed-width field, touching the first.
+                    let force = if i == 8 {
+                        "-1.987654E+031.2345678E+02"
+                    } else {
+                        " 0.000000E+00 0.000000E+00"
+                    };
+                    file += &format!("  {force}{}\n", row(&[0.0; 4]));
+                }
+            }
+            let raw = parse_cii_raw(&file);
+            assert!(raw.format_warnings.is_empty(), "{:?}", raw.format_warnings);
+            assert_eq!(raw.allowables.len(), 2);
+            assert_eq!(raw.allowables[0].values.len(), allowable_fields);
+            assert_eq!(raw.allowables[1].sc, 135.0);
+            assert_eq!(
+                raw.rigids[0].rigid_type,
+                if version >= 13.0 { 2.0 } else { 0.0 }
+            );
+            assert_eq!(raw.forces[1].node, 87);
+            assert_eq!(raw.forces[0].vectors[8][..2], [-1987.654, 123.45678]);
+        }
+    }
+
+    #[test]
+    fn regression_v12_numeric_restraint_slots_and_documented_names() {
+        let mut file = format!(
+            "#$ VERSION\n{}\n#$ CONTROL\n{}\n{}\n#$ RESTRANT\n",
+            row(&[5.0, 12.0, 0.0]),
+            row(&[0.0; 6]),
+            row(&[0.0, 0.0, 0.0, 1.0, 0.0, 0.0])
+        );
+        for code in [19, 25, 27, 48, 54, 62] {
+            file += &format!(
+                "{}\n{}\n",
+                row(&[73.0, code as f64, 0.0, 0.0, 0.0, 0.0]),
+                row(&[0.0; 3])
+            );
+        }
+        let raw = parse_cii_raw(&file);
+        assert_eq!(
+            raw.restraints[0]
+                .iter()
+                .map(|part| restraint_type_name(part.restraint_type))
+                .collect::<Vec<_>>(),
+            ["+RX", "+LIM", "XROD", "+RX2", "XSPR", "-ZSNB"]
+        );
+        assert_eq!(sif_type_name(17), "full-encirclement tee");
+    }
+
+    #[test]
+    fn regression_bend_can_consume_both_straight_tangents() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 12,
+                    to: 26,
+                    d: [200.0, 0.0, 0.0],
+                    bend: Some((200.0, 49)),
+                    restraints: vec![anc(12), anc(36)],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 26,
+                    to: 36,
+                    d: [0.0, 200.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        )
+        .replace(
+            &row(&[200.0, 0.0, 45.0, 49.0, 0.0, 0.0]),
+            &row(&[200.0, 1.0, 45.0, 49.0, 0.0, 0.0]),
+        );
+        let imported = import_cii(&file).unwrap();
+        let net = imported.network;
+        assert_eq!(net.edges.len(), 8);
+        assert_eq!(net.node(26).unwrap().position, [0.2, 0.2, 0.0]);
+        assert_eq!(net.node(26).unwrap().support, SupportKind::Anchor);
+        assert!(net
+            .stress_data
+            .sections
+            .values()
+            .all(|section| section.bend_arc.is_some() && section.bend_flanged_ends == 1));
+    }
+
+    #[test]
+    fn regression_transverse_and_rotational_restraints_keep_both_dofs() {
+        let file = build_cii(
+            &[TestEl {
+                from: 52,
+                to: 85,
+                d: [2100.0, 0.0, 0.0],
+                restraints: vec![
+                    anc(52),
+                    [85.0, 3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [85.0, 5.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ],
+                ..Default::default()
+            }],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let imported = import_cii(&file).unwrap();
+        assert_eq!(
+            imported.network.stress_data.fixed_dofs[&85],
+            [false, true, false, true, false, false]
+        );
+    }
+
+    #[test]
+    fn regression_temperature_offset_applies_to_zero_ambient() {
+        let file = build_cii(
+            &[TestEl {
+                from: 201,
+                to: 212,
+                d: [1200.0, 0.0, 0.0],
+                t: vec![-20.0],
+                ..Default::default()
+            }],
+            true,
+            None,
+            &[TestHanger {
+                node: 212,
+                rate: 240.0,
+                count: 1,
+            }],
+            1,
+            0.0,
+        );
+        let result = import_cii(&file).unwrap();
+        assert_eq!(result.network.install_temperature_c, 0.0);
+        assert_eq!(result.network.conditions[0].temperature_c, -20.0);
+    }
+
+    #[test]
+    fn regression_case_9_keeps_local_temperature_pressure_and_prescribed_motion() {
+        let mut temps = vec![66.0; 9];
+        let mut pressure = vec![0.0; 9];
+        let mut movement = vec![9999.99; 54];
+        movement[0] = 3.0;
+        movement[48 + 2] = 17.0;
+        movement[48 + 5] = 2.0;
+        temps[8] = 135.0;
+        pressure[8] = 4.0;
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 75,
+                    to: 86,
+                    d: [2000.0, 0.0, 0.0],
+                    t: temps,
+                    p: pressure,
+                    restraints: vec![anc(75)],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 86,
+                    to: 111,
+                    d: [1800.0, 0.0, 0.0],
+                    t: vec![44.0],
+                    p: vec![7.0],
+                    displacement: vec![(111, movement)],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            0,
+            0.0,
+        );
+        let imported = import_cii(&file).unwrap();
+        let data = serde_json::to_value(imported.network).unwrap();
+        let ninth = &data["stressData"]["cases"]["OPE9"];
+        assert_eq!(ninth["edges"]["1"]["temperatureC"], 135.0);
+        assert_eq!(ninth["edges"]["1"]["pressurePa"], 400000.0);
+        assert_eq!(ninth["edges"]["2"]["pressurePa"], 0.0);
+        assert_eq!(ninth["edges"]["2"]["temperatureC"], 21.0);
+        let d = &ninth["movements"]["111"];
+        assert_eq!(d[0], 0.0);
+        assert_eq!(d[1], -0.017);
+        assert_eq!(d[4], -2.0_f64.to_radians());
+        assert!(d[2].is_null());
+    }
+
+    #[test]
+    fn regression_zero_weight_rigid_preserves_rigidity_and_empty_contents() {
+        let file = build_cii(
+            &[TestEl {
+                from: 93,
+                to: 127,
+                d: [850.0, 0.0, 0.0],
+                rigid: Some(0.0),
+                ..Default::default()
+            }],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let file = file.replace(&row(&[0.0, 0.001, 0.0, 0.0, 0.0, 0.0]), &row(&[0.0; 6]));
+        let result = import_cii(&file).unwrap();
+        assert!(matches!(
+            result.network.edges[0].kind,
+            EdgeKind::Valve { mass_kg: 0.0, .. }
+        ));
+        let data = serde_json::to_value(result.network).unwrap();
+        let section = &data["stressData"]["sections"]["1"];
+        assert_eq!(section["fluidDensityKgM3"], 0.0);
+        assert_eq!(section["rigidMassKg"], 0.0);
+    }
+
+    #[test]
+    fn regression_bend_attachment_is_at_the_actual_midpoint() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 17,
+                    to: 29,
+                    d: [1700.0, 0.0, 0.0],
+                    bend: Some((300.0, 33)),
+                    restraints: vec![
+                        anc(17),
+                        [33.0, 15.0, 1.7512e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    ],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 40,
+                    to: 29,
+                    d: [0.0, -2100.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let result = import_cii(&file).unwrap();
+        let station = result.network.node(33).unwrap();
+        assert!(matches!(station.support, SupportKind::Rest { .. }));
+        assert!((station.position[0] - (1.4 + 0.3 * 45_f64.to_radians().sin())).abs() < 1e-6);
+        assert!((station.position[1] - (0.3 * (1.0 - 45_f64.to_radians().cos()))).abs() < 1e-6);
+    }
+
+    #[test]
+    fn regression_combined_guide_keeps_limit_stop_and_hanger_cold_preload() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 10,
+                    to: 31,
+                    d: [1200.0, 0.0, 0.0],
+                    restraints: vec![
+                        anc(10),
+                        [31.0, 8.0, 1.7512e12, 2.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [31.0, 15.0, 1.7512e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                        [31.0, 9.0, 1.7512e12, 7.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    ],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 31,
+                    to: 73,
+                    d: [2000.0, 0.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[TestHanger {
+                node: 73,
+                rate: 210.0,
+                count: 2,
+            }],
+            1,
+            18.0,
+        );
+        let result = import_cii(&file).unwrap();
+        assert!(matches!(
+            result.network.node(73).unwrap().support,
+            SupportKind::Spring {
+                cold_load_kn: Some(10.0),
+                ..
+            }
+        ));
+        let data = serde_json::to_value(result.network).unwrap();
+        assert_eq!(data["stressData"]["guideStops"]["31"], 0.007);
+    }
+
+    #[test]
+    fn regression_zero_length_links_and_independent_components_survive_import() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 11,
+                    to: 17,
+                    d: [1500.0, 0.0, 0.0],
+                    restraints: vec![anc(11)],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 17,
+                    to: 23,
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 23,
+                    to: 35,
+                    d: [0.0, 1650.0, 0.0],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 100,
+                    to: 200,
+                    d: [2850.0, 0.0, 0.0],
+                    restraints: vec![anc(100)],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let result = import_cii(&file).unwrap();
+        assert_eq!(result.network.edges.len(), 3);
+        assert_eq!(result.network.node(35).unwrap().position, [1.5, 1.65, 0.0]);
+        assert!(result.network.node(200).is_some());
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.code == "ciiCoincidentNodes"));
+    }
+
+    #[test]
+    fn regression_out_of_range_aux_pointer_warns_without_guessing_a_bend() {
+        let file = build_cii(
+            &[TestEl {
+                from: 111,
+                to: 206,
+                d: [1750.0, 0.0, 0.0],
+                bend: Some((210.0, 275)),
+                ..Default::default()
+            }],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let file = file.replace(
+            &format!(
+                "#$ BEND\r\n{}\r\n",
+                row(&[210.0, 0.0, 45.0, 275.0, 0.0, 0.0])
+            ),
+            "#$ BEND\r\n",
+        );
+        let result = import_cii(&file).unwrap();
+        assert_eq!(result.summary.bend_count, 0);
+        assert!(result.warnings.iter().any(|w| w.code == "ciiAuxPointer"));
+    }
+    #[test]
+    fn regression_bilateral_rigid_axes_are_fixed_without_penalty() {
+        let file = build_cii(
+            &[TestEl {
+                from: 87,
+                to: 222,
+                d: [1800.0, 0.0, 0.0],
+                restraints: vec![
+                    anc(87),
+                    [222.0, 2.0, 1.7512e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [222.0, 6.0, 1.7512e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ],
+                ..Default::default()
+            }],
+            true,
+            None,
+            &[],
+            0,
+            0.0,
+        );
+        let result = import_cii(&file).unwrap();
+        let data = serde_json::to_value(result.network).unwrap();
+        assert_eq!(
+            data["stressData"]["fixedDofs"]["222"],
+            serde_json::json!([true, false, false, false, false, true])
+        );
     }
 }

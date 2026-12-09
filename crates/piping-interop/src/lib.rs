@@ -294,6 +294,7 @@ pub(crate) fn finalize_network(
     net: &mut PipingNetwork,
     warnings: &mut Vec<ImportWarning>,
     design_pressure_pa: f64,
+    keep_disconnected: bool,
 ) {
     // 1. Remove any degenerate zero-length or self-loop edges, and orphan nodes.
     let node_pos: HashMap<NodeId, Vec3> = net.nodes.iter().map(|n| (n.id, n.position)).collect();
@@ -359,7 +360,29 @@ pub(crate) fn finalize_network(
         components.push(comp);
     }
 
-    if components.len() > 1 {
+    if components.len() > 1 && keep_disconnected {
+        warnings.push(ImportWarning::new(
+            "disconnectedComponents",
+            format!("Preserved {} independent structural components; hydraulics requires a connected network", components.len()),
+            None,
+        ));
+        for component in &components {
+            if !net
+                .nodes
+                .iter()
+                .any(|n| component.contains(&n.id) && n.support != SupportKind::Free)
+            {
+                warnings.push(ImportWarning::new(
+                    "ciiUnrestrainedComponent",
+                    format!(
+                        "A disconnected component ({} nodes) has no structural supports",
+                        component.len()
+                    ),
+                    None,
+                ));
+            }
+        }
+    } else if components.len() > 1 {
         let best_idx = components
             .iter()
             .enumerate()
