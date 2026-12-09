@@ -9,3 +9,6 @@ serde.workspace = true
 serde_json.workspace = true
 piping-ir.workspace = true
 dedaliano-engine.workspace = true
+
+[dev-dependencies]
+piping-interop.workspace = true

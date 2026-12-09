@@ -17,6 +17,9 @@ pub mod springs;
 pub mod support_contact;
 pub mod tees;
 
+#[cfg(test)]
+mod real_cii;
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

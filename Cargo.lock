@@ -363,6 +363,7 @@ name = "piping-stress"
 version = "0.1.0"
 dependencies = [
  "dedaliano-engine",
+ "piping-interop",
  "piping-ir",
  "serde",
  "serde_json",
