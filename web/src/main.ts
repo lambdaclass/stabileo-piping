@@ -2,8 +2,9 @@ import "./styles.css";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
-import { collectIssues, issueReason, issueTarget } from "./issues.ts";
+import { checkModelInputs, collectIssues, issueTarget } from "./issues.ts";
 import {
+  formatLoadComponents,
   normalizeBundle,
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   STANDARD_DNS,
@@ -32,13 +33,18 @@ import {
   type ViewColorMode,
 } from "./viewer3d.ts";
 
-type InspectorTab = "overview" | "stress" | "hydraulics" | "edit";
+const DOCK_TABS = ["line", "supports", "cases", "results", "issues", "tool"] as const;
+type DockTab = typeof DOCK_TABS[number];
+type DockTool = "add-pipe" | "add-obstacle" | "route" | "checks" | "command";
+type LineGrid = "runs" | "points";
+type ResultGrid = "stress" | "hydraulics";
+type SolveState = "loading" | "ready" | "solving" | "solved" | "failed" | "preview";
 type HydraulicsSubTab = "nodes" | "edges" | "pumps";
 type ToastKind = "ok" | "warn" | "fail";
 
-const INSPECTOR_WIDTH_KEY = "stabileo.inspectorWidth";
-const INSPECTOR_MIN = 320;
-const INSPECTOR_MAX = 640;
+const DOCK_HEIGHT_KEY = "stabileo.dockHeight";
+const DOCK_MIN_HEIGHT = 168;
+const DOCK_MAX_HEIGHT = 600;
 
 const DEFAULT_ROUTE_OBSTACLES: ObstacleBox[] = [
   {
@@ -232,7 +238,14 @@ function populateSelects(selectIds: string[], values: readonly (string | number)
 
 class PipingWorkbenchApp {
   private bundle: PipingBundle = structuredClone(SAMPLE_PUMP_TO_VESSEL_BUNDLE);
-  private mode: ViewColorMode = "stress";
+  private mode: ViewColorMode = "model";
+  private dockTab: DockTab = "line";
+  private resultGrid: ResultGrid = "stress";
+  private inputIssues: Issue[] = [];
+  private lastDataTab: Exclude<DockTab, "tool"> = "line";
+  private dockTool: DockTool | null = null;
+  private solveState: SolveState = "loading";
+  private solveError?: string;
   private selection: SelectionTarget = null;
   private showLabels = true;
   private inspectorCollapsed = false;
@@ -249,7 +262,7 @@ class PipingWorkbenchApp {
     const tooltipEl = byId<HTMLElement>("hover-tooltip");
 
     this.viewer = new PipingViewer3D(stageEl, gizmoCanvas, tooltipEl, {
-      onSelect: (target) => this.handleSelect(target),
+      onSelect: (target) => this.handleSelect(target, true),
     });
 
     populateSelects(["add-dn", "rt-dn"], STANDARD_DNS, 150);
@@ -257,7 +270,7 @@ class PipingWorkbenchApp {
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
 
     this.bindEvents();
-    this.viewer.setColorMode(this.mode);
+    this.setSolveState("loading");
     this.viewer.setShowLabels(this.showLabels);
     void this.bootstrap();
   }
@@ -270,6 +283,7 @@ class PipingWorkbenchApp {
     try {
       const res = await engine.loadExample("pump-to-vessel");
       this.loadBundle(res.bundle, false, res.solveMs);
+      this.updateExampleSelection("pump-to-vessel");
       if (init.mode === "static") {
         this.toast("warn", "Static Preview", "WASM engine unavailable — showing fallback bundle.");
       }
@@ -319,12 +333,8 @@ class PipingWorkbenchApp {
       this.viewer.setShowLabels(this.showLabels);
     });
 
-    // Inspector collapse toggle
     byId<HTMLButtonElement>("btn-toggle-inspector").addEventListener("click", () => {
-      this.inspectorCollapsed = !this.inspectorCollapsed;
-      byId<HTMLElement>("workspace").classList.toggle("inspector-collapsed", this.inspectorCollapsed);
-      const btn = byId<HTMLButtonElement>("btn-toggle-inspector");
-      btn.setAttribute("aria-expanded", String(!this.inspectorCollapsed));
+      this.setDockCollapsed(!this.inspectorCollapsed);
     });
 
     // Topbar actions
@@ -342,29 +352,60 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-place-supports").addEventListener("click", () => void this.runPlaceSupports());
     byId<HTMLButtonElement>("btn-optimize-supports").addEventListener("click", () => void this.runOptimizeSupports());
     byId<HTMLButtonElement>("btn-exact-supports").addEventListener("click", () => void this.runExactSupports());
-    byId<HTMLButtonElement>("btn-open-route").addEventListener("click", () => this.openModal("route-modal"));
+    byId<HTMLButtonElement>("btn-open-route").addEventListener("click", () => this.openDockTool("route", "Routing"));
     byId<HTMLButtonElement>("btn-open-checks").addEventListener("click", () => {
-      this.openModal("checks-modal");
+      this.openDockTool("checks", "Occasional & hydrotest");
       void this.runOccasionalAndHydrotest();
     });
-    byId<HTMLButtonElement>("btn-open-surge").addEventListener("click", () => this.openSurgeDialog());
-    byId<HTMLButtonElement>("btn-open-pipeline").addEventListener("click", () => this.openPipelineDialog());
+    byId<HTMLButtonElement>("btn-open-surge").addEventListener("click", () => this.openSurgeTool());
+    byId<HTMLButtonElement>("btn-open-pipeline").addEventListener("click", () => this.openPipelineTool());
     byId<HTMLButtonElement>("btn-export-md").addEventListener("click", () => this.exportMarkdown());
     byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
     document.querySelectorAll<HTMLButtonElement>("[data-network-command]").forEach((button) => {
-      button.addEventListener("click", () => this.openCommandDialog(button.dataset.networkCommand as NetworkCommand));
+      button.addEventListener("click", () => this.openCommandTool(button.dataset.networkCommand as NetworkCommand));
     });
     byId<HTMLButtonElement>("btn-open-mcp").addEventListener("click", () => {
       this.openModal("mcp-modal");
       if (!this.mcpLoaded) void this.loadMcpCatalog();
     });
 
-    // Inspector tabs
-    document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        const tab = btn.dataset.tab as InspectorTab | undefined;
-        if (tab) this.switchTab(tab);
+    for (const tab of DOCK_TABS) {
+      const button = byId<HTMLButtonElement>(`tab-button-${tab}`);
+      button.addEventListener("click", () => this.switchTab(tab));
+      button.addEventListener("keydown", (event) => {
+        const tabs = DOCK_TABS.filter((id) => !byId(`tab-button-${id}`).hidden);
+        const index = tabs.indexOf(tab);
+        const next = event.key === "Home" ? tabs[0] : event.key === "End" ? tabs.at(-1)
+          : event.key === "ArrowRight" ? tabs[(index + 1) % tabs.length]
+          : event.key === "ArrowLeft" ? tabs[(index + tabs.length - 1) % tabs.length]
+          : undefined;
+        if (!next) return;
+        event.preventDefault();
+        this.switchTab(next);
+        byId<HTMLButtonElement>(`tab-button-${next}`).focus();
       });
+    }
+    document.querySelectorAll<HTMLButtonElement>("[data-line-grid]").forEach((button) => {
+      button.addEventListener("click", () => this.switchLineGrid(button.dataset.lineGrid as LineGrid));
+    });
+    document.querySelectorAll<HTMLButtonElement>("[data-result-grid]").forEach((button) => {
+      button.addEventListener("click", () => this.switchResultGrid(button.dataset.resultGrid as ResultGrid));
+    });
+    byId("btn-add-pipe").addEventListener("click", () => this.openDockTool("add-pipe", "Append pipe"));
+    byId("btn-add-obstacle").addEventListener("click", () => this.openDockTool("add-obstacle", "Add obstacle"));
+    byId("btn-model-check").addEventListener("click", () => this.runModelCheck());
+    byId("solve-status").addEventListener("click", () => {
+      if (this.solveState === "ready") byId<HTMLButtonElement>("btn-solve").click();
+      else this.switchTab("issues");
+    });
+    byId("btn-show-results").addEventListener("click", () => this.showResults("stress"));
+    byId("btn-show-hydraulics").addEventListener("click", () => this.showResults("hydraulics"));
+    document.querySelectorAll<HTMLButtonElement>("[data-close-tool]").forEach((button) => {
+      button.addEventListener("click", () => this.closeDockTool());
+    });
+    byId("inspector-body").addEventListener("click", (event) => {
+      const row = (event.target as Element).closest<HTMLTableRowElement>("tr.clickable");
+      if (row) this.selectTableRow(row);
     });
 
     // Hydraulics sub-pills
@@ -379,17 +420,18 @@ class PipingWorkbenchApp {
     const onOpChange = () => {
       this.syncInputsToOperatingCondition();
       this.scheduleLiveResolve();
+      this.renderCases();
     };
     byId<HTMLInputElement>("op-temp").addEventListener("input", onOpChange);
     byId<HTMLInputElement>("op-press").addEventListener("input", onOpChange);
     byId<HTMLInputElement>("op-install").addEventListener("input", onOpChange);
     byId<HTMLButtonElement>("btn-solve").addEventListener("click", () => {
-      this.syncInputsToOperatingCondition();
-      void this.resolveCurrentNetwork(true);
+      if (this.solveTimer !== null) {
+        window.clearTimeout(this.solveTimer);
+        this.solveTimer = null;
+      }
+      void this.resolveCurrentNetwork(true, true);
     });
-
-    // Selection jump to Edit
-    byId<HTMLButtonElement>("btn-jump-edit").addEventListener("click", () => this.switchTab("edit"));
 
     // Quick element picker in Edit tab
     byId<HTMLSelectElement>("quick-select").addEventListener("change", (e) => {
@@ -398,9 +440,10 @@ class PipingWorkbenchApp {
         this.handleSelect(null);
         return;
       }
-      const [kind, rawId] = val.split(":");
-      if (kind === "edge") this.handleSelect({ kind: "edge", id: Number(rawId) });
-      else if (kind === "node") this.handleSelect({ kind: "node", id: Number(rawId) });
+      const kind = val.slice(0, val.indexOf(":"));
+      const rawId = val.slice(kind.length + 1);
+      if (kind === "edge") this.handleSelect({ kind: "edge", id: Number(rawId) }, true);
+      else if (kind === "node") this.handleSelect({ kind: "node", id: Number(rawId) }, true);
       else if (kind === "obstacle") this.handleSelect({ kind: "obstacle", id: rawId });
     });
 
@@ -508,11 +551,13 @@ class PipingWorkbenchApp {
         }
         panel.hidden = false;
         toggle.setAttribute("aria-expanded", "true");
-        panel.style.setProperty("--menu-offset", "0px");
+        const anchor = toggle.getBoundingClientRect();
+        panel.style.top = `${anchor.bottom + 6}px`;
+        panel.style.left = `${anchor.left}px`;
         const bounds = panel.getBoundingClientRect();
         const inset = 8;
         const left = Math.max(inset, Math.min(bounds.left, document.documentElement.clientWidth - bounds.width - inset));
-        panel.style.setProperty("--menu-offset", `${left - bounds.left}px`);
+        panel.style.left = `${left}px`;
         panel.style.setProperty("--menu-max-height", `${Math.max(48, window.innerHeight - bounds.top - inset)}px`);
       });
       document.addEventListener("click", (event) => {
@@ -529,6 +574,9 @@ class PipingWorkbenchApp {
         event.stopPropagation();
         close(true);
       });
+      byId("ribbon").addEventListener("scroll", () => {
+        if (!panel.hidden) close();
+      });
       window.addEventListener("resize", () => {
         if (!panel.hidden) close(panel.contains(document.activeElement));
       });
@@ -539,31 +587,34 @@ class PipingWorkbenchApp {
     const workspace = byId<HTMLElement>("workspace");
     const inspector = byId<HTMLElement>("inspector");
     const grip = byId<HTMLElement>("inspector-resize");
-    let width = 360;
-    const setWidth = (value: number) => {
-      if (!Number.isFinite(value)) return;
-      width = Math.round(Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, value)));
-      workspace.style.setProperty("--inspector-width", `${width}px`);
-      grip.setAttribute("aria-valuenow", String(width));
+    let height = 312;
+    const setHeight = (value: number) => {
+      const max = Math.max(DOCK_MIN_HEIGHT, Math.min(DOCK_MAX_HEIGHT, workspace.clientHeight - 200));
+      height = Math.round(Math.min(max, Math.max(DOCK_MIN_HEIGHT, value)));
+      workspace.style.setProperty("--dock-height", `${height}px`);
+      grip.setAttribute("aria-valuemax", String(max));
+      grip.setAttribute("aria-valuenow", String(height));
     };
     const save = () => {
-      try { localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width)); } catch { /* Storage may be disabled. */ }
+      try { localStorage.setItem(DOCK_HEIGHT_KEY, String(height)); } catch { /* Storage may be disabled. */ }
     };
     try {
-      const saved = localStorage.getItem(INSPECTOR_WIDTH_KEY);
-      if (saved !== null) setWidth(Number(saved));
-    } catch { /* Use the default width. */ }
+      const saved = Number(localStorage.getItem(DOCK_HEIGHT_KEY));
+      if (Number.isFinite(saved) && saved > 0) height = saved;
+    } catch { /* Use the default height. */ }
+    setHeight(height);
+    window.addEventListener("resize", () => setHeight(height));
 
-    let drag: { id: number; x: number; width: number } | undefined;
+    let drag: { id: number; y: number; height: number } | undefined;
     grip.addEventListener("pointerdown", (event) => {
       if (event.button !== 0 || drag) return;
       event.preventDefault();
-      drag = { id: event.pointerId, x: event.clientX, width: inspector.getBoundingClientRect().width };
+      drag = { id: event.pointerId, y: event.clientY, height: inspector.getBoundingClientRect().height };
       grip.setPointerCapture(event.pointerId);
       workspace.classList.add("resizing-inspector");
     });
     grip.addEventListener("pointermove", (event) => {
-      if (drag?.id === event.pointerId) setWidth(drag.width + drag.x - event.clientX);
+      if (drag?.id === event.pointerId) setHeight(drag.height + drag.y - event.clientY);
     });
     grip.addEventListener("lostpointercapture", () => {
       drag = undefined;
@@ -571,17 +622,22 @@ class PipingWorkbenchApp {
       save();
     });
     grip.addEventListener("keydown", (event) => {
-      const current = inspector.getBoundingClientRect().width;
       switch (event.key) {
-        case "ArrowLeft": setWidth(current + 16); break;
-        case "ArrowRight": setWidth(current - 16); break;
-        case "Home": setWidth(INSPECTOR_MIN); break;
-        case "End": setWidth(INSPECTOR_MAX); break;
+        case "ArrowUp": setHeight(height + 16); break;
+        case "ArrowDown": setHeight(height - 16); break;
+        case "Home": setHeight(DOCK_MIN_HEIGHT); break;
+        case "End": setHeight(DOCK_MAX_HEIGHT); break;
         default: return;
       }
       event.preventDefault();
       save();
     });
+  }
+
+  private setDockCollapsed(collapsed: boolean): void {
+    this.inspectorCollapsed = collapsed;
+    byId("workspace").classList.toggle("inspector-collapsed", collapsed);
+    byId("btn-toggle-inspector").setAttribute("aria-expanded", String(!collapsed));
   }
 
   private bindDragAndDrop(): void {
@@ -617,20 +673,87 @@ class PipingWorkbenchApp {
     byId<HTMLElement>(id).hidden = true;
   }
 
-  private switchTab(tab: InspectorTab): void {
-    document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((btn) => {
-      const active = btn.dataset.tab === tab;
-      btn.classList.toggle("active", active);
-      btn.setAttribute("aria-selected", String(active));
-    });
-    (["overview", "stress", "hydraulics", "edit"] as const).forEach((t) => {
-      byId<HTMLElement>(`tab-${t}`).hidden = t !== tab;
-    });
+  private switchTab(tab: DockTab): void {
+    this.setDockCollapsed(false);
+    if (this.dockTab !== tab) {
+      byId("inspector-body").scrollTop = 0;
+      if (tab === "results") this.setMode(this.resultGrid === "stress" ? "stress" : "velocity");
+    }
+    this.dockTab = tab;
+    if (tab !== "tool") this.lastDataTab = tab;
+    for (const id of DOCK_TABS) {
+      const active = id === tab;
+      const button = byId<HTMLButtonElement>(`tab-button-${id}`);
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-selected", String(active));
+      button.tabIndex = active ? 0 : -1;
+      byId(`tab-${id}`).hidden = !active;
+    }
+    if (tab === "line") this.revealLineSelection();
+  }
+
+  private switchLineGrid(grid: LineGrid): void {
+    byId("line-grid-title").textContent = grid === "runs" ? "Runs" : "Points";
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-line-grid]")) {
+      const active = button.dataset.lineGrid === grid;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    byId("runs-grid").hidden = grid !== "runs";
+    byId("points-grid").hidden = grid !== "points";
+  }
+
+  private switchResultGrid(grid: ResultGrid): void {
+    this.resultGrid = grid;
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-result-grid]")) {
+      const active = button.dataset.resultGrid === grid;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+    }
+    byId("stress-result-grid").hidden = grid !== "stress";
+    byId("hydraulics-result-grid").hidden = grid !== "hydraulics";
+    byId("stress-verdict").hidden = grid !== "stress";
+    byId("result-heading").textContent = grid === "stress" ? "ASME B31.3 results" : "Hydraulic results";
+    this.setMode(grid === "stress" ? "stress" : "velocity");
+  }
+
+  private showResults(grid: ResultGrid): void {
+    this.switchResultGrid(grid);
+    this.switchTab("results");
+  }
+
+  private openDockTool(tool: DockTool, title: string): void {
+    this.dockTool = tool;
+    for (const section of byId("tab-tool").querySelectorAll<HTMLElement>(".dock-tool")) {
+      section.hidden = section.id !== `${tool}-tool`;
+    }
+    byId("tool-tab-label").textContent = title;
+    const tab = byId<HTMLButtonElement>("tab-button-tool");
+    tab.hidden = false;
+    this.switchTab("tool");
+    byId("inspector-body").scrollTop = 0;
+    tab.focus();
+  }
+
+  private closeDockTool(restoreFocus = true): void {
+    this.dockTool = null;
+    byId("tab-button-tool").hidden = true;
+    if (this.dockTab !== "tool") return;
+    this.switchTab(this.lastDataTab);
+    if (restoreFocus) byId<HTMLButtonElement>(`tab-button-${this.lastDataTab}`).focus();
+  }
+
+  private clearPreviousChecks(): void {
+    this.inputIssues = [];
+    byId("model-check-results").hidden = true;
+    if (this.dockTool === "command" || this.dockTool === "checks") this.closeDockTool(false);
   }
 
   private switchHydraulicsTab(tab: HydraulicsSubTab): void {
     document.querySelectorAll<HTMLButtonElement>("[data-htab]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.htab === tab);
+      const active = btn.dataset.htab === tab;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
     });
     byId<HTMLElement>("hydraulics-nodes-wrap").hidden = tab !== "nodes";
     byId<HTMLElement>("hydraulics-edges-wrap").hidden = tab !== "edges";
@@ -639,10 +762,15 @@ class PipingWorkbenchApp {
 
   private setMode(mode: ViewColorMode): void {
     this.mode = mode;
+    const hasResults = this.solveState === "solved" || this.solveState === "preview";
+    const visibleMode = hasResults ? mode : "model";
     document.querySelectorAll<HTMLButtonElement>("[data-mode]").forEach((btn) => {
-      btn.classList.toggle("active", btn.dataset.mode === mode);
+      const active = btn.dataset.mode === visibleMode;
+      btn.classList.toggle("active", active);
+      btn.setAttribute("aria-pressed", String(active));
+      btn.disabled = !hasResults && btn.dataset.mode !== "model";
     });
-    this.viewer.setColorMode(mode);
+    this.viewer.setColorMode(visibleMode);
     this.renderLegend();
   }
 
@@ -692,7 +820,7 @@ class PipingWorkbenchApp {
       button.setAttribute("aria-pressed", String(active));
       if (active) label = button.textContent?.trim() || label;
     }
-    byId<HTMLElement>("example-summary").textContent = label;
+    byId("example-summary").title = name ? `Built-in examples · ${label}` : "Built-in examples";
   }
 
   private async importFile(file: File): Promise<void> {
@@ -724,15 +852,17 @@ class PipingWorkbenchApp {
         cycles: 7000,
       });
     }
-    const t = Number(byId<HTMLInputElement>("op-temp").value);
-    const pBar = Number(byId<HTMLInputElement>("op-press").value);
-    const tInst = Number(byId<HTMLInputElement>("op-install").value);
+    const t = byId<HTMLInputElement>("op-temp").valueAsNumber;
+    const pBar = byId<HTMLInputElement>("op-press").valueAsNumber;
+    const tInst = byId<HTMLInputElement>("op-install").valueAsNumber;
     if (Number.isFinite(t)) net.conditions[0].temperatureC = t;
     if (Number.isFinite(pBar) && pBar >= 0) net.conditions[0].pressurePa = pBar * 1e5;
     if (Number.isFinite(tInst)) net.installTemperatureC = tInst;
   }
 
   private scheduleLiveResolve(): void {
+    this.clearPreviousChecks();
+    this.setSolveState("ready");
     if (this.solveTimer !== null) window.clearTimeout(this.solveTimer);
     this.solveTimer = window.setTimeout(() => {
       this.solveTimer = null;
@@ -740,12 +870,23 @@ class PipingWorkbenchApp {
     }, 220);
   }
 
-  private async resolveCurrentNetwork(preserveCamera: boolean): Promise<void> {
+  private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false): Promise<void> {
+    this.clearPreviousChecks();
+    this.setSolveState("solving");
     try {
       const res = await engine.evaluate(this.bundle.network);
       this.loadBundle(res.bundle, preserveCamera, res.solveMs);
+      if (showResults) this.showResults("stress");
     } catch (err) {
-      this.toast("fail", "Solve Failed", err instanceof Error ? err.message : String(err));
+      const message = err instanceof Error ? err.message : String(err);
+      this.viewer.setBundle(this.bundle, true, false);
+      this.renderInputGrids();
+      this.renderStatusCounts();
+      this.renderQuickSelectAndAddForm();
+      this.renderSelectedEditor(true);
+      this.syncTableSelection();
+      this.setSolveState("failed", message);
+      this.toast("fail", "Solve Failed", message);
     }
   }
 
@@ -875,10 +1016,10 @@ class PipingWorkbenchApp {
 
     try {
       const res = await engine.routeAndBuild(req);
-      this.closeModal("route-modal");
+      if (this.dockTool === "route") this.closeDockTool();
       this.selection = null;
       this.renderedEditorKey = "";
-      document.querySelectorAll("[data-example]").forEach((b) => b.classList.remove("active"));
+      this.updateExampleSelection();
       this.loadBundle(res.bundle, false, res.solveMs);
       this.toast(
         "ok",
@@ -987,11 +1128,10 @@ class PipingWorkbenchApp {
     `;
   }
 
-  // ── Command dialogs ───────────────────────────────────────────────
+  // ── Docked commands ───────────────────────────────────────────────
 
-  private openCommandDialog(command: NetworkCommand): void {
+  private openCommandTool(command: NetworkCommand): void {
     const network = this.bundle.network;
-    const dialog = byId<HTMLDialogElement>("command-dialog");
     const out = byId<HTMLElement>("command-result");
     const actions = byId<HTMLElement>("command-actions");
     const downloadButton = byId<HTMLButtonElement>("command-download");
@@ -1025,7 +1165,7 @@ class PipingWorkbenchApp {
       results.textContent = "Running solver…";
       try {
         const data = await engine.runNetworkCommand(network, readRequest());
-        if (!dialog.open || results.parentElement !== out) return;
+        if (results.parentElement !== out) return;
         const { download, updatedNetwork } = renderCommandResult(command, data, results);
         if (download) {
           downloadButton.textContent = download.label;
@@ -1039,11 +1179,11 @@ class PipingWorkbenchApp {
             runButton.disabled = true;
             try {
               const result = await engine.evaluateWireNetwork(updatedNetwork);
-              if (!dialog.open || results.parentElement !== out) return;
+              if (results.parentElement !== out) return;
               this.selection = null;
               this.renderedEditorKey = "";
+              if (this.dockTool === "command") this.closeDockTool();
               this.loadBundle(result.bundle, true, result.solveMs);
-              dialog.close();
               this.toast("ok", "Network Updated", "Applied the command’s returned network.");
             } catch (err) {
               clearActions();
@@ -1072,14 +1212,13 @@ class PipingWorkbenchApp {
       });
     }
     out.replaceChildren(...(hasInputs ? [form, results] : [results]));
-    if (!dialog.open) dialog.showModal();
+    this.openDockTool("command", COMMAND_TITLES[command]);
     if (!hasInputs || command === "solveModal" || command === "renderIsometricSvg") void run();
   }
 
   /** Water hammer: pick a valve to close or a pump to trip, then run the MOC transient. */
-  private openSurgeDialog(): void {
+  private openSurgeTool(): void {
     const network = this.bundle.network;
-    const dialog = byId<HTMLDialogElement>("command-dialog");
     const out = byId<HTMLElement>("command-result");
     byId<HTMLElement>("command-title").textContent = "Water Hammer (Method of Characteristics)";
     byId<HTMLElement>("command-actions").hidden = true;
@@ -1106,7 +1245,7 @@ class PipingWorkbenchApp {
     out.replaceChildren();
     if (!events.length) {
       out.innerHTML = `<p class="empty-hint">The network has no open valve or pump to start a transient.</p>`;
-      if (!dialog.open) dialog.showModal();
+      this.openDockTool("command", byId("command-title").textContent ?? "Analysis");
       return;
     }
     const form = document.createElement("form");
@@ -1206,13 +1345,12 @@ class PipingWorkbenchApp {
           results.innerHTML = `<p class="issue-row fail">${escapeHtml(message)}</p>`;
         });
     });
-    if (!dialog.open) dialog.showModal();
+    this.openDockTool("command", byId("command-title").textContent ?? "Analysis");
     form.requestSubmit();
   }
 
-  private openPipelineDialog(): void {
+  private openPipelineTool(): void {
     const network = this.bundle.network;
-    const dialog = byId<HTMLDialogElement>("command-dialog");
     const out = byId<HTMLElement>("command-result");
     byId<HTMLElement>("command-title").textContent = "Pipeline Code Check";
     byId<HTMLElement>("command-actions").hidden = true;
@@ -1270,7 +1408,7 @@ class PipingWorkbenchApp {
           results.innerHTML = `<p class="issue-row fail">${escapeHtml(message)}</p>`;
         });
     });
-    if (!dialog.open) dialog.showModal();
+    this.openDockTool("command", byId("command-title").textContent ?? "Analysis");
     form.requestSubmit();
   }
 
@@ -1422,6 +1560,11 @@ class PipingWorkbenchApp {
   // ── Bundle State & Rendering ──────────────────────────────────────
 
   private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number): void {
+    if (this.solveTimer !== null) {
+      window.clearTimeout(this.solveTimer);
+      this.solveTimer = null;
+    }
+    this.clearPreviousChecks();
     this.bundle = bundle;
 
     if (this.selection) {
@@ -1439,17 +1582,16 @@ class PipingWorkbenchApp {
     this.viewer.setSelection(this.selection);
     this.viewer.setBundle(bundle, preserveCamera);
 
-    const issues = collectIssues(bundle);
-    this.renderKpiStrip(issues);
-    this.renderLegend();
-    this.renderCertificates(issues);
-    this.renderIssues(issues);
-    this.renderSelectionOverview();
+    this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
+    this.renderCertificates();
+    this.renderInputGrids();
+    this.renderStressSummary();
     this.renderStressTables();
     this.renderHydraulicsTables();
     this.renderQuickSelectAndAddForm();
     this.renderSelectedEditor(preserveCamera);
     this.renderReport();
+    this.renderStatusCounts();
     this.syncTableSelection();
   }
 
@@ -1460,59 +1602,172 @@ class PipingWorkbenchApp {
     const tEl = byId<HTMLInputElement>("op-temp");
     const pEl = byId<HTMLInputElement>("op-press");
     const iEl = byId<HTMLInputElement>("op-install");
-    if (document.activeElement !== tEl && cond) tEl.value = String(cond.temperatureC);
-    if (document.activeElement !== pEl && cond) pEl.value = (cond.pressurePa / 1e5).toFixed(1);
+    if (document.activeElement !== tEl) tEl.value = cond ? String(cond.temperatureC) : "";
+    if (document.activeElement !== pEl) pEl.value = cond ? String(cond.pressurePa / 1e5) : "";
     if (document.activeElement !== iEl) iEl.value = String(net.installTemperatureC);
   }
 
-  private renderVerdict(issues: Issue[]): string {
-    const failures = issues.filter((issue) => issue.severity === "fail");
-    const warnings = issues.filter((issue) => issue.severity === "warn").length;
-    const passed = failures.length === 0;
-    const reason = passed
-      ? warnings ? `${warnings} warning${warnings === 1 ? "" : "s"}` : ""
-      : issueReason(failures[0]);
-    const more = failures.length > 1 ? ` (+${failures.length - 1} more)` : "";
-    return `<span class="verdict-line">
-      <strong class="verdict-badge ${passed ? "pass" : "fail"}">${passed ? "PASS" : "FAIL"}</strong>
-      ${reason ? `<span class="verdict-reason" title="${escapeHtml(reason + more)}">· ${escapeHtml(reason + more)}</span>` : ""}
-    </span>`;
+  private setSolveState(state: SolveState, problem?: string): void {
+    this.solveState = state;
+    this.solveError = problem;
+    const hasResults = state === "solved" || state === "preview";
+    const issues = hasResults ? collectIssues(this.bundle) : problem ? [
+      { severity: "fail", source: "Solve", message: problem } satisfies Issue,
+    ] : [];
+    const hasIssues = [...issues, ...this.inputIssues].some((issue) => issue.severity !== "info");
+    const label = {
+      loading: "Loading…", ready: "Ready to solve", solving: "Solving…",
+      solved: hasIssues ? "Issues" : "Solved", failed: "Issues", preview: "Static preview",
+    }[state];
+    const chip = byId<HTMLButtonElement>("solve-status");
+    chip.dataset.state = state === "solved" && hasIssues ? "failed" : state;
+    chip.disabled = state === "loading" || state === "solving" || state === "preview" || (state === "solved" && !hasIssues);
+    chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
+      : state === "solved" && hasIssues ? "Open issues" : "";
+    byId("solve-status-text").textContent = label;
+    byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
+    byId<HTMLButtonElement>("btn-export-md").disabled = !hasResults;
+    byId<HTMLButtonElement>("btn-export-json").disabled = !hasResults;
+    byId("result-data").hidden = !hasResults;
+    byId("results-unavailable").hidden = hasResults;
+    byId("results-unavailable").textContent = problem ? "Solve failed. See Issues for details." : "Solve the line to update results.";
+    byId("support-reactions").hidden = !hasResults;
+    this.viewer.setResultsAvailable(hasResults);
+    this.renderIssues(issues);
+    this.setMode(this.mode);
   }
 
-  private renderKpiStrip(issues: Issue[]): void {
-    const ev = this.bundle.evaluation;
-    const ratioPct = (ev.stress.maxRatio * 100).toFixed(1);
-    const ratioCol = stressRatioColor(ev.stress.maxRatio);
+  private runModelCheck(): void {
+    this.inputIssues = checkModelInputs(this.bundle.network);
+    const output = byId("model-check-results");
+    output.hidden = false;
+    const heading = document.createElement("h3");
+    heading.textContent = "Input check";
+    output.replaceChildren(heading);
+    if (this.inputIssues.length) {
+      output.append(...this.inputIssues.map((issue) => this.createIssueRow(issue)));
+    } else {
+      const message = document.createElement("p");
+      message.className = "issue-row info";
+      message.textContent = "Input check found no missing connections or invalid dimensions.";
+      output.append(message);
+    }
+    this.setSolveState(this.solveState, this.solveError);
+    this.switchTab("issues");
+  }
 
-    byId<HTMLElement>("kpi-strip").innerHTML = `
-      ${this.renderVerdict(issues)}
-      <span class="kpi-item"><span class="kpi-label">B31.3</span><span class="kpi-val" style="color:${ratioCol}">${ratioPct}%</span></span>
-      <span class="kpi-item"><span class="kpi-val">${ev.maxVelocityMS.toFixed(2)} m/s</span></span>
-      <span class="kpi-item"><span class="kpi-val">${fmtUsd(ev.estimatedCostUsd)}</span></span>
-    `;
+  private renderStatusCounts(): void {
+    const { nodes, edges, conditions } = this.bundle.network;
+    const supports = nodes.filter((node) => node.support.kind !== "free").length;
+    const bends = this.viewer.bendCount;
+    const label = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`;
+    byId("line-count").textContent = String(edges.length);
+    byId("support-count").textContent = String(supports);
+    byId("case-count").textContent = String(conditions.length);
+    byId("status-counts").innerHTML = [
+      label(edges.length, "run"), label(nodes.length, "point"), label(bends, "bend"), label(supports, "support"),
+    ].map((text) => `<span>${text}</span>`).join("");
+  }
+
+  private renderInputGrids(): void {
+    const { network } = this.bundle;
+    const nodes = new Map(network.nodes.map((node) => [node.id, node]));
+    const num = (value: number | undefined, digits = 2) => value?.toFixed(digits) ?? "—";
+    const numCell = (value: number | undefined) => `<td class="num">${num(value)}</td>`;
+    this.setGridRows("line-table", network.edges.map((edge) => {
+      const start = nodes.get(edge.from);
+      const end = nodes.get(edge.to);
+      const offsets = start && end ? end.position.map((value, i) => numCell(value - start.position[i])).join("")
+        : numCell(undefined).repeat(3);
+      const bend = edge.kind.kind === "pipe" ? edge.kind.bendRadiusM : undefined;
+      return `<tr class="clickable" data-select-edge="${edge.id}">
+        <td>${this.rowButton(`E${edge.id}`, edge.name ?? edge.kind.kind)}</td>
+        <td>N${edge.from}</td><td>N${edge.to}</td>${offsets}<td class="num">${edge.kind.dn}</td>
+        <td>${escapeHtml(edge.kind.schedule)}</td><td class="num">${bend ? num(bend * 1000, 0) : "—"}</td>
+        <td>${end ? escapeHtml(supportLabel(end.support)) : "—"}</td></tr>`;
+    }), 10, "No runs in this line.");
+    this.setGridRows("points-table", network.nodes.map((node) => `<tr class="clickable" data-select-node="${node.id}">
+      <td>${this.rowButton(`N${node.id}`)}</td><td>${escapeHtml(node.name ?? "—")}</td>
+      ${node.position.map(numCell).join("")}<td>${escapeHtml(supportLabel(node.support))}</td>
+      <td>${escapeHtml(formatLoadComponents(node.externalLoadKn).join(" · ") || "—")}</td></tr>`),
+    7, "No points in this line.");
+    const restraints = network.nodes.filter((node) => node.support.kind !== "free");
+    this.setGridRows("supports-table", restraints.map((node) => {
+      const s = node.support;
+      const clearance = "clearanceM" in s && s.clearanceM !== undefined ? s.clearanceM * 1000 : undefined;
+      return `<tr class="clickable" data-select-node="${node.id}"><td>${this.rowButton(`N${node.id}`)}</td>
+        <td>${escapeHtml(node.name ?? "—")}</td><td>${escapeHtml(supportLabel(s))}</td>
+        <td>${num(clearance)}</td><td>${num("friction" in s ? s.friction : undefined)}</td>
+        <td>${num(s.kind === "spring" ? s.rateKnM : undefined)}</td></tr>`;
+    }), 6, "No supports in this line.");
+    this.renderCases();
+  }
+
+  private renderCases(): void {
+    const { network, evaluation } = this.bundle;
+    const condition = network.conditions.find((item) => item.id === evaluation.stress.conditionId);
+    byId("governing-condition").textContent = condition && ["solved", "preview"].includes(this.solveState)
+      ? `Stress result · ${condition.name || condition.id}` : "";
+    this.setGridRows("cases-table", network.conditions.map((item, index) => `<tr><td>${escapeHtml(item.name || item.id)}
+      ${index === 0 ? '<span class="row-detail">(Primary)</span>' : ""}</td>
+      <td class="num">${item.temperatureC.toFixed(1)}</td><td class="num">${(item.pressurePa / 1e5).toFixed(2)}</td>
+      <td class="num">${item.cycles?.toLocaleString("en-US") ?? "—"}</td></tr>`), 4, "No operating conditions.");
+  }
+
+  private rowButton(identifier: string, detail?: string): string {
+    return `<button type="button" class="row-select"><strong>${escapeHtml(identifier)}</strong>${detail
+      ? `<span class="row-detail">${escapeHtml(detail)}</span>` : ""}</button>`;
+  }
+
+  private setGridRows(id: string, rows: string[], columns: number, empty: string): void {
+    byId<HTMLTableElement>(id).tBodies[0].innerHTML = rows.length ? rows.join("")
+      : `<tr><td colspan="${columns}" class="empty-hint">${escapeHtml(empty)}</td></tr>`;
+  }
+
+  private renderStressSummary(): void {
+    const { network, evaluation: { stress } } = this.bundle;
+    const edgeNames = new Map(network.edges.map((edge) => [edge.id, edge.name]));
+    const checks = [
+      { name: "Sustained (SL / Sh)", key: "sustainedRatio" },
+      { name: "Expansion (SE / SA)", key: "expansionRatio" },
+    ] as const;
+    const governing = checks.flatMap(({ name, key }) => {
+      const row = stress.elements.reduce<(typeof stress.elements)[number] | undefined>(
+        (max, el) => !max || el[key] > max[key] ? el : max, undefined);
+      return row ? [{ name, id: row.edgeId, ratio: row[key] }] : [];
+    });
+    const worstRun = stress.elements.reduce<(typeof stress.elements)[number] | undefined>(
+      (max, el) => !max || el.governingRatio > max.governingRatio ? el : max, undefined);
+    const worstCheck = worstRun && checks.filter(({ key }) => Math.abs(worstRun[key] - worstRun.governingRatio) < 1e-8)
+      .map(({ name }) => name).join(" and ");
+    const ratio = (value: number) => `${(value * 100).toFixed(1)}%`;
+    const run = (id: number) => edgeNames.get(id) ? `E${id} (${edgeNames.get(id)})` : `E${id}`;
+    const prefix = this.solveState === "preview" ? "Bundled results · "
+      : !stress.converged ? "Solver reported incomplete convergence · " : "";
+    const verdict = byId("stress-verdict");
+    const matchesWorst = worstRun && Math.abs(stress.maxRatio - worstRun.governingRatio) < 1e-8;
+    verdict.textContent = !worstRun ? `${prefix}No B31.3 stress ratios reported.`
+      : matchesWorst ? `${prefix}Worst B31.3 ratio is ${ratio(stress.maxRatio)} at ${run(worstRun.edgeId)}${worstCheck ? ` for ${worstCheck}` : ""}.`
+      : `${prefix}Worst reported B31.3 ratio is ${ratio(stress.maxRatio)}. Governing run was unavailable.`;
+    verdict.dataset.tone = stress.maxRatio > 1 ? "fail" : (!stress.converged ? "warn" : "neutral");
+    this.setGridRows("stress-summary", governing.map((item) => `<tr class="clickable" data-select-edge="${item.id}">
+      <td>${item.name}</td><td>${this.rowButton(`E${item.id}`, edgeNames.get(item.id) || undefined)}</td>
+      <td class="num"><span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(item.ratio)}"></span>${ratio(item.ratio)}</span></td></tr>`),
+    3, "No governing runs reported.");
   }
 
   private renderLegend(): void {
     const legendEl = byId<HTMLElement>("color-legend");
-    if (this.mode === "model") {
-      legendEl.innerHTML = `
-        <span class="legend-title">Model</span>
-        <span class="legend-items">
-          <span class="legend-item"><span class="swatch" style="background:#94a3b8"></span>Pipe</span>
-          <span class="legend-item"><span class="swatch" style="background:#2563eb"></span>Pump</span>
-          <span class="legend-item"><span class="swatch" style="background:#d97706"></span>Valve</span>
-          <span class="legend-item"><span class="swatch" style="background:#ef4444"></span>Anchor</span>
-        </span>
-      `;
-      return;
-    }
+    legendEl.hidden = this.mode === "model" || !["solved", "preview"].includes(this.solveState);
+    if (legendEl.hidden) return;
     if (this.mode === "stress") {
       legendEl.innerHTML = `
-        <span class="legend-title">B31.3</span>
+        <span class="legend-title">B31.3 utilization</span>
         <span class="legend-items">
           ${B313_STRESS_BANDS.map(
             (b) => `<span class="legend-item"><span class="swatch" style="background:${b.color}"></span>${b.label}</span>`,
           ).join("")}
+          <span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio</span>
         </span>
       `;
       return;
@@ -1544,9 +1799,8 @@ class PipingWorkbenchApp {
     `;
   }
 
-  private renderCertificates(issues: Issue[]): void {
+  private renderCertificates(): void {
     const { network, evaluation } = this.bundle;
-    byId<HTMLElement>("overall-verdict").innerHTML = this.renderVerdict(issues);
 
     const hc = evaluation.hydraulics.certificate;
     const sc = evaluation.stress.certificate;
@@ -1579,7 +1833,7 @@ class PipingWorkbenchApp {
           <span class="cert-tile-title">Hydraulics</span>
           <span class="cert-dot ${hydDot}"></span>
         </div>
-        <div class="cert-tile-main">${hc.certified ? "Certified" : "Unverified"}</div>
+        <div class="cert-tile-main">${hc.certified ? "Balance verified" : "Unverified"}</div>
         <div class="cert-tile-sub">Mass ${fmtSci(hc.maxMassResidual)} · E ${fmtSci(hc.maxEnergyResidual)}</div>
       </div>
 
@@ -1629,12 +1883,18 @@ class PipingWorkbenchApp {
   }
 
   private renderIssues(issues: Issue[]): void {
-    const card = byId<HTMLElement>("issues-card");
     const list = byId<HTMLElement>("issues-list");
     const openSections = new Map([...list.querySelectorAll("details")].map((section) => [section.dataset.severity, section.open]));
     list.replaceChildren();
-    card.hidden = issues.length === 0;
-    byId<HTMLElement>("issues-count").textContent = String(issues.length);
+    const count = byId("issues-count");
+    count.textContent = String(issues.length + this.inputIssues.length);
+    count.classList.toggle("has-issues", [...issues, ...this.inputIssues].some((issue) => issue.severity !== "info"));
+    if (!issues.length) {
+      const empty = document.createElement("p");
+      empty.className = "empty-hint";
+      empty.textContent = this.solveState === "solved" ? "The solver reported no issues." : "No solver issues to display.";
+      list.append(empty);
+    }
 
     for (const [severity, label] of [["fail", "Fail"], ["warn", "Warning"], ["info", "Info"]] as const) {
       const group = issues.filter((issue) => issue.severity === severity);
@@ -1646,92 +1906,27 @@ class PipingWorkbenchApp {
       const summary = document.createElement("summary");
       summary.textContent = `${label} (${group.length})`;
       section.append(summary);
-      for (const issue of group) {
-        const target = issueTarget(issue, this.bundle.network);
-        const row = target ? document.createElement("button") : document.createElement("div");
-        row.className = `issue-row ${severity}`;
-        row.textContent = issue.message;
-        if (row instanceof HTMLButtonElement && target) {
-          row.type = "button";
-          row.title = `${issue.source} · Focus ${target.kind} ${target.id}`;
-          row.addEventListener("click", () => {
-            this.handleSelect(target);
-            if (target.kind === "node") this.viewer.focusNode(target.id);
-            else if (target.kind === "edge") this.viewer.focusEdge(target.id);
-          });
-        } else row.title = issue.source;
-        section.append(row);
-      }
+      section.append(...group.map((issue) => this.createIssueRow(issue)));
       list.append(section);
     }
   }
 
-  private renderSelectionOverview(): void {
-    const card = byId<HTMLElement>("selection-card");
-    const sel = this.selection;
-    if (!sel) {
-      card.hidden = true;
-      return;
+  private createIssueRow(issue: Issue): HTMLElement {
+    const target = issueTarget(issue, this.bundle.network);
+    const row = target ? document.createElement("button") : document.createElement("div");
+    row.className = `issue-row ${issue.severity}`;
+    row.textContent = issue.message;
+    row.title = issue.source;
+    if (row instanceof HTMLButtonElement && target) {
+      row.type = "button";
+      row.title += ` · Focus ${target.kind} ${target.id}`;
+      row.addEventListener("click", () => {
+        this.handleSelect(target);
+        if (target.kind === "node") this.viewer.focusNode(target.id);
+        else if (target.kind === "edge") this.viewer.focusEdge(target.id);
+      });
     }
-
-    const { network, evaluation } = this.bundle;
-    const titleEl = byId<HTMLElement>("selection-title");
-    const bodyEl = byId<HTMLElement>("selection-summary");
-
-    if (sel.kind === "edge") {
-      const edge = network.edges.find((e) => e.id === sel.id);
-      if (!edge) {
-        card.hidden = true;
-        return;
-      }
-      const st = evaluation.stress.elements.find((e) => e.edgeId === edge.id);
-      const hy = evaluation.hydraulics.edges.find((e) => e.edgeId === edge.id);
-      titleEl.textContent = edge.name ? `${edge.name} (E${edge.id})` : `Edge E${edge.id}`;
-      bodyEl.innerHTML = `
-        <div class="kv-grid">
-          <div class="kv-item"><span>Type / Size</span><strong>${edge.kind.kind.toUpperCase()} · DN${edge.kind.dn} Sch ${edge.kind.schedule}</strong></div>
-          <div class="kv-item"><span>B31.3 Ratio</span><strong>${st ? `${(st.governingRatio * 100).toFixed(1)}%` : "—"}</strong></div>
-          <div class="kv-item"><span>Flow / Velocity</span><strong>${hy ? `${(hy.flowM3S * 3600).toFixed(1)} m³/h · ${hy.velocityMS.toFixed(2)} m/s` : "—"}</strong></div>
-          <div class="kv-item"><span>S<sub>L</sub> / S<sub>E</sub> (MPa)</span><strong>${st ? `${st.slMpa.toFixed(1)} / ${st.seMpa.toFixed(1)}` : "—"}</strong></div>
-        </div>
-      `;
-      card.hidden = false;
-      return;
-    }
-
-    if (sel.kind === "node") {
-      const node = network.nodes.find((n) => n.id === sel.id);
-      if (!node) {
-        card.hidden = true;
-        return;
-      }
-      const hy = evaluation.hydraulics.nodes.find((n) => n.nodeId === node.id);
-      titleEl.textContent = node.name ? `${node.name} (N${node.id})` : `Node N${node.id}`;
-      bodyEl.innerHTML = `
-        <div class="kv-grid">
-          <div class="kv-item"><span>Coords (m)</span><strong>${node.position.map((v) => v.toFixed(2)).join(", ")}</strong></div>
-          <div class="kv-item"><span>Support</span><strong>${escapeHtml(supportLabel(node.support))}</strong></div>
-          <div class="kv-item"><span>Total Head</span><strong>${hy ? `${hy.totalHeadM.toFixed(2)} m` : "—"}</strong></div>
-          <div class="kv-item"><span>Pressure</span><strong>${hy ? `${(hy.pressurePa / 1e5).toFixed(2)} bar g` : "—"}</strong></div>
-        </div>
-      `;
-      card.hidden = false;
-      return;
-    }
-
-    const obs = network.obstacles.find((o) => o.id === sel.id);
-    if (!obs) {
-      card.hidden = true;
-      return;
-    }
-    titleEl.textContent = obs.name;
-    bodyEl.innerHTML = `
-      <div class="kv-grid">
-        <div class="kv-item"><span>Min [X,Y,Z]</span><strong>${obs.min.map((v) => v.toFixed(2)).join(", ")}</strong></div>
-        <div class="kv-item"><span>Max [X,Y,Z]</span><strong>${obs.max.map((v) => v.toFixed(2)).join(", ")}</strong></div>
-      </div>
-    `;
-    card.hidden = false;
+    return row;
   }
 
   private renderStressTables(): void {
@@ -1750,23 +1945,17 @@ class PipingWorkbenchApp {
         const col = stressRatioColor(el.governingRatio);
         return `
           <tr class="clickable" data-select-edge="${el.edgeId}">
-            <td class="cell-name" title="${escapeHtml(label)}">${escapeHtml(label)}</td>
+            <td>${this.rowButton(`E${el.edgeId}`, label)}</td>
             <td class="num">${el.slMpa.toFixed(1)}</td>
             <td class="num">${el.seMpa.toFixed(1)}</td>
             <td class="num">${el.saMpa.toFixed(0)}</td>
             <td class="num">${el.flexibilityFactorK.toFixed(2)}</td>
-            <td class="num" style="color:${col};font-weight:650">${(el.governingRatio * 100).toFixed(1)}%</td>
-            <td class="center"><span class="table-status ${el.pass ? "ok" : "fail"}" role="img" aria-label="${el.pass ? "Pass" : "Fail"}">${el.pass ? "✓" : "✗"}</span></td>
+            <td class="num"><span class="ratio-value"><span class="swatch" style="background:${col}"></span>${(el.governingRatio * 100).toFixed(1)}%</span></td>
+            <td class="center">${el.pressureThicknessOk ? "—" : "Thickness flagged"}</td>
           </tr>`;
       })
       .join("");
 
-    stressBody.querySelectorAll<HTMLTableRowElement>("tr[data-select-edge]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const id = Number(row.dataset.selectEdge);
-        if (Number.isFinite(id)) this.handleSelect({ kind: "edge", id });
-      });
-    });
 
     const rxns = evaluation.stress.reactions;
     byId<HTMLElement>("reactions-meta").textContent = `${rxns.length} restrained`;
@@ -1781,7 +1970,7 @@ class PipingWorkbenchApp {
               const sup = node ? supportLabel(node.support) : "—";
               return `
                 <tr class="clickable" data-select-node="${rx.nodeId}">
-                  <td class="cell-name" title="${escapeHtml(name)}">${escapeHtml(name)}</td>
+                  <td>${this.rowButton(`N${rx.nodeId}`, name)}</td>
                   <td>${escapeHtml(sup)}</td>
                   <td class="num">${rx.susForceKn[2].toFixed(2)}</td>
                   <td class="num">${vec3Norm(rx.opeForceKn).toFixed(2)}</td>
@@ -1790,12 +1979,6 @@ class PipingWorkbenchApp {
             })
             .join("");
 
-    rxnBody.querySelectorAll<HTMLTableRowElement>("tr[data-select-node]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const id = Number(row.dataset.selectNode);
-        if (Number.isFinite(id)) this.handleSelect({ kind: "node", id });
-      });
-    });
   }
 
   private renderHydraulicsTables(): void {
@@ -1816,7 +1999,7 @@ class PipingWorkbenchApp {
         const z = nh.elevationM ?? node?.position[2] ?? 0;
         return `
           <tr class="clickable" data-select-node="${nh.nodeId}">
-            <td class="cell-name" title="${escapeHtml(name)}">${escapeHtml(name)}</td>
+            <td>${this.rowButton(`N${nh.nodeId}`, name)}</td>
             <td>${escapeHtml(kind)}</td>
             <td class="num">${nh.totalHeadM.toFixed(2)}</td>
             <td class="num">${(nh.pressurePa / 1e5).toFixed(2)}</td>
@@ -1824,12 +2007,6 @@ class PipingWorkbenchApp {
           </tr>`;
       })
       .join("");
-    nodesBody.querySelectorAll<HTMLTableRowElement>("tr[data-select-node]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const id = Number(row.dataset.selectNode);
-        if (Number.isFinite(id)) this.handleSelect({ kind: "node", id });
-      });
-    });
 
     const edgesBody = byId<HTMLTableElement>("hydraulics-edges-table").tBodies[0];
     edgesBody.innerHTML = hyd.edges
@@ -1839,7 +2016,7 @@ class PipingWorkbenchApp {
         const dn = edge ? edge.kind.dn : 0;
         return `
           <tr class="clickable" data-select-edge="${eh.edgeId}">
-            <td class="cell-name" title="${escapeHtml(name)}">${escapeHtml(name)}</td>
+            <td>${this.rowButton(`E${eh.edgeId}`, name)}</td>
             <td class="num">${dn || "—"}</td>
             <td class="num">${(eh.flowM3S * 3600).toFixed(1)}</td>
             <td class="num">${eh.velocityMS.toFixed(2)}</td>
@@ -1847,12 +2024,6 @@ class PipingWorkbenchApp {
           </tr>`;
       })
       .join("");
-    edgesBody.querySelectorAll<HTMLTableRowElement>("tr[data-select-edge]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const id = Number(row.dataset.selectEdge);
-        if (Number.isFinite(id)) this.handleSelect({ kind: "edge", id });
-      });
-    });
 
     const pumpsBody = byId<HTMLTableElement>("hydraulics-pumps-table").tBodies[0];
     pumpsBody.innerHTML =
@@ -1862,7 +2033,7 @@ class PipingWorkbenchApp {
             .map(
               (p) => `
                 <tr class="clickable" data-select-edge="${p.edgeId}">
-                  <td class="cell-name">${escapeHtml(p.name ?? `Pump #${p.edgeId}`)}</td>
+                  <td>${this.rowButton(`E${p.edgeId}`, p.name ?? "Pump")}</td>
                   <td class="num">${p.headGainM.toFixed(2)}</td>
                   <td class="num">${p.npshAvailableM.toFixed(2)}</td>
                   <td class="num">${p.npshRequiredM.toFixed(2)}</td>
@@ -1872,12 +2043,6 @@ class PipingWorkbenchApp {
                 </tr>`,
             )
             .join("");
-    pumpsBody.querySelectorAll<HTMLTableRowElement>("tr[data-select-edge]").forEach((row) => {
-      row.addEventListener("click", () => {
-        const id = Number(row.dataset.selectEdge);
-        if (Number.isFinite(id)) this.handleSelect({ kind: "edge", id });
-      });
-    });
   }
 
   private renderQuickSelectAndAddForm(): void {
@@ -1929,8 +2094,8 @@ class PipingWorkbenchApp {
     const bodyEl = byId<HTMLElement>("editor-body");
 
     if (!sel) {
-      titleEl.textContent = "Selection Editor";
-      bodyEl.innerHTML = `<p class="empty-hint">Click any pipe, node, or obstacle in 3D (or choose above) to edit it live.</p>`;
+      titleEl.textContent = "Selection";
+      bodyEl.innerHTML = `<p class="empty-hint">Select a run or point to inspect and edit its properties.</p>`;
       return;
     }
 
@@ -1986,7 +2151,7 @@ class PipingWorkbenchApp {
             <option value="-1,0,0">Side -X</option>
             <option value="0,0,1">Side +Z</option>
           </select>
-          <button type="button" class="btn btn-xs tb-btn-accent" id="btn-ed-add-loop">Add U-Loop</button>
+          <button type="button" class="btn btn-xs" id="btn-ed-add-loop">Add U-Loop</button>
         </div>
       `;
     } else if (edge.kind.kind === "valve") {
@@ -2020,7 +2185,7 @@ class PipingWorkbenchApp {
       </div>
       ${specificHtml}
       <div class="row-actions">
-        <button type="button" class="btn btn-xs btn-danger" id="btn-ed-del-edge" ${net.edges.length <= 1 ? "disabled" : ""}>Delete Edge</button>
+        <button type="button" class="btn btn-xs btn-danger" id="btn-ed-del-edge" ${net.edges.length <= 1 ? "disabled" : ""}>Delete run</button>
       </div>
     `;
 
@@ -2285,24 +2450,43 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("report-preview").innerHTML = renderMarkdownLite(md);
   }
 
-  private handleSelect(target: SelectionTarget): void {
+  private handleSelect(target: SelectionTarget, reveal = false): void {
     this.selection = target;
     this.viewer.setSelection(target);
-    this.renderSelectionOverview();
-    this.renderQuickSelectAndAddForm();
+    byId<HTMLSelectElement>("quick-select").value = target ? `${target.kind}:${target.id}` : "";
     this.renderSelectedEditor(false);
     this.syncTableSelection();
+    if (reveal) this.revealLineSelection();
+  }
+
+  private revealLineSelection(): void {
+    const selection = this.selection;
+    if (this.inspectorCollapsed || this.dockTab !== "line" || !selection || selection.kind === "obstacle") return;
+    this.switchLineGrid(selection.kind === "node" ? "points" : "runs");
+    byId("tab-line").querySelector(`tr[data-select-${selection.kind}="${selection.id}"]`)
+      ?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
+
+  private selectTableRow(row: HTMLTableRowElement): void {
+    if (row.dataset.selectEdge !== undefined) this.handleSelect({ kind: "edge", id: Number(row.dataset.selectEdge) });
+    else if (row.dataset.selectNode !== undefined) this.handleSelect({ kind: "node", id: Number(row.dataset.selectNode) });
   }
 
   private syncTableSelection(): void {
-    document.querySelectorAll<HTMLTableRowElement>(".data-table tbody tr").forEach((row) => {
-      const sel = this.selection;
-      const isEdge =
-        sel?.kind === "edge" && Number(row.dataset.selectEdge) === sel.id;
-      const isNode =
-        sel?.kind === "node" && Number(row.dataset.selectNode) === sel.id;
-      row.classList.toggle("selected", isEdge || isNode);
-    });
+    const sel = this.selection;
+    for (const row of document.querySelectorAll<HTMLTableRowElement>("tr.clickable")) {
+      const selected = (sel?.kind === "edge" && Number(row.dataset.selectEdge) === sel.id) ||
+        (sel?.kind === "node" && Number(row.dataset.selectNode) === sel.id);
+      row.classList.toggle("selected", selected);
+      row.querySelector(".row-select")?.setAttribute("aria-pressed", String(selected));
+    }
+    const status = byId("status-selection");
+    const item = sel?.kind === "edge" ? this.bundle.network.edges.find((edge) => edge.id === sel.id)
+      : sel?.kind === "node" ? this.bundle.network.nodes.find((node) => node.id === sel.id)
+      : this.bundle.network.obstacles.find((obs) => obs.id === sel?.id);
+    const id = sel?.kind === "edge" ? `Run E${sel.id}` : sel?.kind === "node" ? `Point N${sel.id}` : sel?.id;
+    status.textContent = id ? `${id}${item?.name ? ` · ${item.name}` : ""}` : "No selection";
+    status.title = status.textContent;
   }
 
   private exportMarkdown(): void {

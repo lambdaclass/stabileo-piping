@@ -382,6 +382,7 @@ export class PipingViewer3D {
   private pickables: THREE.Object3D[] = [];
 
   private bundle: PipingBundle | null = null;
+  private resultsAvailable = true;
   private lookup: BundleLookup | null = null;
   private colorMode: ViewColorMode = "stress";
   private selection: SelectionTarget = null;
@@ -553,8 +554,9 @@ export class PipingViewer3D {
     this.animate();
   }
 
-  public setBundle(bundle: PipingBundle, preserveCamera = false): void {
+  public setBundle(bundle: PipingBundle, preserveCamera = false, resultsAvailable = true): void {
     this.bundle = bundle;
+    this.resultsAvailable = resultsAvailable;
     this.lookup = this.buildLookup(bundle);
     this.headRange = this.computeHeadRange(bundle);
     this.computeBounds(bundle);
@@ -569,6 +571,11 @@ export class PipingViewer3D {
       this.updateCameraClipAndLimits();
     }
     this.applySelectionHighlight();
+  }
+
+  public setResultsAvailable(available: boolean): void {
+    this.resultsAvailable = available;
+    if (!available) this.hideTooltip();
   }
 
   public setColorMode(mode: ViewColorMode): void {
@@ -680,26 +687,29 @@ export class PipingViewer3D {
     const nodes = new Map<number, PipingNode>(bundle.network.nodes.map((n) => [n.id, n]));
     const edges = new Map<number, PipingEdge>(bundle.network.edges.map((e) => [e.id, e]));
     const obstacles = new Map<string, ObstacleBox>(bundle.network.obstacles.map((o) => [o.id, o]));
+    const hydraulics = this.resultsAvailable ? bundle.evaluation.hydraulics : undefined;
+    const stresses = this.resultsAvailable ? bundle.evaluation.stress : undefined;
     const hydNodes = new Map<number, NodeHydraulicResult>(
-      bundle.evaluation.hydraulics.nodes.map((n) => [n.nodeId, n]),
+      hydraulics?.nodes.map((n) => [n.nodeId, n]),
     );
     const hydEdges = new Map<number, EdgeHydraulicResult>(
-      bundle.evaluation.hydraulics.edges.map((e) => [e.edgeId, e]),
+      hydraulics?.edges.map((e) => [e.edgeId, e]),
     );
     const pumps = new Map<number, PumpNpshResult>(
-      bundle.evaluation.hydraulics.pumps.map((p) => [p.edgeId, p]),
+      hydraulics?.pumps.map((p) => [p.edgeId, p]),
     );
     const stress = new Map<number, ElementStressResult>(
-      bundle.evaluation.stress.elements.map((s) => [s.edgeId, s]),
+      stresses?.elements.map((s) => [s.edgeId, s]),
     );
     const reactions = new Map<number, SupportReactionResult>(
-      bundle.evaluation.stress.reactions.map((r) => [r.nodeId, r]),
+      stresses?.reactions.map((r) => [r.nodeId, r]),
     );
 
     const collidingEdgeIds = new Set<number>();
     const collidingObstacleIds = new Set<string>();
 
-    for (const [edgeId, desc] of bundle.evaluation.clearance.collidingEdges) {
+    const collisions = this.resultsAvailable ? bundle.evaluation.clearance.collidingEdges : [];
+    for (const [edgeId, desc] of collisions) {
       collidingEdgeIds.add(edgeId);
       const descLower = desc.toLowerCase();
       for (const obs of bundle.network.obstacles) {
@@ -2490,9 +2500,9 @@ export class PipingViewer3D {
     if (target.kind === "edge") {
       const edge = this.lookup.edges.get(target.id);
       if (!edge) return;
-      const hEdge = this.lookup.hydEdges.get(edge.id);
-      const sEdge = this.lookup.stress.get(edge.id);
-      const pump = this.lookup.pumps.get(edge.id);
+      const hEdge = this.resultsAvailable ? this.lookup.hydEdges.get(edge.id) : undefined;
+      const sEdge = this.resultsAvailable ? this.lookup.stress.get(edge.id) : undefined;
+      const pump = this.resultsAvailable ? this.lookup.pumps.get(edge.id) : undefined;
       const hA = this.lookup.hydNodes.get(edge.from)?.totalHeadM ?? this.headRange[0];
       const hB = this.lookup.hydNodes.get(edge.to)?.totalHeadM ?? this.headRange[0];
       const midHead = (hA + hB) * 0.5;
@@ -2515,7 +2525,7 @@ export class PipingViewer3D {
         ]);
         rows.push([
           "Stress Ratio",
-          `${(sEdge.governingRatio * 100).toFixed(1)}% (${sEdge.pass ? "PASS" : "FAIL"})`,
+          `${(sEdge.governingRatio * 100).toFixed(1)}%`,
         ]);
       }
       if (pump) {
@@ -2524,14 +2534,14 @@ export class PipingViewer3D {
           `${pump.npshAvailableM.toFixed(2)} / ${pump.npshRequiredM.toFixed(2)} m (margin ${pump.marginM.toFixed(2)} m)`,
         ]);
       }
-      if (this.lookup.collidingEdgeIds.has(edge.id)) {
+      if (this.resultsAvailable && this.lookup.collidingEdgeIds.has(edge.id)) {
         rows.push(["Clearance", "COLLISION DETECTED"]);
       }
     } else if (target.kind === "node") {
       const node = this.lookup.nodes.get(target.id);
       if (!node) return;
-      const hNode = this.lookup.hydNodes.get(node.id);
-      const rx = this.lookup.reactions.get(node.id);
+      const hNode = this.resultsAvailable ? this.lookup.hydNodes.get(node.id) : undefined;
+      const rx = this.resultsAvailable ? this.lookup.reactions.get(node.id) : undefined;
 
       title = `${node.name ?? `Node #${node.id}`} (#${node.id})`;
       rows.push([
@@ -2559,7 +2569,7 @@ export class PipingViewer3D {
       rows.push(["Y range", `${obs.min[1].toFixed(2)} .. ${obs.max[1].toFixed(2)} m`]);
       rows.push(["Z range", `${obs.min[2].toFixed(2)} .. ${obs.max[2].toFixed(2)} m`]);
       rows.push(["Margin", `${(obs.marginM ?? 0).toFixed(2)} m`]);
-      if (this.lookup.collidingObstacleIds.has(obs.id)) {
+      if (this.resultsAvailable && this.lookup.collidingObstacleIds.has(obs.id)) {
         rows.push(["Status", "COLLISION DETECTED"]);
       }
     }

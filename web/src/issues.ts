@@ -1,9 +1,6 @@
 import type { Issue, PipingBundle, PipingNetwork, SelectionTarget } from "./types.ts";
 
 const pumpWarning = /API 610 check failed for pump ['"](.+?)['"]\s*\(ratio\s+([\d.eE+-]+)/i;
-// Structured issues from the Rust evaluation: "pump 'PUMP_A' fails API 610 nozzle loads (ratio 200.870, ...)".
-const pumpIssue = /pump ['"](.+?)['"] fails API 610 nozzle loads\s*\(ratio\s+([\d.eE+-]+)/i;
-
 export function collectIssues({ evaluation, importWarnings }: PipingBundle): Issue[] {
   const issues = [...(evaluation.issues ?? legacyIssues(evaluation))];
   if (!evaluation.feasible && !issues.some((issue) => issue.severity === "fail")) {
@@ -41,10 +38,42 @@ function legacyIssues({ violations, stress, hydraulics }: PipingBundle["evaluati
   return issues;
 }
 
-export function issueReason({ message }: Issue): string {
-  const pump = message.match(pumpWarning) ?? message.match(pumpIssue);
-  if (pump) return `API 610 ${pump[1]} ×${Number(pump[2]).toFixed(1)}`;
-  return message;
+export function checkModelInputs(network: PipingNetwork): Issue[] {
+  const issues: Issue[] = [];
+  const warn = (message: string, target: Pick<Issue, "nodeId" | "edgeId"> = {}) => {
+    issues.push({ severity: "warn", source: "Input check", message, ...target });
+  };
+  const points = new Map(network.nodes.map((node) => [node.id, node]));
+  const connected = new Set<number>();
+  const edgeIds = new Set<number>();
+  if (points.size !== network.nodes.length) warn("Some point numbers are duplicated.");
+  if (!network.edges.length) warn("The line has no runs.");
+  if (!network.conditions.length) warn("The line has no operating conditions.");
+  for (const edge of network.edges) {
+    const from = points.get(edge.from);
+    const to = points.get(edge.to);
+    const target = { edgeId: edge.id };
+    if (edgeIds.has(edge.id)) warn(`Run E${edge.id} is duplicated.`, target);
+    edgeIds.add(edge.id);
+    if (!from || !to) {
+      warn(`Run E${edge.id} references a missing point.`, target);
+    } else {
+      connected.add(from.id);
+      connected.add(to.id);
+      if (from.position.every((value, axis) => value === to.position[axis])) {
+        warn(`Run E${edge.id} has zero length.`, target);
+      }
+    }
+    if (!Number.isFinite(edge.kind.dn) || edge.kind.dn <= 0) warn(`Run E${edge.id} has an invalid DN.`, target);
+    if (!Object.hasOwn(network.materials, edge.material)) warn(`Run E${edge.id} references a missing material.`, target);
+  }
+  for (const node of network.nodes) {
+    if (!connected.has(node.id)) warn(`Point N${node.id} is disconnected.`, { nodeId: node.id });
+  }
+  for (const obstacle of network.obstacles) {
+    if (obstacle.min.some((min, axis) => min >= obstacle.max[axis])) warn(`Obstacle ${obstacle.name} has invalid bounds.`);
+  }
+  return issues;
 }
 
 export function issueTarget(issue: Issue, network: PipingNetwork): SelectionTarget {
