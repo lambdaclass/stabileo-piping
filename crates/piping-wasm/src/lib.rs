@@ -65,6 +65,17 @@ pub fn execute_command_json(raw_json: &str) -> String {
     execute_json(raw_json)
 }
 
+/// Run the flange design command from a JSON object with input and optional network/location.
+#[wasm_bindgen]
+pub fn check_flange_design_json(request_json: &str) -> String {
+    let mut request: serde_json::Map<String, Value> = match serde_json::from_str(request_json) {
+        Ok(request) => request,
+        Err(err) => return err_response(format!("Invalid flange design request: {err}"), None),
+    };
+    request.insert("command".into(), json!("checkFlangeDesign"));
+    execute_json(&Value::Object(request).to_string())
+}
+
 /// Load a built-in example network (`"pump-to-vessel"` or `"loop-network"`), run coupled
 /// hydraulic + ASME B31.3 stress + clearance evaluation, and render the Markdown report.
 #[wasm_bindgen]

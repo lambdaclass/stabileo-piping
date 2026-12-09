@@ -9,6 +9,7 @@ declare module "*piping_wasm.js" {
   export function version(): string;
   export function describe_tools_json(): string;
   export function execute_command_json(raw_json: string): string;
+  export function check_flange_design_json(request_json: string): string;
   export function load_example_bundle_json(name: string): string;
   export function evaluate_network_json(network_json: string, constraints_json: string): string;
   export function import_text_and_solve_json(content: string): string;

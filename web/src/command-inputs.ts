@@ -37,13 +37,13 @@ export function commandInputs(
 ): () => CommandRequest {
   const fields = document.createElement("div");
   fields.className = "command-input-fields";
-  const add = (label: string, control: HTMLElement, wide = false) => {
+  const add = (label: string, control: HTMLElement, wide = false, container = fields) => {
     const wrapper = document.createElement("label");
     wrapper.className = wide ? "field wide-field" : "field";
     const caption = document.createElement("span");
     caption.textContent = label;
     wrapper.append(caption, control);
-    fields.append(wrapper);
+    container.append(wrapper);
     if (!fields.parentElement) form.prepend(fields);
   };
   const note = (text: string) => {
@@ -52,14 +52,14 @@ export function commandInputs(
     paragraph.textContent = text;
     form.append(paragraph);
   };
-  const number = (label: string, value: number, min?: number, step = "any") => {
+  const number = (label: string, value: number | undefined, min?: number, step = "any", container = fields) => {
     const input = document.createElement("input");
     input.type = "number";
-    input.value = String(value);
+    if (value !== undefined) input.value = String(value);
     if (min !== undefined) input.min = String(min);
     input.step = step;
     input.required = true;
-    add(label, input);
+    add(label, input, false, container);
     return input;
   };
   const select = (label: string, options: Choice[], initial?: string) => {
@@ -234,6 +234,129 @@ export function commandInputs(
       const wind = number("Crosswind speed (m/s)", 2, 0);
       const touch = number("Touch temperature limit (°C)", 60);
       return () => ({ command, options: { ambientTemperatureC: ambient.valueAsNumber, windSpeedMS: wind.valueAsNumber, maxTouchTemperatureC: touch.valueAsNumber } });
+    }
+    case "checkFlangeDesign": {
+      const cuts: Choice[] = network.edges.flatMap((edge): Choice[] => [edge.from, edge.to].map((id) =>
+        [`${edge.id}:${id}`, `${edge.name || `Edge #${edge.id}`} · node #${id}`]));
+      const cut = select("Piping load source", [["", "Design pressure only"], ...cuts]);
+      const flangeType = select("Flange type", [["looseHub", "Loose hub (slip-on)"], ["integralWeldNeck", "Integral weld neck"]]);
+      const pressure = number("Design pressure (MPa g)", 3.10264, 0);
+      // Initial slip-on dimensions from PTB-4-2013 E4.16.2 (B16.5 Class 300 NPS 20;
+      // drilling and flange dimensions in ASME B16.5-2013 Tables II-10 and II-11).
+      const outside = number("Flange OD A (mm)", 774.7, 0.01);
+      const bore = number("Flange bore B (mm)", 513.08, 0.01);
+      const circle = number("Bolt circle C (mm)", 685.8, 0.01);
+      const thickness = number("Net flange thickness t (mm)", 61.976, 0.01);
+      const small = number("Small hub wall g₀ (mm)", 37.084, 0.01);
+      const large = number("Large hub wall g₁ (mm)", 37.084, 0.01);
+      const length = number("Hub length h (mm)", 31.75, 0.01);
+      const count = number("Bolt count", 24, 2, "1");
+      const diameter = number("Bolt diameter (mm)", 31.75, 0.01);
+      const hole = number("Bolt hole diameter (mm)", 34.925, 0.01);
+      const root = number("Root area per bolt (mm²)", 599.35, 0.01);
+      const spacing = document.createElement("input");
+      spacing.type = "checkbox";
+      add("Check bolt spacing", spacing);
+
+      const contactId = number("Gasket contact ID (mm)", 530.225, 0.01);
+      const contactOd = number("Gasket contact OD (mm)", 581.025, 0.01);
+      const basis = select("Gasket table convention", [["usCustomary", "US customary"], ["si", "SI"]]);
+      const gasketType = select("Gasket factors", [
+        ["custom", "Enter m and y"],
+        ["flatJacketedIronOrSoftSteel", "Flat jacketed iron / soft steel"],
+        ["spiralWoundCarbonSteelMineralFiber", "Spiral wound carbon steel / mineral fiber"],
+        ["spiralWoundStainlessOrNickelAlloyMineralFiber", "Spiral wound stainless / nickel alloy / mineral fiber"],
+      ]);
+      const m = number("Gasket factor m", 2, 0);
+      const y = number("Gasket seating factor y (MPa)", 17.2369, 0);
+      const facing = select("Gasket facing", [["flat", "Flat"], ["nubbinColumnIi", "Nubbin, column II"], ["basicWidth", "Enter basic width b₀"]]);
+      const facingWidth = number("Nubbin width or b₀ (mm)", undefined, 0.01);
+      const updateGasketFields = () => {
+        for (const control of [m, y]) {
+          control.disabled = gasketType.value !== "custom";
+          control.parentElement!.hidden = control.disabled;
+        }
+        facingWidth.disabled = facing.value === "flat";
+        facingWidth.parentElement!.hidden = facingWidth.disabled;
+      };
+      updateGasketFields();
+      gasketType.onchange = updateGasketFields;
+      facing.onchange = updateGasketFields;
+
+      const allowables = (state: string, sf: number, sn: number, modulus: number) => {
+        const flange = number(`${state} flange allowable (MPa)`, sf, 0.01);
+        const neck = number(`${state} neck allowable (MPa)`, sn, 0.01);
+        // SA-193 B7 ≤64 mm through 375 °C, ASME BPVC II-D Metric (2015), Table 3 line 31.
+        const bolt = number(`${state} bolt allowable (MPa)`, 172, 0.01);
+        const e = number(`${state} flange modulus (MPa)`, modulus, 0.01);
+        return () => ({ flangeMpa: flange.valueAsNumber, neckMpa: neck.valueAsNumber,
+          boltMpa: bolt.valueAsNumber, modulusMpa: e.valueAsNumber });
+      };
+      const operating = allowables("Operating", 122.73, 129.62, 179264);
+      const seating = allowables("Seating", 137.90, 137.90, 202706);
+      note("Initial geometry uses the PTB-4 E4.16.2 slip-on example. Enter your own net dimensions and allowables at the governing operating and seating temperatures.");
+
+      const usePcc = document.createElement("input");
+      usePcc.type = "checkbox";
+      add("Check PCC-1 assembly", usePcc);
+      const pcc = document.createElement("fieldset");
+      pcc.hidden = pcc.disabled = true;
+      const pccFields = document.createElement("div");
+      pccFields.className = "command-input-fields";
+      pcc.append(pccFields);
+      form.append(pcc);
+      usePcc.onchange = () => { pcc.hidden = pcc.disabled = !usePcc.checked; };
+      const pccNumber = (label: string, min: number, value?: number, optional = false) => {
+        const control = number(label, value, min, "any", pccFields);
+        control.required = !optional;
+        return control;
+      };
+      const pccArea = pccNumber("Full sealing area (mm²)", 0.01);
+      const pccId = pccNumber("Gasket pressure ID (mm)", 0.01);
+      const pccTarget = pccNumber("Target gasket stress (MPa)", 0.01);
+      const pccSeat = pccNumber("Min. gasket seating stress (MPa)", 0);
+      const pccOpe = pccNumber("Min. operating gasket stress (MPa)", 0);
+      const pccMax = pccNumber("Max. gasket stress (MPa)", 0.01);
+      const gasketRotation = pccNumber("Max. gasket rotation (°)", 0.001);
+      const boltMin = pccNumber("Min. bolt stress (MPa)", 0);
+      const boltMax = pccNumber("Max. bolt stress (MPa)", 0.01);
+      const flangeLimit = pccNumber("Flange limit as bolt stress (MPa)", 0.01);
+      const flangeRotation = pccNumber("Sum of rotations at flange limit (°)", 0.001);
+      const retained = pccNumber("Retained gasket load fraction", 0.001, 0.7);
+      retained.max = "1";
+      const nut = pccNumber("Nut factor (optional)", 0.001, undefined, true);
+      const candidate = pccNumber("Override assembly stress (MPa, optional)", 0, undefined, true);
+      const assemblyYield = pccNumber("Flange yield at assembly (MPa, optional)", 0.01, undefined, true);
+      const operatingYield = pccNumber("Flange yield in operation (MPa, optional)", 0.01, undefined, true);
+
+      return () => {
+        if (usePcc.checked && Boolean(assemblyYield.value) !== Boolean(operatingYield.value)) {
+          throw new Error("Enter both flange yield stresses to evaluate the operating yield reduction.");
+        }
+        const [edgeId, nodeId] = cut.value.split(":").map(Number);
+        return { command, location: cut.value ? { edgeId, nodeId } : undefined, input: {
+          designPressureMpa: pressure.valueAsNumber,
+          geometry: { flangeType: flangeType.value, outsideDiameterMm: outside.valueAsNumber,
+            boreMm: bore.valueAsNumber, boltCircleMm: circle.valueAsNumber, thicknessMm: thickness.valueAsNumber,
+            hubSmallMm: small.valueAsNumber, hubLargeMm: large.valueAsNumber, hubLengthMm: length.valueAsNumber },
+          bolts: { count: count.valueAsNumber, diameterMm: diameter.valueAsNumber, holeDiameterMm: hole.valueAsNumber,
+            rootAreaPerBoltMm2: root.valueAsNumber, checkSpacing: spacing.checked },
+          gasket: { contactIdMm: contactId.valueAsNumber, contactOdMm: contactOd.valueAsNumber, tableBasis: basis.value,
+            factors: { kind: gasketType.value, ...(gasketType.value === "custom" ? { m: m.valueAsNumber, yMpa: y.valueAsNumber } : {}) },
+            facing: { kind: facing.value, nubbinWidthMm: facing.value === "nubbinColumnIi" ? facingWidth.valueAsNumber : undefined,
+              basicWidthMm: facing.value === "basicWidth" ? facingWidth.valueAsNumber : undefined } },
+          operating: operating(), seating: seating(),
+          pcc1: usePcc.checked ? {
+            gasketAreaMm2: pccArea.valueAsNumber, gasketIdMm: pccId.valueAsNumber, gasketTargetMpa: pccTarget.valueAsNumber,
+            gasketMinSeatingMpa: pccSeat.valueAsNumber, gasketMinOperatingMpa: pccOpe.valueAsNumber, gasketMaxMpa: pccMax.valueAsNumber,
+            gasketMaxRotationDeg: gasketRotation.valueAsNumber, boltMinMpa: boltMin.valueAsNumber, boltMaxMpa: boltMax.valueAsNumber,
+            flangeLimitMpa: flangeLimit.valueAsNumber, flangeRotationAtLimitDeg: flangeRotation.valueAsNumber,
+            gasketRetainedFraction: retained.valueAsNumber, nutFactor: nut.value ? nut.valueAsNumber : undefined,
+            assemblyStressMpa: candidate.value ? candidate.valueAsNumber : undefined,
+            flangeYield: assemblyYield.value ? { assemblyMpa: assemblyYield.valueAsNumber, operatingMpa: operatingYield.valueAsNumber } : undefined,
+          } : undefined,
+        } };
+      };
     }
     case "checkFlangeLeakage": {
       const flangeClass = select("Flange pressure class", [150, 300, 400, 600, 900, 1500, 2500].map((value) => [`class${value}`, `Class ${value}`]), "class300");

@@ -152,7 +152,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 41);
+        assert_eq!(tools.len(), 42);
 
         let names: Vec<&str> = tools
             .iter()
@@ -177,6 +177,7 @@ mod tests {
             "solveOccasional",
             "solveHydrotest",
             "checkFlangeLeakage",
+            "checkFlangeDesign",
             "checkApi610",
             "checkBranchTee",
             "sizeSpringHanger",
@@ -212,6 +213,7 @@ mod tests {
             "solveCirsocResponseSpectrum",
             "solveHydrotest",
             "checkFlangeLeakage",
+            "checkFlangeDesign",
             "checkApi610",
             "checkBranchTee",
             "sizeSpringHanger",
@@ -1074,6 +1076,45 @@ SUPPORT
             const_data.pointer("/constantHangerFallback/variability").and_then(Value::as_f64),
             Some(0.0)
         );
+    }
+
+    #[test]
+    fn mcp_flange_design_with_a_modeled_node_and_edge() {
+        let network = load_example("pump-to-vessel").unwrap();
+        let edge = &network.edges[0];
+        let allowables = json!({"flangeMpa": 140, "neckMpa": 140, "boltMpa": 172, "modulusMpa": 200000});
+        let args = json!({
+            "input": {
+                "designPressureMpa": 1.5,
+                "geometry": {"flangeType": "looseHub", "outsideDiameterMm": 775, "boreMm": 513.1,
+                    "boltCircleMm": 685.8, "thicknessMm": 62, "hubSmallMm": 37, "hubLargeMm": 37, "hubLengthMm": 32},
+                "bolts": {"count": 24, "diameterMm": 31.75, "holeDiameterMm": 34.925, "rootAreaPerBoltMm2": 599},
+                "gasket": {"contactIdMm": 530, "contactOdMm": 581,
+                    "factors": {"kind": "custom", "m": 2, "yMpa": 17.24}, "facing": {"kind": "flat"}},
+                "operating": allowables, "seating": allowables
+            },
+            "network": network,
+            "location": {"nodeId": edge.from, "edgeId": edge.id}
+        });
+        let request = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "checkFlangeDesign", "arguments": args}
+        });
+        let reply = mcp::handle_jsonrpc_line(&request.to_string()).unwrap();
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        let result = parse_ok_response(reply["result"]["content"][0]["text"].as_str().unwrap());
+        assert_eq!(result["location"], args["location"]);
+        assert_eq!(result["operatingCases"][0]["loadState"], "design");
+        let cases = result["operatingCases"].as_array().unwrap();
+        for state in ["sustained", "sustainedInstalled", "operating"] {
+            let case = cases.iter().find(|case| case["loadState"] == state).unwrap();
+            assert!(case["checks"]["stMpa"]["value"].is_number());
+        }
+
+        let missing_location = json!({"command": "checkFlangeDesign", "input": args["input"], "network": args["network"]});
+        let error: Value = serde_json::from_str(&execute_json(&missing_location.to_string())).unwrap();
+        assert_eq!(error["status"], "error");
+        assert_eq!(error["message"], "Supply network and flange location together");
     }
 
     #[test]

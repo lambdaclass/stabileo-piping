@@ -15,6 +15,7 @@ export const COMMAND_TITLES: Record<NetworkCommand, string> = {
   solveThermal: "Thermal Analysis",
   auditStress: "Stress Audit",
   checkFlangeLeakage: "Flange Leakage",
+  checkFlangeDesign: "Bolted Flange Design",
   evaluateExpansionJoints: "Expansion Joints",
   checkBranchTee: "Branch Tee Factors",
   designSpringHangers: "Design Spring Hangers",
@@ -719,6 +720,70 @@ function renderFlange(out: HTMLElement, data: RecordData): void {
   ]);
 }
 
+function renderFlangeDesign(out: HTMLElement, data: RecordData): void {
+  const value = (source: RecordData, key: string, decimals = 2) => cell(field(source, key), decimals);
+  const limitPair = (source: RecordData, key: string, decimals = 2) => {
+    const limit = record(field(source, key));
+    return `${value(limit, "value", decimals)} / ${value(limit, "limit", decimals)}${limit.passed === false ? " ✕" : ""}`;
+  };
+  resultSummary(out, verdict(data.appendix2Passed), "ASME BPVC VIII-1 (2015) · Appendix 2 checks");
+  const geometry: [string, string][] = [
+    ["Gasket m", value(data, "m")],
+    ["Gasket y (MPa)", value(data, "yMpa")],
+    ["Basic / effective gasket width (mm)", `${value(data, "basicGasketWidthMm")} / ${value(data, "effectiveGasketWidthMm")}`],
+    ["Gasket reaction diameter G (mm)", value(data, "gasketReactionDiameterMm")],
+    ["Minimum seating load Wm2 (kN)", value(data, "wm2Kn")],
+    ["Bolt area actual / required (mm²)", limitPair(data, "boltAreaMm2")],
+  ];
+  if (data.boltSpacingMm) {
+    geometry.push(["Bolt spacing actual / limit (mm)", limitPair(data, "boltSpacingMm")],
+      ["Bolt spacing stress multiplier", value(data, "boltSpacingStressFactor", 3)]);
+  }
+  labeledValues(out, geometry);
+
+  const loadNames: Record<string, string> = { design: "Design pressure", sustained: "SUS",
+    sustainedInstalled: "SUS (installed supports)", operating: "OPE" };
+  const checks = (source: RecordData) => [
+    value(source, "momentKnm"), value(source, "stressMomentKnm"),
+    ...["shMpa", "srMpa", "stMpa", "shSrMpa", "shStMpa"].map((key) => limitPair(source, key)),
+    limitPair(source, "rigidityJ", 3),
+  ];
+  const caseRows = rows(data.operatingCases).map((row) => {
+    const stress = record(row.checks);
+    const name = loadNames[String(row.loadState)] ?? String(row.loadState);
+    const label = row.conditionId ? `${cell(row.conditionId)} · ${name}${row.frictionless ? " · frictionless" : ""}` : name;
+    return [label, value(row, "pressureMpa", 3), value(row, "externalAxialKn"),
+      value(row, "externalBendingKnm"), value(row, "externalPressureMpa", 3), value(row, "equivalentPressureMpa", 3),
+      value(row, "wKn"), ...checks(stress), verdict(stress.passed === true && record(row.boltAreaMm2).passed === true)];
+  });
+  const seating = record(data.seating);
+  caseRows.push(["Gasket seating", "—", "—", "—", "—", "—", value(data, "seatingWKn"), ...checks(seating), verdict(seating.passed)]);
+  resultTable(out, ["Case", "P (MPa g)", "Axial (kN)", "Bending (kN·m)", "Kellogg ΔP (MPa)", "P eq (MPa g)",
+    "Design W (Wm1 in operation) (kN)", "Moment (kN·m)", "Stress moment (kN·m)", "SH / limit (MPa)", "SR / limit (MPa)",
+    "ST / limit (MPa)", "(SH+SR)/2 / limit (MPa)", "(SH+ST)/2 / limit (MPa)", "J / limit", "Check"],
+  caseRows, [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]);
+
+  if (data.pcc1) {
+    const pcc = record(data.pcc1);
+    resultSummary(out, verdict(pcc.passed), "ASME PCC-1 (2010) · Appendix O assembly");
+    labeledValues(out, [
+      ["Target from gasket (MPa)", value(pcc, "targetFromGasketMpa")],
+      ["Selected bolt stress (MPa)", value(pcc, "selectedStressMpa")],
+      ["Total assembly bolt load (kN)", value(pcc, "assemblyLoadKn")],
+      ["Torque per bolt (N·m)", value(pcc, "torquePerBoltNm")],
+      ["Feasible minimum / maximum (MPa)", `${value(pcc, "feasibleMinMpa")} / ${value(pcc, "feasibleMaxMpa")}`],
+    ]);
+    resultTable(out, ["Assembly check", "Selected stress (MPa)", "Required bound (MPa)", "Check"], [
+      ["boltMin", "Bolt minimum", "≥"], ["boltMax", "Bolt maximum", "≤"], ["flangeLimit", "Flange limit", "≤"],
+      ["gasketSeating", "Gasket seating", "≥"], ["gasketOperating", "Operating gasket", "≥"],
+      ["gasketMax", "Maximum gasket stress", "≤"], ["flangeRotation", "Flange rotation", "≤"],
+    ].map(([key, label, operator]) => {
+      const check = record(field(pcc, key));
+      return [label, value(check, "value"), `${operator} ${value(check, "limit")}`, verdict(check.passed)];
+    }), [1, 2]);
+  }
+}
+
 function renderJoints(out: HTMLElement, data: RecordData): void {
   setText(out, "h3", "Bellows pressure thrust", "surge-subtitle");
   resultTable(out, ["Joint", "Pressure (bar g)", "Area (cm²)", "Thrust (kN)", "Thrust restrained"],
@@ -853,6 +918,9 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       break;
     case "solveThermal":
       renderThermal(out, data);
+      break;
+    case "checkFlangeDesign":
+      renderFlangeDesign(out, data);
       break;
     case "checkFlangeLeakage":
       renderFlange(out, data);

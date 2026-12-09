@@ -857,6 +857,7 @@ textarea:focus {
 }
 
 .command-inputs { display: grid; gap: 8px; }
+.command-input-fields [hidden] { display: none; }
 .command-inputs .btn { justify-self: start; }
 .command-input-fields {
   display: grid;

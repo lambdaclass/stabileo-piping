@@ -7,6 +7,7 @@ mod check;
 mod compiler;
 pub mod diagnostics;
 pub mod dynamics;
+pub mod flange_design;
 pub mod flanges;
 pub mod hanger_design;
 pub mod influence;

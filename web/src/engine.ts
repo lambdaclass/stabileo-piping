@@ -202,6 +202,31 @@ export type SurgeEventInput =
 
 type CirsocSiteInput = { zone: number; soil: string };
 
+type FlangeAllowables = { flangeMpa: number; neckMpa: number; boltMpa: number; modulusMpa: number };
+
+type FlangeDesignInput = {
+  designPressureMpa: number;
+  geometry: {
+    flangeType: string; outsideDiameterMm: number; boreMm: number; boltCircleMm: number;
+    thicknessMm: number; hubSmallMm: number; hubLargeMm: number; hubLengthMm: number;
+  };
+  bolts: { count: number; diameterMm: number; holeDiameterMm: number; rootAreaPerBoltMm2: number; checkSpacing: boolean };
+  gasket: {
+    contactIdMm: number; contactOdMm: number; tableBasis: string;
+    factors: { kind: string; m?: number; yMpa?: number };
+    facing: { kind: string; nubbinWidthMm?: number; basicWidthMm?: number };
+  };
+  operating: FlangeAllowables;
+  seating: FlangeAllowables;
+  pcc1?: {
+    gasketAreaMm2: number; gasketIdMm: number; gasketTargetMpa: number; gasketMinSeatingMpa: number;
+    gasketMinOperatingMpa: number; gasketMaxMpa: number; gasketMaxRotationDeg: number;
+    boltMinMpa: number; boltMaxMpa: number; flangeLimitMpa: number; flangeRotationAtLimitDeg: number;
+    gasketRetainedFraction?: number; nutFactor?: number; assemblyStressMpa?: number;
+    flangeYield?: { assemblyMpa: number; operatingMpa: number };
+  };
+};
+
 export type CommandRequest =
   | { command: "generateBom" | "exportPcf" | "auditStress" }
   | { command: "renderIsometricSvg"; includeStressRatios: boolean }
@@ -223,6 +248,7 @@ export type CommandRequest =
       points?: { periodS: number; saG: number }[]; direction: Vec3; combinationRule: string;
     } }
   | { command: "solveThermal"; options: { ambientTemperatureC: number; windSpeedMS: number; maxTouchTemperatureC: number } }
+  | { command: "checkFlangeDesign"; input: FlangeDesignInput; location?: { edgeId: number; nodeId: number } }
   | { command: "checkFlangeLeakage"; flangeClass: string; materialGroup: "group1_1"; temperatureC: number;
       designPressurePa: number; gasketDiameterM: number; axialForceKn: number; bendingMomentKnm: number }
   | { command: "checkBranchTee"; spec: { nodeId: number; type: string };
@@ -243,6 +269,7 @@ export type NetworkCommand = CommandRequest["command"];
 export function networkCommandPayload(network: PipingNetwork, request: CommandRequest): Record<string, unknown> {
   const { command } = request;
   return command === "checkFlangeLeakage" || command === "checkBranchTee"
+    || (command === "checkFlangeDesign" && !request.location)
     ? request
     : { ...request, network: toWasmNetwork(network) };
 }

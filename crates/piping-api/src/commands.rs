@@ -21,6 +21,7 @@ use piping_stress::dynamics::{
     solve_modal_piping, solve_response_spectrum, ModalCombinationRule, ModalOptions,
     ResponseSpectrumSpec,
 };
+use piping_stress::flange_design::{check_flange_design, FlangeDesignInput, FlangeLocation};
 use piping_stress::flanges::{
     b165_pressure_rating_kpa, equivalent_pressure_kpa, total_equivalent_pressure_kpa, FlangeClass,
     FlangeMaterialGroup,
@@ -210,6 +211,14 @@ pub enum Command {
         axial_force_kn: f64,
         #[serde(rename = "bendingMomentKnm", alias = "bending_moment_knm")]
         bending_moment_knm: f64,
+    },
+    /// Check a bolted flange at design pressure and optionally at a solved piping cut.
+    CheckFlangeDesign {
+        input: FlangeDesignInput,
+        network: Option<PipingNetwork>,
+        location: Option<FlangeLocation>,
+        #[serde(default)]
+        options: StressOptions,
     },
     /// Screen centrifugal pump nozzle loads against API 610 Table 5 and Annex F.
     CheckApi610 {
@@ -454,6 +463,136 @@ fn provenance_flange_leakage() -> CodeProvenance {
             "ASME BPVC Section VIII Div. 1 Mandatory Appendix 2 flange stress calculations, ASME PCC-1 bolt-up torque/preload, and gasket seating/crushing checks (NC-3658.3 / EN 1591) are excluded.".into(),
         ],
     }
+}
+
+fn provenance_flange_design() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME BPVC VIII-1 Mandatory Appendix 2 and ASME PCC-1 Appendix O".into(),
+        edition: "BPVC 2015 / PCC-1 2010".into(),
+        clause: "2-3, 2-5 through 2-8 and 2-14; PCC-1 O-4.2".into(),
+        scope: "Circular steel integral weld-neck or loose hub flange with an inside-bolt-circle, non-self-energizing ring gasket. Checks bolt area, flange stresses and rigidity, and optionally the assembly bolt stress. Modeled SUS and OPE section loads use the Kellogg pressure approximation for Appendix 2.".into(),
+        exclusions: vec![
+            "Geometry classification, weld and lap shear, external pressure, and occasional or dynamic piping loads require separate assessment.".into(),
+            "PCC-1 requires joint-specific gasket limits and flange limit and rotation data determined separately. The operating gasket check uses the maximum physical pressure. Appendix O scope assumes controlled assembly, ductile materials and sufficient gasket relaxation.".into(),
+        ],
+    }
+}
+
+fn flange_design_tool(network: &Value, options: &Value) -> Value {
+    let positive = json!({"type": "number", "exclusiveMinimum": 0});
+    let nonnegative = json!({"type": "number", "minimum": 0});
+    let allowables = json!({
+        "type": "object",
+        "properties": {
+            "flangeMpa": positive, "neckMpa": positive, "boltMpa": positive, "modulusMpa": positive
+        },
+        "required": ["flangeMpa", "neckMpa", "boltMpa", "modulusMpa"],
+        "additionalProperties": false
+    });
+    let pcc1 = json!({
+        "type": "object",
+        "description": "Optional PCC-1 joint-component inputs. Use full effective gasket area and flange limits for this joint.",
+        "properties": {
+            "gasketAreaMm2": positive, "gasketIdMm": positive, "gasketTargetMpa": positive,
+            "gasketMinSeatingMpa": nonnegative, "gasketMinOperatingMpa": nonnegative,
+            "gasketMaxMpa": positive, "gasketMaxRotationDeg": positive,
+            "gasketRetainedFraction": {"type": "number", "exclusiveMinimum": 0, "maximum": 1, "default": 0.7},
+            "boltMinMpa": nonnegative, "boltMaxMpa": positive, "flangeLimitMpa": positive,
+            "flangeRotationAtLimitDeg": positive,
+            "flangeYield": {
+                "type": "object",
+                "properties": {"assemblyMpa": positive, "operatingMpa": positive},
+                "required": ["assemblyMpa", "operatingMpa"], "additionalProperties": false
+            },
+            "nutFactor": positive, "assemblyStressMpa": nonnegative
+        },
+        "required": ["gasketAreaMm2", "gasketIdMm", "gasketTargetMpa", "gasketMinSeatingMpa",
+            "gasketMinOperatingMpa", "gasketMaxMpa", "gasketMaxRotationDeg", "boltMinMpa", "boltMaxMpa",
+            "flangeLimitMpa", "flangeRotationAtLimitDeg"],
+        "additionalProperties": false
+    });
+
+    json!({
+        "name": "checkFlangeDesign",
+        "description": "Check Appendix 2 bolt loads, flange stresses and rigidity, plus optional PCC-1 Appendix O assembly stress. Supply a network and a node/edge cut to include SUS and OPE piping loads.",
+        "provenance": provenance_flange_design(),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "command": {"type": "string", "const": "checkFlangeDesign"},
+                "network": network,
+                "options": options,
+                "location": {
+                    "type": "object",
+                    "properties": {"nodeId": {"type": "integer", "minimum": 0}, "edgeId": {"type": "integer", "minimum": 0}},
+                    "required": ["nodeId", "edgeId"], "additionalProperties": false
+                },
+                "input": {
+                    "type": "object",
+                    "properties": {
+                        "designPressureMpa": nonnegative,
+                        "operating": allowables,
+                        "seating": allowables,
+                        "pcc1": pcc1,
+                        "geometry": {
+                            "type": "object",
+                            "description": "Corroded design dimensions, with facing allowance accounted for in the flange thickness.",
+                            "properties": {
+                                "flangeType": {"enum": ["integralWeldNeck", "looseHub"]},
+                                "outsideDiameterMm": positive, "boreMm": positive, "boltCircleMm": positive,
+                                "thicknessMm": positive, "hubSmallMm": positive, "hubLargeMm": positive, "hubLengthMm": positive
+                            },
+                            "required": ["flangeType", "outsideDiameterMm", "boreMm", "boltCircleMm",
+                                "thicknessMm", "hubSmallMm", "hubLargeMm", "hubLengthMm"],
+                            "additionalProperties": false
+                        },
+                        "bolts": {
+                            "type": "object",
+                            "properties": {
+                                "count": {"type": "integer", "minimum": 2},
+                                "diameterMm": positive, "holeDiameterMm": positive, "rootAreaPerBoltMm2": positive,
+                                "checkSpacing": {"type": "boolean", "default": false}
+                            },
+                            "required": ["count", "diameterMm", "holeDiameterMm", "rootAreaPerBoltMm2"],
+                            "additionalProperties": false
+                        },
+                        "gasket": {
+                            "type": "object",
+                            "properties": {
+                                "contactIdMm": positive, "contactOdMm": positive,
+                                "tableBasis": {"enum": ["si", "usCustomary"], "default": "si"},
+                                "factors": {"oneOf": [
+                                    {"type": "object", "properties": {
+                                        "kind": {"const": "custom"}, "m": nonnegative, "yMpa": nonnegative},
+                                     "required": ["kind", "m", "yMpa"], "additionalProperties": false},
+                                    {"type": "object", "properties": {"kind": {"enum": ["flatJacketedIronOrSoftSteel",
+                                        "spiralWoundCarbonSteelMineralFiber", "spiralWoundStainlessOrNickelAlloyMineralFiber"]}},
+                                     "required": ["kind"], "additionalProperties": false}
+                                ]},
+                                "facing": {"oneOf": [
+                                    {"type": "object", "properties": {"kind": {"const": "flat"}},
+                                     "required": ["kind"], "additionalProperties": false},
+                                    {"type": "object", "properties": {
+                                        "kind": {"const": "nubbinColumnIi"}, "nubbinWidthMm": positive},
+                                     "required": ["kind", "nubbinWidthMm"], "additionalProperties": false},
+                                    {"type": "object", "properties": {
+                                        "kind": {"const": "basicWidth"}, "basicWidthMm": positive},
+                                     "required": ["kind", "basicWidthMm"], "additionalProperties": false}
+                                ]}
+                            },
+                            "required": ["contactIdMm", "contactOdMm", "factors", "facing"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["designPressureMpa", "operating", "seating", "geometry", "bolts", "gasket"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["command", "input"],
+            "dependentRequired": {"network": ["location"], "location": ["network"], "options": ["network"]},
+            "additionalProperties": false
+        }
+    })
 }
 
 /// Occasional stress check of the water hammer leg forces.
@@ -1393,6 +1532,7 @@ pub fn describe_tools() -> Value {
                     "additionalProperties": false
                 }
             },
+            flange_design_tool(&network_schema, &stress_options_schema),
             {
                 "name": "checkFlangeLeakage",
                 "description": "Evaluate ASME B16.5 flange leakage using the Kellogg equivalent pressure method against ASME B16.5 pressure-temperature ratings (Classes 150–2500).",
@@ -2173,6 +2313,20 @@ pub fn execute(cmd: Command) -> CommandResponse {
                     message,
                     details: None,
                 },
+            }
+        }
+        Command::CheckFlangeDesign { input, network, location, options } => {
+            let model = match (network.as_ref(), location) {
+                (Some(network), Some(location)) => Some((network, location, &options)),
+                (None, None) => None,
+                _ => return CommandResponse::Error {
+                    message: "Supply network and flange location together".into(),
+                    details: None,
+                },
+            };
+            match check_flange_design(&input, model) {
+                Ok(result) => ok_with_provenance(&result, provenance_flange_design()),
+                Err(message) => CommandResponse::Error { message, details: None },
             }
         }
         Command::CheckFlangeLeakage {
