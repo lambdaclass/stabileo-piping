@@ -612,7 +612,9 @@ pub struct MiterBendFactors {
 ///   adjacent miter axes; must satisfy `0 < theta < 90`)
 /// - `spacing_m`: centerline miter spacing `s` (m); pass `None` or `f64::INFINITY` for a single
 ///   (widely spaced) miter bend
-/// - `flanged_ends`: number of rigid/flanged ends (0, 1, or 2) for Figure 1-5 correction
+/// - `flanged_ends`: number of rigid/flanged ends (0, 1, or 2) for the Figure 1-5 correction,
+///   which Note (2) and General Note (a) give for closely spaced miters (sketch 1.2) only; a
+///   widely spaced or single miter (sketch 1.3) ignores it
 pub fn miter_bend_factors(
     od_m: f64,
     wall_m: f64,
@@ -649,7 +651,10 @@ pub fn miter_bend_factors(
         return None;
     }
 
-    let c = flanged_end_correction(h, flanged_ends);
+    let c = match spacing_kind {
+        MiterSpacingKind::CloselySpaced => flanged_end_correction(h, flanged_ends),
+        MiterSpacingKind::WidelySpaced => 1.0,
+    };
     let k = ((1.52 * c) / h.powf(5.0 / 6.0)).max(1.0);
     let i_bend = ((0.9 * c) / h.powf(2.0 / 3.0)).max(1.0);
     let i_sustained = (0.75 * i_bend).max(1.0);
@@ -1628,10 +1633,13 @@ mod tests {
         assert_close(wide.h, h_wide, 1e-9);
         assert!(wide.k > 1.0 && wide.i_in > 1.0);
 
-        // Flanged end reduces miter k and i
+        // Note (2) and the factor c of General Note (a) cover sketches 1.1 and 1.2 only:
+        // a flanged end reduces a closely spaced miter, never a widely spaced one (1.3).
+        let close_flanged = miter_bend_factors(0.6096, 0.00953, 15.0, Some(0.25), 2).unwrap();
+        assert!(close_flanged.k < close.k);
+        assert!(close_flanged.i_in < close.i_in);
         let wide_flanged = miter_bend_factors(0.6096, 0.00953, 22.5, None, 2).unwrap();
-        assert!(wide_flanged.k < wide.k);
-        assert!(wide_flanged.i_in < wide.i_in);
+        assert_eq!(wide_flanged, wide);
     }
 
     #[test]
