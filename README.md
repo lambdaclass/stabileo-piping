@@ -10,6 +10,8 @@ A clean-slate, **pure-piping** coupled engineering platform combining:
 
 ---
 
+> **Known issues:** some verdict paths can report a pass that is not there. See [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) before relying on a `PASS`.
+
 ## Architecture Overview
 
 ```text
