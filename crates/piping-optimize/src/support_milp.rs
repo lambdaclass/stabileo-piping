@@ -6,7 +6,8 @@
 //! x_i says whether candidate i gets a rest:
 //!
 //! * x_i = 1 ⇒ u_z(i) = 0 (rigid rest) and R_i ≥ 0 (it only pushes up: no lift-off);
-//!   x_i = 0 ⇒ R_i = 0. Both by big-M bounds derived from the influence coefficients.
+//!   x_i = 0 ⇒ R_i = 0. Both by big-M bounds that hold in every layout, derived from the
+//!   influence coefficients (see [`layout_bounds`]).
 //! * ASME B31.3 SL at every element end, √((|N| + thrust)/A + i·√(My² + Mz²)/Z)² +
 //!   (i_t·|Mt|/Z)²) ≤ limit·Sh, is a second-order cone constraint on R, for every operating
 //!   condition (each with its own reactions, all sharing x).
@@ -264,7 +265,8 @@ struct Model<'a> {
     costs: Vec<f64>,
     limit: f64,
     max_sag: Option<f64>,
-    big_r: f64,
+    /// Per condition and candidate: largest reaction and largest |u_z| over every layout.
+    big_r: Vec<Vec<f64>>,
     big_u: Vec<Vec<f64>>,
 }
 
@@ -317,7 +319,7 @@ impl Model<'_> {
                 let mut minus: Vec<(usize, f64)> = (0..nc).map(|j| (r0 + j, -u.coefficients[j])).collect();
                 minus.push((i, m));
                 push(&minus, m + u.base, &mut ri, &mut ci, &mut vals, &mut rhs);
-                push(&[(r0 + i, 1.0), (i, -self.big_r)], 0.0, &mut ri, &mut ci, &mut vals, &mut rhs);
+                push(&[(r0 + i, 1.0), (i, -self.big_r[k][i])], 0.0, &mut ri, &mut ci, &mut vals, &mut rhs);
                 push(&[(r0 + i, -1.0)], 0.0, &mut ri, &mut ci, &mut vals, &mut rhs);
             }
             if let Some(sag) = self.max_sag {
@@ -405,6 +407,97 @@ impl Model<'_> {
     }
 }
 
+/// Big-M bounds for one condition that hold in every layout: for each candidate i, the
+/// largest reaction R_i (kN) and the largest |u_z(i)| (m) it can have.
+///
+/// Why they are valid. Let u = u0 + G·R be the vertical displacements of the candidates, with
+/// G_ij the displacement at i per unit upward force at j (the influence solves). In a layout
+/// S (the candidates that get a rest) R_j = 0 off S and u_i = 0 on S, so Σ_i R_i·u_i = 0 term
+/// by term, that is
+///
+/// ```text
+/// Rᵀ·H·R + u0ᵀ·R = 0,   H = (G + Gᵀ)/2.
+/// ```
+///
+/// H is the vertical flexibility of the candidates (G itself, up to rounding, by
+/// Maxwell–Betti), positive definite when every candidate can move vertically independently of
+/// the others; its Cholesky factorisation checks that. Completing the square, the reactions of
+/// every layout, whatever S is, lie on one ellipsoid:
+///
+/// ```text
+/// (R − c)ᵀ·H·(R − c) = ρ,   c = −H⁻¹·u0 / 2,   ρ = u0ᵀ·H⁻¹·u0 / 4
+/// ```
+///
+/// (c is half the reactions with every candidate supported). By Cauchy–Schwarz in the H inner
+/// product, a linear function aᵀ·R on it is at most aᵀ·c + √(ρ·aᵀ·H⁻¹·a). With a = e_i this
+/// bounds R_i; with a = ±G_i (the row of u_i) it bounds |u_i| ≤ |u0_i + G_i·c| +
+/// √(ρ·G_i·H⁻¹·G_iᵀ). Nothing depends on the total load or the sign of the loads. With a
+/// single candidate the bound is its reaction exactly; with several it is looser (about twice
+/// the largest reaction on a 6 m cantilever with nine candidates). A 1 % margin covers
+/// rounding.
+fn layout_bounds(inf: &SustainedInfluence, condition: &str) -> Result<(Vec<f64>, Vec<f64>), String> {
+    let n = inf.candidates.len();
+    let rows: Vec<_> = inf
+        .candidates
+        .iter()
+        .map(|&id| {
+            inf.vertical_displacements_m
+                .iter()
+                .find(|(node, _)| *node == id)
+                .map(|(_, u)| u)
+                .ok_or_else(|| format!("optimizeSupportsExact: candidate {id} has no vertical displacement in the model"))
+        })
+        .collect::<Result<_, _>>()?;
+    let g = |i: usize, j: usize| rows[i].coefficients[j];
+    let u0: Vec<f64> = rows.iter().map(|u| u.base).collect();
+    // Cholesky H = L·Lᵀ.
+    let max_diag = (0..n).map(|i| g(i, i)).fold(0.0, f64::max);
+    let mut l = vec![vec![0.0; n]; n];
+    for j in 0..n {
+        let d = g(j, j) - (0..j).map(|k| l[j][k] * l[j][k]).sum::<f64>();
+        if d.is_nan() || d <= 1e-12 * max_diag {
+            return Err(format!(
+                "optimizeSupportsExact: in condition '{condition}', candidate {} cannot move vertically independently of the other candidates (vertical flexibility not positive definite); remove it from the candidates",
+                inf.candidates[j]
+            ));
+        }
+        l[j][j] = d.sqrt();
+        for i in j + 1..n {
+            let h = 0.5 * (g(i, j) + g(j, i));
+            l[i][j] = (h - (0..j).map(|k| l[i][k] * l[j][k]).sum::<f64>()) / l[j][j];
+        }
+    }
+    // y = L⁻¹·b, so that bᵀ·H⁻¹·b = |y|².
+    let forward = |b: &[f64]| {
+        let mut y = vec![0.0; n];
+        for i in 0..n {
+            y[i] = (b[i] - (0..i).map(|k| l[i][k] * y[k]).sum::<f64>()) / l[i][i];
+        }
+        y
+    };
+    let norm2 = |y: &[f64]| y.iter().map(|v| v * v).sum::<f64>();
+    let y0 = forward(&u0);
+    let rho = 0.25 * norm2(&y0);
+    // c = −L⁻ᵀ·y0 / 2.
+    let mut c = vec![0.0; n];
+    for i in (0..n).rev() {
+        c[i] = (y0[i] - (i + 1..n).map(|k| l[k][i] * c[k]).sum::<f64>()) / l[i][i];
+    }
+    c.iter_mut().for_each(|v| *v *= -0.5);
+    let margin = |v: f64| 1.01 * v + 1e-9;
+    let mut r_max = Vec::with_capacity(n);
+    let mut u_max = Vec::with_capacity(n);
+    for i in 0..n {
+        let mut e = vec![0.0; n];
+        e[i] = 1.0;
+        r_max.push(margin((c[i] + (rho * norm2(&forward(&e))).sqrt()).max(0.0)));
+        let row: Vec<f64> = (0..n).map(|j| g(i, j)).collect();
+        let at_c = u0[i] + row.iter().zip(&c).map(|(a, b)| a * b).sum::<f64>();
+        u_max.push(margin(at_c.abs() + (rho * norm2(&forward(&row))).sqrt()));
+    }
+    Ok((r_max, u_max))
+}
+
 /// Free or rest nodes not on a pump edge.
 fn automatic_candidates(net: &PipingNetwork, protected: &BTreeSet<NodeId>) -> Vec<NodeId> {
     net.nodes
@@ -466,20 +559,13 @@ pub fn optimize_supports_exact(
     let nc = candidates.len();
     let rest = SupportKind::Rest { friction: ADDED_SUPPORT_FRICTION };
     let costs = vec![support_cost_usd(&rest); nc];
-    let total = influences.iter().map(|i| i.total_load_kn.abs()).fold(0.0, f64::max).max(1e-6);
-    let big_r = 4.0 * total;
-    let big_u: Vec<Vec<f64>> = influences
-        .iter()
-        .map(|inf| {
-            candidates
-                .iter()
-                .map(|&node| {
-                    let u = &inf.vertical_displacements_m.iter().find(|(n, _)| *n == node).expect("candidate").1;
-                    u.base.abs() + big_r * u.coefficients.iter().map(|c| c.abs()).sum::<f64>() + 1e-9
-                })
-                .collect()
-        })
-        .collect();
+    let mut big_r = Vec::with_capacity(influences.len());
+    let mut big_u = Vec::with_capacity(influences.len());
+    for (inf, cond) in influences.iter().zip(&conditions) {
+        let (r, u) = layout_bounds(inf, &cond.id)?;
+        big_r.push(r);
+        big_u.push(u);
+    }
     let model = Model {
         influences: &influences,
         costs,
@@ -527,9 +613,6 @@ pub fn optimize_supports_exact(
 
     let supported: Vec<NodeId> =
         candidates.iter().zip(&best.x).filter(|(_, v)| v.round() == 1.0).map(|(n, _)| *n).collect();
-    if best.reactions.iter().flatten().any(|r| *r > 0.99 * big_r) {
-        notes.push("A reaction reached its big-M bound; the optimum may be cut off.".into());
-    }
     let predicted_max_sl_ratio = influences
         .iter()
         .zip(&best.reactions)
@@ -640,6 +723,59 @@ mod tests {
         }
     }
 
+    /// Horizontal DN50 cantilever anchored at x = 0 with free nodes at `xs[1..]` (m) and
+    /// optional vertical point loads (node, fz kN, upward positive).
+    fn cantilever(xs: &[f64], loads: &[(NodeId, f64)]) -> PipingNetwork {
+        let mut net = anchored_line(xs.len() - 1, 1.0);
+        let n = xs.len();
+        for (i, node) in net.nodes.iter_mut().enumerate() {
+            node.position = [xs[i], 0.0, 3.0];
+            node.support = if i == 0 { SupportKind::Anchor } else { SupportKind::Free };
+            if let HydraulicNodeKind::Junction { demand_m3_s } = &mut node.hydraulic {
+                *demand_m3_s = if i == n - 1 { 0.001 } else { 0.0 };
+            }
+            node.external_load_kn = loads.iter().find(|(id, _)| *id == node.id).map(|(_, fz)| [0.0, 0.0, *fz, 0.0, 0.0, 0.0]);
+        }
+        net.conditions[0].temperature_c = 21.0;
+        net.conditions[0].pressure_pa = 0.0;
+        net
+    }
+
+    /// 0, `a`, then eight equal steps to `length`.
+    fn cantilever_stations(a: f64, length: f64) -> Vec<f64> {
+        let mut xs = vec![0.0, a];
+        xs.extend((1..=8).map(|i| a + (length - a) * i as f64 / 8.0));
+        xs
+    }
+
+    fn linear_constraints(limit: f64) -> CoupledConstraints {
+        CoupledConstraints {
+            max_stress_ratio: limit,
+            stress_options: Some(linear_options()),
+            enforce_api610: false,
+            couple_thermal_profile: false,
+            ..Default::default()
+        }
+    }
+
+    /// Fewest rests among `candidates` that meet `limit` in the linear stress check with no
+    /// lift-off, by enumerating every layout.
+    fn exhaustive_minimum(net: &PipingNetwork, candidates: &[NodeId], limit: f64) -> Option<usize> {
+        let mut best: Option<usize> = None;
+        for mask in 0u32..(1 << candidates.len()) {
+            let rests: Vec<NodeId> =
+                candidates.iter().enumerate().filter(|(b, _)| mask & (1 << b) != 0).map(|(_, n)| *n).collect();
+            if best.is_some_and(|k| rests.len() >= k) {
+                continue;
+            }
+            let (ratio, reaction) = check_layout(net, &rests);
+            if ratio <= limit + 1e-9 && reaction >= -1e-9 {
+                best = Some(rests.len());
+            }
+        }
+        best
+    }
+
     fn linear_options() -> StressOptions {
         StressOptions { use_nonlinear_contact: false, certify_linear: false, ..Default::default() }
     }
@@ -697,6 +833,125 @@ mod tests {
         // The model's SL is the stress check's SL.
         assert!((out.predicted_max_sl_ratio - ratio / 0.5).abs() < 1e-6, "{} vs {}", out.predicted_max_sl_ratio, ratio / 0.5);
         assert!((out.lower_bound_usd - out.support_cost_usd).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_rest_near_the_anchor_may_carry_more_than_the_total_load() {
+        // DN50 cantilever, 6 m, candidate rest at 0.6 m: it carries about 3.1 kN against a
+        // total weight of about 0.45 kN (lever arm), so a reaction bound of a few times the
+        // total load cuts the only layout that meets the limit.
+        let net = cantilever(&cantilever_stations(0.6, 6.0), &[]);
+        let (free_ratio, _) = check_layout(&net, &[]);
+        let (rest_ratio, reaction) = check_layout(&net, &[2]);
+        let total = sustained_influence(&net, &net.conditions[0], &linear_options(), &[2]).unwrap().total_load_kn;
+        assert!(reaction > 4.0 * total.abs(), "R = {reaction}, Σfz = {total}");
+        assert!(rest_ratio < free_ratio);
+        let limit = 0.5 * (free_ratio + rest_ratio);
+        let opts = ExactSupportOptions { candidates: vec![2], max_sag_m: None, ..Default::default() };
+        let out = optimize_supports_exact(&net, &linear_constraints(limit), &opts).unwrap();
+        assert_eq!(out.supported, vec![2]);
+        assert!(out.optimal, "{:?}", out.notes);
+        assert!((out.reactions_kn[0][0].1 - reaction).abs() < 1e-6 * reaction, "{:?} vs {reaction}", out.reactions_kn);
+    }
+
+    #[test]
+    fn a_rest_is_found_when_upward_loads_cancel_the_total_load() {
+        // An upward point load near the anchor cancels the weight (Σfz ≈ 0) but the moment
+        // at the anchor stays; a rest at the tip relieves it.
+        let xs = cantilever_stations(0.6, 6.0);
+        let bare = cantilever(&xs, &[]);
+        let weight = sustained_influence(&bare, &bare.conditions[0], &linear_options(), &[10]).unwrap().total_load_kn;
+        let net = cantilever(&xs, &[(3, weight)]);
+        let total = sustained_influence(&net, &net.conditions[0], &linear_options(), &[10]).unwrap().total_load_kn;
+        assert!(total.abs() < 1e-6 * weight, "Σfz = {total}");
+        let (free_ratio, _) = check_layout(&net, &[]);
+        let (rest_ratio, reaction) = check_layout(&net, &[10]);
+        assert!(rest_ratio < free_ratio && reaction > 0.0, "{free_ratio} {rest_ratio} {reaction}");
+        let limit = 0.5 * (free_ratio + rest_ratio);
+        let opts = ExactSupportOptions { candidates: vec![10], max_sag_m: None, ..Default::default() };
+        let out = optimize_supports_exact(&net, &linear_constraints(limit), &opts).unwrap();
+        assert_eq!(out.supported, vec![10]);
+        assert!(out.optimal, "{:?}", out.notes);
+    }
+
+    #[test]
+    fn exact_supports_match_the_exhaustive_search_on_the_cantilever() {
+        // The 6 m cantilever with every free node a candidate (512 layouts), and with a 1 kN
+        // tip load and only the two stations nearest the anchor as candidates, whose
+        // reactions are 5–8 times the total load. Limits from tight to loose.
+        let stations = cantilever_stations(0.6, 6.0);
+        let cases = [(vec![], (2..=10).collect::<Vec<NodeId>>()), (vec![(10, -1.0)], vec![2, 3])];
+        for (loads, candidates) in cases {
+            let net = cantilever(&stations, &loads);
+            let (free_ratio, _) = check_layout(&net, &[]);
+            for fraction in [0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 0.85, 0.9, 0.95, 0.98] {
+                let limit = fraction * free_ratio;
+                let best = exhaustive_minimum(&net, &candidates, limit);
+                let opts = ExactSupportOptions { candidates: candidates.clone(), max_sag_m: None, ..Default::default() };
+                let out = optimize_supports_exact(&net, &linear_constraints(limit), &opts);
+                eprintln!(
+                    "{candidates:?} limit {limit:.4}: exhaustive {best:?}, exact {:?}",
+                    out.as_ref().map(|o| (&o.supported, o.optimal, o.nodes_explored))
+                );
+                match best {
+                    None => assert!(out.is_err(), "{:?}", out.map(|o| o.supported)),
+                    Some(k) => {
+                        let out = out.unwrap();
+                        assert!(out.optimal, "{:?}", out.notes);
+                        assert_eq!(out.supported.len(), k);
+                        let (ratio, reaction) = check_layout(&net, &out.supported);
+                        assert!(ratio <= limit * (1.0 + 1e-6) && reaction >= -1e-6, "{ratio} {reaction}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn layout_bounds_hold_for_every_layout_of_the_cantilever() {
+        // Every one of the 512 layouts of nine candidates, with and without a tip load and
+        // with an upward load that cancels the weight: R_i and |u_i| of each layout (solved on
+        // the influence model) stay within the bounds, and the bounds are not wildly loose.
+        let stations = cantilever_stations(0.6, 6.0);
+        let candidates: Vec<NodeId> = (2..=10).collect();
+        for loads in [vec![], vec![(10, -1.0)], vec![(3, 0.447)]] {
+            let net = cantilever(&stations, &loads);
+            let inf = sustained_influence(&net, &net.conditions[0], &linear_options(), &candidates).unwrap();
+            let (r_max, u_max) = layout_bounds(&inf, "OPE1").unwrap();
+            let rows: Vec<_> =
+                candidates.iter().map(|id| &inf.vertical_displacements_m.iter().find(|(n, _)| n == id).unwrap().1).collect();
+            let n = candidates.len();
+            let (mut worst_r, mut worst_u) = (0.0_f64, 0.0_f64);
+            for mask in 1u32..(1 << n) {
+                let s: Vec<usize> = (0..n).filter(|b| mask & (1 << b) != 0).collect();
+                // Solve G_SS·R_S = −u0_S by Gaussian elimination with partial pivoting.
+                let mut a: Vec<Vec<f64>> =
+                    s.iter().map(|&i| s.iter().map(|&j| rows[i].coefficients[j]).chain([-rows[i].base]).collect()).collect();
+                let m = s.len();
+                for col in 0..m {
+                    let piv = (col..m).max_by(|&x, &y| a[x][col].abs().total_cmp(&a[y][col].abs())).unwrap();
+                    a.swap(col, piv);
+                    let pivot = a[col].clone();
+                    for (_, line) in a.iter_mut().enumerate().filter(|(row, _)| *row != col) {
+                        let f = line[col] / pivot[col];
+                        line[col..].iter_mut().zip(&pivot[col..]).for_each(|(v, p)| *v -= f * p);
+                    }
+                }
+                let mut r = vec![0.0; n];
+                for (k, &i) in s.iter().enumerate() {
+                    r[i] = a[k][m] / a[k][k];
+                }
+                for i in 0..n {
+                    assert!(r[i] <= r_max[i], "{loads:?} layout {s:?}: R_{i} = {} > {}", r[i], r_max[i]);
+                    worst_r = worst_r.max(r[i] / r_max[i]);
+                    let u = rows[i].at(&r).abs();
+                    assert!(u <= u_max[i], "{loads:?} layout {s:?}: |u_{i}| = {u} > {}", u_max[i]);
+                    worst_u = worst_u.max(u / u_max[i]);
+                }
+            }
+            eprintln!("{loads:?}: largest R/R_max {worst_r:.3}, largest |u|/u_max {worst_u:.3}");
+            assert!(worst_r > 0.25 && worst_u > 0.25, "bounds are valid but loose: {worst_r} {worst_u}");
+        }
     }
 
     /// A scripted relaxation: `answer(lo, hi)` for every solve, with unit costs.
