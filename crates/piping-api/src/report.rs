@@ -4,6 +4,7 @@ use std::fmt::Write as _;
 use piping_ir::{EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind};
 use piping_optimize::CoupledEvaluation;
 use piping_stress::api610::{Api610Basis, Api610Face};
+use piping_stress::nozzles::{LocalStressCategory, VesselNozzleReport};
 
 /// Render a deterministic, publication-ready Markdown engineering calculation report
 /// from a `PipingNetwork` and its `CoupledEvaluation`.
@@ -1087,12 +1088,92 @@ fn write_disclaimer(out: &mut String) {
     );
     let _ = writeln!(
         out,
-        "3. **Stress Analysis (ASME B31.3 / B31J):** 3D beam finite-element analysis (linear elastic, with nonlinear gap/friction contact for rest, guide, and line-stop supports) evaluating sustained stress ($S_L \\le S_h$), thermal expansion displacement stress range ($S_E \\le S_A$), minimum pressure wall thickness, $E_m / E_a$ hot-to-cold modulus scaling on support reactions per ASME B31.3 §319.5.1, and API 610 nozzle loads of the pumps in the network. Not included in this evaluation: occasional loads (`solveOccasional`, `solveWindAsce7`, `solveSeismicAsce7`, `solveSlugOccasional`, and surge leg forces through `analyzeSurge`), dynamic response (`solveModal`, `solveResponseSpectrum`), hydrostatic test (`solveHydrotest`), flange leakage (`checkFlangeLeakage`), pump nozzles screened with explicit pump axes and centre (`checkApi610`), pipeline codes B31.4 / B31.8 (`checkPipelineCode`), and expansion joints (`evaluateExpansionJoints`). Not available from any command: creep-range design and local vessel-shell stresses at nozzles (WRC 107/537)."
+        "3. **Stress Analysis (ASME B31.3 / B31J):** 3D beam finite-element analysis (linear elastic, with nonlinear gap/friction contact for rest, guide, and line-stop supports) evaluating sustained stress ($S_L \\le S_h$), thermal expansion displacement stress range ($S_E \\le S_A$), minimum pressure wall thickness, $E_m / E_a$ hot-to-cold modulus scaling on support reactions per ASME B31.3 §319.5.1, and API 610 nozzle loads of the pumps in the network. Not included in this evaluation: occasional loads (`solveOccasional`, `solveWindAsce7`, `solveSeismicAsce7`, `solveSlugOccasional`, and surge leg forces through `analyzeSurge`), dynamic response (`solveModal`, `solveResponseSpectrum`), hydrostatic test (`solveHydrotest`), flange leakage (`checkFlangeLeakage`), pump nozzles screened with explicit pump axes and centre (`checkApi610`), pipeline codes B31.4 / B31.8 (`checkPipelineCode`), expansion joints (`evaluateExpansionJoints`), and local vessel-shell stresses at nozzles (`checkVesselNozzles`: ASME VIII-2 Part 5 elastic stress classification on a shell finite-element model of a radial nozzle on a cylinder, $P_L \\le 1.5S$ and $P_L+P_b+Q \\le 3S$; it is not WRC 107/537 or WRC 297). Not available from any command: creep-range design."
     );
     let _ = writeln!(
         out,
         "4. **Engineering Responsibility:** These calculations are intended for automated sizing, coupled optimization, and preliminary engineering verification. Final Issued-for-Construction (IFC) piping designs must be independently reviewed and stamped by a licensed Professional Engineer (PE) in accordance with governing codes and project specifications."
     );
+}
+
+/// Render the result of `checkVesselNozzles` as a Markdown section.
+pub fn render_vessel_nozzle_markdown(report: &VesselNozzleReport) -> String {
+    let mut out = String::with_capacity(2048);
+    let verdict = match report.passed {
+        Some(true) => "PASS",
+        Some(false) => "FAIL",
+        None => "INCOMPLETE",
+    };
+    let _ = writeln!(out, "## Vessel Nozzle Shell Check (ASME VIII-2 Part 5, elastic)");
+    let _ = writeln!(out);
+    let _ = writeln!(out, "**Verdict:** {verdict}  ");
+    if let Some(r) = report.max_ratio {
+        let _ = writeln!(out, "**Largest ratio:** {:.3}  ", r);
+    }
+    let _ = writeln!(
+        out,
+        "Elastic stress classification on a shell finite-element model (MITC4/DKT) of a radial nozzle on a cylindrical shell, with the nozzle neck rigid at the intersection. Near the nozzle, shell membrane stress is classified $P_L$ and shell bending $Q$ (Table 5.6). $P_L$ is limited to $1.5S$ and the $P_L+P_b+Q$ range to $3S$, the smaller candidates of $S_{{PL}}$ (5.2.2.4, Eq. 5.2) and $S_{{PS}}$ (5.5.6.1). This is not WRC 107/537 or WRC 297, and it does not claim full code compliance."
+    );
+    let _ = writeln!(out);
+    for w in &report.warnings {
+        let _ = writeln!(out, "> **Warning:** {w}");
+        let _ = writeln!(out);
+    }
+    for n in &report.nozzles {
+        let title = if n.name.is_empty() { format!("Node {}", n.node_id) } else { format!("{} (node {})", n.name, n.node_id) };
+        let _ = writeln!(out, "### {title}");
+        let _ = writeln!(out);
+        let s = &n.spec;
+        let _ = writeln!(
+            out,
+            "Shell OD {:.1} mm × {:.1} mm, nozzle OD {:.1} mm, S = {:.1} MPa{}.",
+            s.vessel_od_m * 1000.0,
+            s.vessel_wall_m * 1000.0,
+            s.nozzle_od_m * 1000.0,
+            s.allowable_mpa,
+            if n.flexibility_applied { ", shell stiffness applied to the stress model" } else { "" }
+        );
+        let _ = writeln!(out);
+        if let Some(e) = &n.error {
+            let _ = writeln!(out, "Not checked: {e}.");
+            let _ = writeln!(out);
+            continue;
+        }
+        let _ = writeln!(out, "| Case | Category | P (MPa) | Membrane (MPa) | Membrane + bending (MPa) | Limit (MPa) | Ratio | Check |");
+        let _ = writeln!(out, "|---|---|---:|---:|---:|---:|---:|---|");
+        for c in &n.cases {
+            let cat = match c.category {
+                LocalStressCategory::Pl => "PL",
+                LocalStressCategory::PlPbQ => "PL+Pb+Q",
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {:.3} | {:.1} | {:.1} | {:.1} | {:.3} | {} |",
+                c.label,
+                cat,
+                c.pressure_mpa,
+                c.membrane_mpa,
+                c.membrane_bending_mpa,
+                c.limit_mpa,
+                c.ratio,
+                if c.passed { "PASS" } else { "FAIL" }
+            );
+        }
+        let _ = writeln!(out);
+        if let Some(k) = &n.stiffness {
+            let _ = writeln!(
+                out,
+                "Shell stiffness at the nozzle: radial {:.4e} kN/m, longitudinal shear {:.4e} kN/m, circumferential shear {:.4e} kN/m, torsion {:.4e} kN·m/rad, longitudinal moment {:.4e} kN·m/rad, circumferential moment {:.4e} kN·m/rad.",
+                k.radial, k.longitudinal_shear, k.circumferential_shear, k.torsion, k.longitudinal_moment, k.circumferential_moment
+            );
+            let _ = writeln!(out);
+        }
+        for note in &n.notes {
+            let _ = writeln!(out, "- {note}");
+        }
+        let _ = writeln!(out);
+    }
+    out
 }
 
 fn support_kind_label(kind: &SupportKind) -> &'static str {

@@ -152,7 +152,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 42);
+        assert_eq!(tools.len(), 43);
 
         let names: Vec<&str> = tools
             .iter()
@@ -198,6 +198,7 @@ mod tests {
             "solveResponseSpectrum",
             "auditStress",
             "evaluateExpansionJoints",
+            "checkVesselNozzles",
         ] {
             assert!(
                 names.contains(&expected),
@@ -217,6 +218,7 @@ mod tests {
             "checkApi610",
             "checkBranchTee",
             "sizeSpringHanger",
+            "checkVesselNozzles",
         ] {
             let entry = tools
                 .iter()
@@ -957,6 +959,140 @@ SUPPORT
         let fail_data = parse_ok_response(&execute_json(&fail_cmd));
         assert_eq!(fail_data["passed"].as_bool(), Some(false));
         assert!(fail_data["utilizationRatio"].as_f64().unwrap() > 1.0);
+    }
+
+    fn vessel_nozzles_cmd(apply_flexibility: bool) -> Value {
+        json!({
+            "command": "checkVesselNozzles",
+            "network": pump_to_vessel_example(),
+            "applyFlexibility": apply_flexibility,
+            "nozzles": [
+                {
+                    "nodeId": 17, "name": "SEP N1",
+                    "vesselOdM": 1.5, "vesselWallM": 0.012, "vesselAxis": [0.0, 0.0, 1.0],
+                    "nozzleOdM": 0.1683, "nozzleWallM": 0.00711, "nozzleLengthM": 0.2,
+                    "allowableMpa": 138.0
+                },
+                {
+                    "nodeId": 1, "name": "DEA N2",
+                    "vesselOdM": 2.0, "vesselWallM": 0.014, "vesselAxis": [1.0, 0.0, 0.0],
+                    "nozzleOdM": 0.1683, "allowableMpa": 138.0, "designPressurePa": 1.8e6
+                },
+                {
+                    "nodeId": 16, "name": "not a nozzle",
+                    "vesselOdM": 1.5, "vesselWallM": 0.012, "vesselAxis": [0.0, 0.0, 1.0],
+                    "nozzleOdM": 0.1683, "allowableMpa": 138.0
+                }
+            ]
+        })
+    }
+
+    #[test]
+    fn check_vessel_nozzles_round_trips_through_json_with_stress_solve_loads() {
+        use piping_stress::nozzles::VesselNozzleReport;
+
+        let data = parse_ok_response(&execute_json(&vessel_nozzles_cmd(false).to_string()));
+        assert_eq!(
+            data.pointer("/provenance/standard").and_then(Value::as_str),
+            Some("ASME BPVC Section VIII, Division 2")
+        );
+        let markdown = data["markdown"].as_str().expect("markdown section");
+        assert!(markdown.contains("Vessel Nozzle Shell Check") && markdown.contains("not WRC 107/537"));
+
+        // The JSON is the serialized engine type: it reads back and writes out unchanged.
+        let report: VesselNozzleReport = serde_json::from_value(data.clone()).expect("report deserializes");
+        let mut again = serde_json::to_value(&report).unwrap();
+        let mut expected = data.clone();
+        for v in [&mut again, &mut expected] {
+            let map = v.as_object_mut().unwrap();
+            map.remove("markdown");
+            map.remove("provenance");
+        }
+        assert_eq!(again, expected);
+
+        assert!(report.stress_converged);
+        assert_eq!(report.nozzles.len(), 3);
+        let sep = &report.nozzles[0];
+        let dea = &report.nozzles[1];
+        let bad = &report.nozzles[2];
+
+        // Node 16 has two pipe members: no nozzle axis, so it is reported unchecked.
+        assert!(bad.error.as_deref().unwrap().contains("nozzleAxis"), "{bad:?}");
+        assert_eq!(bad.passed, None);
+        // An unchecked nozzle leaves the verdict open unless another one fails.
+        let any_fail = report.nozzles.iter().any(|n| n.passed == Some(false));
+        assert_eq!(report.passed, if any_fail { Some(false) } else { None });
+
+        // Axes come from the single pipe at each node, pointing away from the vessel.
+        assert_eq!(sep.frame.unwrap().n, [-1.0, 0.0, 0.0]);
+        assert_eq!(dea.frame.unwrap().n, [0.0, 0.0, -1.0]);
+
+        // Loads are the negated support reactions of a plain stress solve.
+        let stress = parse_ok_response(&execute_json(
+            &json!({ "command": "solveStress", "network": pump_to_vessel_example() }).to_string(),
+        ));
+        let reaction = stress["reactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r["nodeId"] == 17)
+            .unwrap()
+            .clone();
+        let labels: Vec<&str> = sep.cases.iter().map(|c| c.label.as_str()).collect();
+        assert_eq!(labels, ["SUS", "OPE", "EXP"]);
+        let f = |key: &str, i: usize| reaction[key][i].as_f64().unwrap();
+        let (sus, ope, exp) = (&sep.cases[0], &sep.cases[1], &sep.cases[2]);
+        assert!((sus.load.fx + f("susForceKn", 0)).abs() < 1e-9);
+        assert!((ope.load.mz + f("opeMomentKnm", 2)).abs() < 1e-9);
+        assert!((exp.load.fy - (ope.load.fy - sus.load.fy)).abs() < 1e-9);
+
+        // Pressures: the condition's 1.5 MPa for SUS and OPE unless overridden, none for EXP.
+        assert!((sus.pressure_mpa - 1.5).abs() < 1e-12);
+        assert!((ope.pressure_mpa - 1.5).abs() < 1e-12);
+        assert_eq!(exp.pressure_mpa, 0.0);
+        assert!((dea.cases[0].pressure_mpa - 1.8).abs() < 1e-12);
+        assert!((dea.cases[1].pressure_mpa - 1.5).abs() < 1e-12);
+
+        // Categories and limits per VIII-2 Part 5 (1.5 S and 3 S).
+        assert!((sus.limit_mpa - 207.0).abs() < 1e-9 && (ope.limit_mpa - 414.0).abs() < 1e-9);
+        assert_eq!(sus.stress_mpa, sus.membrane_mpa);
+        assert_eq!(ope.stress_mpa, ope.membrane_bending_mpa);
+        for c in &sep.cases {
+            assert!((c.ratio - c.stress_mpa / c.limit_mpa).abs() < 1e-12);
+            assert_eq!(c.passed, c.ratio <= 1.0);
+        }
+        // The rigid neck carries the flange shear into a shell moment.
+        // M_shell = M_node + d (n × F) with d = L + t/2; (-X) × (Fz Z) = Fz Y, and c = -Y.
+        let d = 0.2 + 0.012 / 2.0;
+        let expected = -(ope.load.my + d * ope.load.fz);
+        assert!((ope.local_load.longitudinal_moment - expected).abs() < 1e-9, "{:?}", ope.local_load);
+        assert!(sep.stiffness.unwrap().radial > 0.0);
+        assert!(!sep.flexibility_applied);
+    }
+
+    #[test]
+    fn check_vessel_nozzles_feeds_shell_stiffness_back_as_flexible_support() {
+        let rigid = parse_ok_response(&execute_json(&vessel_nozzles_cmd(false).to_string()));
+        let flexible = parse_ok_response(&execute_json(&vessel_nozzles_cmd(true).to_string()));
+        let ope_moment = |data: &Value| {
+            let case = &data["nozzles"][0]["cases"][1];
+            let l = &case["load"];
+            (l["mx"].as_f64().unwrap().powi(2) + l["my"].as_f64().unwrap().powi(2) + l["mz"].as_f64().unwrap().powi(2)).sqrt()
+        };
+        assert_eq!(flexible["nozzles"][0]["flexibilityApplied"], true);
+        assert_eq!(flexible["nozzles"][1]["flexibilityApplied"], true);
+        assert_eq!(flexible["nozzles"][2]["flexibilityApplied"], false);
+        // A softer end restraint takes less of the thermal moment.
+        let (m_rigid, m_flex) = (ope_moment(&rigid), ope_moment(&flexible));
+        assert!(m_flex < m_rigid, "rigid {m_rigid} flexible {m_flex}");
+        // The stiffness is the same either way: it depends on the shell only.
+        assert_eq!(rigid["nozzles"][0]["stiffness"], flexible["nozzles"][0]["stiffness"]);
+
+        // A node that is not in the network is a command error.
+        let mut bad = vessel_nozzles_cmd(false);
+        bad["nozzles"][0]["nodeId"] = json!(999);
+        let raw: Value = serde_json::from_str(&execute_json(&bad.to_string())).unwrap();
+        assert_eq!(raw["status"], "error");
     }
 
     #[test]

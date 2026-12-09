@@ -1,5 +1,6 @@
 import type { CommandRequest, NetworkCommand } from "./engine.ts";
 import type { PipingEdge, PipingNetwork, Vec3 } from "./types.ts";
+import { getPipeOdM } from "./viewer3d.ts";
 
 type Choice = readonly [value: string, label: string];
 
@@ -34,6 +35,7 @@ export function commandInputs(
   network: PipingNetwork,
   form: HTMLFormElement,
   selectedEdgeId?: number,
+  selectedNodeId?: number,
 ): () => CommandRequest {
   const fields = document.createElement("div");
   fields.className = "command-input-fields";
@@ -390,6 +392,45 @@ export function commandInputs(
       const branch = dimensions("Branch OD, wall (mm)", "114.3, 6.02");
       note("Uses the engine’s default fitting geometry with zero adjacent flanged run ends.");
       return () => ({ command, spec: { nodeId: 0, type: type.value }, run: run(), branch: branch() });
+    }
+    case "checkVesselNozzles": {
+      const members = (id: number) => network.edges.filter((edge) => edge.from === id || edge.to === id);
+      const held = network.nodes.filter((n) => n.support.kind === "anchor" || n.support.kind === "flexible");
+      const candidates = held.filter((n) => members(n.id).length === 1);
+      const initial = candidates.find((n) => n.id === selectedNodeId) ?? candidates.at(-1) ?? held[0];
+      const node = select("Nozzle node (anchor or flexible support)", (held.length ? held : network.nodes)
+        .map((n): Choice => [String(n.id), n.name ? `${n.name} (#${n.id})` : `Node #${n.id}`]), initial ? String(initial.id) : undefined);
+      const vesselOd = number("Vessel OD (mm)", 1500, 1);
+      const vesselWall = number("Vessel wall (mm)", 12, 0.1);
+      const axis = select("Vessel axis", [["Z", "Z (vertical vessel)"], ["X", "X"], ["Y", "Y"]], "Z");
+      const nozzleOd = number("Nozzle OD (mm)", 168.3, 1);
+      const nozzleWall = number("Nozzle wall (mm)", 7.11, 0.1);
+      const length = number("Neck length, shell surface to node (mm)", 0, 0);
+      const allowable = number("Shell allowable S (MPa)", 138, 0.1);
+      const pressure = network.conditions[0]?.pressurePa ?? 0;
+      const design = number("Design pressure (bar g)", Number((pressure / 1e5).toFixed(3)));
+      const flexibility = document.createElement("input");
+      flexibility.type = "checkbox";
+      add("Apply shell stiffness as a support", flexibility);
+      const syncPipe = () => {
+        const edge = members(Number(node.value)).at(0);
+        if (edge && "dn" in edge.kind) nozzleOd.value = (getPipeOdM(edge.kind.dn) * 1000).toFixed(1);
+      };
+      node.addEventListener("change", syncPipe);
+      syncPipe();
+      note("ASME VIII-2 Part 5 elastic stress classification on a shell finite-element model of a radial nozzle on a cylinder (PL ≤ 1.5 S, PL+Pb+Q ≤ 3 S). Not WRC 107/537 or WRC 297. The neck is rigid, pressure is that of the unpierced shell, and the operating cases use each condition’s pressure. Each nozzle takes several seconds.");
+      return () => {
+        const id = Number(node.value);
+        if (!network.nodes.some((n) => n.id === id)) throw new Error("Choose the node where the pipe meets the nozzle.");
+        const vesselAxis: Vec3 = axis.value === "X" ? [1, 0, 0] : axis.value === "Y" ? [0, 1, 0] : [0, 0, 1];
+        const name = network.nodes.find((n) => n.id === id)?.name ?? `Nozzle #${id}`;
+        return { command, applyFlexibility: flexibility.checked, nozzles: [{
+          nodeId: id, name, vesselOdM: vesselOd.valueAsNumber / 1000, vesselWallM: vesselWall.valueAsNumber / 1000, vesselAxis,
+          nozzleOdM: nozzleOd.valueAsNumber / 1000, nozzleWallM: nozzleWall.valueAsNumber / 1000,
+          nozzleLengthM: length.valueAsNumber / 1000, allowableMpa: allowable.valueAsNumber,
+          designPressurePa: design.valueAsNumber * 1e5,
+        }] };
+      };
     }
     case "designSpringHangers": {
       const spring = network.nodes.find((node) => node.support.kind === "spring");

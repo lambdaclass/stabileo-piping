@@ -170,7 +170,7 @@ const UP_Y = new THREE.Vector3(0, 1, 0);
 const WORLD_Z = new THREE.Vector3(0, 0, 1);
 const WORLD_Y = new THREE.Vector3(0, 1, 0);
 
-function getPipeOdM(dn: number): number {
+export function getPipeOdM(dn: number): number {
   const exact = ASME_DN_OD_M[dn];
   if (exact !== undefined) return exact;
   return Math.max(0.02, (dn / 1000) * 1.07 + 0.006);

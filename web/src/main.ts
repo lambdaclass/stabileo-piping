@@ -1201,7 +1201,8 @@ class PipingWorkbenchApp {
     const applyButton = byId<HTMLButtonElement>("command-apply");
     const form = document.createElement("form");
     form.className = "command-inputs";
-    const readRequest = commandInputs(command, network, form, this.selection?.kind === "edge" ? this.selection.id : undefined);
+    const readRequest = commandInputs(command, network, form, this.selection?.kind === "edge" ? this.selection.id : undefined,
+      this.selection?.kind === "node" ? this.selection.id : undefined);
     const results = document.createElement("div");
     results.className = "surge-results";
     results.setAttribute("aria-live", "polite");

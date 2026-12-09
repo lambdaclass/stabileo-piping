@@ -227,6 +227,21 @@ type FlangeDesignInput = {
   };
 };
 
+/** A radial nozzle on a cylindrical vessel at a network node (`checkVesselNozzles`, SI units). */
+export interface VesselNozzleInput {
+  nodeId: number;
+  name: string;
+  vesselOdM: number;
+  vesselWallM: number;
+  vesselAxis: Vec3;
+  nozzleOdM: number;
+  nozzleWallM?: number;
+  nozzleLengthM: number;
+  allowableMpa: number;
+  designPressurePa?: number;
+  operatingPressurePa?: number;
+}
+
 export type CommandRequest =
   | { command: "generateBom" | "exportPcf" | "auditStress" }
   | { command: "renderIsometricSvg"; includeStressRatios: boolean }
@@ -253,6 +268,7 @@ export type CommandRequest =
       designPressurePa: number; gasketDiameterM: number; axialForceKn: number; bendingMomentKnm: number }
   | { command: "checkBranchTee"; spec: { nodeId: number; type: string };
       run: { od: number; wall: number }; branch: { od: number; wall: number } }
+  | { command: "checkVesselNozzles"; applyFlexibility: boolean; nozzles: VesselNozzleInput[] }
   | { command: "designSpringHangers"; hangerNodes: number[]; maxVariability: number }
   | { command: "relievePumpNozzles"; maxRests: number }
   | { command: "analyzeMultiphase"; path: number[]; inletPressurePa: number;

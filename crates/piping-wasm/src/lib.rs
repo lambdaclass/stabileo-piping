@@ -4,7 +4,8 @@
 //! `{ "status": "ok", "data": ... }` or `{ "status": "error", "message": "...", "details"?: ... }`.
 
 use piping_api::{
-    describe_tools, execute_json, load_example, render_markdown_report, CommandResponse,
+    describe_tools, execute, execute_json, load_example, render_markdown_report, Command,
+    CommandResponse,
 };
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
 use piping_interop::{
@@ -20,6 +21,7 @@ use piping_optimize::{
     route_pipe_3d, CoupledConstraints, ManifoldRequest, RouteOptions, RouteRequest,
 };
 use piping_stress::dynamics::{solve_modal_piping, ModalOptions};
+use piping_stress::nozzles::VesselNozzleSpec;
 use piping_stress::springs::MAX_VARIABILITY;
 use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
 use piping_thermal::{solve_thermal, ThermalOptions};
@@ -553,6 +555,41 @@ pub fn design_spring_hangers_json(network_json: &str, hanger_nodes_json: &str) -
     }
 }
 
+/// Check the vessel shell around radial nozzles (the `checkVesselNozzles` command): ASME VIII-2
+/// Part 5 elastic stress classification on a shell FE model, with the loads from the stress solve.
+/// `nozzles_json` is an array of `VesselNozzleSpec`; `options_json` optional `StressOptions`.
+#[wasm_bindgen]
+pub fn check_vessel_nozzles_json(
+    network_json: &str,
+    nozzles_json: &str,
+    options_json: &str,
+    apply_flexibility: bool,
+) -> String {
+    let network: PipingNetwork = match serde_json::from_str(network_json) {
+        Ok(net) => net,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let nozzles: Vec<VesselNozzleSpec> = match serde_json::from_str(nozzles_json) {
+        Ok(v) => v,
+        Err(err) => return err_response(format!("Invalid nozzles JSON: {err}"), None),
+    };
+    let trimmed = options_json.trim();
+    let options: StressOptions = if trimmed.is_empty() {
+        StressOptions::default()
+    } else {
+        match serde_json::from_str(trimmed) {
+            Ok(o) => o,
+            Err(err) => return err_response(format!("Invalid stress options JSON: {err}"), None),
+        }
+    };
+    serialize_response(execute(Command::CheckVesselNozzles {
+        network,
+        nozzles,
+        options,
+        apply_flexibility,
+    }))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -816,5 +853,27 @@ SUPPORT
         .to_string();
         let man = parse_ok(&route_manifold_json(&man_req));
         assert_eq!(man["result"]["teeNodeIds"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn check_vessel_nozzles_export_matches_the_command() {
+        let net_json = serde_json::to_string(&piping_api::pump_to_vessel_example()).unwrap();
+        let nozzles = json!([{
+            "nodeId": 17, "vesselOdM": 1.5, "vesselWallM": 0.012, "vesselAxis": [0.0, 0.0, 1.0],
+            "nozzleOdM": 0.1683, "allowableMpa": 138.0
+        }]);
+        let direct = parse_ok(&check_vessel_nozzles_json(&net_json, &nozzles.to_string(), "", false));
+        let via_command = parse_ok(&execute_command_json(
+            &json!({
+                "command": "checkVesselNozzles",
+                "network": serde_json::from_str::<Value>(&net_json).unwrap(),
+                "nozzles": nozzles
+            })
+            .to_string(),
+        ));
+        assert_eq!(direct, via_command);
+        assert_eq!(direct["nozzles"][0]["cases"].as_array().map(Vec::len), Some(3));
+        let bad: Value = serde_json::from_str(&check_vessel_nozzles_json(&net_json, "{}", "", false)).unwrap();
+        assert_eq!(bad["status"], "error");
     }
 }

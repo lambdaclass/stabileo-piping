@@ -18,6 +18,7 @@ export const COMMAND_TITLES: Record<NetworkCommand, string> = {
   checkFlangeDesign: "Bolted Flange Design",
   evaluateExpansionJoints: "Expansion Joints",
   checkBranchTee: "Branch Tee Factors",
+  checkVesselNozzles: "Vessel Nozzle Shell Check (VIII-2)",
   designSpringHangers: "Design Spring Hangers",
   relievePumpNozzles: "Relieve Pump Nozzles",
   sizeExpansionLoop: "Size Expansion Loop",
@@ -819,6 +820,37 @@ function renderBranchTee(out: HTMLElement, data: RecordData): void {
       ...["kIn", "kOut", "kT", "iIn", "iOut", "iT"].map((key) => cell(field(record(factors[leg]), key), 3))]), [1, 2, 3, 4, 5, 6]);
 }
 
+function renderVesselNozzles(out: HTMLElement, data: RecordData): void {
+  const passed = data.passed;
+  const status = passed === true ? "Pass" : passed === false ? "Fail" : "Incomplete";
+  resultSummary(out, status, typeof field(data, "maxRatio") === "number"
+    ? `Largest ratio ${cell(field(data, "maxRatio"), 1, 100)} % of the VIII-2 Part 5 limit.`
+    : "No nozzle could be checked.");
+  renderWarnings(out, data.warnings);
+  const category = (value: unknown) => value === "PL" ? "PL ≤ 1.5 S" : value === "PL+Pb+Q" ? "PL+Pb+Q ≤ 3 S" : cell(value);
+  for (const nozzle of rows(data.nozzles)) {
+    const title = `${cell(nozzle.name)} · node #${cell(field(nozzle, "nodeId"), 0)}`;
+    setText(out, "h4", title, "surge-subtitle");
+    const error = field(nozzle, "error");
+    if (typeof error === "string") {
+      setText(out, "p", `Not checked: ${error}.`, "issue-row warn");
+      continue;
+    }
+    resultTable(out, ["Case", "Category", "P (MPa)", "Membrane (MPa)", "Memb.+bending (MPa)", "Limit (MPa)", "Use (%)", "Check"],
+      rows(nozzle.cases).map((c) => [cell(c.label), category(c.category), cell(field(c, "pressureMpa"), 2),
+        cell(field(c, "membraneMpa"), 1), cell(field(c, "membraneBendingMpa"), 1), cell(field(c, "limitMpa"), 1),
+        cell(c.ratio, 1, 100), verdict(c.passed)]), [2, 3, 4, 5, 6]);
+    const k = record(nozzle.stiffness);
+    setText(out, "h4", "Shell stiffness at the nozzle (nozzle frame)", "surge-subtitle");
+    resultTable(out, ["Radial (kN/mm)", "Long. shear (kN/mm)", "Circ. shear (kN/mm)", "Torsion (kN·m/rad)",
+      "Long. moment (kN·m/rad)", "Circ. moment (kN·m/rad)"], [[cell(k.radial, 1, 1e-3),
+      cell(field(k, "longitudinalShear"), 1, 1e-3), cell(field(k, "circumferentialShear"), 1, 1e-3), cell(k.torsion, 0),
+      cell(field(k, "longitudinalMoment"), 0), cell(field(k, "circumferentialMoment"), 0)]], [0, 1, 2, 3, 4, 5]);
+    if (field(nozzle, "flexibilityApplied") === true) setText(out, "p", "The shell stiffness replaced the node’s support in the stress solve.", "empty-hint result-summary");
+    for (const n of Array.isArray(nozzle.notes) ? nozzle.notes : []) setText(out, "p", cell(n), "empty-hint");
+  }
+}
+
 function renderHangers(out: HTMLElement, data: RecordData): void {
   const hangers = rows(data.hangers);
   if (hangers.length) {
@@ -931,6 +963,10 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
     case "checkBranchTee":
       renderBranchTee(out, data);
       break;
+    case "checkVesselNozzles":
+      renderVesselNozzles(out, data);
+      renderProvenance(out, data.provenance);
+      return { download: { label: "Download report (MD)", extension: "md", mime: "text/markdown;charset=utf-8", text: contentText(payload, "markdown") } };
     case "designSpringHangers":
       renderHangers(out, data);
       if (rows(data.hangers).some((hanger) => field(hanger, "selectedSpring"))) updatedNetwork = field(data, "updatedNetwork");

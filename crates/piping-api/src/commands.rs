@@ -27,6 +27,7 @@ use piping_stress::flanges::{
     FlangeMaterialGroup,
 };
 use piping_stress::joints::{evaluate_expansion_joints, ExpansionJointSpec};
+use piping_stress::nozzles::{check_vessel_nozzles, VesselNozzleSpec};
 use piping_stress::occasional::{
     recommended_hydrotest_pressure_pa, solve_asce7_seismic, solve_asce7_wind, solve_hydrotest,
     solve_occasional, solve_slug_occasional, Asce7SeismicSpec, Asce7WindSpec, OccasionalLoadCase,
@@ -43,7 +44,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::examples::{epanet_loop_example, pump_to_vessel_example};
-use crate::report::render_markdown_report;
+use crate::report::{render_markdown_report, render_vessel_nozzle_markdown};
 
 /// Normative provenance metadata attached to engineering code checks and tool schemas.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -229,6 +230,16 @@ pub enum Command {
         shaft_axis: Vec3,
         #[serde(rename = "pumpCenter", alias = "pump_center")]
         pump_center: Vec3,
+    },
+    /// Check the vessel shell around radial nozzles declared at network nodes: ASME VIII-2 Part 5
+    /// elastic stress classification on a shell FE model, with the loads from the stress solve.
+    CheckVesselNozzles {
+        network: PipingNetwork,
+        nozzles: Vec<VesselNozzleSpec>,
+        #[serde(default)]
+        options: StressOptions,
+        #[serde(default, rename = "applyFlexibility", alias = "apply_flexibility")]
+        apply_flexibility: bool,
     },
     /// Compute ASME B31J-2017 Table 1-1 branch/tee flexibility and stress intensification factors.
     CheckBranchTee {
@@ -858,6 +869,20 @@ fn provenance_api610() -> CodeProvenance {
         exclusions: vec![
             "Nozzles larger than DN 400 require vendor-specified allowables.".into(),
             "Acceptance under Annex F requires explicit purchaser/manufacturer approval and does not verify baseplate or pedestal grouting stiffness.".into(),
+        ],
+    }
+}
+
+fn provenance_vessel_nozzles() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME BPVC Section VIII, Division 2".into(),
+        edition: "2015".into(),
+        clause: "Part 5: 5.2.2.1 (von Mises equivalent stress), 5.2.2.4 with Eq. (5.2) (S_PL), 5.5.6.1 (S_PS) and Table 5.6 (shell near a nozzle: local membrane P_L, bending Q)".into(),
+        scope: "Elastic stress classification of the vessel shell around a radial nozzle on a cylinder, on a MITC4/DKT shell finite-element model with the nozzle neck rigid at the intersection. The loads are the support reactions at the nozzle node from the piping stress solve, per operating condition: SUS checks shell membrane P_L <= 1.5 S at the design pressure; OPE checks membrane plus bending P_L+P_b+Q <= 3 S at the operating pressure, as a range from the unloaded state; EXP checks P_L+P_b+Q <= 3 S for the range between SUS and OPE at constant pressure. 1.5 S and 3 S are the smaller candidates of S_PL and S_PS. Also returns the shell stiffness at the nozzle and can apply it to the stress model as a flexible support.".into(),
+        exclusions: vec![
+            "Not WRC 107/537 or WRC 297: those bulletins are not implemented, and the results are not comparable to them by construction.".into(),
+            "Pressure enters as the membrane stress of the unpierced shell; the pressure stress concentration at the opening, reinforcement (4.5), the nozzle neck stresses, peak stresses (F), fatigue (5.5.3) and the S_y alternatives of S_PL and S_PS are not evaluated.".into(),
+            "Only radial nozzles on cylindrical shells; no heads, hillside or tangential nozzles, pads or saddles. The stiffness is applied as a diagonal spring in global axes, only for nozzles whose frame is aligned with them, and without the rigid-neck offset.".into(),
         ],
     }
 }
@@ -1976,6 +2001,48 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "checkVesselNozzles",
+                "description": "Check the vessel shell around radial nozzles declared at network nodes, with the loads from the piping stress solve (SUS, OPE and EXP per operating condition): ASME VIII-2 Part 5 elastic stress classification on a shell finite-element model (P_L <= 1.5 S, P_L+P_b+Q <= 3 S). Not WRC 107/537 or WRC 297. Returns per-case membrane and membrane-plus-bending stresses, ratios, PASS/FAIL, the shell stiffness at the nozzle, and a Markdown section. The nozzle node must be an anchor or flexible support. Each nozzle solves a shell model, which takes seconds.",
+                "provenance": provenance_vessel_nozzles(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "checkVesselNozzles" },
+                        "network": network_schema,
+                        "nozzles": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "nodeId": { "type": "integer", "minimum": 0, "description": "Network node where the pipe meets the nozzle (anchor or flexible support)." },
+                                    "name": { "type": "string" },
+                                    "vesselOdM": { "type": "number", "exclusiveMinimum": 0, "description": "Vessel shell outside diameter (m)." },
+                                    "vesselWallM": { "type": "number", "exclusiveMinimum": 0, "description": "Vessel shell wall thickness (m)." },
+                                    "vesselAxis": vec3_schema,
+                                    "nozzleOdM": { "type": "number", "exclusiveMinimum": 0, "description": "Nozzle outside diameter (m)." },
+                                    "nozzleWallM": { "type": "number", "exclusiveMinimum": 0, "description": "Nozzle neck wall (m); recorded only, the neck is modeled rigid." },
+                                    "nozzleLengthM": { "type": "number", "minimum": 0, "description": "Distance from the shell outside surface to the node along the nozzle axis (m); default 0." },
+                                    "allowableMpa": { "type": "number", "exclusiveMinimum": 0, "description": "Shell material allowable stress S at design temperature (MPa)." },
+                                    "designPressurePa": { "type": "number", "description": "Vessel pressure for SUS (Pa); default: each condition's pressure." },
+                                    "operatingPressurePa": { "type": "number", "description": "Vessel pressure for OPE (Pa); default: each condition's pressure." },
+                                    "eMpa": { "type": "number", "exclusiveMinimum": 0, "description": "Shell Young's modulus (MPa); default 200000. Affects the stiffness only." },
+                                    "nu": { "type": "number", "description": "Shell Poisson's ratio; default 0.3." },
+                                    "nozzleAxis": vec3_schema,
+                                    "mesh": { "type": "object", "description": "Optional NozzleMesh { spokes (>= 64), hMax (m) }." }
+                                },
+                                "required": ["nodeId", "vesselOdM", "vesselWallM", "vesselAxis", "nozzleOdM", "allowableMpa"],
+                                "additionalProperties": false
+                            }
+                        },
+                        "options": stress_options_schema,
+                        "applyFlexibility": { "type": "boolean", "default": false, "description": "Replace each nozzle node's support with the shell stiffness (diagonal, global axes) before the stress solve." }
+                    },
+                    "required": ["command", "network", "nozzles"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "auditStress",
                 "description": "Solve ASME B31.3 stress and run a strict engineering sign-off completeness audit returning verdict (pass | fail | incomplete), signable flag, and open issue diagnostics.",
                 "inputSchema": {
@@ -2432,6 +2499,26 @@ pub fn execute(cmd: Command) -> CommandResponse {
             let res = check_api610("Pump Nozzle Check", pump_center, shaft_axis, &inputs);
             ok_with_provenance(&res, provenance_api610())
         }
+        Command::CheckVesselNozzles {
+            network,
+            nozzles,
+            options,
+            apply_flexibility,
+        } => match check_vessel_nozzles(&network, &options, &nozzles, apply_flexibility) {
+            Ok(report) => {
+                let markdown = render_vessel_nozzle_markdown(&report);
+                match serde_json::to_value(&report) {
+                    Ok(Value::Object(mut map)) => {
+                        map.insert("markdown".into(), json!(markdown));
+                        map.insert("provenance".into(), json!(provenance_vessel_nozzles()));
+                        CommandResponse::Ok { data: Value::Object(map) }
+                    }
+                    Ok(_) => CommandResponse::Error { message: "unexpected vessel nozzle result shape".into(), details: None },
+                    Err(e) => CommandResponse::Error { message: e.to_string(), details: None },
+                }
+            }
+            Err(message) => CommandResponse::Error { message, details: None },
+        },
         Command::CheckBranchTee {
             spec,
             run,

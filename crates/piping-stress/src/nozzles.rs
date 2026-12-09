@@ -12,9 +12,15 @@
 //!    recovering all 6 local spring stiffnesses and mapping them to global coordinates.
 //! 3. **Local nozzle shell stress assessment** (`nozzle_local_stresses`, `nozzle_frame_load`,
 //!    `nozzle_local_check`): superposes shell membrane and bending stress tensors from the six
-//!    unit-load responses with WRC-107 unpierced-shell internal pressure membrane stresses and
-//!    evaluates ASME VIII Div. 2 Part 5 elastic limits (`PL <= 1.5 S` for sustained cases,
-//!    `PL + Pb + Q <= 3.0 S` for operating cases).
+//!    unit-load responses with the internal-pressure membrane stress of the unpierced shell (the
+//!    superposition WRC 107 uses; WRC 107 itself is not verified against its text here) and
+//!    evaluates ASME VIII-2 (2015) Part 5 elastic limits (`PL <= 1.5 S` for sustained cases,
+//!    `PL + Pb + Q <= 3.0 S` for operating cases). This is an elastic stress classification on a
+//!    shell FE model, not the WRC 107/537 or WRC 297 procedures.
+//! 4. **Vessel nozzle check from a stress solve** (`check_vessel_nozzle`, `check_vessel_nozzles`):
+//!    takes the support reaction at a nozzle node from `solve_stress`, per operating condition and
+//!    per `SUS`/`OPE`/`EXP` case, and runs part 3 on it, optionally feeding the shell stiffness back
+//!    into the stress model as a flexible support.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::PI;
@@ -26,7 +32,7 @@ use dedaliano_engine::types::{
     SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverPlateElement, SolverQuadElement,
     SolverSupport3D,
 };
-use piping_ir::{NodeId, SupportKind, Vec3};
+use piping_ir::{NodeId, PipingNetwork, SupportKind, Vec3};
 use serde::{Deserialize, Serialize};
 
 pub use crate::api610::Load6;
@@ -1050,7 +1056,7 @@ pub fn nozzle_stiffness(
 }
 
 // ============================================================================
-// Part 3: Local Nozzle Shell Stress Assessment (ASME VIII Div. 2 / WRC-107)
+// Part 3: Local Nozzle Shell Stress Assessment (ASME VIII-2 Part 5)
 // ============================================================================
 
 /// Loads applied by the pipe onto the nozzle in the nozzle's local frame (kN and kN·m).
@@ -1117,10 +1123,12 @@ pub struct NozzleLocalStress {
 /// ASME VIII Div. 2 Part 5 elastic stress category for local shell checks.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 pub enum LocalStressCategory {
-    /// Primary local membrane stress (`PL <= 1.5 S`, ASME VIII-2 §5.2.2.4).
+    /// Primary local membrane stress, `PL <= 1.5 S`. `1.5 S` is the smaller candidate of `S_PL` in
+    /// ASME VIII-2 (2015) 5.2.2.4 Eq. (5.2); the `S_y` alternative is not used.
     #[serde(rename = "PL")]
     Pl,
-    /// Primary plus secondary surface stress (`PL + Pb + Q <= 3.0 S`, ASME VIII-2 §5.5.6.1).
+    /// Primary plus secondary surface stress range, `PL + Pb + Q <= 3.0 S`. `3 S` is the smaller
+    /// candidate of `S_PS` in ASME VIII-2 (2015) 5.5.6.1(d); the `2 S_y` alternative is not used.
     #[serde(rename = "PL+Pb+Q")]
     PlPbQ,
 }
@@ -1155,7 +1163,8 @@ pub fn nozzle_frame_load(load: &Load6, frame: &NozzleFrame) -> NozzleLoad {
 
 /// Computes peak membrane and surface von Mises stresses (MPa) around the nozzle for each load case
 /// by superposing the six unit-load shell responses with unpierced-shell internal pressure membrane
-/// stress (`[P Rm / t, P Rm / (2t), 0]`), following WRC-107 pressure superposition.
+/// stress (`[P Rm / t, P Rm / (2t), 0]`), the pressure superposition WRC 107 uses (WRC 107 not
+/// verified against its text). The pressure stress concentration at the opening is not modeled.
 ///
 /// On a flat plate (`vessel_od = f64::INFINITY`), pressure is ignored.
 pub fn nozzle_local_stresses(
@@ -1275,6 +1284,526 @@ pub fn nozzle_local_check(
             }
         })
         .collect())
+}
+
+// ============================================================================
+// Part 4: Vessel nozzle check from a piping stress solve
+// ============================================================================
+
+/// Young's modulus used for the vessel shell when a spec gives none (MPa).
+pub const DEFAULT_VESSEL_E_MPA: f64 = 200_000.0;
+
+/// A radial nozzle on a cylindrical vessel shell, declared at a piping network node.
+///
+/// The node is the point where the pipe meets the nozzle (usually its flange). It must carry an
+/// `Anchor` or `Flexible` support in the network: the support reaction there is the load the pipe
+/// puts on the nozzle.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VesselNozzleSpec {
+    pub node_id: NodeId,
+    #[serde(default)]
+    pub name: String,
+    /// Vessel shell outside diameter (m).
+    pub vessel_od_m: f64,
+    /// Vessel shell wall thickness (m), corroded if that is what is to be checked.
+    pub vessel_wall_m: f64,
+    /// Vessel longitudinal axis in global coordinates. It must be perpendicular to the nozzle
+    /// axis: only radial nozzles on a cylinder are modeled.
+    pub vessel_axis: Vec3,
+    /// Nozzle outside diameter (m).
+    pub nozzle_od_m: f64,
+    /// Nozzle neck wall thickness (m). Recorded and checked for consistency only: the shell model
+    /// treats the nozzle neck as rigid at the shell intersection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nozzle_wall_m: Option<f64>,
+    /// Distance along the nozzle axis from the vessel shell outside surface to the node (m).
+    /// The neck is rigid, so the moments at the shell are the node moments plus the force times
+    /// this distance plus half the shell wall (the model loads the shell mid-surface).
+    #[serde(default)]
+    pub nozzle_length_m: f64,
+    /// Allowable stress `S` of the shell material at the design temperature (MPa).
+    pub allowable_mpa: f64,
+    /// Internal pressure for the sustained (`SUS`) case (Pa). Defaults to each operating
+    /// condition's pressure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_pressure_pa: Option<f64>,
+    /// Internal pressure for the operating (`OPE`) case (Pa). Defaults to each operating
+    /// condition's pressure.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operating_pressure_pa: Option<f64>,
+    /// Shell Young's modulus (MPa); defaults to [`DEFAULT_VESSEL_E_MPA`]. It sets the nozzle
+    /// stiffness only: the stresses of a load-controlled linear model do not depend on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub e_mpa: Option<f64>,
+    /// Shell Poisson's ratio; defaults to 0.3.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nu: Option<f64>,
+    /// Outward nozzle axis (from the vessel towards the pipe) in global coordinates. Defaults to
+    /// the direction of the single pipe member at the node, pointing away from it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nozzle_axis: Option<Vec3>,
+    /// Shell mesh controls; defaults to [`NozzleMesh::default`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mesh: Option<NozzleMesh>,
+}
+
+impl VesselNozzleSpec {
+    /// The shell geometry and material this spec describes.
+    pub fn shell(&self) -> NozzleShell {
+        NozzleShell {
+            nu: self.nu,
+            ..NozzleShell::cylindrical(
+                self.vessel_od_m,
+                self.vessel_wall_m,
+                self.nozzle_od_m,
+                self.e_mpa.unwrap_or(DEFAULT_VESSEL_E_MPA),
+            )
+        }
+    }
+
+    fn validate(&self) -> Result<(), String> {
+        let positive = |v: f64| v > 0.0 && v.is_finite();
+        if !positive(self.vessel_od_m) || !positive(self.vessel_wall_m) || 2.0 * self.vessel_wall_m >= self.vessel_od_m {
+            return Err("vesselOdM and vesselWallM must be finite with vesselOdM > 2 vesselWallM > 0".into());
+        }
+        if !positive(self.nozzle_od_m) || self.nozzle_od_m >= self.vessel_od_m - 2.0 * self.vessel_wall_m {
+            return Err("nozzleOdM must be positive and smaller than the vessel inside diameter".into());
+        }
+        if let Some(t) = self.nozzle_wall_m {
+            if !positive(t) || 2.0 * t >= self.nozzle_od_m {
+                return Err("nozzleWallM must be finite with nozzleOdM > 2 nozzleWallM > 0".into());
+            }
+        }
+        if !(self.nozzle_length_m >= 0.0 && self.nozzle_length_m.is_finite()) {
+            return Err("nozzleLengthM must be finite and non-negative".into());
+        }
+        if !positive(self.allowable_mpa) {
+            return Err("allowableMpa must be positive and finite".into());
+        }
+        for (name, p) in [
+            ("designPressurePa", self.design_pressure_pa),
+            ("operatingPressurePa", self.operating_pressure_pa),
+        ] {
+            if p.is_some_and(|p| !p.is_finite()) {
+                return Err(format!("{name} must be finite"));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// One load case at a vessel nozzle: the load the pipe puts on the nozzle at the node, in global
+/// kN and kN·m, and the vessel internal pressure acting with it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VesselNozzleRow {
+    pub label: String,
+    pub kind: SupportRowKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_id: Option<String>,
+    pub load: Load6,
+    pub pressure_pa: f64,
+}
+
+/// Result of one load case at a vessel nozzle.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VesselNozzleCase {
+    pub label: String,
+    pub kind: SupportRowKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_id: Option<String>,
+    /// Load the pipe puts on the nozzle at the node (global kN and kN·m).
+    pub load: Load6,
+    /// The same load moved to the shell intersection, in the nozzle frame.
+    pub local_load: NozzleLoad,
+    pub pressure_mpa: f64,
+    /// Largest von Mises stress of the shell membrane stresses around the nozzle (MPa).
+    pub membrane_mpa: f64,
+    /// Largest von Mises stress of membrane plus bending on either shell surface (MPa).
+    pub membrane_bending_mpa: f64,
+    pub category: LocalStressCategory,
+    /// The stress compared to the limit: `membrane_mpa` for `PL`, `membrane_bending_mpa` for
+    /// `PL+Pb+Q`.
+    pub stress_mpa: f64,
+    pub limit_mpa: f64,
+    pub ratio: f64,
+    pub passed: bool,
+}
+
+/// Shell check of one vessel nozzle.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VesselNozzleResult {
+    pub node_id: NodeId,
+    pub name: String,
+    pub spec: VesselNozzleSpec,
+    /// Why the nozzle could not be checked; `cases` is then empty and `passed` is `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<NozzleFrame>,
+    /// Shell stiffness at the nozzle in its own frame (kN/m and kN·m/rad).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness: Option<NozzleStiffness>,
+    /// Diagonal of that stiffness in global axes (exact only when the nozzle frame is aligned with
+    /// the global axes).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub global_stiffness: Option<GlobalNozzleStiffness>,
+    /// True when `global_stiffness` replaced the node's support in the stress solve.
+    #[serde(default)]
+    pub flexibility_applied: bool,
+    pub cases: Vec<VesselNozzleCase>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ratio: Option<f64>,
+    pub passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<String>,
+}
+
+impl VesselNozzleResult {
+    fn unevaluated(spec: &VesselNozzleSpec, error: String) -> Self {
+        Self {
+            node_id: spec.node_id,
+            name: spec.name.clone(),
+            spec: spec.clone(),
+            error: Some(error),
+            frame: None,
+            stiffness: None,
+            global_stiffness: None,
+            flexibility_applied: false,
+            cases: Vec::new(),
+            max_ratio: None,
+            passed: None,
+            notes: Vec::new(),
+        }
+    }
+}
+
+/// Moves a load on the nozzle at the node to the shell intersection, `d` behind it along `n`,
+/// and expresses it in the nozzle frame. The neck is rigid: `M_shell = M_node + d (n × F)`.
+fn load_at_shell(load: &Load6, frame: &NozzleFrame, d: f64) -> NozzleLoad {
+    let f = load.force_vec();
+    let arm = cross(frame.n, f);
+    let m = load.moment_vec();
+    let moved = Load6::from_vectors(f, [m[0] + d * arm[0], m[1] + d * arm[1], m[2] + d * arm[2]]);
+    nozzle_frame_load(&moved, frame)
+}
+
+/// Checks the vessel shell around one radial nozzle for the given load cases.
+///
+/// The shell around the nozzle is the MITC4/DKT model of [`nozzle_shell_model`], loaded at the
+/// nozzle by six unit loads whose membrane and bending stresses are superposed, plus the
+/// pressure membrane stress of the unpierced cylinder (`[P Rm/t, P Rm/(2t), 0]`). Stresses are
+/// classified as ASME VIII-2 Table 5.6 does near a nozzle: membrane is `PL`, bending is `Q`.
+///
+/// - `SUS` rows: `PL` (membrane, design pressure) against `1.5 S`, the smaller candidate of
+///   `S_PL` in 5.2.2.4 Eq. (5.2) (the `S_y` alternative is not used).
+/// - `OPE` rows: `PL+Pb+Q` (membrane plus bending on either surface, operating pressure) against
+///   `3 S`, the smaller candidate of `S_PS` in 5.5.6.1(d). The operating state is taken as a
+///   range from the unloaded, unpressurized state.
+/// - `EXP` rows: `PL+Pb+Q` of the range between `SUS` and `OPE` at constant pressure (no
+///   pressure term) against `3 S`.
+///
+/// Other row kinds are skipped. `axis` is the outward nozzle axis.
+pub fn check_vessel_nozzle(
+    spec: &VesselNozzleSpec,
+    axis: Vec3,
+    rows: &[VesselNozzleRow],
+) -> Result<VesselNozzleResult, String> {
+    spec.validate()?;
+    let frame = NozzleFrame::from_radial_and_vessel_axis(axis, spec.vessel_axis)?;
+    let shell = spec.shell();
+    let mesh = spec.mesh.unwrap_or_default();
+    let stiffness = nozzle_stiffness(&shell, Some(&mesh))?;
+    let global = global_nozzle_stiffness(&stiffness, &frame);
+    let d = spec.nozzle_length_m + spec.vessel_wall_m / 2.0;
+
+    let used: Vec<&VesselNozzleRow> = rows
+        .iter()
+        .filter(|r| matches!(r.kind, SupportRowKind::Sus | SupportRowKind::Ope | SupportRowKind::Exp))
+        .collect();
+    let inputs: Vec<NozzleLocalCaseInput> = used
+        .iter()
+        .map(|r| NozzleLocalCaseInput {
+            load: load_at_shell(&r.load, &frame, d),
+            pressure_mpa: if r.kind == SupportRowKind::Exp { 0.0 } else { r.pressure_pa * 1e-6 },
+        })
+        .collect();
+    let stresses = nozzle_local_stresses(&shell, &inputs, Some(&mesh))?;
+
+    let s = spec.allowable_mpa;
+    let cases: Vec<VesselNozzleCase> = used
+        .into_iter()
+        .zip(inputs)
+        .zip(stresses)
+        .map(|((r, input), st)| {
+            let sustained = r.kind == SupportRowKind::Sus;
+            let (category, stress, limit) = if sustained {
+                (LocalStressCategory::Pl, st.membrane, 1.5 * s)
+            } else {
+                (LocalStressCategory::PlPbQ, st.surface, 3.0 * s)
+            };
+            let ratio = stress / limit;
+            VesselNozzleCase {
+                label: r.label.clone(),
+                kind: r.kind,
+                condition_id: r.condition_id.clone(),
+                load: r.load,
+                local_load: input.load,
+                pressure_mpa: input.pressure_mpa,
+                membrane_mpa: st.membrane,
+                membrane_bending_mpa: st.surface,
+                category,
+                stress_mpa: stress,
+                limit_mpa: limit,
+                ratio,
+                passed: ratio <= 1.0,
+            }
+        })
+        .collect();
+
+    let mut notes = vec![
+        "The nozzle neck is rigid at the shell intersection: nozzleWallM does not enter the model, and stresses in the neck itself are not checked.".to_string(),
+        "Pressure enters as the membrane stress of the unpierced shell; the pressure stress concentration at the opening and reinforcement are not modeled.".to_string(),
+        "Peak stresses (F) and fatigue are not evaluated.".to_string(),
+    ];
+    if !aligned_with_global(&frame) {
+        notes.push("The nozzle frame is not aligned with the global axes: globalStiffness keeps only the diagonal and drops the coupling terms.".into());
+    }
+    let max_ratio = cases.iter().map(|c| c.ratio).reduce(f64::max);
+    let passed = if cases.is_empty() {
+        notes.push("No SUS, OPE or EXP load case reached the nozzle.".into());
+        None
+    } else {
+        Some(cases.iter().all(|c| c.passed))
+    };
+    Ok(VesselNozzleResult {
+        node_id: spec.node_id,
+        name: spec.name.clone(),
+        spec: spec.clone(),
+        error: None,
+        frame: Some(frame),
+        stiffness: Some(stiffness),
+        global_stiffness: Some(global),
+        flexibility_applied: false,
+        cases,
+        max_ratio,
+        passed,
+        notes,
+    })
+}
+
+fn aligned_with_global(frame: &NozzleFrame) -> bool {
+    [frame.n, frame.l, frame.c]
+        .iter()
+        .all(|v| v.iter().all(|x| x.abs() < 1e-9 || (x.abs() - 1.0).abs() < 1e-9))
+}
+
+/// Outward nozzle axis at `node_id`: from the node away from the far end of its single pipe
+/// member, using [`nozzle_axis`].
+pub fn outward_nozzle_axis(net: &PipingNetwork, node_id: NodeId) -> Option<Vec3> {
+    let members: Vec<(NodeId, NodeId)> = net.edges.iter().map(|e| (e.from, e.to)).collect();
+    let nodes: BTreeMap<NodeId, Vec3> = net.nodes.iter().map(|n| (n.id, n.position)).collect();
+    let axis = nozzle_axis(node_id, &members, &nodes)?;
+    // `nozzle_axis` points from the member's first node to its second.
+    let starts_here = members.iter().any(|&(ni, nj)| ni == node_id && nj != node_id);
+    Some(if starts_here { axis } else { [-axis[0], -axis[1], -axis[2]] })
+}
+
+/// Vessel nozzle checks of a network, with the stress solve they used.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VesselNozzleReport {
+    pub nozzles: Vec<VesselNozzleResult>,
+    /// `Some(false)` when a nozzle fails or the stress solve did not converge, `None` when no
+    /// nozzle fails but one could not be checked, `Some(true)` otherwise.
+    pub passed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ratio: Option<f64>,
+    pub stress_converged: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+}
+
+/// Solves the network's stresses and checks the vessel shell at every declared nozzle, for the
+/// `SUS`, `OPE` and `EXP` cases of every operating condition.
+///
+/// With `apply_flexibility`, each nozzle's shell stiffness replaces the support at its node (as
+/// a `SupportKind::Flexible` spring) before the stress solve. Nozzles whose frame is not aligned
+/// with the global axes keep their support, since the flexible support has no coupling terms.
+pub fn check_vessel_nozzles(
+    net: &PipingNetwork,
+    opts: &crate::StressOptions,
+    specs: &[VesselNozzleSpec],
+    apply_flexibility: bool,
+) -> Result<VesselNozzleReport, String> {
+    if specs.is_empty() {
+        return Err("declare at least one vessel nozzle".into());
+    }
+    let mut seen = BTreeSet::new();
+    for spec in specs {
+        if net.node(spec.node_id).is_none() {
+            return Err(format!("vessel nozzle node {} is not in the network", spec.node_id));
+        }
+        if !seen.insert(spec.node_id) {
+            return Err(format!("node {} has more than one vessel nozzle", spec.node_id));
+        }
+    }
+
+    // Frame and stiffness first: they do not depend on the stress solve.
+    let mut prepared: Vec<Result<(NozzleFrame, GlobalNozzleStiffness), String>> = Vec::with_capacity(specs.len());
+    for spec in specs {
+        let attempt = (|| {
+            spec.validate()?;
+            let axis = match spec.nozzle_axis {
+                Some(a) => a,
+                None => outward_nozzle_axis(net, spec.node_id).ok_or_else(|| {
+                    format!(
+                        "node {} does not have exactly one pipe member to give the nozzle axis; set nozzleAxis",
+                        spec.node_id
+                    )
+                })?,
+            };
+            let frame = NozzleFrame::from_radial_and_vessel_axis(axis, spec.vessel_axis)?;
+            let k = nozzle_stiffness(&spec.shell(), Some(&spec.mesh.unwrap_or_default()))?;
+            Ok((frame, global_nozzle_stiffness(&k, &frame)))
+        })();
+        prepared.push(attempt);
+    }
+
+    let mut warnings = Vec::new();
+    let mut solved_net;
+    let mut flexible = BTreeSet::new();
+    let net = if apply_flexibility {
+        solved_net = net.clone();
+        for (spec, prep) in specs.iter().zip(&prepared) {
+            let Ok((frame, k)) = prep else { continue };
+            if !aligned_with_global(frame) {
+                warnings.push(format!(
+                    "Nozzle at node {}: its frame is not aligned with the global axes, so its stiffness was not applied as a support.",
+                    spec.node_id
+                ));
+                continue;
+            }
+            if let Some(node) = solved_net.nodes.iter_mut().find(|n| n.id == spec.node_id) {
+                node.support = k.to_support_kind();
+                flexible.insert(spec.node_id);
+            }
+        }
+        &solved_net
+    } else {
+        net
+    };
+    let stress = crate::solve_stress(net, opts)?;
+    if !stress.converged {
+        warnings.push("The stress solve did not converge: the nozzle loads, and so the verdict, are not reliable.".into());
+    }
+
+    let reactions_by_condition: Vec<(Option<&str>, &[crate::SupportReactionResult])> =
+        if stress.condition_reactions.is_empty() {
+            let id = stress
+                .governing_condition_id
+                .as_deref()
+                .or_else(|| net.conditions.first().map(|c| c.id.as_str()));
+            vec![(id, stress.reactions.as_slice())]
+        } else {
+            stress
+                .condition_reactions
+                .iter()
+                .map(|c| (Some(c.condition_id.as_str()), c.reactions.as_slice()))
+                .collect()
+        };
+
+    let mut nozzles = Vec::with_capacity(specs.len());
+    for (spec, prep) in specs.iter().zip(prepared) {
+        let frame = match prep {
+            Ok((frame, _)) => frame,
+            Err(e) => {
+                nozzles.push(VesselNozzleResult::unevaluated(spec, e));
+                continue;
+            }
+        };
+        let mut rows = Vec::new();
+        for (cond_id, reactions) in &reactions_by_condition {
+            let Some(r) = reactions.iter().find(|r| r.node_id == spec.node_id) else { continue };
+            let cond_p = cond_id
+                .and_then(|id| net.conditions.iter().find(|c| c.id == id))
+                .map_or(0.0, |c| c.pressure_pa);
+            let prefix = match (cond_id, reactions_by_condition.len()) {
+                (Some(id), n) if n > 1 => format!("{id} "),
+                _ => String::new(),
+            };
+            let sus = Load6::from_support_reaction(r.sus_force_kn, r.sus_moment_knm);
+            let ope = Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
+            let exp = Load6::new(
+                ope.fx - sus.fx,
+                ope.fy - sus.fy,
+                ope.fz - sus.fz,
+                ope.mx - sus.mx,
+                ope.my - sus.my,
+                ope.mz - sus.mz,
+            );
+            for (kind, load, p) in [
+                (SupportRowKind::Sus, sus, spec.design_pressure_pa.unwrap_or(cond_p)),
+                (SupportRowKind::Ope, ope, spec.operating_pressure_pa.unwrap_or(cond_p)),
+                (SupportRowKind::Exp, exp, 0.0),
+            ] {
+                let tag = match kind {
+                    SupportRowKind::Sus => "SUS",
+                    SupportRowKind::Ope => "OPE",
+                    _ => "EXP",
+                };
+                rows.push(VesselNozzleRow {
+                    label: format!("{prefix}{tag}"),
+                    kind,
+                    condition_id: cond_id.map(str::to_string),
+                    load,
+                    pressure_pa: p,
+                });
+            }
+        }
+        if rows.is_empty() {
+            nozzles.push(VesselNozzleResult::unevaluated(
+                spec,
+                format!(
+                    "node {} has no support reaction: model the vessel nozzle as an anchor (or flexible support) in the network",
+                    spec.node_id
+                ),
+            ));
+            continue;
+        }
+        match check_vessel_nozzle(spec, frame.n, &rows) {
+            Ok(mut res) => {
+                res.flexibility_applied = flexible.contains(&spec.node_id);
+                if res.flexibility_applied {
+                    res.notes.push("The shell stiffness was applied as a diagonal spring at the node; the rigid neck offset (nozzleLengthM) is not carried into the spring.".into());
+                }
+                if !stress.converged {
+                    res.passed = Some(false);
+                }
+                nozzles.push(res);
+            }
+            Err(e) => nozzles.push(VesselNozzleResult::unevaluated(spec, e)),
+        }
+    }
+
+    let max_ratio = nozzles.iter().filter_map(|n| n.max_ratio).reduce(f64::max);
+    let passed = if !stress.converged || nozzles.iter().any(|n| n.passed == Some(false)) {
+        Some(false)
+    } else if nozzles.iter().any(|n| n.passed.is_none()) {
+        None
+    } else {
+        Some(true)
+    };
+    Ok(VesselNozzleReport {
+        nozzles,
+        passed,
+        max_ratio,
+        stress_converged: stress.converged,
+        warnings,
+    })
 }
 
 // ============================================================================
@@ -1854,5 +2383,216 @@ mod tests {
         assert!(flat_json.contains("\"vesselOd\":null"));
         let flat_back: NozzleShell = serde_json::from_str(&flat_json).unwrap();
         assert_eq!(flat, flat_back);
+    }
+
+    // ---- Vessel nozzle check (part 4) ----
+
+    /// Vertical separator (axis Z), DN150 nozzle pointing along -X.
+    fn separator_nozzle() -> VesselNozzleSpec {
+        VesselNozzleSpec {
+            node_id: 17,
+            name: "N1".into(),
+            vessel_od_m: 1.5,
+            vessel_wall_m: 0.012,
+            vessel_axis: [0.0, 0.0, 1.0],
+            nozzle_od_m: 0.1683,
+            nozzle_wall_m: Some(0.00711),
+            nozzle_length_m: 0.0,
+            allowable_mpa: 138.0,
+            design_pressure_pa: None,
+            operating_pressure_pa: None,
+            e_mpa: None,
+            nu: None,
+            nozzle_axis: None,
+            mesh: None,
+        }
+    }
+
+    fn row(label: &str, kind: SupportRowKind, load: Load6, pressure_pa: f64) -> VesselNozzleRow {
+        VesselNozzleRow {
+            label: label.into(),
+            kind,
+            condition_id: None,
+            load,
+            pressure_pa,
+        }
+    }
+
+    #[test]
+    fn vessel_nozzle_pressure_only_matches_thin_cylinder_hoop_stress() {
+        // Pressure-only membrane stress is that of the unpierced cylinder at every node: hoop
+        // P·D/(2t) on the mean diameter, axial half of it, so von Mises = (√3/2)·hoop. The
+        // pressure is not an FE load in this model (see `nozzle_local_stresses`), so this checks
+        // the superposition path and the Pa → MPa and diameter conventions, not the shell solve.
+        let spec = separator_nozzle();
+        let p_pa = 1.5e6;
+        let res = check_vessel_nozzle(
+            &spec,
+            [-1.0, 0.0, 0.0],
+            &[
+                row("SUS", SupportRowKind::Sus, Load6::zero(), p_pa),
+                row("OPE", SupportRowKind::Ope, Load6::zero(), p_pa),
+                row("EXP", SupportRowKind::Exp, Load6::zero(), p_pa),
+                row("HYD", SupportRowKind::Hyd, Load6::zero(), p_pa),
+            ],
+        )
+        .unwrap();
+        let d_mean = spec.vessel_od_m - spec.vessel_wall_m;
+        let hoop = (p_pa * 1e-6) * d_mean / (2.0 * spec.vessel_wall_m);
+        let vm = hoop * 3.0_f64.sqrt() / 2.0;
+
+        assert_eq!(res.cases.len(), 3, "HYD is not a checked case");
+        let sus = &res.cases[0];
+        assert_eq!(sus.category, LocalStressCategory::Pl);
+        approx_eq(sus.membrane_mpa, vm, 1e-9 * vm);
+        approx_eq(sus.membrane_bending_mpa, vm, 1e-9 * vm);
+        approx_eq(sus.limit_mpa, 1.5 * 138.0, 1e-12);
+        approx_eq(sus.ratio, vm / 207.0, 1e-12);
+        assert!(sus.passed);
+
+        let ope = &res.cases[1];
+        assert_eq!(ope.category, LocalStressCategory::PlPbQ);
+        approx_eq(ope.stress_mpa, vm, 1e-9 * vm);
+        approx_eq(ope.limit_mpa, 3.0 * 138.0, 1e-12);
+
+        // EXP is the range between SUS and OPE at constant pressure: no pressure term.
+        let exp = &res.cases[2];
+        assert_eq!(exp.pressure_mpa, 0.0);
+        assert!(exp.membrane_bending_mpa < 1e-9);
+        assert_eq!(res.passed, Some(true));
+
+        // Frame of a -X nozzle on a vertical vessel; the global stiffness is a permutation.
+        let frame = res.frame.unwrap();
+        assert_eq!(frame.n, [-1.0, 0.0, 0.0]);
+        let k = res.stiffness.unwrap();
+        let gk = res.global_stiffness.unwrap();
+        approx_eq(gk.tx, k.radial, 1e-9 * k.radial);
+        approx_eq(gk.tz, k.longitudinal_shear, 1e-9 * k.longitudinal_shear);
+        approx_eq(gk.rx, k.torsion, 1e-9 * k.torsion);
+        approx_eq(gk.rz, k.circumferential_moment, 1e-9 * k.circumferential_moment);
+    }
+
+    #[test]
+    fn vessel_nozzle_neck_length_moves_shear_into_shell_moment() {
+        // A shear V at the flange, a rigid neck of length L above the shell outside surface:
+        // the shell sees V plus a moment V·(L + t/2) about the circumferential axis.
+        let mut spec = separator_nozzle();
+        spec.nozzle_length_m = 0.25;
+        let v = 8.0;
+        let n = [-1.0, 0.0, 0.0];
+        let at_flange = check_vessel_nozzle(&spec, n, &[row("OPE", SupportRowKind::Ope, Load6::new(0.0, 0.0, v, 0.0, 0.0, 0.0), 0.0)]).unwrap();
+
+        let d = spec.nozzle_length_m + spec.vessel_wall_m / 2.0;
+        // n × F = (-X) × (V Z) = V·Y.
+        spec.nozzle_length_m = 0.0;
+        let moved = Load6::new(0.0, 0.0, v, 0.0, v * d - v * spec.vessel_wall_m / 2.0, 0.0);
+        let at_shell = check_vessel_nozzle(&spec, n, &[row("OPE", SupportRowKind::Ope, moved, 0.0)]).unwrap();
+
+        let (a, b) = (&at_flange.cases[0], &at_shell.cases[0]);
+        approx_eq(a.local_load.longitudinal_shear, v, 1e-12);
+        approx_eq(a.local_load.longitudinal_moment, b.local_load.longitudinal_moment, 1e-12);
+        approx_eq(a.local_load.longitudinal_moment.abs(), v * d, 1e-12);
+        approx_eq(a.membrane_bending_mpa, b.membrane_bending_mpa, 1e-9 * b.membrane_bending_mpa);
+    }
+
+    #[test]
+    fn vessel_nozzle_case_is_mirror_symmetric_frame_invariant_and_mesh_converged() {
+        // One operating case with radial force, both shears, torsion and both moments, plus
+        // pressure. No closed form exists for it; the reference is internal consistency.
+        let spec = separator_nozzle();
+        let n = [-1.0, 0.0, 0.0];
+        let p = 1.5e6;
+        let base = Load6::new(-12.0, 3.0, 5.0, 1.5, 4.0, -6.0);
+        let res = check_vessel_nozzle(&spec, n, &[row("OPE", SupportRowKind::Ope, base, p)]).unwrap();
+        let c = &res.cases[0];
+        assert!(c.membrane_bending_mpa > c.membrane_mpa);
+
+        // 1. Mirror symmetry. Radial pull plus a moment that bends the nozzle along the vessel,
+        //    against the same pull with the moment reversed: the two are mirror images about the
+        //    plane through the nozzle axis normal to the vessel axis, not negatives of each other,
+        //    so they agree only because the shell model is symmetric. Likewise for the moment
+        //    that bends it around the vessel. The mesh is symmetric up to the orientation of its
+        //    transition triangles and the nodal averaging, hence 0.5 %.
+        for moment in [[0.0, 6.0, 0.0], [0.0, 0.0, 6.0]] {
+            let plus = Load6::from_vectors([-12.0, 0.0, 0.0], moment);
+            let minus = Load6::from_vectors([-12.0, 0.0, 0.0], [-moment[0], -moment[1], -moment[2]]);
+            let r = check_vessel_nozzle(
+                &spec,
+                n,
+                &[row("A", SupportRowKind::Ope, plus, p), row("B", SupportRowKind::Ope, minus, p)],
+            )
+            .unwrap();
+            let (a, b) = (&r.cases[0], &r.cases[1]);
+            assert!(
+                (a.membrane_mpa - b.membrane_mpa).abs() < 5e-3 * a.membrane_mpa
+                    && (a.membrane_bending_mpa - b.membrane_bending_mpa).abs() < 5e-3 * a.membrane_bending_mpa,
+                "mirror {moment:?}: {a:?} vs {b:?}"
+            );
+            // The pull alone gives a different peak, so the moment is not negligible here.
+            let pull = check_vessel_nozzle(&spec, n, &[row("F", SupportRowKind::Ope, Load6::from_vectors([-12.0, 0.0, 0.0], [0.0; 3]), p)]).unwrap();
+            assert!(a.membrane_bending_mpa > 1.2 * pull.cases[0].membrane_bending_mpa);
+        }
+
+        // 2. Frame invariance: the same nozzle on a vessel along global Y with the nozzle along
+        //    +Z, loaded with the same local components, gives the same stresses. The rotation maps
+        //    (-X, Y, Z) -> (+Z, X, Y) for (n, c, l).
+        let mut rotated_spec = spec.clone();
+        rotated_spec.vessel_axis = [0.0, 1.0, 0.0];
+        // n = +Z, l = +Y, c = l × n = +X. Original: n = -X, l = +Z, c = Z × (-X) = -Y.
+        // Local components: radial = F·n, long. shear = F·l, circ. shear = F·c (same for M).
+        // The node load in local components (`local_load` already holds the rigid-neck offset).
+        let local = nozzle_frame_load(&base, &res.frame.unwrap());
+        let rotated = Load6::new(
+            local.circumferential_shear,
+            local.longitudinal_shear,
+            local.radial,
+            local.longitudinal_moment,
+            local.circumferential_moment,
+            local.torsion,
+        );
+        let rot = check_vessel_nozzle(&rotated_spec, [0.0, 0.0, 1.0], &[row("OPE", SupportRowKind::Ope, rotated, p)]).unwrap();
+        let r = &rot.cases[0];
+        for dof in NozzleDof::ALL {
+            approx_eq(r.local_load.get(dof), c.local_load.get(dof), 1e-12);
+        }
+        approx_eq(r.membrane_mpa, c.membrane_mpa, 1e-9 * c.membrane_mpa);
+        approx_eq(r.membrane_bending_mpa, c.membrane_bending_mpa, 1e-9 * c.membrane_bending_mpa);
+
+        // 3. Mesh convergence: 64 -> 80 spokes. The membrane peak moves 0.24 % and the surface
+        //    peak, which sits at the rigid nozzle edge and still rises slowly, 1.2 % (measured
+        //    129.56 -> 129.87 MPa and 567.5 -> 574.6 MPa); the bounds are 1 % and 3 %.
+        let mut fine = spec.clone();
+        fine.mesh = Some(NozzleMesh { spokes: 80, h_max: None });
+        let f = check_vessel_nozzle(&fine, n, &[row("OPE", SupportRowKind::Ope, base, p)]).unwrap();
+        let fc = &f.cases[0];
+        assert!(
+            (c.membrane_mpa - fc.membrane_mpa).abs() / fc.membrane_mpa < 0.01,
+            "membrane 64={} 80={}",
+            c.membrane_mpa,
+            fc.membrane_mpa
+        );
+        assert!(
+            (c.membrane_bending_mpa - fc.membrane_bending_mpa).abs() / fc.membrane_bending_mpa < 0.03,
+            "surface 64={} 80={}",
+            c.membrane_bending_mpa,
+            fc.membrane_bending_mpa
+        );
+        let (ck, fk) = (res.stiffness.unwrap(), f.stiffness.unwrap());
+        for dof in NozzleDof::ALL {
+            assert!((ck.get(dof) - fk.get(dof)).abs() / fk.get(dof) < 0.02, "{dof:?}");
+        }
+    }
+
+    #[test]
+    fn vessel_nozzle_rejects_non_radial_axis_and_bad_geometry() {
+        let spec = separator_nozzle();
+        let err = check_vessel_nozzle(&spec, [0.0, 0.0, 1.0], &[]).unwrap_err();
+        assert!(err.contains("not radial"), "{err}");
+        let mut big = spec.clone();
+        big.nozzle_od_m = 1.6;
+        assert!(check_vessel_nozzle(&big, [-1.0, 0.0, 0.0], &[]).is_err());
+        let mut no_s = spec;
+        no_s.allowable_mpa = 0.0;
+        assert!(check_vessel_nozzle(&no_s, [-1.0, 0.0, 0.0], &[]).is_err());
     }
 }
