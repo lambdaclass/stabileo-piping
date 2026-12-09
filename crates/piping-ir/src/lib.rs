@@ -40,7 +40,7 @@ mod tests {
     fn carbon_steel_thermal_expansion_and_modulus_follow_b313() {
         let m = MaterialSpec::a106_gr_b();
         let eps_400 = m.thermal_strain(20.0, 400.0);
-        assert!((eps_400 - 13.8e-6 * 380.0).abs() < 1e-9);
+        assert!((eps_400 - 0.0053).abs() < 1e-9);
         assert!((m.modulus_mpa(400.0) - 171_000.0).abs() < 1e-6);
         assert!((m.allowable_mpa(150.0) - 138.0).abs() < 1e-6);
     }

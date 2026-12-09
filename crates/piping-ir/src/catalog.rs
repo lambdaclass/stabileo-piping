@@ -975,31 +975,31 @@ enum AlloyFamily {
     Austenitic,
 }
 
-/// Table C-1M temperatures (°C) and mean thermal expansion coefficients from 20 °C (1e-6 / °C).
+/// Table C-1M temperatures (°C) and linear expansion from 20 °C (row B, mm/m).
 const EXPANSION_T: &[f64] = &[
     -200.0, -100.0, -50.0, 20.0, 50.0, 75.0, 100.0, 125.0, 150.0, 175.0, 200.0, 225.0, 250.0,
     275.0, 300.0, 325.0, 350.0, 375.0, 400.0, 425.0, 450.0, 475.0, 500.0, 525.0, 550.0, 575.0,
     600.0, 625.0, 650.0, 675.0, 700.0, 725.0, 750.0, 775.0, 800.0,
 ];
 const EXP_CARBON: &[f64] = &[
-    9.9, 10.7, 11.1, 11.5, 11.8, 11.9, 12.1, 12.3, 12.4, 12.6, 12.7, 12.9, 13.0, 13.2, 13.3, 13.4,
-    13.6, 13.7, 13.8, 14.0, 14.1, 14.2, 14.4, 14.5, 14.6, 14.7, 14.8, 14.9, 15.0, 15.1, 15.1, 15.2,
-    15.3, 15.3, 15.4,
+    -2.2, -1.3, -0.8, 0.0, 0.4, 0.7, 1.0, 1.3, 1.6, 2.0, 2.3, 2.6, 3.0, 3.4, 3.7,
+    4.1, 4.5, 4.9, 5.3, 5.7, 6.1, 6.5, 6.9, 7.3, 7.7, 8.2, 8.6, 9.0, 9.4, 9.9,
+    10.3, 10.7, 11.1, 11.6, 12.0,
 ];
 const EXP_CR5: &[f64] = &[
-    10.1, 10.8, 11.2, 11.5, 11.8, 12.0, 12.1, 12.3, 12.4, 12.5, 12.6, 12.6, 12.7, 12.8, 12.8, 12.9,
-    13.0, 13.0, 13.1, 13.2, 13.2, 13.3, 13.4, 13.4, 13.5, 13.6, 13.6, 13.7, 13.7, 13.8, 13.9, 13.9,
-    14.0, 14.0, 14.1,
+    -2.2, -1.3, -0.8, 0.0, 0.4, 0.7, 1.0, 1.3, 1.6, 1.9, 2.3, 2.6, 2.9, 3.3, 3.6,
+    3.9, 4.3, 4.6, 5.0, 5.3, 5.7, 6.1, 6.4, 6.8, 7.2, 7.5, 7.9, 8.3, 8.7, 9.0,
+    9.4, 9.8, 10.2, 10.6, 11.0,
 ];
 const EXP_CR9: &[f64] = &[
-    9.0, 9.8, 10.1, 10.5, 10.6, 10.7, 10.9, 11.0, 11.1, 11.2, 11.3, 11.4, 11.5, 11.6, 11.7, 11.8,
-    11.9, 11.9, 12.0, 12.1, 12.2, 12.3, 12.3, 12.4, 12.5, 12.6, 12.7, 12.7, 12.8, 12.9, 13.0, 13.1,
-    13.3, 13.4, 13.6,
+    -2.0, -1.2, -0.7, 0.0, 0.3, 0.6, 0.9, 1.2, 1.4, 1.7, 2.0, 2.3, 2.6, 3.0, 3.3,
+    3.6, 3.9, 4.2, 4.6, 4.9, 5.2, 5.6, 5.9, 6.3, 6.6, 7.0, 7.3, 7.7, 8.1, 8.5,
+    8.9, 9.3, 9.7, 10.1, 10.6,
 ];
 const EXP_AUSTENITIC: &[f64] = &[
-    13.5, 14.3, 14.7, 15.3, 15.6, 15.9, 16.2, 16.4, 16.6, 16.8, 17.0, 17.2, 17.4, 17.5, 17.7, 17.8,
-    17.9, 18.0, 18.1, 18.2, 18.3, 18.4, 18.4, 18.5, 18.6, 18.7, 18.8, 18.9, 19.0, 19.1, 19.2, 19.3,
-    19.4, 19.4, 19.4,
+    -3.0, -1.7, -1.0, 0.0, 0.5, 0.9, 1.3, 1.7, 2.2, 2.6, 3.1, 3.5, 4.0, 4.5, 4.9,
+    5.4, 5.9, 6.4, 6.9, 7.4, 7.9, 8.3, 8.9, 9.4, 9.9, 10.4, 10.9, 11.4, 12.0, 12.5,
+    13.1, 13.6, 14.1, 14.7, 15.2,
 ];
 
 /// Table C-6M modulus of elasticity temperatures (°C) and values (GPa).
@@ -1431,7 +1431,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A106 Gr. B".into(),
             grade: MaterialGrade::A106GrB,
-            e_ambient_mpa: 202_300.0,
+            e_ambient_mpa: 202_280.0,
             nu: 0.3,
             density_kg_m3: 7_850.0,
             alpha_per_c: 1.21e-5,
@@ -1459,7 +1459,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A53 Gr. B".into(),
             grade: MaterialGrade::A53GrB,
-            e_ambient_mpa: 202_300.0,
+            e_ambient_mpa: 202_280.0,
             nu: 0.3,
             density_kg_m3: 7_850.0,
             alpha_per_c: 1.21e-5,
@@ -1473,7 +1473,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A333 Gr. 6".into(),
             grade: MaterialGrade::A333Gr6,
-            e_ambient_mpa: 202_300.0,
+            e_ambient_mpa: 202_280.0,
             nu: 0.3,
             density_kg_m3: 7_850.0,
             alpha_per_c: 1.21e-5,
@@ -1487,7 +1487,7 @@ impl MaterialSpec {
         Self {
             name: "API 5L Gr. B".into(),
             grade: MaterialGrade::Api5LGrB,
-            e_ambient_mpa: 202_300.0,
+            e_ambient_mpa: 202_280.0,
             nu: 0.3,
             density_kg_m3: 7_850.0,
             alpha_per_c: 1.21e-5,
@@ -1501,7 +1501,7 @@ impl MaterialSpec {
         Self {
             name: "API 5L X52".into(),
             grade: MaterialGrade::Api5LX52,
-            e_ambient_mpa: 202_300.0,
+            e_ambient_mpa: 202_280.0,
             nu: 0.3,
             density_kg_m3: 7_850.0,
             alpha_per_c: 1.21e-5,
@@ -1585,7 +1585,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A312 TP304".into(),
             grade: MaterialGrade::A312Tp304,
-            e_ambient_mpa: 195_000.0,
+            e_ambient_mpa: 195_240.0,
             nu: 0.3,
             density_kg_m3: 8_000.0,
             alpha_per_c: 1.65e-5,
@@ -1599,7 +1599,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A312 TP304L".into(),
             grade: MaterialGrade::A312Tp304L,
-            e_ambient_mpa: 195_000.0,
+            e_ambient_mpa: 195_240.0,
             nu: 0.3,
             density_kg_m3: 8_000.0,
             alpha_per_c: 1.65e-5,
@@ -1613,7 +1613,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A312 TP316".into(),
             grade: MaterialGrade::A312Tp316,
-            e_ambient_mpa: 195_000.0,
+            e_ambient_mpa: 195_240.0,
             nu: 0.3,
             density_kg_m3: 8_000.0,
             alpha_per_c: 1.65e-5,
@@ -1627,7 +1627,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A312 TP316L".into(),
             grade: MaterialGrade::A312Tp316L,
-            e_ambient_mpa: 195_000.0,
+            e_ambient_mpa: 195_240.0,
             nu: 0.3,
             density_kg_m3: 8_000.0,
             alpha_per_c: 1.65e-5,
@@ -1641,7 +1641,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A312 TP321".into(),
             grade: MaterialGrade::A312Tp321,
-            e_ambient_mpa: 195_000.0,
+            e_ambient_mpa: 195_240.0,
             nu: 0.3,
             density_kg_m3: 8_000.0,
             alpha_per_c: 1.65e-5,
@@ -1655,7 +1655,7 @@ impl MaterialSpec {
         Self {
             name: "ASTM A312 TP347".into(),
             grade: MaterialGrade::A312Tp347,
-            e_ambient_mpa: 195_000.0,
+            e_ambient_mpa: 195_240.0,
             nu: 0.3,
             density_kg_m3: 8_000.0,
             alpha_per_c: 1.65e-5,
@@ -1831,14 +1831,19 @@ impl MaterialSpec {
         }
     }
 
-    /// Mean thermal expansion strain from 20 C to `temp_c` (mm/mm), ASME B31.3 Table C-1M.
+    /// Linear expansion from 20 °C to `temp_c` (m/m), ASME B31.3 Table C-1M row B.
+    /// Outside the table, extrapolate using the mean coefficient at the nearest endpoint.
     pub fn expansion_from_20c(&self, temp_c: f64) -> f64 {
         match grade_meta(self.grade) {
             None => self.alpha_per_c * (temp_c - 20.0),
             Some(meta) => {
-                interp(EXPANSION_T, expansion_table(meta.expansion), temp_c)
-                    * 1e-6
-                    * (temp_c - 20.0)
+                let tabulated_c = temp_c.clamp(EXPANSION_T[0], EXPANSION_T[EXPANSION_T.len() - 1]);
+                let strain = interp(EXPANSION_T, expansion_table(meta.expansion), tabulated_c) * 1e-3;
+                if temp_c == tabulated_c {
+                    strain
+                } else {
+                    strain * (temp_c - 20.0) / (tabulated_c - 20.0)
+                }
             }
         }
     }
@@ -1854,14 +1859,12 @@ impl MaterialSpec {
     }
 
     /// Equivalent secant coefficient of thermal expansion (1/°C) reproducing Table C-1M
-    /// expansion between `from_c` and `to_c`.
+    /// expansion between `from_c` and `to_c`. For equal temperatures, use the local
+    /// slope over a one-degree interval centered on that temperature.
     pub fn equivalent_alpha(&self, from_c: f64, to_c: f64) -> f64 {
         let dt = to_c - from_c;
         if dt.abs() < 1e-9 {
-            return match grade_meta(self.grade) {
-                None => self.alpha_per_c,
-                Some(meta) => interp(EXPANSION_T, expansion_table(meta.expansion), to_c) * 1e-6,
-            };
+            return self.thermal_strain(to_c - 0.5, to_c + 0.5);
         }
         self.thermal_strain(from_c, to_c) / dt
     }
@@ -2177,7 +2180,7 @@ mod tests {
             a106.thermal_strain(21.0, 282.0)
         );
 
-        // Verify Ea at 21 C matches B31.3 Table C-6M (202.28 GPa carbon, 194.76 GPa austenitic)
+        // Verify Ea at 21 C matches B31.3 Table C-6M (202.28 GPa carbon, 195.24 GPa austenitic)
         assert!((a106.e_ambient() - (209.0 + (202.0 - 209.0) * 96.0 / 100.0) * 1000.0).abs() < 1e-6);
         let tp304 = MaterialSpec::a312_tp304();
         assert!((tp304.e_ambient() - (201.0 + (195.0 - 201.0) * 96.0 / 100.0) * 1000.0).abs() < 1e-6);
@@ -2203,8 +2206,8 @@ mod tests {
         assert_eq!(MaterialSpec::a312_tp316l().allowable_mpa(40.0), 115.0);
 
         // Verify chromium steel expansion & modulus groups
-        assert!((MaterialSpec::a335_p5().equivalent_alpha(20.0, 300.0) - 12.8e-6).abs() < 1e-15);
-        assert!((MaterialSpec::a335_p91().equivalent_alpha(20.0, 300.0) - 11.7e-6).abs() < 1e-15);
+        assert!((MaterialSpec::a335_p5().equivalent_alpha(20.0, 300.0) - 0.0036 / 280.0).abs() < 1e-15);
+        assert!((MaterialSpec::a335_p91().equivalent_alpha(20.0, 300.0) - 0.0033 / 280.0).abs() < 1e-15);
         assert_eq!(MaterialSpec::a335_p11().modulus_mpa(25.0), 204_000.0);
         assert_eq!(MaterialSpec::a335_p22().modulus_mpa(25.0), 210_000.0);
         assert_eq!(MaterialSpec::a335_p91().modulus_mpa(25.0), 213_000.0);
@@ -2234,6 +2237,32 @@ mod tests {
         assert_eq!(custom.allowable_mpa(200.0), 120.0);
         assert_eq!(custom.yield_strength_mpa(300.0), 250.0);
         assert!((custom.thermal_strain(20.0, 120.0) - 1.5e-3).abs() < 1e-12);
+    }
+
+    #[test]
+    fn appendix_c_thermal_strain_uses_the_tabulated_linear_expansion() {
+        // Table C-1M row B in mm/m, on opposite sides of the reference temperature.
+        for (mat, cold, hot) in [
+            (MaterialSpec::a106_gr_b(), -0.8, 5.3),
+            (MaterialSpec::a335_p11(), -0.8, 5.3),
+            (MaterialSpec::a335_p22(), -0.8, 5.3),
+            (MaterialSpec::a335_p5(), -0.8, 5.0),
+            (MaterialSpec::a335_p9(), -0.7, 4.6),
+            (MaterialSpec::a312_tp316(), -1.0, 6.9),
+        ] {
+            assert!((mat.expansion_from_20c(-50.0) * 1000.0 - cold).abs() < 1e-12, "{}", mat.name);
+            assert!((mat.thermal_strain(-50.0, 400.0) * 1000.0 - (hot - cold)).abs() < 1e-12, "{}", mat.name);
+            assert!((mat.thermal_strain(400.0, -50.0) * 1000.0 + (hot - cold)).abs() < 1e-12, "{}", mat.name);
+        }
+        let carbon = MaterialSpec::a106_gr_b();
+        assert!((carbon.expansion_from_20c(262.5) - 0.0032).abs() < 1e-12);
+    }
+
+    #[test]
+    fn appendix_c_catalog_ambient_modulus_matches_the_21c_lookup() {
+        for mat in MaterialSpec::all_standard() {
+            assert!((mat.e_ambient_mpa - mat.modulus_mpa(21.0)).abs() < 1e-9, "{}", mat.name);
+        }
     }
 
     #[test]
