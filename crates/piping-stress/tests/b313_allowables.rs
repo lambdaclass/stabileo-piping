@@ -111,3 +111,14 @@ fn stress_range_factor_is_capped_at_f_m() {
     let net = anchored_line(MaterialSpec::a106_gr_b(), 21.0, condition(400.0, 1_000));
     assert_sa(&net, 1.0, 138.0, 95.1);
 }
+
+/// §302.3.5(d): S_c and S_h in eqs. (1a) and (1b) are limited to 138 MPa. A335 P91 has
+/// S = 195 MPa up to 225 °C, so without the limit S_A would be 1.25·(195 + 195) − S_L.
+/// Its SMTS of 586 MPa puts f_m at 1.0, which eq. (1c) reaches at 7 000 cycles.
+#[test]
+fn sc_and_sh_are_limited_to_138_mpa_in_the_allowable_range() {
+    let mat = MaterialSpec::a335_p91();
+    assert_eq!(mat.allowable_mpa(200.0), 195.0);
+    let net = anchored_line(mat, 21.0, condition(200.0, 7_000));
+    assert_sa(&net, 1.0, 138.0, 138.0);
+}

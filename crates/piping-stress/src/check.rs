@@ -17,7 +17,10 @@ use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D, Reaction3D};
 use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork, SupportKind, Vec3};
 
 use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load6};
-use crate::b31j::{cycle_factor_f, max_stress_range_factor, pressure_design_thickness_m};
+use crate::b31j::{
+    allowable_displacement_range_mpa as allowable_range, cycle_factor_f, max_stress_range_factor,
+    pressure_design_thickness_m,
+};
 use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
@@ -266,12 +269,16 @@ fn evaluate_compiled_results(
             .materials
             .get(&edge_meta.material_key)
             .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
-        let sc = mat.allowable_mpa(net.install_temperature_c);
+        // S_L is limited by S_h at the operating temperature (§302.3.5(c)); S_A takes S_c and
+        // S_h at the lowest and highest metal temperatures of the installed–operating cycle
+        // (§302.3.5(d)), which for a line operating below its installation temperature are
+        // the other way round.
         let sh = mat.allowable_mpa(edge_meta.temperature_c);
-        let f_cycle = cycle_factor_f(
-            cond.cycles,
-            max_stress_range_factor(mat, net.install_temperature_c.max(edge_meta.temperature_c)),
-        );
+        let t_cycle_lo = net.install_temperature_c.min(edge_meta.temperature_c);
+        let t_cycle_hi = net.install_temperature_c.max(edge_meta.temperature_c);
+        let sc_cycle = mat.allowable_mpa(t_cycle_lo);
+        let sh_cycle = mat.allowable_mpa(t_cycle_hi);
+        let f_cycle = cycle_factor_f(cond.cycles, max_stress_range_factor(mat, t_cycle_hi));
         // Table A-1M only gives allowables between the grade's limits; past them the
         // interpolation clamps, so the ratio would be computed against a value the code
         // does not grant.
@@ -320,7 +327,7 @@ fn evaluate_compiled_results(
         let mut best_sl = 0.0_f64;
         let mut best_sl_ratio = 0.0_f64;
         let mut best_se = 0.0_f64;
-        let mut best_sa = f_cycle * (1.25 * sc + 0.25 * sh + sh);
+        let mut best_sa = allowable_range(f_cycle, sc_cycle, sh_cycle, 0.0);
         let mut best_se_ratio = 0.0_f64;
         let mut ratio_upper_bound = bounds.map(|_| 0.0_f64);
 
@@ -377,7 +384,7 @@ fn evaluate_compiled_results(
                 let se = sec.expansion(dn, dmt, dmy, dmz, i_max, i_t_e);
 
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
-                let sa = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl).max(0.0));
+                let sa = allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                 // Certified ratio: the same formulas with every force magnitude widened by its
@@ -395,7 +402,7 @@ fn evaluate_compiled_results(
                         i_max,
                         i_t_e,
                     ) * (1.0 + FORMULA_ROUNDING);
-                    let sa_lb = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl_ub).max(0.0))
+                    let sa_lb = allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
                     let se_r_ub = if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY };
@@ -901,7 +908,7 @@ fn operating_range(
 
         let mut best = OperatingRangeEdge {
             se_mpa: 0.0,
-            sa_mpa: f_cycle * (1.25 * sc + 0.25 * sh + sh),
+            sa_mpa: allowable_range(f_cycle, sc, sh, 0.0),
             se_ratio: 0.0,
             ratio_upper_bound: cases.first().and_then(|c| c.1).map(|_| 0.0),
         };
@@ -952,7 +959,7 @@ fn operating_range(
                         .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus));
                     let d: [f64; 4] = std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]));
                     let se = sec_a.expansion(d[0], d[1], d[2], d[3], i_max, i_t);
-                    let sa = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl).max(0.0));
+                    let sa = allowable_range(f_cycle, sc, sh, sl);
                     let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                     if let (Some(ub), Some([bsa, boa, bsb, bob])) =
@@ -971,8 +978,7 @@ fn operating_range(
                             i_max,
                             i_t,
                         ) * (1.0 + FORMULA_ROUNDING);
-                        let sa_lb = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl_ub).max(0.0))
-                            * (1.0 - FORMULA_ROUNDING);
+                        let sa_lb = allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
                         *ub = ub.max(if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY });
                     }
 
