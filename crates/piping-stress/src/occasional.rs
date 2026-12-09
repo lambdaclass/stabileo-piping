@@ -19,6 +19,7 @@ use piping_ir::{
 };
 use serde::{Deserialize, Serialize};
 
+use crate::check::edge_section;
 use crate::compiler::{compile_network, CompiledElementMeta, CompiledModel};
 use crate::StressOptions;
 
@@ -251,7 +252,6 @@ pub fn solve_occasional(
         &compiled,
         &sus_results,
         net,
-        cond,
         opts,
         occ.name.clone(),
         k_factor,
@@ -654,7 +654,6 @@ pub fn solve_asce7_seismic(
         &compiled,
         &sus_results,
         net,
-        cond,
         opts,
         case_name,
         spec.effective_k_factor(),
@@ -947,7 +946,6 @@ pub fn solve_asce7_wind(
         &compiled,
         &sus_results,
         net,
-        cond,
         opts,
         case_name,
         wind.effective_k_factor(),
@@ -1290,7 +1288,6 @@ pub fn solve_slug_occasional(
             &compiled,
             &sus_results,
             net,
-            cond,
             opts,
             case_name,
             k_factor,
@@ -1594,7 +1591,6 @@ fn evaluate_occasional_with_sus(
     compiled: &CompiledModel,
     sus_results: &AnalysisResults3D,
     net: &PipingNetwork,
-    cond: &OperatingCondition,
     opts: &StressOptions,
     case_name: String,
     k_factor: f64,
@@ -1629,25 +1625,11 @@ fn evaluate_occasional_with_sus(
             .materials
             .get(&edge_meta.material_key)
             .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
-        let sh = mat.allowable_mpa(cond.temperature_c);
+        // §302.3.6(a)(1): k times S_h at the metal temperature of this edge in the condition.
+        let sh = mat.allowable_mpa(edge_meta.temperature_c);
         let allowable = k_factor * sh;
-
-        let od = edge_meta.dims.od_m;
-        let t_nom = edge_meta.dims.wall_m;
-        let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
-        if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
-            return Err(format!(
-                "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
-                edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
-            ));
-        }
-        let id_corr = od - 2.0 * t_corr;
-        let a_corr = 0.25 * PI * (od * od - id_corr * id_corr);
-        let a_bore_corr = 0.25 * PI * id_corr * id_corr;
-        let z_corr = (PI / 32.0) * (od.powi(4) - id_corr.powi(4)) / od;
-
-        // Pressure axial end thrust P * A_bore in kN (included in SL, not in S_occ).
-        let thrust_kn = (cond.pressure_pa.max(0.0) * 1e-3) * a_bore_corr;
+        // Same section, pressure thrust and eqs. (23a)–(23d) as the sustained check.
+        let sec = edge_section(net, opts, edge_meta)?;
 
         let mut best_sl = 0.0_f64;
         let mut best_s_occ = 0.0_f64;
@@ -1667,32 +1649,26 @@ fn evaluate_occasional_with_sus(
                 continue;
             };
 
-            let i_max = em.i_in.max(em.i_out);
-            let i_sus = (0.75 * i_max).max(1.0);
-
             let ends = [
                 (
                     (fs.n_start, fs.mx_start, fs.my_start, fs.mz_start),
                     (fo.n_start, fo.mx_start, fo.my_start, fo.mz_start),
+                    (em.i_in_start, em.i_out_start, em.i_t_start),
                 ),
                 (
                     (fs.n_end, fs.mx_end, fs.my_end, fs.mz_end),
                     (fo.n_end, fo.mx_end, fo.my_end, fo.mz_end),
+                    (em.i_in_end, em.i_out_end, em.i_t_end),
                 ),
             ];
 
-            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o)) in ends {
-                // Sustained longitudinal stress S_L (ASME B31.3 §302.3.5 / §320.2).
-                let s_a_sus = (n_s.abs() + thrust_kn) / a_corr / 1000.0;
-                let s_b_sus = (i_sus * my_s.hypot(mz_s)) / z_corr / 1000.0;
-                let s_t_sus = mt_s.abs() / (2.0 * z_corr) / 1000.0;
-                let sl = (s_a_sus + s_b_sus).hypot(2.0 * s_t_sus);
-
-                // Occasional longitudinal stress S_occ (ASME B31.3 §302.3.6; no pressure thrust).
-                let s_a_occ = n_o.abs() / a_corr / 1000.0;
-                let s_b_occ = (i_sus * my_o.hypot(mz_o)) / z_corr / 1000.0;
-                let s_t_occ = mt_o.abs() / (2.0 * z_corr) / 1000.0;
-                let s_occ = (s_a_occ + s_b_occ).hypot(2.0 * s_t_occ);
+            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), (i_in_e, i_out_e, i_t_e)) in ends {
+                let i_sus = (0.75 * i_in_e.max(i_out_e)).max(1.0);
+                let i_t_sus = (0.75 * i_t_e).max(1.0);
+                // Sustained longitudinal stress S_L (ASME B31.3 §302.3.5(c) / §320.2).
+                let sl = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);
+                // Occasional longitudinal stress S_occ (§302.3.6(a); no pressure thrust).
+                let s_occ = sec.occasional(n_o, mt_o, my_o, mz_o, i_sus, i_t_sus);
 
                 let total = sl + s_occ;
                 let ratio = if allowable > 0.0 {

@@ -164,7 +164,7 @@ pub(crate) fn solve_condition(
 
 /// Section properties of one edge for the ASME B31.3 stress formulas: nominal for the
 /// displacement range S_E, corroded for the sustained S_L, plus the pressure end thrust.
-struct EdgeSection {
+pub(crate) struct EdgeSection {
     a_nom: f64,
     z_nom: f64,
     a_corr: f64,
@@ -176,8 +176,21 @@ struct EdgeSection {
 impl EdgeSection {
     /// Sustained longitudinal stress S_L (MPa) from member end forces (kN, kN·m). Grows with
     /// each force magnitude, so magnitudes widened by a bound give an upper bound.
-    fn sustained(&self, n: f64, mt: f64, my: f64, mz: f64, i_sus: f64, i_t_sus: f64) -> f64 {
-        let s_a = (n.abs() + self.thrust_kn) / self.a_corr / 1000.0;
+    pub(crate) fn sustained(&self, n: f64, mt: f64, my: f64, mz: f64, i_sus: f64, i_t_sus: f64) -> f64 {
+        self.longitudinal(n.abs() + self.thrust_kn, mt, my, mz, i_sus, i_t_sus)
+    }
+
+    /// Longitudinal stress of occasional loads (MPa): eqs. (23a)–(23d) of §320.2, as
+    /// §302.3.6(a) allows, on the same corroded section as S_L but without the pressure
+    /// thrust, which belongs to S_L.
+    pub(crate) fn occasional(&self, n: f64, mt: f64, my: f64, mz: f64, i_sus: f64, i_t_sus: f64) -> f64 {
+        self.longitudinal(n.abs(), mt, my, mz, i_sus, i_t_sus)
+    }
+
+    /// Eq. (23a) `√((S_a + S_b)² + (2·S_t)²)` with S_a = F_a/A_p (I_a = 1), S_b = I·M_b/Z and
+    /// S_t = I_t·M_t/(2·Z), all on the section less allowances (§320.1).
+    fn longitudinal(&self, fa_kn: f64, mt: f64, my: f64, mz: f64, i_sus: f64, i_t_sus: f64) -> f64 {
+        let s_a = fa_kn / self.a_corr / 1000.0;
         let s_b = (i_sus * my.hypot(mz)) / self.z_corr / 1000.0;
         let s_t = (i_t_sus * mt.abs()) / (2.0 * self.z_corr) / 1000.0;
         (s_a + s_b).hypot(2.0 * s_t)
@@ -192,7 +205,7 @@ impl EdgeSection {
     }
 }
 
-fn edge_section(
+pub(crate) fn edge_section(
     net: &PipingNetwork,
     opts: &StressOptions,
     edge_meta: &crate::compiler::CompiledEdgeMeta,

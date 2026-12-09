@@ -7,6 +7,7 @@ use piping_ir::{
     EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge,
     PipingNetwork, PipingNode, SupportKind,
 };
+use piping_stress::occasional::{solve_occasional, OccasionalLoadCase};
 use piping_stress::{solve_stress, StressOptions};
 
 fn node(id: usize, x: f64, support: SupportKind) -> PipingNode {
@@ -121,4 +122,47 @@ fn sc_and_sh_are_limited_to_138_mpa_in_the_allowable_range() {
     assert_eq!(mat.allowable_mpa(200.0), 195.0);
     let net = anchored_line(mat, 21.0, condition(200.0, 7_000));
     assert_sa(&net, 1.0, 138.0, 138.0);
+}
+
+/// §302.3.6(a): the occasional limit is k·S_h at the metal temperature of the condition, and
+/// S_L is computed with the equations of §320.2. With per-edge temperatures and pressures
+/// (`edge_temperatures_c`, `edge_pressures_pa`, as the coupled evaluation passes them), both
+/// must be those of the edge, as in the sustained check, not those of the condition.
+#[test]
+fn occasional_check_uses_each_edge_temperature_and_pressure() {
+    let mat = MaterialSpec::a106_gr_b();
+    let net = anchored_line(mat.clone(), 21.0, condition(21.0, 7_000));
+    let mut opts = StressOptions::default();
+    for edge in [1, 2] {
+        opts.edge_temperatures_c.insert(edge, 400.0);
+        opts.edge_pressures_pa.insert(edge, 8.0e6);
+    }
+    let sus = solve_stress(&net, &opts).unwrap();
+    // No occasional load: S_L + 0 governs at the end with the largest S_L.
+    let occ = solve_occasional(
+        &net,
+        &net.conditions[0],
+        &OccasionalLoadCase::seismic("none", [0.0, 0.0, 0.0]),
+        &opts,
+    )
+    .unwrap();
+    let sh = mat.allowable_mpa(400.0);
+    assert_eq!(sh, 95.1);
+    for (o, s) in occ.edges.iter().zip(&sus.edges) {
+        assert_eq!(o.edge_id, s.edge_id);
+        assert!(
+            (o.allowable_mpa - 1.33 * sh).abs() < 1e-9,
+            "edge {}: occasional allowable {:.2} MPa, expected 1.33·S_h(400 °C) = {:.2}",
+            o.edge_id,
+            o.allowable_mpa,
+            1.33 * sh
+        );
+        assert!(
+            (o.sl_mpa - s.sl_mpa).abs() < 1e-9 * s.sl_mpa,
+            "edge {}: occasional S_L {:.4} MPa, sustained check S_L {:.4} MPa",
+            o.edge_id,
+            o.sl_mpa,
+            s.sl_mpa
+        );
+    }
 }
