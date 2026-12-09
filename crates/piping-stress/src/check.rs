@@ -26,7 +26,8 @@ use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
 use crate::{
-    ConditionReactions, EdgeStressResult, ExpansionRange, StressCertificate, StressOptions,
+    BendPoint, ConditionDisplacements, ConditionReactions, EdgeStressResult, NodalDisplacement,
+    NodeDisplacementResult, ExpansionRange, StressCertificate, StressOptions,
     StressResult, SupportReactionResult, SustainedSupportState,
 };
 
@@ -758,7 +759,75 @@ fn evaluate_compiled_results(
         pipeline,
         governing_condition_id: None,
         condition_reactions: Vec::new(),
+        displacements: nodal_displacements(net, compiled, sus_results, ope_results, sus_installed),
+        condition_displacements: Vec::new(),
     })
+}
+
+/// Displacements of every network node and of each bend's near, mid and far points, mapped
+/// from the solver nodes (internal arc chord nodes, branch twin nodes and support ground nodes
+/// are left out). `sus` is the held state when `sus_installed` is given.
+fn nodal_displacements(
+    net: &PipingNetwork,
+    compiled: &CompiledModel,
+    sus: &AnalysisResults3D,
+    ope: &AnalysisResults3D,
+    sus_installed: Option<&AnalysisResults3D>,
+) -> Vec<NodeDisplacementResult> {
+    let index = |r: &AnalysisResults3D| -> HashMap<usize, NodalDisplacement> {
+        r.displacements
+            .iter()
+            .map(|d| {
+                (
+                    d.node_id,
+                    NodalDisplacement {
+                        translation_m: [d.ux, d.uy, d.uz],
+                        rotation_rad: [d.rx, d.ry, d.rz],
+                    },
+                )
+            })
+            .collect()
+    };
+    let (sus_held, ope) = (index(sus), index(ope));
+    let installed = sus_installed.map(index);
+    let [ox, oy] = compiled.plan_offset;
+
+    let point = |solver_id: usize, node_id: NodeId, bend_point, position_m| {
+        let o = *ope.get(&solver_id)?;
+        let held = *sus_held.get(&solver_id)?;
+        let sus = match &installed {
+            Some(m) => *m.get(&solver_id)?,
+            None => held,
+        };
+        let held = (held != sus).then_some(held);
+        Some(NodeDisplacementResult {
+            node_id,
+            bend_point,
+            position_m,
+            sus,
+            ope: o,
+            exp: o.minus(&sus),
+            sus_held: held,
+            exp_held: held.map(|h| o.minus(&h)),
+        })
+    };
+
+    let bends: HashMap<NodeId, [usize; 3]> = compiled.bend_points.iter().copied().collect();
+    let mut out = Vec::with_capacity(net.nodes.len() + 2 * bends.len());
+    for node in &net.nodes {
+        match bends.get(&node.id) {
+            None => out.extend(point(node.id, node.id, None, node.position)),
+            Some(ids) => {
+                for (&sid, which) in ids.iter().zip([BendPoint::Near, BendPoint::Mid, BendPoint::Far]) {
+                    let position = compiled.sus_input.nodes.get(&sid.to_string()).map(|n| [n.x + ox, n.y + oy, n.z]);
+                    if let Some(p) = position {
+                        out.extend(point(sid, node.id, Some(which), p));
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 /// A sustained state the API 610 operating nozzle loads are scaled from: its member forces and
@@ -1396,6 +1465,13 @@ pub(crate) fn envelope_conditions(
             reactions: r.reactions.clone(),
         })
         .collect();
+    out.condition_displacements = runs
+        .iter()
+        .map(|(r, sol)| ConditionDisplacements {
+            condition_id: sol.cond.id.clone(),
+            displacements: r.displacements.clone(),
+        })
+        .collect();
     Ok(out)
 }
 
@@ -1611,6 +1687,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         pipeline: envelope_pipeline(a.pipeline, b.pipeline),
         governing_condition_id: None,
         condition_reactions: Vec::new(),
+        displacements: a.displacements,
+        condition_displacements: Vec::new(),
     }
 }
 

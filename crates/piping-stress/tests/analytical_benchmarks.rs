@@ -12,7 +12,8 @@ use piping_ir::{
     OperatingCondition, PipingEdge, PipingNetwork, PipingNode, SupportKind,
 };
 use piping_stress::{
-    occasional::solve_hydrotest, solve_stress, StressOptions, StressResult, SupportReactionResult,
+    occasional::solve_hydrotest, solve_stress, BendPoint, NodeDisplacementResult, StressOptions,
+    StressResult, SupportReactionResult,
 };
 
 const DN: u32 = 200;
@@ -137,6 +138,20 @@ fn reaction(result: &StressResult, id: NodeId) -> &SupportReactionResult {
         .expect("anchor reaction")
 }
 
+fn displacement(result: &StressResult, id: NodeId) -> &NodeDisplacementResult {
+    result
+        .displacements
+        .iter()
+        .find(|d| d.node_id == id && d.bend_point.is_none())
+        .expect("network node displacement")
+}
+
+/// Absolute check for displacements whose exact value is zero, relative to a scale.
+fn check_zero(label: &str, actual: f64, scale: f64) {
+    println!("{label}: analytical 0, solver {actual:.3e}");
+    assert!(actual.abs() <= REL_TOL * scale, "{label}: {actual:.3e} vs 0 (scale {scale:.3e})");
+}
+
 fn relative_error(actual: f64, expected: f64) -> f64 {
     ((actual - expected) / expected).abs()
 }
@@ -183,6 +198,75 @@ fn fixed_straight_pipe_uniform_heating() {
         for edge in &result.edges {
             check("axial stress range [MPa]", edge.se_mpa, stress_mpa);
         }
+        // Uniform heating between rigid anchors leaves every node in place.
+        for d in &result.displacements {
+            check_zero("node expansion dx [m]", d.exp.translation_m[0], strain * length);
+        }
+    }
+}
+
+#[test]
+fn free_pipe_thermal_growth_equals_alpha_delta_t_length() {
+    let length = 6.0;
+    // A pipe anchored at one end and free elsewhere grows freely: each node moves
+    // u(x) = alpha*delta_T*x along the axis (Peng & Peng §3.2), with no rotation. The
+    // weight sag is in both SUS and OPE (same modulus Ea), so it cancels in EXP = OPE - SUS.
+    for segments in [1, 4, 8] {
+        let mut net = network("free growth", straight_points(length, segments), false);
+        net.conditions[0].temperature_c = HOT_C;
+        let strain = net.materials[MATERIAL].equivalent_alpha(INSTALL_C, HOT_C) * (HOT_C - INSTALL_C);
+        let result = solve(&net);
+        println!("free growth, {segments} elements");
+        for (i, node) in net.nodes.iter().enumerate() {
+            let x = length * i as f64 / segments as f64;
+            let d = displacement(&result, node.id);
+            assert_eq!(d.position_m, node.position);
+            if i == 0 {
+                check_zero("anchor dx [m]", d.exp.translation_m[0], strain * length);
+                continue;
+            }
+            check("node expansion dx [m]", d.exp.translation_m[0], strain * x);
+            check(
+                "node OPE dx [m]",
+                d.ope.translation_m[0] - d.sus.translation_m[0],
+                strain * x,
+            );
+            for k in [1, 2] {
+                check_zero("node expansion transverse [m]", d.exp.translation_m[k], strain * length);
+            }
+            for k in 0..3 {
+                check_zero("node expansion rotation [rad]", d.exp.rotation_rad[k], strain);
+            }
+            assert!(d.sus_held.is_none() && d.exp_held.is_none());
+        }
+    }
+}
+
+#[test]
+fn displacements_are_reported_in_plant_coordinates_far_from_the_origin() {
+    // The frame model is built about the plan centre for plant coordinates (UTM-like
+    // values); displacements are translation invariant and positions come back in the
+    // input frame.
+    let length = 6.0;
+    let near = {
+        let mut net = network("near", straight_points(length, 4), false);
+        net.conditions[0].temperature_c = HOT_C;
+        net
+    };
+    let mut far = near.clone();
+    for node in &mut far.nodes {
+        node.position[0] += 512_345.0;
+        node.position[1] += 6_123_456.0;
+    }
+    let (a, b) = (solve(&near), solve(&far));
+    assert_eq!(a.displacements.len(), b.displacements.len());
+    for (da, (db, node)) in a.displacements.iter().zip(b.displacements.iter().zip(&far.nodes)) {
+        assert_eq!(db.position_m, node.position);
+        for k in 0..3 {
+            assert!((da.exp.translation_m[k] - db.exp.translation_m[k]).abs() < 1e-9);
+            assert!((da.sus.translation_m[k] - db.sus.translation_m[k]).abs() < 1e-9);
+            assert!((da.ope.rotation_rad[k] - db.ope.rotation_rad[k]).abs() < 1e-9);
+        }
     }
 }
 
@@ -213,6 +297,22 @@ fn cantilever_weight_and_tip_load() {
                 result.max_displacement_m * 1000.0,
                 tip_m * 1000.0,
             );
+            // Roark Table 8.1: y(x) = w x²(6L² - 4Lx + x²)/(24EI) + P x²(3L - x)/(6EI),
+            // slope θ(L) = wL³/(6EI) + PL²/(2EI). A beam along +X sagging in -Z turns
+            // positively about +Y.
+            for (i, node) in net.nodes.iter().enumerate().skip(1) {
+                let x = length * i as f64 / segments as f64;
+                let y = weight * x * x * (6.0 * length * length - 4.0 * length * x + x * x)
+                    / (24.0 * ei)
+                    + tip_kn * x * x * (3.0 * length - x) / (6.0 * ei);
+                let d = displacement(&result, node.id);
+                check("node SUS dz [mm]", d.sus.translation_m[2] * 1000.0, -y * 1000.0);
+                check_zero("node EXP dz [m]", d.exp.translation_m[2], tip_m);
+            }
+            let theta = weight * length.powi(3) / (6.0 * ei) + tip_kn * length.powi(2) / (2.0 * ei);
+            let tip = displacement(&result, net.nodes.last().unwrap().id);
+            check("tip SUS ry [rad]", tip.sus.rotation_rad[1], theta);
+            check("tip deflection from max [mm]", -tip.sus.translation_m[2] * 1000.0, tip_m * 1000.0);
             check(
                 "root Fz [kN]",
                 root.sus_force_kn[2],
@@ -671,4 +771,97 @@ fn ratio_bound_covers_force_recovery_cancellation() {
     // Still a bound, not a blanket factor: about 1e-5 relative on this 10 mm member, where
     // the bending rows (12EI/L³) dominate the Cauchy–Schwarz estimate.
     assert!(ub <= exact_ratio * (1.0 + 1e-4), "bound {ub} too loose for {exact_ratio}");
+}
+
+#[test]
+fn free_long_radius_l_grows_rigidly_from_its_anchor_through_the_bend() {
+    // With anchor B removed, nothing restrains the heated L: every point of it, the bend arc
+    // included, moves by alpha*delta_T*(p - p_A) with no rotation (free thermal expansion of
+    // an unrestrained body). The bend corner is not a frame node; it is reported at the near
+    // tangent point (on the incoming leg), the arc midpoint and the far tangent point.
+    let radius = 0.305;
+    for segments in [1, 4] {
+        let mut net = l_network(segments, Some(radius));
+        net.nodes.last_mut().unwrap().support = SupportKind::Free;
+        let strain = net.materials[MATERIAL].equivalent_alpha(INSTALL_C, HOT_C) * (HOT_C - INSTALL_C);
+        let result = solve(&net);
+        let corner = segments + 1;
+        assert!(
+            !result.displacements.iter().any(|d| d.node_id == corner && d.bend_point.is_none()),
+            "the trimmed corner must not be reported as a plain node"
+        );
+        let points: Vec<_> = result
+            .displacements
+            .iter()
+            .filter(|d| d.node_id == corner)
+            .map(|d| (d.bend_point.unwrap(), d.position_m))
+            .collect();
+        let s = FRAC_PI_4.sin();
+        let expected_positions = [
+            (BendPoint::Near, [L_X - radius, 0.0, 0.0]),
+            (BendPoint::Mid, [L_X - radius + radius * s, radius * (1.0 - s), 0.0]),
+            (BendPoint::Far, [L_X, radius, 0.0]),
+        ];
+        assert_eq!(points.len(), 3);
+        for ((which, pos), (want_which, want)) in points.iter().zip(expected_positions) {
+            assert_eq!(*which, want_which);
+            for k in 0..3 {
+                assert!((pos[k] - want[k]).abs() < 1e-12, "{which:?} position {pos:?} vs {want:?}");
+            }
+        }
+        assert_eq!(result.displacements.len(), net.nodes.len() - 1 + 3);
+        println!("free rounded L, {segments} straight elements per leg");
+        for d in &result.displacements {
+            for k in 0..2 {
+                let want = strain * d.position_m[k];
+                if want.abs() > 1e-12 {
+                    check("expansion translation [m]", d.exp.translation_m[k], want);
+                } else {
+                    check_zero("expansion translation [m]", d.exp.translation_m[k], strain * L_Y);
+                }
+            }
+            for k in 0..3 {
+                check_zero("expansion rotation [rad]", d.exp.rotation_rad[k], strain);
+            }
+        }
+    }
+}
+
+#[test]
+fn free_pipe_growth_is_reported_for_every_operating_condition() {
+    // Two conditions on the free pipe: each grows by its own alpha*delta_T*x, and the range
+    // between them is the difference of their OPE displacements.
+    let length = 6.0;
+    let mut net = network("free growth, two conditions", straight_points(length, 4), false);
+    net.conditions[0].temperature_c = HOT_C;
+    let mut hotter = net.conditions[0].clone();
+    hotter.id = "hotter".into();
+    hotter.temperature_c = 2.0 * HOT_C;
+    net.conditions.push(hotter);
+    let result = solve(&net);
+    assert_eq!(result.condition_displacements.len(), 2);
+    let governing = result.governing_condition_id.clone().expect("governing condition");
+    for (cond, per_cond) in net.conditions.iter().zip(&result.condition_displacements) {
+        assert_eq!(per_cond.condition_id, cond.id);
+        let t = cond.temperature_c;
+        let strain = net.materials[MATERIAL].equivalent_alpha(INSTALL_C, t) * (t - INSTALL_C);
+        for (i, d) in per_cond.displacements.iter().enumerate().skip(1) {
+            let x = length * i as f64 / 4.0;
+            check(&format!("{} expansion dx [m]", cond.id), d.exp.translation_m[0], strain * x);
+        }
+        if cond.id == governing {
+            assert_eq!(per_cond.displacements, result.displacements);
+        }
+    }
+
+    // Serialised in camelCase, and optional: a result written before these fields existed
+    // still reads back, with them empty.
+    let mut json = serde_json::to_value(&result).unwrap();
+    assert!(json["displacements"][0]["exp"]["translationM"].is_array());
+    assert!(json["conditionDisplacements"][1]["displacements"].is_array());
+    let map = json.as_object_mut().unwrap();
+    map.remove("displacements");
+    map.remove("conditionDisplacements");
+    let old: StressResult = serde_json::from_value(json).unwrap();
+    assert!(old.displacements.is_empty() && old.condition_displacements.is_empty());
 }

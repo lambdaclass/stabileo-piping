@@ -165,6 +165,7 @@ fn without_a_state_change_there_is_one_sustained_state() {
     let res = solve_stress(&net, &contact()).unwrap();
     assert!(res.edges.iter().all(|e| e.sl_support_state.is_none()));
     assert!(res.reactions.iter().all(|r| r.sus_held_force_kn.is_none()));
+    assert!(res.displacements.iter().all(|d| d.sus_held.is_none() && d.exp_held.is_none()));
     assert!(res.edges.iter().all(|e| e.se_support_state.is_none()));
     assert!(!res.warnings.iter().any(|w| w.contains("§302.3.5(d)")));
     let installed = installed_reference();
@@ -342,4 +343,33 @@ fn ranges_between_conditions_consider_both_sustained_references() {
     println!("edge 14: S_E {:.3} MPa; at the anchor, installed pair {se_installed:.3}, held pair {se_held:.3}", e14.se_mpa);
     assert!(se_installed > se_held, "{se_installed} vs {se_held}");
     assert!(e14.se_mpa >= se_installed * (1.0 - TOL), "{} < {se_installed}", e14.se_mpa);
+}
+
+/// Nodal displacements of both sustained states: the installed one (rest seated) in `sus`,
+/// the held operating one (rest inactive) in `sus_held`, with the range from each.
+#[test]
+fn displacements_of_both_sustained_states_are_reported() {
+    let res = solve_stress(&riser_line(SupportKind::Rest { friction: 0.0 }), &contact()).unwrap();
+    let installed = installed_reference();
+    let at = |r: &piping_stress::StressResult, id: usize| {
+        r.displacements.iter().find(|d| d.node_id == id).cloned().unwrap()
+    };
+    let d = at(&res, REST_NODE);
+    let held = d.sus_held.expect("held sustained displacement at the rest");
+    let ope = d.ope.translation_m[2];
+    // Seated when installed (the contact penalty lets it settle by well under a millimetre,
+    // as the bilateral reference does not), sagging below the rest with it inactive, lifted
+    // off in operation.
+    let inst_ref = at(&installed, REST_NODE).sus.translation_m[2];
+    assert!((d.sus.translation_m[2] - inst_ref).abs() < 1e-4, "{} vs {inst_ref}", d.sus.translation_m[2]);
+    assert!(held.translation_m[2] < d.sus.translation_m[2] - 1e-4, "{held:?} vs {:?}", d.sus);
+    assert!(ope > 0.0, "the rest lifts off: uz {ope}");
+    let exp_held = d.exp_held.expect("range from the held state");
+    for k in 0..3 {
+        assert!((d.exp.translation_m[k] - (d.ope.translation_m[k] - d.sus.translation_m[k])).abs() < 1e-15);
+        assert!((exp_held.translation_m[k] - (d.ope.translation_m[k] - held.translation_m[k])).abs() < 1e-15);
+    }
+    // Anchors do not move in any state.
+    let anchor = at(&res, 1);
+    assert_eq!(anchor.ope.translation_m, [0.0; 3]);
 }

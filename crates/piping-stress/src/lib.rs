@@ -215,6 +215,77 @@ pub struct SupportReactionResult {
     pub sus_held_moment_knm: Option<[f64; 3]>,
 }
 
+/// Displacement of one point of the pipe in global axes (the network's, Z up).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct NodalDisplacement {
+    /// Translations [dx, dy, dz], m.
+    pub translation_m: [f64; 3],
+    /// Rotations [rx, ry, rz] about the global axes, rad (right-hand rule).
+    pub rotation_rad: [f64; 3],
+}
+
+impl NodalDisplacement {
+    /// `self - other`, component by component.
+    pub fn minus(&self, other: &Self) -> Self {
+        Self {
+            translation_m: std::array::from_fn(|i| self.translation_m[i] - other.translation_m[i]),
+            rotation_rad: std::array::from_fn(|i| self.rotation_rad[i] - other.rotation_rad[i]),
+        }
+    }
+}
+
+/// Point of a bend at which a displacement is reported. The bend corner node itself is not
+/// part of the frame model (the arc replaces it), so a node with a bend radius is reported at
+/// these three points instead.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum BendPoint {
+    /// Tangent point on the edge that carries `bend_radius_m` (the edge entering the corner).
+    Near,
+    /// Midpoint of the arc.
+    Mid,
+    /// Tangent point on the edge leaving the corner.
+    Far,
+}
+
+/// Displacements of one point for one operating condition.
+///
+/// `sus` is the installed sustained state (CAESAR II's SUS), `ope` the operating case, and
+/// `exp = ope - sus` the displacement range between them (CAESAR II's EXP). When a support
+/// changes state between installation and operation, the sustained case with the operating
+/// support state held is in `sus_held` and the range from it in `exp_held`: S_E is the larger
+/// of the stress ranges from either state (see [`EdgeStressResult::se_support_state`]). Cold
+/// spring does not scale displacements (ASME B31.3 §319.5.1 scales reactions only).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeDisplacementResult {
+    /// Network node; for a bend point, the bend's corner node.
+    pub node_id: NodeId,
+    /// Set for the three points standing in for a bend corner, `None` for a network node.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_point: Option<BendPoint>,
+    /// Undeformed position in the network's coordinates (plant coordinates, Z up), m.
+    pub position_m: [f64; 3],
+    pub sus: NodalDisplacement,
+    pub ope: NodalDisplacement,
+    pub exp: NodalDisplacement,
+    /// Sustained case with the operating support state held, only where it differs from `sus`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sus_held: Option<NodalDisplacement>,
+    /// `ope - sus_held`, only where `sus_held` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exp_held: Option<NodalDisplacement>,
+}
+
+/// Nodal displacements of one operating condition.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionDisplacements {
+    pub condition_id: String,
+    pub displacements: Vec<NodeDisplacementResult>,
+}
+
 /// A posteriori interval certification summary for linear 3D operating solves.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -266,6 +337,16 @@ pub struct StressResult {
     /// With several operating conditions: the support reactions of each one, in input order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub condition_reactions: Vec<ConditionReactions>,
+    /// Nodal displacements of every network node (and of the near, mid and far points of each
+    /// bend, in place of its corner node), in global axes. With several operating conditions,
+    /// those of `governing_condition_id`; every condition's are in `condition_displacements`.
+    /// Under the friction envelope, those of the case with friction.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacements: Vec<NodeDisplacementResult>,
+    /// With several operating conditions: the nodal displacements of each one, in input order.
+    /// The range between two conditions is the difference of their `ope`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub condition_displacements: Vec<ConditionDisplacements>,
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a

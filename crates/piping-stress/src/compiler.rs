@@ -114,6 +114,10 @@ pub(crate) struct CompiledModel {
     /// as a nodal load in both `sus_input` and `ope_input`, so it is missing from the engine's
     /// reactions and must be added to the reported vertical support force at that node.
     pub spring_preloads: BTreeMap<NodeId, f64>,
+    /// Solver nodes standing in for each bend corner, which is trimmed out of the frame model:
+    /// `(corner, [near tangent point, arc midpoint, far tangent point])`. The near tangent point
+    /// lies on the edge that carries `bend_radius_m` (the one entering the corner).
+    pub bend_points: Vec<(NodeId, [usize; 3])>,
 }
 
 struct EdgeResolved<'a> {
@@ -403,6 +407,7 @@ pub(crate) fn compile_network(
     let mut trimmed_corners: BTreeSet<NodeId> = BTreeSet::new();
     let mut extra_nodes: Vec<(usize, Vec3)> = Vec::new();
     let mut accepted_bends: Vec<AcceptedBend> = Vec::new();
+    let mut bend_points: Vec<(NodeId, [usize; 3])> = Vec::new();
     let mut accepted_bend_radii = vec![None; resolved_edges.len()];
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
 
@@ -547,6 +552,10 @@ pub(crate) fn compile_network(
         }
 
         trimmed_corners.insert(corner_id);
+        bend_points.push((
+            corner_id,
+            [arc_node_ids[0], arc_node_ids[BEND_CHORDS / 2], arc_node_ids[BEND_CHORDS]],
+        ));
         let t1_id = arc_node_ids[0];
         let t2_id = *arc_node_ids.last().unwrap();
 
@@ -1448,6 +1457,7 @@ pub(crate) fn compile_network(
         plan_offset: offset,
         vertical_bearings,
         spring_preloads,
+        bend_points,
     })
 }
 
