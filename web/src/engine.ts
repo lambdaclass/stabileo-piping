@@ -96,7 +96,7 @@ function wasmSupport(support: SupportKind) {
     case "lineStop":
       return { kind: support.kind, clearance_m: support.clearanceM ?? 0, friction: support.friction ?? 0 };
     case "spring":
-      return { kind: support.kind, rate_kn_m: support.rateKnM };
+      return { kind: support.kind, rate_kn_m: support.rateKnM, cold_load_kn: support.coldLoadKn };
     case "flexible":
       return { kind: support.kind, k_trans_kn_m: support.kTransKnM, k_rot_knm_rad: support.kRotKnmRad };
     case "rest":
@@ -122,6 +122,10 @@ function wasmEdge(edge: EdgeKind) {
     case "valve": {
       const { minorLossK, massKg, ...rest } = edge;
       return { ...rest, minor_loss_k: minorLossK, mass_kg: massKg };
+    }
+    case "pump": {
+      const { suctionDn, dischargeDn, ...rest } = edge;
+      return { ...rest, suction_dn: suctionDn, discharge_dn: dischargeDn };
     }
     default:
       return edge;

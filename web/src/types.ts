@@ -24,7 +24,7 @@ export type SupportKind =
   | { kind: "rest"; friction?: number }
   | { kind: "guide"; clearanceM?: number; friction?: number }
   | { kind: "lineStop"; clearanceM?: number; friction?: number }
-  | { kind: "spring"; rateKnM: number }
+  | { kind: "spring"; rateKnM: number; coldLoadKn?: number }
   | { kind: "flexible"; kTransKnM: Vec3; kRotKnmRad: Vec3 };
 
 export interface PipingNode {
@@ -70,6 +70,8 @@ export type EdgeKind =
       curve: PumpCurve;
       dn: number;
       schedule: string;
+      suctionDn?: number;
+      dischargeDn?: number;
     }
   | {
       kind: "valve";
@@ -512,7 +514,11 @@ function normalizeSupport(raw: unknown): SupportKind {
         friction: pickNum(r, ["friction"], 0),
       };
     case "spring":
-      return { kind: "spring", rateKnM: pickNum(r, ["rateKnM", "rate_kn_m"], 100) };
+      return {
+        kind: "spring",
+        rateKnM: pickNum(r, ["rateKnM", "rate_kn_m"], 100),
+        coldLoadKn: pickOptNum(r, ["coldLoadKn", "cold_load_kn"]),
+      };
     case "flexible":
       return {
         kind: "flexible",
@@ -533,6 +539,8 @@ function normalizeEdgeKind(raw: unknown): EdgeKind {
       kind: "pump",
       dn: pickNum(r, ["dn"], 150),
       schedule: asStr(r.schedule, "40"),
+      suctionDn: pickOptNum(r, ["suctionDn", "suction_dn"]),
+      dischargeDn: pickOptNum(r, ["dischargeDn", "discharge_dn"]),
       curve: {
         shutoffHeadM: pickNum(c, ["shutoffHeadM", "shutoff_head_m"], 50),
         designFlowM3S: pickNum(c, ["designFlowM3S", "design_flow_m3_s"], 0.05),
