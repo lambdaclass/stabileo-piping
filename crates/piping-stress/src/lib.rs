@@ -123,6 +123,23 @@ pub struct EdgeStressResult {
     /// With several operating conditions: the two states whose difference gives `se_mpa`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub se_range: Option<ExpansionRange>,
+    /// Support state whose sustained case gives `sl_mpa`, when a support changes state between
+    /// installation and operation (ASME B31.3 §302.3.5(d): S_L is the maximum over all support
+    /// conditions). `None` when every support has the same state in both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sl_support_state: Option<SustainedSupportState>,
+}
+
+/// Support scenario of a sustained case (ASME B31.3 Appendix S, Example 2, Table S302.6.2).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SustainedSupportState {
+    /// The vertical support state of the operating case held into the sustained case
+    /// (Sustained Condition 3: supports lifted off in operation are inactive).
+    Operating,
+    /// The installed state: every support as it settles under the sustained loads alone
+    /// (Sustained Condition 2).
+    Installed,
 }
 
 /// The two states between which a displacement stress range S_E is taken: an operating
@@ -169,6 +186,14 @@ pub struct SupportReactionResult {
     /// Cold (ambient shutdown) support moment when cold spring `C > 0` is applied (kN·m).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold_moment_knm: Option<[f64; 3]>,
+    /// Sustained force with the installed support state, when it differs from the operating
+    /// state held into `sus_force_kn` (a support lifts off in operation). See
+    /// [`SustainedSupportState`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sus_installed_force_kn: Option<[f64; 3]>,
+    /// Sustained moment with the installed support state (see `sus_installed_force_kn`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sus_installed_moment_knm: Option<[f64; 3]>,
 }
 
 /// A posteriori interval certification summary for linear 3D operating solves.

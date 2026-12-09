@@ -69,11 +69,12 @@
 //!
 //! CAESAR CASE 3 (OPE) = W+D1+T1+P1+H; CASE 4 (SUS) = W+P1+H with the support state of the
 //! installed (cold) system: the +Y at 35 carries 740 lb; CASE 5 (EXP) = L3 - L4.
-//! Our solver holds the vertical support state of OPE into SUS (the +Y at 35 is lifted in
-//! OPE), which is CAESAR's *alternate* sustained case, not the reported CASE 4. To compare the
-//! mechanics, OPE results come from the model with the one-way contact support and SUS
-//! results from the same model with the +Y support made two-way (it bears down in CASE 4,
-//! so a two-way support gives the same installed solution).
+//! Our solver's `sus_force_kn` holds the vertical support state of OPE into SUS (the +Y at 35
+//! is lifted in OPE), which is CAESAR's *alternate* sustained case; it also solves the
+//! installed state (CASE 4, `sus_installed_force_kn`) and takes the larger S_L of the two
+//! (B31.3 §302.3.5(d)). To compare the mechanics, OPE results come from the model with the
+//! one-way contact support and SUS results from the same model with the +Y support made
+//! two-way (it bears down in CASE 4, so a two-way support gives the same installed solution).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -910,31 +911,65 @@ fn tutorial_a_expansion_stress_at_node_10_matches_case_5() {
 // Disagreements, kept as regression tests (see docs/KNOWN_ISSUES.md)
 // ---------------------------------------------------------------------------------------
 
-/// The solver's own sustained check holds the operating support state into SUS (the +Y at 35
-/// is lifted in OPE, so it carries nothing in SUS): CAESAR's alternate sustained case, not
-/// the reported CASE 4. The weight CAESAR puts on the +Y support goes to the anchor at 40.
+/// The solver's own sustained check (ASME B31.3 §302.3.5(d): the maximum S_L over all support
+/// conditions). The +Y at 35 lifts off in OPE, so the solver evaluates two sustained cases:
+/// the operating support state held (CAESAR's alternate sustained case) and the installed
+/// state (CAESAR's CASE 4). Its installed-state restraint loads reproduce CASE 4 without the
+/// two-way support of `sus_model`. S_L is the larger of the two per edge: at the node 40
+/// anchor the held state (6470 psi, above CASE 4's 1591.4), on the 6" branch into the node 25
+/// tee the installed state (689 psi; 388 psi held).
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: S_L at node 40 6470 psi vs 1591.4 (+307%); the +Y at 35 carries 0 vs 740 lb in SUS (held OPE state)"]
-fn tutorial_a_sustained_check_as_reported_by_the_solver() {
-    let res = solve(true, true);
-    let r35 = restraint_load(reaction(&res, 35), false).0[1];
-    let oks = [
-        row(
-            "SUS 35 FY (solver default), lb",
-            -740.0,
-            r35,
-            LOAD_REL,
-            FORCE_ABS_LB,
-        ),
-        row(
-            "SUS S_L node 40 (solver default)",
-            SUS_STRAIGHT[3].3,
-            edge_result(&res, 12).sl_mpa / PSI,
-            STRESS_REL,
-            0.0,
-        ),
-    ];
-    assert_all("solver sustained check", &oks);
+fn tutorial_a_sustained_check_envelopes_both_support_states() {
+    use piping_stress::SustainedSupportState::{Installed, Operating};
+    let res = ope_model();
+    let mut oks = Vec::new();
+    for &(n, _, c_sus) in RESTRAINTS {
+        let r = reaction(&res, n);
+        let as_sus = SupportReactionResult {
+            sus_force_kn: r.sus_installed_force_kn.expect("installed state reported"),
+            sus_moment_knm: r.sus_installed_moment_knm.expect("installed state reported"),
+            ..r.clone()
+        };
+        let (f, m) = restraint_load(&as_sus, false);
+        for (i, axis) in ["FX", "FY", "FZ"].iter().enumerate() {
+            oks.push(row(&format!("SUS installed {n} {axis}, lb"), c_sus.0[i], f[i], LOAD_REL, FORCE_ABS_LB));
+        }
+        for (i, axis) in ["MX", "MY", "MZ"].iter().enumerate() {
+            oks.push(row(
+                &format!("SUS installed {n} {axis}, ft lb"),
+                c_sus.1[i],
+                m[i],
+                LOAD_REL,
+                MOMENT_ABS_FTLB,
+            ));
+        }
+    }
+    // The held state keeps the +Y at 35 inactive.
+    oks.push(row(
+        "SUS held 35 FY, lb",
+        0.0,
+        restraint_load(reaction(&res, 35), false).0[1],
+        0.0,
+        FORCE_ABS_LB,
+    ));
+    assert_all("installed-state restraint loads", &oks);
+
+    // At the anchor the held state governs: above CASE 4.
+    let e12 = edge_result(&res, 12);
+    assert_eq!(e12.sl_support_state, Some(Operating));
+    assert!(e12.sl_mpa / PSI > SUS_STRAIGHT[3].3, "{}", e12.sl_mpa / PSI);
+
+    // On the 6" branch into tee 25, with the B31J tee, the installed state governs and gives
+    // the S_L of the two-way (installed) model.
+    let with_tees = solve(true, true);
+    let installed_tees = solve(false, true);
+    let e18 = edge_result(&with_tees, 18);
+    let i18 = edge_result(&installed_tees, 18).sl_mpa;
+    assert_eq!(e18.sl_support_state, Some(Installed));
+    assert!(
+        row("SUS S_L edge 18, installed state, psi", i18 / PSI, e18.sl_mpa / PSI, 0.01, 0.0),
+        "edge 18"
+    );
 }
 
 /// The solver's own expansion check at the node 10 tee: B31J-2017 welding tee factors and
@@ -1047,3 +1082,4 @@ fn tutorial_a_allowable_displacement_stress_range() {
     )];
     assert_all("allowable range", &oks);
 }
+

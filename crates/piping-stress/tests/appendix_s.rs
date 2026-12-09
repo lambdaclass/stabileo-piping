@@ -730,13 +730,15 @@ fn appendix_s_example_2_sustained_condition_3_fails_sh() {
         "Sustained Condition 3 keeps the node 50 Y+ inactive"
     );
 
-    // Table S302.6.3 [Allowable Sh = 127 MPa: Fails].
-    check_published(
-        "S302.6.3 SL at node 10 (edge 10-15), MPa",
-        edge(&res, 1).sl_mpa,
-        77.5,
-        0.05,
-    );
+    // Table S302.6.3 [Allowable Sh = 127 MPa: Fails]. Where the held operating state
+    // governs, S_L is that of Sustained Condition 3.
+    for id in [2, 4, 6, 10] {
+        assert_eq!(
+            edge(&res, id).sl_support_state,
+            Some(piping_stress::SustainedSupportState::Operating),
+            "edge {id}"
+        );
+    }
     check_published(
         "S302.6.3 SL at node 20 (edge 15-20), MPa",
         edge(&res, 2).sl_mpa,
@@ -755,11 +757,53 @@ fn appendix_s_example_2_sustained_condition_3_fails_sh() {
         128.0,
         0.05,
     );
+    // At the anchors 10 and 110 the installed scenario (Sustained Condition 2, node 50 Y+
+    // active) gives the higher S_L: 85.1 MPa against the 77.5 MPa Table S302.6.3 publishes
+    // for Condition 3. §302.3.5(d) takes "the maximum value of sustained stress, considering
+    // all support conditions", so the reported S_L there is Condition 2's. Appendix S
+    // publishes only Condition 3, "deemed ... controlling the sustained design" (S302.6.2),
+    // which it is for the line as a whole (124 MPa at the node 40 elbow).
+    let mut linear = example_2_options();
+    linear.use_nonlinear_contact = false;
+    let condition_2 = solve_stress(&net, &linear).expect("Example 2 Sustained Condition 2 solve");
+    for id in [1, 12] {
+        let e = edge(&res, id);
+        assert_eq!(
+            e.sl_support_state,
+            Some(piping_stress::SustainedSupportState::Installed),
+            "edge {id}"
+        );
+        let c2 = edge(&condition_2, id).sl_mpa;
+        assert!(
+            (e.sl_mpa - c2).abs() < 0.01 * c2,
+            "edge {id}: S_L {:.2} MPa vs Condition 2 {c2:.2}",
+            e.sl_mpa
+        );
+        assert!(e.sl_mpa > 77.5, "edge {id}: above the published Condition 3 value");
+    }
+    // Sustained Condition 3 alone (node 50 without the Y+ support) at the anchors: Table
+    // S302.6.3.
+    let condition_3 = solve_stress(&example_2_network(SupportKind::Free), &example_2_options())
+        .expect("Example 2 Sustained Condition 3 solve");
     check_published(
-        "S302.6.3 SL at node 110 (edge 115-110), MPa",
-        edge(&res, 12).sl_mpa,
+        "S302.6.3 SL at node 10 (edge 10-15), Condition 3, MPa",
+        edge(&condition_3, 1).sl_mpa,
         77.5,
         0.05,
+    );
+    check_published(
+        "S302.6.3 SL at node 110 (edge 115-110), Condition 3, MPa",
+        edge(&condition_3, 12).sl_mpa,
+        77.5,
+        0.05,
+    );
+    // The installed reaction of the node 50 Y+ is reported apart (Table S302.5 Note (3):
+    // 26 300 N in Sustained Condition 2).
+    check_published(
+        "S302.6.2 node 50 Y+ installed-state load, kN",
+        reaction(&res, 50).sus_installed_force_kn.expect("installed reactions")[2],
+        26.3,
+        0.03,
     );
     check_published(
         "S302.6.3 SL at node 120 (edge 130-120), MPa",
@@ -1682,3 +1726,4 @@ fn solve_3x3(m: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
     }
     out
 }
+

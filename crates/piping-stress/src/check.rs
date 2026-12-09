@@ -1,5 +1,6 @@
 //! Solver execution (linear 3D with optional interval certification, or 3D
-//! nonlinear contact with OPE -> held-SUS sequencing and optional friction envelope)
+//! nonlinear contact with OPE -> held-SUS sequencing, the installed-support SUS when a support
+//! changes state, and optional friction envelope)
 //! and ASME B31.3 stress, support-reaction, cold-spring, and API 610 post-processing.
 
 use std::collections::{BTreeMap, HashMap};
@@ -26,7 +27,7 @@ use crate::compiler::{
 };
 use crate::{
     ConditionReactions, EdgeStressResult, ExpansionRange, StressCertificate, StressOptions,
-    StressResult, SupportReactionResult,
+    StressResult, SupportReactionResult, SustainedSupportState,
 };
 
 pub(crate) fn solve_and_check_condition(
@@ -43,6 +44,9 @@ pub(crate) struct SolvedCases {
     pub sus: AnalysisResults3D,
     pub ope: AnalysisResults3D,
     pub bounds: Option<ForceBounds>,
+    /// SUS with the installed support state, when a support changes state between the
+    /// installed and the operating case (`sus` then holds the operating state).
+    pub sus_installed: Option<AnalysisResults3D>,
 }
 
 /// What a condition's check was computed from, kept so that displacement stress ranges between
@@ -70,14 +74,15 @@ pub(crate) fn solve_condition(
 
     if opts.friction_envelope && has_friction {
         let mut fric_warnings = compiled.warnings.clone();
-        let (sus_f, ope_f, conv_f, cert_f, bounds_f) = solve_nonlinear_cases(
+        let (sus_f, ope_f, conv_f, cert_f, bounds_f, inst_f) = solve_nonlinear_cases(
             &compiled.sus_input,
             &compiled.ope_input,
             &compiled.gap_elements,
             &mut fric_warnings,
             opts.certify_linear,
         )?;
-        let bounds_f = bounds_f.map(|b| widen_for_recovery(&b, &compiled, &sus_f, &ope_f));
+        let bounds_f =
+            bounds_f.map(|b| widen_for_recovery(&b, &compiled, &sus_f, &ope_f, inst_f.as_ref()));
         let res_fric = evaluate_compiled_results(
             net,
             cond,
@@ -85,6 +90,7 @@ pub(crate) fn solve_condition(
             &compiled,
             &sus_f,
             &ope_f,
+            inst_f.as_ref(),
             conv_f,
             cert_f,
             fric_warnings,
@@ -103,14 +109,15 @@ pub(crate) fn solve_condition(
             })
             .collect();
         let mut zero_warnings = Vec::new();
-        let (sus_z, ope_z, conv_z, cert_z, bounds_z) = solve_nonlinear_cases(
+        let (sus_z, ope_z, conv_z, cert_z, bounds_z, inst_z) = solve_nonlinear_cases(
             &compiled.sus_input,
             &compiled.ope_input,
             &zero_gaps,
             &mut zero_warnings,
             opts.certify_linear,
         )?;
-        let bounds_z = bounds_z.map(|b| widen_for_recovery(&b, &compiled, &sus_z, &ope_z));
+        let bounds_z =
+            bounds_z.map(|b| widen_for_recovery(&b, &compiled, &sus_z, &ope_z, inst_z.as_ref()));
         let res_zero = evaluate_compiled_results(
             net,
             cond,
@@ -118,6 +125,7 @@ pub(crate) fn solve_condition(
             &compiled,
             &sus_z,
             &ope_z,
+            inst_z.as_ref(),
             conv_z,
             cert_z,
             zero_warnings,
@@ -126,14 +134,14 @@ pub(crate) fn solve_condition(
 
         let res = envelope_stress_results(res_fric, res_zero);
         let cases = vec![
-            SolvedCases { sus: sus_f, ope: ope_f, bounds: bounds_f },
-            SolvedCases { sus: sus_z, ope: ope_z, bounds: bounds_z },
+            SolvedCases { sus: sus_f, ope: ope_f, bounds: bounds_f, sus_installed: inst_f },
+            SolvedCases { sus: sus_z, ope: ope_z, bounds: bounds_z, sus_installed: inst_z },
         ];
         return Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }));
     }
 
     let mut warnings = compiled.warnings.clone();
-    let (sus_results, ope_results, converged, certificate, bounds) = if compiled.use_nonlinear_contact {
+    let (sus_results, ope_results, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact {
         solve_nonlinear_cases(
             &compiled.sus_input,
             &compiled.ope_input,
@@ -144,7 +152,9 @@ pub(crate) fn solve_condition(
     } else {
         solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
     };
-    let bounds = bounds.map(|b| widen_for_recovery(&b, &compiled, &sus_results, &ope_results));
+    let bounds = bounds.map(|b| {
+        widen_for_recovery(&b, &compiled, &sus_results, &ope_results, sus_installed.as_ref())
+    });
 
     let res = evaluate_compiled_results(
         net,
@@ -153,12 +163,13 @@ pub(crate) fn solve_condition(
         &compiled,
         &sus_results,
         &ope_results,
+        sus_installed.as_ref(),
         converged,
         certificate,
         warnings,
         bounds.as_ref(),
     )?;
-    let cases = vec![SolvedCases { sus: sus_results, ope: ope_results, bounds }];
+    let cases = vec![SolvedCases { sus: sus_results, ope: ope_results, bounds, sus_installed }];
     Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }))
 }
 
@@ -310,6 +321,8 @@ fn evaluate_compiled_results(
     compiled: &CompiledModel,
     sus_results: &AnalysisResults3D,
     ope_results: &AnalysisResults3D,
+    // SUS with the installed support state, when it differs from `sus_results` (held state).
+    sus_installed: Option<&AnalysisResults3D>,
     converged: bool,
     mut certificate: StressCertificate,
     mut warnings: Vec<String>,
@@ -326,6 +339,8 @@ fn evaluate_compiled_results(
         .iter()
         .map(|ef| (ef.element_id, ef))
         .collect();
+    let inst_ef: Option<HashMap<usize, &ElementForces3D>> = sus_installed
+        .map(|r| r.element_forces.iter().map(|ef| (ef.element_id, ef)).collect());
 
     let mut elems_by_edge: HashMap<EdgeId, Vec<&CompiledElementMeta>> = HashMap::new();
     for em in &compiled.elements {
@@ -411,6 +426,7 @@ fn evaluate_compiled_results(
 
         let mut best_sl = 0.0_f64;
         let mut best_sl_ratio = 0.0_f64;
+        let mut best_sl_state = inst_ef.as_ref().map(|_| SustainedSupportState::Operating);
         let mut best_se = 0.0_f64;
         let mut best_sa = allowable_range(f_cycle, sc_cycle, sh_cycle, 0.0);
         let mut best_se_ratio = 0.0_f64;
@@ -428,35 +444,64 @@ fn evaluate_compiled_results(
             let Some(fo) = ope_ef.get(&em.solver_element_id) else {
                 continue;
             };
+            let fi = inst_ef.as_ref().and_then(|m| m.get(&em.solver_element_id));
+            let inst_end = |start: bool| {
+                fi.map(|f| {
+                    if start {
+                        [f.n_start, f.mx_start, f.my_start, f.mz_start]
+                    } else {
+                        [f.n_end, f.mx_end, f.my_end, f.mz_end]
+                    }
+                })
+            };
 
             let ends = [
                 (
                     (fs.n_start, fs.mx_start, fs.my_start, fs.mz_start),
                     (fo.n_start, fo.mx_start, fo.my_start, fo.mz_start),
                     ExpansionSifs::at_end(em, true),
+                    inst_end(true),
                 ),
                 (
                     (fs.n_end, fs.mx_end, fs.my_end, fs.mz_end),
                     (fo.n_end, fo.mx_end, fo.my_end, fo.mz_end),
                     ExpansionSifs::at_end(em, false),
+                    inst_end(false),
                 ),
             ];
+            if inst_ef.is_some() && fi.is_none() {
+                return Err(format!(
+                    "Element {} missing from the installed-support sustained solve",
+                    em.solver_element_id
+                ));
+            }
 
             let element_bounds = bounds.and_then(|b| {
-                Some((b.sus.get(&em.solver_element_id)?, b.ope.get(&em.solver_element_id)?))
+                let inst = match fi {
+                    Some(_) => Some(b.sus_installed.get(&em.solver_element_id)?),
+                    None => None,
+                };
+                Some((b.sus.get(&em.solver_element_id)?, b.ope.get(&em.solver_element_id)?, inst))
             });
             if bounds.is_some() && element_bounds.is_none() {
                 // A member without a bound leaves the edge without a certified ratio.
                 ratio_upper_bound = None;
             }
 
-            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif) in ends {
+            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif, inst) in ends {
                 let i_max = sif.i_in.max(sif.i_out);
                 let i_sus = (0.75 * i_max).max(1.0);
                 let i_t_sus = (0.75 * sif.i_t).max(1.0);
 
-                // Sustained longitudinal stress SL (ASME B31.3 para. 302.3.5 / 320.2).
-                let sl = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);
+                // Sustained longitudinal stress SL (ASME B31.3 para. 302.3.5 / 320.2): the
+                // larger of the held operating and the installed support states (§302.3.5(d)).
+                let sl_held = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);
+                let sl_inst = inst.map(|[n, mt, my, mz]| sec.sustained(n, mt, my, mz, i_sus, i_t_sus));
+                let (sl, sl_state) = match sl_inst {
+                    Some(si) if si > sl_held => (si, Some(SustainedSupportState::Installed)),
+                    Some(_) => (sl_held, Some(SustainedSupportState::Operating)),
+                    None => (sl_held, None),
+                };
                 let sl_r = if sh > 0.0 { sl / sh } else { f64::INFINITY };
 
                 // Expansion stress range SE from (OPE - SUS) using nominal section & B31J SIFs.
@@ -469,9 +514,17 @@ fn evaluate_compiled_results(
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                 // Bound the stresses using the member force errors. SA shrinks as SL grows.
-                if let (Some(ub), Some((bs, bo))) = (ratio_upper_bound.as_mut(), element_bounds) {
+                if let (Some(ub), Some((bs, bo, bi))) = (ratio_upper_bound.as_mut(), element_bounds) {
                     let w = |v: f64, b: f64| v.abs() + b;
-                    let sl_ub = sec.sustained(w(n_s, bs.n), w(mt_s, bs.t), w(my_s, bs.my), w(mz_s, bs.mz), i_sus, i_t_sus)
+                    let sl_inst_ub = match (inst, bi) {
+                        (Some([n, mt, my, mz]), Some(bi)) => {
+                            sec.sustained(w(n, bi.n), w(mt, bi.t), w(my, bi.my), w(mz, bi.mz), i_sus, i_t_sus)
+                        }
+                        _ => 0.0,
+                    };
+                    let sl_ub = sec
+                        .sustained(w(n_s, bs.n), w(mt_s, bs.t), w(my_s, bs.my), w(mz_s, bs.mz), i_sus, i_t_sus)
+                        .max(sl_inst_ub)
                         * (1.0 + FORMULA_ROUNDING);
                     let error = [bs.n + bo.n, bs.t + bo.t, bs.my + bo.my, bs.mz + bo.mz];
                     let se_ub = sec.expansion(d, &sif, error) * (1.0 + FORMULA_ROUNDING);
@@ -485,6 +538,7 @@ fn evaluate_compiled_results(
                 if sl_r >= best_sl_ratio {
                     best_sl = sl;
                     best_sl_ratio = sl_r;
+                    best_sl_state = sl_state;
                 }
                 if se_r >= best_se_ratio {
                     best_se = se;
@@ -514,7 +568,18 @@ fn evaluate_compiled_results(
             temperature_within_limits,
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
             se_range: None,
+            sl_support_state: best_sl_state,
         });
+    }
+    if sus_installed.is_some() {
+        let installed_governs: Vec<EdgeId> = edge_results
+            .iter()
+            .filter(|e| e.sl_support_state == Some(SustainedSupportState::Installed))
+            .map(|e| e.edge_id)
+            .collect();
+        warnings.push(format!(
+            "Supports change state between installation and operation: S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on edge(s) {installed_governs:?}. Sustained reactions are those of the held operating state; the installed ones are in `susInstalledForceKn`."
+        ));
     }
     if bounds.is_some() {
         certificate.max_ratio_upper_bound = edge_results
@@ -529,6 +594,11 @@ fn evaluate_compiled_results(
     let mut ope_rxn_map = aggregate_reactions(&ope_results.reactions, &compiled.ground_to_pipe);
     compiled.add_spring_preloads(&mut sus_rxn_map);
     compiled.add_spring_preloads(&mut ope_rxn_map);
+    let inst_rxn_map = sus_installed.map(|r| {
+        let mut m = aggregate_reactions(&r.reactions, &compiled.ground_to_pipe);
+        compiled.add_spring_preloads(&mut m);
+        m
+    });
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
     let hot_cs_scale = 1.0 - (2.0 / 3.0) * cold_spring;
 
@@ -580,6 +650,12 @@ fn evaluate_compiled_results(
             reaction_modulus_ratio: ratio,
             cold_force_kn,
             cold_moment_knm,
+            sus_installed_force_kn: inst_rxn_map
+                .as_ref()
+                .map(|m| m.get(&node_id).map_or([0.0; 3], |r| r.0)),
+            sus_installed_moment_knm: inst_rxn_map
+                .as_ref()
+                .map(|m| m.get(&node_id).map_or([0.0; 3], |r| r.1)),
         });
     }
 
@@ -954,6 +1030,7 @@ fn operating_range(
         .map(|(ca, cb)| {
             (
                 [forces(&ca.sus), forces(&ca.ope), forces(&cb.sus), forces(&cb.ope)],
+                [ca.sus_installed.as_ref().map(forces), cb.sus_installed.as_ref().map(forces)],
                 ca.bounds.as_ref().zip(cb.bounds.as_ref()),
             )
         })
@@ -983,21 +1060,37 @@ fn operating_range(
             se_mpa: 0.0,
             sa_mpa: allowable_range(f_cycle, sc, sh, 0.0),
             se_ratio: 0.0,
-            ratio_upper_bound: cases.first().and_then(|c| c.1).map(|_| 0.0),
+            ratio_upper_bound: cases.first().and_then(|c| c.2).map(|_| 0.0),
         };
         for em_a in a.compiled.elements.iter().filter(|e| e.edge_id == meta_a.edge_id) {
             let id = em_a.solver_element_id;
             let Some(em_b) = b_elems.get(&id) else {
                 return Ok(None);
             };
-            for ([sus_a, ope_a, sus_b, ope_b], bounds) in &cases {
+            for ([sus_a, ope_a, sus_b, ope_b], [inst_a, inst_b], bounds) in &cases {
                 let (Some(fsa), Some(foa), Some(fsb), Some(fob)) =
                     (sus_a.get(&id), ope_a.get(&id), sus_b.get(&id), ope_b.get(&id))
                 else {
                     continue;
                 };
+                // Installed-support sustained forces of each side, when kept (§302.3.5(d)).
+                let fia = inst_a.as_ref().and_then(|m| m.get(&id));
+                let fib = inst_b.as_ref().and_then(|m| m.get(&id));
                 let element_bounds = bounds.and_then(|(ba, bb)| {
-                    Some([ba.sus.get(&id)?, ba.ope.get(&id)?, bb.sus.get(&id)?, bb.ope.get(&id)?])
+                    fn inst<'a>(
+                        f: Option<&ElementForces3D>,
+                        m: &'a HashMap<usize, ForceBound3D>,
+                        id: usize,
+                    ) -> Option<Option<&'a ForceBound3D>> {
+                        match f {
+                            Some(_) => m.get(&id).map(Some),
+                            None => Some(None),
+                        }
+                    }
+                    Some((
+                        [ba.sus.get(&id)?, ba.ope.get(&id)?, bb.sus.get(&id)?, bb.ope.get(&id)?],
+                        [inst(fia, &ba.sus_installed, id)?, inst(fib, &bb.sus_installed, id)?],
+                    ))
                 });
                 if element_bounds.is_none() {
                     best.ratio_upper_bound = None;
@@ -1016,21 +1109,40 @@ fn operating_range(
                     let i_sus = (0.75 * i_max).max(1.0);
                     let i_t_sus = (0.75 * sif.i_t).max(1.0);
                     let [sa_, oa, sb, ob] = [end(fsa, start), end(foa, start), end(fsb, start), end(fob, start)];
+                    let sl_inst = |sec: &EdgeSection, f: Option<&ElementForces3D>| {
+                        f.map_or(0.0, |f| {
+                            let x = end(f, start);
+                            sec.sustained(x[0], x[1], x[2], x[3], i_sus, i_t_sus)
+                        })
+                    };
                     let sl = sec_a
                         .sustained(sa_[0], sa_[1], sa_[2], sa_[3], i_sus, i_t_sus)
-                        .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus));
+                        .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus))
+                        .max(sl_inst(&sec_a, fia))
+                        .max(sl_inst(&sec_b, fib));
                     let d: [f64; 4] = std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]));
                     let se = sec_a.expansion(d, &sif, [0.0; 4]);
                     let sa = allowable_range(f_cycle, sc, sh, sl);
                     let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
-                    if let (Some(ub), Some([bsa, boa, bsb, bob])) =
+                    if let (Some(ub), Some(([bsa, boa, bsb, bob], [bia, bib]))) =
                         (best.ratio_upper_bound.as_mut(), element_bounds)
                     {
                         let w = |v: f64, b: f64| v.abs() + b;
+                        let sl_inst_ub = |sec: &EdgeSection, f: Option<&ElementForces3D>, b: Option<&ForceBound3D>| {
+                            match (f, b) {
+                                (Some(f), Some(b)) => {
+                                    let x = end(f, start);
+                                    sec.sustained(w(x[0], b.n), w(x[1], b.t), w(x[2], b.my), w(x[3], b.mz), i_sus, i_t_sus)
+                                }
+                                _ => 0.0,
+                            }
+                        };
                         let sl_ub = sec_a
                             .sustained(w(sa_[0], bsa.n), w(sa_[1], bsa.t), w(sa_[2], bsa.my), w(sa_[3], bsa.mz), i_sus, i_t_sus)
                             .max(sec_b.sustained(w(sb[0], bsb.n), w(sb[1], bsb.t), w(sb[2], bsb.my), w(sb[3], bsb.mz), i_sus, i_t_sus))
+                            .max(sl_inst_ub(&sec_a, fia, bia))
+                            .max(sl_inst_ub(&sec_b, fib, bib))
                             * (1.0 + FORMULA_ROUNDING);
                         let error = [
                             bsa.n + boa.n + bsb.n + bob.n,
@@ -1125,6 +1237,7 @@ pub(crate) fn envelope_conditions(
                 edge.sl_mpa = e.sl_mpa;
                 edge.sh_mpa = e.sh_mpa;
                 edge.sl_ratio = e.sl_ratio;
+                edge.sl_support_state = e.sl_support_state;
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
             edge.temperature_within_limits &= e.temperature_within_limits;
@@ -1190,6 +1303,13 @@ fn envelope_component(a: f64, b: f64) -> f64 {
     if b.abs() > a.abs() { b } else { a }
 }
 
+fn envelope_opt_vec3(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> Option<[f64; 3]> {
+    match (a, b) {
+        (Some(a), Some(b)) => Some(envelope_vec3(a, b)),
+        (a, b) => a.or(b),
+    }
+}
+
 fn envelope_vec3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     [
         envelope_component(a[0], b[0]),
@@ -1251,10 +1371,10 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
 
     for ea in &a.edges {
         let merged = if let Some(eb) = b_edges.get(&ea.edge_id) {
-            let (sl_mpa, sl_ratio) = if eb.sl_ratio > ea.sl_ratio {
-                (eb.sl_mpa, eb.sl_ratio)
+            let (sl_mpa, sl_ratio, sl_support_state) = if eb.sl_ratio > ea.sl_ratio {
+                (eb.sl_mpa, eb.sl_ratio, eb.sl_support_state)
             } else {
-                (ea.sl_mpa, ea.sl_ratio)
+                (ea.sl_mpa, ea.sl_ratio, ea.sl_support_state)
             };
             let (se_mpa, sa_mpa, se_ratio) = if eb.se_ratio > ea.se_ratio {
                 (eb.se_mpa, eb.sa_mpa, eb.se_ratio)
@@ -1282,6 +1402,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     .map(|(x, y)| x.max(y)),
 
                 se_range: None,
+                sl_support_state,
             }
         } else {
             ea.clone()
@@ -1317,6 +1438,11 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                 reaction_modulus_ratio: ra.reaction_modulus_ratio,
                 cold_force_kn,
                 cold_moment_knm,
+                sus_installed_force_kn: envelope_opt_vec3(ra.sus_installed_force_kn, rb.sus_installed_force_kn),
+                sus_installed_moment_knm: envelope_opt_vec3(
+                    ra.sus_installed_moment_knm,
+                    rb.sus_installed_moment_knm,
+                ),
             });
         } else {
             reactions.push(ra.clone());
@@ -1405,7 +1531,7 @@ fn solve_linear_cases(
             note: "Linear certification disabled by options".into(),
             max_ratio_upper_bound: None,
         };
-        return Ok((sus_results, ope_results, true, certificate, None));
+        return Ok((sus_results, ope_results, true, certificate, None, None));
     }
     let (sus_results, sus_cert) = certify_linear_3d(sus_input)?;
     let (ope_results, ope_cert) = certify_linear_3d(ope_input)?;
@@ -1420,6 +1546,7 @@ fn solve_linear_cases(
             let bounds = sus_cert.abs_bound().map(|sus_abs| ForceBounds {
                 sus: by_element(force_bounds_3d(sus_input, sus_abs)),
                 ope: by_element(force_bounds_3d(ope_input, abs_bound)),
+                sus_installed: HashMap::new(),
             });
             let sus_note = if bounds.is_some() {
                 ""
@@ -1450,21 +1577,26 @@ fn solve_linear_cases(
             None,
         ),
     };
-    Ok((sus_results, ope_results, true, certificate, bounds))
+    Ok((sus_results, ope_results, true, certificate, bounds, None))
 }
 
+/// (SUS, OPE, converged, certificate, force bounds, SUS with the installed support state when
+/// it differs from the held one).
 type LinearCases = (
     AnalysisResults3D,
     AnalysisResults3D,
     bool,
     StressCertificate,
     Option<ForceBounds>,
+    Option<AnalysisResults3D>,
 );
 
 /// Certified bounds on |force(u*) - force(u~)| of every member, per load case, by element id.
 pub(crate) struct ForceBounds {
     sus: HashMap<usize, ForceBound3D>,
     ope: HashMap<usize, ForceBound3D>,
+    /// SUS with the installed support state; empty when that solve is not kept.
+    sus_installed: HashMap<usize, ForceBound3D>,
 }
 
 fn by_element(bounds: Vec<ForceBound3D>) -> HashMap<usize, ForceBound3D> {
@@ -1490,6 +1622,7 @@ fn widen_for_recovery(
     compiled: &CompiledModel,
     sus: &AnalysisResults3D,
     ope: &AnalysisResults3D,
+    sus_installed: Option<&AnalysisResults3D>,
 ) -> ForceBounds {
     let widen = |input: &dedaliano_engine::types::SolverInput3D,
                  res: &AnalysisResults3D,
@@ -1528,6 +1661,10 @@ fn widen_for_recovery(
     ForceBounds {
         sus: widen(&compiled.sus_input, sus, &bounds.sus),
         ope: widen(&compiled.ope_input, ope, &bounds.ope),
+        sus_installed: match sus_installed {
+            Some(r) => widen(&compiled.sus_input, r, &bounds.sus_installed),
+            None => HashMap::new(),
+        },
     }
 }
 
@@ -1598,7 +1735,7 @@ fn solve_nonlinear_cases(
         initial_state: Some(if can_hold_from_ope {
             ope_contact.state.clone()
         } else {
-            initial_vertical_closed
+            initial_vertical_closed.clone()
         }),
         freeze_state: can_hold_from_ope,
         settle_gaps,
@@ -1607,10 +1744,97 @@ fn solve_nonlinear_cases(
     let sus_contact = solve_contact_3d(&sus_in)?;
     push_contact_diagnostics("SUS", &sus_contact.diagnostics, warnings);
 
-    let converged = ope_contact.converged && sus_contact.converged;
-    let (certificate, bounds) =
+    // ASME B31.3 §302.3.5(d): S_L is "the maximum value of sustained stress, considering all
+    // support conditions". The held solve above is the operating support scenario (Appendix S
+    // Table S302.6.2, Sustained Condition 3). The installed scenario (Condition 2) is the
+    // same sustained loads with every support free to settle from the seated state. It is
+    // solved too, and kept only when its vertical support state differs from the held one
+    // (otherwise both solves are the same).
+    let installed = if can_hold_from_ope {
+        let inst_in = ContactInput3D {
+            solver: sus_input.clone(),
+            gap_elements: gap_elements.to_vec(),
+            max_iter: Some(60),
+            tolerance: Some(1e-7),
+            max_flips: Some(6),
+            initial_state: Some(initial_vertical_closed),
+            freeze_state: false,
+            settle_gaps: Vec::new(),
+            certify,
+        };
+        let inst = solve_contact_3d(&inst_in)?;
+        let vertical = |st: &ContactState| -> Vec<(usize, bool)> {
+            st.gaps
+                .iter()
+                .filter(|e| gap_elements.iter().any(|g| g.id == e.id && g.direction == 2))
+                .map(|e| (e.id, e.closed))
+                .collect()
+        };
+        if vertical(&inst.state) != vertical(&sus_contact.state) {
+            push_contact_diagnostics("SUS (installed supports)", &inst.diagnostics, warnings);
+            Some(inst)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let converged = ope_contact.converged
+        && sus_contact.converged
+        && installed.as_ref().is_none_or(|i| i.converged);
+    let (mut certificate, mut bounds) =
         contact_stress_certificate(ope_contact.certificate.as_ref(), sus_contact.certificate.as_ref());
-    Ok((sus_contact.results, ope_contact.results, converged, certificate, bounds))
+    if let Some(inst) = &installed {
+        add_installed_certificate(&mut certificate, &mut bounds, inst.certificate.as_ref());
+    }
+    Ok((
+        sus_contact.results,
+        ope_contact.results,
+        converged,
+        certificate,
+        bounds,
+        installed.map(|i| i.results),
+    ))
+}
+
+/// Folds the certificate of the installed-support sustained solve into the condition's: the
+/// stress-ratio bound needs its member force bounds too, since S_L takes its forces wherever
+/// it governs.
+fn add_installed_certificate(
+    certificate: &mut StressCertificate,
+    bounds: &mut Option<ForceBounds>,
+    installed: Option<&ContactCertificate>,
+) {
+    let Some(c) = installed else {
+        // Certification disabled: the condition's certificate already says so.
+        return;
+    };
+    match c.linear.abs_bound() {
+        Some(b) if c.state_confirmed => {
+            certificate.abs_disp_bound_m = certificate.abs_disp_bound_m.map(|x| x.max(b));
+            if c.sliding_residual > 0.0 {
+                *bounds = None;
+                certificate.note.push_str(
+                    "; installed-support SUS certified, but with sliding friction, so no stress ratio bound",
+                );
+            } else {
+                if let Some(fb) = bounds.as_mut() {
+                    fb.sus_installed = by_element(c.force_bounds.clone());
+                }
+                certificate
+                    .note
+                    .push_str(&format!("; installed-support SUS certified (|du| <= {b:.1e} m)"));
+            }
+        }
+        _ => {
+            certificate.linear_certified = false;
+            *bounds = None;
+            certificate.note.push_str(
+                "; installed-support SUS not certified (linear system or support state), so no stress ratio bound",
+            );
+        }
+    }
 }
 
 /// Stress certificate of a contact solve: certified when both cases' final linear systems
@@ -1680,6 +1904,7 @@ fn contact_stress_certificate(
     let bounds = (sliding == 0.0).then(|| ForceBounds {
         sus: by_element(sus.force_bounds.clone()),
         ope: by_element(ope.force_bounds.clone()),
+        sus_installed: HashMap::new(),
     });
     let ratio_note = if bounds.is_none() {
         "; no stress ratio bound: sliding friction loads are not covered by the frozen-load force bounds"
