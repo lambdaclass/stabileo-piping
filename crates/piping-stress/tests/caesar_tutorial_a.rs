@@ -1005,7 +1005,7 @@ fn tutorial_a_expansion_check_as_reported_by_the_solver() {
 /// Welding tee SIFs at 10 and 25: CAESAR applies the pre-B31J Appendix D tee to all three
 /// legs; ours is the B31J-2017 welding tee (run and branch factors differ).
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: welding tee i_i/i_o run 2.125/1.000, branch 1.567/1.985 vs 1.996/2.328 (B31J-2017 vs B31.3 Appendix D)"]
+#[ignore = "disagrees with CAESAR II Tutorial A: welding tee i_i/i_o run 2.125/1.000, branch 1.567/1.985 vs 1.996/2.328 (B31J-2017 vs B31.3 Appendix D; run i_o = max(0.816, 1.0) per B31J General Note (b)(1), checked)"]
 fn tutorial_a_welding_tee_sifs() {
     let res = solve(true, true);
     let mut oks = Vec::new();

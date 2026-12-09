@@ -1490,6 +1490,32 @@ mod tests {
         assert_close(sos.branch.i_out, 4.1876, 5e-4);
     }
 
+    /// The 8" x 6" STD welding tee of CAESAR II Tutorial A, checked by hand against B31J-2017
+    /// Table 1-1 item 2.1 with R = (D_o - T)/2 and r = (d_o - t)/2 (General Notes):
+    /// R/T = 12.893, d/D = 0.7642, t/T = 0.8696. The run out-of-plane equation
+    /// 0.61 (R/T)^0.29 (d/D)^1.95 (t/T)^-0.53 gives 0.816, and General Note (b)(1) ("Flexibility
+    /// and stress intensification factors shall not be less than 1.0") makes it 1.0. Note (7)
+    /// only raises i_ir to i_or and i_ob to i_ib, which does not apply here (2.125 > 1.0,
+    /// 1.985 > 1.567).
+    #[test]
+    fn welding_tee_8_x_6_std_run_out_of_plane_sif_is_the_unit_floor() {
+        const IN: f64 = 0.0254;
+        let run = PipeDims { od: 8.625 * IN, wall: 0.322 * IN };
+        let branch = PipeDims { od: 6.625 * IN, wall: 0.280 * IN };
+        let (rt, x, tt) = (
+            (8.625 - 0.322) / 2.0 / 0.322,
+            (6.625 - 0.280) / (8.625 - 0.322),
+            0.280 / 0.322,
+        );
+        let i_or_raw = 0.61 * f64::powf(rt, 0.29) * f64::powf(x, 1.95) * f64::powf(tt, -0.53);
+        assert_close(i_or_raw, 0.8162, 5e-4);
+        let f = welding_tee_factors(run, branch).expect("in range");
+        assert_eq!(f.run.i_out, 1.0);
+        assert_close(f.run.i_in, 2.125, 1e-3);
+        assert_close(f.branch.i_in, 1.567, 1e-3);
+        assert_close(f.branch.i_out, 1.985, 1e-3);
+    }
+
     #[test]
     fn branch_factors_floor_at_one_and_enforce_range_limits() {
         let small = welding_tee_factors(
