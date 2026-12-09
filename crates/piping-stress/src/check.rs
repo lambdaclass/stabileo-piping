@@ -165,6 +165,34 @@ fn evaluate_compiled_results(
             .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
         let sc = mat.allowable_mpa(net.install_temperature_c);
         let sh = mat.allowable_mpa(edge_meta.temperature_c);
+        // Table A-1M only gives allowables between the grade's limits; past them the
+        // interpolation clamps, so the ratio would be computed against a value the code
+        // does not grant.
+        let temperature_within_limits = match mat.temperature_limits_c() {
+            None => true,
+            Some((t_min, t_max)) => {
+                let mut ok = true;
+                for (label, t) in [
+                    ("operating", edge_meta.temperature_c),
+                    ("installation", net.install_temperature_c),
+                ] {
+                    if t > t_max {
+                        ok = false;
+                        warnings.push(format!(
+                            "Edge {}: {label} metal temperature {t:.1} °C is above the {t_max:.0} °C maximum of Table A-1M for this material; no allowable stress applies.",
+                            edge_meta.edge_id
+                        ));
+                    } else if t < t_min {
+                        ok = false;
+                        warnings.push(format!(
+                            "Edge {}: {label} metal temperature {t:.1} °C is below the {t_min:.0} °C minimum of Table A-1M for this material; ASME B31.3 §323.2.2 (impact testing) must be assessed.",
+                            edge_meta.edge_id
+                        ));
+                    }
+                }
+                ok
+            }
+        };
 
         let od = edge_meta.dims.od_m;
         let t_nom = edge_meta.dims.wall_m;
@@ -330,6 +358,7 @@ fn evaluate_compiled_results(
             sif_in_plane: edge_meta.sif_in_plane,
             sif_out_plane: edge_meta.sif_out_plane,
             governing_ratio,
+            temperature_within_limits,
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
         });
     }
@@ -431,9 +460,15 @@ fn evaluate_compiled_results(
     };
 
     let max_ratio = max_sl_ratio.max(max_se_ratio);
+    // API 610 nozzle loads are part of the verdict: a pump that fails, or that cannot be
+    // evaluated, does not let the line pass.
+    let pumps_ok = pump_checks.iter().all(|p| p.passed == Some(true));
     let passed = converged
         && max_ratio <= 1.0
-        && edge_results.iter().all(|e| e.pressure_thickness_ok);
+        && edge_results
+            .iter()
+            .all(|e| e.pressure_thickness_ok && e.temperature_within_limits)
+        && pumps_ok;
 
     Ok(StressResult {
         converged,
@@ -714,6 +749,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                 sif_in_plane: ea.sif_in_plane.max(eb.sif_in_plane),
                 sif_out_plane: ea.sif_out_plane.max(eb.sif_out_plane),
                 governing_ratio: sl_ratio.max(se_ratio),
+                temperature_within_limits: ea.temperature_within_limits
+                    && eb.temperature_within_limits,
                 governing_ratio_upper_bound: ea
                     .governing_ratio_upper_bound
                     .zip(eb.governing_ratio_upper_bound)
@@ -784,7 +821,10 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
     let max_ratio = max_sl_ratio.max(max_se_ratio);
     let passed = converged
         && max_ratio <= 1.0
-        && edges.iter().all(|e| e.pressure_thickness_ok);
+        && edges
+            .iter()
+            .all(|e| e.pressure_thickness_ok && e.temperature_within_limits)
+        && pump_checks.iter().all(|p| p.passed == Some(true));
 
     StressResult {
         converged,

@@ -668,8 +668,8 @@ fn fixed_fixed_straight_pipe_gravity_pressure_and_thermal_closed_form() {
 #[test]
 fn multi_condition_moment_reversal_and_governing_condition_selection() {
     // Tests thermal moment reversal between a hot expansion condition (+220 C) and a
-    // cold contraction condition (-50 C) on an L-bend, and verifies `solve_stress` selects
-    // the governing operating condition automatically.
+    // cold contraction condition (-20 C, inside the -29 C Table A-1M minimum of A106 B) on an
+    // L-bend, and verifies `solve_stress` selects the governing operating condition automatically.
     let dims = lookup_pipe(200, "40").unwrap();
     let r_bend = dims.long_radius_m();
     let mut materials = BTreeMap::new();
@@ -684,8 +684,8 @@ fn multi_condition_moment_reversal_and_governing_condition_selection() {
     };
     let cond_cold = OperatingCondition {
         id: "COLD".into(),
-        name: "Cold -50 C".into(),
-        temperature_c: -50.0,
+        name: "Cold -20 C".into(),
+        temperature_c: -20.0,
         pressure_pa: 1_500_000.0,
         cycles: 7_000,
     };
@@ -714,7 +714,7 @@ fn multi_condition_moment_reversal_and_governing_condition_selection() {
     let res_cold = solve_stress(&make_net(vec![cond_cold.clone()]), &opts).unwrap();
     let res_both = solve_stress(&make_net(vec![cond_cold, cond_hot]), &opts).unwrap();
 
-    // Hot (+199 C) and cold (-71 C) thermal reactions at anchor 3 must oppose in sign.
+    // Hot (+199 C) and cold (-41 C) thermal reactions at anchor 3 must oppose in sign.
     let r3_hot = res_hot.reactions.iter().find(|r| r.node_id == 3).unwrap();
     let r3_cold = res_cold.reactions.iter().find(|r| r.node_id == 3).unwrap();
     let df_hot = [

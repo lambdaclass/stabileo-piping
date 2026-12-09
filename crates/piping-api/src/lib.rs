@@ -596,10 +596,16 @@ mod tests {
             Some(true),
             "hydraulic certificate must pass"
         );
+        // The pipe stresses meet B31.3, but the stress verdict includes the API 610 nozzle
+        // loads, so it does not pass.
+        assert!(
+            data.pointer("/stress/maxRatio").and_then(Value::as_f64).unwrap() <= 1.0,
+            "ASME B31.3 pipe stresses must be within the allowables"
+        );
         assert_eq!(
             data.pointer("/stress/passed").and_then(Value::as_bool),
-            Some(true),
-            "ASME B31.3 stress check must pass"
+            Some(false),
+            "the stress verdict must not pass with both pumps failing API 610"
         );
         assert_eq!(
             data.pointer("/clearance/collisionCount")

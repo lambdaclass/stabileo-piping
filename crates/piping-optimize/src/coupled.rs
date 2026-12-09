@@ -261,6 +261,17 @@ pub fn evaluate_coupled(
                 )
                 .edge_id = Some(edge_stress.edge_id);
         }
+        if !edge_stress.temperature_within_limits {
+            issues
+                .fail(
+                    "stress",
+                    format!(
+                        "edge {} runs outside the Table A-1M temperature limits of its material",
+                        edge_stress.edge_id
+                    ),
+                )
+                .edge_id = Some(edge_stress.edge_id);
+        }
     }
     for pump in &stress.pump_checks {
         let edge_id = pump.edge_id.or_else(|| pump_edge_id(net, &pump.label));

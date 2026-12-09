@@ -112,9 +112,17 @@ pub struct EdgeStressResult {
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
     pub governing_ratio: f64,
+    /// Whether the operating and installation metal temperatures lie within the material's
+    /// ASME B31.3 Table A-1M limits. Outside them the tabulated allowables do not apply.
+    #[serde(default = "default_true")]
+    pub temperature_within_limits: bool,
     /// Certified upper bound on `governing_ratio` (see [`StressCertificate::max_ratio_upper_bound`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub governing_ratio_upper_bound: Option<f64>,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 /// Sustained and operating support reactions at a supported pipe node.
@@ -249,6 +257,10 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
         }
     }
     governing.pump_checks = pumps;
+    // A pump that fails, or cannot be evaluated, in any condition fails the check.
+    if governing.pump_checks.iter().any(|p| p.passed != Some(true)) {
+        governing.passed = false;
+    }
     Ok(governing)
 }
 
@@ -1003,6 +1015,109 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// Anchored at one end and free at the other, so temperature adds no stress.
+    fn straight_anchored(dn: u32) -> PipingNetwork {
+        PipingNetwork {
+            version: 1,
+            name: "cantilever".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Condition".into(),
+                temperature_c: 80.0,
+                pressure_pa: 500_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [2.0, 0.0, 0.0], SupportKind::Free),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, dn, None)],
+            obstacles: vec![],
+        }
+    }
+
+    fn pump_line(pump_from_rest: bool) -> PipingNetwork {
+        PipingNetwork {
+            version: 1,
+            name: "single-pump-line".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 800_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(
+                    2,
+                    [3.0, 0.0, 0.0],
+                    if pump_from_rest { SupportKind::Rest { friction: 0.0 } } else { SupportKind::Anchor },
+                ),
+                make_node(3, [4.5, 0.0, 0.0], SupportKind::Anchor),
+                make_node(4, [4.5, 0.0, 3.0], SupportKind::Free),
+                make_node(5, [8.5, 0.0, 3.0], SupportKind::Anchor),
+            ],
+            edges: vec![
+                pipe_edge(1, 1, 2, 150, None),
+                PipingEdge {
+                    id: 2,
+                    name: Some("P-101A".into()),
+                    from: 2,
+                    to: 3,
+                    kind: EdgeKind::Pump {
+                        curve: piping_ir::PumpCurve {
+                            shutoff_head_m: 60.0,
+                            design_flow_m3_s: 0.02,
+                            design_head_m: 45.0,
+                            npsh_required_m: 3.0,
+                        },
+                        dn: 150,
+                        schedule: "40".into(),
+                    },
+                    material: "a106".into(),
+                },
+                pipe_edge(3, 3, 4, 150, Some(0.2525)),
+                pipe_edge(4, 4, 5, 150, None),
+            ],
+            obstacles: vec![],
+        }
+    }
+
+    /// A pump whose nozzle loads fail API 610 must fail the stress verdict, even when the
+    /// pipe stresses are within the B31.3 allowables.
+    #[test]
+    fn a_failing_pump_nozzle_fails_the_stress_verdict() {
+        let mut net = pump_line(false);
+        net.conditions[0].temperature_c = 80.0;
+        let res = solve_stress(&net, &StressOptions::default()).expect("pump line solve");
+        assert!(res.max_ratio < 1.0, "test premise: pipe stresses must pass (ratio {})", res.max_ratio);
+        let pump = &res.pump_checks[0];
+        assert_eq!(pump.passed, Some(false), "test premise: the pump must fail API 610 (ratio {:?})", pump.ratio);
+        assert!(!res.passed, "stress verdict passed with API 610 ratio {:?}", pump.ratio);
+    }
+
+    /// Below the Table A-1M minimum the allowable is not granted: the verdict cannot pass.
+    #[test]
+    fn metal_temperature_outside_table_a1m_limits_fails_the_verdict() {
+        let mut net = straight_anchored(150);
+        net.conditions[0].temperature_c = -100.0;
+        let res = solve_stress(&net, &StressOptions::default()).expect("cold solve");
+        assert!(res.edges.iter().all(|e| !e.temperature_within_limits));
+        assert!(!res.passed, "A106 B at -100 C passed");
+        assert!(res.warnings.iter().any(|w| w.contains("Table A-1M")));
+
+        net.conditions[0].temperature_c = 80.0;
+        let res = solve_stress(&net, &StressOptions::default()).expect("warm solve");
+        assert!(res.edges.iter().all(|e| e.temperature_within_limits));
     }
 
     #[test]

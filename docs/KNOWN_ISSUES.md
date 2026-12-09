@@ -8,10 +8,7 @@ These defects were found by an independent audit and then reproduced one by one 
 
 | Area | Defect | Where |
 |---|---|---|
-| Modal / spectrum / surge DLF | Rigid valves and pumps keep their area multiplied by 100 in the mass matrix: in `pump-to-vessel` the modal mass is 16 418 kg against about 2 530 kg real | `compiler.rs` (`apply_rigid_elements`), `dynamics.rs` |
-| Allowables | Table A-1M temperature limits are never checked: interpolation clamps silently (A106 B at −100 °C passes) | `check.rs`, `piping-ir/src/catalog.rs` |
 | Support contact | A gap frozen after `max_flips` oscillations is reported `converged = true` | `support_contact.rs` |
-| Stress verdict | `StressResult.passed` is computed before the API 610 nozzle check, so it stays `true` with pump nozzles at ratio 200 | `check.rs` |
 | Occasional loads | With plan coordinates translated (e.g. UTM), point loads on trimmed bends fall on an end anchor (`S_occ` 871.6 MPa → 0) | `compiler.rs` (plan offset), `occasional.rs` |
 | Occasional loads | Uplift is checked only on `Rest`; guides and line stops that lift off pass | `occasional.rs` (`lifted_rests`) |
 | B31.4 / B31.8 | `checkPipelineCode` can pass while incomplete (missing Su skips §833.8; no edges gives `maxRatio: 0`) and ignores `converged` | `pipeline_codes.rs`, `commands.rs` |
