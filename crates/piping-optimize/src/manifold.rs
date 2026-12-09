@@ -2404,17 +2404,16 @@ mod tests {
             res.evaluation.stress.detected_tees
         );
         assert_eq!(res.evaluation.clearance.collision_count, 0);
-        // Known issue (docs/KNOWN_ISSUES.md): the friction rests at the two tees cycle between
-        // stuck-closed and lifted in the OPE contact iteration. That used to be reported as
-        // converged and feasible; it must be reported as not converged until the contact
-        // algorithm resolves it.
-        assert!(!res.evaluation.stress.converged);
-        assert!(!res.evaluation.feasible);
-        assert!(res
-            .evaluation
-            .violations
-            .iter()
-            .any(|v| v.contains("did not converge")));
+        // The friction rests at the two tees used to cycle between stuck-closed and lifted in
+        // the old active-set contact iteration (reported as not converged). The semi-smooth
+        // Newton contact solve settles them, with the contact conditions checked on the final
+        // solution, and the design is feasible.
+        assert!(res.evaluation.stress.converged);
+        assert!(
+            res.evaluation.feasible,
+            "expected feasible 3-source manifold, got violations: {:?}",
+            res.evaluation.violations
+        );
     }
 
     #[test]
@@ -2587,8 +2586,8 @@ mod tests {
             res.evaluation.clearance.colliding_edges
         );
         assert!(res.evaluation.hydraulics.converged);
-        // Known issue (docs/KNOWN_ISSUES.md): same stuck/lifted cycle of the tee rests as in
-        // the three-source manifold; reported as not converged, no longer hidden.
-        assert!(!res.evaluation.stress.converged);
+        // Same tee rests as in the three-source manifold: they settle now. (This design is
+        // still infeasible, for its 9.3 m/s velocity, which this test does not cover.)
+        assert!(res.evaluation.stress.converged);
     }
 }

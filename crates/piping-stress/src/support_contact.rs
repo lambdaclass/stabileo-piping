@@ -6,11 +6,22 @@
 //! the relative displacement closes its initial clearance, and may carry Coulomb
 //! friction along one or two directions in the plane across the normal.
 //!
-//! The iteration is the classic active-set / fixed-point scheme (the same one
-//! the piping fork of the Stabileo engine used, so results agree with it):
-//! every pass solves the model in its current contact state and updates each
-//! gap's status (open / closed) and slip (stuck / sliding along a direction),
-//! until nothing changes. A gap that keeps flipping past `max_flips` is frozen.
+//! The contact problem is solved by a semi-smooth Newton method. The linear model,
+//! with every gap replaced by fixed reference springs, is condensed onto the
+//! translations of the gap pipe nodes (one factorization plus one solve per
+//! translation), which leaves a small nonlinear system in those translations. Its
+//! residual uses each gap's exact force at the current displacement: penalty normal
+//! force when the gap penetrates, and the Coulomb return mapping (projection of the
+//! elastic trial force onto the disc of radius `μN`) for friction. The Newton
+//! matrix is the exact (non-symmetric) tangent, solved densely, with a
+//! backtracking line search on the residual norm. The status of every gap is a
+//! function of the displacement, not a separate iterate, so there is no
+//! stuck/lifted cycling to freeze. If the direct solve does not converge, the
+//! loads are applied in increments carrying the friction history.
+//!
+//! The final status is then solved once more as a linear system (below), and the
+//! contact conditions are checked on that solution ([`ContactResidual`]); a gap
+//! that violates them makes the solve not converged.
 //!
 //! Nothing here needs engine internals. Each closed gap (and each stuck
 //! friction direction) is a penalty spring, assembled as an axial-only
@@ -134,6 +145,7 @@ pub struct ContactInput3D {
     pub gap_elements: Vec<GapElement>,
     pub max_iter: Option<usize>,
     pub tolerance: Option<f64>,
+    /// Ignored: kept for input compatibility with the earlier active-set iteration.
     pub max_flips: Option<usize>,
     pub initial_state: Option<ContactState>,
     /// Hold every gap's status from `initial_state`, except those in `settle_gaps`.
@@ -158,7 +170,8 @@ pub struct GapContactInfo {
     pub penetration: f64,
     pub friction_force: f64,
     pub friction_force_2: f64,
-    /// The status stopped flipping because it hit `max_flips`.
+    /// The solve did not settle this gap: its final state violates the contact conditions
+    /// (see [`ContactResidual`]). The name is kept from the earlier `max_flips` freeze.
     pub frozen: bool,
 }
 
@@ -173,6 +186,9 @@ pub struct ContactResult3D {
     pub state: ContactState,
     /// Present when `certify` was asked.
     pub certificate: Option<ContactCertificate>,
+    /// Contact conditions checked on the final solution; `converged` requires every
+    /// solved-for gap within `tolerance · stiffness`.
+    pub residual: ContactResidual,
 }
 
 /// A posteriori certificate of a contact solution.
@@ -444,8 +460,6 @@ struct FastBase {
     sym: Rc<SymbolicCholesky>,
     rhs0: Vec<f64>,
     u_r: Vec<f64>,
-    /// Global DOFs of every node's translations.
-    node_dofs: Vec<(usize, [usize; 3])>,
     /// Per gap pipe node: its translational DOFs and, for each free lower-triangle pair, the
     /// index of that entry in the CSC values.
     pipe_slots: HashMap<usize, PipeSlots>,
@@ -548,11 +562,6 @@ impl FastBase {
             }
             pipe_slots.insert(p, (d, slots));
         }
-        let node_dofs = prep
-            .pipe_pos
-            .keys()
-            .map(|&id| tdofs(id).map(|d| (id, d)))
-            .collect::<Option<Vec<_>>>()?;
         let sym = Rc::new(symbolic_cholesky(&work));
         Some(FastBase {
             nf,
@@ -561,18 +570,19 @@ impl FastBase {
             sym,
             rhs0,
             u_r,
-            node_dofs,
             pipe_slots,
         })
     }
 
-    fn solve(
+    /// Loads the free stiffness plus the given springs into `work` and returns the matching
+    /// right-hand side (base loads, imposed displacements, spring offsets and sliding loads).
+    fn assemble(
         &mut self,
         prep: &Prepared,
         gaps: &[GapElement],
         springs: &[Spring],
         slides: &[SlideLoad],
-    ) -> Option<HashMap<usize, [f64; 3]>> {
+    ) -> Option<Vec<f64>> {
         let nf = self.nf;
         self.work.values.copy_from_slice(&self.base_values);
         let mut rhs = self.rhs0.clone();
@@ -607,18 +617,82 @@ impl FastBase {
                 }
             }
         }
+        Some(rhs)
+    }
+
+    fn value(&self, x: &[f64], g: usize) -> f64 {
+        if g < self.nf {
+            x[g]
+        } else {
+            self.u_r[g - self.nf]
+        }
+    }
+
+    /// Translations of every gap pipe node in one spring state (test helper for the fast path).
+    #[cfg(test)]
+    fn solve(
+        &mut self,
+        prep: &Prepared,
+        gaps: &[GapElement],
+        springs: &[Spring],
+        slides: &[SlideLoad],
+    ) -> Option<HashMap<usize, [f64; 3]>> {
+        let rhs = self.assemble(prep, gaps, springs, slides)?;
         let num = numeric_cholesky(&self.sym, &self.work)?;
         let x = sparse_cholesky_solve(&num, &rhs);
         if x.iter().any(|v| !v.is_finite()) {
             return None;
         }
-        let value = |g: usize| if g < nf { x[g] } else { self.u_r[g - nf] };
         Some(
-            self.node_dofs
+            self.pipe_slots
                 .iter()
-                .map(|(id, d)| (*id, [value(d[0]), value(d[1]), value(d[2])]))
+                .map(|(id, (d, _))| (*id, [self.value(&x, d[0]), self.value(&x, d[1]), self.value(&x, d[2])]))
                 .collect(),
         )
+    }
+
+    /// The model with the reference springs, condensed onto the translations of `nodes`:
+    /// their displacement under the model's loads (`u0`) and their flexibility `C`
+    /// (row-major, `3·nodes.len()` square). A restrained translation keeps its imposed value
+    /// in `u0` and a zero row and column in `C`.
+    fn condense(
+        &mut self,
+        prep: &Prepared,
+        gaps: &[GapElement],
+        springs: &[Spring],
+        nodes: &[usize],
+    ) -> Option<(Vec<f64>, Vec<f64>)> {
+        let rhs = self.assemble(prep, gaps, springs, &[])?;
+        let num = numeric_cholesky(&self.sym, &self.work)?;
+        let x = sparse_cholesky_solve(&num, &rhs);
+        let dofs: Vec<usize> = nodes
+            .iter()
+            .map(|p| self.pipe_slots.get(p).map(|(d, _)| *d))
+            .collect::<Option<Vec<_>>>()?
+            .into_iter()
+            .flatten()
+            .collect();
+        let n = dofs.len();
+        let u0: Vec<f64> = dofs.iter().map(|&g| self.value(&x, g)).collect();
+        let mut c = vec![0.0; n * n];
+        let mut e = vec![0.0; self.nf];
+        for (col, &g) in dofs.iter().enumerate() {
+            if g >= self.nf {
+                continue;
+            }
+            e[g] = 1.0;
+            let y = sparse_cholesky_solve(&num, &e);
+            e[g] = 0.0;
+            for (row, &h) in dofs.iter().enumerate() {
+                if h < self.nf {
+                    c[row * n + col] = y[h];
+                }
+            }
+        }
+        if u0.iter().chain(&c).any(|v| !v.is_finite()) {
+            return None;
+        }
+        Some((u0, c))
     }
 }
 
@@ -652,14 +726,496 @@ fn fixed_support(node_id: usize, d: [f64; 3]) -> SolverSupport3D {
     }
 }
 
-/// Mutable iteration state of every gap.
+/// Contact status of every gap: the state that defines the final linear system.
 struct GapIter {
     closed: Vec<bool>,
-    flips: Vec<usize>,
     slip: Vec<f64>,
     slip_2: Vec<f64>,
     offset: Vec<f64>,
     offset_2: Vec<f64>,
+}
+
+/// A gap's status: closed or open and, when closed with friction, stuck (`slip = (0, 0)`)
+/// or sliding along the unit direction `slip` of its friction axes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Status {
+    closed: bool,
+    slip: (f64, f64),
+}
+
+type Mat3 = [[f64; 3]; 3];
+
+fn add_scaled(f: &mut [f64; 3], v: [f64; 3], s: f64) {
+    for k in 0..3 {
+        f[k] += s * v[k];
+    }
+}
+
+fn add_outer(t: &mut Mat3, a: [f64; 3], b: [f64; 3], s: f64) {
+    for (r, ar) in t.iter_mut().zip(a) {
+        for (x, bc) in r.iter_mut().zip(b) {
+            *x += s * ar * bc;
+        }
+    }
+}
+
+/// Force of one gap on its pipe node and its tangent stiffness `T = −∂f/∂Δu`, at relative
+/// displacement `du` (pipe minus ground) with friction reference `off`.
+///
+/// Free (`held = None`), the status follows from `du`: the gap is closed when it penetrates,
+/// and the friction force is the exact Coulomb projection of the elastic trial force
+/// `μk·w` (w = tangential displacement from `off`) onto the disc of radius `μN`. The tangent
+/// is exact wherever the force is differentiable, including the non-symmetric `μ·dN`
+/// coupling of a sliding gap.
+///
+/// Held, the status is given and the force is that of the old penalty model in that status:
+/// a closed gap is a linear spring (it may pull), a sliding one applies `μ·max(N, 0)` along
+/// its held direction, with the across-slip spring `min(μN/|w|, μk)` of a two-direction gap.
+fn gap_force(g: &GapElement, du: [f64; 3], off: (f64, f64), held: Option<Status>) -> ([f64; 3], Mat3, Status) {
+    let n = g.normal();
+    let k = g.stiffness;
+    let pen = -dot(n, du) - g.initial_gap;
+    let mut f = [0.0; 3];
+    let mut t = [[0.0; 3]; 3];
+    let closed = held.map_or(pen > 0.0, |h| h.closed);
+    if !closed {
+        return (f, t, Status { closed: false, slip: (0.0, 0.0) });
+    }
+    let n_lin = k * pen;
+    add_scaled(&mut f, n, n_lin);
+    add_outer(&mut t, n, n, k);
+    let (first, second) = g.friction_axes();
+    let (Some(mu), Some(a)) = (g.mu(), first) else {
+        return (f, t, Status { closed: true, slip: (0.0, 0.0) });
+    };
+    let normal = n_lin.max(0.0);
+    let w1 = dot(a, du) - off.0;
+    let w2 = second.map_or(0.0, |b| dot(b, du) - off.1);
+    let wm = w1.hypot(w2);
+    let slip = match held {
+        Some(h) => h.slip,
+        None if mu * k * wm > mu * normal && wm > 0.0 => (w1 / wm, w2 / wm),
+        None => (0.0, 0.0),
+    };
+    if slip == (0.0, 0.0) {
+        add_scaled(&mut f, a, -mu * k * w1);
+        add_outer(&mut t, a, a, mu * k);
+        if let Some(b) = second {
+            add_scaled(&mut f, b, -mu * k * w2);
+            add_outer(&mut t, b, b, mu * k);
+        }
+        return (f, t, Status { closed: true, slip });
+    }
+    let b = second.unwrap_or([0.0; 3]);
+    let s = [0, 1, 2].map(|c| slip.0 * a[c] + slip.1 * b[c]);
+    add_scaled(&mut f, s, -mu * normal);
+    if n_lin > 0.0 {
+        add_outer(&mut t, s, n, -mu * k);
+    }
+    if second.is_some() {
+        // Across the slip direction, in the friction plane.
+        let p = [0, 1, 2].map(|c| -slip.1 * a[c] + slip.0 * b[c]);
+        if held.is_none() {
+            // d(w/|w|)/dw = (I − ŝŝᵀ)/|w|, which in the friction plane is p·pᵀ/|w|.
+            add_outer(&mut t, p, p, mu * normal / wm);
+        } else {
+            let across = if wm > 0.0 { (mu * normal / wm).min(mu * k) } else { mu * k };
+            add_scaled(&mut f, p, -across * (-slip.1 * w1 + slip.0 * w2));
+            add_outer(&mut t, p, p, across);
+        }
+    }
+    (f, t, Status { closed: true, slip })
+}
+
+/// Dense LU solve with partial pivoting of the `n×n` row-major `a` (destroyed). `None` when
+/// a pivot vanishes relative to the matrix scale.
+fn lu_solve(a: &mut [f64], b: &mut [f64], n: usize) -> Option<()> {
+    let scale = a.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+    if !(scale.is_finite() && scale > 0.0) {
+        return None;
+    }
+    for col in 0..n {
+        let piv = (col..n).max_by(|&i, &j| a[i * n + col].abs().total_cmp(&a[j * n + col].abs()))?;
+        if a[piv * n + col].abs() <= 1e-13 * scale {
+            return None;
+        }
+        if piv != col {
+            for c in 0..n {
+                a.swap(piv * n + c, col * n + c);
+            }
+            b.swap(piv, col);
+        }
+        let d = a[col * n + col];
+        for r in col + 1..n {
+            let m = a[r * n + col] / d;
+            if m == 0.0 {
+                continue;
+            }
+            for c in col..n {
+                a[r * n + c] -= m * a[col * n + c];
+            }
+            b[r] -= m * b[col];
+        }
+    }
+    for col in (0..n).rev() {
+        let mut v = b[col];
+        for c in col + 1..n {
+            v -= a[col * n + c] * b[c];
+        }
+        b[col] = v / a[col * n + col];
+    }
+    b.iter().all(|v| v.is_finite()).then_some(())
+}
+
+/// The contact problem condensed onto the translations of the gap pipe nodes.
+///
+/// With every gap replaced by its reference springs `K_g` (normal `k`, friction axes `μk`),
+/// the linear model gives the pipe translations `u = u0 + C·h`, `h` the extra nodal forces.
+/// The gap forces are `f_g(u) = −K_g·Δu_g + (f_g(u) + K_g·Δu_g)`, so the contact problem is
+/// the small nonlinear system `R(u) = u − λ·u0 − C·Σ_g (f_g(u) + K_g·Δu_g) = 0`
+/// (`λ` scales every load and imposed displacement for load stepping).
+struct Condensed {
+    n: usize,
+    u0: Vec<f64>,
+    c: Vec<f64>,
+    /// Per gap: index of its pipe node, its ground displacement and its reference stiffness.
+    node: Vec<usize>,
+    ground: Vec<[f64; 3]>,
+    kref: Vec<Mat3>,
+}
+
+impl Condensed {
+    fn du(&self, gi: usize, u: &[f64], lambda: f64) -> [f64; 3] {
+        let i = 3 * self.node[gi];
+        [0, 1, 2].map(|c| u[i + c] - lambda * self.ground[gi][c])
+    }
+
+    /// Residual, Newton matrix `J = I + C·Σ(T_g − K_g)` (row-major) and each gap's status.
+    fn eval(
+        &self,
+        gaps: &[GapElement],
+        u: &[f64],
+        lambda: f64,
+        offsets: &[(f64, f64)],
+        held: &[Option<Status>],
+        with_jacobian: bool,
+    ) -> (Vec<f64>, Vec<f64>, Vec<Status>) {
+        let n = self.n;
+        let mut h = vec![0.0; n];
+        let mut d = vec![[[0.0; 3]; 3]; n / 3];
+        let mut status = Vec::with_capacity(gaps.len());
+        for (gi, g) in gaps.iter().enumerate() {
+            let du = self.du(gi, u, lambda);
+            let (f, t, s) = gap_force(g, du, offsets[gi], held[gi]);
+            status.push(s);
+            let i = self.node[gi];
+            let kr = &self.kref[gi];
+            for a in 0..3 {
+                h[3 * i + a] += f[a] + (0..3).map(|b| kr[a][b] * du[b]).sum::<f64>();
+                for b in 0..3 {
+                    d[i][a][b] += t[a][b] - kr[a][b];
+                }
+            }
+        }
+        let mut r = vec![0.0; n];
+        for row in 0..n {
+            let ch: f64 = (0..n).map(|col| self.c[row * n + col] * h[col]).sum();
+            r[row] = u[row] - lambda * self.u0[row] - ch;
+        }
+        let mut j = Vec::new();
+        if with_jacobian {
+            j = vec![0.0; n * n];
+            for row in 0..n {
+                j[row * n + row] = 1.0;
+                for (i, di) in d.iter().enumerate() {
+                    if di.iter().flatten().all(|v| *v == 0.0) {
+                        continue;
+                    }
+                    for c in 0..3 {
+                        j[row * n + 3 * i + c] += (0..3).map(|b| self.c[row * n + 3 * i + b] * di[b][c]).sum::<f64>();
+                    }
+                }
+            }
+        }
+        (r, j, status)
+    }
+}
+
+fn norm_inf(v: &[f64]) -> f64 {
+    v.iter().fold(0.0_f64, |m, x| m.max(x.abs()))
+}
+
+fn norm_2(v: &[f64]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
+/// Step lengths `α ∈ (0, 1)`, sorted, at which a free gap changes piece along `u + α·d`: its
+/// penetration changes sign, or its tangential displacement crosses the stick zone
+/// `|w| = N/k` (both are exact: Δu is linear in α, so the first is a linear root and the
+/// second a quadratic one).
+fn breakpoints(
+    sys: &Condensed,
+    gaps: &[GapElement],
+    u: &[f64],
+    d: &[f64],
+    lambda: f64,
+    offsets: &[(f64, f64)],
+    held: &[Option<Status>],
+) -> Vec<f64> {
+    let mut out = Vec::new();
+    let inside = |a: f64| a > 0.0 && a < 1.0;
+    for (gi, g) in gaps.iter().enumerate() {
+        if held[gi].is_some() {
+            continue;
+        }
+        let du = sys.du(gi, u, lambda);
+        let i = 3 * sys.node[gi];
+        let dd = [d[i], d[i + 1], d[i + 2]];
+        let n = g.normal();
+        let pen = -dot(n, du) - g.initial_gap;
+        let dpen = -dot(n, dd);
+        if dpen != 0.0 && inside(-pen / dpen) {
+            out.push(-pen / dpen);
+        }
+        let (first, second) = g.friction_axes();
+        let (Some(_), Some(a)) = (g.mu(), first) else { continue };
+        let w = (dot(a, du) - offsets[gi].0, second.map_or(0.0, |b| dot(b, du) - offsets[gi].1));
+        let dw = (dot(a, dd), second.map_or(0.0, |b| dot(b, dd)));
+        // |w + α·dw|² − (pen + α·dpen)² = qa·α² + qb·α + qc.
+        let qa = dw.0 * dw.0 + dw.1 * dw.1 - dpen * dpen;
+        let qb = 2.0 * (w.0 * dw.0 + w.1 * dw.1 - pen * dpen);
+        let qc = w.0 * w.0 + w.1 * w.1 - pen * pen;
+        let roots: Vec<f64> = if qa.abs() <= 1e-300 {
+            if qb != 0.0 { vec![-qc / qb] } else { Vec::new() }
+        } else {
+            let disc = qb * qb - 4.0 * qa * qc;
+            if disc < 0.0 {
+                Vec::new()
+            } else {
+                let q = -0.5 * (qb + qb.signum() * disc.sqrt());
+                let mut r = vec![q / qa];
+                if q != 0.0 {
+                    r.push(qc / q);
+                }
+                r
+            }
+        };
+        for alpha in roots {
+            if inside(alpha) && pen + alpha * dpen > 0.0 {
+                out.push(alpha);
+            }
+        }
+    }
+    out.sort_by(f64::total_cmp);
+    out
+}
+
+/// A few more Newton steps after convergence, each kept only while it lowers ‖R‖: near the
+/// solution the convergence is quadratic, so this takes the iterate to rounding level and the
+/// result no longer depends on where the tolerance cut the iteration (two equivalent models,
+/// e.g. the same plant in other coordinates, then give the same answer to rounding).
+#[allow(clippy::too_many_arguments)]
+fn polish(
+    sys: &Condensed,
+    gaps: &[GapElement],
+    u: &mut Vec<f64>,
+    lambda: f64,
+    offsets: &[(f64, f64)],
+    held: &[Option<Status>],
+    mut r: Vec<f64>,
+    mut j: Vec<f64>,
+) {
+    for _ in 0..4 {
+        let mut step: Vec<f64> = r.iter().map(|x| -x).collect();
+        if lu_solve(&mut j, &mut step, sys.n).is_none() {
+            return;
+        }
+        let trial: Vec<f64> = u.iter().zip(&step).map(|(x, s)| x + s).collect();
+        let (rt, jt, _) = sys.eval(gaps, &trial, lambda, offsets, held, true);
+        if norm_2(&rt) >= norm_2(&r) {
+            return;
+        }
+        *u = trial;
+        r = rt;
+        j = jt;
+    }
+}
+
+/// Semi-smooth Newton on the condensed contact problem. A step is accepted when it lowers
+/// `‖R‖₂` (Armijo): the full step, else the middle of the next piece of the contact law along
+/// it, else a backtracked one; when none does, the full step is taken anyway (watchdog).
+/// `seed`, when given, is the status the first step is linearized in (the initial state), as
+/// the first pass of an active-set iteration would. Returns whether `‖R‖∞ ≤ tol` was reached
+/// and the number of iterations taken; when it was not, `u` is the best iterate seen.
+#[allow(clippy::too_many_arguments)]
+fn newton(
+    sys: &Condensed,
+    gaps: &[GapElement],
+    u: &mut Vec<f64>,
+    lambda: f64,
+    offsets: &[(f64, f64)],
+    held: &[Option<Status>],
+    seed: Option<&[Option<Status>]>,
+    max_iter: usize,
+    tol: f64,
+) -> (bool, usize) {
+    let n = sys.n;
+    let mut iters = 0;
+    if let Some(seed) = seed {
+        let (r, mut j, _) = sys.eval(gaps, u, lambda, offsets, seed, true);
+        let mut step: Vec<f64> = r.iter().map(|x| -x).collect();
+        if lu_solve(&mut j, &mut step, n).is_some() {
+            for (x, s) in u.iter_mut().zip(&step) {
+                *x += s;
+            }
+        }
+        iters += 1;
+    }
+    let mut best: Option<(f64, Vec<f64>)> = None;
+    while iters < max_iter {
+        let (r, mut j, _) = sys.eval(gaps, u, lambda, offsets, held, true);
+        if norm_inf(&r) <= tol {
+            polish(sys, gaps, u, lambda, offsets, held, r, j);
+            return (true, iters);
+        }
+        let phi = norm_2(&r);
+        if best.as_ref().is_none_or(|b| phi < b.0) {
+            best = Some((phi, u.clone()));
+        }
+        iters += 1;
+        let mut step: Vec<f64> = r.iter().map(|x| -x).collect();
+        if lu_solve(&mut j, &mut step, n).is_none() {
+            // A status with a mechanism: step with the reference springs instead (J = I).
+            step = r.iter().map(|x| -x).collect();
+        }
+        let at = |alpha: f64| -> (f64, Vec<f64>) {
+            let trial: Vec<f64> = u.iter().zip(&step).map(|(x, s)| x + alpha * s).collect();
+            let (rt, _, _) = sys.eval(gaps, &trial, lambda, offsets, held, false);
+            (norm_2(&rt), trial)
+        };
+        let full = at(1.0);
+        if full.0 <= (1.0 - 1e-4) * phi {
+            *u = full.1;
+            continue;
+        }
+        // The full step left the piece the Newton matrix belongs to (a gap opened or closed,
+        // or a friction gap crossed its stick zone) and did not pay off. Try the middle of the
+        // next piece along the step: there the next Newton matrix is the right one. A sliding
+        // gap whose structure is soft along its slip otherwise jumps across a stick zone only
+        // N/k wide, from one slip direction to the opposite one, and back.
+        let mut candidates = Vec::new();
+        let bp = breakpoints(sys, gaps, u, &step, lambda, offsets, held);
+        if let Some(&first) = bp.first() {
+            let next = bp.iter().copied().find(|&b| b > first * (1.0 + 1e-12)).unwrap_or(1.0);
+            candidates.push(0.5 * (first + next));
+        }
+        candidates.extend((1..=12).map(|i| 0.5_f64.powi(i)));
+        let accepted = candidates.into_iter().find_map(|alpha| {
+            let (p, trial) = at(alpha);
+            (p <= (1.0 - 1e-4 * alpha) * phi).then_some(trial)
+        });
+        // Nothing reduces ‖R‖: take the full Newton step anyway (a watchdog step) rather
+        // than stall next to a kink of the residual.
+        *u = accepted.unwrap_or(full.1);
+    }
+    let (r, _, _) = sys.eval(gaps, u, lambda, offsets, held, false);
+    if norm_inf(&r) <= tol {
+        return (true, iters);
+    }
+    if let Some((phi, b)) = best {
+        if phi < norm_2(&r) {
+            *u = b;
+        }
+    }
+    (false, iters)
+}
+
+/// New friction reference of each sliding gap after a converged step: the tangential
+/// displacement less its elastic part, so the next step starts on the Coulomb limit.
+fn slid_offsets(
+    sys: &Condensed,
+    gaps: &[GapElement],
+    u: &[f64],
+    lambda: f64,
+    offsets: &[(f64, f64)],
+    status: &[Status],
+    held: &[Option<Status>],
+) -> Vec<(f64, f64)> {
+    gaps.iter()
+        .enumerate()
+        .map(|(gi, g)| {
+            let s = status[gi];
+            let (first, second) = g.friction_axes();
+            match (held[gi].is_none() && s.closed && s.slip != (0.0, 0.0), first) {
+                (true, Some(a)) => {
+                    let du = sys.du(gi, u, lambda);
+                    let normal = (g.stiffness * (-dot(g.normal(), du) - g.initial_gap)).max(0.0);
+                    let e = normal / g.stiffness;
+                    (
+                        dot(a, du) - s.slip.0 * e,
+                        second.map_or(offsets[gi].1, |b| dot(b, du) - s.slip.1 * e),
+                    )
+                }
+                _ => offsets[gi],
+            }
+        })
+        .collect()
+}
+
+/// Largest violation of the contact conditions by a gap of the final linear system, in kN:
+/// normal (an open gap that penetrates, a closed one in tension) and tangential (the applied
+/// friction minus the exact Coulomb force `−proj_{|f|≤μN}(μk·w)` at the final displacement,
+/// which covers stick within `μN` and slip at `μN` opposite to the slip).
+fn gap_violation(
+    g: &GapElement,
+    closed: bool,
+    slip: (f64, f64),
+    off: (f64, f64),
+    du: [f64; 3],
+    du_iter: [f64; 3],
+) -> (f64, f64) {
+    let k = g.stiffness;
+    let pen = -dot(g.normal(), du) - g.initial_gap;
+    let normal_violation = if closed { (-k * pen).max(0.0) } else { (k * pen).max(0.0) };
+    let (first, second) = g.friction_axes();
+    let (true, Some(mu), Some(a)) = (closed, g.mu(), first) else {
+        return (normal_violation, 0.0);
+    };
+    let b = second.unwrap_or([0.0; 3]);
+    let w = (dot(a, du) - off.0, second.map_or(0.0, |b| dot(b, du) - off.1));
+    // Applied tangential force (components along a, b), as the final model applies it.
+    let applied = if slip == (0.0, 0.0) {
+        (-mu * k * w.0, -mu * k * w.1)
+    } else {
+        let n_used = (k * (-dot(g.normal(), du_iter) - g.initial_gap)).max(0.0);
+        let mut f = (-slip.0 * mu * n_used, -slip.1 * mu * n_used);
+        if second.is_some() {
+            let wi = (dot(a, du_iter) - off.0).hypot(dot(b, du_iter) - off.1);
+            let across = if wi > 0.0 { (mu * n_used / wi).min(mu * k) } else { mu * k };
+            let pw = -slip.1 * w.0 + slip.0 * w.1;
+            f.0 -= across * pw * -slip.1;
+            f.1 -= across * pw * slip.0;
+        }
+        f
+    };
+    let limit = mu * (k * pen).max(0.0);
+    let trial = (mu * k * w.0, mu * k * w.1);
+    let tm = trial.0.hypot(trial.1);
+    let exact = if tm > limit { (-trial.0 * limit / tm, -trial.1 * limit / tm) } else { (-trial.0, -trial.1) };
+    (normal_violation, (applied.0 - exact.0).hypot(applied.1 - exact.1))
+}
+
+/// Largest violation of the contact conditions by the final solution, over the gaps whose
+/// status was solved for (held gaps are excluded: they are held on purpose).
+#[derive(Debug, Clone, Default)]
+pub struct ContactResidual {
+    /// Largest normal violation (kN): force an open gap would carry at its penetration, or
+    /// tension in a closed gap.
+    pub normal_kn: f64,
+    /// Largest `|applied friction − exact Coulomb force|` (kN) at the final displacement.
+    pub friction_kn: f64,
+    /// Gaps whose violation exceeds the tolerance (`tolerance · stiffness`).
+    pub violating_gaps: Vec<usize>,
 }
 
 /// Solve a piping model with one-way support gaps and Coulomb friction.
@@ -675,14 +1231,14 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
             diagnostics: Vec::new(),
             state: ContactState::default(),
             certificate: None,
+            residual: ContactResidual::default(),
         });
     }
     let prep = prepare(input)?;
     let max_iter = input.max_iter.unwrap_or(30);
-    let max_flips = input.max_flips.unwrap_or(4);
     let tol = input.tolerance.unwrap_or(1e-9);
     let frozen_mode = input.freeze_state;
-    let held: Vec<bool> = gaps
+    let held_flag: Vec<bool> = gaps
         .iter()
         .map(|g| frozen_mode && !input.settle_gaps.contains(&g.id))
         .collect();
@@ -690,7 +1246,6 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
 
     let mut st = GapIter {
         closed: vec![false; ng],
-        flips: vec![0; ng],
         slip: vec![0.0; ng],
         slip_2: vec![0.0; ng],
         offset: vec![0.0; ng],
@@ -726,7 +1281,6 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
     }
 
     // Translations of every pipe node after the last solve.
-    let mut u: HashMap<usize, [f64; 3]> = HashMap::new();
     let rel = |gi: usize, v: [f64; 3], u: &HashMap<usize, [f64; 3]>| -> f64 {
         let g = &gaps[gi];
         let uj = u.get(&g.node_j).copied().unwrap_or([0.0; 3]);
@@ -736,6 +1290,12 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
     let normal_force = |gi: usize, u: &HashMap<usize, [f64; 3]>| -> f64 {
         let g = &gaps[gi];
         (g.stiffness * (-rel(gi, g.normal(), u) - g.initial_gap)).max(0.0)
+    };
+    let du_of = |gi: usize, u: &HashMap<usize, [f64; 3]>| -> [f64; 3] {
+        let g = &gaps[gi];
+        let uj = u.get(&g.node_j).copied().unwrap_or([0.0; 3]);
+        let ui = prep.ground_disp[&g.node_i];
+        [uj[0] - ui[0], uj[1] - ui[1], uj[2] - ui[2]]
     };
 
     let build = |st: &GapIter, u: &HashMap<usize, [f64; 3]>| -> (Vec<Spring>, Vec<SlideLoad>) {
@@ -799,125 +1359,120 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
             .collect()
     };
 
-    let mut fast = FastBase::build(&prep, gaps);
-    let mut frozen_gaps = vec![false; ng];
-    let mut converged = false;
-    let mut iterations = 0;
-
-    for iter in 0..max_iter {
-        iterations += 1;
-        let (springs, slides) = build(&st, &u);
-        let next = match fast.as_mut().and_then(|f| f.solve(&prep, gaps, &springs, &slides)) {
-            Some(next) => next,
-            None => {
-                fast = None;
-                read_u(&solve_state(&prep, gaps, &springs, &slides)?.0)
+    // Condense the model, with every gap's reference springs, onto the gap pipe nodes.
+    let mut nodes: Vec<usize> = gaps.iter().map(|g| g.node_j).collect();
+    nodes.sort_unstable();
+    nodes.dedup();
+    let node_index: HashMap<usize, usize> = nodes.iter().enumerate().map(|(i, &p)| (p, i)).collect();
+    let mut ref_springs = Vec::new();
+    let mut kref = Vec::with_capacity(ng);
+    for (gi, g) in gaps.iter().enumerate() {
+        let mut kg = [[0.0; 3]; 3];
+        let n = g.normal();
+        add_outer(&mut kg, n, n, g.stiffness);
+        ref_springs.push(Spring { gap_index: gi, pipe: g.node_j, v: n, k: g.stiffness, offset: 0.0 });
+        if let (Some(mu), (Some(a), second)) = (g.mu(), g.friction_axes()) {
+            for d in std::iter::once(a).chain(second) {
+                add_outer(&mut kg, d, d, mu * g.stiffness);
+                ref_springs.push(Spring { gap_index: gi, pipe: g.node_j, v: d, k: mu * g.stiffness, offset: 0.0 });
             }
-        };
-        let u_prev = std::mem::replace(&mut u, next);
-        let max_delta = u
-            .iter()
-            .map(|(id, a)| {
-                let b = u_prev.get(id).copied().unwrap_or([0.0; 3]);
-                (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0_f64, f64::max)
-            })
-            .fold(0.0_f64, f64::max);
-
-        let mut any_change = false;
-        let contacts_moving = gaps.iter().enumerate().any(|(gi, g)| {
-            !held[gi] && st.flips[gi] <= max_flips && (rel(gi, g.normal(), &u) < -g.initial_gap) != st.closed[gi]
-        });
-        for (gi, g) in gaps.iter().enumerate() {
-            let bore = st.closed[gi] && !contacts_moving;
-            let new_closed = rel(gi, g.normal(), &u) < -g.initial_gap;
-            if !held[gi] && st.closed[gi] != new_closed {
-                st.flips[gi] += 1;
-                if st.flips[gi] <= max_flips {
-                    any_change = true;
-                    st.closed[gi] = new_closed;
-                }
-            }
-            let (first, second) = g.friction_axes();
-            let friction = g.mu().zip(first);
-            if let (Some((mu, a)), Some(b)) = (friction, second) {
-                let (s1, s2) = if st.closed[gi] && bore {
-                    slip_return_map_2(
-                        mu * g.stiffness * (rel(gi, a, &u) - st.offset[gi]),
-                        mu * g.stiffness * (rel(gi, b, &u) - st.offset_2[gi]),
-                        mu * normal_force(gi, &u),
-                        !(st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0),
-                    )
-                } else if st.closed[gi] {
-                    (st.slip[gi], st.slip_2[gi])
-                } else {
-                    (0.0, 0.0)
-                };
-                let was_stuck = st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0;
-                let unloading = !was_stuck && s1 * st.slip[gi] + s2 * st.slip_2[gi] < 0.0;
-                let (s1, s2) = if unloading { (0.0, 0.0) } else { (s1, s2) };
-                let now_stuck = s1 == 0.0 && s2 == 0.0;
-                let flipped = was_stuck != now_stuck;
-                let turned = (s1 - st.slip[gi]).abs() > SLIP_DIRECTION_TOL
-                    || (s2 - st.slip_2[gi]).abs() > SLIP_DIRECTION_TOL;
-                if !held[gi] && (flipped || turned) && st.flips[gi] <= max_flips {
-                    if flipped {
-                        st.flips[gi] += 1;
-                    }
-                    any_change = true;
-                    st.slip[gi] = s1;
-                    st.slip_2[gi] = s2;
-                }
-                // A sliding load is μ·N of the iterate it was built from: while N still
-                // moves, the applied friction is not μ·N yet, so the iteration has not
-                // converged (same test as the one-direction branch below).
-                if !held[gi]
-                    && st.closed[gi]
-                    && !(st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0)
-                    && (normal_force(gi, &u) - normal_force(gi, &u_prev)).abs() > tol * g.stiffness
-                {
-                    any_change = true;
-                }
-                continue;
-            }
-            let slip = match (st.closed[gi], friction) {
-                (true, Some((mu, a))) => slip_return_map(
-                    mu * g.stiffness * (rel(gi, a, &u) - st.offset[gi]),
-                    mu * normal_force(gi, &u),
-                    st.slip[gi] != 0.0,
-                ),
-                _ => 0.0,
+        }
+        kref.push(kg);
+    }
+    let (u0, c) = match FastBase::build(&prep, gaps).and_then(|mut f| f.condense(&prep, gaps, &ref_springs, &nodes)) {
+        Some(x) => x,
+        None => {
+            // Models the fast path does not reproduce: one full solve per pipe translation.
+            const PROBE_KN: f64 = 1e3;
+            let flat = |m: &HashMap<usize, [f64; 3]>| -> Vec<f64> {
+                nodes.iter().flat_map(|p| m.get(p).copied().unwrap_or([0.0; 3])).collect()
             };
-            if !held[gi] && slip != st.slip[gi] && st.flips[gi] <= max_flips {
-                st.flips[gi] += 1;
-                any_change = true;
-                st.slip[gi] = slip;
-            }
-            if !held[gi] && st.slip[gi] != 0.0 {
-                if let Some((_, a)) = friction {
-                    let normal = normal_force(gi, &u);
-                    let moved = rel(gi, a, &u) - st.slip[gi] * normal / g.stiffness;
-                    if (normal - normal_force(gi, &u_prev)).abs() > tol * g.stiffness {
-                        any_change = true;
-                    } else if (moved - st.offset[gi]).abs() > tol {
-                        any_change = true;
-                        st.offset[gi] = moved;
-                    }
+            let u0 = flat(&read_u(&solve_state(&prep, gaps, &ref_springs, &[])?.0));
+            let n = u0.len();
+            let mut c = vec![0.0; n * n];
+            for col in 0..n {
+                let mut f = [0.0; 3];
+                f[col % 3] = PROBE_KN;
+                let probe = [SlideLoad { gap_index: 0, pipe: nodes[col / 3], f }];
+                let up = flat(&read_u(&solve_state(&prep, gaps, &ref_springs, &probe)?.0));
+                for row in 0..n {
+                    c[row * n + col] = (up[row] - u0[row]) / PROBE_KN;
                 }
             }
+            (u0, c)
         }
-        for (was, &f) in frozen_gaps.iter_mut().zip(&st.flips) {
-            *was |= f > max_flips;
-        }
-        if frozen_mode {
-            if iter > 0 && max_delta < tol && !any_change {
-                converged = true;
-                break;
-            }
-        } else if !any_change && iter > 0 {
-            converged = true;
+    };
+    let sys = Condensed {
+        n: u0.len(),
+        u0,
+        c,
+        node: gaps.iter().map(|g| node_index[&g.node_j]).collect(),
+        ground: gaps.iter().map(|g| prep.ground_disp[&g.node_i]).collect(),
+        kref,
+    };
+
+    let initial: Vec<Option<Status>> = (0..ng)
+        .map(|gi| Some(Status { closed: st.closed[gi], slip: (st.slip[gi], st.slip_2[gi]) }))
+        .collect();
+    let held: Vec<Option<Status>> = (0..ng).map(|gi| if held_flag[gi] { initial[gi] } else { None }).collect();
+    let offsets0: Vec<(f64, f64)> = (0..ng).map(|gi| (st.offset[gi], st.offset_2[gi])).collect();
+    // The Newton tolerance is tighter than the reported one, so the final check has margin.
+    let newton_tol = 0.01 * tol;
+
+    // Direct solve: the whole load at once, friction measured from the initial reference.
+    let mut u = sys.u0.clone();
+    let (mut solved, mut iterations) =
+        newton(&sys, gaps, &mut u, 1.0, &offsets0, &held, Some(&initial), max_iter, newton_tol);
+    let mut offsets = offsets0.clone();
+    let mut steps_used = 1;
+    // Fallback: apply the loads in increments, carrying the friction history from step to
+    // step (a proportional load path). Each step starts close to its solution.
+    for steps in [4usize, 16] {
+        if solved {
             break;
         }
+        let mut uk = vec![0.0; sys.n];
+        let mut off = offsets0.clone();
+        let mut ok = true;
+        for step in 1..=steps {
+            let lambda = step as f64 / steps as f64;
+            off = if step == 1 {
+                offsets0.clone()
+            } else {
+                let prev = (step - 1) as f64 / steps as f64;
+                let (_, _, status) = sys.eval(gaps, &uk, prev, &off, &held, false);
+                slid_offsets(&sys, gaps, &uk, prev, &off, &status, &held)
+            };
+            let seed = (step == 1).then_some(initial.as_slice());
+            let (conv, it) = newton(&sys, gaps, &mut uk, lambda, &off, &held, seed, max_iter, newton_tol);
+            iterations += it;
+            if !conv {
+                ok = false;
+                break;
+            }
+        }
+        if ok {
+            solved = true;
+            u = uk;
+            offsets = off;
+            steps_used = steps;
+        }
     }
+
+    // The status the final linear system is built in.
+    let (_, _, status) = sys.eval(gaps, &u, 1.0, &offsets, &held, false);
+    for (gi, s) in status.iter().enumerate() {
+        st.closed[gi] = s.closed;
+        st.slip[gi] = s.slip.0;
+        st.slip_2[gi] = s.slip.1;
+        st.offset[gi] = offsets[gi].0;
+        st.offset_2[gi] = offsets[gi].1;
+    }
+    let mut u: HashMap<usize, [f64; 3]> = nodes
+        .iter()
+        .enumerate()
+        .map(|(i, &p)| (p, [u[3 * i], u[3 * i + 1], u[3 * i + 2]]))
+        .collect();
 
     // Final solve in the final state.
     let (springs, slides) = build(&st, &u);
@@ -932,48 +1487,34 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
     };
     let u_iter = std::mem::replace(&mut u, read_u(&raw));
 
-    // A gap that hit `max_flips` stopped changing because it was frozen, not because the
-    // contact state settled. If the final solution disagrees with the status it was frozen
-    // in (open/closed, or stuck/sliding), that state was never a solution: not converged.
-    let mut frozen_inconsistent = Vec::new();
+    // Independent check of the final solution: every solved-for gap must satisfy the contact
+    // conditions at the displacements of the final linear system, not just at the iterate.
+    let mut residual = ContactResidual::default();
+    let mut unsettled = vec![false; ng];
     for (gi, g) in gaps.iter().enumerate() {
-        if !frozen_gaps[gi] || held[gi] {
+        if held_flag[gi] {
             continue;
         }
-        let would_close = rel(gi, g.normal(), &u) < -g.initial_gap;
-        let mut consistent = would_close == st.closed[gi];
-        let (first, second) = g.friction_axes();
-        if consistent && st.closed[gi] {
-            if let (Some(mu), Some(a)) = (g.mu(), first) {
-                let stuck = st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0;
-                let would_stick = match second {
-                    Some(b) => {
-                        let (s1, s2) = slip_return_map_2(
-                            mu * g.stiffness * (rel(gi, a, &u) - st.offset[gi]),
-                            mu * g.stiffness * (rel(gi, b, &u) - st.offset_2[gi]),
-                            mu * normal_force(gi, &u),
-                            !stuck,
-                        );
-                        s1 == 0.0 && s2 == 0.0
-                    }
-                    None => {
-                        slip_return_map(
-                            mu * g.stiffness * (rel(gi, a, &u) - st.offset[gi]),
-                            mu * normal_force(gi, &u),
-                            !stuck,
-                        ) == 0.0
-                    }
-                };
-                consistent = would_stick == stuck;
-            }
-        }
-        if !consistent {
-            frozen_inconsistent.push(g.id);
+        let (normal_v, friction_v) = gap_violation(
+            g,
+            st.closed[gi],
+            (st.slip[gi], st.slip_2[gi]),
+            (st.offset[gi], st.offset_2[gi]),
+            du_of(gi, &u),
+            du_of(gi, &u_iter),
+        );
+        residual.normal_kn = residual.normal_kn.max(normal_v);
+        residual.friction_kn = residual.friction_kn.max(friction_v);
+        let limit = tol * g.stiffness;
+        if !(normal_v <= limit && friction_v <= limit) {
+            unsettled[gi] = true;
+            residual.violating_gaps.push(g.id);
         }
     }
-    if !frozen_inconsistent.is_empty() {
-        converged = false;
-    }
+    // Converged means the final solution satisfies the contact conditions. The linear solve
+    // guarantees equilibrium, so a state that passes this check is a solution even when the
+    // Newton iteration stopped short of its own tolerance.
+    let converged = residual.violating_gaps.is_empty();
 
     let certificate = linear_cert.map(|linear| {
         let Some(b) = linear.abs_bound() else {
@@ -984,14 +1525,14 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
                 unconfirmed_gaps: gaps.iter().map(|g| g.id).collect(),
                 min_margin: f64::NEG_INFINITY,
                 sliding_residual: f64::INFINITY,
-                held_gaps: held.iter().filter(|h| **h).count(),
+                held_gaps: held_flag.iter().filter(|h| **h).count(),
             };
         };
         let mut unconfirmed = Vec::new();
         let mut min_margin = f64::INFINITY;
         let mut sliding_residual = 0.0_f64;
         for (gi, g) in gaps.iter().enumerate() {
-            if held[gi] {
+            if held_flag[gi] {
                 continue;
             }
             let k = g.stiffness;
@@ -1029,30 +1570,25 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
             unconfirmed_gaps: unconfirmed,
             min_margin,
             sliding_residual,
-            held_gaps: held.iter().filter(|h| **h).count(),
+            held_gaps: held_flag.iter().filter(|h| **h).count(),
         }
     });
 
     let mut diagnostics = Vec::new();
-    for (gi, g) in gaps.iter().enumerate() {
-        let flips = st.flips[gi];
-        if flips >= 2 || flips > max_flips {
-            diagnostics.push(format!(
-                "Gap element {} (nodes {}-{}): {} status oscillations in contact iteration",
-                g.id, g.node_i, g.node_j, flips
-            ));
-            if flips > max_flips {
-                diagnostics.push(format!(
-                    "  -> Gap {} exceeded max_flips={}, status was frozen. Consider increasing penalty stiffness.",
-                    g.id, max_flips
-                ));
-            }
-        }
-    }
-    if !frozen_inconsistent.is_empty() {
+    if steps_used > 1 {
         diagnostics.push(format!(
-            "Contact not converged: frozen gap(s) {:?} disagree with the final solution.",
-            frozen_inconsistent
+            "Contact solved in {steps_used} load increments (the direct solve did not converge); friction follows a proportional load path."
+        ));
+    }
+    if !solved && !converged {
+        diagnostics.push(format!(
+            "Contact not converged: the contact solve did not reach tolerance {tol:.1e} m in {iterations} iterations."
+        ));
+    }
+    if !residual.violating_gaps.is_empty() {
+        diagnostics.push(format!(
+            "Contact not converged: gap(s) {:?} violate the contact conditions on the final solution (normal {:.2e} kN, friction {:.2e} kN).",
+            residual.violating_gaps, residual.normal_kn, residual.friction_kn
         ));
     }
     if diagnostics.is_empty() {
@@ -1060,7 +1596,7 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
     }
     if frozen_mode {
         for (gi, g) in gaps.iter().enumerate() {
-            if !held[gi] {
+            if !held_flag[gi] {
                 continue;
             }
             let would_close = rel(gi, g.normal(), &u) < -g.initial_gap;
@@ -1145,7 +1681,7 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
                 penetration,
                 friction_force: ff(first, st.slip[gi], st.offset[gi]),
                 friction_force_2: ff(second, st.slip_2[gi], st.offset_2[gi]),
-                frozen: frozen_gaps[gi],
+                frozen: unsettled[gi],
             }
         })
         .collect();
@@ -1157,12 +1693,14 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
             .map(|(gi, g)| {
                 let (first, second) = g.friction_axes();
                 let sliding = st.slip[gi] != 0.0 || st.slip_2[gi] != 0.0;
-                let (offset, offset_2) = match (first, second) {
-                    (Some(a), Some(b)) if sliding => {
-                        let normal = normal_force(gi, &u);
+                // A sliding gap's reference moves with it, to where the next solve starts on
+                // the Coulomb limit. Held gaps keep the reference they were given.
+                let (offset, offset_2) = match (first, sliding && st.closed[gi] && !held_flag[gi]) {
+                    (Some(a), true) => {
+                        let e = normal_force(gi, &u) / g.stiffness;
                         (
-                            rel(gi, a, &u) - st.slip[gi] * normal / g.stiffness,
-                            rel(gi, b, &u) - st.slip_2[gi] * normal / g.stiffness,
+                            rel(gi, a, &u) - st.slip[gi] * e,
+                            second.map_or(st.offset_2[gi], |b| rel(gi, b, &u) - st.slip_2[gi] * e),
                         )
                     }
                     _ => (st.offset[gi], st.offset_2[gi]),
@@ -1187,6 +1725,7 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
         diagnostics,
         state,
         certificate,
+        residual,
     })
 }
 
@@ -1336,25 +1875,27 @@ mod tests {
         [d.ux, d.uy, d.uz]
     }
 
-    /// A gap whose status stops changing because it hit `max_flips` is not a converged
-    /// contact state: the solve must say so instead of reporting `converged`.
+    /// A solve cut short (here by `max_iter`) is reported as not converged, with the gap
+    /// whose final state violates the contact conditions. (This replaces the test of the
+    /// `max_flips` freeze, which the Newton solve no longer has.)
     #[test]
-    fn a_gap_frozen_by_max_flips_is_not_converged() {
+    fn a_solve_cut_short_is_not_converged() {
+        // One iteration, linearized in the seeded status (rests closed and stuck at the
+        // undeformed position), of a case that needs three.
         let res = solve_contact_3d(&ContactInput3D {
-            solver: cantilever(0.0, 0.0, -10.0),
-            gap_elements: vec![rest(None)],
-            max_iter: Some(60),
-            tolerance: Some(1e-9),
-            max_flips: Some(0),
-            initial_state: None,
-            freeze_state: false,
-            settle_gaps: Vec::new(),
-            certify: false,
+            max_iter: Some(1),
+            ..l_frame_input(0.02, 5.0, 0.0, 0.3)
         })
         .expect("contact solve");
-        assert!(res.gap_status[0].frozen, "test premise: the gap must freeze");
-        assert!(!res.converged, "a frozen gap was reported converged");
+        assert!(!res.converged, "a solve cut short was reported converged");
+        assert!(!res.residual.violating_gaps.is_empty(), "{:?}", res.residual);
+        for g in &res.gap_status {
+            assert_eq!(g.frozen, res.residual.violating_gaps.contains(&g.id), "gap {} flag", g.id);
+        }
+        assert!(res.residual.normal_kn.max(res.residual.friction_kn) > 1e-3, "{:?}", res.residual);
         assert!(res.diagnostics.iter().any(|d| d.contains("not converged")));
+        // The same case, given its iterations, converges.
+        assert!(solve_l_frame(0.02, 5.0, 0.0, 0.3).converged);
     }
 
     #[test]
@@ -1487,11 +2028,313 @@ mod tests {
         let slides = vec![SlideLoad { gap_index: 0, pipe: 2, f: [0.4, -0.2, 0.0] }];
         let u_fast = fast.solve(&prep, gaps, &springs, &slides).expect("fast solve");
         let (full, _) = solve_state(&prep, gaps, &springs, &slides).unwrap();
-        for d in full.displacements.iter().filter(|d| prep.pipe_pos.contains_key(&d.node_id)) {
+        for d in full.displacements.iter().filter(|d| u_fast.contains_key(&d.node_id)) {
             let f = u_fast[&d.node_id];
             for (a, b) in f.iter().zip([d.ux, d.uy, d.uz]) {
                 assert!((a - b).abs() <= 1e-9 * b.abs().max(1e-6), "node {}: fast {a} vs full {b}", d.node_id);
             }
         }
+    }
+
+    /// An L-shaped line: anchor 1 at the origin, a 3 m riser to node 2, then a 6 m run along
+    /// +X over two friction rests at nodes 3 (x = 3 m) and 4 (x = 6 m), with ground nodes 103
+    /// and 104. The anchor is displaced `dx` along X (as thermal growth of the riser's
+    /// support would), the rests carry `w` kN each and node 4 takes `fx` kN along X.
+    fn l_frame(dx: f64, w: f64, fx: f64) -> SolverInput3D {
+        let fixed = |id: usize, dx: f64| {
+            json!({ "nodeId": id, "rx": true, "ry": true, "rz": true, "rrx": true, "rry": true, "rrz": true, "dx": dx })
+        };
+        let load = |id: usize, fx: f64| {
+            json!({ "type": "nodal", "data": { "nodeId": id, "fx": fx, "fy": 0.0, "fz": -w, "mx": 0.0, "my": 0.0, "mz": 0.0 } })
+        };
+        serde_json::from_value(json!({
+            "nodes": {
+                "1": { "id": 1, "x": 0.0, "y": 0.0, "z": 0.0 },
+                "2": { "id": 2, "x": 0.0, "y": 0.0, "z": 3.0 },
+                "3": { "id": 3, "x": 3.0, "y": 0.0, "z": 3.0 },
+                "4": { "id": 4, "x": 6.0, "y": 0.0, "z": 3.0 },
+                "103": { "id": 103, "x": 3.0, "y": 0.0, "z": 3.0 },
+                "104": { "id": 104, "x": 6.0, "y": 0.0, "z": 3.0 }
+            },
+            "materials": { "1": { "id": 1, "e": 200000.0, "nu": 0.3 } },
+            "sections": { "1": { "id": 1, "a": 5.4e-3, "iy": 1.17e-5, "iz": 1.17e-5, "j": 2.34e-5 } },
+            "elements": {
+                "1": { "id": 1, "type": "frame", "nodeI": 1, "nodeJ": 2, "materialId": 1, "sectionId": 1 },
+                "2": { "id": 2, "type": "frame", "nodeI": 2, "nodeJ": 3, "materialId": 1, "sectionId": 1 },
+                "3": { "id": 3, "type": "frame", "nodeI": 3, "nodeJ": 4, "materialId": 1, "sectionId": 1 }
+            },
+            "supports": { "1": fixed(1, dx), "103": fixed(103, 0.0), "104": fixed(104, 0.0) },
+            "loads": [load(3, 0.0), load(4, fx)]
+        }))
+        .expect("valid test model")
+    }
+
+    /// A rest as the compiler builds it: vertical bearing with two-direction friction.
+    fn friction_rest(id: usize, ground: usize, pipe: usize, mu: f64) -> GapElement {
+        GapElement {
+            id,
+            node_i: ground,
+            node_j: pipe,
+            direction: 2,
+            initial_gap: 0.0,
+            stiffness: K_GAP,
+            friction: None,
+            friction_direction: None,
+            friction_direction_2: None,
+            friction_coefficient: Some(mu),
+            frame: Some([[0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]),
+        }
+    }
+
+    /// Solves the L-frame on its two rests from the state `check.rs` seeds (rests closed and
+    /// stuck at the undeformed position).
+    fn solve_l_frame(dx: f64, w: f64, fx: f64, mu: f64) -> ContactResult3D {
+        solve_contact_3d(&l_frame_input(dx, w, fx, mu)).expect("contact solve")
+    }
+
+    fn l_frame_input(dx: f64, w: f64, fx: f64, mu: f64) -> ContactInput3D {
+        ContactInput3D {
+            solver: l_frame(dx, w, fx),
+            gap_elements: vec![friction_rest(1, 103, 3, mu), friction_rest(2, 104, 4, mu)],
+            max_iter: Some(60),
+            tolerance: Some(1e-7),
+            max_flips: Some(6),
+            initial_state: Some(ContactState {
+                gaps: [1, 2].map(|id| GapStateEntry { id, closed: true, ..Default::default() }).to_vec(),
+            }),
+            freeze_state: false,
+            settle_gaps: Vec::new(),
+            certify: false,
+        }
+    }
+
+    /// Checks a rest's contact conditions from the reported results alone (reaction at its
+    /// ground node = force of the support on the pipe; pipe displacement), independently of
+    /// the solver's own status and residual. Returns a description of the first violation.
+    fn rest_conditions(res: &ContactResult3D, ground: usize, pipe: usize, mu: f64) -> Result<(), String> {
+        let r = reaction(res, ground);
+        let d = res.results.displacements.iter().find(|d| d.node_id == pipe).expect("pipe node");
+        let pen = -d.uz;
+        let tol = 1e-6;
+        if pen <= 0.0 {
+            // Open: no force at all.
+            return if r.iter().all(|c| c.abs() <= tol) { Ok(()) } else { Err(format!("open rest carries {r:?}")) };
+        }
+        let n = r[2];
+        if (n - K_GAP * pen).abs() > tol * K_GAP * pen.max(1e-6) || n < 0.0 {
+            return Err(format!("normal {n} vs penalty force {}", K_GAP * pen));
+        }
+        let ft = r[0].hypot(r[1]);
+        if ft > mu * n * (1.0 + 1e-9) + tol {
+            return Err(format!("friction {ft} above mu*N {}", mu * n));
+        }
+        let (ux, uy) = (d.ux, d.uy);
+        let elastic = (-mu * K_GAP * ux, -mu * K_GAP * uy);
+        if elastic.0.hypot(elastic.1) <= mu * n {
+            // Stick: the friction is the elastic tangential spring force.
+            if (r[0] - elastic.0).hypot(r[1] - elastic.1) > tol * mu * n.max(1.0) {
+                return Err(format!("stuck friction {:?} vs elastic {elastic:?}", (r[0], r[1])));
+            }
+        } else {
+            // Slip: |f_t| = mu*N, opposite to the slip.
+            if (ft - mu * n).abs() > tol * mu * n.max(1.0) {
+                return Err(format!("sliding friction {ft} vs mu*N {}", mu * n));
+            }
+            let cos = (r[0] * ux + r[1] * uy) / (ft * ux.hypot(uy));
+            if cos > -1.0 + 1e-9 {
+                return Err(format!("sliding friction not opposite to the slip (cos {cos})"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reproduces the stuck/lifted cycle of the old active-set iteration (seen at the tee
+    /// rests of manifold router designs): with two friction rests on the run of an L, the
+    /// riser's growth pushes the run along X, the stuck rests resist it and bend the riser
+    /// head, which lifts a rest; lifted, the run falls back and closes it stuck again. The old
+    /// solver froze rest 1 after `max_flips` and reported not converged in these cases.
+    #[test]
+    fn two_friction_rests_settle_where_the_active_set_cycled() {
+        for (dx, w, fx) in [(0.005, 1.0, 0.0), (0.02, 1.0, 5.0), (0.02, 5.0, 0.0), (0.05, 5.0, 5.0)] {
+            let res = solve_l_frame(dx, w, fx, 0.3);
+            let case = format!("dx {dx} m, w {w} kN, fx {fx} kN");
+            assert!(res.converged, "{case}: not converged: {:?}", res.diagnostics);
+            assert!(res.gap_status.iter().all(|g| !g.frozen), "{case}");
+            for (ground, pipe) in [(103, 3), (104, 4)] {
+                rest_conditions(&res, ground, pipe, 0.3).unwrap_or_else(|e| panic!("{case}, rest at node {pipe}: {e}"));
+            }
+        }
+    }
+
+    /// Over a sweep of the L-frame (lift-off, stick, slip, mixed), the final solution satisfies
+    /// the contact conditions, checked both by the solver's residual and independently from
+    /// the reported reactions and displacements.
+    #[test]
+    fn final_state_satisfies_the_contact_conditions_over_a_sweep() {
+        for dx in [0.0, 0.001, 0.005, 0.02, 0.05] {
+            for w in [1.0, 5.0, 20.0] {
+                for fx in [0.0, 5.0, -20.0] {
+                    for mu in [0.1, 0.3, 0.6] {
+                        let res = solve_l_frame(dx, w, fx, mu);
+                        let case = format!("dx {dx} m, w {w} kN, fx {fx} kN, mu {mu}");
+                        assert!(res.converged, "{case}: {:?}", res.diagnostics);
+                        assert!(res.iterations <= 20, "{case}: {} iterations", res.iterations);
+                        assert!(res.residual.violating_gaps.is_empty(), "{case}");
+                        assert!(res.residual.normal_kn <= 1e-6 && res.residual.friction_kn <= 1e-6, "{case}: {:?}", res.residual);
+                        for (ground, pipe) in [(103, 3), (104, 4)] {
+                            rest_conditions(&res, ground, pipe, mu).unwrap_or_else(|e| panic!("{case}, rest at node {pipe}: {e}"));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A rest that is the only restraint of a soft direction, started sliding against a load
+    /// it can hold: a plain Newton step jumps across the stick zone (only N/k wide) to the
+    /// opposite slip and back. The solve must find the stuck solution.
+    #[test]
+    fn a_soft_line_started_sliding_finds_its_stuck_solution() {
+        // A 10 m cantilever: lateral tip stiffness 3EI/L³ ≈ 7 kN/m against μk = 3e5 kN/m.
+        let mut solver = cantilever(0.0, 2.0, -10.0);
+        for id in [2usize, 100] {
+            solver.nodes.get_mut(&id.to_string()).unwrap().x = 10.0;
+        }
+        let mut gap = rest(Some(0.3));
+        gap.friction_direction = Some(0);
+        gap.friction_direction_2 = Some(1);
+        let res = solve_contact_3d(&ContactInput3D {
+            solver,
+            gap_elements: vec![gap],
+            max_iter: Some(60),
+            tolerance: Some(1e-9),
+            max_flips: None,
+            initial_state: Some(ContactState {
+                gaps: vec![GapStateEntry { id: 7, closed: true, slip: 0.0, slip_offset: 0.0, slip_2: 1.0, slip_offset_2: 0.0 }],
+            }),
+            freeze_state: false,
+            settle_gaps: Vec::new(),
+            certify: false,
+        })
+        .expect("contact solve");
+        assert!(res.converged, "{:?}", res.diagnostics);
+        assert_eq!((res.state.gaps[0].slip, res.state.gaps[0].slip_2), (0.0, 0.0), "stuck");
+        let r = reaction(&res, 100);
+        // μN ≈ 3 kN holds the 2 kN push; the beam takes only its tiny share.
+        assert!((r[1] + 2.0).abs() < 1e-3, "friction {r:?}");
+        assert!(r[1].abs() < 0.3 * r[2], "{r:?}");
+    }
+
+    /// Minimal deterministic generator for the random sweep below.
+    struct Lcg(u64);
+    impl Lcg {
+        fn next(&mut self) -> f64 {
+            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            ((self.0 >> 11) as f64) / ((1u64 << 53) as f64)
+        }
+    }
+
+    /// 400 random lines (a riser from a displaced anchor, then a run that turns, on 2–6
+    /// friction rests with random μ, loads and, at some rests, lateral guide stops with
+    /// clearance; the end anchored and displaced or free), solved from the state `check.rs`
+    /// seeds. Every one must end in a state that satisfies the contact conditions. (With the
+    /// old active-set iteration 72 of these 400 did not converge; now 396 converge directly
+    /// and 4 through load increments.)
+    #[test]
+    fn random_lines_on_friction_rests_and_guides_all_converge() {
+        let mut rng = Lcg(12345);
+        let mut stepped = 0;
+        for case in 0..400 {
+            let m = 2 + (rng.next() * 5.0) as usize;
+            let mut nodes = serde_json::Map::new();
+            let mut elements = serde_json::Map::new();
+            let mut supports = serde_json::Map::new();
+            let mut loads = Vec::new();
+            let mut gaps = Vec::new();
+            let fixed = |id: usize, d: [f64; 3]| {
+                json!({ "nodeId": id, "rx": true, "ry": true, "rz": true, "rrx": true, "rry": true, "rrz": true, "dx": d[0], "dy": d[1], "dz": d[2] })
+            };
+            let frame = |id: usize, i: usize, j: usize| {
+                json!({ "id": id, "type": "frame", "nodeI": i, "nodeJ": j, "materialId": 1, "sectionId": 1 })
+            };
+            let h = 1.0 + 3.0 * rng.next();
+            nodes.insert("1".into(), json!({ "id": 1, "x": 0.0, "y": 0.0, "z": 0.0 }));
+            nodes.insert("2".into(), json!({ "id": 2, "x": 0.0, "y": 0.0, "z": h }));
+            let anchor = [0.05 * (rng.next() - 0.5), 0.05 * (rng.next() - 0.5), 0.02 * (rng.next() - 0.5)];
+            supports.insert("1".into(), fixed(1, anchor));
+            elements.insert("1".into(), frame(1, 1, 2));
+            let (mut prev, mut x, mut y) = (2, 0.0, 0.0);
+            for k in 0..m {
+                let id = 3 + k;
+                let along_x = k < m / 2 + 1;
+                let step = 2.0 + 4.0 * rng.next();
+                if along_x { x += step } else { y += step }
+                nodes.insert(id.to_string(), json!({ "id": id, "x": x, "y": y, "z": h }));
+                elements.insert(id.to_string(), frame(id, prev, id));
+                let ground = 1000 + id;
+                nodes.insert(ground.to_string(), json!({ "id": ground, "x": x, "y": y, "z": h }));
+                supports.insert(ground.to_string(), fixed(ground, [0.0; 3]));
+                let w = 0.5 + 10.0 * rng.next();
+                let (fx, fy) = (4.0 * (rng.next() - 0.5), 4.0 * (rng.next() - 0.5));
+                loads.push(json!({ "type": "nodal", "data": { "nodeId": id, "fx": fx, "fy": fy, "fz": -w, "mx": 0.0, "my": 0.0, "mz": 0.0 } }));
+                let (run, lat) = if along_x { ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]) } else { ([0.0, 1.0, 0.0], [1.0, 0.0, 0.0]) };
+                let mut rest = friction_rest(gaps.len() + 1, ground, id, 0.1 + 0.5 * rng.next());
+                rest.frame = Some([[0.0, 0.0, 1.0], run, lat]);
+                gaps.push(rest);
+                if rng.next() < 0.4 {
+                    let clearance = 0.01 * rng.next();
+                    for side in [lat, lat.map(|c: f64| -c)] {
+                        gaps.push(GapElement {
+                            id: gaps.len() + 1,
+                            node_i: ground,
+                            node_j: id,
+                            direction: if along_x { 1 } else { 0 },
+                            initial_gap: clearance,
+                            stiffness: K_GAP,
+                            friction: None,
+                            friction_direction: None,
+                            friction_direction_2: None,
+                            friction_coefficient: None,
+                            frame: Some([side, run, [0.0, 0.0, 1.0]]),
+                        });
+                    }
+                }
+                prev = id;
+            }
+            if rng.next() < 0.5 {
+                let d = [0.03 * (rng.next() - 0.5), 0.03 * (rng.next() - 0.5), 0.0];
+                supports.insert(prev.to_string(), fixed(prev, d));
+            }
+            let solver: SolverInput3D = serde_json::from_value(json!({
+                "nodes": nodes,
+                "materials": { "1": { "id": 1, "e": 200000.0, "nu": 0.3 } },
+                "sections": { "1": { "id": 1, "a": 5.4e-3, "iy": 1.17e-5, "iz": 1.17e-5, "j": 2.34e-5 } },
+                "elements": elements,
+                "supports": supports,
+                "loads": loads
+            }))
+            .expect("valid test model");
+            let initial_state = ContactState {
+                gaps: gaps
+                    .iter()
+                    .map(|g| GapStateEntry { id: g.id, closed: g.direction == 2 && g.initial_gap == 0.0, ..Default::default() })
+                    .collect(),
+            };
+            let res = solve_contact_3d(&ContactInput3D {
+                solver,
+                gap_elements: gaps,
+                max_iter: Some(60),
+                tolerance: Some(1e-7),
+                max_flips: None,
+                initial_state: Some(initial_state),
+                freeze_state: false,
+                settle_gaps: Vec::new(),
+                certify: false,
+            })
+            .expect("contact solve");
+            assert!(res.converged, "case {case}: {:?}", res.diagnostics);
+            stepped += res.diagnostics.iter().any(|d| d.contains("load increments")) as usize;
+        }
+        assert!(stepped <= 8, "{stepped} cases needed load increments");
     }
 }
