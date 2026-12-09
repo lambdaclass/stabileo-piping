@@ -574,7 +574,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools array");
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 38);
     }
 
     #[test]
@@ -602,18 +602,41 @@ mod tests {
         let net = piping_api::pump_to_vessel_example();
         let net_json = serde_json::to_string(&net).unwrap();
 
+        // The example meets B31.3 but its pumps fail API 610 nozzle loads: by default that
+        // makes it infeasible, and the report says so.
         let default_data = parse_ok(&evaluate_network_json(&net_json, ""));
-        assert_eq!(default_data["evaluation"]["feasible"].as_bool(), Some(true));
+        assert_eq!(default_data["evaluation"]["feasible"].as_bool(), Some(false));
+        assert!(default_data["evaluation"]["issues"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["severity"] == "fail" && i["source"] == "api610"));
         assert!(default_data["report"]
             .as_str()
             .unwrap()
-            .contains("CERTIFIED / PASS"));
+            .contains("| API 610 Pump Nozzle Loads | FAIL |"));
 
         let empty_obj_data = parse_ok(&evaluate_network_json(&net_json, "{}"));
         assert_eq!(
             empty_obj_data["evaluation"]["feasible"].as_bool(),
-            Some(true)
+            Some(false)
         );
+
+        // Without enforcing API 610 the same failure is a review item, not a blocker. The
+        // example also leaves two runs longer than the B31.1 span between supports
+        // (edges 13–17), so those get rests first.
+        let lenient = json!({ "enforceApi610": false }).to_string();
+        let mut supported = net.clone();
+        for node in supported.nodes.iter_mut().filter(|n| n.id == 13 || n.id == 16) {
+            node.support = piping_ir::SupportKind::Rest { friction: 0.3 };
+        }
+        let supported_json = serde_json::to_string(&supported).unwrap();
+        let lenient_data = parse_ok(&evaluate_network_json(&supported_json, &lenient));
+        assert_eq!(lenient_data["evaluation"]["feasible"].as_bool(), Some(true));
+        assert!(lenient_data["report"]
+            .as_str()
+            .unwrap()
+            .contains("CERTIFIED / PASS"));
 
         let tight_constraints = json!({ "maxVelocityMS": 0.01 }).to_string();
         let tight_data = parse_ok(&evaluate_network_json(&net_json, &tight_constraints));
@@ -629,7 +652,7 @@ mod tests {
         assert_eq!(direct_data["format"].as_str(), Some("json"));
         assert!(direct_data["warnings"].as_array().unwrap().is_empty());
         assert!(direct_data["summary"].is_null());
-        assert_eq!(direct_data["evaluation"]["feasible"].as_bool(), Some(true));
+        assert_eq!(direct_data["evaluation"]["feasible"].as_bool(), Some(false));
         assert!(direct_data["report"]
             .as_str()
             .unwrap()
@@ -639,7 +662,7 @@ mod tests {
         let bundle_json = json!({ "network": net, "meta": "browser-drop" }).to_string();
         let bundle_data = parse_ok(&import_text_and_solve_json(&bundle_json));
         assert_eq!(bundle_data["format"].as_str(), Some("json"));
-        assert_eq!(bundle_data["evaluation"]["feasible"].as_bool(), Some(true));
+        assert_eq!(bundle_data["evaluation"]["feasible"].as_bool(), Some(false));
 
         // 3. ISOGEN PCF text
         let pcf = "\

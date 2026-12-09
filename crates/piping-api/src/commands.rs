@@ -1,13 +1,15 @@
 use dedaliano_engine::types::{Displacement3D, ElementForces3D};
-use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
+use piping_hydraulics::{analyze_surge, solve_hydraulics, HydraulicOptions, SurgeEvent, SurgeOptions};
 use piping_interop::{
     export_pcf, generate_bom, import_cii, import_pcf, render_bom_csv, render_bom_markdown,
     render_isometric_svg, IsometricSheetOptions,
 };
 use piping_ir::{validate_network, EdgeId, NodeId, OperatingCondition, PipingNetwork, Vec3};
 use piping_optimize::{
-    evaluate_coupled, optimize_diameters, place_supports_for_spans, route_manifold_3d,
-    route_pipe_3d, size_expansion_loop, CoupledConstraints, ManifoldRequest, RouteRequest,
+    evaluate_coupled, optimize_diameters, optimize_supports, optimize_supports_exact, ExactSupportOptions, place_supports_for_spans,
+    relieve_pump_nozzle_loads, SupportOptimizationOptions,
+    route_manifold_3d, route_pipe_3d, size_expansion_loop, CoupledConstraints, ManifoldRequest,
+    RouteRequest,
 };
 use piping_stress::api610::{check_api610, Api610NozzleInput};
 use piping_stress::diagnostics::audit_stress_result;
@@ -64,11 +66,52 @@ pub enum Command {
         #[serde(default)]
         options: HydraulicOptions,
     },
+    /// Water hammer transient (method of characteristics) from the steady hydraulic state.
+    AnalyzeSurge {
+        network: PipingNetwork,
+        event: SurgeEvent,
+        #[serde(default)]
+        options: SurgeOptions,
+        #[serde(rename = "hydraulicOptions", alias = "hydraulic_options", default)]
+        hydraulic_options: HydraulicOptions,
+        /// When given, the peak leg forces are applied to the pipe as an ASME B31.3
+        /// occasional load case.
+        #[serde(default)]
+        stress: Option<SurgeStressCheck>,
+    },
+    /// Steady two-phase gas–liquid pressure drop (Beggs & Brill with Payne corrections, or
+    /// homogeneous) along explicit segments or along a path of pipe edges of a network.
+    AnalyzeMultiphase {
+        #[serde(default)]
+        network: Option<PipingNetwork>,
+        /// Ordered pipe edges in the flow direction (with `network`).
+        #[serde(default)]
+        path: Vec<EdgeId>,
+        /// Explicit segments (without `network`).
+        #[serde(default)]
+        segments: Vec<piping_hydraulics::multiphase::MultiphaseSegment>,
+        fluid: piping_hydraulics::multiphase::TwoPhaseFluid,
+        rates: piping_hydraulics::multiphase::PhaseFlowRates,
+        #[serde(rename = "inletPressurePa", alias = "inlet_pressure_pa")]
+        inlet_pressure_pa: f64,
+        #[serde(default)]
+        options: piping_hydraulics::multiphase::MultiphaseOptions,
+    },
     /// Run 3D linear-elastic ASME B31.3 piping stress analysis (sustained SL, expansion SE/SA, support reactions).
     SolveStress {
         network: PipingNetwork,
         #[serde(default)]
         options: StressOptions,
+    },
+    /// Check the line against a pipeline code (ASME B31.4 liquids, ASME B31.8 gas).
+    CheckPipelineCode {
+        network: PipingNetwork,
+        pipeline: piping_stress::pipeline_codes::PipelineCheckOptions,
+        #[serde(default)]
+        options: StressOptions,
+        /// Occasional load cases (wind, earthquake, thrust) checked with the pipeline limits.
+        #[serde(default)]
+        occasional: Vec<OccasionalLoadCase>,
     },
     /// Run coupled hydraulic + ASME B31.3 stress + obstacle clearance evaluation and certificate check.
     SolveCoupled {
@@ -84,6 +127,31 @@ pub enum Command {
     },
     /// Automatically subdivide unsupported pipe spans and place intermediate rest supports.
     PlaceSupports { network: PipingNetwork },
+    /// Optimize the support layout: repair failures by adding supports, then remove or
+    /// downgrade supports while the coupled evaluation stays as good.
+    OptimizeSupports {
+        network: PipingNetwork,
+        #[serde(default)]
+        constraints: CoupledConstraints,
+        #[serde(default)]
+        options: SupportOptimizationOptions,
+    },
+    /// Proven-optimal rests for the linear sustained case (mixed-integer SOCP).
+    OptimizeSupportsExact {
+        network: PipingNetwork,
+        #[serde(default)]
+        constraints: CoupledConstraints,
+        #[serde(default)]
+        options: ExactSupportOptions,
+    },
+    /// Add rest supports next to the pumps until their API 610 nozzle loads pass.
+    RelievePumpNozzles {
+        network: PipingNetwork,
+        #[serde(default)]
+        constraints: CoupledConstraints,
+        #[serde(rename = "maxRests", alias = "max_rests", default = "default_max_relief_rests")]
+        max_rests: usize,
+    },
     /// Insert and size a 3D thermal expansion loop on `edge_id` offset in direction `side`.
     SizeExpansionLoop {
         network: PipingNetwork,
@@ -289,6 +357,32 @@ pub fn load_example(name: &str) -> Result<PipingNetwork, String> {
     }
 }
 
+fn provenance_pipeline(code: piping_stress::pipeline_codes::PipelineCode) -> CodeProvenance {
+    use piping_stress::pipeline_codes::PipelineCode;
+    match code {
+        PipelineCode::B31_4 => CodeProvenance {
+            standard: "ASME B31.4".into(),
+            edition: "2002".into(),
+            clause: "§402.3.1(a), §402.3.2(a), (c), (d), §404.1.2, §419.6.4(b), (c)".into(),
+            scope: "Liquid pipeline checks on the 3D beam FEA: pressure design wall t = P·D/(2·0.72·E·SMYS) and hoop stress; restrained lines: SL = E·α·(T2 − T1) − ν·SH with beam bending, maximum-shear equivalent stress ≤ 0.90·SMYS; unrestrained lines: expansion range √(Sb² + 4·St²) ≤ SA = 0.72·SMYS and pressure + weight longitudinal stress ≤ 0.75·SA.".into(),
+            exclusions: vec![
+                "Checked against the 2002 edition (public through 49 CFR 195); later editions renumber the clauses and changed Table 403.3.1-1 allowables. Verify against the edition in force.".into(),
+                "Occasional loads (§402.3.3(a), 0.80·SMYS) are checked only for the cases passed in `occasional`. External pressure collapse, road/rail crossings (API RP 1102), buckling, soil interaction and offshore (Chapter IX) are not checked; the restraint condition is chosen by the user for the whole line.".into(),
+            ],
+        },
+        PipelineCode::B31_8 { .. } => CodeProvenance {
+            standard: "ASME B31.8".into(),
+            edition: "2003".into(),
+            clause: "§841.11 with Tables 841.114A and 841.116A, §833.2–§833.4, §833.6, §833.8".into(),
+            scope: "Gas pipeline checks on the 3D beam FEA: design pressure P = 2·S·t/D·F·E·T and hoop stress; restrained: SL = 0.3·SH + E·α·(T1 − T2) ± SB, |SL| ≤ 0.9·S·T and |SH − SL| ≤ k·S·T (k = 0.90); unrestrained: SL = 0.5·SH + SX + SB ≤ 0.75·S·T and SE = ME/Z ≤ f·[1.25·(Sc + Sh) − SL] with Sc = Sh = 0.33·Su·T.".into(),
+            exclusions: vec![
+                "Checked against the 2003 edition (public through 49 CFR 192); later editions renumber the clauses. Verify against the edition in force.".into(),
+                "Table 841.114B facility factors (crossings, stations, bridges), mill test pressure limits (§841.111), strain-based design (§833.5), buckling (§833.10) and local stresses (§833.9) are not checked; the restraint condition is chosen by the user for the whole line.".into(),
+            ],
+        },
+    }
+}
+
 fn provenance_occasional() -> CodeProvenance {
     CodeProvenance {
         standard: "ASME B31.3".into(),
@@ -324,6 +418,260 @@ fn provenance_flange_leakage() -> CodeProvenance {
             "ASME BPVC Section VIII Div. 1 Mandatory Appendix 2 flange stress calculations, ASME PCC-1 bolt-up torque/preload, and gasket seating/crushing checks (NC-3658.3 / EN 1591) are excluded.".into(),
         ],
     }
+}
+
+/// Occasional stress check of the water hammer leg forces.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SurgeStressCheck {
+    /// Dynamic load factor on the peak leg forces (2 for a suddenly applied step load).
+    #[serde(default = "default_surge_dlf")]
+    pub dynamic_load_factor: f64,
+    /// Operating condition for the sustained part of SUS + OCC (default 0).
+    #[serde(default, alias = "condition_index")]
+    pub condition_index: Option<usize>,
+    #[serde(default)]
+    pub options: Option<StressOptions>,
+    /// Compute each leg's load factor from its force history instead of the fixed
+    /// `dynamicLoadFactor`: the peak response of a damped oscillator at each of the piping's
+    /// natural frequencies, enveloped over the modes and never below 1.
+    #[serde(default)]
+    pub compute_dlf: bool,
+    /// Damping ratio of that oscillator (default 0.03).
+    #[serde(default = "default_surge_damping")]
+    pub damping: f64,
+    /// Number of piping modes whose frequencies are used (default 20).
+    #[serde(default = "default_surge_modes")]
+    pub modes: usize,
+}
+
+fn default_surge_dlf() -> f64 {
+    2.0
+}
+
+fn default_surge_damping() -> f64 {
+    0.03
+}
+
+fn default_surge_modes() -> usize {
+    20
+}
+
+/// The operating condition a stress case runs at, or an ambient one when the network has none.
+fn select_condition(network: &PipingNetwork, index: Option<usize>) -> Result<OperatingCondition, String> {
+    if network.conditions.is_empty() {
+        return match index {
+            Some(idx) if idx > 0 => Err(format!(
+                "conditionIndex {idx} out of range (network has 0 operating conditions)."
+            )),
+            _ => Ok(OperatingCondition {
+                id: "DEFAULT".into(),
+                name: "Ambient".into(),
+                temperature_c: network.install_temperature_c,
+                pressure_pa: 0.0,
+                cycles: 7_000,
+            }),
+        };
+    }
+    let idx = index.unwrap_or(0);
+    network.conditions.get(idx).cloned().ok_or_else(|| {
+        format!(
+            "conditionIndex {idx} out of range (network has {} operating condition(s)).",
+            network.conditions.len()
+        )
+    })
+}
+
+/// Water hammer followed, when asked, by the occasional stress check of its leg forces.
+fn surge_with_stress(
+    network: &PipingNetwork,
+    event: &SurgeEvent,
+    options: &SurgeOptions,
+    hydraulic_options: &HydraulicOptions,
+    stress: Option<&SurgeStressCheck>,
+) -> Result<Value, String> {
+    let steady = solve_hydraulics(network, hydraulic_options)?;
+    let compute_dlf = stress.is_some_and(|c| c.compute_dlf);
+    let mut run_options = options.clone();
+    run_options.record_leg_forces |= compute_dlf;
+    let mut surge = analyze_surge(network, &steady, event, &run_options)?;
+    // Per-leg load factors from the force histories at the piping's natural frequencies.
+    let mut computed: Option<(Vec<f64>, Vec<f64>)> = None;
+    if let (true, Some(check)) = (compute_dlf, stress) {
+        if !(check.damping.is_finite() && (0.0..1.0).contains(&check.damping)) {
+            return Err(format!("damping must be in [0, 1), got {}", check.damping));
+        }
+        if check.modes == 0 {
+            return Err("modes must be at least 1".into());
+        }
+        let modal = piping_stress::dynamics::solve_modal_piping(
+            network,
+            &piping_stress::dynamics::ModalOptions { num_modes: check.modes, ..Default::default() },
+        )?;
+        let freqs: Vec<f64> = modal.modes.iter().map(|m| m.frequency_hz).filter(|f| f.is_finite() && *f > 0.0).collect();
+        if freqs.is_empty() {
+            return Err("computeDlf: the modal analysis found no natural frequency".into());
+        }
+        // Modes above the extracted ones follow the force quasi-statically (factor → 1).
+        let dlfs = surge
+            .legs
+            .iter()
+            .map(|leg| {
+                freqs.iter().fold(1.0_f64, |m, &f| {
+                    m.max(piping_hydraulics::surge::sdof_dynamic_load_factor(
+                        &surge.leg_force_times_s,
+                        &leg.force_history_n,
+                        f,
+                        check.damping,
+                    ))
+                })
+            })
+            .collect();
+        computed = Some((dlfs, freqs));
+        if !options.record_leg_forces {
+            surge.leg_force_times_s.clear();
+            for leg in &mut surge.legs {
+                leg.force_history_n.clear();
+            }
+        }
+    }
+    let mut data = serde_json::to_value(&surge).map_err(|e| e.to_string())?;
+    let Some(check) = stress else {
+        return Ok(data);
+    };
+    let dlf = check.dynamic_load_factor;
+    if !(dlf.is_finite() && dlf > 0.0) {
+        return Err(format!("dynamicLoadFactor must be positive and finite, got {dlf}"));
+    }
+    let cond = select_condition(network, check.condition_index)?;
+    let load_case = match &computed {
+        Some((dlfs, _)) => OccasionalLoadCase {
+            name: format!(
+                "Water hammer (computed DLF, max {:.2})",
+                dlfs.iter().fold(0.0_f64, |m, d| m.max(*d))
+            ),
+            acceleration_g: None,
+            nodal_forces_n: surge.leg_nodal_forces_scaled_n(dlfs),
+            k_factor: None,
+        },
+        None => OccasionalLoadCase {
+            name: format!("Water hammer (DLF {dlf})"),
+            acceleration_g: None,
+            nodal_forces_n: surge.leg_nodal_forces_n(dlf),
+            k_factor: None,
+        },
+    };
+    let occasional = solve_occasional(network, &cond, &load_case, &check.options.clone().unwrap_or_default())?;
+    if let Value::Object(map) = &mut data {
+        map.insert("surgeLoadCase".into(), serde_json::to_value(&load_case).map_err(|e| e.to_string())?);
+        if let Some((dlfs, freqs)) = &computed {
+            let legs: Vec<Value> = surge
+                .legs
+                .iter()
+                .zip(dlfs)
+                .map(|(leg, d)| {
+                    serde_json::json!({
+                        "startNode": leg.start_node,
+                        "endNode": leg.end_node,
+                        "peakForceN": leg.peak_force_n,
+                        "dynamicLoadFactor": d,
+                    })
+                })
+                .collect();
+            map.insert(
+                "dynamicLoadFactors".into(),
+                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping }),
+            );
+        }
+        map.insert("occasionalStress".into(), serde_json::to_value(&occasional).map_err(|e| e.to_string())?);
+        map.insert("provenanceOccasional".into(), serde_json::to_value(provenance_occasional()).map_err(|e| e.to_string())?);
+    }
+    Ok(data)
+}
+
+fn provenance_surge() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3".into(),
+        edition: "2022".into(),
+        clause: "§302.2.4 (allowances for pressure variations) with the §304.1.2 eq. (3a) internal pressure rating".into(),
+        scope: "Water hammer by the method of characteristics (Wylie & Streeter 1993) over the whole network: thick-wall Korteweg wave speed, quasi-steady friction calibrated to the GGA steady state, valve closure tau(t) = (1 - t/Tc)^m and pump trip behind a check valve, with zero inertia or a run-down on the rotating inertia (first-quadrant homologous laws: head α²H₀ − rQ² from the curve, torque linear in v/α between an assumed shutoff torque ratio and the rated point; validated against the rigid-column ODE pair, 0.2 % on the check valve closure time). Peak pipe pressure is compared with 1.33 x the eq. (3a) rating. Column separation is modelled with the discrete vapour cavity model (DVCM, Wylie & Streeter ch. 8; Simpson & Bergant 1994) and reported as a violation.".into(),
+        exclusions: vec![
+            "Unsteady friction, fluid-structure interaction, gas release (DGCM), four-quadrant pump characteristics (reverse flow and rotation; the check valve keeps the pump in the first quadrant, and the torque curve is a linear assumption, not the pump's Suter data), riser inertia and gas dissolution are not modelled (surge tanks are open standpipes with an optional symmetric orifice loss; air vessels follow p·V^n = constant; air valves admit and expel air freely, or through finite orifices with an isothermal pocket, without float dynamics). DVCM peaks after multiple cavity collapses are grid-sensitive and must be reviewed.".into(),
+            "The §302.2.4 allowance also requires the owner's approval and the duration limits of (a)-(c); only the pressure magnitude is checked.".into(),
+            "The optional stress check applies each leg's peak unbalanced force statically, times a dynamic load factor, all at once (conservative: the peaks happen at different times). The factor is either fixed (2 by default) or, with computeDlf, each leg's peak response of a damped single-degree-of-freedom oscillator to its own force history (exact piecewise-linear recurrence, Chopra §5.2), enveloped over the piping's natural frequencies and floored at 1; that is a response-spectrum bound per leg, not a coupled time-history analysis, and modal participation, support gaps and friction are not modelled.".into(),
+        ],
+    }
+}
+
+fn provenance_exact_supports() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3".into(),
+        edition: "2022".into(),
+        clause: "§320.2 sustained longitudinal stress SL ≤ Sh (as in the stress check), as a second-order cone constraint".into(),
+        scope: "Support placement as a mixed-integer second-order cone program over the candidate rests of the linear sustained model (weight and pressure, bilateral supports), solved by depth-first branch and bound with Clarabel relaxations; optimality of the model is proven when the search closes. Validated against exhaustive enumeration with the full linear stress solve (10 candidates, 1024 layouts).".into(),
+        exclusions: vec![
+            "The model has no thermal expansion, occasional loads, nozzle loads, friction, gaps or lift-off beyond requiring non-negative rest reactions; the chosen layout is checked afterwards by the full coupled evaluation, whose verdict can differ. Only rests are placed; guides, line stops and springs are not chosen.".into(),
+        ],
+    }
+}
+
+fn provenance_multiphase() -> CodeProvenance {
+    CodeProvenance {
+        standard: "Beggs & Brill (1973) / Payne et al. (1979)".into(),
+        edition: "As presented in Brill & Mukherjee, Multiphase Flow in Wells, SPE Monograph 17 (1999), ch. 4".into(),
+        clause: "Horizontal flow map (L1–L4), holdup with inclination correction, two-phase friction factor with the S factor; Payne holdup corrections".into(),
+        scope: "Steady cocurrent gas–liquid pressure gradient (elevation, friction, acceleration) marched along straight segments; isothermal gas with constant Z or constant density. Validated against Brill & Mukherjee Example 4.7 (gradient 0.2027 vs 0.203 psi/ft).".into(),
+        exclusions: vec![
+            "Empirical correlation from 1–1.5 in. air/water tests: out-of-range diameter, pressure and liquid rate are flagged per segment. Fittings, changes of section, phase change, slug dynamics and heat transfer are not modelled.".into(),
+        ],
+    }
+}
+
+/// Segments of a path of pipe edges: bore from the catalogue, length and inclination from the
+/// node positions in the flow direction (each edge oriented to continue from the previous one).
+fn multiphase_segments(
+    network: &PipingNetwork,
+    path: &[EdgeId],
+) -> Result<Vec<piping_hydraulics::multiphase::MultiphaseSegment>, String> {
+    if path.is_empty() {
+        return Err("analyzeMultiphase: `path` must list at least one pipe edge".into());
+    }
+    let mut segments = Vec::with_capacity(path.len());
+    let mut at: Option<NodeId> = None;
+    for (k, &id) in path.iter().enumerate() {
+        let edge = network.edge(id).ok_or_else(|| format!("analyzeMultiphase: edge {id} is not in the network"))?;
+        let piping_ir::EdgeKind::Pipe { dn, schedule, roughness_m, .. } = &edge.kind else {
+            return Err(format!("analyzeMultiphase: edge {id} is not a pipe"));
+        };
+        let (from, to) = match at {
+            None => match path.get(1).and_then(|&next| network.edge(next)) {
+                Some(next) if edge.from == next.from || edge.from == next.to => (edge.to, edge.from),
+                _ => (edge.from, edge.to),
+            },
+            Some(n) if n == edge.from => (edge.from, edge.to),
+            Some(n) if n == edge.to => (edge.to, edge.from),
+            Some(n) => return Err(format!("analyzeMultiphase: path edge {} (index {k}) does not continue from node {n}", id)),
+        };
+        let (a, b) = (
+            network.node(from).ok_or("analyzeMultiphase: missing node")?.position,
+            network.node(to).ok_or("analyzeMultiphase: missing node")?.position,
+        );
+        let d = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let length = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if length <= 0.0 {
+            return Err(format!("analyzeMultiphase: edge {id} has zero length"));
+        }
+        let dims = piping_ir::lookup_pipe(*dn, schedule)
+            .ok_or_else(|| format!("analyzeMultiphase: no catalogue entry for DN{dn} sch {schedule}"))?;
+        segments.push(piping_hydraulics::multiphase::MultiphaseSegment {
+            diameter_m: dims.id_m,
+            length_m: length,
+            roughness_m: *roughness_m,
+            inclination_rad: (d[2] / length).clamp(-1.0, 1.0).asin(),
+        });
+        at = Some(to);
+    }
+    Ok(segments)
 }
 
 fn provenance_api610() -> CodeProvenance {
@@ -432,7 +780,7 @@ pub fn describe_tools() -> Value {
     });
     let constraints_schema = json!({
         "type": "object",
-        "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive)."
+        "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive, coupleEdgePressures, coupleThermalProfile, enforceTouchTemperature, enforceApi610 [default true: a failing or unevaluable API 610 pump check makes the design infeasible], thermalOptions, stressOptions). The result's `issues` lists every finding with severity fail | warn | info; `feasible` is true when there is no fail."
     });
     let stress_options_schema = json!({
         "type": "object",
@@ -556,6 +904,99 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "analyzeMultiphase",
+                "description": "Steady two-phase gas–liquid pressure drop: Beggs & Brill (1973) with Payne et al. (1979) holdup corrections (flow pattern, holdup, mixture density, two-phase friction, elevation/friction/acceleration gradients) or the homogeneous no-slip model, marched along explicit segments or along an ordered path of pipe edges of a network.",
+                "provenance": provenance_multiphase(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "analyzeMultiphase" },
+                        "network": network_schema,
+                        "path": { "type": "array", "items": { "type": "integer" }, "description": "Ordered pipe edge ids in the flow direction (with network)." },
+                        "segments": { "type": "array", "items": { "type": "object", "properties": { "diameterM": { "type": "number" }, "lengthM": { "type": "number" }, "roughnessM": { "type": "number" }, "inclinationRad": { "type": "number" } }, "required": ["diameterM", "lengthM", "roughnessM", "inclinationRad"] } },
+                        "fluid": { "type": "object", "description": "liquidDensityKgM3, liquidViscosityPaS, surfaceTensionNM, gasViscosityPaS, gasDensity: {kind: constant, densityKgM3} | {kind: idealGas, molarMassKgMol, compressibilityFactor, temperatureK}." },
+                        "rates": { "type": "object", "description": "{kind: mass, liquidKgS, gasKgS} or {kind: inSitu, liquidM3S, gasM3S} (in-situ at the path inlet)." },
+                        "inletPressurePa": { "type": "number", "exclusiveMinimum": 0, "description": "Absolute inlet pressure." },
+                        "options": { "type": "object", "description": "model (beggsBrill | homogeneous), substeps (32)." }
+                    },
+                    "required": ["command", "fluid", "rates", "inletPressurePa"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "analyzeSurge",
+                "description": "Water hammer transient analysis by the method of characteristics, starting from the steady hydraulic solution. Events: valveClosure {edgeId, closureTimeS, exponent?, startTimeS?} and pumpTrip {edgeId, startTimeS?, inertia?} (check valve on reverse flow; without inertia the head drops at once, an upper bound on downsurge; with inertia {inertiaKgM2, speedRpm, efficiency?, shutoffTorqueRatio?} the pump runs down and pumpRundown reports its speed). Returns per-pipe pressure envelopes with location, per-node head extremes, head histories, the Joukowsky reference and critical time 2L/a, column separation with DVCM cavity volumes and collapses, the ASME B31.3 §302.2.4 check against 1.33 x the eq. (3a) rating, and the straight legs with their peak unbalanced force A·(Δp_end − Δp_start). With stress: {dynamicLoadFactor (2), conditionIndex, options} the leg end forces at each leg's peak, times the DLF (fixed, or per leg with computeDlf), are run as an ASME B31.3 §302.3.6 occasional load case (SUS + OCC ≤ 1.33·Sh) and returned as surgeLoadCase and occasionalStress.",
+                "provenance": provenance_surge(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "analyzeSurge" },
+                        "network": network_schema,
+                        "event": {
+                            "type": "object",
+                            "description": "Transient event, tagged by kind.",
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "const": "valveClosure" },
+                                        "edgeId": { "type": "integer", "minimum": 0 },
+                                        "closureTimeS": { "type": "number", "minimum": 0 },
+                                        "exponent": { "type": "number", "exclusiveMinimum": 0, "description": "m in tau(t) = (1 - t/Tc)^m (default 1)." },
+                                        "startTimeS": { "type": "number", "minimum": 0 }
+                                    },
+                                    "required": ["kind", "edgeId", "closureTimeS"]
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "kind": { "const": "pumpTrip" },
+                                        "edgeId": { "type": "integer", "minimum": 0 },
+                                        "startTimeS": { "type": "number", "minimum": 0 },
+                                        "inertia": {
+                                            "type": "object",
+                                            "description": "Rotating inertia: the pump runs down by the first-quadrant homologous laws (head α²H₀ − rQ², torque linear in v/α from the shutoff torque ratio to the rated point). Without it the head drops to zero at once.",
+                                            "properties": {
+                                                "inertiaKgM2": { "type": "number", "exclusiveMinimum": 0, "description": "WR² of pump, coupling and motor, kg·m²." },
+                                                "speedRpm": { "type": "number", "exclusiveMinimum": 0 },
+                                                "efficiency": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "At the design point (default 0.75)." },
+                                                "shutoffTorqueRatio": { "type": "number", "minimum": 0, "maximum": 1, "description": "Shutoff over rated torque (default 0.5)." }
+                                            },
+                                            "required": ["inertiaKgM2", "speedRpm"],
+                                            "additionalProperties": false
+                                        }
+                                    },
+                                    "required": ["kind", "edgeId"]
+                                }
+                            ]
+                        },
+                        "options": {
+                            "type": "object",
+                            "description": "Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
+                        },
+                        "hydraulicOptions": {
+                            "type": "object",
+                            "description": "Optional HydraulicOptions for the initial steady state."
+                        },
+                        "stress": {
+                            "type": "object",
+                            "description": "Optional occasional stress check of the surge leg forces.",
+                            "properties": {
+                                "dynamicLoadFactor": { "type": "number", "exclusiveMinimum": 0, "description": "DLF on the peak leg forces (default 2, a suddenly applied step)." },
+                                "computeDlf": { "type": "boolean", "description": "Compute each leg's DLF from its force history: peak response of a damped one-degree-of-freedom oscillator at each piping natural frequency, enveloped, floored at 1. Returned as dynamicLoadFactors." },
+                                "damping": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "Damping ratio for computeDlf (default 0.03)." },
+                                "modes": { "type": "integer", "minimum": 1, "description": "Piping modes used by computeDlf (default 20)." },
+                                "conditionIndex": { "type": "integer", "minimum": 0 },
+                                "options": { "type": "object", "description": "Optional StressOptions." }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["command", "network", "event"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "solveStress",
                 "description": "Solve 3D linear-elastic beam FEA and ASME B31.3 / B31J piping stress checks (SL sustained, SE thermal expansion vs SA allowable, wall thickness, and support reactions with Em/Ea scaling).",
                 "provenance": {
@@ -563,7 +1004,7 @@ pub fn describe_tools() -> Value {
                     "edition": "B31.3-2022 / B31J-2017",
                     "clause": "§302.3.5, §304.1.2, §319.4, §319.5.1, §320.2",
                     "scope": "3D beam FEA sustained (SL), displacement expansion range (SE vs SA), pressure design wall thickness, and support reactions.",
-                    "exclusions": ["Creep-regime piping, surge/water-hammer transients, and full B31.3 compliance certification are excluded."]
+                    "exclusions": ["Creep-regime piping and full B31.3 compliance certification are excluded; surge/water-hammer pressures come from analyzeSurge, not from this check."]
                 },
                 "inputSchema": {
                     "type": "object",
@@ -577,8 +1018,49 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "checkPipelineCode",
+                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4 (liquids, 2002 edition) or ASME B31.8 (gas, 2003 edition, location class factor F and temperature derating T). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict.",
+                "provenance": provenance_pipeline(piping_stress::pipeline_codes::PipelineCode::B31_4),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "checkPipelineCode" },
+                        "network": network_schema,
+                        "pipeline": {
+                            "type": "object",
+                            "properties": {
+                                "code": { "type": "string", "enum": ["B31.4", "B31.8"] },
+                                "locationClass": { "type": "string", "enum": ["class1Div1", "class1Div2", "class2", "class3", "class4"], "description": "B31.8 only (default class1Div1, F = 0.80)." },
+                                "restraint": { "type": "string", "enum": ["restrained", "unrestrained"], "description": "Restrained: buried or on rigid supports. Unrestrained (default): free to grow axially and flex at bends." },
+                                "weldJointFactor": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                                "smysMpa": { "type": "number", "exclusiveMinimum": 0, "description": "Overrides the material SMYS." },
+                                "combinedK": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.9 }
+                            },
+                            "required": ["code"],
+                            "additionalProperties": false
+                        },
+                        "options": stress_options_schema,
+                        "occasional": {
+                            "type": "array",
+                            "description": "Occasional load cases checked with the pipeline limits (B31.4 §402.3.3(a) 0.80·SMYS; B31.8 §833.3(b), §833.4(c) k = 1.0, §833.6(b)). Each runs on every operating condition, in both senses, with signed section forces combined per element end; rests that lift off leave the case unverified (verified: false).",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": { "type": "string" },
+                                    "accelerationG": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3 },
+                                    "nodalForcesN": { "type": "array", "items": { "type": "array" } }
+                                },
+                                "required": ["name"]
+                            }
+                        }
+                    },
+                    "required": ["command", "network", "pipeline"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "solveCoupled",
-                "description": "Run coupled hydraulic, ASME B31.3 stress, 3D obstacle clearance, and ASME B31.1 support-span evaluation and return a design compliance certificate.",
+                "description": "Run coupled hydraulic, thermal, ASME B31.3 stress, API 610 pump nozzle, 3D obstacle clearance, and ASME B31.1 support-span evaluation and return a design compliance verdict with structured issues (fail | warn | info).",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -616,6 +1098,58 @@ pub fn describe_tools() -> Value {
                     "required": ["command", "network"],
                     "additionalProperties": false
                 }
+            },
+            {
+                "name": "optimizeSupports",
+                "description": "Optimize the support layout by local search on the exact coupled evaluation. Repair phase (only while the design fails): add or upgrade one support at a time (free -> rest/guide, rest -> guide) at the move that most reduces failures and excess over the stress limit, pump allowables and B31.1 spans. Prune phase: remove or downgrade (to free or rest) the support that saves the most money without adding a failure, a new failing check, a review warning or excess; repeat until nothing saves money. Anchors and protectedNodes are left alone. Returns the network, its evaluation, every change with its cost delta, initial/final cost and the number of evaluations. The result is a local optimum, not a proven global one.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "optimizeSupports" },
+                        "network": network_schema,
+                        "constraints": constraints_schema,
+                        "options": {
+                            "type": "object",
+                            "description": "Optional SupportOptimizationOptions: maxAdded (6), maxEvaluations (400), allowAnchorChanges (false), protectedNodes ([])."
+                        }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "optimizeSupportsExact",
+                "description": "Proven-optimal rest layout for the linear sustained case: a mixed-integer second-order cone program solved by branch and bound (Clarabel relaxations). Member forces and displacements are affine in the candidate reactions (influence coefficients from the stress engine); a rest holds u_z = 0 and only pushes up; ASME B31.3 SL ≤ maxStressRatio·Sh at every element end in every operating condition is a cone constraint; optional maxSagM bounds every vertical displacement. Minimizes rest cost. Returns the chosen rests, cost, lower bound and optimality flag, reactions, the predicted SL ratio, the layout network and its full coupled evaluation (thermal, nozzles, friction and gaps are judged there, not in the model).",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "optimizeSupportsExact" },
+                        "network": network_schema,
+                        "constraints": constraints_schema,
+                        "options": {
+                            "type": "object",
+                            "description": "Optional ExactSupportOptions: candidates ([] = every free or rest node whose edges are all pipes, bend corners dropped), protectedNodes ([]), maxSagM (none), maxNodes (2000)."
+                        }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "relievePumpNozzles",
+                "description": "Add rest supports one at a time at the free node that most reduces the worst pump's API 610 nozzle-load ratio (Table 5, else Annex F), until every pump passes, nothing improves, or maxRests is reached. Supports that would add any other coupled failure are skipped. Returns the updated network, its coupled evaluation, and the nodes that received a rest.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "relievePumpNozzles" },
+                        "network": network_schema,
+                        "constraints": constraints_schema,
+                        "maxRests": { "type": "integer", "minimum": 0, "description": "Most rest supports to add (default 4)." }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                },
+                "provenance": provenance_api610()
             },
             {
                 "name": "sizeExpansionLoop",
@@ -1168,7 +1702,116 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::SolveHydraulics { network, options } => {
             from_result(solve_hydraulics(&network, &options))
         }
+        Command::AnalyzeMultiphase {
+            network,
+            path,
+            segments,
+            fluid,
+            rates,
+            inlet_pressure_pa,
+            options,
+        } => {
+            let segs = match (&network, segments.is_empty()) {
+                (Some(net), true) => match multiphase_segments(net, &path) {
+                    Ok(s) => s,
+                    Err(message) => return CommandResponse::Error { message, details: None },
+                },
+                (None, false) => segments,
+                _ => {
+                    return CommandResponse::Error {
+                        message: "analyzeMultiphase: give either `network` with `path`, or `segments`".into(),
+                        details: None,
+                    }
+                }
+            };
+            match piping_hydraulics::multiphase::solve_multiphase_path(&segs, fluid, rates, inlet_pressure_pa, options) {
+                Ok(res) => {
+                    let mut data = match serde_json::to_value(&res) {
+                        Ok(v) => v,
+                        Err(e) => return CommandResponse::Error { message: e.to_string(), details: None },
+                    };
+                    if let Value::Object(map) = &mut data {
+                        map.insert("inputSegments".into(), json!(segs));
+                        if !path.is_empty() {
+                            map.insert("path".into(), json!(path));
+                        }
+                        map.insert("pressureDropPa".into(), json!(inlet_pressure_pa - res.outlet_pressure_pa));
+                        map.insert("provenance".into(), json!(provenance_multiphase()));
+                    }
+                    CommandResponse::Ok { data }
+                }
+                Err(e) => CommandResponse::Error { message: e.to_string(), details: None },
+            }
+        }
+        Command::AnalyzeSurge {
+            network,
+            event,
+            options,
+            hydraulic_options,
+            stress,
+        } => match surge_with_stress(&network, &event, &options, &hydraulic_options, stress.as_ref()) {
+            Ok(data) => CommandResponse::Ok { data },
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
         Command::SolveStress { network, options } => from_result(solve_stress(&network, &options)),
+        Command::CheckPipelineCode {
+            network,
+            pipeline,
+            options,
+            occasional,
+        } => {
+            let code = pipeline.code;
+            let pipeline_opts = pipeline.clone();
+            let opts = StressOptions {
+                pipeline_code: Some(pipeline),
+                ..options
+            };
+            match solve_stress(&network, &opts) {
+                Ok(res) => match res.pipeline {
+                    Some(p) => {
+                        let occasional_results = match piping_stress::pipeline_codes::check_pipeline_occasional(
+                            &network,
+                            &opts,
+                            &pipeline_opts,
+                            &occasional,
+                        ) {
+                            Ok(r) => r,
+                            Err(message) => return CommandResponse::Error { message, details: None },
+                        };
+                        let all_passed = p.passed && occasional_results.iter().all(|r| r.passed);
+                        let mut data = match serde_json::to_value(&p) {
+                            Ok(v) => v,
+                            Err(e) => return CommandResponse::Error { message: e.to_string(), details: None },
+                        };
+                        if let Value::Object(map) = &mut data {
+                            if !occasional_results.is_empty() {
+                                let max_ratio = occasional_results
+                                    .iter()
+                                    .map(|r| r.max_ratio)
+                                    .fold(p.max_ratio, f64::max);
+                                map.insert("occasional".into(), json!(occasional_results));
+                                map.insert("passed".into(), json!(all_passed));
+                                map.insert("maxRatio".into(), json!(max_ratio));
+                                map.insert("steadyMaxRatio".into(), json!(p.max_ratio));
+                            }
+                            map.insert("converged".into(), json!(res.converged));
+                            map.insert("maxDisplacementM".into(), json!(res.max_displacement_m));
+                            map.insert("solverWarnings".into(), json!(res.warnings));
+                            map.insert("provenance".into(), json!(provenance_pipeline(code)));
+                        }
+                        CommandResponse::Ok { data }
+                    }
+                    None => CommandResponse::Error {
+                        message: "The stress solve returned no pipeline result.".into(),
+                        details: None,
+                    },
+                },
+                Err(message) => CommandResponse::Error { message, details: None },
+            }
+        }
         Command::SolveCoupled {
             network,
             constraints,
@@ -1184,6 +1827,43 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 "addedSupports": added_supports,
             }))
         }
+        Command::RelievePumpNozzles {
+            network,
+            constraints,
+            max_rests,
+        } => match relieve_pump_nozzle_loads(&network, &constraints, max_rests) {
+            Ok(relief) => ok_json(&json!({
+                "network": relief.network,
+                "evaluation": relief.evaluation,
+                "addedRests": relief.added_rests,
+            })),
+            Err(message) => CommandResponse::Error {
+                message,
+                details: None,
+            },
+        },
+        Command::OptimizeSupports {
+            network,
+            constraints,
+            options,
+        } => from_result(optimize_supports(&network, &constraints, &options)),
+        Command::OptimizeSupportsExact {
+            network,
+            constraints,
+            options,
+        } => match optimize_supports_exact(&network, &constraints, &options) {
+            Ok(out) => {
+                let mut data = serde_json::to_value(&out).unwrap_or(Value::Null);
+                if let Value::Object(map) = &mut data {
+                    map.insert(
+                        "provenance".into(),
+                        serde_json::to_value(provenance_exact_supports()).unwrap_or(Value::Null),
+                    );
+                }
+                CommandResponse::Ok { data }
+            }
+            Err(message) => CommandResponse::Error { message, details: None },
+        },
         Command::SizeExpansionLoop {
             network,
             edge_id,
@@ -1222,38 +1902,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
             load_case,
             options,
         } => {
-            let cond = if network.conditions.is_empty() {
-                if let Some(idx) = condition_index {
-                    if idx > 0 {
-                        return CommandResponse::Error {
-                            message: format!(
-                                "conditionIndex {idx} out of range (network has 0 operating conditions)."
-                            ),
-                            details: None,
-                        };
-                    }
-                }
-                OperatingCondition {
-                    id: "DEFAULT".into(),
-                    name: "Ambient".into(),
-                    temperature_c: network.install_temperature_c,
-                    pressure_pa: 0.0,
-                    cycles: 7_000,
-                }
-            } else {
-                let idx = condition_index.unwrap_or(0);
-                match network.conditions.get(idx) {
-                    Some(c) => c.clone(),
-                    None => {
-                        return CommandResponse::Error {
-                            message: format!(
-                                "conditionIndex {idx} out of range (network has {} operating condition(s)).",
-                                network.conditions.len()
-                            ),
-                            details: None,
-                        };
-                    }
-                }
+            let cond = match select_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(message) => return CommandResponse::Error { message, details: None },
             };
             let opts = options.unwrap_or_default();
             match solve_occasional(&network, &cond, &load_case, &opts) {
@@ -1884,4 +2535,8 @@ fn from_result<T: Serialize>(res: Result<T, String>) -> CommandResponse {
             details: None,
         },
     }
+}
+
+fn default_max_relief_rests() -> usize {
+    4
 }

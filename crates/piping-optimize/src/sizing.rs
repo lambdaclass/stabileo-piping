@@ -277,7 +277,7 @@ pub fn size_expansion_loop(
             trials,
             improved: false,
             summary: format!(
-                "Edge {} already meets stress and clearance limits; no expansion loop needed",
+                "Edge {} already meets stress, clearance and pump nozzle limits; no expansion loop needed",
                 edge_id
             ),
         });
@@ -399,6 +399,17 @@ fn loop_meets_target(eval: &CoupledEvaluation, constraints: &CoupledConstraints)
         && eval.hydraulics.converged
         && eval.stress.max_ratio <= constraints.max_stress_ratio + 1e-9
         && eval.clearance.collision_count == 0
+        && (!constraints.enforce_api610
+            || eval.stress.pump_checks.iter().all(|p| p.passed == Some(true)))
+}
+
+/// Worst API 610 pump ratio (an unevaluable check counts as infinite; 0 without pumps).
+fn worst_pump_ratio(eval: &CoupledEvaluation) -> f64 {
+    eval.stress
+        .pump_checks
+        .iter()
+        .map(|p| p.ratio.unwrap_or(f64::INFINITY))
+        .fold(0.0_f64, f64::max)
 }
 
 fn is_better_loop_fallback(cand: &CoupledEvaluation, best: &CoupledEvaluation) -> bool {
@@ -409,6 +420,11 @@ fn is_better_loop_fallback(cand: &CoupledEvaluation, best: &CoupledEvaluation) -
         (true, false) => return true,
         (false, true) => return false,
         _ => {}
+    }
+    // Thermal growth that overloads a pump is what a loop is most often for.
+    let (pc, pb) = (worst_pump_ratio(cand), worst_pump_ratio(best));
+    if (pc > 1.0 || pb > 1.0) && (pc - pb).abs() > 1e-9 * pb.max(1.0) {
+        return pc < pb;
     }
     if (cand.stress.max_ratio - best.stress.max_ratio).abs() > 1e-9 {
         return cand.stress.max_ratio < best.stress.max_ratio;

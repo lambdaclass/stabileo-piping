@@ -366,10 +366,11 @@ fn write_stress_section(
     let _ = writeln!(
         out,
         "- **Structural Certification:** {} ({})",
-        if cert.linear_certified {
-            "Interval-Certified Linear Solve"
-        } else {
-            "Nonlinear / Uncertified Interval Path"
+        match (cert.linear_certified, stress.used_nonlinear_contact) {
+            (true, false) => "Interval-Certified Linear Solve",
+            (true, true) => "Interval-Certified Final Contact State",
+            (false, true) => "Nonlinear Contact (not certified)",
+            (false, false) => "Uncertified Linear Solve",
         },
         cert.note
     );
@@ -378,6 +379,13 @@ fn write_stress_section(
             out,
             "  - Interval displacement error bounds: abs = {:.3e} m, rel = {:.3e}",
             abs_b, rel_b
+        );
+    }
+    if let Some(ub) = cert.max_ratio_upper_bound {
+        let _ = writeln!(
+            out,
+            "  - Certified stress utilization: computed {:.6}, certified upper bound {:.6} (solver floating-point error only; modeling error is not covered)",
+            stress.max_ratio, ub
         );
     }
     let _ = writeln!(out);
@@ -605,6 +613,19 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
             "FAIL"
         }
     );
+    let pumps = &eval.stress.pump_checks;
+    let api610 = if pumps.is_empty() {
+        "N/A (no pumps)"
+    } else if pumps.iter().any(|p| p.passed == Some(false)) {
+        "FAIL"
+    } else if pumps.iter().any(|p| p.passed.is_none()) {
+        "NOT EVALUATED"
+    } else if pumps.iter().any(|p| p.requires_purchaser_approval) {
+        "PASS (Annex F, purchaser approval)"
+    } else {
+        "PASS"
+    };
+    let _ = writeln!(out, "| API 610 Pump Nozzle Loads | {api610} |");
     let _ = writeln!(
         out,
         "| **Overall Coupled Design Certificate** | **{}** |",
@@ -618,6 +639,18 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
         let _ = writeln!(out, "**Constraint Violations ({}):**", eval.violations.len());
         for v in &eval.violations {
             let _ = writeln!(out, "- {v}");
+        }
+    }
+    let review: Vec<_> = eval
+        .issues
+        .iter()
+        .filter(|i| i.severity != piping_optimize::IssueSeverity::Fail)
+        .collect();
+    if !review.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(out, "**Engineering Review Items ({}):**", review.len());
+        for i in review {
+            let _ = writeln!(out, "- [{}] {}", i.source, i.message);
         }
     }
     let _ = writeln!(out);

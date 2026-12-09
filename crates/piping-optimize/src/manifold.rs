@@ -23,6 +23,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::f64::consts::PI;
 
 use crate::coupled::{evaluate_coupled, CoupledConstraints, CoupledEvaluation};
+use crate::nozzle_relief::relieve_pump_nozzle_loads;
+
+/// Most rest supports the router adds to relieve pump nozzle loads.
+const MAX_NOZZLE_RELIEF_RESTS: usize = 4;
 use crate::router::{route_pipe_3d, RouteOptions, RouteRequest};
 use crate::spans::place_supports_for_spans;
 
@@ -101,6 +105,9 @@ pub struct ManifoldOptions {
     pub pressure_pa: f64,
     pub auto_place_supports: bool,
     pub include_branch_isolation_valves: bool,
+    /// When a pump fails its API 610 nozzle check, add rest supports next to the pumps
+    /// (see [`crate::nozzle_relief`]).
+    pub relieve_pump_nozzles: bool,
     pub constraints: CoupledConstraints,
 }
 
@@ -119,6 +126,7 @@ impl Default for ManifoldOptions {
             pressure_pa: 600_000.0,
             auto_place_supports: true,
             include_branch_isolation_valves: true,
+            relieve_pump_nozzles: true,
             constraints: CoupledConstraints::default(),
         }
     }
@@ -617,7 +625,26 @@ pub fn route_manifold_3d(req: &ManifoldRequest) -> Result<ManifoldResult, String
     validate_network(&net)
         .map_err(|errs| format!("assembled manifold network failed validation: {:?}", errs))?;
 
-    let evaluation = evaluate_coupled(&net, &opts.constraints)?;
+    // 11. Support the piping next to the pumps when their API 610 nozzle loads fail.
+    let mut evaluation = evaluate_coupled(&net, &opts.constraints)?;
+    let pumps_fail = evaluation
+        .stress
+        .pump_checks
+        .iter()
+        .any(|p| p.passed != Some(true) || p.requires_purchaser_approval);
+    let mut added_supports = added_supports;
+    if opts.relieve_pump_nozzles && pumps_fail {
+        let relief = relieve_pump_nozzle_loads(&net, &opts.constraints, MAX_NOZZLE_RELIEF_RESTS)?;
+        if !relief.added_rests.is_empty() {
+            warnings.push(format!(
+                "Added rest supports at node(s) {:?} to relieve API 610 pump nozzle loads.",
+                relief.added_rests
+            ));
+            added_supports += relief.added_rests.len();
+            net = relief.network;
+            evaluation = relief.evaluation;
+        }
+    }
 
     for w in &evaluation.hydraulics.warnings {
         warnings.push(format!("hydraulics: {}", w));
@@ -2043,9 +2070,10 @@ fn vec_dist(a: Vec3, b: Vec3) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::coupled::IssueSeverity;
 
-    #[test]
-    fn two_pump_parallel_manifold_to_elevated_vessel_around_obstacle() {
+    /// Two pumps feeding an elevated vessel around a central skid (60 °C, 6 bar).
+    fn two_pump_request(relieve_pump_nozzles: bool) -> ManifoldRequest {
         let pump_curve = PumpCurve {
             shutoff_head_m: 48.0,
             design_flow_m3_s: 0.025,
@@ -2061,7 +2089,7 @@ mod tests {
             margin_m: 0.05,
         };
 
-        let req = ManifoldRequest {
+        ManifoldRequest {
             name: "two-pump-manifold".to_string(),
             sources: vec![
                 ManifoldSource {
@@ -2095,14 +2123,19 @@ mod tests {
             material: None,
             options: ManifoldOptions {
                 min_clearance_m: 0.15,
+                relieve_pump_nozzles,
                 constraints: CoupledConstraints {
                     min_clearance_m: 0.15,
                     ..CoupledConstraints::default()
                 },
                 ..ManifoldOptions::default()
             },
-        };
+        }
+    }
 
+    #[test]
+    fn two_pump_parallel_manifold_to_elevated_vessel_around_obstacle() {
+        let req = two_pump_request(true);
         let res = route_manifold_3d(&req).expect("2-pump manifold routing must succeed");
 
         assert!(validate_network(&res.network).is_ok());
@@ -2174,11 +2207,94 @@ mod tests {
             res.total_flow_m3_s
         );
 
+        // The router supports the piping next to the pumps until API 610 passes.
+        assert!(
+            res.evaluation.stress.pump_checks.iter().all(|p| p.passed == Some(true)),
+            "pump nozzle loads must pass after relief: {:?}",
+            res.evaluation.stress.pump_checks.iter().map(|p| p.ratio).collect::<Vec<_>>()
+        );
+        assert!(
+            res.warnings.iter().any(|w| w.contains("relieve API 610")),
+            "the added rests are reported: {:?}",
+            res.warnings
+        );
         assert!(
             res.evaluation.feasible,
             "expected feasible 2-pump manifold, got violations: {:?}",
             res.evaluation.violations
         );
+    }
+
+    #[test]
+    fn unsupported_manifold_fails_api610_and_the_verdict_says_so() {
+        let res = route_manifold_3d(&two_pump_request(false)).expect("routing");
+        let ev = &res.evaluation;
+        // Hanging on its pumps, the manifold overloads both nozzles.
+        assert!(ev.stress.pump_checks.iter().all(|p| p.passed == Some(false)));
+        assert!(!ev.feasible);
+        let api610: Vec<_> = ev
+            .issues
+            .iter()
+            .filter(|i| i.severity == IssueSeverity::Fail && i.source == "api610")
+            .collect();
+        assert_eq!(api610.len(), 2);
+        for issue in &api610 {
+            let edge = res.network.edge(issue.edge_id.expect("pump edge")).expect("edge exists");
+            assert!(matches!(edge.kind, EdgeKind::Pump { .. }));
+        }
+        // `violations` are exactly the fail messages, in order.
+        let fails: Vec<_> = ev
+            .issues
+            .iter()
+            .filter(|i| i.severity == IssueSeverity::Fail)
+            .map(|i| i.message.clone())
+            .collect();
+        assert_eq!(fails, ev.violations);
+
+        // Not enforcing API 610 turns the same findings into review items.
+        let relaxed = evaluate_coupled(
+            &res.network,
+            &CoupledConstraints {
+                min_clearance_m: 0.15,
+                enforce_api610: false,
+                ..CoupledConstraints::default()
+            },
+        )
+        .unwrap();
+        assert!(relaxed.feasible, "{:?}", relaxed.violations);
+        assert_eq!(
+            relaxed
+                .issues
+                .iter()
+                .filter(|i| i.source == "api610" && i.severity == IssueSeverity::Warn)
+                .count(),
+            2
+        );
+    }
+
+    #[test]
+    fn nozzle_relief_supports_the_pumps_with_few_rests() {
+        let unsupported = route_manifold_3d(&two_pump_request(false)).expect("routing");
+        let constraints = CoupledConstraints {
+            min_clearance_m: 0.15,
+            ..CoupledConstraints::default()
+        };
+        let relief =
+            crate::nozzle_relief::relieve_pump_nozzle_loads(&unsupported.network, &constraints, 4)
+                .unwrap();
+        assert!(relief.evaluation.stress.pump_checks.iter().all(|p| p.passed == Some(true)));
+        assert!(!relief.added_rests.is_empty() && relief.added_rests.len() <= 4);
+        for id in &relief.added_rests {
+            let node = relief.network.node(*id).unwrap();
+            assert!(matches!(node.support, SupportKind::Rest { .. }));
+            // Only free nodes are candidates.
+            assert!(matches!(unsupported.network.node(*id).unwrap().support, SupportKind::Free));
+        }
+        // A budget of zero changes nothing.
+        let none =
+            crate::nozzle_relief::relieve_pump_nozzle_loads(&unsupported.network, &constraints, 0)
+                .unwrap();
+        assert!(none.added_rests.is_empty());
     }
 
     #[test]

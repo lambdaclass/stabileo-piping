@@ -95,7 +95,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 38);
 
         let names: Vec<&str> = tools
             .iter()
@@ -106,10 +106,13 @@ mod tests {
             "loadExample",
             "validate",
             "solveHydraulics",
+            "analyzeMultiphase",
             "solveStress",
             "solveCoupled",
             "optimizeDiameters",
             "placeSupports",
+            "relievePumpNozzles",
+            "optimizeSupportsExact",
             "sizeExpansionLoop",
             "generateReport",
             "importPcf",
@@ -166,6 +169,372 @@ mod tests {
     }
 
     #[test]
+    fn analyze_surge_on_pump_to_vessel_valve_closure_and_pump_trip() {
+        let net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        let close = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 }
+            })
+            .to_string(),
+        ));
+        let pipes = close["pipes"].as_array().expect("pipes");
+        assert!(!pipes.is_empty());
+        let j = &close["joukowsky"];
+        assert_eq!(j["edgeId"], 11);
+        assert!(j["headChangeM"].as_f64().unwrap() > 0.0);
+        assert!(close["maxPressurePa"].as_f64().unwrap() > 0.0);
+        // The separator inlet is a demand junction: closing the valve isolates it, and at
+        // 150 °C (vapour pressure 4.76 bar abs) the drawn-down branch flashes.
+        assert!(close["warnings"].to_string().contains("isolates junction(s) [17]"));
+        assert!(!close["columnSeparation"].is_null());
+        assert_eq!(close["pass"], false);
+
+        let trip = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "pumpTrip", "edgeId": 4 }
+            })
+            .to_string(),
+        ));
+        assert!(trip["minPressurePa"].as_f64().unwrap() < close["maxPressurePa"].as_f64().unwrap());
+
+        // A pipe edge is not a valve.
+        let bad = execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 1, "closureTimeS": 1.0 }
+            })
+            .to_string(),
+        );
+        assert!(bad.contains("is not a valve"), "{bad}");
+    }
+
+    #[test]
+    fn api610_is_enveloped_over_conditions_and_cannot_be_switched_off_when_enforced() {
+        use piping_stress::{solve_stress, StressOptions};
+        let mut net = crate::examples::pump_to_vessel_example();
+        let mut cold = net.conditions[0].clone();
+        cold.id = "COLD".into();
+        cold.temperature_c = net.install_temperature_c;
+        cold.pressure_pa = 3.0e6;
+        net.conditions.push(cold);
+        let opts = StressOptions::default();
+        let both = solve_stress(&net, &opts).unwrap();
+        // Each pump's check is the worst of the two conditions run alone.
+        for (i, cond) in net.conditions.iter().enumerate() {
+            let mut single = net.clone();
+            single.conditions = vec![net.conditions[i].clone()];
+            let alone = solve_stress(&single, &opts).unwrap();
+            for p in &alone.pump_checks {
+                let enveloped = both.pump_checks.iter().find(|q| q.edge_id == p.edge_id).unwrap();
+                assert!(p.edge_id.is_some());
+                assert!(
+                    enveloped.ratio.unwrap() >= p.ratio.unwrap() - 1e-12,
+                    "pump {:?} in {}: {:?} < {:?}",
+                    p.edge_id,
+                    cond.id,
+                    enveloped.ratio,
+                    p.ratio
+                );
+            }
+        }
+        assert!(both.pump_checks.iter().all(|p| p.condition_id.is_some()));
+
+        // `enforceApi610` with the checks switched off in the stress options still checks.
+        let out = parse_ok_response(&execute_json(
+            &json!({
+                "command": "solveCoupled",
+                "network": crate::examples::pump_to_vessel_example(),
+                "constraints": { "stressOptions": { "autoCheckApi610": false } }
+            })
+            .to_string(),
+        ));
+        assert_eq!(out["feasible"], false);
+        assert!(out["issues"].to_string().contains("api610"));
+    }
+
+    #[test]
+    fn check_pipeline_code_b31_4_and_b31_8_on_pump_to_vessel() {
+        let net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        let gas = parse_ok_response(&execute_json(
+            &json!({
+                "command": "checkPipelineCode",
+                "network": net,
+                "pipeline": { "code": "B31.8", "locationClass": "class3" }
+            })
+            .to_string(),
+        ));
+        assert_eq!(gas["code"], "ASME B31.8");
+        assert_eq!(gas["designFactor"].as_f64(), Some(0.5));
+        let edges = gas["edges"].as_array().expect("edges");
+        assert!(!edges.is_empty());
+        // 150 °C = 302 °F: Table 841.116A interpolates 0.967 → 0.933.
+        let t = edges[0]["temperatureFactor"].as_f64().unwrap();
+        assert!((t - (0.967 - 0.034 * 2.0 / 50.0)).abs() < 1e-9, "{t}");
+        assert!(gas["provenance"]["edition"] == "2003");
+        assert!(gas.get("occasional").is_none());
+
+        let windy = parse_ok_response(&execute_json(
+            &json!({
+                "command": "checkPipelineCode",
+                "network": net,
+                "pipeline": { "code": "B31.4" },
+                "occasional": [
+                    { "name": "Wind +X", "accelerationG": [0.3, 0.0, 0.0] },
+                    { "name": "Seismic +Y", "accelerationG": [0.0, 0.5, 0.0] }
+                ]
+            })
+            .to_string(),
+        ));
+        let occ = windy["occasional"].as_array().expect("occasional");
+        assert_eq!(occ.len(), 2);
+        assert_eq!(occ[1]["caseName"], "Seismic +Y");
+        let check = &occ[0]["edges"][0]["checks"][0];
+        assert!(check["clause"].as_str().unwrap().contains("402.3.3(a)"));
+        assert!(occ.iter().all(|c| c["maxRatio"].as_f64().unwrap() > 0.0));
+        let all = windy["edges"].as_array().unwrap().iter().all(|e| e["passed"] == true)
+            && occ.iter().all(|c| c["passed"] == true);
+        assert_eq!(windy["passed"], json!(all));
+        // The headline ratio covers the occasional cases too.
+        let worst_occ = occ.iter().map(|c| c["maxRatio"].as_f64().unwrap()).fold(0.0, f64::max);
+        let steady = windy["steadyMaxRatio"].as_f64().unwrap();
+        assert_eq!(windy["maxRatio"].as_f64().unwrap(), worst_occ.max(steady));
+        assert!(occ.iter().all(|c| c["verified"].is_boolean()));
+
+        let liquid = parse_ok_response(&execute_json(
+            &json!({
+                "command": "checkPipelineCode",
+                "network": net,
+                "pipeline": { "code": "B31.4", "restraint": "restrained" }
+            })
+            .to_string(),
+        ));
+        assert_eq!(liquid["designFactor"].as_f64(), Some(0.72));
+        // The example runs at 150 °C, beyond the 120 °C scope of B31.4.
+        assert!(liquid["warnings"].to_string().contains("120 °C"));
+
+        let bad = execute_json(
+            &json!({
+                "command": "checkPipelineCode",
+                "network": net,
+                "pipeline": { "code": "B31.8", "weldJointFactor": 1.5 }
+            })
+            .to_string(),
+        );
+        assert!(bad.contains("weldJointFactor"), "{bad}");
+    }
+
+    #[test]
+    fn analyze_surge_with_stress_runs_the_leg_forces_as_an_occasional_case() {
+        let net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        let run = |dlf: f64| {
+            parse_ok_response(&execute_json(
+                &json!({
+                    "command": "analyzeSurge",
+                    "network": net,
+                    "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                    "stress": { "dynamicLoadFactor": dlf }
+                })
+                .to_string(),
+            ))
+        };
+        let out = run(2.0);
+        let legs = out["legs"].as_array().expect("legs");
+        assert!(!legs.is_empty());
+        assert!(legs.iter().any(|l| l["peakForceN"].as_f64().unwrap().abs() > 0.0));
+        let forces = out["surgeLoadCase"]["nodalForcesN"].as_array().expect("forces");
+        assert!(!forces.is_empty());
+        let occ = &out["occasionalStress"];
+        assert_eq!(occ["kFactor"].as_f64(), Some(1.33));
+        assert!(occ["governingRatio"].as_f64().unwrap() > 0.0);
+        assert!(out["provenanceOccasional"]["clause"].is_string());
+
+        // The forces scale with the DLF.
+        let half = run(1.0);
+        let f2 = forces[0][1][0].as_f64().unwrap();
+        let f1 = half["surgeLoadCase"]["nodalForcesN"][0][1][0].as_f64().unwrap();
+        assert!((f2 - 2.0 * f1).abs() <= 1e-9 * f2.abs().max(1.0), "{f2} vs 2 x {f1}");
+
+        let bad = execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "stress": { "dynamicLoadFactor": 0.0 }
+            })
+            .to_string(),
+        );
+        assert!(bad.contains("dynamicLoadFactor"), "{bad}");
+    }
+
+    #[test]
+    fn analyze_surge_computes_a_load_factor_per_leg_from_the_modes() {
+        let net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        let out = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "stress": { "computeDlf": true, "modes": 8 }
+            })
+            .to_string(),
+        ));
+        let dl = &out["dynamicLoadFactors"];
+        let legs = dl["legs"].as_array().expect("per-leg factors");
+        assert_eq!(legs.len(), out["legs"].as_array().unwrap().len());
+        assert!(!dl["frequenciesHz"].as_array().unwrap().is_empty());
+        for leg in legs {
+            let d = leg["dynamicLoadFactor"].as_f64().unwrap();
+            assert!(d.is_finite() && d >= 1.0, "{d}");
+        }
+        assert!(out["surgeLoadCase"]["name"].as_str().unwrap().contains("computed DLF"));
+        // The histories are only an internal input unless asked for.
+        assert!(out.get("legForceTimesS").is_none());
+        assert!(out["legs"].as_array().unwrap().iter().all(|l| l.get("forceHistoryN").is_none()));
+        // Leg end forces are the peak force times that leg's factor (one leg ⇒ exact match).
+        let fixed = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "stress": { "dynamicLoadFactor": 1.0 }
+            })
+            .to_string(),
+        ));
+        let total = |v: &serde_json::Value| -> f64 {
+            v["surgeLoadCase"]["nodalForcesN"].as_array().unwrap().iter()
+                .map(|f| f[1].as_array().unwrap().iter().map(|c| c.as_f64().unwrap().abs()).sum::<f64>())
+                .sum()
+        };
+        let max_dlf = legs.iter().map(|l| l["dynamicLoadFactor"].as_f64().unwrap()).fold(0.0, f64::max);
+        let min_dlf = legs.iter().map(|l| l["dynamicLoadFactor"].as_f64().unwrap()).fold(f64::INFINITY, f64::min);
+        assert!(total(&out) <= max_dlf * total(&fixed) * (1.0 + 1e-9));
+        assert!(total(&out) >= min_dlf * total(&fixed) * (1.0 - 1e-9));
+        // And the histories come back when they are asked for.
+        let rec = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeSurge",
+                "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "options": { "recordLegForces": true }
+            })
+            .to_string(),
+        ));
+        assert!(rec["legForceTimesS"].as_array().unwrap().len() > 2);
+    }
+
+    #[test]
+    fn optimize_supports_exact_proves_the_rest_layout_of_the_loop_network() {
+        let net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "loop-network" }).to_string(),
+        ));
+        let out = parse_ok_response(&execute_json(
+            &json!({ "command": "optimizeSupportsExact", "network": net }).to_string(),
+        ));
+        // Observed: candidates 2–6, rests at 3, 4, 5, 6 ($480), closed in 8 nodes, and the
+        // layout passes the full coupled evaluation.
+        assert_eq!(out["optimal"], json!(true));
+        let supported = out["supported"].as_array().unwrap();
+        assert!(!supported.is_empty() && supported.len() <= 5);
+        assert_eq!(out["supportCostUsd"].as_f64().unwrap(), 120.0 * supported.len() as f64);
+        assert!(out["predictedMaxSlRatio"].as_f64().unwrap() <= 1.0 + 1e-9);
+        assert_eq!(out["evaluation"]["feasible"], json!(true), "{}", out["evaluation"]["violations"]);
+        assert!(out["provenance"]["exclusions"][0].as_str().unwrap().contains("thermal"));
+    }
+
+    #[test]
+    fn analyze_multiphase_along_a_network_path_and_on_segments() {
+        let net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        let fluid = json!({
+            "liquidDensityKgM3": 998.0, "liquidViscosityPaS": 1.0e-3, "surfaceTensionNM": 0.072,
+            "gasViscosityPaS": 1.8e-5,
+            "gasDensity": { "kind": "idealGas", "molarMassKgMol": 0.029, "compressibilityFactor": 1.0, "temperatureK": 293.15 }
+        });
+        let rates = json!({ "kind": "mass", "liquidKgS": 10.0, "gasKgS": 0.05 });
+        // Rack → riser → top run: edges 13..17 of the example.
+        let out = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeMultiphase", "network": net, "path": [13, 14, 15, 16, 17],
+                "fluid": fluid, "rates": rates, "inletPressurePa": 6.0e5
+            })
+            .to_string(),
+        ));
+        let segs = out["inputSegments"].as_array().unwrap();
+        assert_eq!(segs.len(), 5);
+        assert_eq!(out["segments"].as_array().unwrap().len(), 5);
+        // The riser edge climbs: positive inclination, and the pressure falls along the path.
+        assert!(segs.iter().any(|s| s["inclinationRad"].as_f64().unwrap() > 1.0));
+        let drop = out["pressureDropPa"].as_f64().unwrap();
+        assert!(drop > 0.0 && drop < 6.0e5, "{drop}");
+        assert!(out["provenance"]["standard"].as_str().unwrap().contains("Beggs"));
+        let pattern = &out["segments"][0]["inlet"]["flowPattern"];
+        assert!(pattern.is_string(), "{pattern}");
+
+        // Explicit segments give the same result for the same geometry.
+        let same = parse_ok_response(&execute_json(
+            &json!({
+                "command": "analyzeMultiphase", "segments": segs,
+                "fluid": fluid, "rates": rates, "inletPressurePa": 6.0e5
+            })
+            .to_string(),
+        ));
+        assert_eq!(same["outletPressurePa"], out["outletPressurePa"]);
+
+        // A path that jumps between disconnected edges is refused.
+        let bad = execute_json(
+            &json!({
+                "command": "analyzeMultiphase", "network": net, "path": [1, 17],
+                "fluid": fluid, "rates": rates, "inletPressurePa": 6.0e5
+            })
+            .to_string(),
+        );
+        assert!(bad.contains("does not continue"), "{bad}");
+    }
+
+    #[test]
+    fn plant_coordinates_give_the_same_stress_as_local_ones() {
+        // A UTM-like plan offset (northing 6.1e6 m, easting 4.9e5 m) must not change the
+        // frame results: the compiler builds the model about the plan centre.
+        for example in ["loop-network", "pump-to-vessel"] {
+            let net = parse_ok_response(&execute_json(
+                &json!({ "command": "loadExample", "name": example }).to_string(),
+            ));
+            let mut far = net.clone();
+            for n in far["nodes"].as_array_mut().unwrap() {
+                let p = n["position"].as_array_mut().unwrap();
+                p[0] = json!(p[0].as_f64().unwrap() + 490_000.0);
+                p[1] = json!(p[1].as_f64().unwrap() + 6_100_000.0);
+            }
+            let solve = |n: &Value| {
+                parse_ok_response(&execute_json(
+                    &json!({ "command": "solveStress", "network": n }).to_string(),
+                ))
+            };
+            let (a, b) = (solve(&net), solve(&far));
+            let ratio = |r: &Value| r["maxRatio"].as_f64().unwrap();
+            let rel = (ratio(&a) - ratio(&b)).abs() / ratio(&a);
+            // Measured: ≤ 2.5e-13 centred; 1.2e-11 (ratio) and 4.9e-10 (displacement) without.
+            assert!(rel < 2e-12, "{example}: {} vs {}", ratio(&a), ratio(&b));
+            let disp = |r: &Value| r["maxDisplacementM"].as_f64().unwrap();
+            assert!((disp(&a) - disp(&b)).abs() <= 5e-11 * disp(&a), "{example}");
+        }
+    }
+
+    #[test]
     fn load_example_and_validate_both_built_in_networks() {
         for slug in ["pump-to-vessel", "loop-network"] {
             let load_cmd = json!({ "command": "loadExample", "name": slug }).to_string();
@@ -190,17 +559,37 @@ mod tests {
     }
 
     #[test]
-    fn solve_coupled_pump_to_vessel_passes_with_valid_certificate() {
+    fn solve_coupled_pump_to_vessel_meets_b31_3_but_fails_api610() {
         let net = pump_to_vessel_example();
         let cmd = json!({ "command": "solveCoupled", "network": net }).to_string();
         let data = parse_ok_response(&execute_json(&cmd));
 
+        // The suction header runs straight between two pumps tied to anchored discharges,
+        // so its thermal growth loads both pump nozzles far past API 610. B31.3 alone passes;
+        // the coupled verdict must not.
         assert_eq!(
             data.get("feasible").and_then(Value::as_bool),
-            Some(true),
-            "pump-to-vessel example should be feasible, violations: {:?}",
+            Some(false),
+            "pump-to-vessel must be infeasible on API 610, violations: {:?}",
             data.get("violations")
         );
+        let issues = data.get("issues").and_then(Value::as_array).expect("issues");
+        let api610: Vec<_> = issues
+            .iter()
+            .filter(|i| i["severity"] == "fail" && i["source"] == "api610")
+            .collect();
+        assert_eq!(api610.len(), 2, "both pumps fail API 610: {issues:?}");
+        assert!(api610.iter().all(|i| i["edgeId"].is_u64()));
+        // The other failure is the B31.1 span between supports: RACK_MID → RACK_TURN (free
+        // corner) → EXP_MID is 7.0 m and EXP_MID → riser (free) → SEP_INLET is 6.5 m of
+        // horizontal pipe, against 5.2 m suggested for DN150 water.
+        let others: Vec<_> = issues
+            .iter()
+            .filter(|i| i["severity"] == "fail" && i["source"] != "api610")
+            .collect();
+        assert_eq!(others.len(), 1, "{issues:?}");
+        assert_eq!(others[0]["source"], "supports");
+        assert_eq!(data["longSpanEdges"], json!([13, 14, 15, 16, 17]));
         assert_eq!(
             data.pointer("/hydraulics/certificate/certified")
                 .and_then(Value::as_bool),
@@ -271,7 +660,9 @@ mod tests {
         assert!(md.contains("## 4. Spatial Clearance, Obstacles & Support Spans"));
         assert!(md.contains("## 5. Design Certificate & Compliance Summary"));
         assert!(md.contains("## 6. Scope & Engineering Assumptions"));
-        assert!(md.contains("CERTIFIED / PASS"));
+        assert!(md.contains("| API 610 Pump Nozzle Loads | FAIL |"));
+        assert!(md.contains("| **Overall Coupled Design Certificate** | **FAIL** |"));
+        assert!(md.contains("Engineering Review Items"));
     }
 
     #[test]
@@ -588,7 +979,7 @@ SUPPORT
                 .expect("tools/list must respond");
         let list_val: Value = serde_json::from_str(&list_reply).unwrap();
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
-        assert_eq!(tools.len(), 32);
+        assert_eq!(tools.len(), 38);
         for tool in tools {
             let props = tool["inputSchema"]["properties"].as_object().unwrap();
             assert!(
@@ -784,5 +1175,31 @@ SUPPORT
         let man_data = parse_ok_response(&execute_json(&man_cmd));
         assert_eq!(man_data.pointer("/result/teeNodeIds").and_then(Value::as_array).map(|a| a.len()), Some(2));
         assert!(man_data["report"].as_str().unwrap().contains("# Piping Engineering Calculation Report"));
+    }
+
+    #[test]
+    fn audit_fails_sign_off_when_a_pump_fails_api610() {
+        let net = pump_to_vessel_example();
+        let cmd = json!({ "command": "auditStress", "network": net }).to_string();
+        let data = parse_ok_response(&execute_json(&cmd));
+        assert_eq!(data.pointer("/audit/verdict").and_then(Value::as_str), Some("fail"));
+        assert_eq!(data.pointer("/audit/signable").and_then(Value::as_bool), Some(false));
+        let issues = data.pointer("/audit/issues").and_then(Value::as_array).expect("issues");
+        let api610 = issues
+            .iter()
+            .find(|i| i["kind"] == "api610Failed")
+            .expect("an api610Failed issue");
+        assert_eq!(api610["items"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn relieve_pump_nozzles_adds_no_support_that_cannot_help() {
+        // pump-to-vessel's nozzle loads are axial thermal thrust between anchored pumps:
+        // rests cannot relieve them, so the command must leave the network alone.
+        let net = pump_to_vessel_example();
+        let cmd = json!({ "command": "relievePumpNozzles", "network": net }).to_string();
+        let data = parse_ok_response(&execute_json(&cmd));
+        assert_eq!(data["addedRests"].as_array().map(Vec::len), Some(0));
+        assert_eq!(data.pointer("/evaluation/feasible").and_then(Value::as_bool), Some(false));
     }
 }
