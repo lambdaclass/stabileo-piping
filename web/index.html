@@ -7,7 +7,7 @@
   </head>
   <body>
     <div id="app" class="app-shell">
-      <!-- Single 48px CAD Top Toolbar -->
+      <!-- Workbench toolbar -->
       <header class="topbar">
         <div class="topbar-left">
           <div class="brand" title="Stabileo Piping v2 — Coupled Hydraulics &amp; ASME B31.3">
@@ -21,24 +21,16 @@
             <span id="engine-status-text">Loading…</span>
           </span>
 
-          <div class="seg-group" role="group" aria-label="Built-in examples">
-            <button type="button" class="seg-btn active" data-example="pump-to-vessel">
-              Pump-to-Vessel
-            </button>
-            <button type="button" class="seg-btn" data-example="loop-network">
-              EPANET 2-Loop
-            </button>
+          <div class="toolbar-menu">
+            <button type="button" class="tb-btn toolbar-menu-toggle" id="example-summary" aria-expanded="false" aria-controls="example-menu">Pump-to-Vessel</button>
+            <div class="toolbar-menu-panel" id="example-menu" role="group" aria-label="Built-in examples" hidden>
+              <button type="button" data-example="pump-to-vessel" class="active" aria-pressed="true">Pump-to-Vessel</button>
+              <button type="button" data-example="loop-network" aria-pressed="false">EPANET 2-Loop</button>
+            </div>
           </div>
 
-          <label class="tb-btn" for="file-upload" title="Import PCF, CAESAR II (.cii), or JSON">
-            Import
-            <input
-              type="file"
-              id="file-upload"
-              accept=".pcf,.cii,.json,application/json,text/plain"
-              hidden
-            />
-          </label>
+          <button type="button" class="tb-btn" id="btn-import" title="Import PCF, CAESAR II (.cii), or JSON">Import</button>
+          <input type="file" id="file-upload" accept=".pcf,.cii,.json,application/json,text/plain" hidden />
         </div>
 
         <div class="topbar-center">
@@ -51,65 +43,51 @@
         </div>
 
         <div class="topbar-right">
-          <button
-            type="button"
-            class="tb-btn"
-            id="btn-optimize-dn"
-            title="Optimize standard pipe diameters for minimum feasible cost"
-          >
-            Optimize DN
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            id="btn-place-supports"
-            title="Auto-place intermediate supports per ASME B31.1 Table 121.5"
-          >
-            Supports
-          </button>
-          <button
-            type="button"
-            class="tb-btn tb-btn-accent"
-            id="btn-open-route"
-            title="3D collision-free orthogonal pipe auto-router"
-          >
-            3D Route
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            id="btn-open-checks"
-            title="ASME B31.3 §302.3.6 Seismic 0.3g &amp; §345 Hydrotest"
-          >
-            Seismic
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            id="btn-export-md"
-            title="Download Markdown engineering calculation report"
-          >
-            Report .md
-          </button>
-          <button
-            type="button"
-            class="tb-btn"
-            id="btn-open-mcp"
-            title="AI / MCP 19-tool catalog and live JSON console"
-          >
-            MCP
-          </button>
-
-          <span class="tb-divider" aria-hidden="true"></span>
-
-          <button
-            type="button"
-            class="tb-btn tb-btn-ghost"
-            id="btn-toggle-inspector"
-            aria-expanded="true"
-            title="Toggle right engineering inspector"
-          >
-            Inspector ▸
+          <div class="toolbar-menu">
+            <button type="button" class="tb-btn toolbar-menu-toggle" id="analyze-toggle" aria-expanded="false" aria-controls="analyze-menu">Analyze</button>
+            <div class="toolbar-menu-panel" id="analyze-menu" role="group" aria-labelledby="analyze-toggle" hidden>
+              <button type="button" id="btn-open-checks">Seismic / Occasional &amp; Hydrotest</button>
+              <button type="button" id="btn-open-surge">Water Hammer</button>
+              <button type="button" id="btn-open-pipeline">Pipeline Code (B31.4 / B31.8)</button>
+              <button type="button" data-network-command="solveModal">Modal Analysis</button>
+              <button type="button" data-network-command="solveResponseSpectrum">Response Spectrum</button>
+              <button type="button" data-network-command="solveSeismicAsce7">ASCE 7 Seismic</button>
+              <button type="button" data-network-command="solveWindAsce7">ASCE 7 Wind</button>
+              <button type="button" data-network-command="solveSlugOccasional">Liquid Slug Impact</button>
+              <button type="button" data-network-command="analyzeMultiphase">Two-Phase Flow</button>
+              <button type="button" data-network-command="solveThermal">Thermal Analysis</button>
+              <button type="button" data-network-command="auditStress">Stress Audit</button>
+              <button type="button" data-network-command="checkFlangeLeakage">Flange Leakage</button>
+              <button type="button" data-network-command="evaluateExpansionJoints">Expansion Joints</button>
+              <button type="button" data-network-command="checkBranchTee">Branch Tee</button>
+            </div>
+          </div>
+          <div class="toolbar-menu">
+            <button type="button" class="tb-btn toolbar-menu-toggle" id="optimize-toggle" aria-expanded="false" aria-controls="optimize-menu">Optimize</button>
+            <div class="toolbar-menu-panel" id="optimize-menu" role="group" aria-labelledby="optimize-toggle" hidden>
+              <button type="button" id="btn-optimize-dn">Optimize DN</button>
+              <button type="button" id="btn-place-supports">Place Supports</button>
+              <button type="button" id="btn-optimize-supports">Optimize Supports</button>
+              <button type="button" id="btn-exact-supports" title="Proven-optimal rests for the sustained case (weight, SL and 2.5 mm sag), by branch and bound">Exact Supports (MILP)</button>
+              <button type="button" data-network-command="relievePumpNozzles">Relieve Pump Nozzles</button>
+              <button type="button" data-network-command="sizeExpansionLoop">Size Expansion Loop</button>
+              <button type="button" data-network-command="designSpringHangers">Design Spring Hangers</button>
+              <button type="button" id="btn-open-route">3D Route</button>
+            </div>
+          </div>
+          <div class="toolbar-menu">
+            <button type="button" class="tb-btn toolbar-menu-toggle" id="deliverables-toggle" aria-expanded="false" aria-controls="deliverables-menu">Deliverables</button>
+            <div class="toolbar-menu-panel" id="deliverables-menu" role="group" aria-labelledby="deliverables-toggle" hidden>
+              <button type="button" id="btn-export-md">Report .md</button>
+              <button type="button" data-network-command="renderIsometricSvg">Isometric SVG</button>
+              <button type="button" data-network-command="generateBom">BOM</button>
+              <button type="button" data-network-command="exportPcf">Export PCF</button>
+              <button type="button" id="btn-export-json">Network JSON</button>
+            </div>
+          </div>
+          <button type="button" class="tb-btn" id="btn-open-mcp" title="MCP tool catalog and live JSON console">MCP</button>
+          <button type="button" class="tb-btn" id="btn-toggle-inspector" aria-controls="inspector" aria-expanded="true">
+            Inspector
           </button>
         </div>
       </header>
@@ -121,10 +99,10 @@
           <div class="viewport-stage" id="viewport-stage"></div>
           <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
 
-          <!-- Top-left compact single-row KPI strip -->
+          <!-- Viewport KPIs -->
           <div class="hud-pill hud-top-left" id="kpi-strip"></div>
 
-          <!-- Top-right sleek vertical camera preset pill -->
+          <!-- Camera presets -->
           <div class="hud-pill hud-top-right camera-rail" role="group" aria-label="Camera presets">
             <button type="button" class="cam-btn" data-preset="iso" title="Isometric view">Iso</button>
             <button type="button" class="cam-btn" data-preset="top" title="Top plan view">Top</button>
@@ -142,23 +120,28 @@
             </button>
           </div>
 
-          <!-- Bottom-left axis gizmo + horizontal legend pill -->
+          <!-- Axis gizmo and color legend -->
           <div class="hud-bottom-left">
             <canvas id="axis-gizmo" width="96" height="96" aria-label="3D orientation gizmo"></canvas>
             <div class="hud-pill legend-pill" id="color-legend"></div>
           </div>
 
-          <!-- Bottom-right subtle viewport hint -->
-          <div class="hud-bottom-right">
-            Drag to orbit · Right-drag to pan · Scroll to zoom · Drop .pcf / .cii / .json
-          </div>
+          <details class="viewport-help">
+            <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
+            <div class="hud-pill viewport-help-text">
+              Drag to orbit · Right-drag to pan · Scroll to zoom · Drop a model file to import
+            </div>
+          </details>
 
           <!-- Bottom-center toast notifications -->
           <div class="toast-stack" id="toast-stack" aria-live="polite"></div>
         </section>
 
-        <!-- Collapsible 360px Right Inspector -->
+        <!-- Resizable right inspector -->
         <aside class="inspector" id="inspector" aria-label="Engineering Inspector">
+          <div class="inspector-resize" id="inspector-resize" role="separator" tabindex="0"
+            aria-label="Resize inspector" aria-controls="inspector" aria-orientation="vertical"
+            aria-valuemin="320" aria-valuemax="640" aria-valuenow="360"></div>
           <nav class="inspector-tabs" role="tablist" aria-label="Inspector sections">
             <button type="button" class="itab active" role="tab" aria-selected="true" data-tab="overview">
               Overview
@@ -204,8 +187,8 @@
               <section class="card">
                 <div class="card-head">
                   <h2>Compliance &amp; Certificates</h2>
-                  <span class="verdict-badge" id="overall-verdict">—</span>
                 </div>
+                <div class="compliance-verdict" id="overall-verdict" aria-live="polite"></div>
                 <div class="cert-grid" id="cert-grid"></div>
               </section>
 
@@ -414,13 +397,6 @@
                 </div>
               </details>
 
-              <details class="card disclosure">
-                <summary>Download JSON</summary>
-                <div class="disclosure-body">
-                  <p class="empty-hint" id="json-summary-text">Export the live network model and evaluation bundle.</p>
-                  <button type="button" class="btn btn-sm full-width" id="btn-export-json">Download Network JSON</button>
-                </div>
-              </details>
             </div>
           </div>
         </aside>
@@ -527,6 +503,20 @@
         </div>
       </div>
 
+      <dialog class="modal-card wide command-dialog" id="command-dialog" aria-labelledby="command-title">
+        <div class="modal-head">
+          <h2 id="command-title"></h2>
+          <form method="dialog">
+            <button type="submit" class="icon-close" aria-label="Close">×</button>
+          </form>
+        </div>
+        <div class="modal-body" id="command-result"></div>
+        <div class="modal-foot command-foot" id="command-actions" hidden>
+          <button type="button" class="btn btn-primary" id="command-download" hidden></button>
+          <button type="button" class="btn btn-primary" id="command-apply" hidden>Apply to Network</button>
+        </div>
+      </dialog>
+
       <!-- MCP / AI Console Modal -->
       <div id="mcp-modal" class="modal-backdrop" hidden>
         <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="mcp-modal-title">
@@ -545,6 +535,10 @@
                 <span class="meta-label" id="mcp-run-meta"></span>
               </div>
               <textarea id="mcp-input" class="code-box" rows="9" spellcheck="false">{"command": "describeTools"}</textarea>
+              <details id="mcp-schema" hidden>
+                <summary>Input schema</summary>
+                <pre class="code-output" id="mcp-schema-output"></pre>
+              </details>
               <div class="row-actions">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-mcp-run">Run</button>
                 <button type="button" class="btn btn-sm" id="btn-mcp-inject">Inject Current Network</button>

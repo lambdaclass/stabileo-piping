@@ -1,0 +1,245 @@
+import type { CommandRequest, NetworkCommand } from "./engine.ts";
+import type { PipingEdge, PipingNetwork, Vec3 } from "./types.ts";
+
+type Choice = readonly [value: string, label: string];
+
+const HORIZONTAL_DIRECTIONS: Choice[] = [["+X", "+X"], ["-X", "−X"], ["+Y", "+Y"], ["-Y", "−Y"]];
+const DIRECTIONS: Choice[] = [...HORIZONTAL_DIRECTIONS, ["+Z", "+Z"], ["-Z", "−Z"]];
+
+function directionVector(direction: string): Vec3 {
+  const axis = direction.at(-1);
+  const sign = direction.startsWith("-") ? -1 : 1;
+  return [axis === "X" ? sign : 0, axis === "Y" ? sign : 0, axis === "Z" ? sign : 0];
+}
+
+function loopSide(network: PipingNetwork, edge: PipingEdge, direction: string): Vec3 {
+  const from = network.nodes.find((node) => node.id === edge.from)!.position;
+  const to = network.nodes.find((node) => node.id === edge.to)!.position;
+  const axis = to.map((value, i) => value - from[i]);
+  const length = Math.hypot(...axis);
+  if (length <= 1e-6) throw new Error("Choose a pipe with nonzero length.");
+  const unit = axis.map((value) => value / length);
+  let side = directionVector(direction);
+  if (direction === "auto") {
+    const leastAligned = [1, 0, 2].reduce((a, b) => Math.abs(unit[a]) <= Math.abs(unit[b]) ? a : b);
+    side = directionVector(["+X", "+Y", "+Z"][leastAligned]);
+  }
+  const dot = side.reduce((total, value, i) => total + value * unit[i], 0);
+  if (Math.abs(dot) > 0.999999) throw new Error("Choose a projection direction across the pipe axis.");
+  return [side[0] - dot * unit[0], side[1] - dot * unit[1], side[2] - dot * unit[2]];
+}
+
+export function commandInputs(
+  command: NetworkCommand,
+  network: PipingNetwork,
+  form: HTMLFormElement,
+  selectedEdgeId?: number,
+): () => CommandRequest {
+  const fields = document.createElement("div");
+  fields.className = "command-input-fields";
+  const add = (label: string, control: HTMLElement, wide = false) => {
+    const wrapper = document.createElement("label");
+    wrapper.className = wide ? "field wide-field" : "field";
+    const caption = document.createElement("span");
+    caption.textContent = label;
+    wrapper.append(caption, control);
+    fields.append(wrapper);
+    if (!fields.parentElement) form.prepend(fields);
+  };
+  const note = (text: string) => {
+    const paragraph = document.createElement("p");
+    paragraph.className = "empty-hint result-summary";
+    paragraph.textContent = text;
+    form.append(paragraph);
+  };
+  const number = (label: string, value: number, min?: number, step = "any") => {
+    const input = document.createElement("input");
+    input.type = "number";
+    input.value = String(value);
+    if (min !== undefined) input.min = String(min);
+    input.step = step;
+    input.required = true;
+    add(label, input);
+    return input;
+  };
+  const select = (label: string, options: Choice[], initial?: string) => {
+    const input = document.createElement("select");
+    for (const [value, text] of options) input.add(new Option(text, value));
+    if (initial !== undefined && options.some(([value]) => value === initial)) input.value = initial;
+    add(label, input);
+    return input;
+  };
+  const pipeSelect = () => {
+    const pipes = network.edges.filter((edge) => edge.kind.kind === "pipe");
+    const input = select("Pipe segment", pipes.map((edge) => [String(edge.id), edge.name ? `${edge.name} (#${edge.id})` : `Edge #${edge.id}`]), String(selectedEdgeId));
+    return () => {
+      const edge = pipes.find((candidate) => candidate.id === Number(input.value));
+      if (!edge) throw new Error("Add a pipe segment to the network first.");
+      return edge;
+    };
+  };
+
+  switch (command) {
+    case "generateBom":
+    case "exportPcf":
+    case "auditStress":
+      return () => ({ command });
+    case "renderIsometricSvg": {
+      const colors = select("Color by", [["model", "Model"], ["stress", "B31.3 stress ratio"]]);
+      return () => ({ command, includeStressRatios: colors.value === "stress" });
+    }
+    case "analyzeMultiphase": {
+      const pipes = network.edges.filter((edge) => edge.kind.kind === "pipe");
+      const start = pipes.find((edge) => edge.id === selectedEdgeId) ?? pipes[0];
+      const path = document.createElement("input");
+      path.type = "text";
+      path.value = start ? String(start.id) : "";
+      path.placeholder = "e.g. 13, 14, 15";
+      add("Pipe edges in flow order (ids)", path, true);
+      const liquid = number("Liquid mass flow (kg/s)", 10, 0);
+      const gas = number("Gas (air) mass flow (kg/s)", 0.05, 0);
+      const inlet = number("Inlet pressure (bar a)", 6, 0.01);
+      const model = select("Model", [["beggsBrill", "Beggs & Brill + Payne"], ["homogeneous", "Homogeneous (no slip)"]]);
+      note("Liquid properties come from the network fluid; the gas is air as an ideal gas at 20 °C (Z = 1). Fittings are not included.");
+      return () => {
+        const ids = path.value.split(/[\s,;]+/).filter(Boolean).map(Number);
+        if (!ids.length || ids.some((id) => !Number.isInteger(id))) throw new Error("List the pipe edge ids of the path, in flow order.");
+        return {
+          command,
+          path: ids,
+          inletPressurePa: inlet.valueAsNumber * 1e5,
+          rates: { kind: "mass", liquidKgS: liquid.valueAsNumber, gasKgS: gas.valueAsNumber },
+          fluid: {
+            liquidDensityKgM3: network.fluid.densityKgM3,
+            liquidViscosityPaS: network.fluid.dynamicViscosityPaS,
+            surfaceTensionNM: 0.072,
+            gasViscosityPaS: 1.8e-5,
+            gasDensity: { kind: "idealGas", molarMassKgMol: 0.02897, compressibilityFactor: 1, temperatureK: 293.15 },
+          },
+          options: { model: model.value },
+        };
+      };
+    }
+    case "solveModal": {
+      const modes = number("Number of modes", 12, 1, "1");
+      return () => ({ command, options: { numModes: modes.valueAsNumber } });
+    }
+    case "solveWindAsce7": {
+      const speed = number("Basic wind speed (m/s)", 45, 0);
+      const exposure = select("Exposure", [["B", "B · Urban / suburban"], ["C", "C · Open terrain"], ["D", "D · Unobstructed coast"]], "C");
+      const direction = select("Wind direction", HORIZONTAL_DIRECTIONS, "+Y");
+      return () => ({ command, spec: { speedMS: speed.valueAsNumber, exposure: exposure.value, direction: direction.value } });
+    }
+    case "solveSeismicAsce7": {
+      const acceleration = number("Short-period acceleration Sᴅs (g)", 1, 0);
+      const height = number("Roof height above base (m)", 15, 0.01);
+      const direction = select("Excitation direction", HORIZONTAL_DIRECTIONS);
+      note("Uses ASCE 7-16 engine defaults for component factors and a base elevation of 0 m.");
+      return () => {
+        const [x, y] = directionVector(direction.value);
+        return { command, spec: { sds: acceleration.valueAsNumber, roofHeightM: height.valueAsNumber }, directionXy: [x, y] };
+      };
+    }
+    case "solveSlugOccasional": {
+      const speed = number("Slug speed (m/s)", 3, 0);
+      const factor = number("Dynamic load factor", 2, 0);
+      note("Uses the network fluid density and follows each pipe’s from-to direction.");
+      return () => ({ command, spec: { velocity: { mode: "uniform", velocity_m_s: speed.valueAsNumber }, dlf: factor.valueAsNumber } });
+    }
+    case "solveResponseSpectrum": {
+      const direction = select("Excitation direction", DIRECTIONS);
+      const rule = select("Combination", [["cqc", "CQC"], ["srss", "SRSS"]]);
+      const curve = document.createElement("textarea");
+      curve.className = "code-box";
+      curve.rows = 3;
+      curve.placeholder = "0.0, 0.4\n0.12, 1.0\n0.6, 1.0";
+      add("Spectrum points (period in s, acceleration in g; one pair per line)", curve, true);
+      note("Leave the points blank to use the engine’s example ASCE 7 curve (Sᴅs = 1.0 g, Sᴅ₁ = 0.6 g, Tʟ = 8 s). Damping is 5%.");
+      return () => {
+        const points = curve.value.trim().split(/\r?\n/).filter((line) => line.trim()).map((line) => {
+          const values = line.trim().split(/\s*,\s*|\s+/);
+          const [periodS, saG] = values.map(Number);
+          if (values.length !== 2 || values.some((value) => value === "") ||
+              !Number.isFinite(periodS) || !Number.isFinite(saG) || periodS < 0 || saG < 0) {
+            throw new Error("Enter one nonnegative period and acceleration pair per line.");
+          }
+          return { periodS, saG };
+        });
+        return { command, spectrum: { points: points.length ? points : undefined, direction: directionVector(direction.value), combinationRule: rule.value } };
+      };
+    }
+    case "solveThermal": {
+      const ambient = number("Ambient temperature (°C)", 20);
+      const wind = number("Crosswind speed (m/s)", 2, 0);
+      const touch = number("Touch temperature limit (°C)", 60);
+      return () => ({ command, options: { ambientTemperatureC: ambient.valueAsNumber, windSpeedMS: wind.valueAsNumber, maxTouchTemperatureC: touch.valueAsNumber } });
+    }
+    case "checkFlangeLeakage": {
+      const flangeClass = select("Flange pressure class", [150, 300, 400, 600, 900, 1500, 2500].map((value) => [`class${value}`, `Class ${value}`]), "class300");
+      const diameter = number("Gasket reaction diameter (mm)", 200, 0.01);
+      const moment = number("Bending moment (kN·m)", 0, 0);
+      const temperatureC = network.conditions[0]?.temperatureC ?? network.installTemperatureC;
+      const designPressurePa = network.conditions[0]?.pressurePa ?? 0;
+      note(`Uses carbon steel Group 1.1, zero external axial load, and the current operating temperature and pressure (${temperatureC} °C, ${(designPressurePa / 1e5).toFixed(2)} bar g).`);
+      return () => ({ command, flangeClass: flangeClass.value, materialGroup: "group1_1", temperatureC, designPressurePa,
+        gasketDiameterM: diameter.valueAsNumber / 1000, axialForceKn: 0, bendingMomentKnm: moment.valueAsNumber });
+    }
+    case "checkBranchTee": {
+      const type = select("Connection type", [["weldingTee", "Welding tee"], ["fabricatedTee", "Fabricated tee"],
+        ["reinforcedTee", "Reinforced tee"], ["extrudedOutlet", "Extruded outlet"], ["contourInsert", "Contour insert"], ["weldedOnFitting", "Welded-on fitting"]]);
+      const dimensions = (label: string, value: string) => {
+        const input = document.createElement("input");
+        input.value = value;
+        input.pattern = "[0-9.]+\\s*,\\s*[0-9.]+";
+        input.title = "Enter outside diameter and wall thickness in mm, separated by a comma.";
+        input.required = true;
+        add(label, input);
+        return () => {
+          const [od, wall] = input.value.split(",").map((part) => Number(part) / 1000);
+          if (!Number.isFinite(od) || !Number.isFinite(wall) || !(od > 2 * wall && wall > 0)) {
+            throw new Error(`${label} requires positive dimensions and an outside diameter greater than twice the wall thickness.`);
+          }
+          return { od, wall };
+        };
+      };
+      const run = dimensions("Run OD, wall (mm)", "168.3, 7.11");
+      const branch = dimensions("Branch OD, wall (mm)", "114.3, 6.02");
+      note("Uses the engine’s default fitting geometry with zero adjacent flanged run ends.");
+      return () => ({ command, spec: { nodeId: 0, type: type.value }, run: run(), branch: branch() });
+    }
+    case "designSpringHangers": {
+      const spring = network.nodes.find((node) => node.support.kind === "spring");
+      const candidate = network.nodes.find((node) => node.support.kind === "rest")
+        ?? network.nodes.find((node) => node.support.kind === "free");
+      const node = select("Hanger location", [["", "All existing spring supports"],
+        ...network.nodes.map((n): Choice => [String(n.id), n.name ? `${n.name} (#${n.id})` : `Node #${n.id}`])],
+        !spring && candidate ? String(candidate.id) : "");
+      const variability = number("Maximum load variability (%)", 25, 0.01);
+      return () => ({ command, hangerNodes: node.value === "" ? [] : [Number(node.value)], maxVariability: variability.valueAsNumber / 100 });
+    }
+    case "relievePumpNozzles": {
+      const max = number("Maximum rest supports to add", 4, 0, "1");
+      return () => ({ command, maxRests: max.valueAsNumber });
+    }
+    case "sizeExpansionLoop": {
+      const pipe = pipeSelect();
+      const direction = select("Projection direction", [["auto", "Automatic (perpendicular)"], ...DIRECTIONS]);
+      return () => {
+        const edge = pipe();
+        return { command, edgeId: edge.id, side: loopSide(network, edge, direction.value) };
+      };
+    }
+    case "evaluateExpansionJoints": {
+      const pipe = pipeSelect();
+      const kind = select("Joint type", [["singleBellows", "Single bellows"], ["tiedUniversal", "Tied universal"],
+        ["hinged", "Hinged"], ["gimbal", "Gimbal"], ["pressureBalanced", "Pressure balanced"]]);
+      const area = number("Effective bellows area (cm²)", 200, 0.01);
+      note("Pressure thrust screening at the first operating pressure. Movement and tie-rod load checks require solved displacements and element forces via MCP.");
+      return () => {
+        const edge = pipe();
+        return { command, specs: [{ id: edge.id, nodeI: edge.from, nodeJ: edge.to, kind: kind.value,
+          effectiveAreaM2: area.valueAsNumber / 10_000, kAxialKnM: 0, kLateralKnM: 0, kAngularKnmRad: 0 }] };
+      };
+    }
+  }
+}

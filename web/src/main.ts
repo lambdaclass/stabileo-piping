@@ -1,11 +1,15 @@
 import "./styles.css";
-import { engine } from "./engine.ts";
+import { commandInputs } from "./command-inputs.ts";
+import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
+import { engine, networkCommandPayload, toWasmNetwork, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
+import { collectIssues, issueReason, issueTarget } from "./issues.ts";
 import {
   normalizeBundle,
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   STANDARD_DNS,
   STANDARD_SCHEDULES,
   type HydrotestResult,
+  type Issue,
   type McpToolDefinition,
   type ObstacleBox,
   type OccasionalStressResult,
@@ -31,6 +35,10 @@ import {
 type InspectorTab = "overview" | "stress" | "hydraulics" | "edit";
 type HydraulicsSubTab = "nodes" | "edges" | "pumps";
 type ToastKind = "ok" | "warn" | "fail";
+
+const INSPECTOR_WIDTH_KEY = "stabileo.inspectorWidth";
+const INSPECTOR_MIN = 320;
+const INSPECTOR_MAX = 640;
 
 const DEFAULT_ROUTE_OBSTACLES: ObstacleBox[] = [
   {
@@ -230,12 +238,10 @@ class PipingWorkbenchApp {
   private inspectorCollapsed = false;
   private renderedEditorKey = "";
   private solveTimer: number | null = null;
-  private mcpTools: McpToolDefinition[] = [];
   private mcpLoaded = false;
   private mcpReturnedNetwork: PipingNetwork | null = null;
 
   private readonly viewer: PipingViewer3D;
-  private readonly resizeObserver: ResizeObserver;
 
   constructor() {
     const stageEl = byId<HTMLElement>("viewport-stage");
@@ -245,11 +251,6 @@ class PipingWorkbenchApp {
     this.viewer = new PipingViewer3D(stageEl, gizmoCanvas, tooltipEl, {
       onSelect: (target) => this.handleSelect(target),
     });
-
-    this.resizeObserver = new ResizeObserver(() => {
-      this.viewer.resize();
-    });
-    this.resizeObserver.observe(stageEl);
 
     populateSelects(["add-dn", "rt-dn"], STANDARD_DNS, 150);
     populateSelects(["add-schedule", "rt-sched"], STANDARD_SCHEDULES, "40");
@@ -264,6 +265,7 @@ class PipingWorkbenchApp {
   private async bootstrap(): Promise<void> {
     const init = await engine.init();
     this.updateEngineStatus(0);
+    if (init.mode === "wasm") void this.loadMcpCatalog();
 
     try {
       const res = await engine.loadExample("pump-to-vessel");
@@ -278,13 +280,14 @@ class PipingWorkbenchApp {
   }
 
   private bindEvents(): void {
+    this.bindToolbarMenus();
+    this.bindInspectorResize();
+
     // Example switcher
     document.querySelectorAll<HTMLButtonElement>("[data-example]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const ex = btn.dataset.example;
         if (ex !== "pump-to-vessel" && ex !== "loop-network") return;
-        document.querySelectorAll("[data-example]").forEach((b) => b.classList.remove("active"));
-        btn.classList.add("active");
         void this.loadExample(ex);
       });
     });
@@ -321,12 +324,11 @@ class PipingWorkbenchApp {
       this.inspectorCollapsed = !this.inspectorCollapsed;
       byId<HTMLElement>("workspace").classList.toggle("inspector-collapsed", this.inspectorCollapsed);
       const btn = byId<HTMLButtonElement>("btn-toggle-inspector");
-      btn.textContent = this.inspectorCollapsed ? "◂ Inspector" : "Inspector ▸";
       btn.setAttribute("aria-expanded", String(!this.inspectorCollapsed));
-      requestAnimationFrame(() => this.viewer.resize());
     });
 
     // Topbar actions
+    byId<HTMLButtonElement>("btn-import").addEventListener("click", () => byId<HTMLInputElement>("file-upload").click());
     byId<HTMLInputElement>("file-upload").addEventListener("change", (e) => {
       const input = e.currentTarget as HTMLInputElement;
       const file = input.files?.[0];
@@ -338,12 +340,20 @@ class PipingWorkbenchApp {
 
     byId<HTMLButtonElement>("btn-optimize-dn").addEventListener("click", () => void this.runOptimizeDn());
     byId<HTMLButtonElement>("btn-place-supports").addEventListener("click", () => void this.runPlaceSupports());
+    byId<HTMLButtonElement>("btn-optimize-supports").addEventListener("click", () => void this.runOptimizeSupports());
+    byId<HTMLButtonElement>("btn-exact-supports").addEventListener("click", () => void this.runExactSupports());
     byId<HTMLButtonElement>("btn-open-route").addEventListener("click", () => this.openModal("route-modal"));
     byId<HTMLButtonElement>("btn-open-checks").addEventListener("click", () => {
       this.openModal("checks-modal");
       void this.runOccasionalAndHydrotest();
     });
+    byId<HTMLButtonElement>("btn-open-surge").addEventListener("click", () => this.openSurgeDialog());
+    byId<HTMLButtonElement>("btn-open-pipeline").addEventListener("click", () => this.openPipelineDialog());
     byId<HTMLButtonElement>("btn-export-md").addEventListener("click", () => this.exportMarkdown());
+    byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
+    document.querySelectorAll<HTMLButtonElement>("[data-network-command]").forEach((button) => {
+      button.addEventListener("click", () => this.openCommandDialog(button.dataset.networkCommand as NetworkCommand));
+    });
     byId<HTMLButtonElement>("btn-open-mcp").addEventListener("click", () => {
       this.openModal("mcp-modal");
       if (!this.mcpLoaded) void this.loadMcpCatalog();
@@ -404,7 +414,7 @@ class PipingWorkbenchApp {
       this.handleAddObstacle();
     });
 
-    // Report & JSON exports in Edit disclosures
+    // Report actions in the Edit disclosure
     byId<HTMLButtonElement>("btn-dl-md-2").addEventListener("click", () => this.exportMarkdown());
     byId<HTMLButtonElement>("btn-copy-md").addEventListener("click", () => {
       const md = this.bundle.report ?? "";
@@ -414,7 +424,6 @@ class PipingWorkbenchApp {
         () => this.toast("warn", "Clipboard", "Unable to copy to clipboard."),
       );
     });
-    byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
 
     // Route modal
     byId<HTMLButtonElement>("btn-rt-use-current").addEventListener("click", () => {
@@ -479,8 +488,99 @@ class PipingWorkbenchApp {
 
     // Cleanup on unload
     window.addEventListener("beforeunload", () => {
-      this.resizeObserver.disconnect();
       this.viewer.dispose();
+    });
+  }
+
+  private bindToolbarMenus(): void {
+    for (const menu of document.querySelectorAll<HTMLElement>(".toolbar-menu")) {
+      const toggle = menu.querySelector<HTMLButtonElement>(".toolbar-menu-toggle")!;
+      const panel = byId<HTMLElement>(toggle.getAttribute("aria-controls")!);
+      const close = (restoreFocus = false) => {
+        toggle.setAttribute("aria-expanded", "false");
+        if (restoreFocus) toggle.focus();
+        panel.hidden = true;
+      };
+      toggle.addEventListener("click", () => {
+        if (!panel.hidden) {
+          close();
+          return;
+        }
+        panel.hidden = false;
+        toggle.setAttribute("aria-expanded", "true");
+        panel.style.setProperty("--menu-offset", "0px");
+        const bounds = panel.getBoundingClientRect();
+        const inset = 8;
+        const left = Math.max(inset, Math.min(bounds.left, document.documentElement.clientWidth - bounds.width - inset));
+        panel.style.setProperty("--menu-offset", `${left - bounds.left}px`);
+        panel.style.setProperty("--menu-max-height", `${Math.max(48, window.innerHeight - bounds.top - inset)}px`);
+      });
+      document.addEventListener("click", (event) => {
+        if (panel.hidden || !(event.target instanceof Element)) return;
+        if (!menu.contains(event.target)) close();
+        else if (panel.contains(event.target) && event.target.closest("button")) close(true);
+      }, true);
+      menu.addEventListener("focusout", (event) => {
+        if (!panel.hidden && event.relatedTarget instanceof Node && !menu.contains(event.relatedTarget)) close();
+      });
+      menu.addEventListener("keydown", (event) => {
+        if (event.key !== "Escape" || panel.hidden) return;
+        event.preventDefault();
+        event.stopPropagation();
+        close(true);
+      });
+      window.addEventListener("resize", () => {
+        if (!panel.hidden) close(panel.contains(document.activeElement));
+      });
+    }
+  }
+
+  private bindInspectorResize(): void {
+    const workspace = byId<HTMLElement>("workspace");
+    const inspector = byId<HTMLElement>("inspector");
+    const grip = byId<HTMLElement>("inspector-resize");
+    let width = 360;
+    const setWidth = (value: number) => {
+      if (!Number.isFinite(value)) return;
+      width = Math.round(Math.min(INSPECTOR_MAX, Math.max(INSPECTOR_MIN, value)));
+      workspace.style.setProperty("--inspector-width", `${width}px`);
+      grip.setAttribute("aria-valuenow", String(width));
+    };
+    const save = () => {
+      try { localStorage.setItem(INSPECTOR_WIDTH_KEY, String(width)); } catch { /* Storage may be disabled. */ }
+    };
+    try {
+      const saved = localStorage.getItem(INSPECTOR_WIDTH_KEY);
+      if (saved !== null) setWidth(Number(saved));
+    } catch { /* Use the default width. */ }
+
+    let drag: { id: number; x: number; width: number } | undefined;
+    grip.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || drag) return;
+      event.preventDefault();
+      drag = { id: event.pointerId, x: event.clientX, width: inspector.getBoundingClientRect().width };
+      grip.setPointerCapture(event.pointerId);
+      workspace.classList.add("resizing-inspector");
+    });
+    grip.addEventListener("pointermove", (event) => {
+      if (drag?.id === event.pointerId) setWidth(drag.width + drag.x - event.clientX);
+    });
+    grip.addEventListener("lostpointercapture", () => {
+      drag = undefined;
+      workspace.classList.remove("resizing-inspector");
+      save();
+    });
+    grip.addEventListener("keydown", (event) => {
+      const current = inspector.getBoundingClientRect().width;
+      switch (event.key) {
+        case "ArrowLeft": setWidth(current + 16); break;
+        case "ArrowRight": setWidth(current - 16); break;
+        case "Home": setWidth(INSPECTOR_MIN); break;
+        case "End": setWidth(INSPECTOR_MAX); break;
+        default: return;
+      }
+      event.preventDefault();
+      save();
     });
   }
 
@@ -578,9 +678,21 @@ class PipingWorkbenchApp {
       this.selection = null;
       this.renderedEditorKey = "";
       this.loadBundle(res.bundle, false, res.solveMs);
+      this.updateExampleSelection(name);
     } catch (err) {
       this.toast("fail", "Example Failed", err instanceof Error ? err.message : String(err));
     }
+  }
+
+  private updateExampleSelection(name?: string): void {
+    let label = "Examples";
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-example]")) {
+      const active = button.dataset.example === name;
+      button.classList.toggle("active", active);
+      button.setAttribute("aria-pressed", String(active));
+      if (active) label = button.textContent?.trim() || label;
+    }
+    byId<HTMLElement>("example-summary").textContent = label;
   }
 
   private async importFile(file: File): Promise<void> {
@@ -589,7 +701,7 @@ class PipingWorkbenchApp {
       const res = await engine.importText(content);
       this.selection = null;
       this.renderedEditorKey = "";
-      document.querySelectorAll("[data-example]").forEach((b) => b.classList.remove("active"));
+      this.updateExampleSelection();
       this.loadBundle(res.bundle, false, res.solveMs);
       this.toast(
         res.warnings.length > 0 ? "warn" : "ok",
@@ -666,6 +778,46 @@ class PipingWorkbenchApp {
       );
     } catch (err) {
       this.toast("fail", "Supports", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async runOptimizeSupports(): Promise<void> {
+    this.toast("ok", "Optimizing Supports", "Local search on the coupled evaluation…");
+    try {
+      const res = await engine.optimizeSupports(this.bundle.network);
+      this.renderedEditorKey = "";
+      this.loadBundle(res.bundle, true, res.solveMs);
+      const repaired = res.changes.filter((c) => c.phase === "repair").length;
+      const pruned = res.changes.filter((c) => c.phase === "prune").length;
+      const cost = `support cost $${Math.round(res.initialSupportCostUsd)} → $${Math.round(res.finalSupportCostUsd)}`;
+      this.toast(
+        res.bundle.evaluation.feasible ? "ok" : "warn",
+        "Supports Optimized",
+        res.changes.length
+          ? `${repaired} added/upgraded, ${pruned} removed/downgraded · ${cost} · ${res.evaluations} evaluations`
+          : `No single support change improves the layout (${res.evaluations} evaluations).`,
+      );
+    } catch (err) {
+      this.toast("fail", "Support Optimization", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async runExactSupports(): Promise<void> {
+    this.toast("ok", "Exact Supports", "Branch and bound on the sustained model…");
+    try {
+      const res = await engine.optimizeSupportsExact(this.bundle.network);
+      this.renderedEditorKey = "";
+      this.loadBundle(res.bundle, true, res.solveMs);
+      const proof = res.optimal ? "proven optimal" : "best found (gap open)";
+      const verdict = res.bundle.evaluation.feasible ? "passes the full evaluation" : "fails the full evaluation (see issues)";
+      this.toast(
+        res.bundle.evaluation.feasible ? "ok" : "warn",
+        "Exact Supports",
+        `${res.supported.length} of ${res.candidates.length} candidate rests · $${Math.round(res.supportCostUsd)} · ${proof} in ${res.nodesExplored} nodes · ` +
+          `sustained SL ${(res.predictedMaxSlRatio * 100).toFixed(0)} % of the limit · ${verdict}`,
+      );
+    } catch (err) {
+      this.toast("fail", "Exact Supports", err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -835,16 +987,301 @@ class PipingWorkbenchApp {
     `;
   }
 
-  // ── MCP Console ───────────────────────────────────────────────────
+  // ── Command dialogs ───────────────────────────────────────────────
+
+  private openCommandDialog(command: NetworkCommand): void {
+    const network = this.bundle.network;
+    const dialog = byId<HTMLDialogElement>("command-dialog");
+    const out = byId<HTMLElement>("command-result");
+    const actions = byId<HTMLElement>("command-actions");
+    const downloadButton = byId<HTMLButtonElement>("command-download");
+    const applyButton = byId<HTMLButtonElement>("command-apply");
+    const form = document.createElement("form");
+    form.className = "command-inputs";
+    const readRequest = commandInputs(command, network, form, this.selection?.kind === "edge" ? this.selection.id : undefined);
+    const results = document.createElement("div");
+    results.className = "surge-results";
+    results.setAttribute("aria-live", "polite");
+    const showError = (err: unknown) => {
+      const error = document.createElement("p");
+      error.className = "issue-row fail";
+      error.textContent = err instanceof Error ? err.message : String(err);
+      results.replaceChildren(error);
+    };
+    const clearActions = () => {
+      actions.hidden = true;
+      downloadButton.hidden = true;
+      downloadButton.onclick = null;
+      applyButton.hidden = true;
+      applyButton.onclick = null;
+    };
+    const runButton = document.createElement("button");
+    runButton.type = "submit";
+    runButton.className = "btn btn-primary";
+    runButton.textContent = "Run";
+    const run = async () => {
+      clearActions();
+      runButton.disabled = true;
+      results.textContent = "Running solver…";
+      try {
+        const data = await engine.runNetworkCommand(network, readRequest());
+        if (!dialog.open || results.parentElement !== out) return;
+        const { download, updatedNetwork } = renderCommandResult(command, data, results);
+        if (download) {
+          downloadButton.textContent = download.label;
+          downloadButton.onclick = () => downloadText(`${slugify(network.name)}.${download.extension}`, download.text, download.mime);
+          downloadButton.hidden = false;
+        }
+        if (updatedNetwork) {
+          applyButton.hidden = false;
+          applyButton.onclick = async () => {
+            applyButton.disabled = true;
+            runButton.disabled = true;
+            try {
+              const result = await engine.evaluateWireNetwork(updatedNetwork);
+              if (!dialog.open || results.parentElement !== out) return;
+              this.selection = null;
+              this.renderedEditorKey = "";
+              this.loadBundle(result.bundle, true, result.solveMs);
+              dialog.close();
+              this.toast("ok", "Network Updated", "Applied the command’s returned network.");
+            } catch (err) {
+              clearActions();
+              showError(err);
+            } finally {
+              applyButton.disabled = false;
+              runButton.disabled = false;
+            }
+          };
+        }
+        actions.hidden = downloadButton.hidden && applyButton.hidden;
+      } catch (err) {
+        showError(err);
+      } finally {
+        runButton.disabled = false;
+      }
+    };
+    byId<HTMLElement>("command-title").textContent = COMMAND_TITLES[command];
+    clearActions();
+    const hasInputs = form.childElementCount > 0;
+    if (hasInputs) {
+      form.append(runButton);
+      form.addEventListener("submit", (event) => {
+        event.preventDefault();
+        void run();
+      });
+    }
+    out.replaceChildren(...(hasInputs ? [form, results] : [results]));
+    if (!dialog.open) dialog.showModal();
+    if (!hasInputs || command === "solveModal" || command === "renderIsometricSvg") void run();
+  }
+
+  /** Water hammer: pick a valve to close or a pump to trip, then run the MOC transient. */
+  private openSurgeDialog(): void {
+    const network = this.bundle.network;
+    const dialog = byId<HTMLDialogElement>("command-dialog");
+    const out = byId<HTMLElement>("command-result");
+    byId<HTMLElement>("command-title").textContent = "Water Hammer (Method of Characteristics)";
+    byId<HTMLElement>("command-actions").hidden = true;
+    const edgeName = (id: number) => network.edges.find((e) => e.id === id)?.name ?? `Edge ${id}`;
+    const nodeName = (id: number) => network.nodes.find((n) => n.id === id)?.name ?? `Node ${id}`;
+    const events = network.edges.flatMap((e) =>
+      e.kind.kind === "valve" && e.kind.open !== false
+        ? [{ value: `valve:${e.id}`, label: `Close valve ${edgeName(e.id)}` }]
+        : e.kind.kind === "pump"
+          ? [{ value: `pump:${e.id}`, label: `Trip pump ${edgeName(e.id)}` }]
+          : [],
+    );
+    // Surge tanks and air valves go on plain junctions (no valve or pump attached).
+    const lumped = new Set(
+      network.edges.flatMap((e) => (e.kind.kind === "valve" || e.kind.kind === "pump" ? [e.from, e.to] : [])),
+    );
+    const junctions = network.nodes.filter((n) => n.hydraulic.kind === "junction" && !lumped.has(n.id));
+    const protections = junctions.flatMap((n) => [
+      { value: `air:${n.id}`, label: `Air valve at ${nodeName(n.id)}` },
+      { value: `sized:${n.id}`, label: `Air valve with orifices at ${nodeName(n.id)}` },
+      { value: `tank:${n.id}`, label: `Surge tank at ${nodeName(n.id)}` },
+      { value: `vessel:${n.id}`, label: `Air vessel at ${nodeName(n.id)}` },
+    ]);
+    out.replaceChildren();
+    if (!events.length) {
+      out.innerHTML = `<p class="empty-hint">The network has no open valve or pump to start a transient.</p>`;
+      if (!dialog.open) dialog.showModal();
+      return;
+    }
+    const form = document.createElement("form");
+    form.className = "surge-form";
+    form.innerHTML = `
+      <label class="field"><span>Event</span><select id="surge-event">${events
+        .map((e) => `<option value="${e.value}">${escapeHtml(e.label)}</option>`)
+        .join("")}</select></label>
+      <label class="field"><span>Closure time (s)</span><input type="number" id="surge-tc" min="0" step="any" value="2" /></label>
+      <label class="field"><span>Pump WR² (kg·m²)</span><input type="number" id="surge-wr2" min="0" step="any" placeholder="zero inertia" title="Rotating inertia of pump, coupling and motor. Empty: the head drops to zero at once (worst downsurge)." /></label>
+      <label class="field"><span>Pump speed (rpm)</span><input type="number" id="surge-rpm" min="1" step="any" value="1480" title="Rated speed, used with the inertia." /></label>
+      <label class="field"><span>Protection</span><select id="surge-protect"><option value="">None</option>${protections
+        .map((p) => `<option value="${p.value}">${escapeHtml(p.label)}</option>`)
+        .join("")}</select></label>
+      <label class="field"><span>Tank area (m²)</span><input type="number" id="surge-tank-area" min="0.001" step="any" value="1" title="Free-surface area of the open surge tank." /></label>
+      <label class="field"><span>Gas volume (m³)</span><input type="number" id="surge-gas" min="0.001" step="any" value="1" title="Air vessel gas volume at the steady state (p·V^1.2 = constant)." /></label>
+      <label class="field"><span>Air in / out (mm)</span><span class="field-pair"><input type="number" id="surge-air-in" min="0.1" step="any" value="50" title="Inflow orifice diameter of the air valve." /><input type="number" id="surge-air-out" min="0.1" step="any" value="5" title="Outflow orifice diameter: small cushions the column's return (anti-slam)." /></span></label>
+      <label class="field"><span>Orifice area (m²)</span><input type="number" id="surge-orifice" min="0" step="any" placeholder="none" title="Throttling orifice between the line and the tank or vessel (loss K = 2.6 on the orifice velocity head). Empty: no throttling." /></label>
+      <label class="field"><span>Pipe stress DLF</span><input type="number" id="surge-dlf" min="0" step="any" value="2" title="Dynamic load factor on the peak leg forces for the B31.3 occasional check; 0 skips the check." /></label>
+      <label class="field field-check"><input type="checkbox" id="surge-dlf-modal" /><span>DLF per leg from the piping modes</span></label>
+      <button type="submit" class="btn btn-primary">Run</button>`;
+    const results = document.createElement("div");
+    results.className = "surge-results";
+    out.append(form, results);
+    const select = form.querySelector<HTMLSelectElement>("#surge-event")!;
+    const tcInput = form.querySelector<HTMLInputElement>("#surge-tc")!;
+    const dlfInput = form.querySelector<HTMLInputElement>("#surge-dlf")!;
+    const wr2Input = form.querySelector<HTMLInputElement>("#surge-wr2")!;
+    const rpmInput = form.querySelector<HTMLInputElement>("#surge-rpm")!;
+    const modalInput = form.querySelector<HTMLInputElement>("#surge-dlf-modal")!;
+    modalInput.title =
+      "Compute each leg's load factor from its force history: peak response of a 3 % damped oscillator at each of the first 20 natural frequencies of the piping, never below 1.";
+    const protectSelect = form.querySelector<HTMLSelectElement>("#surge-protect")!;
+    const areaInput = form.querySelector<HTMLInputElement>("#surge-tank-area")!;
+    const gasInput = form.querySelector<HTMLInputElement>("#surge-gas")!;
+    const orificeInput = form.querySelector<HTMLInputElement>("#surge-orifice")!;
+    const airInInput = form.querySelector<HTMLInputElement>("#surge-air-in")!;
+    const airOutInput = form.querySelector<HTMLInputElement>("#surge-air-out")!;
+    const syncTc = () => {
+      tcInput.disabled = select.value.startsWith("pump:");
+      wr2Input.disabled = !select.value.startsWith("pump:");
+      rpmInput.disabled = wr2Input.disabled;
+      dlfInput.disabled = modalInput.checked;
+      areaInput.disabled = !protectSelect.value.startsWith("tank:");
+      gasInput.disabled = !protectSelect.value.startsWith("vessel:");
+      airInInput.disabled = !protectSelect.value.startsWith("sized:");
+      airOutInput.disabled = airInInput.disabled;
+      orificeInput.disabled = !(protectSelect.value.startsWith("tank:") || protectSelect.value.startsWith("vessel:"));
+    };
+    select.addEventListener("change", syncTc);
+    protectSelect.addEventListener("change", syncTc);
+    modalInput.addEventListener("change", syncTc);
+    syncTc();
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const [kind, id] = select.value.split(":");
+      const edgeId = Number(id);
+      const closureTimeS = Math.max(0, Number(tcInput.value) || 0);
+      const event: SurgeEventInput =
+        kind === "valve"
+          ? { kind: "valveClosure", edgeId, closureTimeS }
+          : Number(wr2Input.value) > 0 && Number(rpmInput.value) > 0
+            ? { kind: "pumpTrip", edgeId, inertia: { inertiaKgM2: Number(wr2Input.value), speedRpm: Number(rpmInput.value) } }
+            : { kind: "pumpTrip", edgeId };
+      const dlf = Number(dlfInput.value);
+      const [protKind, protId] = protectSelect.value.split(":");
+      const options: Record<string, unknown> = {};
+      if (protKind === "air") options.airValves = [Number(protId)];
+      if (protKind === "sized") {
+        options.sizedAirValves = [
+          {
+            nodeId: Number(protId),
+            inflowDiameterM: Math.max(1e-4, Number(airInInput.value) || 50) / 1000,
+            outflowDiameterM: Math.max(1e-4, Number(airOutInput.value) || 5) / 1000,
+          },
+        ];
+      }
+      const orifice = Number(orificeInput.value);
+      const throttle = orificeInput.value !== "" && orifice > 0 ? { orificeAreaM2: orifice } : {};
+      if (protKind === "tank") {
+        options.surgeTanks = [{ nodeId: Number(protId), areaM2: Math.max(1e-3, Number(areaInput.value) || 1), ...throttle }];
+      }
+      if (protKind === "vessel") {
+        options.airVessels = [{ nodeId: Number(protId), gasVolumeM3: Math.max(1e-3, Number(gasInput.value) || 1), ...throttle }];
+      }
+      results.innerHTML = `<p class="empty-hint">Running transient…</p>`;
+      engine
+        .analyzeSurge(
+          network,
+          event,
+          options,
+          modalInput.checked ? { computeDlf: true } : dlf > 0 ? { dynamicLoadFactor: dlf } : undefined,
+        )
+        .then((data) => renderSurge(results, data, nodeName))
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          results.innerHTML = `<p class="issue-row fail">${escapeHtml(message)}</p>`;
+        });
+    });
+    if (!dialog.open) dialog.showModal();
+    form.requestSubmit();
+  }
+
+  private openPipelineDialog(): void {
+    const network = this.bundle.network;
+    const dialog = byId<HTMLDialogElement>("command-dialog");
+    const out = byId<HTMLElement>("command-result");
+    byId<HTMLElement>("command-title").textContent = "Pipeline Code Check";
+    byId<HTMLElement>("command-actions").hidden = true;
+    out.replaceChildren();
+    const form = document.createElement("form");
+    form.className = "surge-form";
+    form.innerHTML = `
+      <label class="field"><span>Code</span><select id="pl-code">
+        <option value="B31.4">ASME B31.4 (liquids)</option>
+        <option value="B31.8">ASME B31.8 (gas)</option></select></label>
+      <label class="field"><span>Location class</span><select id="pl-class">
+        <option value="class1Div1">Class 1 Div 1 (F 0.80)</option>
+        <option value="class1Div2">Class 1 Div 2 (F 0.72)</option>
+        <option value="class2">Class 2 (F 0.60)</option>
+        <option value="class3">Class 3 (F 0.50)</option>
+        <option value="class4">Class 4 (F 0.40)</option></select></label>
+      <label class="field"><span>Axial restraint</span><select id="pl-restraint">
+        <option value="unrestrained">Unrestrained (above ground)</option>
+        <option value="restrained">Restrained (buried / rigid)</option></select></label>
+      <label class="field"><span>Weld joint factor E</span><input type="number" id="pl-e" min="0.1" max="1" step="0.05" value="1" /></label>
+      <label class="field"><span>Occasional lateral (g)</span><input type="number" id="pl-occ" min="0" step="any" value="0" title="Uniform horizontal acceleration for wind/earthquake occasional cases (+X and +Y run separately); 0 skips them." /></label>
+      <button type="submit" class="btn btn-primary">Run</button>`;
+    const results = document.createElement("div");
+    results.className = "surge-results";
+    out.append(form, results);
+    const code = form.querySelector<HTMLSelectElement>("#pl-code")!;
+    const cls = form.querySelector<HTMLSelectElement>("#pl-class")!;
+    const syncClass = () => {
+      cls.disabled = code.value !== "B31.8";
+    };
+    code.addEventListener("change", syncClass);
+    syncClass();
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      const pipeline: Record<string, unknown> = {
+        code: code.value,
+        restraint: form.querySelector<HTMLSelectElement>("#pl-restraint")!.value,
+        weldJointFactor: Number(form.querySelector<HTMLInputElement>("#pl-e")!.value) || 1,
+      };
+      if (code.value === "B31.8") pipeline.locationClass = cls.value;
+      const g = Number(form.querySelector<HTMLInputElement>("#pl-occ")!.value) || 0;
+      const occasional =
+        g > 0
+          ? [
+              { name: `Lateral +X ${g} g`, accelerationG: [g, 0, 0] },
+              { name: `Lateral +Y ${g} g`, accelerationG: [0, g, 0] },
+            ]
+          : [];
+      results.innerHTML = `<p class="empty-hint">Running…</p>`;
+      engine
+        .checkPipelineCode(network, pipeline, occasional)
+        .then((data) => renderPipelineCode(results, data))
+        .catch((err: unknown) => {
+          const message = err instanceof Error ? err.message : String(err);
+          results.innerHTML = `<p class="issue-row fail">${escapeHtml(message)}</p>`;
+        });
+    });
+    if (!dialog.open) dialog.showModal();
+    form.requestSubmit();
+  }
 
   private async loadMcpCatalog(): Promise<void> {
     const countEl = byId<HTMLElement>("mcp-tool-count");
     const listEl = byId<HTMLElement>("mcp-tools-list");
     try {
       const manifest = await engine.describeTools();
-      this.mcpTools = manifest.tools;
       this.mcpLoaded = true;
       countEl.textContent = `${manifest.tools.length} tools · ${manifest.protocol}`;
+      byId<HTMLButtonElement>("btn-open-mcp").title = `MCP catalog · ${manifest.tools.length} tools · Live JSON console`;
       listEl.innerHTML = manifest.tools
         .map(
           (t) => `
@@ -859,13 +1296,12 @@ class PipingWorkbenchApp {
         btn.addEventListener("click", () => {
           listEl.querySelectorAll(".mcp-tool-btn").forEach((b) => b.classList.remove("active"));
           btn.classList.add("active");
-          const name = btn.dataset.tool;
-          if (!name) return;
-          byId<HTMLTextAreaElement>("mcp-input").value = JSON.stringify(
-            this.buildMcpTemplate(name),
-            null,
-            2,
-          );
+          const tool = manifest.tools.find((item) => item.name === btn.dataset.tool);
+          if (!tool) return;
+          byId<HTMLTextAreaElement>("mcp-input").value = JSON.stringify(this.buildMcpTemplate(tool), null, 2);
+          const schema = byId<HTMLDetailsElement>("mcp-schema");
+          schema.hidden = !tool.inputSchema;
+          byId<HTMLElement>("mcp-schema-output").textContent = JSON.stringify(tool.inputSchema, null, 2) ?? "";
         });
       });
     } catch {
@@ -874,46 +1310,72 @@ class PipingWorkbenchApp {
     }
   }
 
-  private buildMcpTemplate(toolName: string): Record<string, unknown> {
-    switch (toolName) {
-      case "describeTools":
-        return { command: "describeTools" };
-      case "loadExample":
-        return { command: "loadExample", name: "pump-to-vessel" };
-      case "validate":
-      case "solveHydraulics":
-      case "solveStress":
-      case "solveCoupled":
-      case "optimizeDiameters":
-      case "placeSupports":
-      case "generateReport":
-      case "solveHydrotest":
-        return { command: toolName, network: this.bundle.network };
-      case "sizeExpansionLoop": {
-        const edgeId = this.bundle.network.edges.find((e) => e.kind.kind === "pipe")?.id ?? 1;
-        return { command: "sizeExpansionLoop", network: this.bundle.network, edgeId, side: [0, 1, 0] };
+  private buildMcpTemplate(tool: McpToolDefinition): Record<string, unknown> {
+    const command = tool.name;
+    const network = this.bundle.network;
+    const required = tool.inputSchema?.required;
+    const base = Array.isArray(required) && required.includes("network")
+      ? { command, network: toWasmNetwork(network) }
+      : { command };
+    if (Object.hasOwn(COMMAND_TITLES, command)) {
+      try {
+        const read = commandInputs(command as NetworkCommand, network, document.createElement("form"));
+        const payload = networkCommandPayload(network, read());
+        if (command === "evaluateExpansionJoints") return { ...payload, displacements: [], forces: [] };
+        return payload;
+      } catch {
+        // A model with no suitable pipe can still use the catalog and inspect the schema.
+        return base;
       }
+    }
+    switch (command) {
+      case "loadExample":
+        return { ...base, name: "pump-to-vessel" };
+      case "importPcf":
+      case "importCii":
+        return { ...base, content: "" };
+      case "analyzeSurge": {
+        const valve = network.edges.find((edge) => edge.kind.kind === "valve" && edge.kind.open !== false);
+        const pump = network.edges.find((edge) => edge.kind.kind === "pump");
+        return { ...base, event: valve || !pump
+          ? { kind: "valveClosure", edgeId: valve?.id ?? 0, closureTimeS: 2 }
+          : { kind: "pumpTrip", edgeId: pump.id } };
+      }
+      case "checkPipelineCode":
+        return { ...base, pipeline: { code: "B31.4", restraint: "unrestrained", weldJointFactor: 1 } };
       case "solveOccasional":
         return {
-          command: "solveOccasional",
-          network: this.bundle.network,
+          ...base,
           conditionIndex: 0,
           loadCase: { name: "Seismic 0.3g +X", accelerationG: [0.3, 0, 0], kFactor: 1.33 },
         };
+      case "checkApi610":
+        return { ...base, shaftAxis: [1, 0, 0], pumpCenter: [0, 0, 0],
+          suction: { name: "Suction", dn: 150, axis: [1, 0, 0], at: [-0.4, 0, 0],
+            load: { fx: 0, fy: 0, fz: 0, mx: 0, my: 0, mz: 0 } } };
+      case "sizeSpringHanger":
+        return { ...base, hotLoadKn: 5, thermalTravelM: 0.01, maxVariability: 0.25 };
       case "routePipe3d":
         return {
-          command: "routePipe3d",
+          ...base,
           request: {
             start: [0, 0, 1.5],
             end: [16, 4, 2.5],
-            obstacles: this.bundle.network.obstacles,
+            obstacles: network.obstacles,
             options: { dn: 150, schedule: "40", preferredElevationZ: 5.0, minClearanceM: 0.2 },
           },
         };
-      default: {
-        const meta = this.mcpTools.find((t) => t.name === toolName);
-        return { command: meta?.name ?? toolName };
-      }
+      case "routeManifold3d":
+        return { ...base, request: {
+          name: "Two-source manifold",
+          sources: [
+            { id: "A", position: [0, -3, 1.5], flowM3S: 0.02, reservoirHeadM: 40 },
+            { id: "B", position: [0, 3, 1.5], flowM3S: 0.02, reservoirHeadM: 40 },
+          ],
+          destination: { name: "Vessel", position: [18, 0, 2.5] },
+        } };
+      default:
+        return base;
     }
   }
 
@@ -921,10 +1383,10 @@ class PipingWorkbenchApp {
     const area = byId<HTMLTextAreaElement>("mcp-input");
     try {
       const parsed = JSON.parse(area.value) as Record<string, unknown>;
-      parsed.network = this.bundle.network;
+      parsed.network = toWasmNetwork(this.bundle.network);
       area.value = JSON.stringify(parsed, null, 2);
     } catch {
-      area.value = JSON.stringify({ command: "solveCoupled", network: this.bundle.network }, null, 2);
+      area.value = JSON.stringify({ command: "solveCoupled", network: toWasmNetwork(this.bundle.network) }, null, 2);
     }
   }
 
@@ -944,11 +1406,10 @@ class PipingWorkbenchApp {
       const dataObj =
         res.data && typeof res.data === "object" ? (res.data as Record<string, unknown>) : null;
       if (dataObj) {
-        if (dataObj.network && typeof dataObj.network === "object") {
-          this.mcpReturnedNetwork = normalizeBundle({ network: dataObj.network }).network;
-          applyBtn.hidden = false;
-        } else if (Array.isArray(dataObj.nodes) && Array.isArray(dataObj.edges)) {
-          this.mcpReturnedNetwork = normalizeBundle({ network: dataObj }).network;
+        const nested = dataObj.result as Record<string, unknown> | undefined;
+        const network = dataObj.network ?? dataObj.updatedNetwork ?? nested?.network;
+        if (network || (Array.isArray(dataObj.nodes) && Array.isArray(dataObj.edges))) {
+          this.mcpReturnedNetwork = normalizeBundle({ network: network ?? dataObj }).network;
           applyBtn.hidden = false;
         }
       }
@@ -978,16 +1439,17 @@ class PipingWorkbenchApp {
     this.viewer.setSelection(this.selection);
     this.viewer.setBundle(bundle, preserveCamera);
 
-    this.renderKpiStrip();
+    const issues = collectIssues(bundle);
+    this.renderKpiStrip(issues);
     this.renderLegend();
-    this.renderCertificates();
-    this.renderIssues();
+    this.renderCertificates(issues);
+    this.renderIssues(issues);
     this.renderSelectionOverview();
     this.renderStressTables();
     this.renderHydraulicsTables();
     this.renderQuickSelectAndAddForm();
     this.renderSelectedEditor(preserveCamera);
-    this.renderReportAndJson();
+    this.renderReport();
     this.syncTableSelection();
   }
 
@@ -1003,18 +1465,29 @@ class PipingWorkbenchApp {
     if (document.activeElement !== iEl) iEl.value = String(net.installTemperatureC);
   }
 
-  private renderKpiStrip(): void {
+  private renderVerdict(issues: Issue[]): string {
+    const failures = issues.filter((issue) => issue.severity === "fail");
+    const warnings = issues.filter((issue) => issue.severity === "warn").length;
+    const passed = failures.length === 0;
+    const reason = passed
+      ? warnings ? `${warnings} warning${warnings === 1 ? "" : "s"}` : ""
+      : issueReason(failures[0]);
+    const more = failures.length > 1 ? ` (+${failures.length - 1} more)` : "";
+    return `<span class="verdict-line">
+      <strong class="verdict-badge ${passed ? "pass" : "fail"}">${passed ? "PASS" : "FAIL"}</strong>
+      ${reason ? `<span class="verdict-reason" title="${escapeHtml(reason + more)}">· ${escapeHtml(reason + more)}</span>` : ""}
+    </span>`;
+  }
+
+  private renderKpiStrip(issues: Issue[]): void {
     const ev = this.bundle.evaluation;
     const ratioPct = (ev.stress.maxRatio * 100).toFixed(1);
     const ratioCol = stressRatioColor(ev.stress.maxRatio);
 
     byId<HTMLElement>("kpi-strip").innerHTML = `
-      <span class="kpi-badge ${ev.overallPass ? "pass" : "fail"}">${ev.overallPass ? "PASS" : "FAIL"}</span>
-      <span class="kpi-sep"></span>
+      ${this.renderVerdict(issues)}
       <span class="kpi-item"><span class="kpi-label">B31.3</span><span class="kpi-val" style="color:${ratioCol}">${ratioPct}%</span></span>
-      <span class="kpi-sep"></span>
       <span class="kpi-item"><span class="kpi-val">${ev.maxVelocityMS.toFixed(2)} m/s</span></span>
-      <span class="kpi-sep"></span>
       <span class="kpi-item"><span class="kpi-val">${fmtUsd(ev.estimatedCostUsd)}</span></span>
     `;
   }
@@ -1071,11 +1544,9 @@ class PipingWorkbenchApp {
     `;
   }
 
-  private renderCertificates(): void {
+  private renderCertificates(issues: Issue[]): void {
     const { network, evaluation } = this.bundle;
-    const verdict = byId<HTMLElement>("overall-verdict");
-    verdict.textContent = evaluation.overallPass ? "PASS" : "FAIL";
-    verdict.className = `verdict-badge ${evaluation.overallPass ? "pass" : "fail"}`;
+    byId<HTMLElement>("overall-verdict").innerHTML = this.renderVerdict(issues);
 
     const hc = evaluation.hydraulics.certificate;
     const sc = evaluation.stress.certificate;
@@ -1095,7 +1566,9 @@ class PipingWorkbenchApp {
           : `${clr.minClearanceM.toFixed(2)} m`;
 
     const certText = sc.certified
-      ? `Cert ≤ ${fmtSci(sc.absDispBoundM ?? 0)} m`
+      ? sc.maxRatioUpperBound !== undefined
+        ? `Cert ratio ≤ ${(sc.maxRatioUpperBound * 100).toFixed(4)}%`
+        : `Cert ≤ ${fmtSci(sc.absDispBoundM ?? 0)} m`
       : evaluation.stress.usedNonlinearContact
         ? "Nonlinear friction"
         : "Uncertified";
@@ -1131,7 +1604,6 @@ class PipingWorkbenchApp {
       <div class="cert-tile">
         <div class="cert-tile-head">
           <span class="cert-tile-title">Est. Cost</span>
-          <span class="cert-dot ok"></span>
         </div>
         <div class="cert-tile-main">${fmtUsd(evaluation.estimatedCostUsd)}</div>
         <div class="cert-tile-sub">${totalLen.toFixed(1)} m · ${network.edges.length} segs · ${network.nodes.length} nodes</div>
@@ -1156,24 +1628,42 @@ class PipingWorkbenchApp {
     return sum;
   }
 
-  private renderIssues(): void {
-    const ev = this.bundle.evaluation;
-    const fails = ev.violations.map((m) => ({ kind: "fail", text: m }));
-    const warns = [
-      ...ev.hydraulics.warnings,
-      ...ev.stress.warnings,
-      ...(this.bundle.importWarnings ?? []),
-    ].map((m) => ({ kind: "warn", text: m }));
-    const all = [...fails, ...warns];
-
+  private renderIssues(issues: Issue[]): void {
     const card = byId<HTMLElement>("issues-card");
-    card.hidden = all.length === 0;
-    if (all.length === 0) return;
+    const list = byId<HTMLElement>("issues-list");
+    const openSections = new Map([...list.querySelectorAll("details")].map((section) => [section.dataset.severity, section.open]));
+    list.replaceChildren();
+    card.hidden = issues.length === 0;
+    byId<HTMLElement>("issues-count").textContent = String(issues.length);
 
-    byId<HTMLElement>("issues-count").textContent = `${all.length}`;
-    byId<HTMLElement>("issues-list").innerHTML = all
-      .map((item) => `<div class="issue-row ${item.kind}">${escapeHtml(item.text)}</div>`)
-      .join("");
+    for (const [severity, label] of [["fail", "Fail"], ["warn", "Warning"], ["info", "Info"]] as const) {
+      const group = issues.filter((issue) => issue.severity === severity);
+      if (!group.length) continue;
+      const section = document.createElement("details");
+      section.className = `issue-group ${severity}`;
+      section.dataset.severity = severity;
+      section.open = openSections.get(severity) ?? severity !== "info";
+      const summary = document.createElement("summary");
+      summary.textContent = `${label} (${group.length})`;
+      section.append(summary);
+      for (const issue of group) {
+        const target = issueTarget(issue, this.bundle.network);
+        const row = target ? document.createElement("button") : document.createElement("div");
+        row.className = `issue-row ${severity}`;
+        row.textContent = issue.message;
+        if (row instanceof HTMLButtonElement && target) {
+          row.type = "button";
+          row.title = `${issue.source} · Focus ${target.kind} ${target.id}`;
+          row.addEventListener("click", () => {
+            this.handleSelect(target);
+            if (target.kind === "node") this.viewer.focusNode(target.id);
+            else if (target.kind === "edge") this.viewer.focusEdge(target.id);
+          });
+        } else row.title = issue.source;
+        section.append(row);
+      }
+      list.append(section);
+    }
   }
 
   private renderSelectionOverview(): void {
@@ -1266,7 +1756,7 @@ class PipingWorkbenchApp {
             <td class="num">${el.saMpa.toFixed(0)}</td>
             <td class="num">${el.flexibilityFactorK.toFixed(2)}</td>
             <td class="num" style="color:${col};font-weight:650">${(el.governingRatio * 100).toFixed(1)}%</td>
-            <td class="center"><span class="status-dot-sm ${el.pass ? "ok" : "fail"}"></span></td>
+            <td class="center"><span class="table-status ${el.pass ? "ok" : "fail"}" role="img" aria-label="${el.pass ? "Pass" : "Fail"}">${el.pass ? "✓" : "✗"}</span></td>
           </tr>`;
       })
       .join("");
@@ -1790,12 +2280,9 @@ class PipingWorkbenchApp {
     this.toast("ok", "Obstacle Added", `Added ${name} and re-checked 3D clearance.`);
   }
 
-  private renderReportAndJson(): void {
+  private renderReport(): void {
     const md = this.bundle.report ?? "# No report available";
     byId<HTMLElement>("report-preview").innerHTML = renderMarkdownLite(md);
-    const net = this.bundle.network;
-    byId<HTMLElement>("json-summary-text").textContent =
-      `${net.nodes.length} nodes · ${net.edges.length} edges · ${net.obstacles.length} obstacles`;
   }
 
   private handleSelect(target: SelectionTarget): void {

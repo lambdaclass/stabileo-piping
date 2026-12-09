@@ -4,6 +4,8 @@ import {
   normalizeBundle,
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   type CoupledConstraints,
+  type EdgeKind,
+  type HydraulicNodeKind,
   type HydrotestResult,
   type McpToolManifest,
   type OccasionalStressResult,
@@ -11,6 +13,7 @@ import {
   type PipingNetwork,
   type RouteBuildRequest,
   type RouteResult,
+  type SupportKind,
   type Vec3,
 } from "./types.ts";
 
@@ -56,6 +59,10 @@ function unwrapEnvelope(rawJson: string): unknown {
     const msg = err instanceof Error ? err.message : String(err);
     throw new Error(`Invalid JSON from WASM solver: ${msg}`);
   }
+  return unwrapResponse(parsed);
+}
+
+function unwrapResponse(parsed: unknown): unknown {
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const env = parsed as WasmEnvelope;
     if (env.status === "ok") {
@@ -72,6 +79,138 @@ function unwrapEnvelope(rawJson: string): unknown {
 
 function mergeConstraints(partial?: Partial<CoupledConstraints>): CoupledConstraints {
   return { ...DEFAULT_CONSTRAINTS, ...(partial ?? {}) };
+}
+
+// The variant fields in these tagged Rust enums use snake_case on the wire.
+function wasmHydraulic(hydraulic: HydraulicNodeKind) {
+  switch (hydraulic.kind) {
+    case "junction": return { kind: hydraulic.kind, demand_m3_s: hydraulic.demandM3S };
+    case "reservoir": return { kind: hydraulic.kind, total_head_m: hydraulic.totalHeadM };
+    case "tank": return { kind: hydraulic.kind, level_m: hydraulic.levelM, diameter_m: hydraulic.diameterM };
+  }
+}
+
+function wasmSupport(support: SupportKind) {
+  switch (support.kind) {
+    case "guide":
+    case "lineStop":
+      return { kind: support.kind, clearance_m: support.clearanceM ?? 0, friction: support.friction ?? 0 };
+    case "spring":
+      return { kind: support.kind, rate_kn_m: support.rateKnM };
+    case "flexible":
+      return { kind: support.kind, k_trans_kn_m: support.kTransKnM, k_rot_knm_rad: support.kRotKnmRad };
+    case "rest":
+      return { kind: support.kind, friction: support.friction ?? 0 };
+    default:
+      return support;
+  }
+}
+
+function wasmEdge(edge: EdgeKind) {
+  switch (edge.kind) {
+    case "pipe": {
+      const { roughnessM, minorLossK, bendRadiusM, insulationThicknessM, insulationDensityKgM3, ...rest } = edge;
+      return {
+        ...rest,
+        roughness_m: roughnessM,
+        minor_loss_k: minorLossK,
+        bend_radius_m: bendRadiusM,
+        insulation_thickness_m: insulationThicknessM,
+        insulation_density_kg_m3: insulationDensityKgM3,
+      };
+    }
+    case "valve": {
+      const { minorLossK, massKg, ...rest } = edge;
+      return { ...rest, minor_loss_k: minorLossK, mass_kg: massKg };
+    }
+    default:
+      return edge;
+  }
+}
+
+export function toWasmNetwork(network: PipingNetwork) {
+  return {
+    ...network,
+    nodes: network.nodes.map((node) => ({
+      ...node,
+      hydraulic: wasmHydraulic(node.hydraulic),
+      support: wasmSupport(node.support),
+    })),
+    edges: network.edges.map((edge) => ({ ...edge, kind: wasmEdge(edge.kind) })),
+  };
+}
+
+export interface SupportChange {
+  nodeId: number;
+  from: { kind: string };
+  to: { kind: string };
+  phase: "repair" | "prune";
+  costDeltaUsd: number;
+}
+
+export interface OptimizeSupportsResult {
+  bundle: PipingBundle;
+  changes: SupportChange[];
+  initialSupportCostUsd: number;
+  finalSupportCostUsd: number;
+  evaluations: number;
+  solveMs: number;
+}
+
+export interface ExactSupportsResult {
+  bundle: PipingBundle;
+  supported: number[];
+  candidates: number[];
+  supportCostUsd: number;
+  optimal: boolean;
+  nodesExplored: number;
+  predictedMaxSlRatio: number;
+  notes: string[];
+  solveMs: number;
+}
+
+export type SurgeEventInput =
+  | { kind: "valveClosure"; edgeId: number; closureTimeS: number; exponent?: number; startTimeS?: number }
+  | {
+      kind: "pumpTrip";
+      edgeId: number;
+      startTimeS?: number;
+      inertia?: { inertiaKgM2: number; speedRpm: number; efficiency?: number; shutoffTorqueRatio?: number };
+    };
+
+export type CommandRequest =
+  | { command: "generateBom" | "exportPcf" | "auditStress" }
+  | { command: "renderIsometricSvg"; includeStressRatios: boolean }
+  | { command: "solveModal"; options: { numModes: number } }
+  | { command: "solveWindAsce7"; spec: { speedMS: number; exposure: string; direction: string } }
+  | { command: "solveSeismicAsce7"; spec: { sds: number; roofHeightM: number }; directionXy: [number, number] }
+  | { command: "solveSlugOccasional"; spec: { velocity: { mode: "uniform"; velocity_m_s: number }; dlf: number } }
+  | { command: "solveResponseSpectrum"; spectrum: {
+      points?: { periodS: number; saG: number }[]; direction: Vec3; combinationRule: string;
+    } }
+  | { command: "solveThermal"; options: { ambientTemperatureC: number; windSpeedMS: number; maxTouchTemperatureC: number } }
+  | { command: "checkFlangeLeakage"; flangeClass: string; materialGroup: "group1_1"; temperatureC: number;
+      designPressurePa: number; gasketDiameterM: number; axialForceKn: number; bendingMomentKnm: number }
+  | { command: "checkBranchTee"; spec: { nodeId: number; type: string };
+      run: { od: number; wall: number }; branch: { od: number; wall: number } }
+  | { command: "designSpringHangers"; hangerNodes: number[]; maxVariability: number }
+  | { command: "relievePumpNozzles"; maxRests: number }
+  | { command: "analyzeMultiphase"; path: number[]; inletPressurePa: number;
+      rates: { kind: "mass"; liquidKgS: number; gasKgS: number };
+      fluid: Record<string, unknown>; options: { model: string } }
+  | { command: "sizeExpansionLoop"; edgeId: number; side: Vec3 }
+  | { command: "evaluateExpansionJoints"; specs: {
+      id: number; nodeI: number; nodeJ: number; kind: string; effectiveAreaM2: number;
+      kAxialKnM: number; kLateralKnM: number; kAngularKnmRad: number;
+    }[] };
+
+export type NetworkCommand = CommandRequest["command"];
+
+export function networkCommandPayload(network: PipingNetwork, request: CommandRequest): Record<string, unknown> {
+  const { command } = request;
+  return command === "checkFlangeLeakage" || command === "checkBranchTee"
+    ? request
+    : { ...request, network: toWasmNetwork(network) };
 }
 
 export class PipingEngine {
@@ -131,6 +270,13 @@ export class PipingEngine {
     network: PipingNetwork,
     constraints?: Partial<CoupledConstraints>,
   ): Promise<TimedBundleResult> {
+    return this.evaluateWireNetwork(toWasmNetwork(network), constraints);
+  }
+
+  public async evaluateWireNetwork(
+    network: unknown,
+    constraints?: Partial<CoupledConstraints>,
+  ): Promise<TimedBundleResult> {
     this.assertWasm("Live network evaluation");
     const t0 = performance.now();
     const netJson = JSON.stringify(network);
@@ -181,7 +327,7 @@ export class PipingEngine {
     const cons = mergeConstraints(constraints);
     const cmd = JSON.stringify({
       command: "optimizeDiameters",
-      network,
+      network: toWasmNetwork(network),
       constraints: cons,
     });
     const raw = unwrapEnvelope(wasmApi.execute_command_json(cmd));
@@ -189,7 +335,7 @@ export class PipingEngine {
     const optBundle = normalizeBundle(raw);
     // Refresh full bundle + Markdown report from the optimized network
     const evalRaw = unwrapEnvelope(
-      wasmApi.evaluate_network_json(JSON.stringify(optBundle.network), JSON.stringify(cons)),
+      wasmApi.evaluate_network_json(JSON.stringify(toWasmNetwork(optBundle.network)), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
     this.lastSolveMs = performance.now() - t0;
@@ -210,7 +356,7 @@ export class PipingEngine {
     const t0 = performance.now();
     const cmd = JSON.stringify({
       command: "placeSupports",
-      network,
+      network: toWasmNetwork(network),
     });
     const raw = unwrapEnvelope(wasmApi.execute_command_json(cmd));
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
@@ -225,6 +371,68 @@ export class PipingEngine {
     return { bundle, addedSupports, solveMs: this.lastSolveMs };
   }
 
+  /** Support layout local search: repair failures, then prune supports that cost money. */
+  public async optimizeSupports(
+    network: PipingNetwork,
+    constraints?: Partial<CoupledConstraints>,
+  ): Promise<OptimizeSupportsResult> {
+    this.assertWasm("Support optimization");
+    const t0 = performance.now();
+    const cons = mergeConstraints(constraints);
+    const cmd = JSON.stringify({
+      command: "optimizeSupports",
+      network: toWasmNetwork(network),
+      constraints: cons,
+    });
+    const raw = unwrapEnvelope(wasmApi.execute_command_json(cmd));
+    const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const num = (key: string) => (typeof rec[key] === "number" ? (rec[key] as number) : 0);
+    const changes = Array.isArray(rec.changes) ? (rec.changes as SupportChange[]) : [];
+    const evalRaw = unwrapEnvelope(
+      wasmApi.evaluate_network_json(JSON.stringify(rec.network), JSON.stringify(cons)),
+    );
+    const bundle = normalizeBundle(evalRaw);
+    this.lastSolveMs = performance.now() - t0;
+    return {
+      bundle,
+      changes,
+      initialSupportCostUsd: num("initialSupportCostUsd"),
+      finalSupportCostUsd: num("finalSupportCostUsd"),
+      evaluations: num("evaluations"),
+      solveMs: this.lastSolveMs,
+    };
+  }
+
+  /** Proven-optimal rests for the linear sustained case (mixed-integer SOCP). */
+  public async optimizeSupportsExact(
+    network: PipingNetwork,
+    constraints?: Partial<CoupledConstraints>,
+  ): Promise<ExactSupportsResult> {
+    this.assertWasm("Exact support optimization");
+    const t0 = performance.now();
+    const cons = mergeConstraints(constraints);
+    const cmd = JSON.stringify({ command: "optimizeSupportsExact", network: toWasmNetwork(network), constraints: cons });
+    const raw = unwrapEnvelope(wasmApi.execute_command_json(cmd));
+    const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+    const ids = (key: string) => (Array.isArray(rec[key]) ? (rec[key] as number[]) : []);
+    const evalRaw = unwrapEnvelope(
+      wasmApi.evaluate_network_json(JSON.stringify(rec.network), JSON.stringify(cons)),
+    );
+    const bundle = normalizeBundle(evalRaw);
+    this.lastSolveMs = performance.now() - t0;
+    return {
+      bundle,
+      supported: ids("supported"),
+      candidates: ids("candidates"),
+      supportCostUsd: typeof rec.supportCostUsd === "number" ? rec.supportCostUsd : 0,
+      optimal: rec.optimal === true,
+      nodesExplored: typeof rec.nodesExplored === "number" ? rec.nodesExplored : 0,
+      predictedMaxSlRatio: typeof rec.predictedMaxSlRatio === "number" ? rec.predictedMaxSlRatio : 0,
+      notes: Array.isArray(rec.notes) ? (rec.notes as string[]) : [],
+      solveMs: this.lastSolveMs,
+    };
+  }
+
   public async sizeExpansionLoop(
     network: PipingNetwork,
     edgeId: number,
@@ -236,7 +444,7 @@ export class PipingEngine {
     const cons = mergeConstraints(constraints);
     const cmd = JSON.stringify({
       command: "sizeExpansionLoop",
-      network,
+      network: toWasmNetwork(network),
       edgeId,
       side,
       constraints: cons,
@@ -245,7 +453,7 @@ export class PipingEngine {
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const loopBundle = normalizeBundle(raw);
     const evalRaw = unwrapEnvelope(
-      wasmApi.evaluate_network_json(JSON.stringify(loopBundle.network), JSON.stringify(cons)),
+      wasmApi.evaluate_network_json(JSON.stringify(toWasmNetwork(loopBundle.network)), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
     this.lastSolveMs = performance.now() - t0;
@@ -289,7 +497,7 @@ export class PipingEngine {
     const t0 = performance.now();
     const cmd = JSON.stringify({
       command: "solveOccasional",
-      network,
+      network: toWasmNetwork(network),
       conditionIndex: 0,
       loadCase: {
         name: caseName,
@@ -326,7 +534,7 @@ export class PipingEngine {
     const t0 = performance.now();
     const payload: Record<string, unknown> = {
       command: "solveHydrotest",
-      network,
+      network: toWasmNetwork(network),
     };
     if (typeof testPressurePa === "number" && Number.isFinite(testPressurePa)) {
       payload.testPressurePa = testPressurePa;
@@ -356,6 +564,38 @@ export class PipingEngine {
       },
       solveMs,
     };
+  }
+
+  public async runNetworkCommand(network: PipingNetwork, request: CommandRequest): Promise<unknown> {
+    return this.runCommand(networkCommandPayload(network, request));
+  }
+
+  /** Water hammer transient (method of characteristics) from the steady hydraulic state. */
+  public async analyzeSurge(
+    network: PipingNetwork,
+    event: SurgeEventInput,
+    options: Record<string, unknown> = {},
+    stress?: { dynamicLoadFactor?: number; conditionIndex?: number; computeDlf?: boolean; damping?: number; modes?: number },
+  ): Promise<unknown> {
+    return this.runCommand({ command: "analyzeSurge", network: toWasmNetwork(network), event, options, stress });
+  }
+
+  public async checkPipelineCode(
+    network: PipingNetwork,
+    pipeline: Record<string, unknown>,
+    occasional: Record<string, unknown>[] = [],
+  ): Promise<unknown> {
+    return this.runCommand({
+      command: "checkPipelineCode",
+      network: toWasmNetwork(network),
+      pipeline,
+      ...(occasional.length ? { occasional } : {}),
+    });
+  }
+
+  private async runCommand(payload: object): Promise<unknown> {
+    const result = await this.executeRawCommand(JSON.stringify(payload));
+    return unwrapResponse(result.raw);
   }
 
   public async describeTools(): Promise<McpToolManifest> {

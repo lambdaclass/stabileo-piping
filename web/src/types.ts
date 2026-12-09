@@ -219,6 +219,8 @@ export interface LinearFemCertificate {
   linearCertified: boolean;
   absDispBoundM?: number;
   relDispBound?: number;
+  /** Certified upper bound on the governing B31.3 ratio (solver round-off only). */
+  maxRatioUpperBound?: number;
   note?: string;
   residualNorm?: number;
   coercivityAlpha?: number;
@@ -241,12 +243,21 @@ export interface StressResult {
   reactions: SupportReactionResult[];
   certificate: LinearFemCertificate;
   warnings: string[];
+  pumpChecks?: { label: string; annexF?: number; ratio?: number; passed?: boolean; edgeId?: number }[];
 }
 
 export interface ClearanceReport {
   collisionCount: number;
   minClearanceM: number;
   collidingEdges: [number, string][];
+}
+
+export interface Issue {
+  severity: "fail" | "warn" | "info";
+  source: string;
+  message: string;
+  nodeId?: number | null;
+  edgeId?: number | null;
 }
 
 export interface EvaluationResult {
@@ -260,6 +271,7 @@ export interface EvaluationResult {
   minPressurePa: number;
   estimatedCostUsd: number;
   violations: string[];
+  issues?: Issue[];
 }
 
 export interface PipingBundle {
@@ -883,6 +895,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     "relativeErrorBound",
     "relative_error_bound",
   ]);
+  const maxRatioUpperBound = pickOptNum(femCertRaw, [
+    "maxRatioUpperBound",
+    "max_ratio_upper_bound",
+  ]);
   const residualNorm = pickOptNum(femCertRaw, ["residualNorm", "residual_norm", "maxResidual"]);
   const coercivityAlpha = pickOptNum(femCertRaw, ["coercivityAlpha", "coercivity_alpha", "alpha"]);
   const certNote =
@@ -914,6 +930,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       linearCertified,
       absDispBoundM,
       relDispBound,
+      maxRatioUpperBound,
       note: certNote,
       residualNorm,
       coercivityAlpha,
@@ -926,6 +943,18 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       reason: certNote,
     },
     warnings: asStrArray(stressRaw.warnings),
+    pumpChecks: Array.isArray(stressRaw.pumpChecks ?? stressRaw.pump_checks)
+      ? ((stressRaw.pumpChecks ?? stressRaw.pump_checks) as unknown[]).map((entry) => {
+          const check = asRec(entry);
+          return {
+            label: asStr(check.label ?? check.name, "Pump"),
+            annexF: pickOptNum(check, ["annexF", "annex_f"]),
+            ratio: pickOptNum(check, ["ratio"]),
+            passed: pickBool(check, ["passed", "pass", "ok"], true),
+            edgeId: pickOptNum(check, ["edgeId", "edge_id"]),
+          };
+        })
+      : undefined,
   };
 
   // Clearance
@@ -962,6 +991,20 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   );
   const estimatedCostUsd = pickNum(evalRaw, ["estimatedCostUsd", "estimated_cost_usd"], 0);
   const violations = asStrArray(evalRaw.violations);
+  const issues = Array.isArray(evalRaw.issues)
+    ? evalRaw.issues.flatMap((entry): Issue[] => {
+        const { severity, source, message, nodeId, edgeId } = asRec(entry);
+        if ((severity !== "fail" && severity !== "warn" && severity !== "info") ||
+            typeof message !== "string" || !message.trim()) return [];
+        return [{
+          severity,
+          source: asStr(source, "Evaluation"),
+          message,
+          nodeId: asOptNum(nodeId) ?? null,
+          edgeId: asOptNum(edgeId) ?? null,
+        }];
+      })
+    : undefined;
 
   const defaultFeasible =
     hydraulics.converged &&
@@ -991,6 +1034,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       minPressurePa: Number.isFinite(minPressurePa) ? minPressurePa : 0,
       estimatedCostUsd,
       violations,
+      issues,
     },
     ...(report !== undefined ? { report } : {}),
     ...(importFormat !== undefined ? { importFormat } : {}),

@@ -307,7 +307,18 @@ interface ElbowSpec {
 interface LabelEntry {
   anchor: THREE.Vector3;
   el: HTMLDivElement;
-  nodeId?: number;
+  key: string;
+  priority: number;
+  showByDefault: boolean;
+  width: number;
+  height: number;
+}
+
+interface LabelRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
 }
 
 interface ObstacleVisual {
@@ -361,6 +372,8 @@ export class PipingViewer3D {
   private readonly labelsOverlay: HTMLDivElement;
   private labelEntries: LabelEntry[] = [];
   private showLabels = true;
+  private labelsDirty = true;
+  private nextLabelLayout = 0;
 
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
@@ -381,7 +394,7 @@ export class PipingViewer3D {
 
   // Scene bounds
   private boundsCenter = new THREE.Vector3(0, 0, 0);
-  private boundsRadius = 10;
+  private readonly modelBounds = new THREE.Box3();
   private boundsDiag = 20;
   private boundsMinZ = 0;
   private boundsSpanXY = 20;
@@ -396,6 +409,7 @@ export class PipingViewer3D {
   private isPointerDragging = false;
   private hoveredKey: string | null = null;
   private cameraAnim: CameraAnimation | null = null;
+  private framingPreset: CameraPreset | null = null;
 
   private resizeObserver: ResizeObserver;
   private rafId = 0;
@@ -408,6 +422,7 @@ export class PipingViewer3D {
   private readonly onPointerLeaveBound: () => void;
   private readonly onContextMenuBound: (ev: MouseEvent) => void;
   private readonly onControlsStartBound: () => void;
+  private readonly onControlsChangeBound: () => void;
 
   // Reusable scratch objects for animation loop (zero per-frame GC)
   private readonly projVec = new THREE.Vector3();
@@ -515,6 +530,10 @@ export class PipingViewer3D {
     this.onContextMenuBound = (ev) => ev.preventDefault();
     this.onControlsStartBound = () => {
       this.cameraAnim = null;
+      this.framingPreset = null;
+    };
+    this.onControlsChangeBound = () => {
+      this.labelsDirty = true;
     };
 
     canvas.addEventListener("pointerdown", this.onPointerDownBound);
@@ -523,6 +542,7 @@ export class PipingViewer3D {
     canvas.addEventListener("pointerleave", this.onPointerLeaveBound);
     canvas.addEventListener("contextmenu", this.onContextMenuBound);
     this.controls.addEventListener("start", this.onControlsStartBound);
+    this.controls.addEventListener("change", this.onControlsChangeBound);
 
     this.resizeObserver = new ResizeObserver(() => this.resize());
     this.resizeObserver.observe(stage);
@@ -536,6 +556,9 @@ export class PipingViewer3D {
     this.headRange = this.computeHeadRange(bundle);
     this.computeBounds(bundle);
     this.rebuildScene();
+    this.modelBounds.setFromObject(this.modelGroup);
+    this.hoveredKey = null;
+    this.hideTooltip();
 
     if (!preserveCamera) {
       this.applyCameraPreset("iso", false);
@@ -554,12 +577,13 @@ export class PipingViewer3D {
   public setSelection(target: SelectionTarget): void {
     this.selection = target;
     this.applySelectionHighlight();
-    this.updateLabelSelectionStyle();
+    this.labelsDirty = true;
   }
 
   public setShowLabels(show: boolean): void {
     this.showLabels = show;
     this.labelsOverlay.style.display = show ? "block" : "none";
+    this.labelsDirty = true;
   }
 
   public setViewPreset(preset: CameraPreset): void {
@@ -568,6 +592,24 @@ export class PipingViewer3D {
 
   public resetView(): void {
     this.applyCameraPreset("iso", true);
+  }
+
+  public focusNode(id: number): void {
+    const node = this.lookup?.nodes.get(id);
+    if (node) this.focusPoints([vec3ToThree(node.position)], this.boundsDiag * 0.08);
+  }
+
+  public focusEdge(id: number): void {
+    const edge = this.lookup?.edges.get(id);
+    if (!edge) return;
+    const from = this.lookup?.nodes.get(edge.from);
+    const to = this.lookup?.nodes.get(edge.to);
+    if (from && to) {
+      this.focusPoints(
+        [vec3ToThree(from.position), vec3ToThree(to.position)],
+        Math.max(this.visualPipeRadius(edge.kind.dn) * 3, this.boundsDiag * 0.04),
+      );
+    }
   }
 
   public getHeadRange(): [number, number] {
@@ -585,6 +627,8 @@ export class PipingViewer3D {
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
+    this.labelsDirty = true;
+    if (this.bundle && this.framingPreset) this.applyCameraPreset(this.framingPreset, false);
   }
 
   public dispose(): void {
@@ -601,6 +645,7 @@ export class PipingViewer3D {
     canvas.removeEventListener("pointerleave", this.onPointerLeaveBound);
     canvas.removeEventListener("contextmenu", this.onContextMenuBound);
     this.controls.removeEventListener("start", this.onControlsStartBound);
+    this.controls.removeEventListener("change", this.onControlsChangeBound);
 
     this.controls.dispose();
     disposeObjectTree(this.gridGroup);
@@ -727,7 +772,6 @@ export class PipingViewer3D {
 
     if (box.isEmpty()) {
       this.boundsCenter.set(0, 0, 0);
-      this.boundsRadius = 10;
       this.boundsDiag = 20;
       this.boundsMinZ = 0;
       this.boundsSpanXY = 20;
@@ -739,7 +783,6 @@ export class PipingViewer3D {
     box.getCenter(this.boundsCenter);
 
     this.boundsDiag = Math.max(size.length(), 2.0);
-    this.boundsRadius = Math.max(this.boundsDiag * 0.5, 1.0);
     // Snap to plant grade z=0 for near-ground industrial skids; otherwise hug terrain elevation
     this.boundsMinZ = box.min.z >= 0 && box.min.z <= 12 ? 0 : Math.floor(box.min.z);
     this.boundsSpanXY = Math.max(size.x, size.y, 6.0);
@@ -766,18 +809,43 @@ export class PipingViewer3D {
     this.controls.maxDistance = Math.max(this.boundsDiag * 12, 600);
   }
 
-  private computeFitDistance(): number {
+  private computeFitDistance(box: THREE.Box3, target: THREE.Vector3, dir: THREE.Vector3): number {
     const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
-    const vTan = Math.tan(halfFovRad);
-    const hTan = vTan * Math.max(this.camera.aspect, 0.25);
-    const minTan = Math.min(vTan, hTan);
-    return (this.boundsRadius / minTan) * 1.18;
+    const vTan = Math.tan(halfFovRad) * 0.83;
+    const hTan = vTan * this.camera.aspect;
+    const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
+    const up = new THREE.Vector3().crossVectors(dir, right);
+    const corner = new THREE.Vector3();
+    let distance = this.controls.minDistance;
+    for (const x of [box.min.x, box.max.x]) {
+      for (const y of [box.min.y, box.max.y]) {
+        for (const z of [box.min.z, box.max.z]) {
+          corner.set(x, y, z).sub(target);
+          const depth = corner.dot(dir);
+          distance = Math.max(distance,
+            depth + Math.abs(corner.dot(right)) / hTan,
+            depth + Math.abs(corner.dot(up)) / vTan,
+            depth + this.camera.near * 2,
+          );
+        }
+      }
+    }
+    return distance;
+  }
+
+  private currentViewDirection(): THREE.Vector3 {
+    const dir = this.camera.position.clone().sub(this.controls.target);
+    return dir.lengthSq() > 1e-6 ? dir.normalize() : new THREE.Vector3(0.72, -0.82, 0.56).normalize();
+  }
+
+  private focusPoints(points: THREE.Vector3[], padding: number): void {
+    this.framingPreset = null;
+    this.frameBounds(new THREE.Box3().setFromPoints(points).expandByScalar(padding), this.currentViewDirection(), true);
   }
 
   private applyCameraPreset(preset: CameraPreset, animate: boolean): void {
     this.updateCameraClipAndLimits();
-    const dist = this.computeFitDistance();
-    const target = this.boundsCenter.clone();
+    this.framingPreset = preset;
     let dir: THREE.Vector3;
 
     switch (preset) {
@@ -790,21 +858,24 @@ export class PipingViewer3D {
       case "right":
         dir = new THREE.Vector3(1, 0, 0);
         break;
-      case "fit": {
-        const currentDir = this.camera.position.clone().sub(this.controls.target);
-        dir =
-          currentDir.lengthSq() > 1e-6
-            ? currentDir.normalize()
-            : new THREE.Vector3(0.72, -0.82, 0.56).normalize();
+      case "fit":
+        dir = this.currentViewDirection();
         break;
-      }
       case "iso":
       default:
         dir = new THREE.Vector3(0.72, -0.82, 0.56).normalize();
         break;
     }
 
-    const desiredPos = target.clone().addScaledVector(dir, dist);
+    const bounds = this.modelBounds.isEmpty()
+      ? new THREE.Box3().setFromCenterAndSize(this.boundsCenter, new THREE.Vector3(12, 12, 12))
+      : this.modelBounds;
+    this.frameBounds(bounds, dir, animate);
+  }
+
+  private frameBounds(bounds: THREE.Box3, dir: THREE.Vector3, animate: boolean): void {
+    const target = bounds.getCenter(new THREE.Vector3());
+    const desiredPos = target.clone().addScaledVector(dir, this.computeFitDistance(bounds, target, dir));
 
     if (!animate) {
       this.cameraAnim = null;
@@ -812,6 +883,7 @@ export class PipingViewer3D {
       this.controls.target.copy(target);
       this.camera.lookAt(target);
       this.controls.update();
+      this.labelsDirty = true;
       return;
     }
 
@@ -2078,121 +2150,86 @@ export class PipingViewer3D {
     this.clearLabels();
     if (!this.lookup) return;
 
-    const showAllNodes = nodes.length <= 30;
-    const pumpAdjacentNodes = new Set<number>();
-    for (const e of edges) {
-      if (e.kind.kind === "pump" || e.kind.kind === "valve") {
-        pumpAdjacentNodes.add(e.from);
-        pumpAdjacentNodes.add(e.to);
-      }
-    }
-
-    const maxLabels = 44;
-    let count = 0;
+    const adjacentToEquipment = new Set(edges
+      .filter((edge) => edge.kind.kind !== "pipe")
+      .flatMap((edge) => [edge.from, edge.to]));
 
     for (const node of nodes) {
-      const isKey =
-        showAllNodes ||
-        Boolean(node.name && node.name.trim().length > 0) ||
-        node.hydraulic.kind !== "junction" ||
-        node.support.kind !== "free" ||
-        pumpAdjacentNodes.has(node.id);
-      if (!isKey) continue;
-      if (count >= maxLabels) break;
-
-      const elbow = elbowByNode.get(node.id);
-      const pos = (elbow ? elbow.midpoint : vec3ToThree(node.position)).clone();
-      pos.z += this.visualPipeRadius(150) * 1.45;
-
-      const el = this.createLabelPill(node.name?.trim() || `N${node.id}`);
-      this.labelsOverlay.appendChild(el);
-      this.labelEntries.push({ anchor: pos, el, nodeId: node.id });
-      count++;
+      const priority = node.hydraulic.kind !== "junction" ? 3 : node.support.kind !== "free" ? 2 : 0;
+      const showByDefault = nodes.length <= 30 || priority > 0 || !!node.name?.trim() || adjacentToEquipment.has(node.id);
+      const anchor = (elbowByNode.get(node.id)?.midpoint ?? vec3ToThree(node.position)).clone();
+      anchor.z += this.visualPipeRadius(150) * 1.45;
+      this.addLabel(node.name?.trim() || `N${node.id}`, `node:${node.id}`, anchor, priority, showByDefault);
     }
 
-    // Add concise pump labels
     for (const edge of edges) {
       if (edge.kind.kind !== "pump") continue;
       const a = this.lookup.nodes.get(edge.from);
       const b = this.lookup.nodes.get(edge.to);
       if (!a || !b) continue;
-      const mid = vec3ToThree(a.position).lerp(vec3ToThree(b.position), 0.5);
-      mid.z += this.visualPipeRadius(edge.kind.dn) * 2.8;
-      const el = this.createLabelPill(edge.name?.trim() || `Pump #${edge.id}`, true);
-      this.labelsOverlay.appendChild(el);
-      this.labelEntries.push({ anchor: mid, el });
+      const anchor = vec3ToThree(a.position).lerp(vec3ToThree(b.position), 0.5);
+      anchor.z += this.visualPipeRadius(edge.kind.dn) * 2.8;
+      this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, `edge:${edge.id}`, anchor, 3, true);
     }
-
-    this.labelsOverlay.style.display = this.showLabels ? "block" : "none";
-    this.updateLabelSelectionStyle();
+    this.labelsDirty = true;
   }
 
-  private createLabelPill(text: string, accent = false): HTMLDivElement {
+  private addLabel(text: string, key: string, anchor: THREE.Vector3, priority: number, showByDefault: boolean): void {
     const el = document.createElement("div");
+    el.className = priority === 3 ? "viewer-label equipment" : "viewer-label";
     el.textContent = text;
-    Object.assign(el.style, {
-      position: "absolute",
-      top: "0",
-      left: "0",
-      whiteSpace: "nowrap",
-      fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace',
-      fontSize: "10px",
-      fontWeight: "600",
-      lineHeight: "1.2",
-      padding: "1.5px 5px",
-      borderRadius: "4px",
-      color: accent ? "#1d4ed8" : "#15202b",
-      background: "rgba(255, 255, 255, 0.82)",
-      border: accent
-        ? "1px solid rgba(37, 99, 235, 0.38)"
-        : "1px solid rgba(15, 23, 42, 0.14)",
-      boxShadow: "0 1px 3px rgba(15, 23, 42, 0.08)",
-      willChange: "transform",
-      display: "none",
-    });
-    return el;
-  }
-
-  private updateLabelSelectionStyle(): void {
-    const selNodeId = this.selection?.kind === "node" ? this.selection.id : null;
-    for (const entry of this.labelEntries) {
-      if (entry.nodeId === undefined) continue;
-      const selected = entry.nodeId === selNodeId;
-      entry.el.style.border = selected
-        ? "1px solid #f59e0b"
-        : "1px solid rgba(15, 23, 42, 0.14)";
-      entry.el.style.background = selected
-        ? "rgba(254, 243, 199, 0.96)"
-        : "rgba(255, 255, 255, 0.82)";
-    }
+    el.title = text;
+    this.labelsOverlay.appendChild(el);
+    this.labelEntries.push({ anchor, el, key, priority, showByDefault, width: 0, height: 0 });
   }
 
   private updateLabelsProjection(): void {
-    if (!this.showLabels || this.labelEntries.length === 0) return;
-    const halfW = this.viewWidth * 0.5;
-    const halfH = this.viewHeight * 0.5;
+    if (!this.showLabels || !this.labelEntries.length) return;
+    const selectedKey = targetKey(this.selection);
+    const interactionRank = (entry: LabelEntry) => entry.key === selectedKey ? 2 : entry.key === this.hoveredKey ? 1 : 0;
+    const priority = (entry: LabelEntry) => Math.max(entry.priority, interactionRank(entry) > 0 ? 1 : 0);
+    const ordered = [...this.labelEntries].sort((a, b) => priority(b) - priority(a) || interactionRank(b) - interactionRank(a));
+    const placed: LabelRect[] = [];
+    const halfW = this.viewWidth / 2;
+    const halfH = this.viewHeight / 2;
+    const margin = 4;
 
-    for (const entry of this.labelEntries) {
+    for (const entry of ordered) {
+      const highlighted = interactionRank(entry) > 0;
       this.projVec.copy(entry.anchor).project(this.camera);
-      if (
-        this.projVec.z < -1 ||
-        this.projVec.z > 1 ||
-        this.projVec.x < -1.08 ||
-        this.projVec.x > 1.08 ||
-        this.projVec.y < -1.08 ||
-        this.projVec.y > 1.08
-      ) {
-        if (entry.el.style.display !== "none") {
-          entry.el.style.display = "none";
+      const { x, y, z } = this.projVec;
+      const onScreen = Math.abs(x) <= 1 && Math.abs(y) <= 1 && Math.abs(z) <= 1;
+      let placement: LabelRect | undefined;
+      if (onScreen && (entry.showByDefault || highlighted)) {
+        entry.width ||= entry.el.offsetWidth;
+        entry.height ||= entry.el.offsetHeight;
+        const sx = (x + 1) * halfW;
+        const sy = (1 - y) * halfH;
+        const { width, height } = entry;
+        const xCenter = sx - width / 2;
+        const yCenter = sy - height / 2;
+        const candidates = [[xCenter, sy - height - 6]];
+        if (highlighted || entry.priority === 3) {
+          candidates.push([xCenter, sy + 8], [sx + 10, yCenter], [sx - width - 10, yCenter]);
         }
-        continue;
+        if (highlighted) {
+          candidates.push([xCenter, sy - 2 * height - 12], [xCenter, sy + height + 14]);
+        }
+        for (const [left, top] of candidates) {
+          if (left < margin || left + width > this.viewWidth - margin ||
+              top < margin || top + height > this.viewHeight - margin) continue;
+          const intersects = placed.some((rect) =>
+            left < rect.x + rect.width + margin && left + width + margin > rect.x &&
+            top < rect.y + rect.height + margin && top + height + margin > rect.y);
+          if (intersects) continue;
+          placement = { x: left, y: top, width, height };
+          placed.push(placement);
+          break;
+        }
       }
-      const x = this.projVec.x * halfW + halfW;
-      const y = -this.projVec.y * halfH + halfH;
-      if (entry.el.style.display !== "block") {
-        entry.el.style.display = "block";
-      }
-      entry.el.style.transform = `translate3d(${x.toFixed(1)}px, ${y.toFixed(1)}px, 0) translate(-50%, -135%)`;
+      entry.el.style.visibility = placement ? "visible" : "hidden";
+      entry.el.classList.toggle("highlighted", highlighted);
+      if (placement) entry.el.style.transform = `translate3d(${placement.x.toFixed(1)}px, ${placement.y.toFixed(1)}px, 0)`;
     }
   }
 
@@ -2330,7 +2367,7 @@ export class PipingViewer3D {
       );
       if (dist > 4) {
         this.isPointerDragging = true;
-        this.hideTooltip();
+        this.handlePointerLeave();
       }
       return;
     }
@@ -2339,16 +2376,13 @@ export class PipingViewer3D {
     const key = targetKey(hit);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
 
-    if (!hit) {
-      if (this.hoveredKey !== null) {
-        this.hoveredKey = null;
-        this.hideTooltip();
-      }
-      return;
+    if (this.hoveredKey !== key) {
+      this.hoveredKey = key;
+      this.labelsDirty = true;
     }
 
-    this.hoveredKey = key;
-    this.showTargetTooltip(ev, hit);
+    if (hit) this.showTargetTooltip(ev, hit);
+    else this.hideTooltip();
   }
 
   private handlePointerUp(ev: PointerEvent): void {
@@ -2366,6 +2400,7 @@ export class PipingViewer3D {
   }
 
   private handlePointerLeave(): void {
+    if (this.hoveredKey !== null) this.labelsDirty = true;
     this.hoveredKey = null;
     this.hideTooltip();
     this.renderer.domElement.style.cursor = "grab";
@@ -2483,8 +2518,10 @@ export class PipingViewer3D {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(() => this.animate());
 
+    const now = performance.now();
     if (this.cameraAnim) {
-      const elapsed = performance.now() - this.cameraAnim.startTime;
+      this.labelsDirty = true;
+      const elapsed = now - this.cameraAnim.startTime;
       const t = Math.min(1, elapsed / this.cameraAnim.durationMs);
       // Cubic ease-out
       const ease = 1 - Math.pow(1 - t, 3);
@@ -2502,6 +2539,10 @@ export class PipingViewer3D {
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.renderAxisGizmo();
-    this.updateLabelsProjection();
+    if (this.labelsDirty && now >= this.nextLabelLayout) {
+      this.updateLabelsProjection();
+      this.labelsDirty = false;
+      this.nextLabelLayout = now + 40;
+    }
   }
 }

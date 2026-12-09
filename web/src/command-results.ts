@@ -1,0 +1,877 @@
+import type { NetworkCommand } from "./engine.ts";
+
+export const COMMAND_TITLES: Record<NetworkCommand, string> = {
+  renderIsometricSvg: "Isometric SVG",
+  generateBom: "Bill of Materials",
+  exportPcf: "Export PCF",
+  solveModal: "Modal Analysis",
+  solveResponseSpectrum: "Response Spectrum",
+  solveSeismicAsce7: "ASCE 7 Seismic",
+  solveWindAsce7: "ASCE 7 Wind",
+  solveSlugOccasional: "Liquid Slug Impact",
+  solveThermal: "Thermal Analysis",
+  auditStress: "Stress Audit",
+  checkFlangeLeakage: "Flange Leakage",
+  evaluateExpansionJoints: "Expansion Joints",
+  checkBranchTee: "Branch Tee Factors",
+  designSpringHangers: "Design Spring Hangers",
+  relievePumpNozzles: "Relieve Pump Nozzles",
+  sizeExpansionLoop: "Size Expansion Loop",
+  analyzeMultiphase: "Two-Phase Flow (Beggs & Brill)",
+};
+
+export interface CommandDownload {
+  label: string;
+  extension: string;
+  mime: string;
+  text: string;
+}
+
+interface ResultActions {
+  download?: CommandDownload;
+  updatedNetwork?: unknown;
+}
+
+type RecordData = Record<string, unknown>;
+
+function record(data: unknown): RecordData {
+  return data && typeof data === "object" && !Array.isArray(data) ? data as RecordData : {};
+}
+
+function field(data: RecordData, key: string): unknown {
+  const snakeCase = key.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  return data[key] ?? data[snakeCase];
+}
+
+function rows(data: unknown): RecordData[] {
+  return Array.isArray(data) ? data.map(record) : [];
+}
+
+function contentText(data: unknown, key: string): string {
+  const text = typeof data === "string" ? data : field(record(data), key);
+  if (typeof text !== "string" || !text.trim()) throw new Error(`Solver response is missing ${key.toUpperCase()} content.`);
+  return text;
+}
+
+function cell(value: unknown, decimals = 2, scale = 1): string {
+  if (typeof value === "string" && value !== "") return value;
+  if (typeof value === "number" && Number.isFinite(value)) return (value * scale).toFixed(decimals);
+  return "—";
+}
+
+function setText(parent: HTMLElement, tag: string, text: string, className?: string): HTMLElement {
+  const element = document.createElement(tag);
+  element.textContent = text;
+  if (className) element.className = className;
+  parent.append(element);
+  return element;
+}
+
+function resultTable(out: HTMLElement, headers: string[], data: string[][], numeric: number[]): void {
+  if (!data.length) {
+    setText(out, "p", "No rows returned by the solver.", "empty-hint");
+    return;
+  }
+  const wrap = document.createElement("div");
+  wrap.className = "table-wrap tall";
+  const table = document.createElement("table");
+  table.className = "data-table";
+  const header = table.createTHead().insertRow();
+  for (const [index, text] of headers.entries()) {
+    const th = setText(header, "th", text, numeric.includes(index) ? "num" : undefined);
+    th.setAttribute("scope", "col");
+  }
+  const body = table.createTBody();
+  for (const values of data) {
+    const row = body.insertRow();
+    for (const [index, text] of values.entries()) setText(row, "td", text, numeric.includes(index) ? "num" : undefined);
+  }
+  wrap.append(table);
+  out.append(wrap);
+}
+
+function verdict(value: unknown): string {
+  return value === true ? "Pass" : value === false ? "Fail" : "Unevaluated";
+}
+
+function resultSummary(out: HTMLElement, status: string, text: string): void {
+  const summary = document.createElement("div");
+  summary.className = "audit-summary";
+  setText(summary, "strong", status, `verdict-badge ${status === "Pass" ? "pass" : status === "Fail" ? "fail" : "incomplete"}`);
+  setText(summary, "p", text);
+  out.append(summary);
+}
+
+function renderWarnings(out: HTMLElement, warnings: unknown): void {
+  if (!Array.isArray(warnings)) return;
+  for (const warning of warnings) {
+    if (typeof warning === "string") setText(out, "p", warning, "issue-row warn");
+  }
+}
+
+function renderMultiphase(out: HTMLElement, data: RecordData): void {
+  const inputs = rows(data.inputSegments);
+  const path = Array.isArray(data.path) ? (data.path as number[]) : [];
+  labeledValues(out, [
+    ["Pressure drop (bar)", cell(field(data, "pressureDropPa"), 3, 1e-5)],
+    ["Outlet pressure (bar a)", cell(field(data, "outletPressurePa"), 3, 1e-5)],
+  ]);
+  const warned = new Set<string>();
+  resultTable(
+    out,
+    ["Edge", "L (m)", "Angle (°)", "Pattern", "Holdup", "ρm (kg/m³)", "f", "Elev (kPa/m)", "Fric (kPa/m)", "Outlet (bar a)"],
+    rows(data.segments).map((seg, i) => {
+      const inlet = record(field(seg, "inlet"));
+      const grad = record(field(seg, "meanGradient"));
+      for (const w of Array.isArray(field(seg, "warnings")) ? (field(seg, "warnings") as unknown[]) : []) warned.add(String(w));
+      return [
+        path[i] !== undefined ? String(path[i]) : String(i + 1),
+        cell(field(inputs[i] ?? {}, "lengthM"), 2),
+        cell(Number(field(inputs[i] ?? {}, "inclinationRad")) * 180 / Math.PI, 1),
+        String(field(inlet, "flowPattern") ?? "—"),
+        cell(field(inlet, "liquidHoldup"), 3),
+        cell(field(inlet, "mixtureDensityKgM3"), 1),
+        cell(field(inlet, "frictionFactor"), 4),
+        cell(field(grad, "elevationPaM"), 3, 1e-3),
+        cell(field(grad, "frictionPaM"), 3, 1e-3),
+        cell(field(record(field(seg, "outlet")), "pressurePa"), 3, 1e-5),
+      ];
+    }),
+    [1, 2, 4, 5, 6, 7, 8, 9],
+  );
+  const labels: Record<string, string> = {
+    diameterOutsideBeggsBrillData: "Diameter outside the 1–1.5 in. Beggs & Brill test data (extrapolated).",
+    pressureOutsideBeggsBrillData: "Pressure outside the 35–95 psia test range (extrapolated).",
+    liquidRateOutsideBeggsBrillData: "Liquid rate above the 30 US gal/min of the tests (extrapolated).",
+  };
+  for (const w of warned) setText(out, "p", labels[w] ?? w, "issue-row warn");
+}
+
+function labeledValues(out: HTMLElement, values: [label: string, value: string][]): void {
+  const grid = document.createElement("div");
+  grid.className = "kv-grid";
+  for (const [label, value] of values) {
+    if (value === "—") continue;
+    const item = document.createElement("div");
+    item.className = "kv-item";
+    setText(item, "span", label);
+    setText(item, "strong", value);
+    grid.append(item);
+  }
+  out.append(grid);
+}
+
+function spacedLabel(value: unknown): string {
+  const label = cell(value).replace(/([a-z])([A-Z])/g, "$1 $2");
+  return label[0].toUpperCase() + label.slice(1);
+}
+
+function renderBom(out: HTMLElement, data: RecordData): void {
+  const bom = record(data.bom);
+  const totals = [
+    ["totalPipeLengthM", "m pipe"],
+    ["totalSteelMassKg", "kg steel"],
+    ["totalInsulationMassKg", "kg insulation"],
+  ].flatMap(([key, unit]) => {
+    const value = field(bom, key);
+    return typeof value === "number" ? [`${cell(value)} ${unit}`] : [];
+  });
+  if (totals.length) setText(out, "p", totals.join(" · "), "result-summary");
+
+  const mass = (row: RecordData) => cell(field(row, "totalMassKg"));
+  const schedule = (row: RecordData) => cell(row.schedule);
+  const material = (row: RecordData) => cell(field(row, "materialName"));
+  const fittingSize = (row: RecordData) => {
+    const primary = cell(field(row, "primaryDn"), 0);
+    const secondary = cell(field(row, "secondaryDn"), 0);
+    return secondary === "—" || secondary === primary ? primary : `${primary} / ${secondary}`;
+  };
+  const dataRows = [
+    ...rows(field(bom, "pipeItems")).map((row) => [
+      "Pipe", "Straight run", cell(row.dn, 0), schedule(row), material(row), cell(field(row, "totalLengthM")), "m", mass(row),
+    ]),
+    ...rows(bom.fittings).map((row) => [
+      "Fitting", cell(row.description), fittingSize(row),
+      schedule(row), material(row), cell(row.count, 0), "ea", mass(row),
+    ]),
+    ...rows(field(bom, "valvesAndPumps")).map((row) => [
+      "Equipment", spacedLabel(row.kind), cell(row.dn, 0), schedule(row), "—", cell(row.count, 0), "ea", mass(row),
+    ]),
+    ...rows(bom.supports).map((row) => [
+      "Support", spacedLabel(row.category), "—", "—", "—", cell(row.count, 0), "ea", "—",
+    ]),
+    ...rows(bom.insulation).map((row) => [
+      "Insulation", `${cell(field(row, "thicknessMm"), 0)} mm · ${cell(field(row, "densityKgM3"), 0)} kg/m³`,
+      "—", "—", "—", cell(field(row, "totalLengthM")), "m", mass(row),
+    ]),
+  ];
+  resultTable(out, ["Section", "Item", "DN", "Schedule", "Material", "Quantity", "Unit", "Mass (kg)"], dataRows, [2, 5, 7]);
+}
+
+function renderModalAnalysis(out: HTMLElement, result: RecordData): void {
+  const axes = ["X", "Y", "Z"];
+  const cumulative = axes.map((axis) => {
+    const value = field(result, `cumulativeMassRatio${axis}`);
+    return [`Cumulative effective mass ${axis} (%)`, cell(value, 2, 100)] as [string, string];
+  });
+  labeledValues(out, [
+    ["Fundamental frequency (Hz)", cell(field(result, "fundamentalFrequencyHz"), 3)],
+    ["Total participating mass (kg)", cell(field(result, "totalMassKg"))],
+    ...cumulative,
+  ]);
+  const dataRows = rows(result.modes).map((row) => [
+    cell(field(row, "modeNumber"), 0),
+    cell(field(row, "frequencyHz"), 3),
+    cell(field(row, "periodS"), 4),
+    ...axes.map((axis) => cell(field(row, `massRatio${axis}`), 2, 100)),
+    ...axes.map((axis) => cell(field(row, `participation${axis}`), 3)),
+  ]);
+  resultTable(out, ["Mode", "Frequency (Hz)", "Period (s)", "Mass X (%)", "Mass Y (%)", "Mass Z (%)", "Γ X", "Γ Y", "Γ Z"], dataRows, [0, 1, 2, 3, 4, 5, 6, 7, 8]);
+  renderWarnings(out, result.warnings);
+}
+
+function renderAudit(out: HTMLElement, data: RecordData): void {
+  const audit = record(data.audit);
+  resultSummary(out, spacedLabel(audit.verdict), cell(audit.summary));
+  const failures: string[] = [];
+  const review: string[] = [];
+  for (const issue of rows(audit.issues)) {
+    if (typeof issue.message !== "string") continue;
+    const group = issue.kind === "pressureThicknessFailed" || issue.kind === "api610Failed" ? failures : review;
+    group.push(issue.message);
+  }
+  for (const edge of rows(record(data.stress).edges)) {
+    const ratio = field(edge, "governingRatio");
+    if (typeof ratio === "number" && ratio > 1) {
+      failures.push(`Edge #${cell(field(edge, "edgeId"), 0)} exceeds the allowable stress (ratio ${cell(ratio, 3)}).`);
+    }
+  }
+  if (!failures.length && !review.length) {
+    setText(out, "p", "No findings returned by the solver.", "empty-hint");
+    return;
+  }
+  for (const [label, severity, messages] of [["Failed checks", "fail", failures], ["Needs review", "warn", review]] as const) {
+    if (!messages.length) continue;
+    const section = document.createElement("section");
+    setText(section, "h3", label, "surge-subtitle");
+    const list = document.createElement("ul");
+    list.className = "audit-findings";
+    for (const message of messages) setText(list, "li", message, `issue-row ${severity}`);
+    section.append(list);
+    out.append(section);
+  }
+}
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+
+function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement {
+  const element = document.createElementNS(SVG_NS, tag);
+  for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value));
+  return element;
+}
+
+/** Head-vs-time chart for the surge history nodes, with the steady head as a dashed line. */
+function surgeChart(out: HTMLElement, times: number[], series: { label: string; values: number[] }[]): void {
+  const usable = series.filter((s) => s.values.length === times.length && times.length > 1);
+  if (!usable.length) return;
+  const width = 640;
+  const height = 220;
+  const pad = { left: 52, right: 12, top: 12, bottom: 30 };
+  const all = usable.flatMap((s) => s.values).filter(Number.isFinite);
+  let lo = Math.min(...all);
+  let hi = Math.max(...all);
+  if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
+  const t1 = times[times.length - 1] || 1;
+  const x = (t: number) => pad.left + (t / t1) * (width - pad.left - pad.right);
+  const y = (h: number) => pad.top + (1 - (h - lo) / (hi - lo)) * (height - pad.top - pad.bottom);
+  const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "surge-chart", role: "img" });
+  svg.setAttribute("aria-label", "Head history at the event nodes");
+  for (let k = 0; k <= 4; k++) {
+    const h = lo + ((hi - lo) * k) / 4;
+    svg.append(svgEl("line", { x1: pad.left, x2: width - pad.right, y1: y(h), y2: y(h), class: "grid" }));
+    const label = svgEl("text", { x: pad.left - 6, y: y(h) + 4, "text-anchor": "end", class: "tick" });
+    label.textContent = h.toFixed(0);
+    svg.append(label);
+  }
+  for (let k = 0; k <= 4; k++) {
+    const t = (t1 * k) / 4;
+    const label = svgEl("text", { x: x(t), y: height - 10, "text-anchor": "middle", class: "tick" });
+    label.textContent = `${t.toFixed(t1 < 2 ? 2 : 1)} s`;
+    svg.append(label);
+  }
+  const axis = svgEl("text", { x: 12, y: pad.top + 4, class: "tick" });
+  axis.textContent = "H (m)";
+  svg.append(axis);
+  usable.forEach((s, index) => {
+    const d = s.values.map((h, i) => `${i ? "L" : "M"}${x(times[i]).toFixed(1)},${y(h).toFixed(1)}`).join("");
+    svg.append(svgEl("path", { d, class: `series s${index}` }));
+    svg.append(svgEl("line", { x1: pad.left, x2: width - pad.right, y1: y(s.values[0]), y2: y(s.values[0]), class: `steady s${index}` }));
+  });
+  const legend = document.createElement("p");
+  legend.className = "surge-legend";
+  usable.forEach((s, index) => {
+    const key = document.createElement("span");
+    key.className = `key s${index}`;
+    key.textContent = s.label;
+    legend.append(key);
+  });
+  out.append(svg, legend);
+}
+
+/** Water hammer result: verdict, key numbers, findings, head history and pipe envelopes. */
+export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: number) => string): void {
+  out.replaceChildren();
+  const data = record(payload);
+  const pass = data.pass === true;
+  const summary = document.createElement("div");
+  summary.className = "audit-summary";
+  setText(summary, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+  const bar = (pa: unknown) => (typeof pa === "number" ? `${(pa / 1e5).toFixed(2)} bar g` : "—");
+  const parts = [`Peak ${bar(field(data, "maxPressurePa"))}`, `minimum ${bar(field(data, "minPressurePa"))}`];
+  const util = field(data, "maxUtilization");
+  if (typeof util === "number") parts.push(`${(util * 100).toFixed(0)}% of 1.33 × rating`);
+  setText(summary, "p", parts.join(" · "));
+  out.append(summary);
+
+  const j = record(field(data, "joukowsky"));
+  if (Object.keys(j).length) {
+    const crit = field(j, "criticalTimeS");
+    setText(
+      out,
+      "p",
+      `Joukowsky a·Δv/g = ${cell(field(j, "headChangeM"), 1)} m (${bar(field(j, "pressureChangePa"))}) at a = ${cell(field(j, "waveSpeedMS"), 0)} m/s · ` +
+        `critical time 2L/a = ${typeof crit === "number" ? `${crit.toFixed(3)} s` : "—"} · ${j.rapid === true ? "rapid event" : "slow event"}`,
+      "result-summary",
+    );
+  }
+  const rundown = record(field(data, "pumpRundown"));
+  if (Object.keys(rundown).length) {
+    const closed = field(rundown, "checkValveClosedAtS");
+    setText(
+      out,
+      "p",
+      `Pump run-down: rated torque ${cell(field(rundown, "ratedTorqueNm"), 0)} N·m · ` +
+        (typeof closed === "number"
+          ? `check valve closes at ${closed.toFixed(2)} s at ${cell(Number(field(rundown, "speedRatioAtClosure")) * 100, 0)} % speed · `
+          : "check valve stays open · ") +
+        `${cell(Number(field(rundown, "finalSpeedRatio")) * 100, 0)} % speed at the end`,
+      "result-summary",
+    );
+  }
+  const sep = record(field(data, "columnSeparation"));
+  const findings: [string, string][] = [
+    ...(Array.isArray(data.violations) ? data.violations : []).map((v): [string, string] => ["fail", String(v)]),
+    ...(Array.isArray(data.warnings) ? data.warnings : []).map((w): [string, string] => ["warn", String(w)]),
+  ];
+  if (findings.length) {
+    const list = document.createElement("div");
+    for (const [severity, message] of findings) setText(list, "p", message, `issue-row ${severity}`);
+    out.append(list);
+  }
+
+  const times = Array.isArray(field(data, "historyTimesS")) ? (field(data, "historyTimesS") as number[]) : [];
+  const series = rows(data.history).map((h) => ({
+    label: nodeName(Number(field(h, "nodeId"))),
+    values: Array.isArray(field(h, "headM")) ? (field(h, "headM") as number[]) : [],
+  }));
+  surgeChart(out, times, series);
+  if (Object.keys(sep).length) {
+    const cav = record(field(data, "cavities"));
+    const peak = record(field(cav, "maxCavity"));
+    const volume = field(peak, "volumeM3");
+    const text = typeof volume === "number"
+      ? `Column separation at t = ${cell(field(sep, "timeS"), 3)} s · largest vapour cavity ${(volume * 1e3).toFixed(3)} L at t = ${cell(field(peak, "timeS"), 3)} s · ${cell(field(cav, "collapses"), 0)} collapse(s) (DVCM: review the peaks after collapses).`
+      : `Column separation at t = ${cell(field(sep, "timeS"), 3)} s: no cavity model, the curves after it are not physical.`;
+    setText(out, "p", text, "empty-hint");
+  }
+
+  const pipes = rows(data.pipes)
+    .sort((a, b) => Number(field(b, "maxPressurePa")) - Number(field(a, "maxPressurePa")))
+    .map((p) => [
+      cell(field(p, "edgeId"), 0),
+      cell(field(p, "lengthM"), 1),
+      cell(field(p, "waveSpeedMS"), 0),
+      cell(field(p, "initialMaxPressurePa"), 2, 1e-5),
+      cell(field(p, "maxPressurePa"), 2, 1e-5),
+      cell(field(p, "minPressurePa"), 2, 1e-5),
+      cell(field(p, "ratedPressurePa"), 1, 1e-5),
+      cell(field(p, "utilization"), 0, 100),
+    ]);
+  resultTable(
+    out,
+    ["Edge", "L (m)", "a (m/s)", "Steady (bar g)", "Max (bar g)", "Min (bar g)", "Rating (bar g)", "Use (%)"],
+    pipes,
+    [0, 1, 2, 3, 4, 5, 6, 7],
+  );
+  surgeProtections(out, data, nodeName);
+  surgeLoads(out, data, nodeName);
+  const assumptions = Array.isArray(data.assumptions) ? data.assumptions : [];
+  if (assumptions.length) {
+    const details = document.createElement("details");
+    setText(details, "summary", "Method and assumptions");
+    const list = document.createElement("ul");
+    for (const a of assumptions) setText(list, "li", String(a));
+    details.append(list);
+    out.append(details);
+  }
+}
+
+/** ASME B31.4 / B31.8 pipeline code check: verdict, governing checks per edge, provenance. */
+export function renderPipelineCode(out: HTMLElement, payload: unknown): void {
+  out.replaceChildren();
+  const data = record(payload);
+  const pass = data.passed === true;
+  const summary = document.createElement("div");
+  summary.className = "audit-summary";
+  setText(summary, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+  const prov = record(field(data, "provenance"));
+  setText(
+    summary,
+    "p",
+    `${String(field(data, "code") ?? "")}-${String(field(prov, "edition") ?? field(data, "edition") ?? "")} · ` +
+      `${String(field(data, "restraint") ?? "")} · design factor ${cell(field(data, "designFactor"), 2)} · max ratio ${cell(field(data, "maxRatio"), 3)}`,
+  );
+  out.append(summary);
+  const warnings = Array.isArray(data.warnings) ? data.warnings : [];
+  if (warnings.length) {
+    const list = document.createElement("div");
+    for (const w of warnings) setText(list, "p", String(w), "issue-row warn");
+    out.append(list);
+  }
+  const solverWarnings = Array.isArray(data.solverWarnings) ? data.solverWarnings : [];
+  const edges = rows(data.edges).sort((a, b) => Number(field(b, "governingRatio")) - Number(field(a, "governingRatio")));
+  const table = edges.map((e) => {
+    const checks = rows(field(e, "checks"));
+    const worst = checks.reduce<Record<string, unknown>>(
+      (m, c) => (Number(field(c, "ratio")) > Number(field(m, "ratio") ?? -1) ? c : m),
+      {},
+    );
+    return [
+      cell(field(e, "edgeId"), 0),
+      cell(field(e, "hoopStressMpa"), 1),
+      cell(field(e, "designPressurePa"), 1, 1e-5),
+      cell(field(e, "requiredWallM"), 2, 1e3),
+      String(field(worst, "name") ?? "—"),
+      cell(field(worst, "stressMpa"), 1),
+      cell(field(worst, "allowableMpa"), 1),
+      cell(field(e, "governingRatio"), 3),
+    ];
+  });
+  resultTable(
+    out,
+    ["Edge", "SH (MPa)", "P design (bar g)", "t req (mm)", "Governing check", "S (MPa)", "Allow (MPa)", "Ratio"],
+    table,
+    [0, 1, 2, 3, 5, 6, 7],
+  );
+  const occasional = rows(data.occasional);
+  if (occasional.length) {
+    setText(out, "h4", "Occasional load cases", "surge-subtitle");
+    resultTable(
+      out,
+      ["Case", "Governing edge", "Check", "S (MPa)", "Allow (MPa)", "Max ratio", "Verdict"],
+      occasional.map((c) => {
+        const worst = rows(field(c, "edges")).reduce<Record<string, unknown>>(
+          (m, e) => (Number(field(e, "governingRatio")) > Number(field(m, "governingRatio") ?? -1) ? e : m),
+          {},
+        );
+        const check = rows(field(worst, "checks")).reduce<Record<string, unknown>>(
+          (m, k) => (Number(field(k, "ratio")) > Number(field(m, "ratio") ?? -1) ? k : m),
+          {},
+        );
+        return [
+          String(field(c, "caseName") ?? ""),
+          cell(field(worst, "edgeId"), 0),
+          String(field(check, "clause") ?? "—"),
+          cell(field(check, "stressMpa"), 1),
+          cell(field(check, "allowableMpa"), 1),
+          cell(field(c, "maxRatio"), 3),
+          field(c, "passed") === true
+            ? "Pass"
+            : Number(field(c, "maxRatio")) > 1
+              ? field(c, "verified") === false ? "Fail (not verified)" : "Fail"
+              : "Not verified",
+        ];
+      }),
+      [1, 3, 4, 5],
+    );
+    const occWarnings = occasional.flatMap((c) => (Array.isArray(field(c, "warnings")) ? (field(c, "warnings") as unknown[]) : []));
+    for (const w of [...new Set(occWarnings.map(String))].filter((w) => w.includes("lift off"))) {
+      setText(out, "p", w, "issue-row warn");
+    }
+    const notes = occasional.flatMap((c) => (Array.isArray(field(c, "notes")) ? (field(c, "notes") as unknown[]) : []));
+    for (const n of [...new Set(notes.map(String))]) setText(out, "p", n, "empty-hint");
+  }
+  const exclusions = Array.isArray(field(prov, "exclusions")) ? (field(prov, "exclusions") as unknown[]) : [];
+  if (Object.keys(prov).length) {
+    const details = document.createElement("details");
+    setText(details, "summary", `Scope: ${String(field(prov, "clause") ?? "")}`);
+    setText(details, "p", String(field(prov, "scope") ?? ""));
+    const list = document.createElement("ul");
+    for (const x of exclusions) setText(list, "li", String(x));
+    details.append(list);
+    out.append(details);
+  }
+  if (solverWarnings.length) {
+    const details = document.createElement("details");
+    setText(details, "summary", `FEA notes (${solverWarnings.length})`);
+    const list = document.createElement("ul");
+    for (const w of solverWarnings) setText(list, "li", String(w));
+    details.append(list);
+    out.append(details);
+  }
+}
+
+/** Peak unbalanced leg forces and, when it ran, their ASME B31.3 occasional stress check. */
+function surgeProtections(out: HTMLElement, data: Record<string, unknown>, nodeName: (id: number) => string): void {
+  const tanks = rows(data.surgeTanks);
+  const valves = rows(data.airValves);
+  const sized = rows(data.sizedAirValves);
+  if (!tanks.length && !valves.length && !sized.length && !rows(data.airVessels).length) return;
+  setText(out, "h4", "Surge protection", "surge-subtitle");
+  if (tanks.length) {
+    resultTable(
+      out,
+      ["Surge tank", "Area (m²)", "Steady level (m)", "Max level (m)", "t max (s)", "Min level (m)", "t min (s)"],
+      tanks.map((t) => [
+        nodeName(Number(field(t, "nodeId"))),
+        cell(field(t, "areaM2"), 2),
+        cell(field(t, "initialLevelM"), 2),
+        cell(field(t, "maxLevelM"), 2),
+        cell(field(t, "timeOfMaxS"), 1),
+        cell(field(t, "minLevelM"), 2),
+        cell(field(t, "timeOfMinS"), 1),
+      ]),
+      [1, 2, 3, 4, 5, 6],
+    );
+  }
+  const vessels = rows(data.airVessels);
+  if (vessels.length) {
+    resultTable(
+      out,
+      ["Air vessel", "Gas V0 (m³)", "Min V (m³)", "Max V (m³)", "Max p (bar g)", "Min p (bar g)"],
+      vessels.map((v) => [
+        nodeName(Number(field(v, "nodeId"))),
+        cell(field(v, "initialGasVolumeM3"), 3),
+        cell(field(v, "minGasVolumeM3"), 3),
+        cell(field(v, "maxGasVolumeM3"), 3),
+        cell(field(v, "maxGasPressurePa"), 2, 1e-5),
+        cell(field(v, "minGasPressurePa"), 2, 1e-5),
+      ]),
+      [1, 2, 3, 4, 5],
+    );
+  }
+  if (valves.length) {
+    resultTable(
+      out,
+      ["Air valve", "Max air (L)", "t (s)", "Air expelled (times)"],
+      valves.map((v) => [
+        nodeName(Number(field(v, "nodeId"))),
+        cell(field(v, "maxAirVolumeM3"), 2, 1e3),
+        cell(field(v, "timeOfMaxS"), 3),
+        cell(field(v, "closures"), 0),
+      ]),
+      [1, 2, 3],
+    );
+  }
+  if (sized.length) {
+    resultTable(
+      out,
+      ["Air valve (orifices)", "Max air (L)", "t (s)", "Max air (g)", "Pocket min (bar g)", "Pocket max (bar g)", "Pocket emptied"],
+      sized.map((v) => [
+        nodeName(Number(field(v, "nodeId"))),
+        cell(field(v, "maxAirVolumeM3"), 2, 1e3),
+        cell(field(v, "timeOfMaxS"), 3),
+        cell(field(v, "maxAirMassKg"), 1, 1e3),
+        cell(field(v, "minPocketPressurePa"), 3, 1e-5),
+        cell(field(v, "maxPocketPressurePa"), 3, 1e-5),
+        cell(field(v, "closures"), 0),
+      ]),
+      [1, 2, 3, 4, 5, 6],
+    );
+  }
+}
+
+function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (id: number) => string): void {
+  const legs = rows(data.legs);
+  if (!legs.length) return;
+  setText(out, "h4", "Unbalanced forces on straight legs", "surge-subtitle");
+  const occ = record(field(data, "occasionalStress"));
+  if (Object.keys(occ).length) {
+    const ratio = field(occ, "governingRatio");
+    const pass = occ.passed === true;
+    const line = document.createElement("p");
+    line.className = "result-summary";
+    setText(line, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+    line.append(
+      ` B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
+        `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together (conservative).`,
+    );
+    out.append(line);
+  }
+  // Per-leg factors from the modal frequencies (computeDlf), keyed by the leg's end nodes.
+  const dlfInfo = record(field(data, "dynamicLoadFactors"));
+  const dlfByLeg = new Map<string, number>();
+  for (const l of rows(dlfInfo.legs)) {
+    dlfByLeg.set(`${field(l, "startNode")}:${field(l, "endNode")}`, Number(field(l, "dynamicLoadFactor")));
+  }
+  if (dlfByLeg.size) {
+    const freqs = Array.isArray(dlfInfo.frequenciesHz) ? (dlfInfo.frequenciesHz as number[]) : [];
+    const note = document.createElement("p");
+    note.className = "empty-hint";
+    note.textContent =
+      `DLF per leg: peak response of a ${cell(Number(dlfInfo.damping) * 100, 1)} % damped oscillator to the leg's force history, ` +
+      `enveloped over ${freqs.length} piping modes (${cell(freqs[0], 2)}–${cell(freqs[freqs.length - 1], 2)} Hz), at least 1. ` +
+      `Above 2 means the surge oscillation is near a piping natural frequency.`;
+    out.append(note);
+  }
+  const withDlf = dlfByLeg.size > 0;
+  const table = legs
+    .sort((a, b) => Math.abs(Number(field(b, "peakForceN"))) - Math.abs(Number(field(a, "peakForceN"))))
+    .slice(0, 12)
+    .map((l) => [
+      `${nodeName(Number(field(l, "startNode")))} → ${nodeName(Number(field(l, "endNode")))}`,
+      (Array.isArray(field(l, "edges")) ? (field(l, "edges") as number[]) : []).join(", "),
+      cell(Math.abs(Number(field(l, "peakForceN"))), 2, 1e-3),
+      cell(field(l, "timeOfPeakS"), 3),
+      cell(field(l, "startPressureChangePa"), 2, 1e-5),
+      cell(field(l, "endPressureChangePa"), 2, 1e-5),
+      ...(withDlf ? [cell(dlfByLeg.get(`${field(l, "startNode")}:${field(l, "endNode")}`), 2)] : []),
+    ]);
+  resultTable(
+    out,
+    ["Leg", "Edges", "|F| (kN)", "t (s)", "Δp start (bar)", "Δp end (bar)", ...(withDlf ? ["DLF"] : [])],
+    table,
+    withDlf ? [2, 3, 4, 5, 6] : [2, 3, 4, 5],
+  );
+}
+
+function renderOccasional(out: HTMLElement, data: RecordData): void {
+  resultSummary(out, verdict(data.passed), cell(field(data, "caseName")));
+  labeledValues(out, [
+    ["Governing ratio (%)", cell(field(data, "governingRatio"), 1, 100)],
+    ["Peak combined displacement (mm)", cell(field(data, "maxDisplacementM"), 2, 1000)],
+    ["Peak occasional displacement (mm)", cell(field(data, "maxOccDisplacementM"), 2, 1000)],
+  ]);
+  const edges = rows(data.edges).sort((a, b) => Number(b.ratio) - Number(a.ratio));
+  resultTable(out, ["Edge", "Sustained (MPa)", "Occasional (MPa)", "Combined (MPa)", "Allowable (MPa)", "Use (%)", "Check"],
+    edges.map((edge) => [cell(field(edge, "edgeId"), 0), cell(field(edge, "slMpa")), cell(field(edge, "sOccMpa")),
+      cell(field(edge, "totalStressMpa")), cell(field(edge, "allowableMpa")), cell(edge.ratio, 1, 100), verdict(edge.passed)]), [0, 1, 2, 3, 4, 5]);
+  renderWarnings(out, data.warnings);
+}
+
+function renderSpectrum(out: HTMLElement, data: RecordData): void {
+  labeledValues(out, [
+    ["Combination", String(field(data, "combinationRule") ?? "—").toUpperCase()],
+    ["Resultant base shear (kN)", cell(field(data, "totalBaseShearKn"))],
+    ["Peak displacement (mm)", cell(field(data, "maxDisplacementM"), 2, 1000)],
+  ]);
+  resultTable(out, ["Node", "X (mm)", "Y (mm)", "Z (mm)", "Resultant (mm)"],
+    rows(field(data, "nodeResponses")).map((node) => [cell(field(node, "nodeId"), 0),
+      ...["uxM", "uyM", "uzM", "resultantDispM"].map((key) => cell(field(node, key), 3, 1000))]), [0, 1, 2, 3, 4]);
+  const modal = document.createElement("details");
+  setText(modal, "summary", "Modes and mass participation");
+  renderModalAnalysis(modal, record(data.modal));
+  out.append(modal);
+  renderWarnings(out, data.warnings);
+}
+
+function renderSlug(out: HTMLElement, data: RecordData): void {
+  const bends = rows(field(data, "bendForces"));
+  if (!bends.length) {
+    setText(out, "p", "No pipe bends produced a slug load for these inputs.", "empty-hint");
+    return;
+  }
+  resultSummary(out, verdict(data.passed), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
+  const cases = rows(field(data, "bendCases"));
+  resultTable(out, ["Bend node", "Incoming edge", "Outgoing edge", "Speed (m/s)", "Force (kN)", "Stress use (%)"],
+    bends.map((bend, index) => [cell(field(bend, "nodeId"), 0), cell(field(bend, "incomingEdgeId"), 0),
+      cell(field(bend, "outgoingEdgeId"), 0), cell(field(bend, "velocityMS")), cell(field(bend, "forceMagnitudeN"), 3, 1e-3),
+      cell(field(cases[index] ?? {}, "governingRatio"), 1, 100)]), [0, 1, 2, 3, 4, 5]);
+  renderWarnings(out, [...new Set(cases.flatMap((item) => Array.isArray(item.warnings) ? item.warnings : []))]);
+}
+
+function renderThermal(out: HTMLElement, data: RecordData): void {
+  const thermal = record(data.thermal);
+  labeledValues(out, [
+    ["Total heat loss (kW)", cell(field(thermal, "totalHeatLossKw"))],
+    ["Peak touch temperature (°C)", cell(field(thermal, "maxSurfaceTempC"), 1)],
+    ["Solution", thermal.converged === true ? "Converged" : "Unconverged"],
+    ["Energy balance", record(thermal.certificate).certified === true ? "Certified" : "Uncertified"],
+  ]);
+  resultTable(out, ["Edge", "Inlet (°C)", "Outlet (°C)", "Mean (°C)", "Surface (°C)", "Heat loss (W)", "Touch check"],
+    rows(thermal.edges).map((edge) => [cell(field(edge, "edgeId"), 0),
+      ...["tInC", "tOutC", "tMeanC", "outerSurfaceTempC", "heatLossW"].map((key) => cell(field(edge, key), 1)),
+      verdict(field(edge, "touchSafe"))]), [0, 1, 2, 3, 4, 5]);
+  renderWarnings(out, thermal.warnings);
+}
+
+function renderFlange(out: HTMLElement, data: RecordData): void {
+  resultSummary(out, verdict(data.passed), "ASME B16.5 · Kellogg equivalent pressure check");
+  labeledValues(out, [
+    ["Design pressure (bar g)", cell(field(data, "designPressureKpa"), 2, 0.01)],
+    ["Equivalent pressure from external loads (bar)", cell(field(data, "externalEquivalentPressureKpa"), 2, 0.01)],
+    ["Total equivalent pressure (bar g)", cell(field(data, "totalEquivalentPressureKpa"), 2, 0.01)],
+    ["Flange pressure rating (bar g)", cell(field(data, "b165RatingBar"))],
+    ["Utilization (%)", cell(field(data, "utilizationRatio"), 1, 100)],
+  ]);
+}
+
+function renderJoints(out: HTMLElement, data: RecordData): void {
+  setText(out, "h3", "Bellows pressure thrust", "surge-subtitle");
+  resultTable(out, ["Joint", "Pressure (bar g)", "Area (cm²)", "Thrust (kN)", "Thrust restrained"],
+    rows(field(data, "pressureThrusts")).map((joint) => [cell(field(joint, "jointId"), 0), cell(field(joint, "pressurePa"), 2, 1e-5),
+      cell(field(joint, "effectiveAreaM2"), 2, 1e4), cell(field(joint, "thrustKn")),
+      field(joint, "restrainedByTieRods") === true ? "Yes" : "No"]), [0, 1, 2, 3]);
+  const movements = rows(data.movements);
+  if (movements.length) {
+    setText(out, "h3", "Bellows movements", "surge-subtitle");
+    resultTable(out, ["Joint", "Case", "Axial (mm)", "Lateral (mm)", "Angular (mrad)", "Use (%)", "Check"],
+      movements.map((joint) => [cell(field(joint, "typeId"), 0), cell(field(joint, "caseId")), cell(field(joint, "axialM"), 2, 1000),
+        cell(field(joint, "lateralM"), 2, 1000), cell(field(joint, "angularRad"), 2, 1000),
+        cell(field(joint, "movementUtilization"), 1, 100), verdict(joint.passed)]), [0, 2, 3, 4, 5]);
+  }
+  const rods = rows(field(data, "rodForces"));
+  if (rods.length) {
+    setText(out, "h3", "Tie-rod loads", "surge-subtitle");
+    resultTable(out, ["Joint", "Case", "Force (kN)", "Allowable (kN)", "Use (%)", "Check"],
+      rods.map((rod) => [cell(field(rod, "typeId"), 0), cell(field(rod, "caseId")), cell(field(rod, "forceKn")),
+        cell(field(rod, "allowableKn")), cell(rod.utilization, 1, 100), verdict(rod.passed)]), [0, 2, 3, 4]);
+  }
+  renderWarnings(out, data.warnings);
+}
+
+function renderBranchTee(out: HTMLElement, data: RecordData): void {
+  if (field(data, "inRange") === false) {
+    setText(out, "p", cell(field(data, "limitDescription")), "issue-row warn");
+    return;
+  }
+  const factors = record(data.factors);
+  resultTable(out, ["Leg", "k in-plane", "k out-of-plane", "k torsion", "i in-plane", "i out-of-plane", "i torsion"],
+    ["run", "branch"].map((leg) => [spacedLabel(leg),
+      ...["kIn", "kOut", "kT", "iIn", "iOut", "iT"].map((key) => cell(field(record(factors[leg]), key), 3))]), [1, 2, 3, 4, 5, 6]);
+}
+
+function renderHangers(out: HTMLElement, data: RecordData): void {
+  const hangers = rows(data.hangers);
+  if (hangers.length) {
+    resultTable(out, ["Node", "Recommendation", "Catalog size", "Hot (kN)", "Cold (kN)", "Travel (mm)", "Rate (kN/m)", "Variability (%)", "Check"],
+      hangers.map((hanger) => {
+        const row = record(hanger.row);
+        const size = record(record(field(hanger, "selectedSpring")).size);
+        const catalog = [size.figure, size.name].filter((value) => typeof value === "string").join(" · ");
+        return [cell(field(hanger, "nodeId"), 0), spacedLabel(field(hanger, "recommendedKind")), catalog || "—",
+          cell(field(row, "hotLoadKn"), 3), cell(field(row, "coldLoadKn"), 3), cell(field(row, "travelM"), 2, 1000),
+          cell(field(row, "rateKnM"), 2), cell(row.variability, 1, 100), verdict(field(row, "withinLimit"))];
+      }), [0, 3, 4, 5, 6, 7]);
+  } else setText(out, "p", "No spring hangers were sized. Select a candidate node or add a spring support.", "empty-hint");
+  const unsolved = field(data, "unsolvedNodes");
+  if (Array.isArray(unsolved) && unsolved.length) setText(out, "p", `Unsolved nodes: ${unsolved.join(", ")}`, "issue-row warn");
+  renderWarnings(out, [...new Set([...(Array.isArray(data.warnings) ? data.warnings : []),
+    ...hangers.flatMap((hanger) => {
+      const warnings = record(hanger.row).warnings;
+      return Array.isArray(warnings) ? warnings : [];
+    })])]);
+}
+
+function renderNozzleRelief(out: HTMLElement, data: RecordData): void {
+  const evaluation = record(data.evaluation);
+  const rests = Array.isArray(field(data, "addedRests")) ? field(data, "addedRests") as number[] : [];
+  setText(out, "p", rests.length ? `Rest supports added at nodes ${rests.map((node) => `#${node}`).join(", ")}.`
+    : "The search added no rest supports.", "result-summary");
+  const pumps = rows(field(record(evaluation.stress), "pumpChecks"));
+  if (pumps.length) {
+    resultTable(out, ["Pump", "API 610 basis", "Use (%)", "Check"], pumps.map((pump) => [cell(pump.label),
+      pump.basis === "annexF" ? "Annex F" : pump.basis === "table5" ? "Table 5" : spacedLabel(pump.basis),
+      cell(pump.ratio, 1, 100), verdict(pump.passed)]), [2]);
+    renderWarnings(out, [...new Set(pumps.flatMap((pump) => Array.isArray(pump.diagnostics) ? pump.diagnostics : []))]);
+  } else setText(out, "p", "The network returned no pump nozzle checks.", "empty-hint");
+}
+
+function renderProvenance(out: HTMLElement, provenance: unknown): void {
+  const source = record(provenance);
+  if (typeof source.scope !== "string") return;
+  const details = document.createElement("details");
+  setText(details, "summary", [source.standard, source.edition, source.clause].filter(Boolean).join(" · "));
+  setText(details, "p", source.scope);
+  if (Array.isArray(source.exclusions) && source.exclusions.length) {
+    const list = document.createElement("ul");
+    for (const exclusion of source.exclusions) setText(list, "li", cell(exclusion));
+    details.append(list);
+  }
+  out.append(details);
+}
+
+export function renderCommandResult(command: NetworkCommand, payload: unknown, out: HTMLElement): ResultActions {
+  out.replaceChildren();
+  const data = record(payload);
+  let updatedNetwork: unknown;
+  switch (command) {
+    case "renderIsometricSvg": {
+      const text = contentText(payload, "svg");
+      const mime = "image/svg+xml";
+      const img = document.createElement("img");
+      img.className = "isometric-preview";
+      img.alt = "Isometric piping drawing";
+      const url = URL.createObjectURL(new Blob([text], { type: mime }));
+      const release = () => URL.revokeObjectURL(url);
+      img.addEventListener("load", release, { once: true });
+      img.addEventListener("error", release, { once: true });
+      img.src = url;
+      out.append(img);
+      return { download: { label: "Download SVG", extension: "svg", mime, text } };
+    }
+    case "generateBom":
+      renderBom(out, data);
+      return { download: { label: "Download CSV", extension: "csv", mime: "text/csv;charset=utf-8", text: contentText(payload, "csv") } };
+    case "exportPcf":
+      labeledValues(out, [["Lines", cell(field(data, "lineCount"), 0)], ["Size (bytes)", cell(field(data, "byteLength"), 0)]]);
+      return { download: { label: "Download PCF", extension: "pcf", mime: "text/plain;charset=utf-8", text: contentText(payload, "pcf") } };
+    case "solveModal":
+      renderModalAnalysis(out, data);
+      break;
+    case "auditStress":
+      renderAudit(out, data);
+      break;
+    case "solveWindAsce7":
+    case "solveSeismicAsce7":
+      renderOccasional(out, data);
+      break;
+    case "solveResponseSpectrum":
+      renderSpectrum(out, data);
+      break;
+    case "solveSlugOccasional":
+      renderSlug(out, data);
+      break;
+    case "analyzeMultiphase":
+      renderMultiphase(out, data);
+      break;
+    case "solveThermal":
+      renderThermal(out, data);
+      break;
+    case "checkFlangeLeakage":
+      renderFlange(out, data);
+      break;
+    case "evaluateExpansionJoints":
+      renderJoints(out, data);
+      break;
+    case "checkBranchTee":
+      renderBranchTee(out, data);
+      break;
+    case "designSpringHangers":
+      renderHangers(out, data);
+      if (rows(data.hangers).some((hanger) => field(hanger, "selectedSpring"))) updatedNetwork = field(data, "updatedNetwork");
+      break;
+    case "relievePumpNozzles": {
+      renderNozzleRelief(out, data);
+      const rests = field(data, "addedRests");
+      if (Array.isArray(rests) && rests.length) updatedNetwork = data.network;
+      break;
+    }
+    case "sizeExpansionLoop":
+      setText(out, "p", cell(data.summary), "result-summary");
+      if (data.improved === true) updatedNetwork = data.network;
+      break;
+  }
+  renderProvenance(out, data.provenance);
+  return { updatedNetwork };
+}
