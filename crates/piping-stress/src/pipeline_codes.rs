@@ -17,9 +17,10 @@ use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D};
 use piping_ir::{EdgeId, EdgeKind, MaterialSpec, NodeId, OperatingCondition, PipingNetwork};
 use serde::{Deserialize, Serialize};
 
+use crate::check::{ConditionSolution, SolvedCases};
 use crate::compiler::{CompiledEdgeMeta, CompiledElementMeta, CompiledModel};
 use crate::occasional::{lifted_rests, occasional_solutions, OccasionalLoadCase};
-use crate::StressOptions;
+use crate::{ExpansionRange, StressOptions};
 
 /// Which pipeline code to check.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -170,10 +171,16 @@ pub struct PipelineEdgeResult {
     pub operating_bending_mpa: f64,
     pub operating_torsion_mpa: f64,
     pub expansion_range_mpa: f64,
+    /// States that govern the unrestrained flexibility check.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expansion_range: Option<ExpansionRange>,
     /// Fully restrained thermal stress E·α·(T2 − T1), MPa (compression when positive).
     pub thermal_stress_mpa: f64,
     pub checks: Vec<PipelineStressCheck>,
     pub governing_ratio: f64,
+    /// Whether the applicable pipeline checks had the required inputs and were in scope.
+    #[serde(default = "verified_by_default")]
+    pub verified: bool,
     pub passed: bool,
 }
 
@@ -190,6 +197,12 @@ pub struct PipelineCodeResult {
     pub passed: bool,
     pub warnings: Vec<String>,
 }
+
+fn verified_by_default() -> bool {
+    true
+}
+
+pub(crate) const EXPANSION_CHECK: &str = "Expansion stress range";
 
 fn check(name: &str, clause: &str, stress: f64, allowable: f64) -> PipelineStressCheck {
     PipelineStressCheck {
@@ -345,11 +358,17 @@ fn expansion_stress(delta: EndForces, factors: BendingFactors, z: f64, modulus_r
     factors.moment(delta.m, 1.0).hypot(delta.t) * modulus_ratio / (1000.0 * z)
 }
 
-fn expansion_modulus_ratio(code: PipelineCode, mat: &MaterialSpec, install_c: f64) -> f64 {
-    match code {
-        PipelineCode::B31_4 => mat.modulus_mpa(install_c) / mat.e_ambient(),
-        PipelineCode::B31_8 { .. } => 1.0,
-    }
+fn expansion_modulus_ratio(
+    code: PipelineCode,
+    mat: &MaterialSpec,
+    install_c: f64,
+    min_c: f64,
+) -> f64 {
+    let reference_c = match code {
+        PipelineCode::B31_4 => install_c,    // §402.5.2
+        PipelineCode::B31_8 { .. } => min_c, // §832.3(g)
+    };
+    mat.modulus_mpa(reference_c) / mat.e_ambient()
 }
 
 fn expansion_check(
@@ -375,7 +394,7 @@ fn expansion_check(
     };
     let f = (6.0 * cycles.max(1.0).powf(-0.2)).min(cap);
     Some(check(
-        "Expansion stress range",
+        EXPANSION_CHECK,
         clause,
         se,
         (f * (1.25 * sc_plus_sh - sl)).max(0.0),
@@ -466,7 +485,10 @@ pub(crate) fn evaluate_pipeline_code(
         let mut expansion = 0.0_f64;
         let mut ope_bending = 0.0_f64;
         let mut ope_torsion = 0.0_f64;
-        let modulus_ratio = expansion_modulus_ratio(pipeline.code, mat, net.install_temperature_c);
+        let low = net.install_temperature_c.min(meta.temperature_c);
+        let high = net.install_temperature_c.max(meta.temperature_c);
+        let modulus_ratio =
+            expansion_modulus_ratio(pipeline.code, mat, net.install_temperature_c, low);
         for em in elems_by_edge
             .get(&meta.edge_id)
             .map(Vec::as_slice)
@@ -566,8 +588,6 @@ pub(crate) fn evaluate_pipeline_code(
                     PipelineCode::B31_8 { .. } => ("Longitudinal stress", B31_8_UNRESTRAINED),
                 };
                 checks.push(check(name, clause, sl, 0.75 * smys * temp_factor));
-                let low = net.install_temperature_c.min(meta.temperature_c);
-                let high = net.install_temperature_c.max(meta.temperature_c);
                 if let Some(range) = expansion_check(
                     code,
                     mat,
@@ -588,6 +608,14 @@ pub(crate) fn evaluate_pipeline_code(
             }
         }
         let governing_ratio = checks.iter().map(|c| c.ratio).fold(0.0, f64::max);
+        let expansion_range =
+            checks
+                .iter()
+                .any(|c| c.name == EXPANSION_CHECK)
+                .then(|| ExpansionRange {
+                    from_condition: None,
+                    to_condition: cond.id.clone(),
+                });
         edges.push(PipelineEdgeResult {
             edge_id: meta.edge_id,
             smys_mpa: smys,
@@ -599,9 +627,11 @@ pub(crate) fn evaluate_pipeline_code(
             operating_bending_mpa: ope_bending,
             operating_torsion_mpa: ope_torsion,
             expansion_range_mpa: expansion,
+            expansion_range,
             thermal_stress_mpa: thermal,
             checks,
             governing_ratio,
+            verified: complete,
             passed: complete && governing_ratio <= 1.0,
         });
     }
@@ -619,6 +649,274 @@ pub(crate) fn evaluate_pipeline_code(
         max_ratio,
         warnings,
     })
+}
+
+struct RangeCase {
+    sus: HashMap<usize, [EndForces; 2]>,
+    ope: HashMap<usize, [EndForces; 2]>,
+}
+
+impl From<&SolvedCases> for RangeCase {
+    fn from(case: &SolvedCases) -> Self {
+        Self {
+            sus: section_forces(&case.sus),
+            ope: section_forces(&case.ope),
+        }
+    }
+}
+
+struct RangeCondition<'a> {
+    solution: &'a ConditionSolution,
+    cases: Vec<RangeCase>,
+    members: HashMap<usize, &'a CompiledElementMeta>,
+    edges: HashMap<EdgeId, &'a CompiledEdgeMeta>,
+}
+
+impl<'a> From<&'a ConditionSolution> for RangeCondition<'a> {
+    fn from(solution: &'a ConditionSolution) -> Self {
+        Self {
+            solution,
+            cases: solution.cases.iter().map(RangeCase::from).collect(),
+            members: solution
+                .compiled
+                .elements
+                .iter()
+                .map(|em| (em.solver_element_id, em))
+                .collect(),
+            edges: solution
+                .compiled
+                .edges
+                .iter()
+                .map(|em| (em.edge_id, em))
+                .collect(),
+        }
+    }
+}
+
+struct StressRange {
+    from: Option<usize>,
+    to: usize,
+    stress: f64,
+    cycles: f64,
+}
+
+/// Determine each range at the same element end, enveloping matched friction cases.
+fn member_ranges(
+    conditions: &[RangeCondition<'_>],
+    id: usize,
+    end: usize,
+    z: f64,
+    modulus_ratio: f64,
+) -> Option<Vec<StressRange>> {
+    let mut ranges = Vec::new();
+    for (i, a) in conditions.iter().enumerate() {
+        let a_factors = BendingFactors::at_end(a.members[&id], end);
+        let a_cycles = a.solution.cond.cycles as f64;
+        let mut install_stress = 0.0_f64;
+        for case in &a.cases {
+            let delta = case.ope.get(&id)?[end].plus(case.sus.get(&id)?[end], -1.0);
+            install_stress =
+                install_stress.max(expansion_stress(delta, a_factors, z, modulus_ratio));
+        }
+        ranges.push(StressRange {
+            from: None,
+            to: i,
+            stress: install_stress,
+            cycles: a_cycles,
+        });
+        for (j, b) in conditions.iter().enumerate().skip(i + 1) {
+            let b_factors = BendingFactors::at_end(b.members[&id], end);
+            let factors = BendingFactors {
+                i_in: a_factors.i_in.max(b_factors.i_in),
+                i_out: a_factors.i_out.max(b_factors.i_out),
+                normal: a_factors.normal.or(b_factors.normal),
+                fitting: a_factors.fitting || b_factors.fitting,
+            };
+            let mut stress = 0.0_f64;
+            for k in 0..a.cases.len().max(b.cases.len()) {
+                let fa = &a.cases[k.min(a.cases.len() - 1)].ope.get(&id)?[end];
+                let fb = &b.cases[k.min(b.cases.len() - 1)].ope.get(&id)?[end];
+                // Load redistribution when supports change state is part of this range.
+                stress = stress.max(expansion_stress(
+                    fb.plus(*fa, -1.0),
+                    factors,
+                    z,
+                    modulus_ratio,
+                ));
+            }
+            let cycles = a_cycles.max(b.solution.cond.cycles as f64);
+            ranges.push(StressRange {
+                from: Some(i),
+                to: j,
+                stress,
+                cycles,
+            });
+        }
+    }
+    Some(ranges)
+}
+
+fn equivalent_cycles(code: PipelineCode, ranges: &[StressRange], se: f64) -> f64 {
+    if se == 0.0 {
+        return 0.0;
+    }
+    ranges
+        .iter()
+        .filter(|r| r.stress > 0.0)
+        .map(|r| match code {
+            // §403.3.2 leaves the spectrum reduction to the designer. Count every
+            // modeled nonzero range as a full range for this screening check.
+            PipelineCode::B31_4 => r.cycles,
+            PipelineCode::B31_8 { .. } => (r.stress / se).powi(5) * r.cycles,
+        })
+        .sum()
+}
+
+/// Replace the per-condition expansion checks with the check of the operating
+/// spectrum. Per-condition counts describe installed-to-operating ranges. With
+/// no explicit transition history, each operating pair uses the larger count.
+pub(crate) fn evaluate_pipeline_ranges(
+    net: &PipingNetwork,
+    opts: &PipelineCheckOptions,
+    runs: &[(crate::StressResult, ConditionSolution)],
+    result: &mut PipelineCodeResult,
+) -> Result<(), String> {
+    if opts.restraint == AxialRestraint::Restrained || result.edges.is_empty() {
+        return Ok(());
+    }
+    let conditions: Vec<_> = runs
+        .iter()
+        .map(|(_, sol)| RangeCondition::from(sol))
+        .collect();
+    let first = &conditions[0];
+    let same_members = conditions.iter().all(|c| {
+        c.members.len() == first.members.len()
+            && first.members.iter().all(|(id, em)| {
+                c.members
+                    .get(id)
+                    .is_some_and(|other| other.edge_id == em.edge_id)
+            })
+    });
+    if !same_members {
+        result.warnings.push("The operating conditions compile to different pipe members. Pipeline ranges between them could not be verified.".into());
+        for edge in &mut result.edges {
+            edge.verified = false;
+            edge.passed = false;
+        }
+        result.passed = false;
+        return Ok(());
+    }
+    result.warnings.push("Operating-pair range cycles use the larger endpoint count. Supply a separate fatigue spectrum when actual transition counts are required.".into());
+
+    for edge in &mut result.edges {
+        let Some(idx) = edge.checks.iter().position(|c| c.name == EXPANSION_CHECK) else {
+            continue;
+        };
+        let meta = first.edges[&edge.edge_id];
+        let mat = net
+            .materials
+            .get(&meta.material_key)
+            .ok_or_else(|| format!("Missing material '{}'", meta.material_key))?;
+        let mut temperatures = [net.install_temperature_c; 2];
+        for c in &conditions {
+            let t = c.edges[&edge.edge_id].temperature_c;
+            temperatures = [temperatures[0].min(t), temperatures[1].max(t)];
+        }
+        let name = match opts.code {
+            PipelineCode::B31_4 => "Additive longitudinal stress",
+            PipelineCode::B31_8 { .. } => "Longitudinal stress",
+        };
+        // Use the greatest sustained longitudinal stress in the operating set, even
+        // when a different pressure/temperature state governs the steady ratio.
+        let sl = runs
+            .iter()
+            .filter_map(|(r, _)| {
+                let e = r
+                    .pipeline
+                    .as_ref()?
+                    .edges
+                    .iter()
+                    .find(|e| e.edge_id == edge.edge_id)?;
+                e.checks
+                    .iter()
+                    .find(|c| c.name == name)
+                    .map(|c| c.stress_mpa)
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        let ratio =
+            expansion_modulus_ratio(opts.code, mat, net.install_temperature_c, temperatures[0]);
+        let z = meta.dims.section_modulus_m3;
+        let mut governing: Option<(PipelineStressCheck, ExpansionRange)> = None;
+        let was_verified = edge.verified;
+        for em in first
+            .solution
+            .compiled
+            .elements
+            .iter()
+            .filter(|em| em.edge_id == edge.edge_id)
+        {
+            for end in 0..2 {
+                let Some(ranges) = member_ranges(&conditions, em.solver_element_id, end, z, ratio)
+                else {
+                    edge.verified = false;
+                    continue;
+                };
+                let Some(largest) = ranges.iter().max_by(|a, b| a.stress.total_cmp(&b.stress))
+                else {
+                    continue;
+                };
+                let cycles = equivalent_cycles(opts.code, &ranges, largest.stress);
+                let Some(check) = expansion_check(
+                    opts.code,
+                    mat,
+                    edge.smys_mpa,
+                    temperatures,
+                    sl,
+                    largest.stress,
+                    cycles,
+                ) else {
+                    edge.verified = false;
+                    continue;
+                };
+                if governing
+                    .as_ref()
+                    .is_none_or(|(old, _)| check.ratio > old.ratio)
+                {
+                    governing = Some((
+                        check,
+                        ExpansionRange {
+                            from_condition: largest
+                                .from
+                                .map(|i| conditions[i].solution.cond.id.clone()),
+                            to_condition: conditions[largest.to].solution.cond.id.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        if let Some((check, states)) = governing {
+            edge.expansion_range_mpa = check.stress_mpa;
+            edge.expansion_range = Some(states);
+            edge.checks[idx] = check;
+        } else {
+            edge.verified = false;
+        }
+        if was_verified && !edge.verified {
+            result.warnings.push(format!(
+                "Edge {}: section forces were incomplete for the pipeline expansion spectrum.",
+                edge.edge_id
+            ));
+        }
+        edge.governing_ratio = edge.checks.iter().map(|c| c.ratio).fold(0.0, f64::max);
+        edge.passed = edge.verified && edge.governing_ratio <= 1.0;
+    }
+    result.max_ratio = result
+        .edges
+        .iter()
+        .map(|e| e.governing_ratio)
+        .fold(0.0, f64::max);
+    result.passed = result.edges.iter().all(|e| e.passed);
+    Ok(())
 }
 
 /// One edge of an occasional load case checked against the pipeline code.
@@ -684,6 +982,14 @@ fn end_forces(ef: &ElementForces3D) -> [EndForces; 2] {
     ]
 }
 
+fn section_forces(result: &AnalysisResults3D) -> HashMap<usize, [EndForces; 2]> {
+    result
+        .element_forces
+        .iter()
+        .map(|ef| (ef.element_id, end_forces(ef)))
+        .collect()
+}
+
 /// Checks occasional loads for each operating condition and both load directions.
 /// The signed SUS or OPE forces are combined with the occasional forces at each
 /// element end before the stress evaluation.
@@ -730,10 +1036,7 @@ pub fn check_pipeline_occasional(
                         lifted.push(id);
                     }
                 }
-                let by_id = |r: &AnalysisResults3D| -> HashMap<usize, [EndForces; 2]> {
-                    r.element_forces.iter().map(|ef| (ef.element_id, end_forces(ef))).collect()
-                };
-                let (sus, ope, occ) = (by_id(&sol.sus), by_id(&sol.ope), by_id(&sol.occ));
+                let (sus, ope, occ) = (section_forces(&sol.sus), section_forces(&sol.ope), section_forces(&sol.occ));
                 for meta in &sol.compiled.edges {
                     let Some(edge) = net.edge(meta.edge_id) else { continue };
                     if !matches!(edge.kind, EdgeKind::Pipe { .. }) {

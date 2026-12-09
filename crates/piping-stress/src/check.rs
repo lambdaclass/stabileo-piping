@@ -1198,7 +1198,7 @@ fn envelope_vec3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
-/// Per edge, the pipeline result with the higher governing ratio.
+/// Per edge, envelope each pipeline limit and retain the verification state of both cases.
 pub(crate) fn envelope_pipeline(
     a: Option<crate::pipeline_codes::PipelineCodeResult>,
     b: Option<crate::pipeline_codes::PipelineCodeResult>,
@@ -1210,8 +1210,25 @@ pub(crate) fn envelope_pipeline(
     let b_edges: HashMap<EdgeId, _> = b.edges.into_iter().map(|e| (e.edge_id, e)).collect();
     for ea in &mut a.edges {
         if let Some(eb) = b_edges.get(&ea.edge_id) {
-            if eb.governing_ratio > ea.governing_ratio {
-                *ea = eb.clone();
+            let previous = if eb.governing_ratio > ea.governing_ratio {
+                std::mem::replace(ea, eb.clone())
+            } else {
+                eb.clone()
+            };
+            ea.verified &= previous.verified;
+            ea.passed &= previous.passed;
+            for check in previous.checks {
+                match ea.checks.iter_mut().find(|c| c.name == check.name) {
+                    Some(current) if check.ratio > current.ratio => {
+                        if check.name == crate::pipeline_codes::EXPANSION_CHECK {
+                            ea.expansion_range_mpa = check.stress_mpa;
+                            ea.expansion_range = previous.expansion_range.clone();
+                        }
+                        *current = check;
+                    }
+                    Some(_) => {}
+                    None => ea.checks.push(check),
+                }
             }
         }
     }

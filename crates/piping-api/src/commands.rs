@@ -364,7 +364,7 @@ fn provenance_pipeline(code: piping_stress::pipeline_codes::PipelineCode) -> Cod
             standard: "ASME B31.4".into(),
             edition: "2012".into(),
             clause: "§401.2.1, §401.3, §402.3, §§402.5–402.7, §403.2.1, Table 403.3.1-1, §403.3.2".into(),
-            scope: "Onshore liquid pipeline pipe edges. Pressure design uses F·E·SMYS and checks the wall available after corrosion allowance. Restrained longitudinal, thermal expansion and combined stress (including torsion) are limited to 0.90·SMYS. Unrestrained longitudinal stress is limited to 0.75·SMYS, or 0.80·SMYS with occasional loads. The unrestrained expansion limit uses the cycle factor and sustained longitudinal stress.".into(),
+            scope: "Onshore liquid pipeline pipe edges. Pressure design uses F·E·SMYS and checks the wall available after corrosion allowance. Restrained longitudinal, thermal expansion and combined stress (including torsion) are limited to 0.90·SMYS. Unrestrained longitudinal stress is limited to 0.75·SMYS, or 0.80·SMYS with occasional loads. Unrestrained expansion checks include ranges between operating conditions and use the cycle factor and sustained longitudinal stress.".into(),
             exclusions: vec![
                 "Provide the pipe specification, weld joint factor, design pressure and design temperature. The selected restraint applies to the whole line.".into(),
                 "The checks cover straight-pipe pressure containment and beam stresses. Bends and other component pressure design, crossings, external-pressure collapse, buckling, soil interaction, transient overpressure and offshore or slurry rules require separate assessment.".into(),
@@ -374,7 +374,7 @@ fn provenance_pipeline(code: piping_stress::pipeline_codes::PipelineCode) -> Cod
             standard: "ASME B31.8".into(),
             edition: "2014".into(),
             clause: "§805.2.3, §§833.1–833.4, §833.6, §833.8, §§841.1.1 and 841.1.6–841.1.8 with their tables".into(),
-            scope: "Onshore steel gas pipeline pipe edges. Pressure design uses the nominal wall and F·E·T·SMYS. Restrained longitudinal stress is limited to 0.90·S·T and straight-pipe biaxial stress to k·S·T. Unrestrained longitudinal stress is limited to 0.75·S·T and the flexibility allowable uses separate cold and hot temperature factors.".into(),
+            scope: "Onshore steel gas pipeline pipe edges. Pressure design uses the nominal wall and F·E·T·SMYS. Restrained longitudinal stress is limited to 0.90·S·T and straight-pipe biaxial stress to k·S·T. Unrestrained longitudinal stress is limited to 0.75·S·T and the flexibility check includes ranges between operating conditions, equivalent cycles, and separate cold and hot temperature factors.".into(),
             exclusions: vec![
                 "Select the location class, any lower governing facility factor from Table 841.1.6-2, and the weld joint factor for the specified pipe. The selected restraint applies to the whole line.".into(),
                 "Mill test pressure, fracture control, minimum wall for nonpressure loads, strain-based design, buckling, local stresses, and existing corrosion require separate assessment.".into(),
@@ -1019,7 +1019,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "checkPipelineCode",
-                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4-2012 (liquids) or ASME B31.8-2014 (gas). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict.",
+                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4-2012 (liquids) or ASME B31.8-2014 (gas). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict. Unrestrained expansion checks identify the governing range between states.",
                 "provenance": provenance_pipeline(piping_stress::pipeline_codes::PipelineCode::B31_4),
                 "inputSchema": {
                     "type": "object",

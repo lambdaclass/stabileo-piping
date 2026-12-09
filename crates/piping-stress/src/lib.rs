@@ -248,7 +248,8 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     }
 
     // Evaluate all operating conditions and return the governing condition (highest stress ratio).
-    // The pipeline code check is enveloped edge by edge over every condition instead.
+    // Pipeline checks envelope each edge over the conditions and the unrestrained
+    // displacement ranges between them.
     // So are the API 610 nozzle checks, pump by pump: a pump can be overloaded in a condition
     // that does not govern the pipe stress. The B31.3 edge stresses are enveloped over every
     // condition and every displacement range between two conditions (`check::envelope_conditions`).
@@ -261,7 +262,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     let mut pumps: Vec<api610::Api610PumpCheckResult> = Vec::new();
     for idx in 0..runs.len() {
         let res = &mut runs[idx].0;
-        pipeline = check::envelope_pipeline(pipeline, res.pipeline.take());
+        pipeline = check::envelope_pipeline(pipeline, res.pipeline.clone());
         for check in &res.pump_checks {
             let key = |c: &api610::Api610PumpCheckResult| (c.edge_id, c.label.clone());
             match pumps.iter_mut().find(|p| key(p) == key(check)) {
@@ -276,6 +277,9 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
         }
     }
     let mut governing = check::envelope_conditions(net, opts, &runs, governing_idx)?;
+    if let Some((pipeline_opts, result)) = opts.pipeline_code.as_ref().zip(pipeline.as_mut()) {
+        pipeline_codes::evaluate_pipeline_ranges(net, pipeline_opts, &runs, result)?;
+    }
     governing.pipeline = pipeline;
     for check in &pumps {
         if check.passed == Some(false) && check.condition_id != governing.pump_checks.iter().find(|p| p.edge_id == check.edge_id).and_then(|p| p.condition_id.clone()) {

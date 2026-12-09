@@ -805,6 +805,53 @@ fn pressure_design_accepts_a_lower_factor_and_keeps_weld_factor_separate() {
 }
 
 #[test]
+fn unrestrained_pipeline_ranges_include_hot_to_cold_and_equivalent_cycles() {
+    let mut net = line();
+    for (i, node) in net.nodes.iter_mut().enumerate().skip(5) {
+        node.position = [5.0, (i - 5) as f64, 0.0];
+    }
+    net.conditions[0].id = "HOT".into();
+    net.conditions[0].cycles = 20_000;
+    net.conditions[0].pressure_pa = 0.0;
+    net.conditions[0].temperature_c = INSTALL_C + 35.0;
+    let mut cold = net.clone();
+    cold.conditions[0].id = "COLD".into();
+    cold.conditions[0].temperature_c = INSTALL_C - 35.0;
+    let mut both = net.clone();
+    both.conditions.push(cold.conditions[0].clone());
+    for code in [gas_code(), PipelineCode::B31_4] {
+        let a = run(&net, code, AxialRestraint::Unrestrained);
+        let b = run(&cold, code, AxialRestraint::Unrestrained);
+        let res = run(&both, code, AxialRestraint::Unrestrained);
+        let edge = &res.edges[0];
+        let se = edge.expansion_range_mpa;
+        let mat = &net.materials["x52"];
+        let ratio = mat.modulus_mpa(INSTALL_C - 35.0) / mat.modulus_mpa(INSTALL_C);
+        let hot = a.edges[0].expansion_range_mpa * if code == gas_code() { ratio } else { 1.0 };
+        let cold = b.edges[0].expansion_range_mpa;
+        assert!(
+            se > 1.0 && rel(se, hot + cold) < 1e-9,
+            "{code:?}: {se} vs {hot} + {cold}"
+        );
+        let states = edge.expansion_range.as_ref().unwrap();
+        assert_eq!(states.from_condition.as_deref(), Some("HOT"));
+        assert_eq!(states.to_condition, "COLD");
+        if code == gas_code() {
+            let n = net.conditions[0].cycles as f64 * (1.0 + (hot / se).powi(5) + (cold / se).powi(5));
+            let f = (6.0 * n.powf(-0.2)).min(1.0);
+            let su = net.materials["x52"].tensile_strength_mpa().unwrap();
+            let sl = stress_check(edge, "Longitudinal stress").stress_mpa;
+            assert!(
+                rel(
+                    stress_check(edge, "Expansion stress range").allowable_mpa,
+                    f * (2.5 * 0.33 * su - sl)
+                ) < 1e-9
+            );
+        }
+    }
+}
+
+#[test]
 fn b31_4_restrained_has_a_separate_thermal_expansion_limit() {
     let net = line();
     let e = expected(&net);

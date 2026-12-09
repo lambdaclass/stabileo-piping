@@ -1,6 +1,6 @@
 # Known issues
 
-Last updated: 2026-12-09, after the ASME B31.3-2022 audits of §302.3 / Table A-1M and of pressure design and flexibility (§304, §319).
+Last updated 2026-12-09 after the ASME B31.3-2022 pressure and flexibility audits and the ASME B31.4-2012 and B31.8-2014 pipeline audit.
 
 This file records reproduced defects and limits identified by the audits. Treat pass and certification results as valid only within the checks and assumptions used to produce them.
 
@@ -23,9 +23,8 @@ This file records reproduced defects and limits identified by the audits. Treat 
 ## Results that are wrong but not reported as a pass
 
 - Multiple operating conditions in `evaluate_coupled` (`piping-optimize/src/coupled.rs`): hydraulics is solved once, and `solve_thermal` keeps the thermal result of a single condition (the one with the hottest surface); both are passed to `solve_stress` as `StressOptions::edge_pressures_pa` / `edge_temperatures_c`, which `compile_network` applies to every condition. All conditions are then analysed at the same per-edge pressure and temperature, so the displacement ranges between them come out zero and a cold condition is checked hot. Fixing it needs per-condition overrides in `StressOptions` and one thermal solve per condition.
-- Multiple operating conditions, still open in `solve_stress`: the allowable S_A of a range between two conditions uses f at the larger of their two cycle counts; the equivalent-cycle combination of B31.3 §302.3.5(d), eq. (1d) (N = N_E + Σ r_i³·N_i in the 2022 edition), is not implemented. The B31.4 / B31.8 pipeline checks are still enveloped condition by condition, without ranges between conditions.
+- Multiple operating conditions, still open in `solve_stress`: the allowable S_A of a range between two conditions uses f at the larger of their two cycle counts; the equivalent-cycle combination of B31.3 §302.3.5(d), eq. (1d) (N = N_E + Σ r_i³·N_i in the 2022 edition), is not implemented.
 - ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
-- B31.4 restrained lines omit torsion; B31.8 §833.8(b) does not separate cold and hot T.
 - API 610: Annex F takes the flange midpoint as the pump centre.
 - Response spectrum returns displacements and base shear only (no member forces, stresses or missing mass).
 - Interop: DN 750 cannot be imported with the default schedule; CAESAR II import forces A106 Gr B.
@@ -52,6 +51,17 @@ Conservative simplifications:
 - Eq. (23d): S_a is taken from |N| + P·A_f instead of |N + P·A_f|. For a line with an expansion joint that does not carry the pressure thrust, F_a is the designer's (§320.2); the checks always add P·A_f.
 - Minimum temperatures: Note (2) of Table 323.2.2A (X/L grades of API 5L PSL 1 normalized or quenched and tempered may use curve B) and the reduction of Figure 323.2.2B for low stress ratios are not applied. Walls over 76.2 mm keep the 76.2 mm value.
 - §302.3.6(a)(2), the alternative occasional allowable for Elevated Temperature Fluid Service, is not offered.
+
+## ASME B31.4-2012 and B31.8-2014 pipeline checks
+
+The pipeline checks include B31.4 restrained torsion, B31.8 separate cold and hot temperature factors, and unrestrained displacement ranges between operating states. The following limits still apply.
+
+- The modeled fatigue spectrum uses the count of each installed-to-operating range and the larger endpoint count for each operating pair. B31.8 §833.8(c) weights the modeled ranges by `(Si/SE)^5` at each element end. B31.4 §403.3.2 counts every modeled nonzero range as a full cycle range for the allowable. Use the actual operating transition history for a fatigue spectrum assessment. Installed-state ranges use the held sustained case as a reference. Periodic loads without an operating-state representation and B31.4 §403.5 fatigue mechanisms need separate analysis.
+- The shared beam model uses ambient stiffness and its B31J correlations. Flexibility stresses are rescaled by the segment modulus at installation for B31.4 §402.5.2, and at the coldest installed or operating temperature for B31.8 §832.3(g). The rescaling assumes the modulus change does not redistribute load between segments or change contact. Exact values from B31.4 Table 402.1-1 and B31.8 Mandatory Appendix E, and separate pressure-induced bending and axial loads for B31.4 §402.6.2, require further work.
+- The pressure check covers straight onshore steel pipe. B31.4 §403.2.1 deducts the supplied corrosion allowance for pressure capacity. Additional allowances for threads, grooves, erosion and protective thickness need project data. B31.8 §841.1.1(a) uses nominal wall. Existing wall loss requires separate assessment, such as ASME B31G where applicable. B31.4 §402.3 pipe with D/t below 20, negative gauge pressure, and temperatures outside the checked scope leave the results unverified.
+- Both codes need the applicable product grade, line-pipe specification and weld process to verify SMYS, minimum tensile strength and E. The implementation uses the catalog or the explicit SMYS override, and the supplied joint factor. Verify unlisted grades and product forms against the governing purchase specification, such as API 5L. The B31.8 location class and any reduced F from Table 841.1.6-2 are caller inputs. The model has no crossing, station, population, or per-edge restraint classification. B31.4 §402.8 road and rail crossing loads need a separate analysis under API RP 1102 where applicable.
+- B31.8 §§812 and 841.1.2–841.1.5 fracture control, mill test limits and minimum wall for nonpressure loads, and §§833.5 and 833.9–833.10 strain-based design, local stresses and buckling require separate checks. B31.4 §403.3.3–§403.10 strain criteria, surge, stability, used-pipe rules, and the separate slurry and offshore chapters are outside the implemented checks.
+- B31.4 §401.3 depends on credible simultaneous loads. Provide those combinations explicitly. The occasional evaluator uses the linear model and both load directions. It marks lift-off cases unverified. For B31.8 unrestrained piping it uses the ordinary §833.6(b) longitudinal limit as a conservative check of sustained plus occasional loads.
 
 ## Not defects
 
