@@ -36,6 +36,10 @@ pub enum PipingIssueKind {
     LowModalMass,
     PressureThicknessFailed,
     UncertifiedLinear,
+    /// A pump fails its API 610 nozzle load check (Table 5, or Annex F when evaluated).
+    Api610Failed,
+    /// A pump's API 610 nozzle load check could not be evaluated.
+    Api610Unevaluated,
 }
 
 /// A single open engineering issue with its affected identifiers and message.
@@ -106,6 +110,10 @@ pub struct IssueSources {
     pub low_modal_mass_axes: Vec<String>,
     pub pressure_thickness_failed: Vec<usize>,
     pub uncertified_linear: bool,
+    #[serde(default)]
+    pub api610_failed: Vec<String>,
+    #[serde(default)]
+    pub api610_unevaluated: Vec<String>,
 }
 
 /// Consolidated engineering sign-off audit report for a solved piping analysis.
@@ -256,6 +264,18 @@ pub fn piping_issues(src: &IssueSources) -> Vec<PipingIssue> {
         PipingIssueKind::PressureThicknessFailed,
         &src.pressure_thickness_failed,
         "Edges failing ASME B31.3 §304.1.2 pressure design wall thickness",
+    );
+    push_strings(
+        &mut out,
+        PipingIssueKind::Api610Failed,
+        &src.api610_failed,
+        "Pumps failing API 610 allowable nozzle loads",
+    );
+    push_strings(
+        &mut out,
+        PipingIssueKind::Api610Unevaluated,
+        &src.api610_unevaluated,
+        "Pumps whose API 610 nozzle loads could not be evaluated",
     );
     if src.uncertified_linear {
         out.push(PipingIssue {
@@ -476,8 +496,24 @@ pub fn audit_stress_result(
         }
     }
 
+    for pump in &result.pump_checks {
+        let ratio = pump.ratio.map_or("n/a".to_string(), |r| format!("{r:.3}"));
+        match pump.passed {
+            Some(false) => src
+                .api610_failed
+                .push(format!("{} (ratio {ratio}, basis {:?})", pump.label, pump.basis)),
+            None => src.api610_unevaluated.push(pump.label.clone()),
+            Some(true) => {}
+        }
+    }
+
     let issues = piping_issues(&src);
-    let verdict = piping_verdict(&edge_passed, &issues);
+    // A pump over its allowable nozzle loads fails sign-off the same way an overstressed edge does.
+    let verdict = if src.api610_failed.is_empty() {
+        piping_verdict(&edge_passed, &issues)
+    } else {
+        PipingVerdict::Fail
+    };
     let signable = verdict == PipingVerdict::Pass;
 
     let summary = match verdict {
@@ -637,6 +673,34 @@ mod tests {
         let res = solve_stress(net, opts).expect("passing baseline stress solve");
         assert!(res.converged && res.passed && res.certificate.linear_certified);
         res
+    }
+
+    #[test]
+    fn certified_linear_solve_bounds_the_stress_ratio_from_above() {
+        let net = sample_network(true);
+        let res = passing_result(&net, &StressOptions::default());
+        let ub = res
+            .certificate
+            .max_ratio_upper_bound
+            .expect("certified SUS and OPE give a stress-ratio bound");
+        assert!(ub >= res.max_ratio, "bound {ub} below ratio {}", res.max_ratio);
+        // The bound covers floating-point error only, so it hugs the computed ratio.
+        assert!(ub - res.max_ratio <= 1e-6 * res.max_ratio.max(1e-3), "bound {ub} too loose for {}", res.max_ratio);
+        for e in &res.edges {
+            let eub = e.governing_ratio_upper_bound.expect("every edge bounded");
+            assert!(eub >= e.governing_ratio && eub <= ub);
+        }
+
+        let uncertified = solve_stress(
+            &net,
+            &StressOptions {
+                certify_linear: false,
+                ..StressOptions::default()
+            },
+        )
+        .unwrap();
+        assert!(uncertified.certificate.max_ratio_upper_bound.is_none());
+        assert!(uncertified.edges.iter().all(|e| e.governing_ratio_upper_bound.is_none()));
     }
 
     #[test]

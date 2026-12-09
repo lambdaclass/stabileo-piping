@@ -242,6 +242,12 @@ pub struct Api610PumpCheckResult {
     pub requires_purchaser_approval: bool,
     /// Pump-level diagnostic notes.
     pub diagnostics: Vec<String>,
+    /// The pump edge, when the check comes from a network solve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edge_id: Option<piping_ir::EdgeId>,
+    /// Operating condition the check was evaluated at (the worst one after enveloping).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub condition_id: Option<String>,
 }
 
 /// Returns the API 610 Table 5 column index for a flange size `dn` (DN).
@@ -531,6 +537,8 @@ pub fn check_api610(
         passed,
         requires_purchaser_approval,
         diagnostics,
+        edge_id: None,
+        condition_id: None,
     }
 }
 

@@ -1394,7 +1394,6 @@ fn fixed_support(node_id: usize) -> SolverSupport3D {
         normal_y: None,
         normal_z: None,
         is_inclined: None,
-        holds_vertical: None,
     }
 }
 

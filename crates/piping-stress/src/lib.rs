@@ -8,10 +8,13 @@ pub mod diagnostics;
 pub mod dynamics;
 pub mod flanges;
 pub mod hanger_design;
+pub mod influence;
 pub mod joints;
 pub mod nozzles;
 pub mod occasional;
+pub mod pipeline_codes;
 pub mod springs;
+pub mod support_contact;
 pub mod tees;
 
 use std::collections::BTreeMap;
@@ -64,6 +67,9 @@ pub struct StressOptions {
     pub edge_temperatures_c: BTreeMap<EdgeId, f64>,
     /// Automatically evaluate API 610 Table 5 / Annex F nozzle checks on every `EdgeKind::Pump` edge.
     pub auto_check_api610: bool,
+    /// Also check the pipe against a pipeline code (ASME B31.4 or B31.8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pipeline_code: Option<pipeline_codes::PipelineCheckOptions>,
 }
 
 impl Default for StressOptions {
@@ -85,6 +91,7 @@ impl Default for StressOptions {
             edge_pressures_pa: BTreeMap::new(),
             edge_temperatures_c: BTreeMap::new(),
             auto_check_api610: true,
+            pipeline_code: None,
         }
     }
 }
@@ -105,6 +112,9 @@ pub struct EdgeStressResult {
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
     pub governing_ratio: f64,
+    /// Certified upper bound on `governing_ratio` (see [`StressCertificate::max_ratio_upper_bound`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governing_ratio_upper_bound: Option<f64>,
 }
 
 /// Sustained and operating support reactions at a supported pipe node.
@@ -137,6 +147,11 @@ pub struct StressCertificate {
     pub abs_disp_bound_m: Option<f64>,
     pub rel_disp_bound: Option<f64>,
     pub note: String,
+    /// Certified upper bound on `max_ratio`: the code check evaluated with every member force
+    /// widened by its certified bound (both SUS and OPE certified). Covers the solver's
+    /// floating-point error only, not modeling error.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_ratio_upper_bound: Option<f64>,
 }
 
 /// Complete piping stress analysis output.
@@ -163,6 +178,10 @@ pub struct StressResult {
     /// True when results represent the governing envelope of friction and frictionless (`mu = 0`) cases.
     #[serde(default)]
     pub friction_enveloped: bool,
+    /// ASME B31.4 / B31.8 pipeline code check, when `StressOptions::pipeline_code` is set.
+    /// It does not change `passed`, which stays the B31.3 verdict.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<pipeline_codes::PipelineCodeResult>,
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
@@ -189,9 +208,23 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     }
 
     // Evaluate all operating conditions and return the governing condition (highest stress ratio).
+    // The pipeline code check is enveloped edge by edge over every condition instead.
+    // So are the API 610 nozzle checks, pump by pump: a pump can be overloaded in a condition
+    // that does not govern the pipe stress.
     let mut governing: Option<StressResult> = None;
+    let mut pipeline: Option<pipeline_codes::PipelineCodeResult> = None;
+    let mut pumps: Vec<api610::Api610PumpCheckResult> = Vec::new();
     for cond in &net.conditions {
-        let res = check::solve_and_check_condition(net, cond, opts)?;
+        let mut res = check::solve_and_check_condition(net, cond, opts)?;
+        pipeline = check::envelope_pipeline(pipeline, res.pipeline.take());
+        for check in &res.pump_checks {
+            let key = |c: &api610::Api610PumpCheckResult| (c.edge_id, c.label.clone());
+            match pumps.iter_mut().find(|p| key(p) == key(check)) {
+                Some(prev) if pump_check_is_worse(check, prev) => *prev = check.clone(),
+                Some(_) => {}
+                None => pumps.push(check.clone()),
+            }
+        }
         let replace = match &governing {
             None => true,
             Some(prev) => {
@@ -203,7 +236,35 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
             governing = Some(res);
         }
     }
-    Ok(governing.expect("conditions is non-empty"))
+    let mut governing = governing.expect("conditions is non-empty");
+    governing.pipeline = pipeline;
+    for check in &pumps {
+        if check.passed == Some(false) && check.condition_id != governing.pump_checks.iter().find(|p| p.edge_id == check.edge_id).and_then(|p| p.condition_id.clone()) {
+            governing.warnings.push(format!(
+                "API 610 check failed for pump '{}' in condition '{}' (ratio {:.3}), which does not govern the pipe stress.",
+                check.label,
+                check.condition_id.as_deref().unwrap_or("?"),
+                check.ratio.unwrap_or(f64::INFINITY)
+            ));
+        }
+    }
+    governing.pump_checks = pumps;
+    Ok(governing)
+}
+
+/// Whether `a` is a worse API 610 outcome than `b`: unevaluated or failing beats passing,
+/// then the higher ratio.
+fn pump_check_is_worse(a: &api610::Api610PumpCheckResult, b: &api610::Api610PumpCheckResult) -> bool {
+    let rank = |c: &api610::Api610PumpCheckResult| match c.passed {
+        None => 2,
+        Some(false) => 1,
+        Some(true) => 0,
+    };
+    match rank(a).cmp(&rank(b)) {
+        std::cmp::Ordering::Greater => true,
+        std::cmp::Ordering::Less => false,
+        std::cmp::Ordering::Equal => a.ratio.unwrap_or(f64::INFINITY) > b.ratio.unwrap_or(f64::INFINITY),
+    }
 }
 
 #[cfg(test)]
@@ -511,7 +572,12 @@ mod tests {
 
         assert!(res.used_nonlinear_contact);
         assert!(res.converged, "contact solve did not converge: {:?}", res.warnings);
-        assert!(!res.certificate.linear_certified);
+        // The final contact state is certified: its linear system, and each support state
+        // with margin. The rests slide under thermal growth, and the frozen-load force bounds
+        // do not cover the sliding friction, so no stress ratio bound is claimed.
+        assert!(res.certificate.linear_certified, "{}", res.certificate.note);
+        assert!(res.certificate.max_ratio_upper_bound.is_none());
+        assert!(res.certificate.note.contains("no stress ratio bound"), "{}", res.certificate.note);
 
         let r2 = res.reactions.iter().find(|r| r.node_id == 2).unwrap();
         let r3 = res.reactions.iter().find(|r| r.node_id == 3).unwrap();

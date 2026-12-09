@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::PI;
 
 use dedaliano_engine::element::compute_local_axes_3d;
-use dedaliano_engine::solver::contact::GapElement;
+use crate::support_contact::GapElement;
 use dedaliano_engine::types::{
     ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
     SolverLoad3D, SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D,
@@ -123,6 +123,23 @@ struct AcceptedBend {
     i_out: f64,
 }
 
+/// Distance from the origin beyond which the frame model is built about the plan centre.
+const PLAN_OFFSET_THRESHOLD_M: f64 = 1000.0;
+
+/// Centre of the plan bounding box when it lies beyond `PLAN_OFFSET_THRESHOLD_M`.
+fn plan_offset(net: &PipingNetwork) -> Option<[f64; 2]> {
+    let mut lo = [f64::INFINITY; 2];
+    let mut hi = [f64::NEG_INFINITY; 2];
+    for n in &net.nodes {
+        for k in 0..2 {
+            lo[k] = lo[k].min(n.position[k]);
+            hi[k] = hi[k].max(n.position[k]);
+        }
+    }
+    let c = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1])];
+    (c.iter().all(|v| v.is_finite()) && c[0].hypot(c[1]) > PLAN_OFFSET_THRESHOLD_M).then_some(c)
+}
+
 pub(crate) fn compile_network(
     net: &PipingNetwork,
     cond: &OperatingCondition,
@@ -131,6 +148,22 @@ pub(crate) fn compile_network(
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Piping network must contain at least one node and one edge".into());
     }
+    // Plant coordinates (e.g. UTM, 10⁵–10⁷ m) cost digits in every element length and in the
+    // contact spring arms. The frame model is translation invariant, so far from the origin
+    // it is built about the plan centre. z stays absolute: wind and seismic use it as height.
+    let centred;
+    let net = match plan_offset(net) {
+        Some([cx, cy]) => {
+            let mut copy = net.clone();
+            for n in &mut copy.nodes {
+                n.position[0] -= cx;
+                n.position[1] -= cy;
+            }
+            centred = copy;
+            &centred
+        }
+        None => net,
+    };
 
     let mut node_map: BTreeMap<NodeId, &PipingNode> = BTreeMap::new();
     let mut max_node_id: usize = 0;
@@ -239,7 +272,6 @@ pub(crate) fn compile_network(
                     as_z: None,
                     shear_center_y: None,
                     shear_center_z: None,
-                    flexibility_applied: None,
                 },
             );
             id
@@ -517,6 +549,9 @@ pub(crate) fn compile_network(
     let mut pipe_legs: Vec<PipeLeg> = Vec::new();
     let mut elem_fitting_pipe: HashMap<usize, FittingPipe> = HashMap::new();
     let mut rigid_elem_ids: Vec<usize> = Vec::new();
+    // B31J bend flexibility factor per frame element, applied to the element's section
+    // (iy/k, iz/k) after the support penalties are computed (see `apply_flexibility_sections`).
+    let mut elem_flexibility: Vec<(usize, f64)> = Vec::new();
     let mut next_elem_id: usize = 1;
 
     let mut push_element = |node_i: usize,
@@ -548,9 +583,11 @@ pub(crate) fn compile_network(
                 local_yy: None,
                 local_yz: None,
                 roll_angle: None,
-                flexibility_factor,
             },
         );
+        if let Some(k) = flexibility_factor {
+            elem_flexibility.push((elem_id, k));
+        }
 
         if re.is_rigid && bend_radius_for_leg.is_none() {
             rigid_elem_ids.push(elem_id);
@@ -1085,6 +1122,9 @@ pub(crate) fn compile_network(
         }
     }
 
+    // B31J bend flexibility: divide the bending stiffness of each bend chord by its factor.
+    apply_flexibility_sections(&mut solver_sections, &mut solver_elements, &elem_flexibility);
+
     // Rigidize valve and pump sections in the FEA model while preserving nominal dims in CompiledEdgeMeta.
     if opts.rigidize_valves_and_pumps && !rigid_elem_ids.is_empty() {
         apply_rigid_elements(
@@ -1224,6 +1264,56 @@ pub(crate) fn apply_fittings(
 
 /// Replaces each rigid component's solver section with a private copy scaled by `factor`
 /// (`a, iy, iz, j` × `factor`), leaving nominal pipe sections untouched for B31.3 stress checks.
+/// Applies ASME B31J bend flexibility factors in the structural model: every element with a
+/// factor `k > 1` gets its own copy of its section with the flexural inertias divided by `k`
+/// (`iy/k`, `iz/k`). Axial (`a`), torsional (`j`) and shear stiffness are untouched, as B31J
+/// gives no torsional factor for a bend. Elements sharing a section and a factor share the copy.
+///
+/// This replaces the per-element `flexibility_factor` that the piping fork of the engine took;
+/// upstream Stabileo has no such field, and the effect on the elastic stiffness is identical.
+/// The B31.3 stress check reads its section properties from `CompiledEdgeMeta`, never from
+/// these solver sections, so the factor never reaches a stress.
+pub(crate) fn apply_flexibility_sections(
+    sections: &mut HashMap<String, SolverSection3D>,
+    elements: &mut HashMap<String, SolverElement3D>,
+    element_factors: &[(usize, f64)],
+) {
+    let mut next_sec_id = sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
+    let mut copies: HashMap<(usize, u64), usize> = HashMap::new();
+    for &(elem_id, k) in element_factors {
+        if !(k.is_finite() && k > 1.0) {
+            continue;
+        }
+        let elem_key = elem_id.to_string();
+        let Some(sec_id) = elements.get(&elem_key).map(|e| e.section_id) else {
+            continue;
+        };
+        let flex_id = match copies.get(&(sec_id, k.to_bits())) {
+            Some(&id) => id,
+            None => {
+                let Some(base_sec) = sections.get(&sec_id.to_string()).cloned() else {
+                    continue;
+                };
+                let id = next_sec_id;
+                next_sec_id += 1;
+                let flex_sec = SolverSection3D {
+                    id,
+                    name: base_sec.name.clone().map(|n| format!("{n} (B31J k={k:.3})")),
+                    iy: base_sec.iy / k,
+                    iz: base_sec.iz / k,
+                    ..base_sec
+                };
+                sections.insert(id.to_string(), flex_sec);
+                copies.insert((sec_id, k.to_bits()), id);
+                id
+            }
+        };
+        if let Some(elem) = elements.get_mut(&elem_key) {
+            elem.section_id = flex_id;
+        }
+    }
+}
+
 fn apply_rigid_elements(
     sections: &mut HashMap<String, SolverSection3D>,
     elements: &mut HashMap<String, SolverElement3D>,
@@ -1315,17 +1405,17 @@ fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
         normal_y: None,
         normal_z: None,
         is_inclined: None,
-        holds_vertical: None,
     }
 }
 
 fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverSupport3D {
     if let Some([dx, dy, dz]) = imposed {
         if sup.is_inclined.unwrap_or(false) {
-            // Engine projects (dx, dy, dz) onto the inclined normal; holds_vertical forbids dz.
+            // Engine projects (dx, dy, dz) onto the inclined normal. A support that also holds
+            // the vertical does so with a stiff spring `kz`, which takes no imposed `dz`.
             sup.dx = (dx != 0.0).then_some(dx);
             sup.dy = (dy != 0.0).then_some(dy);
-            if !sup.holds_vertical.unwrap_or(false) {
+            if sup.kz.is_none() {
                 sup.dz = (dz != 0.0).then_some(dz);
             }
         } else {
@@ -1343,6 +1433,14 @@ fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverS
     sup
 }
 
+/// Vertical stiffness (kN/m) with which a guide or line stop on a horizontal run that is skewed in
+/// plan holds the pipe down. Upstream Stabileo's inclined support restrains only its normal (here
+/// the horizontal direction across or along the run), so the vertical is held by a global `kz`
+/// spring on the same support, stiff against any pipe (DN600 Sch XS over 1 m axially is ~4e6 kN/m).
+/// The piping fork of the engine held it exactly with `holds_vertical`; the difference is below
+/// 1e-4 of the reaction.
+pub(crate) const HOLD_VERTICAL_STIFFNESS_KN_M: f64 = 1.0e10;
+
 fn linear_guide_support(nid: usize, run: Vec3, is_riser: bool) -> SolverSupport3D {
     if is_riser {
         return plain_support(nid, [true, true, false, false, false, false]);
@@ -1358,7 +1456,7 @@ fn linear_guide_support(nid: usize, run: Vec3, is_riser: bool) -> SolverSupport3
         sup.normal_x = Some(lat[0]);
         sup.normal_y = Some(lat[1]);
         sup.normal_z = Some(0.0);
-        sup.holds_vertical = Some(true);
+        sup.kz = Some(HOLD_VERTICAL_STIFFNESS_KN_M);
         sup
     }
 }
@@ -1378,7 +1476,7 @@ fn linear_linestop_support(nid: usize, run: Vec3, is_riser: bool) -> SolverSuppo
         sup.normal_x = Some(h_run[0]);
         sup.normal_y = Some(h_run[1]);
         sup.normal_z = Some(0.0);
-        sup.holds_vertical = Some(true);
+        sup.kz = Some(HOLD_VERTICAL_STIFFNESS_KN_M);
         sup
     }
 }

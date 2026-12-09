@@ -5,9 +5,11 @@
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
+use dedaliano_engine::certify::forces::{force_bounds_3d, ForceBound3D};
 use dedaliano_engine::certify::{certify_linear_3d, Certificate};
 use dedaliano_engine::element::compute_local_axes_3d;
-use dedaliano_engine::solver::contact::{
+use crate::support_contact::{
+    ContactCertificate,
     solve_contact_3d, ContactInput3D, ContactState, GapElement, GapStateEntry,
 };
 use dedaliano_engine::solver::linear::solve_3d;
@@ -38,11 +40,12 @@ pub(crate) fn solve_and_check_condition(
 
     if opts.friction_envelope && has_friction {
         let mut fric_warnings = compiled.warnings.clone();
-        let (sus_f, ope_f, conv_f, cert_f) = solve_nonlinear_cases(
+        let (sus_f, ope_f, conv_f, cert_f, bounds_f) = solve_nonlinear_cases(
             &compiled.sus_input,
             &compiled.ope_input,
             &compiled.gap_elements,
             &mut fric_warnings,
+            opts.certify_linear,
         )?;
         let res_fric = evaluate_compiled_results(
             net,
@@ -54,6 +57,7 @@ pub(crate) fn solve_and_check_condition(
             conv_f,
             cert_f,
             fric_warnings,
+            bounds_f.as_ref(),
         )?;
 
         let zero_gaps: Vec<GapElement> = compiled
@@ -68,11 +72,12 @@ pub(crate) fn solve_and_check_condition(
             })
             .collect();
         let mut zero_warnings = Vec::new();
-        let (sus_z, ope_z, conv_z, cert_z) = solve_nonlinear_cases(
+        let (sus_z, ope_z, conv_z, cert_z, bounds_z) = solve_nonlinear_cases(
             &compiled.sus_input,
             &compiled.ope_input,
             &zero_gaps,
             &mut zero_warnings,
+            opts.certify_linear,
         )?;
         let res_zero = evaluate_compiled_results(
             net,
@@ -84,18 +89,20 @@ pub(crate) fn solve_and_check_condition(
             conv_z,
             cert_z,
             zero_warnings,
+            bounds_z.as_ref(),
         )?;
 
         return Ok(envelope_stress_results(res_fric, res_zero));
     }
 
     let mut warnings = compiled.warnings.clone();
-    let (sus_results, ope_results, converged, certificate) = if compiled.use_nonlinear_contact {
+    let (sus_results, ope_results, converged, certificate, bounds) = if compiled.use_nonlinear_contact {
         solve_nonlinear_cases(
             &compiled.sus_input,
             &compiled.ope_input,
             &compiled.gap_elements,
             &mut warnings,
+            opts.certify_linear,
         )?
     } else {
         solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
@@ -111,6 +118,7 @@ pub(crate) fn solve_and_check_condition(
         converged,
         certificate,
         warnings,
+        bounds.as_ref(),
     )
 }
 
@@ -123,9 +131,12 @@ fn evaluate_compiled_results(
     sus_results: &AnalysisResults3D,
     ope_results: &AnalysisResults3D,
     converged: bool,
-    certificate: StressCertificate,
+    mut certificate: StressCertificate,
     mut warnings: Vec<String>,
+    bounds: Option<&ForceBounds>,
 ) -> Result<StressResult, String> {
+    let widened = bounds.map(|b| widen_for_recovery(b, compiled, sus_results, ope_results));
+    let bounds = widened.as_ref();
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
         .iter()
@@ -205,6 +216,7 @@ fn evaluate_compiled_results(
         let mut best_se = 0.0_f64;
         let mut best_sa = f_cycle * (1.25 * sc + 0.25 * sh + sh);
         let mut best_se_ratio = 0.0_f64;
+        let mut ratio_upper_bound = bounds.map(|_| 0.0_f64);
 
         let elem_list = elems_by_edge
             .get(&edge_meta.edge_id)
@@ -231,6 +243,14 @@ fn evaluate_compiled_results(
                     (em.i_in_end, em.i_out_end, em.i_t_end),
                 ),
             ];
+
+            let element_bounds = bounds.and_then(|b| {
+                Some((b.sus.get(&em.solver_element_id)?, b.ope.get(&em.solver_element_id)?))
+            });
+            if bounds.is_some() && element_bounds.is_none() {
+                // A member without a bound leaves the edge without a certified ratio.
+                ratio_upper_bound = None;
+            }
 
             for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), (i_in_e, i_out_e, i_t_e)) in ends
             {
@@ -261,6 +281,26 @@ fn evaluate_compiled_results(
                 let sa = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl).max(0.0));
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
+                // Certified ratio: the same formulas with every force magnitude widened by its
+                // bound. SL and SE grow with each magnitude and SA shrinks as SL grows, so this
+                // bounds the ratio at the exact solution from above.
+                if let (Some(ub), Some((bs, bo))) = (ratio_upper_bound.as_mut(), element_bounds) {
+                    let w = |v: f64, b: f64| v.abs() + b;
+                    let s_a = (w(n_s, bs.n) + thrust_kn) / a_corr / 1000.0;
+                    let s_b = (i_sus * w(my_s, bs.my).hypot(w(mz_s, bs.mz))) / z_corr / 1000.0;
+                    let s_t = (i_t_sus * w(mt_s, bs.t)) / (2.0 * z_corr) / 1000.0;
+                    let sl_ub = (s_a + s_b).hypot(2.0 * s_t) * (1.0 + FORMULA_ROUNDING);
+                    let e_a = w(dn, bs.n + bo.n) / a_nom / 1000.0;
+                    let e_b = (i_max * w(dmy, bs.my + bo.my).hypot(w(dmz, bs.mz + bo.mz))) / z_nom / 1000.0;
+                    let e_t = (i_t_e * w(dmt, bs.t + bo.t)) / (2.0 * z_nom) / 1000.0;
+                    let se_ub = (e_a + e_b).hypot(2.0 * e_t) * (1.0 + FORMULA_ROUNDING);
+                    let sa_lb = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl_ub).max(0.0))
+                        * (1.0 - FORMULA_ROUNDING);
+                    let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
+                    let se_r_ub = if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY };
+                    *ub = ub.max(sl_r_ub).max(se_r_ub);
+                }
+
                 if sl_r >= best_sl_ratio {
                     best_sl = sl;
                     best_sl_ratio = sl_r;
@@ -290,7 +330,14 @@ fn evaluate_compiled_results(
             sif_in_plane: edge_meta.sif_in_plane,
             sif_out_plane: edge_meta.sif_out_plane,
             governing_ratio,
+            governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
         });
+    }
+    if bounds.is_some() {
+        certificate.max_ratio_upper_bound = edge_results
+            .iter()
+            .map(|e| e.governing_ratio_upper_bound)
+            .try_fold(0.0_f64, |acc, ub| ub.map(|u| acc.max(u)));
     }
 
     // Aggregate support reactions mapped to original pipe nodes, scaling thermal range by
@@ -352,7 +399,7 @@ fn evaluate_compiled_results(
     }
 
     // Automatic API 610 Table 5 / Annex F pump nozzle checks.
-    let pump_checks = if opts.auto_check_api610 {
+    let mut pump_checks = if opts.auto_check_api610 {
         evaluate_pump_api610_checks(
             net,
             compiled,
@@ -366,12 +413,22 @@ fn evaluate_compiled_results(
     } else {
         Vec::new()
     };
+    for check in &mut pump_checks {
+        check.condition_id = Some(cond.id.clone());
+    }
 
     let max_displacement_m = ope_results
         .displacements
         .iter()
         .map(|d| (d.ux * d.ux + d.uy * d.uy + d.uz * d.uz).sqrt())
         .fold(0.0_f64, f64::max);
+
+    let pipeline = match &opts.pipeline_code {
+        Some(p) => Some(crate::pipeline_codes::evaluate_pipeline_code(
+            net, cond, opts, p, compiled, &elems_by_edge, &sus_ef, &ope_ef,
+        )?),
+        None => None,
+    };
 
     let max_ratio = max_sl_ratio.max(max_se_ratio);
     let passed = converged
@@ -393,6 +450,7 @@ fn evaluate_compiled_results(
         pump_checks,
         detected_tees: compiled.detected_tees,
         friction_enveloped: false,
+        pipeline,
     })
 }
 
@@ -564,7 +622,8 @@ fn evaluate_pump_api610_checks(
             .name
             .clone()
             .unwrap_or_else(|| format!("Pump {}", edge.id));
-        let res = check_api610(label, centre, shaft, &[suction, discharge]);
+        let mut res = check_api610(label, centre, shaft, &[suction, discharge]);
+        res.edge_id = Some(edge.id);
         if res.passed == Some(false) {
             warnings.push(format!(
                 "API 610 check failed for pump '{}' (ratio {:.3}, basis {:?}).",
@@ -594,6 +653,33 @@ fn envelope_vec3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
         envelope_component(a[1], b[1]),
         envelope_component(a[2], b[2]),
     ]
+}
+
+/// Per edge, the pipeline result with the higher governing ratio.
+pub(crate) fn envelope_pipeline(
+    a: Option<crate::pipeline_codes::PipelineCodeResult>,
+    b: Option<crate::pipeline_codes::PipelineCodeResult>,
+) -> Option<crate::pipeline_codes::PipelineCodeResult> {
+    let (mut a, b) = match (a, b) {
+        (Some(a), Some(b)) => (a, b),
+        (a, b) => return a.or(b),
+    };
+    let b_edges: HashMap<EdgeId, _> = b.edges.into_iter().map(|e| (e.edge_id, e)).collect();
+    for ea in &mut a.edges {
+        if let Some(eb) = b_edges.get(&ea.edge_id) {
+            if eb.governing_ratio > ea.governing_ratio {
+                *ea = eb.clone();
+            }
+        }
+    }
+    a.max_ratio = a.edges.iter().map(|e| e.governing_ratio).fold(0.0, f64::max);
+    a.passed = a.edges.iter().all(|e| e.passed);
+    for w in b.warnings {
+        if !a.warnings.contains(&w) {
+            a.warnings.push(w);
+        }
+    }
+    Some(a)
 }
 
 fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
@@ -628,6 +714,10 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                 sif_in_plane: ea.sif_in_plane.max(eb.sif_in_plane),
                 sif_out_plane: ea.sif_out_plane.max(eb.sif_out_plane),
                 governing_ratio: sl_ratio.max(se_ratio),
+                governing_ratio_upper_bound: ea
+                    .governing_ratio_upper_bound
+                    .zip(eb.governing_ratio_upper_bound)
+                    .map(|(x, y)| x.max(y)),
             }
         } else {
             ea.clone()
@@ -706,16 +796,28 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         edges,
         reactions,
         used_nonlinear_contact: a.used_nonlinear_contact || b.used_nonlinear_contact,
-        certificate: StressCertificate {
-            linear_certified: false,
-            abs_disp_bound_m: None,
-            rel_disp_bound: None,
-            note: "Nonlinear contact friction / frictionless envelope (interval linear certificate not applicable)".into(),
+        certificate: {
+            let (ca, cb) = (&a.certificate, &b.certificate);
+            let both = ca.linear_certified && cb.linear_certified;
+            StressCertificate {
+                linear_certified: both,
+                abs_disp_bound_m: ca.abs_disp_bound_m.zip(cb.abs_disp_bound_m).map(|(x, y)| x.max(y)),
+                rel_disp_bound: None,
+                note: format!(
+                    "Friction / frictionless envelope. With friction: {}. Frictionless: {}.",
+                    ca.note, cb.note
+                ),
+                max_ratio_upper_bound: ca
+                    .max_ratio_upper_bound
+                    .zip(cb.max_ratio_upper_bound)
+                    .map(|(x, y)| x.max(y)),
+            }
         },
         warnings,
         pump_checks,
         detected_tees: a.detected_tees.max(b.detected_tees),
         friction_enveloped: true,
+        pipeline: envelope_pipeline(a.pipeline, b.pipeline),
     }
 }
 
@@ -723,41 +825,140 @@ fn solve_linear_cases(
     sus_input: &dedaliano_engine::types::SolverInput3D,
     ope_input: &dedaliano_engine::types::SolverInput3D,
     certify_linear: bool,
-) -> Result<(AnalysisResults3D, AnalysisResults3D, bool, StressCertificate), String> {
-    let sus_results = solve_3d(sus_input)?;
-    if certify_linear {
-        let (ope_results, cert) = certify_linear_3d(ope_input)?;
-        let certificate = match cert {
-            Certificate::Certified {
-                abs_bound,
-                rel_bound,
-                sigma,
-                residual_norm,
-            } => StressCertificate {
-                linear_certified: true,
-                abs_disp_bound_m: Some(abs_bound),
-                rel_disp_bound: rel_bound.is_finite().then_some(rel_bound),
-                note: format!(
-                    "Certified linear 3D operating solve (sigma={sigma:.3e}, residual={residual_norm:.3e})"
-                ),
-            },
-            Certificate::Uncertified { reason } => StressCertificate {
-                linear_certified: false,
-                abs_disp_bound_m: None,
-                rel_disp_bound: None,
-                note: format!("Uncertified: {reason}"),
-            },
-        };
-        Ok((sus_results, ope_results, true, certificate))
-    } else {
+) -> Result<LinearCases, String> {
+    if !certify_linear {
+        let sus_results = solve_3d(sus_input)?;
         let ope_results = solve_3d(ope_input)?;
         let certificate = StressCertificate {
             linear_certified: false,
             abs_disp_bound_m: None,
             rel_disp_bound: None,
             note: "Linear certification disabled by options".into(),
+            max_ratio_upper_bound: None,
         };
-        Ok((sus_results, ope_results, true, certificate))
+        return Ok((sus_results, ope_results, true, certificate, None));
+    }
+    let (sus_results, sus_cert) = certify_linear_3d(sus_input)?;
+    let (ope_results, ope_cert) = certify_linear_3d(ope_input)?;
+    let (certificate, bounds) = match ope_cert {
+        Certificate::Certified {
+            abs_bound,
+            rel_bound,
+            sigma,
+            residual_norm,
+        } => {
+            // Member force bounds need both cases: SL comes from SUS, SE from OPE - SUS.
+            let bounds = sus_cert.abs_bound().map(|sus_abs| ForceBounds {
+                sus: by_element(force_bounds_3d(sus_input, sus_abs)),
+                ope: by_element(force_bounds_3d(ope_input, abs_bound)),
+            });
+            let sus_note = if bounds.is_some() {
+                ""
+            } else {
+                "; sustained solve not certified, so no stress-ratio bound"
+            };
+            (
+                StressCertificate {
+                    linear_certified: true,
+                    abs_disp_bound_m: Some(abs_bound),
+                    rel_disp_bound: rel_bound.is_finite().then_some(rel_bound),
+                    note: format!(
+                        "Certified linear 3D operating solve (sigma={sigma:.3e}, residual={residual_norm:.3e}){sus_note}"
+                    ),
+                    max_ratio_upper_bound: None,
+                },
+                bounds,
+            )
+        }
+        Certificate::Uncertified { reason } => (
+            StressCertificate {
+                linear_certified: false,
+                abs_disp_bound_m: None,
+                rel_disp_bound: None,
+                note: format!("Uncertified: {reason}"),
+                max_ratio_upper_bound: None,
+            },
+            None,
+        ),
+    };
+    Ok((sus_results, ope_results, true, certificate, bounds))
+}
+
+type LinearCases = (
+    AnalysisResults3D,
+    AnalysisResults3D,
+    bool,
+    StressCertificate,
+    Option<ForceBounds>,
+);
+
+/// Certified bounds on |force(u*) - force(u~)| of every member, per load case, by element id.
+struct ForceBounds {
+    sus: HashMap<usize, ForceBound3D>,
+    ope: HashMap<usize, ForceBound3D>,
+}
+
+fn by_element(bounds: Vec<ForceBound3D>) -> HashMap<usize, ForceBound3D> {
+    bounds.into_iter().map(|b| (b.element_id, b)).collect()
+}
+
+/// Relative widening that covers the rounding of the few floating-point operations of the
+/// code-check formulas themselves (the force bounds cover the solver error only).
+const FORMULA_ROUNDING: f64 = 1e-12;
+
+/// Rounding of the member force recovery `f = k·T·u − fef` in f64, which the engine's force
+/// bounds exclude. A dot product of length n has error ≤ γₙ·Σ|kᵢⱼ||uⱼ| ≤ γₙ·‖kᵢ‖₂·‖u‖₂
+/// (γₙ ≈ n·ε); with the 3×3 transforms, the fixed-end forces and the final subtraction the
+/// total stays below ~25·ε·(‖kᵢ‖₂·‖uₑ‖₂ + |f|). 64·ε leaves margin. This is the term that
+/// matters when large end displacements cancel (e.g. a rigid translation with a tiny
+/// stretch): the relative `FORMULA_ROUNDING` cannot recover digits already lost.
+const RECOVERY_ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// Adds the force-recovery rounding to every member force bound: `γ·(‖row(k)‖₂·‖uₑ‖₂ + |f|)`
+/// per component, with `‖row(k)‖₂` from the engine's own bound at unit displacement error.
+fn widen_for_recovery(
+    bounds: &ForceBounds,
+    compiled: &CompiledModel,
+    sus: &AnalysisResults3D,
+    ope: &AnalysisResults3D,
+) -> ForceBounds {
+    let widen = |input: &dedaliano_engine::types::SolverInput3D,
+                 res: &AnalysisResults3D,
+                 b: &HashMap<usize, ForceBound3D>|
+     -> HashMap<usize, ForceBound3D> {
+        let unit = by_element(force_bounds_3d(input, 1.0));
+        let disp: HashMap<usize, [f64; 6]> = res
+            .displacements
+            .iter()
+            .map(|d| (d.node_id, [d.ux, d.uy, d.uz, d.rx, d.ry, d.rz]))
+            .collect();
+        let forces: HashMap<usize, &ElementForces3D> = res.element_forces.iter().map(|f| (f.element_id, f)).collect();
+        let nodes: HashMap<usize, (usize, usize)> =
+            input.elements.values().map(|e| (e.id, (e.node_i, e.node_j))).collect();
+        b.iter()
+            .map(|(&id, fb)| {
+                let mut w = fb.clone();
+                let (Some(u1), Some(f)) = (unit.get(&id), forces.get(&id)) else {
+                    return (id, w);
+                };
+                let ue = nodes.get(&id).map_or(f64::INFINITY, |(i, j)| {
+                    let sq = |n: &usize| disp.get(n).map_or(f64::INFINITY, |d| d.iter().map(|x| x * x).sum::<f64>());
+                    (sq(i) + sq(j)).sqrt()
+                });
+                let g = |unit_row: f64, a: f64, b: f64| RECOVERY_ROUNDING * (unit_row * ue + a.abs().max(b.abs()));
+                w.n += g(u1.n, f.n_start, f.n_end);
+                w.vy += g(u1.vy, f.vy_start, f.vy_end);
+                w.vz += g(u1.vz, f.vz_start, f.vz_end);
+                w.t += g(u1.t, f.mx_start, f.mx_end);
+                w.my += g(u1.my, f.my_start, f.my_end);
+                w.mz += g(u1.mz, f.mz_start, f.mz_end);
+                (id, w)
+            })
+            .collect()
+    };
+    ForceBounds {
+        sus: widen(&compiled.sus_input, sus, &bounds.sus),
+        ope: widen(&compiled.ope_input, ope, &bounds.ope),
     }
 }
 
@@ -766,11 +967,11 @@ fn solve_nonlinear_cases(
     ope_input: &dedaliano_engine::types::SolverInput3D,
     gap_elements: &[GapElement],
     warnings: &mut Vec<String>,
-) -> Result<(AnalysisResults3D, AnalysisResults3D, bool, StressCertificate), String> {
+    certify: bool,
+) -> Result<LinearCases, String> {
     // Seed vertical bearing gaps closed initially so rest-supported lines are stable at iter 0;
     // freeze_state is false so lift-off gaps still open freely during OPE iteration.
     let initial_vertical_closed = ContactState {
-        elements: Vec::new(),
         gaps: gap_elements
             .iter()
             .map(|g| GapStateEntry {
@@ -786,19 +987,14 @@ fn solve_nonlinear_cases(
 
     let ope_in = ContactInput3D {
         solver: ope_input.clone(),
-        element_behaviors: HashMap::new(),
         gap_elements: gap_elements.to_vec(),
-        uplift_supports: Vec::new(),
         max_iter: Some(60),
         tolerance: Some(1e-7),
-        augmented_lagrangian: None,
         max_flips: Some(6),
-        damping_coefficient: None,
-        al_max_iter: None,
         initial_state: Some(initial_vertical_closed.clone()),
         freeze_state: false,
         settle_gaps: Vec::new(),
-        settle_elements: Vec::new(),
+        certify,
     };
     let ope_contact = solve_contact_3d(&ope_in)?;
     push_contact_diagnostics("OPE", &ope_contact.diagnostics, warnings);
@@ -826,15 +1022,10 @@ fn solve_nonlinear_cases(
 
     let sus_in = ContactInput3D {
         solver: sus_input.clone(),
-        element_behaviors: HashMap::new(),
         gap_elements: gap_elements.to_vec(),
-        uplift_supports: Vec::new(),
         max_iter: Some(60),
         tolerance: Some(1e-7),
-        augmented_lagrangian: None,
         max_flips: Some(6),
-        damping_coefficient: None,
-        al_max_iter: None,
         initial_state: Some(if can_hold_from_ope {
             ope_contact.state.clone()
         } else {
@@ -842,19 +1033,102 @@ fn solve_nonlinear_cases(
         }),
         freeze_state: can_hold_from_ope,
         settle_gaps,
-        settle_elements: Vec::new(),
+        certify,
     };
     let sus_contact = solve_contact_3d(&sus_in)?;
     push_contact_diagnostics("SUS", &sus_contact.diagnostics, warnings);
 
     let converged = ope_contact.converged && sus_contact.converged;
-    let certificate = StressCertificate {
+    let (certificate, bounds) =
+        contact_stress_certificate(ope_contact.certificate.as_ref(), sus_contact.certificate.as_ref());
+    Ok((sus_contact.results, ope_contact.results, converged, certificate, bounds))
+}
+
+/// Stress certificate of a contact solve: certified when both cases' final linear systems
+/// are certified and both support states are confirmed with margin (see
+/// [`crate::support_contact::ContactCertificate`]); then member force bounds are available
+/// for the stress-ratio bound.
+fn contact_stress_certificate(
+    ope: Option<&ContactCertificate>,
+    sus: Option<&ContactCertificate>,
+) -> (StressCertificate, Option<ForceBounds>) {
+    let uncertified = |note: String| StressCertificate {
         linear_certified: false,
         abs_disp_bound_m: None,
         rel_disp_bound: None,
-        note: "Nonlinear contact solve (interval linear certificate not applicable)".into(),
+        note,
+        max_ratio_upper_bound: None,
     };
-    Ok((sus_contact.results, ope_contact.results, converged, certificate))
+    let (Some(ope), Some(sus)) = (ope, sus) else {
+        return (uncertified("Nonlinear contact solve (certification disabled by options)".into()), None);
+    };
+    let (Some(ob), Some(sb)) = (ope.linear.abs_bound(), sus.linear.abs_bound()) else {
+        let reason = |c: &Certificate| match c {
+            Certificate::Uncertified { reason } => reason.clone(),
+            Certificate::Certified { .. } => "certified".into(),
+        };
+        return (
+            uncertified(format!(
+                "Nonlinear contact solve: final-state linear system not certified (OPE: {}; SUS: {})",
+                reason(&ope.linear),
+                reason(&sus.linear)
+            )),
+            None,
+        );
+    };
+    let sliding = ope.sliding_residual.max(sus.sliding_residual);
+    let sliding_note = if sliding > 0.0 {
+        format!("; sliding friction within {sliding:.2e} kN of mu*N")
+    } else {
+        String::new()
+    };
+    if !(ope.state_confirmed && sus.state_confirmed) {
+        let mut gaps: Vec<usize> = ope.unconfirmed_gaps.clone();
+        gaps.extend(&sus.unconfirmed_gaps);
+        gaps.sort_unstable();
+        gaps.dedup();
+        let mut cert = uncertified(format!(
+            "Final contact state linear systems certified (OPE {ob:.1e} m, SUS {sb:.1e} m), but the support state of gap(s) {gaps:?} is within the error bound of switching, so the state is not confirmed"
+        ));
+        cert.abs_disp_bound_m = Some(ob.max(sb));
+        return (cert, None);
+    }
+    let held = ope.held_gaps + sus.held_gaps;
+    let held_note = if held > 0 {
+        format!("; {held} gap(s) held from the operating state are not checked (see any Held state warnings)")
+    } else {
+        String::new()
+    };
+    let margin = ope.min_margin.min(sus.min_margin);
+    let margin = if margin.is_finite() {
+        format!("{margin:.2e}")
+    } else {
+        "n/a (every gap held)".to_string()
+    };
+    // The force bounds are those of the final linear system with the sliding loads frozen.
+    // A sliding gap's load is μ·N of the previous iterate, so the exact nonlinear forces can
+    // differ by more than those bounds: no ratio bound is claimed with sliding gaps.
+    let bounds = (sliding == 0.0).then(|| ForceBounds {
+        sus: by_element(sus.force_bounds.clone()),
+        ope: by_element(ope.force_bounds.clone()),
+    });
+    let ratio_note = if bounds.is_none() {
+        "; no stress ratio bound: sliding friction loads are not covered by the frozen-load force bounds"
+    } else {
+        ""
+    };
+    (
+        StressCertificate {
+            linear_certified: true,
+            abs_disp_bound_m: Some(ob.max(sb)),
+            rel_disp_bound: None,
+            note: format!(
+                "Certified final contact state: OPE and SUS linear systems certified (|du| <= {ob:.1e} m, {sb:.1e} m) and every non-held support state confirmed (smallest margin {margin}){sliding_note}{held_note}{ratio_note}"
+            ),
+            max_ratio_upper_bound: None,
+        },
+        bounds,
+    )
 }
 
 fn push_contact_diagnostics(label: &str, diags: &[String], warnings: &mut Vec<String>) {

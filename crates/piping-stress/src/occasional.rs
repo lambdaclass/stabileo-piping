@@ -243,7 +243,77 @@ pub fn solve_occasional(
     };
     let compiled = compile_network(net, cond, &linear_opts)?;
     let mut warnings = compiled.warnings.clone();
+    let occ_loads = occasional_loads(&compiled, net, occ, &mut warnings)?;
+    let sus_results = solve_3d(&compiled.sus_input)?;
+    evaluate_occasional_with_sus(
+        &compiled,
+        &sus_results,
+        net,
+        cond,
+        opts,
+        occ.name.clone(),
+        k_factor,
+        occ_loads,
+        warnings,
+    )
+}
 
+/// The linear model of one condition with its sustained, operating and pure occasional
+/// solutions (rests and guides as bilateral supports).
+pub(crate) struct OccasionalSolutions {
+    pub compiled: CompiledModel,
+    pub sus: AnalysisResults3D,
+    pub ope: AnalysisResults3D,
+    pub occ: AnalysisResults3D,
+    pub warnings: Vec<String>,
+}
+
+pub(crate) fn occasional_solutions(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    occ: &OccasionalLoadCase,
+    opts: &StressOptions,
+) -> Result<OccasionalSolutions, String> {
+    let linear_opts = StressOptions {
+        use_nonlinear_contact: false,
+        certify_linear: false,
+        pipeline_code: None,
+        ..opts.clone()
+    };
+    let compiled = compile_network(net, cond, &linear_opts)?;
+    let mut warnings = compiled.warnings.clone();
+    let loads = occasional_loads(&compiled, net, occ, &mut warnings)?;
+    let sus = solve_3d(&compiled.sus_input)?;
+    let ope = solve_3d(&compiled.ope_input)?;
+    let mut occ_input = compiled.sus_input.clone();
+    occ_input.loads = loads;
+    let occ = solve_3d(&occ_input)?;
+    Ok(OccasionalSolutions { compiled, sus, ope, occ, warnings })
+}
+
+/// Pipe nodes whose rest lifts off under SUS ± OCC (downward reaction on a bilateral rest).
+pub(crate) fn lifted_rests(net: &PipingNetwork, sol: &OccasionalSolutions) -> Vec<NodeId> {
+    let sus = aggregate_reactions(&sol.sus.reactions, &sol.compiled.ground_to_pipe);
+    let occ = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
+    net.nodes
+        .iter()
+        .filter(|n| matches!(n.support, piping_ir::SupportKind::Rest { .. }))
+        .filter(|n| {
+            let fz_sus = sus.get(&n.id).map_or(0.0, |r| r.0[2]);
+            let fz_occ = occ.get(&n.id).map_or(0.0, |r| r.0[2]);
+            fz_sus - fz_occ.abs() < -1e-9 * (1.0 + fz_sus.abs())
+        })
+        .map(|n| n.id)
+        .collect()
+}
+
+/// Assembles the pure occasional load vector on the compiled structural mesh.
+fn occasional_loads(
+    compiled: &CompiledModel,
+    net: &PipingNetwork,
+    occ: &OccasionalLoadCase,
+    warnings: &mut Vec<String>,
+) -> Result<Vec<SolverLoad3D>, String> {
     // Map each edge_id to its distributed total mass weight (kN/m) for seismic/wind acceleration.
     let mut edge_weights_kn_m: HashMap<EdgeId, f64> = HashMap::with_capacity(compiled.edges.len());
     for edge_meta in &compiled.edges {
@@ -264,7 +334,7 @@ pub fn solve_occasional(
                     continue;
                 }
                 if let Some(dload) = global_element_distributed_load(
-                    &compiled,
+                    compiled,
                     em.solver_element_id,
                     [weight_kn_m * gx, weight_kn_m * gy, weight_kn_m * gz],
                 ) {
@@ -275,23 +345,11 @@ pub fn solve_occasional(
     }
 
     for &(node_id, force_n) in &occ.nodal_forces_n {
-        if let Some(nload) = nodal_force_load_n(&compiled, net, node_id, force_n, &mut warnings)? {
+        if let Some(nload) = nodal_force_load_n(compiled, net, node_id, force_n, warnings)? {
             occ_loads.push(nload);
         }
     }
-
-    let sus_results = solve_3d(&compiled.sus_input)?;
-    evaluate_occasional_with_sus(
-        &compiled,
-        &sus_results,
-        net,
-        cond,
-        opts,
-        occ.name.clone(),
-        k_factor,
-        occ_loads,
-        warnings,
-    )
+    Ok(occ_loads)
 }
 
 // ============================================================================
