@@ -507,13 +507,14 @@ fn straight_pipe_longitudinal_pressure_and_hydrotest_hoop_stress() {
     );
     // Barlow's OD-based hoop stress convention for straight pipe (Peng &
     // Peng, Pipe Stress Engineering, eqs. (2.14) and (4.7)).
-    // The public §345 hydrotest path exposes hoop stress using the nominal wall.
-    let hydro =
-        solve_hydrotest(&net, pressure_pa, &StressOptions::default()).expect("hydrotest solve");
+    // The public §345 hydrotest path screens hoop stress on the minimum wall
+    // (B31.3-2022 §345.2.1(a)): nominal less the mill tolerance.
+    let opts = StressOptions::default();
+    let hydro = solve_hydrotest(&net, pressure_pa, &opts).expect("hydrotest solve");
     check(
         "hydrotest hoop stress [MPa]",
         hydro.edges[0].hoop_mpa,
-        pressure_mpa * section.od_m / (2.0 * section.wall_m),
+        pressure_mpa * section.od_m / (2.0 * section.wall_m * (1.0 - opts.mill_tolerance)),
     );
 }
 

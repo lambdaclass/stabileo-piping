@@ -401,7 +401,7 @@ fn provenance_hydrotest() -> CodeProvenance {
         standard: "ASME B31.3".into(),
         edition: "2022".into(),
         clause: "§302.3.5 / §345.2.1(a) / §345.4.2 (Hydrostatic Leak Test)".into(),
-        scope: "Ambient water-filled cold sustained longitudinal stress check (S_L_hydro <= 0.90 * Sy) and Barlow circumferential hoop stress check (P_T * D / (2t) <= Sy) on nominal uncorroded pipe wall, with automatic §345.4.2 minimum test pressure P_T = 1.5 * P * clamp(S_c / S_h, 1.0, 6.5) when omitted.".into(),
+        scope: "Ambient water-filled cold sustained longitudinal stress screen (S_L_hydro <= 0.90 * Sy, a conservative project limit) and Barlow circumferential hoop stress check (P_T * D / (2 t_min) <= Sy, §345.2.1(a)) on the minimum wall of new uncorroded pipe (nominal less mill tolerance), with automatic B31.3-2022 §345.4.2 minimum test pressure P_T = 1.5 * P * max(S_T / S, 1) when omitted.".into(),
         exclusions: vec![
             "Pneumatic test rules (§345.5), hydrostatic elevation head variation across tall risers, and spring-hanger travel-stop pinning verification are excluded.".into(),
         ],

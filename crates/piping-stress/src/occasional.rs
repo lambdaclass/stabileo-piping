@@ -25,8 +25,9 @@ use crate::StressOptions;
 /// Default ASME B31.3 §302.3.6(a)(1) occasional allowable stress multiplier `k`.
 pub const DEFAULT_OCCASIONAL_K_FACTOR: f64 = 1.33;
 
-/// Default ASME B31.3 §302.3.5 / §345 hydrostatic test longitudinal stress limit
-/// as a fraction of specified minimum yield strength `Sy`.
+/// Hydrostatic test longitudinal stress screen as a fraction of `Sy`. This is a conservative
+/// project choice, not a B31.3 limit: B31.3-2022 §302.3.6(b) exempts test stresses from
+/// §302.3, and §345.2.1(a) screens both stresses against the yield strength itself.
 pub const DEFAULT_HYDRO_LONGITUDINAL_FACTOR: f64 = 0.90;
 
 /// ASME B31.3 §345.2.1(a) hydrostatic test hoop stress ceiling as a fraction of `Sy`.
@@ -184,8 +185,9 @@ pub struct HydrotestResult {
     pub warnings: Vec<String>,
 }
 
-/// Computes the minimum ASME B31.3 §345.4.2 hydrostatic test pressure (Pa):
-/// `P_T = 1.5 * P * clamp(S_c / S_h, 1.0, 6.5)`.
+/// Computes the minimum ASME B31.3-2022 §345.4.2 hydrostatic test pressure (Pa):
+/// `P_T = 1.5 * P * max(S_T / S, 1)`. Eq. (24) has no upper cap on `S_T / S` (some
+/// earlier editions capped it at 6.5); (a) keeps `P_T >= 1.5 * P`.
 pub fn recommended_hydrotest_pressure_pa(
     design_pressure_pa: f64,
     sc_mpa: f64,
@@ -195,7 +197,7 @@ pub fn recommended_hydrotest_pressure_pa(
     if !(p.is_finite() && sc_mpa.is_finite() && sh_mpa.is_finite() && sh_mpa > 0.0) {
         return 0.0;
     }
-    let temp_ratio = (sc_mpa / sh_mpa).clamp(1.0, 6.5);
+    let temp_ratio = (sc_mpa / sh_mpa).max(1.0);
     1.5 * p * temp_ratio
 }
 
@@ -1314,9 +1316,12 @@ pub fn solve_slug_occasional(
 ///
 /// Replaces the process fluid with ambient water (`Fluid::water_20c()`), solves the cold
 /// sustained structural case via `dedaliano_engine::solver::linear::solve_3d`, and checks:
-/// - Longitudinal stress (weight + water + test pressure end thrust on nominal wall):
-///   `S_L_hydro <= 0.90 * Sy`
-/// - Circumferential (hoop) stress: `P_test * D / (2 * t) <= Sy`
+/// - Longitudinal stress (weight + water + test pressure end thrust):
+///   `S_L_hydro <= 0.90 * Sy` (see `DEFAULT_HYDRO_LONGITUDINAL_FACTOR`)
+/// - Circumferential (hoop) stress: `P_test * D / (2 * t_min) <= Sy`
+///
+/// Both stresses use the minimum wall `t_min = t_nom * (1 - mill_tolerance)` of new,
+/// uncorroded pipe, as B31.3-2022 §345.2.1(a) requires.
 pub fn solve_hydrotest(
     net: &PipingNetwork,
     test_pressure_pa: f64,
@@ -1379,19 +1384,20 @@ pub fn solve_hydrotest(
             ));
         }
 
-        // Hydrotest is performed on new (uncorroded) pipe using nominal wall thickness.
+        // New, uncorroded pipe at its minimum wall (§345.2.1(a)): nominal less mill tolerance.
         let od = edge_meta.dims.od_m;
-        let t_nom = edge_meta.dims.wall_m;
-        let a_nom = edge_meta.dims.area_metal_m2;
-        let a_bore_nom = edge_meta.dims.area_bore_m2;
-        let z_nom = edge_meta.dims.section_modulus_m3;
+        let t_min = edge_meta.dims.wall_m * (1.0 - opts.mill_tolerance);
+        let id_min = od - 2.0 * t_min;
+        let a_min = std::f64::consts::FRAC_PI_4 * (od * od - id_min * id_min);
+        let a_bore_min = std::f64::consts::FRAC_PI_4 * id_min * id_min;
+        let z_min = std::f64::consts::PI * (od.powi(4) - id_min.powi(4)) / (32.0 * od);
 
         let sl_allowable = DEFAULT_HYDRO_LONGITUDINAL_FACTOR * sy;
         let hoop_allowable = DEFAULT_HYDRO_HOOP_FACTOR * sy;
-        let hoop_mpa = (p_mpa * od) / (2.0 * t_nom);
+        let hoop_mpa = (p_mpa * od) / (2.0 * t_min);
         let hoop_ratio = hoop_mpa / hoop_allowable;
 
-        let thrust_kn = (test_pressure_pa * 1e-3) * a_bore_nom;
+        let thrust_kn = (test_pressure_pa * 1e-3) * a_bore_min;
 
         let mut best_sl = 0.0_f64;
         let elem_list = elems_by_edge
@@ -1411,9 +1417,9 @@ pub fn solve_hydrotest(
                 (fh.n_end, fh.mx_end, fh.my_end, fh.mz_end),
             ];
             for (n_h, mt_h, my_h, mz_h) in ends {
-                let s_a = (n_h.abs() + thrust_kn) / a_nom / 1000.0;
-                let s_b = (i_sus * my_h.hypot(mz_h)) / z_nom / 1000.0;
-                let s_t = mt_h.abs() / (2.0 * z_nom) / 1000.0;
+                let s_a = (n_h.abs() + thrust_kn) / a_min / 1000.0;
+                let s_b = (i_sus * my_h.hypot(mz_h)) / z_min / 1000.0;
+                let s_t = mt_h.abs() / (2.0 * z_min) / 1000.0;
                 let sl_hydro = (s_a + s_b).hypot(2.0 * s_t);
                 if sl_hydro > best_sl {
                     best_sl = sl_hydro;
@@ -2087,7 +2093,9 @@ mod tests {
         );
 
         let e = &res.edges[0];
-        let expected_hoop_mpa = (p_test * 1e-6) * dims.od_m / (2.0 * dims.wall_m);
+        // §345.2.1(a): the yield screen is on the minimum wall, nominal less mill tolerance.
+        let t_min = dims.wall_m * (1.0 - opts.mill_tolerance);
+        let expected_hoop_mpa = (p_test * 1e-6) * dims.od_m / (2.0 * t_min);
         assert!((e.hoop_mpa - expected_hoop_mpa).abs() < 1e-9);
         assert!((e.sl_allowable_mpa - 0.90 * mat.sy_mpa).abs() < 1e-9);
         assert!((e.hoop_allowable_mpa - mat.sy_mpa).abs() < 1e-9);
@@ -2097,6 +2105,29 @@ mod tests {
         let overpress = solve_hydrotest(&net, 25_000_000.0, &opts).unwrap();
         assert!(!overpress.passed);
         assert!(overpress.max_hoop_ratio > 1.0);
+    }
+
+    /// B31.3-2022 §345.4.2(b), eq. (24): P_T = 1.5·P·S_T/S with no upper cap on S_T/S;
+    /// (a) keeps P_T at least 1.5·P when S_T/S < 1.
+    #[test]
+    fn recommended_hydrotest_pressure_has_no_cap_on_the_stress_ratio() {
+        assert!((recommended_hydrotest_pressure_pa(1.0e6, 138.0, 13.8) - 15.0e6).abs() < 1e-6);
+        assert!((recommended_hydrotest_pressure_pa(1.0e6, 100.0, 120.0) - 1.5e6).abs() < 1e-6);
+    }
+
+    /// §345.2.1(a) screens both stresses on the minimum wall: a test pressure that keeps the
+    /// nominal-wall hoop stress just under Sy must fail once the mill tolerance is taken off.
+    #[test]
+    fn hydrotest_hoop_screen_uses_the_minimum_wall() {
+        let mut net = cantilever_network(10.0, 200, Fluid::water_20c());
+        net.nodes[1].support = SupportKind::Anchor;
+        let dims = lookup_pipe(200, "40").unwrap();
+        let sy = MaterialSpec::a106_gr_b().sy_mpa;
+        let opts = StressOptions::default();
+        let p_nominal_yield = 2.0 * sy * dims.wall_m / dims.od_m * 1e6;
+        let res = solve_hydrotest(&net, 0.95 * p_nominal_yield, &opts).unwrap();
+        assert!(res.max_hoop_ratio > 1.0, "hoop ratio {}", res.max_hoop_ratio);
+        assert!(!res.passed);
     }
 
     #[test]
