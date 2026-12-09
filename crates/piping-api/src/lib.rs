@@ -539,6 +539,28 @@ mod tests {
             assert!(rel < 1e-7, "{example}: {} vs {}", ratio(&a), ratio(&b));
             let disp = |r: &Value| r["maxDisplacementM"].as_f64().unwrap();
             assert!((disp(&a) - disp(&b)).abs() <= 5e-11 * disp(&a), "{example}");
+            // Nodal displacements are serialised and their positions come back in the input
+            // (plant) frame, the translations unchanged to the contact solve's noise: 2.2e-10 m
+            // worst component measured on pump-to-vessel's 16 mm peak (the same 1.5e-8 order as
+            // the ratio above), 3e-20 m on loop-network.
+            let (da, db) = (a["displacements"].as_array().unwrap(), b["displacements"].as_array().unwrap());
+            assert!(!da.is_empty() && da.len() == db.len(), "{example}");
+            let mut worst = 0.0_f64;
+            for (pa, pb) in da.iter().zip(db) {
+                assert_eq!(pa["nodeId"], pb["nodeId"]);
+                assert_eq!(pa["bendPoint"], pb["bendPoint"]);
+                let p = |v: &Value, k: usize| v["positionM"][k].as_f64().unwrap();
+                assert!((p(pb, 0) - p(pa, 0) - 490_000.0).abs() < 1e-6, "{example}");
+                assert!((p(pb, 1) - p(pa, 1) - 6_100_000.0).abs() < 1e-6, "{example}");
+                for case in ["sus", "ope", "exp"] {
+                    for k in 0..3 {
+                        let t = |v: &Value| v[case]["translationM"][k].as_f64().unwrap();
+                        worst = worst.max((t(pa) - t(pb)).abs());
+                        assert!(pa[case]["rotationRad"][k].is_f64());
+                    }
+                }
+            }
+            assert!(worst <= 1e-7 * disp(&a), "{example}: {worst:e} of {:e}", disp(&a));
         }
     }
 

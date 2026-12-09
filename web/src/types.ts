@@ -233,6 +233,39 @@ export interface SupportReactionResult {
   reactionModulusRatio: number;
 }
 
+/** Displacement of one point in global axes (Z up). */
+export interface NodalDisplacement {
+  /** [dx, dy, dz], m. */
+  translationM: Vec3;
+  /** [rx, ry, rz] about the global axes, rad. */
+  rotationRad: Vec3;
+}
+
+export type BendPoint = "near" | "mid" | "far";
+
+export interface NodeDisplacementResult {
+  /** Network node; for a bend point, the bend's corner node. */
+  nodeId: number;
+  /** Set for the three points that stand in for a bend corner (which is not a frame node). */
+  bendPoint?: BendPoint;
+  /** Undeformed position in the network's coordinates, m. */
+  positionM: Vec3;
+  /** Installed sustained state. */
+  sus: NodalDisplacement;
+  ope: NodalDisplacement;
+  /** OPE - SUS. */
+  exp: NodalDisplacement;
+  /** Sustained state with the operating support state held, only where it differs. */
+  susHeld?: NodalDisplacement;
+  /** OPE - susHeld. */
+  expHeld?: NodalDisplacement;
+}
+
+export interface ConditionDisplacements {
+  conditionId: string;
+  displacements: NodeDisplacementResult[];
+}
+
 export interface LinearFemCertificate {
   certified: boolean;
   linearCertified: boolean;
@@ -263,6 +296,12 @@ export interface StressResult {
   certificate: LinearFemCertificate;
   warnings: string[];
   pumpChecks?: { label: string; annexF?: number; ratio?: number; passed?: boolean; edgeId?: number }[];
+  /** With several conditions, the one whose reactions and displacements are reported. */
+  governingConditionId?: string;
+  /** Nodal displacements (governing condition with several). Absent in older bundles. */
+  displacements?: NodeDisplacementResult[];
+  /** Nodal displacements of each operating condition, with several. */
+  conditionDisplacements?: ConditionDisplacements[];
 }
 
 export interface ClearanceReport {
@@ -436,6 +475,32 @@ function asVec3(v: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 {
 
 function asOptVec3(v: unknown): Vec3 | undefined {
   return Array.isArray(v) && v.length >= 3 ? asVec3(v) : undefined;
+}
+
+function asOptNodalDisplacement(v: unknown): NodalDisplacement | undefined {
+  const r = asRec(v);
+  const t = asOptVec3(r.translationM ?? r.translation_m);
+  const rot = asOptVec3(r.rotationRad ?? r.rotation_rad);
+  return t && rot ? { translationM: t, rotationRad: rot } : undefined;
+}
+
+function asNodeDisplacements(v: unknown): NodeDisplacementResult[] | undefined {
+  if (!Array.isArray(v)) return undefined;
+  const zero: NodalDisplacement = { translationM: [0, 0, 0], rotationRad: [0, 0, 0] };
+  return v.map((entry) => {
+    const r = asRec(entry);
+    const point = r.bendPoint ?? r.bend_point;
+    return {
+      nodeId: pickNum(r, ["nodeId", "node_id"]),
+      bendPoint: point === "near" || point === "mid" || point === "far" ? point : undefined,
+      positionM: asVec3(r.positionM ?? r.position_m),
+      sus: asOptNodalDisplacement(r.sus) ?? zero,
+      ope: asOptNodalDisplacement(r.ope) ?? zero,
+      exp: asOptNodalDisplacement(r.exp) ?? zero,
+      susHeld: asOptNodalDisplacement(r.susHeld ?? r.sus_held),
+      expHeld: asOptNodalDisplacement(r.expHeld ?? r.exp_held),
+    };
+  });
 }
 
 function asVec6(v: unknown): [number, number, number, number, number, number] | undefined {
@@ -981,6 +1046,17 @@ export function normalizeBundle(raw: unknown): PipingBundle {
             ratio: pickOptNum(check, ["ratio"]),
             passed: pickBool(check, ["passed", "pass", "ok"], true),
             edgeId: pickOptNum(check, ["edgeId", "edge_id"]),
+          };
+        })
+      : undefined,
+    governingConditionId: asOptStr(stressRaw.governingConditionId ?? stressRaw.governing_condition_id),
+    displacements: asNodeDisplacements(stressRaw.displacements),
+    conditionDisplacements: Array.isArray(stressRaw.conditionDisplacements ?? stressRaw.condition_displacements)
+      ? ((stressRaw.conditionDisplacements ?? stressRaw.condition_displacements) as unknown[]).map((entry) => {
+          const c = asRec(entry);
+          return {
+            conditionId: asStr(c.conditionId ?? c.condition_id, ""),
+            displacements: asNodeDisplacements(c.displacements) ?? [],
           };
         })
       : undefined,

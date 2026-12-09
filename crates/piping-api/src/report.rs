@@ -799,6 +799,8 @@ fn write_stress_section(
     }
     let _ = writeln!(out);
 
+    write_displacement_table(out, net, stress, node_names);
+
     write_api610_section(out, eval);
 
     if !stress.warnings.is_empty() {
@@ -808,6 +810,67 @@ fn write_stress_section(
         }
         let _ = writeln!(out);
     }
+}
+
+/// Nodal displacement table: SUS (installed), OPE and EXP = OPE - SUS translations, and OPE
+/// rotations, in global axes. Bend corners appear as their near, mid and far points.
+fn write_displacement_table(
+    out: &mut String,
+    net: &PipingNetwork,
+    stress: &piping_stress::StressResult,
+    node_names: &BTreeMap<NodeId, String>,
+) {
+    if stress.displacements.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "### Nodal Displacements");
+    let _ = writeln!(out);
+    let scope = match &stress.governing_condition_id {
+        Some(id) => format!(" of the governing condition `{id}` (every condition's are in the JSON result, `conditionDisplacements`)"),
+        None => String::new(),
+    };
+    let _ = writeln!(
+        out,
+        "Displacements{scope} in global axes (Z up): translations in mm, rotations in degrees. SUS is the installed support state; EXP = OPE − SUS is the displacement range. Where a support changes state, the sustained displacement with the operating support state held follows in parentheses. A bend appears at its near tangent point (on the edge carrying the bend radius), arc midpoint and far tangent point instead of its corner node."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Node | Name | Point | SUS dx / dy / dz (mm) | OPE dx / dy / dz (mm) | EXP dx / dy / dz (mm) | OPE rx / ry / rz (°) |"
+    );
+    let _ = writeln!(out, "|---:|---|---|---:|---:|---:|---:|");
+    let mm = |v: [f64; 3]| format!("{:.2} / {:.2} / {:.2}", v[0] * 1e3, v[1] * 1e3, v[2] * 1e3);
+    let order: BTreeMap<NodeId, usize> = net.nodes.iter().enumerate().map(|(i, n)| (n.id, i)).collect();
+    let mut rows: Vec<_> = stress.displacements.iter().collect();
+    rows.sort_by_key(|d| order.get(&d.node_id).copied().unwrap_or(usize::MAX));
+    for d in rows {
+        let name = node_names.get(&d.node_id).map(String::as_str).unwrap_or("—");
+        let point = match d.bend_point {
+            None => "node",
+            Some(piping_stress::BendPoint::Near) => "bend near",
+            Some(piping_stress::BendPoint::Mid) => "bend mid",
+            Some(piping_stress::BendPoint::Far) => "bend far",
+        };
+        let sus = match &d.sus_held {
+            Some(h) => format!("{} (held {})", mm(d.sus.translation_m), mm(h.translation_m)),
+            None => mm(d.sus.translation_m),
+        };
+        let r = d.ope.rotation_rad.map(f64::to_degrees);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {:.4} / {:.4} / {:.4} |",
+            d.node_id,
+            name,
+            point,
+            sus,
+            mm(d.ope.translation_m),
+            mm(d.exp.translation_m),
+            r[0],
+            r[1],
+            r[2]
+        );
+    }
+    let _ = writeln!(out);
 }
 
 fn write_clearance_section(
@@ -1176,6 +1239,21 @@ mod tests {
         let md = render_markdown_report(&net, &without);
         assert!(md.contains("## 3. Thermal Analysis"));
         assert!(md.contains("Thermal profile not computed"), "{md}");
+    }
+
+    #[test]
+    fn nodal_displacements_are_tabulated() {
+        let (net, eval) = feasible_eval();
+        let md = render_markdown_report(&net, &eval);
+        assert!(md.contains("### Nodal Displacements"), "{md}");
+        let first = &eval.stress.displacements[0];
+        let row = format!("| {} |", first.node_id);
+        let table = &md[md.find("### Nodal Displacements").unwrap()..];
+        assert!(table.lines().any(|l| l.starts_with(&row)), "{table}");
+        assert_eq!(
+            table.lines().skip_while(|l| !l.starts_with("|---")).skip(1).take_while(|l| l.starts_with('|')).count(),
+            eval.stress.displacements.len()
+        );
     }
 
     #[test]

@@ -999,7 +999,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "solveStress",
-                "description": "Solve 3D linear-elastic beam FEA and ASME B31.3 / B31J piping stress checks (SL sustained, SE thermal expansion vs SA allowable, wall thickness, and support reactions with Em/Ea scaling).",
+                "description": "Solve 3D linear-elastic beam FEA and ASME B31.3 / B31J piping stress checks (SL sustained, SE thermal expansion vs SA allowable, wall thickness, and support reactions with Em/Ea scaling). Also returns nodal displacements in global axes (`displacements`, and `conditionDisplacements` per operating condition): translations in m and rotations in rad for SUS (installed), OPE and EXP = OPE - SUS, plus `susHeld` / `expHeld` where a support changes state; bend corners are reported at their near, mid and far points.",
                 "provenance": {
                     "standard": "ASME B31.3 / B31J",
                     "edition": "B31.3-2022 / B31J-2017",

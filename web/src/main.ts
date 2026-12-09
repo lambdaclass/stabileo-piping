@@ -1628,6 +1628,7 @@ class PipingWorkbenchApp {
     byId("results-unavailable").hidden = hasResults;
     byId("results-unavailable").textContent = problem ? "Solve failed. See Issues for details." : "Solve the line to update results.";
     byId("support-reactions").hidden = !hasResults;
+    byId("nodal-displacements").hidden = !hasResults || !this.bundle.evaluation.stress.displacements?.length;
     this.viewer.setResultsAvailable(hasResults);
     this.renderIssues(issues);
     this.setMode(this.mode);
@@ -1987,6 +1988,35 @@ class PipingWorkbenchApp {
             })
             .join("");
 
+    this.renderDisplacementTable(nodeMap);
+  }
+
+  private renderDisplacementTable(nodeMap: Map<number, PipingNode>): void {
+    const stress = this.bundle.evaluation.stress;
+    const rows = stress.displacements ?? [];
+    byId("nodal-displacements").hidden = rows.length === 0;
+    const governing = stress.governingConditionId ? ` · condition ${stress.governingConditionId}` : "";
+    byId<HTMLElement>("displacements-meta").textContent = `${rows.length} points${governing}`;
+    const mm = (v: number) => (v * 1000).toFixed(2);
+    const body = byId<HTMLTableElement>("displacements-table").tBodies[0];
+    body.innerHTML = rows
+      .map((d) => {
+        const node = nodeMap.get(d.nodeId);
+        const name = node?.name ?? `N${d.nodeId}`;
+        const [dx, dy, dz] = d.ope.translationM;
+        const held = d.susHeld
+          ? `<br><span title="Sustained displacement with the operating support state held (a support changes state between installation and operation)">held ${mm(d.susHeld.translationM[2])}</span>`
+          : "";
+        return `
+          <tr class="clickable" data-select-node="${d.nodeId}">
+            <td>${this.rowButton(`N${d.nodeId}`, name)}</td>
+            <td>${d.bendPoint ? `bend ${d.bendPoint}` : "node"}</td>
+            <td class="num">${mm(dx)} / ${mm(dy)} / ${mm(dz)}</td>
+            <td class="num">${mm(d.sus.translationM[2])}${held}</td>
+            <td class="num">${mm(vec3Norm(d.exp.translationM))}</td>
+          </tr>`;
+      })
+      .join("");
   }
 
   private renderHydraulicsTables(): void {
