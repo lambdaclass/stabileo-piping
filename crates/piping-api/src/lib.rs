@@ -239,6 +239,56 @@ mod tests {
         }
     }
 
+    /// Valve control round-trips through the model JSON and solveHydraulics reports
+    /// the valve status and its certificate check; without control the output keeps
+    /// its old shape (no `valve` per edge, no `valves` in the certificate).
+    #[test]
+    fn solve_hydraulics_reports_valve_control() {
+        let mut net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        let plain = parse_ok_response(&execute_json(
+            &json!({ "command": "solveHydraulics", "network": net }).to_string(),
+        ));
+        assert!(plain["edges"].as_array().unwrap().iter().all(|e| e.get("valve").is_none()));
+        assert!(plain["certificate"].get("valves").is_none());
+
+        let edge = net["edges"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|e| e["id"] == 11)
+            .unwrap();
+        assert_eq!(edge["kind"]["kind"], "valve");
+        edge["kind"]["control"] = json!({
+            "type": "throttle",
+            "flowCoeff": { "cv": 400.0 },
+            "opening": 0.8,
+            "characteristic": "equalPercentage",
+            "fl": 0.9
+        });
+        let res = parse_ok_response(&execute_json(
+            &json!({ "command": "solveHydraulics", "network": net }).to_string(),
+        ));
+        let valve = res["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["edgeId"] == 11)
+            .unwrap()["valve"]
+            .clone();
+        assert_eq!(valve["valveType"], "throttle");
+        assert_eq!(valve["status"], "open");
+        assert!(valve["dpPa"].as_f64().unwrap() > 0.0);
+        assert!(valve["equivalentCv"].as_f64().unwrap() > 0.0);
+        assert!(valve["choked"].is_boolean());
+        let checks = res["certificate"]["valves"].as_array().unwrap();
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0]["edgeId"], 11);
+        assert_eq!(checks[0]["passed"], true);
+        assert_eq!(res["certificate"]["certified"], true);
+    }
+
     #[test]
     fn analyze_surge_on_pump_to_vessel_valve_closure_and_pump_trip() {
         let net = parse_ok_response(&execute_json(
