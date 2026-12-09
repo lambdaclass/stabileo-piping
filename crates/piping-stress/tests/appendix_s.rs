@@ -243,6 +243,7 @@ fn example_1_network() -> PipingNetwork {
             make_pipe(4, 40, 45, 400, "30", "a106", None, ins_t, ins_rho),
             make_pipe(5, 45, 50, 400, "30", "a106", None, ins_t, ins_rho),
         ],
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }
@@ -625,6 +626,7 @@ fn example_2_network(support_50: SupportKind) -> PipingNetwork {
             make_pipe(11, 120, 115, 400, "30", "a106", None, ins_t, ins_rho),
             make_pipe(12, 115, 110, 400, "30", "a106", None, ins_t, ins_rho),
         ],
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }
@@ -993,6 +995,7 @@ fn example_3_network(east_is_cold: bool) -> (PipingNetwork, StressOptions) {
         }],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: vec![],
     };
 
@@ -1249,6 +1252,7 @@ fn asme_b313_3d_z_bend_nps16_std_315_6c_a106_gr_b() {
             make_pipe(2, 2, 3, 400, "30", "a106", bend_r, 0.0, 0.0),
             make_pipe(3, 3, 4, 400, "30", "a106", None, 0.0, 0.0),
         ],
+        stress_data: Default::default(),
         obstacles: vec![],
     };
 
@@ -1372,6 +1376,7 @@ fn guided_cantilever_closed_form_flexibility_verification() {
             guided_node,
         ],
         edges: vec![make_pipe(1, 1, 2, 200, "40", "steel", None, 0.0, 0.0)],
+        stress_data: Default::default(),
         obstacles: vec![],
     };
 
@@ -1472,6 +1477,7 @@ fn planar_l_bend_matches_independent_castigliano_force_method() {
             make_pipe(1, 1, 2, 200, "40", "cs", Some(r_bend), 0.0, 0.0),
             make_pipe(2, 2, 3, 200, "40", "cs", None, 0.0, 0.0),
         ],
+        stress_data: Default::default(),
         obstacles: vec![],
     };
 
@@ -1579,6 +1585,7 @@ fn fixed_fixed_straight_pipe_gravity_pressure_and_thermal_closed_form() {
             make_pipe(1, 1, 2, 200, "40", "a106", None, 0.0, 0.0),
             make_pipe(2, 2, 3, 200, "40", "a106", None, 0.0, 0.0),
         ],
+        stress_data: Default::default(),
         obstacles: vec![],
     };
 
@@ -1645,6 +1652,7 @@ fn multi_condition_moment_reversal_and_governing_condition_selection() {
             make_pipe(1, 1, 2, 200, "40", "a106", Some(r_bend), 0.0, 0.0),
             make_pipe(2, 2, 3, 200, "40", "a106", None, 0.0, 0.0),
         ],
+        stress_data: Default::default(),
         obstacles: vec![],
     };
 

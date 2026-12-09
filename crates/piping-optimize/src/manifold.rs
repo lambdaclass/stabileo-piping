@@ -1685,6 +1685,7 @@ fn assemble_manifold_network(
         conditions: vec![condition],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: req.obstacles.clone(),
     };
 

@@ -69,6 +69,7 @@ fn anchored_line(conditions: Vec<OperatingCondition>) -> PipingNetwork {
             node(3, 10.0, SupportKind::Anchor),
         ],
         edges: vec![pipe(1, 1, 2), pipe(2, 2, 3)],
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }

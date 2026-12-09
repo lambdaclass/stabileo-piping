@@ -84,6 +84,7 @@ fn network(nodes: Vec<PipingNode>, edges: Vec<PipingEdge>) -> PipingNetwork {
         }],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }

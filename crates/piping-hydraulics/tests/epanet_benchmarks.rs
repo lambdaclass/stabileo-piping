@@ -77,6 +77,7 @@ fn make_network(
         conditions: Vec::new(),
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: Vec::new(),
     }
 }

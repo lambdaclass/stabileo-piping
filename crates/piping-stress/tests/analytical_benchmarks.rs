@@ -112,6 +112,7 @@ fn network(name: &str, points: Vec<[f64; 3]>, anchor_b: bool) -> PipingNetwork {
         }],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }

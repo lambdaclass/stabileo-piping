@@ -1923,6 +1923,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, dn, "40")],
+            stress_data: Default::default(),
             obstacles: vec![],
         }
     }
@@ -2360,6 +2361,7 @@ mod tests {
                 },
                 pipe_edge(3, 3, 4, 150, "40"),
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 

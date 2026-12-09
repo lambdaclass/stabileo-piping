@@ -2108,6 +2108,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         }],
         nodes: ir_nodes,
         edges: ir_edges,
+        stress_data: Default::default(),
         obstacles: Vec::new(),
     };
 

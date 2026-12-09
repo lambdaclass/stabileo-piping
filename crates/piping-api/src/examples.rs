@@ -384,6 +384,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
         }],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles,
     }
 }
@@ -552,6 +553,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
         }],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }

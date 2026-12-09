@@ -6,6 +6,7 @@ pub mod validate;
 
 pub use catalog::{lookup_pipe, MaterialGrade, MaterialSpec, PipeDimensions, STANDARD_DNS};
 pub use model::{
+    BranchType, StressBendArc, StressCase, StressEdgeCase, StressModelData, StressSection,
     EdgeId, EdgeKind, Fluid, HydraulicNodeKind, NodeId, ObstacleBox, OperatingCondition,
     PipingEdge, PipingNetwork, PipingNode, PumpCurve, SupportKind, Vec3,
 };
@@ -99,6 +100,7 @@ mod tests {
                 },
                 material: "a106".into(),
             }],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
         let summary = validate_network(&net).expect("valid network");

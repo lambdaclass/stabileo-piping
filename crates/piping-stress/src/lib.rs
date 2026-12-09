@@ -440,6 +440,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -547,6 +548,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 200, bend_r), pipe_edge(2, 2, 3, 200, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -652,6 +654,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -752,6 +755,7 @@ mod tests {
                 pipe_edge(2, 2, 3, 200, None),
                 pipe_edge(3, 2, 4, 200, None),
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -846,6 +850,7 @@ mod tests {
                 pipe_edge(2, 2, 3, 200, None),
                 pipe_edge(3, 2, 4, 200, None),
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
         let opts = StressOptions {
@@ -929,6 +934,7 @@ mod tests {
                 },
                 pipe_edge(3, 3, 4, 150, None),
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -989,6 +995,7 @@ mod tests {
                 make_node(2, [10.0, 0.0, 0.0], SupportKind::Anchor),
             ],
             edges: vec![pipe_edge(1, 1, 2, 150, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -1044,6 +1051,7 @@ mod tests {
                 make_node(3, [4.0, 4.0, 0.0], SupportKind::Anchor),
             ],
             edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -1114,6 +1122,7 @@ mod tests {
                 make_node(3, [10.0, 0.0, 0.0], SupportKind::Rest { friction: 0.35 }),
             ],
             edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -1183,6 +1192,7 @@ mod tests {
                 make_node(2, [2.0, 0.0, 0.0], SupportKind::Free),
             ],
             edges: vec![pipe_edge(1, 1, 2, dn, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         }
     }
@@ -1236,6 +1246,7 @@ mod tests {
                 pipe_edge(3, 3, 4, 150, Some(0.2525)),
                 pipe_edge(4, 4, 5, 150, None),
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         }
     }
@@ -1314,6 +1325,7 @@ mod tests {
                 pipe_edge(3, 3, 4, 150, Some(0.2525)),
                 pipe_edge(4, 4, 5, 150, None),
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -1364,6 +1376,7 @@ mod tests {
                 make_node(3, [10.0, 0.0, 0.0], SupportKind::Anchor),
             ],
             edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 

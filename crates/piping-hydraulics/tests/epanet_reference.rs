@@ -99,6 +99,7 @@ fn network(name: &str, nodes: Vec<PipingNode>, edges: Vec<PipingEdge>) -> Piping
         conditions: Vec::new(),
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: Vec::new(),
     }
 }

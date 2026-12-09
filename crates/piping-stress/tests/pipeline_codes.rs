@@ -72,6 +72,7 @@ fn line() -> PipingNetwork {
         }],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles: vec![],
     }
 }

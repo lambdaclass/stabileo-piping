@@ -482,6 +482,7 @@ mod tests {
             }],
             nodes,
             edges: (1..=6).map(|i| pipe(i, i, i + 1)).collect(),
+            stress_data: Default::default(),
             obstacles: Vec::new(),
         }
     }

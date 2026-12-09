@@ -1026,6 +1026,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         }
     }
@@ -1205,6 +1206,7 @@ mod tests {
             conditions: vec![],
             nodes: vec![],
             edges: vec![],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
         assert!(export_pcf(&empty).is_err());

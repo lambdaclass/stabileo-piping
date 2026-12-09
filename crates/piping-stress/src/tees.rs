@@ -49,23 +49,7 @@ pub enum TeeLimit {
     BranchWall,
 }
 
-/// The six branch connection types of ASME B31J-2017 Table 1-1, sketches 2.1 through 2.6.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(rename_all = "camelCase")]
-pub enum BranchType {
-    /// Sketch 2.1: ASME B16.9 welding tee.
-    WeldingTee,
-    /// Sketch 2.2: Reinforced fabricated tee (pad or saddle).
-    ReinforcedTee,
-    /// Sketch 2.3: Unreinforced fabricated tee (stub-in); Note (7) ceiling.
-    FabricatedTee,
-    /// Sketch 2.4: Extruded welding tee / extruded outlet.
-    ExtrudedOutlet,
-    /// Sketch 2.5: Welded-in contour insert (e.g. sweepolet).
-    ContourInsert,
-    /// Sketch 2.6: Integrally reinforced welded-on fitting (e.g. weldolet).
-    WeldedOnFitting,
-}
+pub use piping_ir::BranchType;
 
 /// All six B31J Table 1-1 branch connection types in sketch order.
 pub const BRANCH_TYPES: &[BranchType] = &[

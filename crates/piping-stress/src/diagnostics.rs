@@ -665,6 +665,7 @@ mod tests {
                     material: "a106".into(),
                 },
             ],
+            stress_data: Default::default(),
             obstacles: vec![],
         }
     }

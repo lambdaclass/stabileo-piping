@@ -97,6 +97,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 100, 0.025)],
+            stress_data: Default::default(),
             obstacles: vec![ObstacleBox {
                 id: "OBS1".into(),
                 name: "Column".into(),
@@ -203,6 +204,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 100, 0.0), pipe_edge(2, 2, 3, 100, 0.0)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -276,6 +278,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 50, 0.0), pipe_edge(2, 2, 3, 50, 0.0)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 
@@ -339,6 +342,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe_edge(1, 1, 2, 100, 0.0)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 

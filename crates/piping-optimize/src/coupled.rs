@@ -629,6 +629,7 @@ mod tests {
                 },
             ],
             edges: vec![pipe(1, 1, 2), pipe(2, 2, 3)],
+            stress_data: Default::default(),
             obstacles: vec![],
         };
 

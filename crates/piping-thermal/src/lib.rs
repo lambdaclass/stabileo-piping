@@ -1333,6 +1333,7 @@ mod tests {
             }],
             nodes,
             edges,
+            stress_data: Default::default(),
             obstacles: Vec::new(),
         }
     }

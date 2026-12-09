@@ -513,6 +513,7 @@ pub fn build_routed_network(
         conditions: vec![condition],
         nodes,
         edges,
+        stress_data: Default::default(),
         obstacles,
     };
 

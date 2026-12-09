@@ -598,6 +598,7 @@ mod tests {
                 },
             ],
             edges: vec![],
+            stress_data: Default::default(),
             obstacles: vec![],
         }
     }

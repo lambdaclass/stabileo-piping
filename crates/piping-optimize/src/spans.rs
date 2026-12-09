@@ -430,6 +430,7 @@ mod tests {
             conditions: Vec::new(),
             nodes,
             edges,
+            stress_data: Default::default(),
             obstacles: Vec::new(),
         }
     }
