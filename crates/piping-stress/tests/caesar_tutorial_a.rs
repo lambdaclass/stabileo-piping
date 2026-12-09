@@ -187,6 +187,7 @@ fn valve(
             minor_loss_k: 0.0,
             open: true,
             mass_kg: rigid_weight_lb * LBM + (1.75 * ins - metal) * l,
+            control: None,
         },
         material: MAT.into(),
     }

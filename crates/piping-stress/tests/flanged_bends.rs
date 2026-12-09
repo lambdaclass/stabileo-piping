@@ -69,6 +69,7 @@ fn valve(id: usize, from: usize, to: usize) -> PipingEdge {
             minor_loss_k: 0.0,
             open: true,
             mass_kg: 60.0,
+            control: None,
         },
         material: "a106".into(),
     }

@@ -308,6 +308,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
                 minor_loss_k: 3.5,
                 open: true,
                 mass_kg: 120.0,
+                control: None,
             },
             material: "a106".into(),
         },

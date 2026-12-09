@@ -1,0 +1,153 @@
+{
+  "converged": true,
+  "iterations": 6,
+  "nodes": [
+    {
+      "nodeId": 1,
+      "totalHeadM": 45.0,
+      "elevationM": 10.0,
+      "pressureHeadM": 35.0,
+      "pressurePa": 342614.93104999996,
+      "netOutflowM3S": -0.03
+    },
+    {
+      "nodeId": 2,
+      "totalHeadM": 44.60344126632601,
+      "elevationM": 0.0,
+      "pressureHeadM": 44.60344126632601,
+      "pressurePa": 436622.998687286,
+      "netOutflowM3S": -2.966165471648918e-18
+    },
+    {
+      "nodeId": 3,
+      "totalHeadM": 43.24287744807715,
+      "elevationM": 0.0,
+      "pressureHeadM": 43.24287744807715,
+      "pressurePa": 423304.44215075864,
+      "netOutflowM3S": 0.004
+    },
+    {
+      "nodeId": 4,
+      "totalHeadM": 42.14177201268174,
+      "elevationM": 0.0,
+      "pressureHeadM": 42.14177201268174,
+      "pressurePa": 412525.7232128507,
+      "netOutflowM3S": 3.110005232743317e-26
+    },
+    {
+      "nodeId": 5,
+      "totalHeadM": 42.14177201268174,
+      "elevationM": 2.0,
+      "pressureHeadM": 40.14177201268174,
+      "pressurePa": 392947.7271528507,
+      "netOutflowM3S": 0.02
+    },
+    {
+      "nodeId": 6,
+      "totalHeadM": 42.38984313614946,
+      "elevationM": 2.0,
+      "pressureHeadM": 40.38984313614946,
+      "pressurePa": 395376.09489177604,
+      "netOutflowM3S": 0.0
+    },
+    {
+      "nodeId": 7,
+      "totalHeadM": 42.184467547574684,
+      "elevationM": 1.0,
+      "pressureHeadM": 41.184467547574684,
+      "pressurePa": 403154.6716898075,
+      "netOutflowM3S": 0.006
+    }
+  ],
+  "edges": [
+    {
+      "edgeId": 1,
+      "flowM3S": 0.03,
+      "velocityMS": 1.608936239497459,
+      "reynolds": 246964.7374943725,
+      "frictionFactor": 0.017258072054421675,
+      "headLossM": 0.3965587336739891,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 2,
+      "flowM3S": 0.029999999997538333,
+      "velocityMS": 3.6527487140823327,
+      "reynolds": 372113.5023470615,
+      "frictionFactor": 0.0,
+      "headLossM": 1.3605638182488555,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 3,
+      "flowM3S": 0.018628324620768733,
+      "velocityMS": 2.2681529603201565,
+      "reynolds": 231061.70393536825,
+      "frictionFactor": 0.018257255579283458,
+      "headLossM": 1.101105435395412,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 4,
+      "flowM3S": 2.4616692536442637e-12,
+      "velocityMS": 2.9972864004943107e-10,
+      "reynolds": 0.00003053401225562695,
+      "frictionFactor": 0.0,
+      "headLossM": 2.4616692536442635,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 5,
+      "flowM3S": 2.4616692536442326e-12,
+      "velocityMS": 2.997286400494273e-10,
+      "reynolds": 0.00003053401225562656,
+      "frictionFactor": 64.0,
+      "headLossM": 5.93779771021016e-17,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 6,
+      "flowM3S": 0.007371675376769599,
+      "velocityMS": 1.5458894489289436,
+      "reynolds": 119998.88781436559,
+      "frictionFactor": 0.02019779837650064,
+      "headLossM": 0.853034311927691,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 7,
+      "flowM3S": 0.007371675376769599,
+      "velocityMS": 0.8975625918445683,
+      "reynolds": 91436.66476134722,
+      "frictionFactor": 0.0,
+      "headLossM": 0.20537558857477817,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    },
+    {
+      "edgeId": 8,
+      "flowM3S": -0.0013716753767695987,
+      "velocityMS": -0.28764946690218735,
+      "reynolds": 22328.64460817226,
+      "frictionFactor": 0.026487108601445472,
+      "headLossM": -0.04269553489294322,
+      "npshAvailableM": null,
+      "npshMarginM": null
+    }
+  ],
+  "certificate": {
+    "certified": true,
+    "maxMassResidualM3S": 2.966165471648918e-18,
+    "maxEnergyResidualM": 3.3861802251067274e-15,
+    "globalMassBalanceErrorM3S": 0.0,
+    "maxClosedLinkFlowM3S": 2.4616692536442637e-12,
+    "solverBackend": "dedaliano_engine::linalg::sparse_cholesky"
+  },
+  "warnings": []
+}

@@ -974,6 +974,7 @@ mod tests {
                         minor_loss_k: 0.2,
                         open: true,
                         mass_kg: 103.0,
+                        control: None,
                     },
                     material: "a106".to_string(),
                 },

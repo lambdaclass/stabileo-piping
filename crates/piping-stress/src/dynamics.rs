@@ -925,6 +925,7 @@ mod tests {
             minor_loss_k: 0.2,
             open: true,
             mass_kg: valve_mass_kg,
+            control: None,
         };
 
         let mat = MaterialSpec::a106_gr_b();

@@ -1,0 +1,615 @@
+{
+  "version": 1,
+  "name": "Pump-to-Separator Hot Water Line (2-Pump DN150)",
+  "installTemperatureC": 21.0,
+  "fluid": {
+    "name": "Water 150C",
+    "densityKgM3": 917.0,
+    "dynamicViscosityPaS": 0.0001825,
+    "vaporPressurePa": 475800.0
+  },
+  "materials": {
+    "a106": {
+      "name": "ASTM A106 Gr. B",
+      "grade": "a106GrB",
+      "eAmbientMpa": 202280.0,
+      "nu": 0.3,
+      "densityKgM3": 7850.0,
+      "alphaPerC": 0.0000121,
+      "scMpa": 138.0,
+      "shMpa": 138.0,
+      "syMpa": 241.0
+    }
+  },
+  "conditions": [
+    {
+      "id": "OPE1",
+      "name": "Normal Hot Water Transfer (150 C, 1.5 MPa)",
+      "temperatureC": 150.0,
+      "pressurePa": 1500000.0,
+      "cycles": 7000
+    }
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "name": "DEAERATOR_OUT",
+      "position": [
+        0.0,
+        0.0,
+        4.0
+      ],
+      "hydraulic": {
+        "kind": "reservoir",
+        "total_head_m": 82.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 2,
+      "name": "SUCT_DROP",
+      "position": [
+        0.0,
+        0.0,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "free"
+      }
+    },
+    {
+      "id": 3,
+      "name": "SUCT_HDR",
+      "position": [
+        3.5,
+        0.0,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 4,
+      "name": "PUMP_A_SUC",
+      "position": [
+        3.5,
+        -2.5,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 5,
+      "name": "PUMP_A_DIS",
+      "position": [
+        5.0,
+        -2.5,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 6,
+      "name": "PUMP_B_SUC",
+      "position": [
+        3.5,
+        2.5,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 7,
+      "name": "PUMP_B_DIS",
+      "position": [
+        5.0,
+        2.5,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 8,
+      "name": "DIS_A_ELBOW",
+      "position": [
+        5.0,
+        -2.5,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "free"
+      }
+    },
+    {
+      "id": 9,
+      "name": "DIS_B_ELBOW",
+      "position": [
+        5.0,
+        2.5,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "free"
+      }
+    },
+    {
+      "id": 10,
+      "name": "DIS_HDR",
+      "position": [
+        5.0,
+        0.0,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 11,
+      "name": "VALVE_OUT",
+      "position": [
+        7.0,
+        0.0,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 12,
+      "name": "RACK_MID",
+      "position": [
+        11.5,
+        0.0,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "guide",
+        "clearance_m": 0.005,
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 13,
+      "name": "RACK_TURN",
+      "position": [
+        16.0,
+        0.0,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "free"
+      }
+    },
+    {
+      "id": 14,
+      "name": "EXP_MID",
+      "position": [
+        16.0,
+        2.5,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 15,
+      "name": "RISER_BOT",
+      "position": [
+        16.0,
+        5.0,
+        3.2
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "free"
+      }
+    },
+    {
+      "id": 16,
+      "name": "RISER_TOP",
+      "position": [
+        16.0,
+        5.0,
+        7.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "free"
+      }
+    },
+    {
+      "id": 17,
+      "name": "SEP_INLET",
+      "position": [
+        20.0,
+        5.0,
+        7.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.044
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": 1,
+      "name": "SUCT_VERTICAL",
+      "from": 1,
+      "to": 2,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "bend_radius_m": 0.2525,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 2,
+      "name": "SUCT_MAIN",
+      "from": 2,
+      "to": 3,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 3,
+      "name": "SUCT_BRANCH_A",
+      "from": 3,
+      "to": 4,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.4,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 4,
+      "name": "PUMP_A",
+      "from": 4,
+      "to": 5,
+      "kind": {
+        "kind": "pump",
+        "curve": {
+          "shutoffHeadM": 110.0,
+          "designFlowM3S": 0.025,
+          "designHeadM": 85.0,
+          "npshRequiredM": 4.5
+        },
+        "dn": 150,
+        "schedule": "40"
+      },
+      "material": "a106"
+    },
+    {
+      "id": 5,
+      "name": "SUCT_BRANCH_B",
+      "from": 3,
+      "to": 6,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.4,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 6,
+      "name": "PUMP_B",
+      "from": 6,
+      "to": 7,
+      "kind": {
+        "kind": "pump",
+        "curve": {
+          "shutoffHeadM": 110.0,
+          "designFlowM3S": 0.025,
+          "designHeadM": 85.0,
+          "npshRequiredM": 4.5
+        },
+        "dn": 150,
+        "schedule": "40"
+      },
+      "material": "a106"
+    },
+    {
+      "id": 7,
+      "name": "DIS_RISER_A",
+      "from": 5,
+      "to": 8,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "bend_radius_m": 0.2525,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 8,
+      "name": "DIS_HDR_A",
+      "from": 8,
+      "to": 10,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.4,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 9,
+      "name": "DIS_RISER_B",
+      "from": 7,
+      "to": 9,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "bend_radius_m": 0.2525,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 10,
+      "name": "DIS_HDR_B",
+      "from": 9,
+      "to": 10,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.4,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 11,
+      "name": "CONTROL_VALVE",
+      "from": 10,
+      "to": 11,
+      "kind": {
+        "kind": "valve",
+        "dn": 150,
+        "schedule": "40",
+        "minor_loss_k": 3.5,
+        "open": true,
+        "mass_kg": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 12,
+      "name": "RACK_RUN_1",
+      "from": 11,
+      "to": 12,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.0,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 13,
+      "name": "RACK_RUN_2",
+      "from": 12,
+      "to": 13,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "bend_radius_m": 0.2525,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 14,
+      "name": "EXPANSION_LEG_1",
+      "from": 13,
+      "to": 14,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.0,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 15,
+      "name": "EXPANSION_LEG_2",
+      "from": 14,
+      "to": 15,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "bend_radius_m": 0.2525,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 16,
+      "name": "SEP_RISER",
+      "from": 15,
+      "to": 16,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "bend_radius_m": 0.2525,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 17,
+      "name": "SEP_APPROACH",
+      "from": 16,
+      "to": 17,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.05,
+        "insulation_density_kg_m3": 120.0
+      },
+      "material": "a106"
+    }
+  ],
+  "obstacles": [
+    {
+      "id": "OBS-BAY-1",
+      "name": "Pipe Rack Column & Exchanger Bay",
+      "min": [
+        9.0,
+        1.5,
+        0.0
+      ],
+      "max": [
+        13.0,
+        4.0,
+        5.5
+      ],
+      "marginM": 0.25
+    }
+  ]
+}

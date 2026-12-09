@@ -12,6 +12,7 @@ use dedaliano_engine::linalg::{
 use piping_ir::units::{head_m_to_pa, ATM_PA, GRAVITY};
 use piping_ir::{
     lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, PumpCurve,
+    ValveControl, ValveFlowCoeff, ValveType, DEFAULT_LIQUID_FF, VALVE_SG_REFERENCE_DENSITY_KG_M3,
 };
 use serde::{Deserialize, Serialize};
 
@@ -24,6 +25,30 @@ const PUMP_DERIV_FLOOR: f64 = 1e-6;
 /// It keeps the link in the Schur complement with a negligible conductance, as
 /// EPANET does with `CBIG`; the certificate then requires |q| ~ 0 on every one.
 const CLOSED_LINK_RESISTANCE: f64 = 1e12;
+/// Weight of the head constraint an ACTIVE PRV (PSV) puts on its downstream (upstream)
+/// node, relative to that node's own diagonal in the Schur complement: EPANET's `CBIG`
+/// trick (`prvcoeff`), scaled so it dominates whatever the conductances are.
+const HEAD_CONSTRAINT_WEIGHT: f64 = 1e8;
+/// Status changes one control or check valve may make before its status is frozen.
+/// A frozen valve whose rule still wants a change at the final solution makes the
+/// result non-converged (status cycling), never silently accepted.
+const MAX_VALVE_STATUS_CHANGES: u32 = 8;
+/// Floors of the head and flow tolerances of the valve status rules. EPANET uses
+/// Htol = 0.0005 ft and Qtol = 0.0001 cfs; these are tighter so that a status the
+/// solver accepts also passes the certificate (1e-6 m, 1e-8 m3/s).
+const STATUS_HEAD_TOL_FLOOR_M: f64 = 1e-7;
+/// Status checks before convergence follow EPANET's schedule (`hydsolver.c`): PRVs and
+/// PSVs every iteration (`valvestatus`), check valves and FCVs every
+/// `VALVE_CHECK_FREQ` iterations up to iteration `VALVE_MAX_CHECK` (EPANET's
+/// `CheckFreq`/`MaxCheck` defaults), all of them again on each converged solution.
+/// Unlike EPANET's default (DampLimit = 0) the mid-iteration checks wait until the
+/// relative flow change sum|dq|/sum|q| is at most `VALVE_STATUS_RELERR`, as EPANET does
+/// when DampLimit is set: on the first, far-from-converged Newton iterates the rules
+/// made a PSV flip eight times in the EPANET comparison network.
+const VALVE_CHECK_FREQ: usize = 2;
+const VALVE_MAX_CHECK: usize = 10;
+const VALVE_STATUS_RELERR: f64 = 0.1;
+const STATUS_FLOW_TOL_FLOOR_M3_S: f64 = 1e-9;
 const BACKEND_SPARSE_CHOL: &str = "dedaliano_engine::linalg::sparse_cholesky";
 const BACKEND_DENSE_LU: &str = "dense_lu";
 
@@ -69,6 +94,62 @@ pub struct EdgeHydraulicResult {
     pub head_loss_m: f64,
     pub npsh_available_m: Option<f64>,
     pub npsh_margin_m: Option<f64>,
+    /// Status and control quantities of a valve edge with `control`; absent for
+    /// pipes, pumps and plain open/closed valves.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub valve: Option<ValveEdgeResult>,
+}
+
+/// Status of a valve with control, as in EPANET: ACTIVE means the valve is throttling
+/// to hold its setpoint (PRV, PSV, FCV); OPEN is fully open (its open resistance);
+/// CLOSED carries no flow.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ValveStatus {
+    Open,
+    Active,
+    Closed,
+}
+
+/// Per-valve result of a valve edge with `control`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValveEdgeResult {
+    pub valve_type: ValveType,
+    pub status: ValveStatus,
+    /// Pressure drop from `from` to `to` caused by the valve: ρ·g·(H_from − H_to). It
+    /// equals p_from − p_to when both ends are at the same elevation.
+    pub dp_pa: f64,
+    /// PRV/PSV pressure setpoint (Pa gauge).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setpoint_pa: Option<f64>,
+    /// Pressure of the node a PRV (downstream) or PSV (upstream) controls, Pa gauge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub controlled_pressure_pa: Option<f64>,
+    /// `controlled_pressure_pa − setpoint_pa`: ~0 when ACTIVE; for an OPEN PRV the
+    /// (negative) shortfall, for an OPEN PSV the (positive) margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_residual_pa: Option<f64>,
+    /// FCV flow setpoint (m3/s, from → to).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setpoint_m3_s: Option<f64>,
+    /// FCV `flow − setpoint` (m3/s): ~0 when ACTIVE, negative when the valve is OPEN
+    /// because the available head cannot pass the setpoint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub control_residual_m3_s: Option<f64>,
+    /// US Cv a valve would need to pass this flow with this pressure drop
+    /// (incompressible, non-choked relation); absent without flow or drop.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub equivalent_cv: Option<f64>,
+    /// Choked-flow flag: Δp > F_L²·(P1 − F_F·Pv), P1 the absolute pressure upstream
+    /// in the flow direction. Absent when F_L is not given (the check is not made).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choked: Option<bool>,
+    /// The choking pressure drop F_L²·(P1 − F_F·Pv), Pa, when F_L is given.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub choked_dp_limit_pa: Option<f64>,
+    /// Status changes the solver made on this valve.
+    pub status_changes: u32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -98,6 +179,23 @@ enum CompiledEdgeKind {
         minor_loss_k: f64,
         open: bool,
     },
+    /// A valve edge with `control`. Plain valves keep `Valve`, so their arithmetic
+    /// is untouched.
+    ControlValve(ControlValveState),
+}
+
+struct ControlValveState {
+    control: ValveControl,
+    /// Open resistance r, h = r·Q·|Q| (K on the bore velocity head plus Cv/Kv).
+    r_open: f64,
+    status: ValveStatus,
+    /// The status never changes: `open: false`, or a throttle valve.
+    fixed: bool,
+    /// PRV: downstream, PSV: upstream total-head setpoint (m).
+    head_setpoint_m: f64,
+    /// FCV flow setpoint (m3/s).
+    flow_setpoint_m3_s: f64,
+    status_changes: u32,
 }
 
 struct CompiledEdge {
@@ -164,6 +262,31 @@ fn eval_edge(edge: &CompiledEdge, q: f64, rho: f64, mu: f64) -> EdgeEval {
                 closed_link_eval(q, velocity_m_s, reynolds)
             }
         }
+        CompiledEdgeKind::ControlValve(ref cv) => match cv.status {
+            ValveStatus::Closed => closed_link_eval(q, velocity_m_s, reynolds),
+            ValveStatus::Open => {
+                let head_loss_m = cv.r_open * q.abs() * q;
+                let dh_dq = (2.0 * cv.r_open * q.abs()).max(PIPE_DERIV_FLOOR);
+                EdgeEval {
+                    head_loss_m,
+                    dh_dq,
+                    velocity_m_s,
+                    reynolds,
+                    friction_factor: 0.0,
+                }
+            }
+            // An ACTIVE valve has no head-flow relation: its head loss is whatever
+            // the heads give (see `edge_residual`). The linear resistance keeps the
+            // link in the Schur complement with a negligible conductance, like
+            // EPANET's 1/CBIG.
+            ValveStatus::Active => EdgeEval {
+                head_loss_m: 0.0,
+                dh_dq: CLOSED_LINK_RESISTANCE,
+                velocity_m_s,
+                reynolds,
+                friction_factor: 0.0,
+            },
+        },
         CompiledEdgeKind::Pump { closed: true, .. } => closed_link_eval(q, velocity_m_s, reynolds),
         CompiledEdgeKind::Pump {
             curve,
@@ -201,7 +324,135 @@ fn is_closed_link(kind: &CompiledEdgeKind) -> bool {
     matches!(
         kind,
         CompiledEdgeKind::Valve { open: false, .. } | CompiledEdgeKind::Pump { closed: true, .. }
-    )
+    ) || matches!(kind, CompiledEdgeKind::ControlValve(cv) if cv.status == ValveStatus::Closed)
+}
+
+fn active_valve(kind: &CompiledEdgeKind) -> Option<&ControlValveState> {
+    match kind {
+        CompiledEdgeKind::ControlValve(cv) if cv.status == ValveStatus::Active => Some(cv),
+        _ => None,
+    }
+}
+
+/// Residual of an edge's governing equation at (q, H) and its derivative in q.
+/// Ordinarily f = h_e(q) + H_to − H_from. An ACTIVE PRV (PSV) replaces it by the head
+/// constraint on its downstream (upstream) node, f = H − H_set, and an ACTIVE FCV by
+/// its flow setpoint, which the solver imposes exactly (f = 0).
+fn edge_residual(edge: &CompiledEdge, ev: &EdgeEval, heads: &[f64]) -> f64 {
+    match active_valve(&edge.kind) {
+        Some(cv) => match cv.control.valve_type {
+            ValveType::Prv => heads[edge.to_idx] - cv.head_setpoint_m,
+            ValveType::Psv => heads[edge.from_idx] - cv.head_setpoint_m,
+            _ => 0.0,
+        },
+        None => ev.head_loss_m + heads[edge.to_idx] - heads[edge.from_idx],
+    }
+}
+
+/// EPANET 2.2 status rules (`hydstatus.c`: `prvstatus`, `psvstatus`, `fcvstatus`,
+/// `cvstatus`) for one valve at heads `h1` (from) and `h2` (to) and flow `q`.
+/// `hml` is the head loss of the fully open valve at `q`.
+///
+/// One deliberate difference: an ACTIVE FCV also goes OPEN when the available head
+/// is below the open-valve loss at the setpoint (it cannot pass the setpoint fully
+/// open), as an ACTIVE PRV does in EPANET; EPANET's FCV only checks h1 < h2.
+fn next_valve_status(cv: &ControlValveState, h1: f64, h2: f64, q: f64, htol: f64, qtol: f64) -> ValveStatus {
+    use ValveStatus::{Active, Closed, Open};
+    let s = cv.status;
+    let hset = cv.head_setpoint_m;
+    let hml = cv.r_open * q * q;
+    match cv.control.valve_type {
+        ValveType::Throttle => s,
+        ValveType::Prv => match s {
+            Active if q < -qtol => Closed,
+            Active if h1 - hml < hset - htol => Open,
+            Open if q < -qtol => Closed,
+            Open if h2 >= hset + htol => Active,
+            Closed if h1 >= hset + htol && h2 < hset - htol => Active,
+            Closed if h1 < hset - htol && h1 > h2 + htol => Open,
+            _ => s,
+        },
+        ValveType::Psv => match s {
+            Active if q < -qtol => Closed,
+            Active if h2 + hml > hset + htol => Open,
+            Open if q < -qtol => Closed,
+            Open if h1 < hset - htol => Active,
+            Closed if h2 > hset + htol && h1 > h2 + htol => Open,
+            Closed if h1 >= hset + htol && h1 > h2 + htol => Active,
+            _ => s,
+        },
+        ValveType::Fcv => {
+            let qset = cv.flow_setpoint_m3_s;
+            if h1 - h2 < -htol || q < -qtol {
+                Open
+            } else {
+                match s {
+                    Active if h1 - h2 < cv.r_open * qset * qset - htol => Open,
+                    Open if q >= qset + qtol => Active,
+                    _ => s,
+                }
+            }
+        }
+        ValveType::Check => {
+            let dh = h1 - h2;
+            if dh.abs() > htol {
+                if dh < -htol || q < -qtol {
+                    Closed
+                } else {
+                    Open
+                }
+            } else if q < -qtol {
+                Closed
+            } else {
+                s
+            }
+        }
+    }
+}
+
+/// Re-evaluate the status of the control and check valves of the types `which`
+/// selects that are not fixed. Returns whether any status changed. A valve that
+/// reaches `MAX_VALVE_STATUS_CHANGES` keeps its status from then on.
+fn update_valve_status(
+    edges: &mut [CompiledEdge],
+    heads: &[f64],
+    flows: &mut [f64],
+    htol: f64,
+    qtol: f64,
+    which: fn(ValveType) -> bool,
+) -> bool {
+    let mut changed = false;
+    for (e_idx, edge) in edges.iter_mut().enumerate() {
+        let CompiledEdgeKind::ControlValve(cv) = &mut edge.kind else {
+            continue;
+        };
+        if cv.fixed || cv.status_changes >= MAX_VALVE_STATUS_CHANGES || !which(cv.control.valve_type) {
+            continue;
+        }
+        let (h1, h2) = (heads[edge.from_idx], heads[edge.to_idx]);
+        let new = next_valve_status(cv, h1, h2, flows[e_idx], htol, qtol);
+        if new == cv.status {
+            continue;
+        }
+        // Start the new status from a flow it can use: a valve opening from CLOSED
+        // takes the open-valve flow at the current heads (a zero flow would give the
+        // Newton step an enormous conductance); an FCV going ACTIVE takes its setpoint.
+        match (cv.status, new) {
+            (ValveStatus::Closed, ValveStatus::Open) if cv.r_open > 0.0 => {
+                let dh = h1 - h2;
+                flows[e_idx] = dh.signum() * (dh.abs() / cv.r_open).sqrt();
+            }
+            (ValveStatus::Closed, ValveStatus::Open) => flows[e_idx] = 0.1 * edge.area_bore_m2,
+            (_, ValveStatus::Active) if cv.control.valve_type == ValveType::Fcv => {
+                flows[e_idx] = cv.flow_setpoint_m3_s;
+            }
+            _ => {}
+        }
+        cv.status = new;
+        cv.status_changes += 1;
+        changed = true;
+    }
+    changed
 }
 
 /// EPANET's pump status rule: a pump shuts when the head rise across it exceeds its
@@ -248,7 +499,7 @@ fn eval_residuals(
             net_outflow_u[iv] += q;
         }
         let ev = eval_edge(edge, q, rho, mu);
-        let f1 = ev.head_loss_m + heads[edge.to_idx] - heads[edge.from_idx];
+        let f1 = edge_residual(edge, &ev, heads);
         energy_norm2_sq += f1 * f1;
         if !is_closed_link(&edge.kind) {
             let abs_f1 = f1.abs();
@@ -267,6 +518,221 @@ fn eval_residuals(
     }
 
     (max_mass_res, max_open_energy_res, energy_norm2_sq.sqrt())
+}
+
+/// Flow steps of ACTIVE valves, replacing the (negligible) Newton step of their
+/// near-zero conductance. An FCV steps to its setpoint. A PRV (PSV) steps to the flow
+/// that balances its downstream (upstream) node, whose head it holds, given the new
+/// flows of the other edges there; other ACTIVE PRVs/PSVs on that node keep their
+/// current flow for this step (EPANET forbids the connections where that would not
+/// settle, see `check_control_valve_connections`).
+fn active_valve_flow_steps(
+    edges: &[CompiledEdge],
+    incident: &[Vec<usize>],
+    node_to_u: &[Option<usize>],
+    demands_u: &[f64],
+    flows: &[f64],
+    dq: &mut [f64],
+) {
+    let is_pressure_active = |k: usize| {
+        active_valve(&edges[k].kind)
+            .is_some_and(|cv| matches!(cv.control.valve_type, ValveType::Prv | ValveType::Psv))
+    };
+    for (e_idx, edge) in edges.iter().enumerate() {
+        let Some(cv) = active_valve(&edge.kind) else {
+            continue;
+        };
+        if cv.control.valve_type == ValveType::Fcv {
+            dq[e_idx] = cv.flow_setpoint_m3_s - flows[e_idx];
+        }
+    }
+    let mut steps: Vec<(usize, f64)> = Vec::new();
+    for (e_idx, edge) in edges.iter().enumerate() {
+        if !is_pressure_active(e_idx) {
+            continue;
+        }
+        let Some(cv) = active_valve(&edge.kind) else {
+            continue;
+        };
+        let node_idx = if cv.control.valve_type == ValveType::Prv {
+            edge.to_idx
+        } else {
+            edge.from_idx
+        };
+        let Some(iu) = node_to_u[node_idx] else {
+            continue;
+        };
+        // Net inflow into the node from every other edge after this step.
+        let mut others_in = 0.0_f64;
+        for &k in &incident[node_idx] {
+            if k == e_idx {
+                continue;
+            }
+            let qk = flows[k] + if is_pressure_active(k) { 0.0 } else { dq[k] };
+            if edges[k].to_idx == node_idx {
+                others_in += qk;
+            } else {
+                others_in -= qk;
+            }
+        }
+        // Mass balance at the node: inflow − outflow = demand.
+        let q_new = if cv.control.valve_type == ValveType::Prv {
+            demands_u[iu] - others_in
+        } else {
+            others_in - demands_u[iu]
+        };
+        steps.push((e_idx, q_new - flows[e_idx]));
+    }
+    for (e_idx, step) in steps {
+        dq[e_idx] = step;
+    }
+}
+
+fn valve_edge_result(
+    cv: &ControlValveState,
+    q: f64,
+    head_drop_m: f64,
+    from: &NodeHydraulicResult,
+    to: &NodeHydraulicResult,
+    rho: f64,
+    vapor_pressure_pa: f64,
+) -> ValveEdgeResult {
+    let ctrl = &cv.control;
+    let dp_pa = rho * GRAVITY * head_drop_m;
+    let controlled_pressure_pa = match ctrl.valve_type {
+        ValveType::Prv => Some(to.pressure_pa),
+        ValveType::Psv => Some(from.pressure_pa),
+        _ => None,
+    };
+    let setpoint_pa = controlled_pressure_pa.and(ctrl.setpoint_pa);
+    let setpoint_m3_s = (ctrl.valve_type == ValveType::Fcv)
+        .then_some(ctrl.setpoint_m3_s)
+        .flatten();
+    let passing = cv.status != ValveStatus::Closed;
+    // Drop in the flow direction, for the Cv equivalence and the choking check.
+    let drop_along_flow = dp_pa * q.signum();
+    let equivalent_cv = (passing && q.abs() > 0.0 && drop_along_flow > 0.0).then(|| {
+        ValveFlowCoeff::cv_from_flow(q.abs(), drop_along_flow, rho / VALVE_SG_REFERENCE_DENSITY_KG_M3)
+    });
+    let choked_dp_limit_pa = ctrl.fl.map(|fl| {
+        let upstream = if q >= 0.0 { from } else { to };
+        let p1_abs = upstream.pressure_pa + ATM_PA;
+        fl * fl * (p1_abs - ctrl.ff.unwrap_or(DEFAULT_LIQUID_FF) * vapor_pressure_pa)
+    });
+    ValveEdgeResult {
+        valve_type: ctrl.valve_type,
+        status: cv.status,
+        dp_pa,
+        setpoint_pa,
+        controlled_pressure_pa,
+        control_residual_pa: controlled_pressure_pa.zip(setpoint_pa).map(|(p, s)| p - s),
+        setpoint_m3_s,
+        control_residual_m3_s: setpoint_m3_s.map(|s| q - s),
+        equivalent_cv,
+        choked: choked_dp_limit_pa.map(|limit| passing && drop_along_flow > limit),
+        choked_dp_limit_pa,
+        status_changes: cv.status_changes,
+    }
+}
+
+fn valve_warnings(id: EdgeId, cv: &ControlValveState, vr: &ValveEdgeResult, warnings: &mut Vec<String>) {
+    if vr.choked == Some(true) {
+        warnings.push(format!(
+            "Valve edge {id}: choked flow flagged (Δp {:.0} Pa > F_L²(P1 − F_F·Pv) = {:.0} Pa); the incompressible non-choked Cv/Kv relation does not hold there",
+            vr.dp_pa.abs(),
+            vr.choked_dp_limit_pa.unwrap_or(f64::NAN)
+        ));
+    }
+    if cv.fixed {
+        return;
+    }
+    match (cv.control.valve_type, cv.status) {
+        (ValveType::Prv, ValveStatus::Open) => warnings.push(format!(
+            "PRV edge {id} is OPEN: the upstream head cannot hold the downstream setpoint ({:.0} Pa short)",
+            -vr.control_residual_pa.unwrap_or(0.0)
+        )),
+        (ValveType::Psv, ValveStatus::Open) => {} // upstream above setpoint: normal
+        (ValveType::Prv | ValveType::Psv, ValveStatus::Closed) => warnings.push(format!(
+            "Valve edge {id} ({:?}) is CLOSED: flow would reverse or the setpoint cannot be held",
+            cv.control.valve_type
+        )),
+        (ValveType::Fcv, ValveStatus::Open) => warnings.push(format!(
+            "FCV edge {id} is OPEN: the available head cannot pass the flow setpoint (flow − setpoint = {:.3e} m3/s)",
+            vr.control_residual_m3_s.unwrap_or(0.0)
+        )),
+        _ => {}
+    }
+}
+
+/// A valve that can never pass flow in this solve: `open: false`, or a throttle valve
+/// at zero opening.
+fn valve_statically_closed(kind: &EdgeKind) -> bool {
+    match kind {
+        EdgeKind::Valve { open: false, .. } => true,
+        EdgeKind::Valve {
+            control: Some(c), ..
+        } => c.valve_type == ValveType::Throttle && c.coeff_fraction() <= 0.0,
+        _ => false,
+    }
+}
+
+fn cv_minor_loss_k(kind: &EdgeKind) -> f64 {
+    match kind {
+        EdgeKind::Valve { minor_loss_k, .. } => *minor_loss_k,
+        _ => 0.0,
+    }
+}
+
+/// EPANET's `valvecheck` (project.c): a PRV, PSV or FCV may not touch a fixed-head
+/// node, two PRVs may not share a downstream node or sit in series, two PSVs may not
+/// share an upstream node or sit in series, and a PSV may not start where a PRV ends,
+/// nor next to an FCV the way that would leave a node with two flow-setting valves.
+/// These are the connections where an ACTIVE valve's flow or head would be
+/// undetermined.
+fn check_control_valve_connections(
+    edges: &[CompiledEdge],
+    node_to_u: &[Option<usize>],
+    net: &PipingNetwork,
+) -> Result<(), String> {
+    let controlled: Vec<(EdgeId, ValveType, usize, usize)> = edges
+        .iter()
+        .filter_map(|e| match &e.kind {
+            CompiledEdgeKind::ControlValve(cv)
+                if matches!(cv.control.valve_type, ValveType::Prv | ValveType::Psv | ValveType::Fcv) =>
+            {
+                Some((e.id, cv.control.valve_type, e.from_idx, e.to_idx))
+            }
+            _ => None,
+        })
+        .collect();
+    for (i, &(id, t, j1, j2)) in controlled.iter().enumerate() {
+        if node_to_u[j1].is_none() || node_to_u[j2].is_none() {
+            return Err(format!(
+                "Valve edge {id}: a PRV, PSV or FCV cannot be connected to a fixed-head Reservoir or Tank (node {}); put a short pipe between them",
+                if node_to_u[j1].is_none() { net.nodes[j1].id } else { net.nodes[j2].id }
+            ));
+        }
+        for &(other, vt, v1, v2) in &controlled[..i] {
+            use ValveType::{Fcv, Prv, Psv};
+            let illegal = match (vt, t) {
+                (Prv, Prv) => v2 == j2 || v2 == j1 || v1 == j2,
+                (Psv, Psv) => v1 == j1 || v1 == j2 || v2 == j1,
+                (Psv, Prv) => v1 == j2,
+                (Prv, Psv) => v2 == j1,
+                (Fcv, Psv) => v2 == j1,
+                (Fcv, Prv) => v1 == j2,
+                (Psv, Fcv) => v1 == j2,
+                (Prv, Fcv) => v2 == j1,
+                _ => false,
+            };
+            if illegal {
+                return Err(format!(
+                    "Valve edges {other} and {id}: illegal connection between control valves (EPANET error 220: shared controlled node, valves in series, or a PSV/FCV on the node a PRV controls)"
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn reachable_from(sources: &[usize], adj: &[Vec<usize>]) -> Vec<bool> {
@@ -397,7 +863,7 @@ pub fn solve_hydraulics(
 
         adj[from_idx].push(to_idx);
         adj[to_idx].push(from_idx);
-        if !matches!(edge.kind, EdgeKind::Valve { open: false, .. }) {
+        if !valve_statically_closed(&edge.kind) {
             open_adj[from_idx].push(to_idx);
             open_adj[to_idx].push(from_idx);
         }
@@ -462,19 +928,49 @@ pub fn solve_hydraulics(
                 schedule,
                 minor_loss_k,
                 open,
+                control,
                 ..
             } => {
                 if !(minor_loss_k.is_finite() && *minor_loss_k >= 0.0) {
                     return Err(format!("Invalid minor_loss_k on valve edge {}", edge.id));
                 }
-                (
-                    *dn,
-                    schedule.as_str(),
-                    CompiledEdgeKind::Valve {
+                let kind = match control {
+                    None => CompiledEdgeKind::Valve {
                         minor_loss_k: *minor_loss_k,
                         open: *open,
                     },
-                )
+                    Some(ctrl) => {
+                        ctrl.validate()
+                            .map_err(|e| format!("Valve edge {}: {e}", edge.id))?;
+                        let controlled = match ctrl.valve_type {
+                            ValveType::Prv => Some(to_idx),
+                            ValveType::Psv => Some(from_idx),
+                            _ => None,
+                        };
+                        let head_setpoint_m = controlled
+                            .and_then(|i| ctrl.setpoint_head_m(net.nodes[i].position[2], rho))
+                            .unwrap_or(f64::NAN);
+                        let (status, fixed) = match ctrl.valve_type {
+                            _ if !*open => (ValveStatus::Closed, true),
+                            // Open or shut set below, once the bore area is known.
+                            ValveType::Throttle => (ValveStatus::Open, true),
+                            ValveType::Check => (ValveStatus::Open, false),
+                            ValveType::Prv | ValveType::Psv | ValveType::Fcv => {
+                                (ValveStatus::Active, false)
+                            }
+                        };
+                        CompiledEdgeKind::ControlValve(ControlValveState {
+                            control: ctrl.clone(),
+                            r_open: 0.0,
+                            status,
+                            fixed,
+                            head_setpoint_m,
+                            flow_setpoint_m3_s: ctrl.setpoint_m3_s.unwrap_or(0.0),
+                            status_changes: 0,
+                        })
+                    }
+                };
+                (*dn, schedule.as_str(), kind)
             }
         };
 
@@ -485,6 +981,17 @@ pub fn solve_hydraulics(
             )
         })?;
 
+        let mut kind = kind;
+        if let CompiledEdgeKind::ControlValve(cv) = &mut kind {
+            match cv.control.open_resistance(cv_minor_loss_k(&edge.kind), dims.area_bore_m2) {
+                Some(r) => cv.r_open = r,
+                None => {
+                    cv.status = ValveStatus::Closed;
+                    cv.fixed = true;
+                }
+            }
+        }
+
         compiled_edges.push(CompiledEdge {
             id: edge.id,
             from_idx,
@@ -494,6 +1001,8 @@ pub fn solve_hydraulics(
             kind,
         });
     }
+
+    check_control_valve_connections(&compiled_edges, &node_to_u, net)?;
 
     // Verify every node is reachable from at least one fixed-head node so the
     // Schur complement matrix A D^(-1) A^T is nonsingular and SPD.
@@ -522,7 +1031,8 @@ pub fn solve_hydraulics(
         let valve_list = compiled_edges
             .iter()
             .filter(|e| {
-                matches!(e.kind, CompiledEdgeKind::Valve { open: false, .. })
+                (matches!(e.kind, CompiledEdgeKind::Valve { open: false, .. })
+                    || matches!(&e.kind, CompiledEdgeKind::ControlValve(cv) if cv.fixed && cv.status == ValveStatus::Closed))
                     && open_reachable[e.from_idx] != open_reachable[e.to_idx]
             })
             .map(|e| e.id.to_string())
@@ -553,14 +1063,32 @@ pub fn solve_hydraulics(
     let n_u = u_to_node.len();
     let mut flows: Vec<f64> = compiled_edges
         .iter()
-        .map(|e| match e.kind {
+        .map(|e| match &e.kind {
             CompiledEdgeKind::Pump { curve, .. } => 0.5 * curve.design_flow_m3_s,
             CompiledEdgeKind::Valve { open: false, .. } => 0.0,
             CompiledEdgeKind::Pipe { .. } | CompiledEdgeKind::Valve { open: true, .. } => {
                 0.1 * e.area_bore_m2
             }
+            CompiledEdgeKind::ControlValve(cv) => match (cv.status, cv.control.valve_type) {
+                (ValveStatus::Closed, _) => 0.0,
+                (ValveStatus::Active, ValveType::Fcv) => cv.flow_setpoint_m3_s,
+                _ => 0.1 * e.area_bore_m2,
+            },
         })
         .collect();
+
+    // Edges incident to each node, for the flow of ACTIVE PRVs/PSVs from mass balance.
+    let mut incident: Vec<Vec<usize>> = vec![Vec::new(); n_nodes];
+    for (e_idx, e) in compiled_edges.iter().enumerate() {
+        incident[e.from_idx].push(e_idx);
+        incident[e.to_idx].push(e_idx);
+    }
+    let has_dynamic_valves = compiled_edges
+        .iter()
+        .any(|e| matches!(&e.kind, CompiledEdgeKind::ControlValve(cv) if !cv.fixed));
+    let status_htol = opts.head_tolerance_m.max(STATUS_HEAD_TOL_FLOOR_M);
+    let status_qtol = opts.flow_tolerance_m3_s.max(STATUS_FLOW_TOL_FLOOR_M3_S);
+    let mut diag_u = vec![0.0_f64; n_u];
 
     let mut cached_sym: Option<Rc<SymbolicCholesky>> = None;
     let mut solver_backend = BACKEND_SPARSE_CHOL.to_string();
@@ -585,6 +1113,7 @@ pub fn solve_hydraulics(
         for iu in 0..n_u {
             rhs[iu] = -demands_u[iu];
             curr_net_outflow_u[iu] = 0.0;
+            diag_u[iu] = 0.0;
         }
 
         let mut curr_energy_norm2_sq = 0.0_f64;
@@ -593,10 +1122,12 @@ pub fn solve_hydraulics(
         for (e_idx, edge) in compiled_edges.iter().enumerate() {
             let q = flows[e_idx];
             let ev = eval_edge(edge, q, rho, mu);
-            let f1 = ev.head_loss_m + heads[edge.to_idx] - heads[edge.from_idx];
+            let f1 = edge_residual(edge, &ev, &heads);
             let d_e = ev.dh_dq;
             let w = 1.0 / d_e;
-            let q_star = q - f1 * w;
+            // An ACTIVE valve passes its current flow as a fixed outflow/inflow of its
+            // end nodes; its new flow comes from its setpoint or a mass balance below.
+            let q_star = if active_valve(&edge.kind).is_some() { q } else { q - f1 * w };
 
             f1_vec[e_idx] = f1;
             d_vec[e_idx] = d_e;
@@ -608,10 +1139,12 @@ pub fn solve_hydraulics(
             if let Some(iu) = u_opt {
                 curr_net_outflow_u[iu] -= q;
                 rhs[iu] -= q_star;
+                diag_u[iu] += w;
             }
             if let Some(iv) = v_opt {
                 curr_net_outflow_u[iv] += q;
                 rhs[iv] += q_star;
+                diag_u[iv] += w;
             }
 
             match (u_opt, v_opt) {
@@ -639,6 +1172,26 @@ pub fn solve_hydraulics(
                 }
                 (None, None) => {}
             }
+        }
+
+        // ACTIVE PRV (PSV): force the head of its downstream (upstream) node to the
+        // setpoint with a dominant diagonal weight, as EPANET's `prvcoeff` does with
+        // CBIG. The diagonal entry already exists, so the sparsity pattern is unchanged.
+        for edge in &compiled_edges {
+            let Some(cv) = active_valve(&edge.kind) else {
+                continue;
+            };
+            let node_idx = match cv.control.valve_type {
+                ValveType::Prv => edge.to_idx,
+                ValveType::Psv => edge.from_idx,
+                _ => continue,
+            };
+            let iu = node_to_u[node_idx].expect("checked: control valves end at junctions");
+            let weight = HEAD_CONSTRAINT_WEIGHT * diag_u[iu].max(1e-6);
+            rows.push(iu);
+            cols.push(iu);
+            vals.push(weight);
+            rhs[iu] += weight * (cv.head_setpoint_m - heads[node_idx]);
         }
 
         let mut curr_max_mass_res = 0.0_f64;
@@ -683,6 +1236,14 @@ pub fn solve_hydraulics(
             let dh_to = node_to_u[edge.to_idx].map_or(0.0, |iv| dh_u[iv]);
             dq[e_idx] = -(f1_vec[e_idx] + dh_to - dh_from) / d_vec[e_idx];
         }
+        active_valve_flow_steps(
+            &compiled_edges,
+            &incident,
+            &node_to_u,
+            &demands_u,
+            &flows,
+            &mut dq,
+        );
 
         // Line search: take full Newton step (alpha = 1) when projecting onto mass balance
         // or whenever energy norm decreases; otherwise backtrack to ensure descent.
@@ -744,20 +1305,61 @@ pub fn solve_hydraulics(
             max_dh = max_dh.max(step.abs());
         }
         let mut max_dq = 0.0_f64;
+        let mut sum_abs_dq = 0.0_f64;
+        let mut sum_abs_q = 0.0_f64;
         for e_idx in 0..n_edges {
             let step = chosen_alpha * dq[e_idx];
             flows[e_idx] += step;
             max_dq = max_dq.max(step.abs());
+            sum_abs_dq += step.abs();
+            sum_abs_q += flows[e_idx].abs();
+        }
+        // EPANET's relative flow change, sum|dq| / sum|q| (`newflows`).
+        let relerr = if sum_abs_q > 0.0 { sum_abs_dq / sum_abs_q } else { sum_abs_dq };
+
+        // Status checks before convergence (see `VALVE_STATUS_RELERR`). A change
+        // forbids declaring convergence on this iterate.
+        let mut valves_changed_mid = false;
+        if has_dynamic_valves && relerr <= VALVE_STATUS_RELERR {
+            valves_changed_mid = update_valve_status(
+                &mut compiled_edges,
+                &heads,
+                &mut flows,
+                status_htol,
+                status_qtol,
+                |t| matches!(t, ValveType::Prv | ValveType::Psv),
+            );
+            if iter % VALVE_CHECK_FREQ == 0 && iter <= VALVE_MAX_CHECK {
+                valves_changed_mid |= update_valve_status(
+                    &mut compiled_edges,
+                    &heads,
+                    &mut flows,
+                    status_htol,
+                    status_qtol,
+                    |t| matches!(t, ValveType::Check | ValveType::Fcv),
+                );
+            }
         }
 
-        if max_dh <= opts.head_tolerance_m
+        if !valves_changed_mid
+            && max_dh <= opts.head_tolerance_m
             && max_dq <= opts.flow_tolerance_m3_s
             && final_mass_res <= opts.flow_tolerance_m3_s
             && final_energy_res <= opts.head_tolerance_m
         {
-            // Like EPANET, re-check pump status on a converged solution and keep
-            // iterating if any pump has to shut or reopen.
-            if update_pump_status(&mut compiled_edges, &heads, opts.head_tolerance_m) {
+            // Like EPANET, re-check pump and valve status on a converged solution and
+            // keep iterating if any pump or valve has to change.
+            let pumps_changed =
+                update_pump_status(&mut compiled_edges, &heads, opts.head_tolerance_m);
+            let valves_changed = update_valve_status(
+                &mut compiled_edges,
+                &heads,
+                &mut flows,
+                status_htol,
+                status_qtol,
+                |_| true,
+            );
+            if pumps_changed || valves_changed {
                 continue;
             }
             converged = true;
@@ -775,6 +1377,30 @@ pub fn solve_hydraulics(
     }
 
     let mut warnings: Vec<String> = Vec::new();
+    // A valve whose status was frozen after too many changes and whose rule still
+    // wants another one: the solution does not satisfy its control logic.
+    for (e_idx, edge) in compiled_edges.iter().enumerate() {
+        if let CompiledEdgeKind::ControlValve(cv) = &edge.kind {
+            if cv.fixed || cv.status_changes < MAX_VALVE_STATUS_CHANGES {
+                continue;
+            }
+            let wanted = next_valve_status(
+                cv,
+                heads[edge.from_idx],
+                heads[edge.to_idx],
+                flows[e_idx],
+                status_htol,
+                status_qtol,
+            );
+            if wanted != cv.status {
+                converged = false;
+                warnings.push(format!(
+                    "Valve edge {} status cycling: frozen {:?} after {} changes while its rule asks for {:?}; the solution does not satisfy its control logic",
+                    edge.id, cv.status, cv.status_changes, wanted
+                ));
+            }
+        }
+    }
     if !converged {
         warnings.push(format!(
             "Hydraulic solver did not converge within {} iterations",
@@ -843,7 +1469,31 @@ pub fn solve_hydraulics(
                 }
                 (Some(npsh_avail), Some(npsh_margin))
             }
-            CompiledEdgeKind::Pipe { .. } | CompiledEdgeKind::Valve { .. } => (None, None),
+            CompiledEdgeKind::Pipe { .. }
+            | CompiledEdgeKind::Valve { .. }
+            | CompiledEdgeKind::ControlValve(_) => (None, None),
+        };
+
+        let (head_loss_m, valve) = match &edge.kind {
+            CompiledEdgeKind::ControlValve(cv) => {
+                let head_loss_m = if cv.status == ValveStatus::Active {
+                    heads[edge.from_idx] - heads[edge.to_idx]
+                } else {
+                    ev.head_loss_m
+                };
+                let vr = valve_edge_result(
+                    cv,
+                    q,
+                    heads[edge.from_idx] - heads[edge.to_idx],
+                    &node_results[edge.from_idx],
+                    &node_results[edge.to_idx],
+                    rho,
+                    net.fluid.vapor_pressure_pa,
+                );
+                valve_warnings(edge.id, cv, &vr, &mut warnings);
+                (head_loss_m, Some(vr))
+            }
+            _ => (ev.head_loss_m, None),
         };
 
         edge_results.push(EdgeHydraulicResult {
@@ -852,9 +1502,10 @@ pub fn solve_hydraulics(
             velocity_m_s: ev.velocity_m_s,
             reynolds: ev.reynolds,
             friction_factor: ev.friction_factor,
-            head_loss_m: ev.head_loss_m,
+            head_loss_m,
             npsh_available_m,
             npsh_margin_m,
+            valve,
         });
     }
 

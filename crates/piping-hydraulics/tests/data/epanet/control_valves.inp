@@ -1,0 +1,63 @@
+[TITLE]
+control_valves
+
+[JUNCTIONS]
+; ID  elevation_m  demand_L/s
+N2 5 0
+N3 3 4
+N4 0 6
+N5 10 0
+N6 2 0
+N8 4 0
+N9 4 2
+N11 5 1
+
+[RESERVOIRS]
+; ID  head_m
+N1 70
+N7 25
+N10 40
+
+[PIPES]
+; ID  from  to  length_m  diameter_mm  roughness_mm  K  status
+E1 N1 N2 150.083310198 154.080000 0.045000000 0.5 Open
+E3 N3 N4 118.038129433 102.260000 0.045000000 0.5 Open
+E4 N2 N5 90.138781887 102.260000 0.045000000 0.5 Open
+E6 N6 N7 98.020406039 102.260000 0.045000000 0.5 Open
+E7 N2 N8 80.006249756 77.920000 0.045000000 0.5 Open
+E9 N9 N4 142.618371888 77.920000 0.045000000 0.5 Open
+E10 N4 N10 0.0001 102.260000 0.045 3 CV
+E11 N2 N11 0.0001 102.260000 0.045 3 CV
+
+[VALVES]
+; ID  from  to  diameter_mm  type  setting  K
+E2 N2 N3 102.260000 PRV 25.538875300 3
+E5 N5 N6 102.260000 PSV 40.862200480 3
+E8 N8 N9 102.260000 FCV 5.000000000 3
+
+[OPTIONS]
+Units LPS
+Headloss D-W
+Viscosity 0.982262457655
+Demand Model DDA
+Quality None
+Trials 100
+Accuracy 0.000001
+HeadError 0.000001
+FlowChange 0.000001
+
+[TIMES]
+Duration 0
+
+[REPORT]
+Summary No
+Nodes All
+Links All
+Demand No
+Pressure No
+Head Precision 6
+Velocity No
+Headloss No
+Flow Precision 6
+
+[END]

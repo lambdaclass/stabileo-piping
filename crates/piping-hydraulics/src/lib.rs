@@ -19,6 +19,7 @@ pub use surge::{
 };
 pub use gga::{
     solve_hydraulics, EdgeHydraulicResult, HydraulicOptions, HydraulicResult, NodeHydraulicResult,
+    ValveEdgeResult, ValveStatus,
 };
 
 #[cfg(test)]
@@ -419,6 +420,7 @@ mod tests {
                         minor_loss_k: 2.0,
                         open: true,
                         mass_kg: 15.0,
+                        control: None,
                     },
                     material: "a106".into(),
                 },
@@ -434,6 +436,7 @@ mod tests {
                         minor_loss_k: 2.0,
                         open: false,
                         mass_kg: 15.0,
+                        control: None,
                     },
                     material: "a106".into(),
                 },
@@ -461,6 +464,7 @@ mod tests {
                 minor_loss_k: 2.0,
                 open,
                 mass_kg: 15.0,
+                control: None,
             },
             material: "a106".into(),
         }
@@ -576,6 +580,7 @@ mod tests {
             head_loss_m: 1e10,
             npsh_available_m: None,
             npsh_margin_m: None,
+            valve: None,
         }];
         let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, true, "test".into());
         assert!(!cert.certified, "flow through a closed valve must not certify");
@@ -759,6 +764,7 @@ mod tests {
             head_loss_m: -55.0,
             npsh_available_m: None,
             npsh_margin_m: None,
+            valve: None,
         }];
         let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, true, "test".into());
         assert!(!cert.certified, "reverse flow through a pump must not certify");

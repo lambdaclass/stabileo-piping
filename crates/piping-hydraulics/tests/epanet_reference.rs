@@ -23,9 +23,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
+use piping_ir::units::GRAVITY;
 use piping_ir::{
     lookup_pipe, EdgeId, EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, NodeId, PipingEdge,
-    PipingNetwork, PipingNode, PumpCurve, SupportKind,
+    PipingNetwork, PipingNode, PumpCurve, SupportKind, ValveControl, ValveType,
 };
 
 const EPANET_VERSION: &str = "2.2.0";
@@ -173,12 +174,80 @@ fn pump_to_tank() -> PipingNetwork {
     )
 }
 
+fn control_valve(
+    id: EdgeId,
+    from: NodeId,
+    to: NodeId,
+    valve_type: ValveType,
+    setpoint: Option<f64>,
+) -> PipingEdge {
+    let (setpoint_pa, setpoint_m3_s) = match valve_type {
+        ValveType::Prv | ValveType::Psv => (setpoint, None),
+        ValveType::Fcv => (None, setpoint),
+        _ => (None, None),
+    };
+    link(
+        id,
+        from,
+        to,
+        EdgeKind::Valve {
+            dn: 100,
+            schedule: "40".into(),
+            minor_loss_k: 3.0,
+            open: true,
+            mass_kg: 0.0,
+            control: Some(ValveControl {
+                valve_type,
+                setpoint_pa,
+                setpoint_m3_s,
+                ..ValveControl::default()
+            }),
+        },
+    )
+}
+
+/// A PRV zone, a PSV discharging to a low reservoir, an FCV branch feeding the PRV
+/// zone through a loop, a check valve facing a higher reservoir (closed) and one
+/// passing forward flow (open).
+fn control_valves() -> PipingNetwork {
+    network(
+        "control_valves",
+        vec![
+            reservoir(1, [-150.0, 0.0, 0.0], 70.0),
+            junction(2, [0.0, 0.0, 5.0], 0.0),
+            junction(3, [2.0, 0.0, 3.0], 4.0),
+            junction(4, [120.0, 0.0, 0.0], 6.0),
+            junction(5, [0.0, 90.0, 10.0], 0.0),
+            junction(6, [2.0, 90.0, 2.0], 0.0),
+            reservoir(7, [100.0, 90.0, 0.0], 25.0),
+            junction(8, [0.0, -80.0, 4.0], 0.0),
+            junction(9, [2.0, -80.0, 4.0], 2.0),
+            reservoir(10, [220.0, 0.0, 0.0], 40.0),
+            junction(11, [-2.0, 0.0, 5.0], 1.0),
+        ],
+        vec![
+            pipe(1, 1, 2, 150, "40", 0.5),
+            control_valve(2, 2, 3, ValveType::Prv, Some(2.5e5)),
+            pipe(3, 3, 4, 100, "40", 0.5),
+            pipe(4, 2, 5, 100, "40", 0.5),
+            control_valve(5, 5, 6, ValveType::Psv, Some(4.0e5)),
+            pipe(6, 6, 7, 100, "40", 0.5),
+            pipe(7, 2, 8, 80, "40", 0.5),
+            control_valve(8, 8, 9, ValveType::Fcv, Some(0.005)),
+            pipe(9, 9, 4, 80, "40", 0.5),
+            control_valve(10, 4, 10, ValveType::Check, None),
+            control_valve(11, 2, 11, ValveType::Check, None),
+        ],
+    )
+}
+
 fn epanet_input(net: &PipingNetwork) -> String {
     let mut inp = format!("[TITLE]\n{}\n", net.name);
     let mut reservoirs = String::new();
     let mut tanks = String::new();
     let mut pumps = String::new();
     let mut curves = String::new();
+    let mut valves = String::new();
     inp.push_str("\n[JUNCTIONS]\n; ID  elevation_m  demand_L/s\n");
     for node in &net.nodes {
         let id = node.id;
@@ -238,8 +307,51 @@ fn epanet_input(net: &PipingNetwork) -> String {
                     writeln!(curves, "C{id} {q_lps:.9} {head_m:.9}").unwrap();
                 }
             }
+            EdgeKind::Valve {
+                dn,
+                schedule,
+                minor_loss_k,
+                open: true,
+                control: Some(ctrl),
+                ..
+            } => {
+                let diameter_mm = lookup_pipe(*dn, schedule).unwrap().id_m * MM_PER_M;
+                let rho_g = net.fluid.density_kg_m3 * GRAVITY;
+                match ctrl.valve_type {
+                    // EPANET's check valve is a pipe with status CV. A 0.1 mm length
+                    // makes its friction loss ~1e-5 of the valve's K loss.
+                    ValveType::Check => writeln!(
+                        inp,
+                        "E{id} N{from} N{to} 0.0001 {diameter_mm:.6} 0.045 {minor_loss_k} CV"
+                    )
+                    .unwrap(),
+                    // PRV/PSV settings are pressure heads (m) in SI units, FCV
+                    // settings flows (L/s); the minor loss applies when OPEN.
+                    ValveType::Prv | ValveType::Psv => writeln!(
+                        valves,
+                        "E{id} N{from} N{to} {diameter_mm:.6} {} {:.9} {minor_loss_k}",
+                        if ctrl.valve_type == ValveType::Prv { "PRV" } else { "PSV" },
+                        ctrl.setpoint_pa.unwrap() / rho_g
+                    )
+                    .unwrap(),
+                    ValveType::Fcv => writeln!(
+                        valves,
+                        "E{id} N{from} N{to} {diameter_mm:.6} FCV {:.9} {minor_loss_k}",
+                        ctrl.setpoint_m3_s.unwrap() * LPS_PER_M3_S
+                    )
+                    .unwrap(),
+                    ValveType::Throttle => panic!("Unsupported EPANET fixture valve: {ctrl:?}"),
+                }
+            }
             other => panic!("Unsupported EPANET fixture link: {other:?}"),
         }
+    }
+    if !valves.is_empty() {
+        write!(
+            inp,
+            "\n[VALVES]\n; ID  from  to  diameter_mm  type  setting  K\n{valves}"
+        )
+        .unwrap();
     }
     if !pumps.is_empty() {
         write!(
@@ -306,7 +418,7 @@ fn regenerate_epanet_references() {
 
     let dir = fixture_dir();
     fs::create_dir_all(&dir).unwrap();
-    for net in [two_loop_gravity(), pump_to_tank()] {
+    for net in [two_loop_gravity(), pump_to_tank(), control_valves()] {
         let inp = epanet_input(&net);
         let input_path = build_dir.join(format!("{}.inp", net.name));
         let report_path = input_path.with_extension("rpt");
@@ -402,10 +514,20 @@ fn compare_reference(net: PipingNetwork, head_tolerance_m: f64, flow_relative_to
     for edge in &result.edges {
         let id = edge.edge_id;
         let expected = epanet.remove(format!("E{id}").as_str()).unwrap();
-        assert_ne!(
-            expected, 0.0,
-            "{name} E{id}: relative comparison needs nonzero reference flow"
-        );
+        if expected == 0.0 {
+            // A closed link (the report prints 0 to 6 decimals in L/s).
+            let error = edge.flow_m3_s.abs();
+            piping_vv::record(
+                env!("CARGO_CRATE_NAME"),
+                &format!("{name} E{id} flow (closed), m³/s"),
+                expected,
+                edge.flow_m3_s,
+                piping_vv::Tol::Abs(1e-9),
+                error <= 1e-9,
+            );
+            assert!(error <= 1e-9, "{name} E{id}: closed in EPANET, v2 flow {:.3e} m³/s", edge.flow_m3_s);
+            continue;
+        }
         let relative_error = (edge.flow_m3_s - expected).abs() / expected.abs();
         piping_vv::record(
             env!("CARGO_CRATE_NAME"),
@@ -453,4 +575,27 @@ fn pump_to_tank_matches_epanet() {
     // at the reference flow. The resulting shift of the pump operating point
     // gives observed maxima of 21 mm and 0.128%, so allow 35 mm and 0.25%.
     compare_reference(pump_to_tank(), 0.035, 0.0025);
+}
+
+// Valve statuses at the reference: PRV E2, PSV E5 and FCV E8 ACTIVE, check valve
+// E10 CLOSED (reservoir N10 is above N4), check valve E11 OPEN. The valve heads are
+// imposed exactly by both programs (N3 = z + setting, N5 likewise); EPANET's FCV
+// flow is 0.005000031 m³/s against its 0.005 setting (single-precision report and
+// its 1/CBIG link). The differences left are the pipes' friction factor and gravity,
+// as in the cases above: E4/E6 carry whatever the fixed 13.8 m drop N2 → N5 passes,
+// and Q ∝ f^(-1/2): the observed 0.29% corresponds to ~0.6% in f. Allow
+// 15 mm and 0.5% (observed maxima 7.6 mm at N8 and 0.29% at E6).
+#[test]
+fn control_valves_match_epanet() {
+    let net = control_valves();
+    let result = solve_hydraulics(&net, &HydraulicOptions::default()).unwrap();
+    let status = |id: EdgeId| {
+        let e = result.edges.iter().find(|e| e.edge_id == id).unwrap();
+        format!("{:?}", e.valve.as_ref().unwrap().status)
+    };
+    assert_eq!(
+        [status(2), status(5), status(8), status(10), status(11)],
+        ["Active", "Active", "Active", "Closed", "Open"].map(String::from)
+    );
+    compare_reference(net, 0.015, 0.005);
 }

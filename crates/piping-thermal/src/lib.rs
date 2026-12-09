@@ -1755,6 +1755,7 @@ mod tests {
                     head_loss_m: 1.0,
                     npsh_available_m: None,
                     npsh_margin_m: None,
+                    valve: None,
                 },
                 EdgeHydraulicResult {
                     edge_id: 2,
@@ -1765,6 +1766,7 @@ mod tests {
                     head_loss_m: 1.0,
                     npsh_available_m: None,
                     npsh_margin_m: None,
+                    valve: None,
                 },
                 EdgeHydraulicResult {
                     edge_id: 3,
@@ -1775,6 +1777,7 @@ mod tests {
                     head_loss_m: -1.0,
                     npsh_available_m: None,
                     npsh_margin_m: None,
+                    valve: None,
                 },
                 EdgeHydraulicResult {
                     edge_id: 4,
@@ -1785,6 +1788,7 @@ mod tests {
                     head_loss_m: 1.0,
                     npsh_available_m: None,
                     npsh_margin_m: None,
+                    valve: None,
                 },
             ],
             certificate: HydraulicCertificate {
@@ -1794,6 +1798,7 @@ mod tests {
                 global_mass_balance_error_m3_s: 0.0,
                 max_closed_link_flow_m3_s: 0.0,
                 solver_backend: "synthetic_recirc".into(),
+                valves: Vec::new(),
             },
             warnings: Vec::new(),
         };

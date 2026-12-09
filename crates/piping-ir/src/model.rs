@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::catalog::MaterialSpec;
-use crate::units::{WATER_DENSITY_20C, WATER_VAPOR_PRESSURE_20C, WATER_VISCOSITY_20C};
+use crate::units::{GRAVITY, WATER_DENSITY_20C, WATER_VAPOR_PRESSURE_20C, WATER_VISCOSITY_20C};
 
 pub type Vec3 = [f64; 3];
 pub type NodeId = usize;
@@ -153,6 +153,246 @@ impl PumpCurve {
     }
 }
 
+/// Inherent flow characteristic of a valve: the fraction `f(x)` of the rated (fully
+/// open) flow coefficient at relative travel `x` in [0, 1]. These are the textbook
+/// ideal curves; `x = 0` is shut for all three.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ValveCharacteristic {
+    /// f(x) = x
+    #[default]
+    Linear,
+    /// f(x) = R^(x - 1) for x > 0, with rangeability R (`rangeability`, default 50).
+    EqualPercentage,
+    /// f(x) = sqrt(x)
+    QuickOpening,
+}
+
+impl ValveCharacteristic {
+    /// Fraction of the rated flow coefficient at `opening` (clamped to [0, 1]).
+    pub fn fraction(&self, opening: f64, rangeability: f64) -> f64 {
+        let x = opening.clamp(0.0, 1.0);
+        if x <= 0.0 {
+            return 0.0;
+        }
+        match self {
+            ValveCharacteristic::Linear => x,
+            ValveCharacteristic::EqualPercentage => rangeability.max(1.0).powf(x - 1.0),
+            ValveCharacteristic::QuickOpening => x.sqrt(),
+        }
+    }
+}
+
+/// Rated flow coefficient of a valve, serialized as `{"cv": ..}` or `{"kv": ..}`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum ValveFlowCoeff {
+    /// US gpm of water at 1 psi pressure drop.
+    Cv(f64),
+    /// m³/h of water at 1 bar pressure drop.
+    Kv(f64),
+}
+
+/// 1 US gallon = 3.785411784 L exactly, so 1 gpm = 6.30901964e-5 m³/s.
+pub const M3_S_PER_US_GPM: f64 = 3.785_411_784e-3 / 60.0;
+/// 1 psi = 6894.757293168 Pa (lbf/in², with g = 9.80665 m/s²).
+pub const PA_PER_PSI: f64 = 6_894.757_293_168;
+/// 1 bar = 1e5 Pa.
+pub const PA_PER_BAR: f64 = 1.0e5;
+/// Reference density of the specific gravity `SG = ρ/ρ_ref` in the Cv/Kv relations:
+/// water at 15 °C (≈ 60 °F). Taken from the usual statement of ISA-75.01 /
+/// IEC 60534-2-1; the standard's text is not in the repository, so this is not
+/// verified against it (the choice moves results by ~0.1 %).
+pub const VALVE_SG_REFERENCE_DENSITY_KG_M3: f64 = 999.1;
+
+impl ValveFlowCoeff {
+    /// The coefficient value, whatever its unit.
+    pub fn value(&self) -> f64 {
+        match self {
+            ValveFlowCoeff::Cv(v) | ValveFlowCoeff::Kv(v) => *v,
+        }
+    }
+
+    /// `c` in Δp = SG·c·Q² (Δp in Pa, Q in m³/s) for the effective coefficient
+    /// `fraction · rated`, from the incompressible, non-choked sizing relation
+    /// Q = Cv·sqrt(Δp/SG) [gpm, psi] or Q = Kv·sqrt(Δp/SG) [m³/h, bar].
+    /// `None` when the effective coefficient is zero (valve shut).
+    pub fn dp_per_q2_pa(&self, fraction: f64) -> Option<f64> {
+        let (coeff_m3_s, unit_dp_pa) = match self {
+            ValveFlowCoeff::Cv(cv) => (cv * fraction * M3_S_PER_US_GPM, PA_PER_PSI),
+            ValveFlowCoeff::Kv(kv) => (kv * fraction / 3600.0, PA_PER_BAR),
+        };
+        (coeff_m3_s.is_finite() && coeff_m3_s > 0.0)
+            .then(|| unit_dp_pa / (coeff_m3_s * coeff_m3_s))
+    }
+
+    /// Equivalent US Cv of a valve passing `q_m3_s` with pressure drop `dp_pa` at
+    /// specific gravity `sg`.
+    pub fn cv_from_flow(q_m3_s: f64, dp_pa: f64, sg: f64) -> f64 {
+        (q_m3_s / M3_S_PER_US_GPM) / (dp_pa / PA_PER_PSI / sg).sqrt()
+    }
+}
+
+/// Kind of valve control.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum ValveType {
+    /// Throttling valve at a fixed `opening`: Δp = SG·(Q/Cv_eff)² plus the edge's
+    /// `minor_loss_k` in series.
+    #[default]
+    Throttle,
+    /// Pressure reducing valve: holds the pressure of its downstream (`to`) node.
+    Prv,
+    /// Pressure sustaining valve: holds the pressure of its upstream (`from`) node.
+    Psv,
+    /// Flow control valve: holds the flow `setpoint_m3_s` in the from → to direction.
+    Fcv,
+    /// Check valve: passes flow only from `from` to `to`.
+    Check,
+}
+
+/// Process-plant behaviour of a `Valve` edge. Without it (`control: None`) the edge
+/// is the plain open/closed valve with minor loss `minor_loss_k`, as before.
+///
+/// `open: false` on the edge still fixes the valve CLOSED. Otherwise the steady-state
+/// solver sets the ACTIVE/OPEN/CLOSED status of PRV/PSV/FCV and check valves with the
+/// EPANET 2.2 rules (`hydstatus.c`), re-checked on each converged solution; a throttle
+/// valve is open unless `opening` is 0.
+///
+/// The Cv/Kv relation is the incompressible, non-choked liquid form only (no piping
+/// geometry factor F_P, no viscosity correction, no compressible-flow expansion
+/// factor). Choked flow is flagged when `fl` is given, never modelled.
+///
+/// The open (fully open, for control valves) resistance is the edge's `minor_loss_k`
+/// plus, when `flow_coeff` is given, the Cv/Kv relation, in series.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase", default)]
+pub struct ValveControl {
+    #[serde(rename = "type")]
+    pub valve_type: ValveType,
+    /// Rated (fully open) flow coefficient.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub flow_coeff: Option<ValveFlowCoeff>,
+    /// Relative travel in [0, 1] of a throttle valve (1 = fully open, 0 = shut).
+    /// Control and check valves must leave it at 1.
+    pub opening: f64,
+    /// Inherent characteristic used with `opening` (throttle valves).
+    pub characteristic: ValveCharacteristic,
+    /// Rangeability R of the equal-percentage characteristic.
+    pub rangeability: f64,
+    /// PRV (downstream) / PSV (upstream) pressure setpoint, Pa gauge.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setpoint_pa: Option<f64>,
+    /// FCV flow setpoint, m³/s, from → to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub setpoint_m3_s: Option<f64>,
+    /// Liquid pressure recovery factor F_L. When given, the result flags choked flow
+    /// where Δp > F_L²·(P1 − F_F·Pv) (P1 absolute upstream pressure, Pv the fluid's
+    /// vapour pressure). Without it the check is not made.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fl: Option<f64>,
+    /// Liquid critical pressure ratio factor F_F. Default 0.96, its upper limit,
+    /// which gives the smallest choking Δp (the conservative flag).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ff: Option<f64>,
+}
+
+/// Default F_F when only F_L is given (see [`ValveControl::ff`]).
+pub const DEFAULT_LIQUID_FF: f64 = 0.96;
+
+impl Default for ValveControl {
+    fn default() -> Self {
+        Self {
+            valve_type: ValveType::default(),
+            flow_coeff: None,
+            opening: 1.0,
+            characteristic: ValveCharacteristic::default(),
+            rangeability: 50.0,
+            setpoint_pa: None,
+            setpoint_m3_s: None,
+            fl: None,
+            ff: None,
+        }
+    }
+}
+
+impl ValveControl {
+    /// Fraction of the rated flow coefficient the open valve uses: `f(opening)` for a
+    /// throttle valve, 1 for control and check valves (their OPEN state is fully open).
+    pub fn coeff_fraction(&self) -> f64 {
+        match self.valve_type {
+            ValveType::Throttle => self.characteristic.fraction(self.opening, self.rangeability),
+            _ => 1.0,
+        }
+    }
+
+    /// Resistance r of the open valve, h = r·Q·|Q| (h in m of fluid, Q in m³/s):
+    /// the minor loss K on the bore velocity head plus the Cv/Kv part. `None` when
+    /// the valve is shut (throttle at zero opening with a flow coefficient).
+    ///
+    /// The Cv/Kv part does not depend on the fluid density: h = Δp/(ρg) with
+    /// Δp = (ρ/ρ_ref)·c·Q², so h = c·Q²/(ρ_ref·g).
+    pub fn open_resistance(&self, minor_loss_k: f64, area_bore_m2: f64) -> Option<f64> {
+        let fraction = self.coeff_fraction();
+        if fraction <= 0.0 {
+            return None;
+        }
+        let mut r = minor_loss_k / (2.0 * GRAVITY * area_bore_m2 * area_bore_m2);
+        if let Some(fc) = &self.flow_coeff {
+            r += fc.dp_per_q2_pa(fraction)? / (VALVE_SG_REFERENCE_DENSITY_KG_M3 * GRAVITY);
+        }
+        Some(r)
+    }
+
+    /// Total-head setpoint (m) of a PRV/PSV whose controlled node is at `elevation_m`.
+    pub fn setpoint_head_m(&self, elevation_m: f64, rho: f64) -> Option<f64> {
+        self.setpoint_pa.map(|p| elevation_m + p / (rho * GRAVITY))
+    }
+
+    /// Check the parameters that do not depend on the network; `Err` names the problem.
+    pub fn validate(&self) -> Result<(), String> {
+        match self.valve_type {
+            ValveType::Prv | ValveType::Psv => match self.setpoint_pa {
+                Some(p) if p.is_finite() => {}
+                _ => return Err("a PRV/PSV needs a finite setpointPa (Pa gauge)".into()),
+            },
+            ValveType::Fcv => match self.setpoint_m3_s {
+                Some(q) if q.is_finite() && q >= 0.0 => {}
+                _ => return Err("an FCV needs setpointM3S >= 0 (m³/s, from → to)".into()),
+            },
+            ValveType::Throttle | ValveType::Check => {}
+        }
+        if let Some(fc) = &self.flow_coeff {
+            if !(fc.value().is_finite() && fc.value() > 0.0) {
+                return Err(format!("flow coefficient {} must be positive", fc.value()));
+            }
+        }
+        if !(self.opening.is_finite() && (0.0..=1.0).contains(&self.opening)) {
+            return Err(format!("opening {} must be in [0, 1]", self.opening));
+        }
+        if self.valve_type != ValveType::Throttle && self.opening != 1.0 {
+            return Err("opening applies to throttle valves only; control and check valves set their own".into());
+        }
+        if self.valve_type == ValveType::Throttle && self.opening != 1.0 && self.flow_coeff.is_none() {
+            return Err("a throttle valve with opening < 1 needs flowCoeff (Cv or Kv): without it the opening has no effect".into());
+        }
+        if !(self.rangeability.is_finite() && self.rangeability >= 1.0) {
+            return Err(format!("rangeability {} must be >= 1", self.rangeability));
+        }
+        if let Some(fl) = self.fl {
+            if !(fl.is_finite() && fl > 0.0 && fl <= 1.0) {
+                return Err(format!("FL {fl} must be in (0, 1]"));
+            }
+        }
+        if let Some(ff) = self.ff {
+            if !(ff.is_finite() && ff > 0.0 && ff <= 1.0) {
+                return Err(format!("FF {ff} must be in (0, 1]"));
+            }
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EdgeKind {
@@ -194,6 +434,10 @@ pub enum EdgeKind {
         open: bool,
         #[serde(default)]
         mass_kg: f64,
+        /// Optional control behaviour (sized Cv/Kv valve, PRV, PSV, FCV, check
+        /// valve). `None` keeps the legacy open/closed valve behaviour.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        control: Option<ValveControl>,
     },
 }
 

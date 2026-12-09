@@ -2349,8 +2349,15 @@ fn compile(
                 schedule,
                 minor_loss_k,
                 open,
+                control,
                 ..
             } => {
+                if control.is_some() {
+                    return Err(format!(
+                        "Valve edge {} has control (Cv/Kv, PRV, PSV, FCV or check): surge analysis models only plain open/closed valves with a minor loss K, not valve control",
+                        edge.id
+                    ));
+                }
                 let dims = lookup_pipe(*dn, schedule)
                     .ok_or_else(|| format!("Unknown valve DN{} {} on edge {}", dn, schedule, edge.id))?;
                 let a = dims.area_bore_m2;
@@ -3051,6 +3058,7 @@ mod tests {
                 minor_loss_k: k,
                 open: true,
                 mass_kg: 0.0,
+                control: None,
             },
             material: "a106".into(),
         }

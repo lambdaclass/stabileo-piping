@@ -1,0 +1,267 @@
+{
+  "version": 1,
+  "name": "legacy-valves-loop",
+  "installTemperatureC": 21.0,
+  "fluid": {
+    "name": "Water 20C",
+    "densityKgM3": 998.2,
+    "dynamicViscosityPaS": 0.001002,
+    "vaporPressurePa": 2338.8
+  },
+  "materials": {
+    "a106": {
+      "name": "ASTM A106 Gr. B",
+      "grade": "a106GrB",
+      "eAmbientMpa": 202280.0,
+      "nu": 0.3,
+      "densityKgM3": 7850.0,
+      "alphaPerC": 0.0000121,
+      "scMpa": 138.0,
+      "shMpa": 138.0,
+      "syMpa": 241.0
+    }
+  },
+  "conditions": [],
+  "nodes": [
+    {
+      "id": 1,
+      "name": "N1",
+      "position": [
+        0.0,
+        0.0,
+        10.0
+      ],
+      "hydraulic": {
+        "kind": "reservoir",
+        "total_head_m": 45.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 2,
+      "name": "N2",
+      "position": [
+        20.0,
+        0.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 3,
+      "name": "N3",
+      "position": [
+        40.0,
+        5.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.004
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 4,
+      "name": "N4",
+      "position": [
+        40.0,
+        -5.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 5,
+      "name": "N5",
+      "position": [
+        60.0,
+        0.0,
+        2.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.02
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 6,
+      "name": "N6",
+      "position": [
+        60.0,
+        20.0,
+        2.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 7,
+      "name": "N7",
+      "position": [
+        80.0,
+        20.0,
+        1.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.006
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": 1,
+      "name": "P1",
+      "from": 1,
+      "to": 2,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 2,
+      "name": "V2",
+      "from": 2,
+      "to": 3,
+      "kind": {
+        "kind": "valve",
+        "dn": 100,
+        "schedule": "40",
+        "minor_loss_k": 2.0,
+        "open": true,
+        "mass_kg": 15.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 3,
+      "name": "P3",
+      "from": 3,
+      "to": 5,
+      "kind": {
+        "kind": "pipe",
+        "dn": 100,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 4,
+      "name": "V4",
+      "from": 2,
+      "to": 4,
+      "kind": {
+        "kind": "valve",
+        "dn": 100,
+        "schedule": "40",
+        "minor_loss_k": 2.0,
+        "open": false,
+        "mass_kg": 15.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 5,
+      "name": "P5",
+      "from": 4,
+      "to": 5,
+      "kind": {
+        "kind": "pipe",
+        "dn": 100,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 6,
+      "name": "P6",
+      "from": 3,
+      "to": 6,
+      "kind": {
+        "kind": "pipe",
+        "dn": 80,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 7,
+      "name": "V7",
+      "from": 6,
+      "to": 7,
+      "kind": {
+        "kind": "valve",
+        "dn": 100,
+        "schedule": "40",
+        "minor_loss_k": 5.0,
+        "open": true,
+        "mass_kg": 15.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 8,
+      "name": "P8",
+      "from": 5,
+      "to": 7,
+      "kind": {
+        "kind": "pipe",
+        "dn": 80,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    }
+  ],
+  "obstacles": []
+}

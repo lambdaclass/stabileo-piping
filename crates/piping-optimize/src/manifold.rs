@@ -1607,6 +1607,7 @@ fn assemble_manifold_network(
                     minor_loss_k: ISOLATION_VALVE_MINOR_LOSS_K,
                     open: true,
                     mass_kg: valve_mass_kg,
+                    control: None,
                 },
                 material: mat_key.clone(),
             });

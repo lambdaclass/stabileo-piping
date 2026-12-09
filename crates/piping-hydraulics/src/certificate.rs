@@ -5,15 +5,24 @@
 //! topology and solved nodal heads and edge flows. Closed links are checked too:
 //! a closed valve must carry no flow, and a pump either runs forward on its curve
 //! or is shut (no flow, head rise across it at least its shutoff head).
+//!
+//! Valves with `control` are checked against the status the solver reports: the
+//! equation that status imposes (open-valve energy balance, setpoint, or zero flow)
+//! and that no EPANET status rule would change it at this solution (an ACTIVE valve
+//! throttles at least its open-valve loss, an OPEN PRV is not above its setpoint, a
+//! CLOSED check valve has no forward head difference, ...).
 
 use std::collections::HashMap;
 
 use piping_ir::units::GRAVITY;
-use piping_ir::{lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork};
+use piping_ir::{
+    lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, ValveControl,
+    ValveType,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::friction::darcy_friction_factor;
-use crate::gga::{EdgeHydraulicResult, NodeHydraulicResult};
+use crate::gga::{EdgeHydraulicResult, NodeHydraulicResult, ValveStatus};
 
 const MASS_CERT_TOL_M3_S: f64 = 1e-8;
 const ENERGY_CERT_TOL_M: f64 = 1e-6;
@@ -30,6 +39,28 @@ pub struct HydraulicCertificate {
     #[serde(default)]
     pub max_closed_link_flow_m3_s: f64,
     pub solver_backend: String,
+    /// One entry per valve with `control`; empty (and omitted) otherwise.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub valves: Vec<ValveCheck>,
+}
+
+/// Independent check of one valve with `control` at the reported status.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ValveCheck {
+    pub edge_id: EdgeId,
+    pub valve_type: ValveType,
+    /// Status the solver reported (`None` when the edge result carries none).
+    pub status: Option<ValveStatus>,
+    /// Residual of the equation the status imposes: for ACTIVE PRV/PSV the control
+    /// residual H_controlled − H_set (m); for ACTIVE FCV q − q_set (m3/s); for OPEN
+    /// the open-valve energy residual (m); for CLOSED |q| (m3/s).
+    pub residual: f64,
+    /// Unit of `residual`: "m" or "m3/s".
+    pub residual_unit: String,
+    /// No status rule would change the status at this solution.
+    pub status_consistent: bool,
+    pub passed: bool,
 }
 
 /// Independently verify nodal mass balance, global mass balance, open-edge energy
@@ -106,10 +137,57 @@ pub(crate) fn verify_hydraulics(
         }
     };
 
+    let mut valves: Vec<ValveCheck> = Vec::new();
+    let node_elev: HashMap<NodeId, f64> = net.nodes.iter().map(|n| (n.id, n.position[2])).collect();
+    let edge_results: HashMap<EdgeId, &EdgeHydraulicResult> =
+        edges.iter().map(|e| (e.edge_id, e)).collect();
+
     for edge in &net.edges {
         let h_from = node_heads.get(&edge.from).copied().unwrap_or(f64::NAN);
         let h_to = node_heads.get(&edge.to).copied().unwrap_or(f64::NAN);
         let q = edge_flows.get(&edge.id).copied().unwrap_or(f64::NAN);
+
+        if let EdgeKind::Valve {
+            dn,
+            schedule,
+            minor_loss_k,
+            open,
+            control: Some(ctrl),
+            ..
+        } = &edge.kind
+        {
+            let status = edge_results
+                .get(&edge.id)
+                .and_then(|e| e.valve.as_ref())
+                .map(|v| v.status);
+            let area = lookup_pipe(*dn, schedule).map(|d| d.area_bore_m2);
+            let check = check_valve(
+                edge.id,
+                ctrl,
+                *open,
+                status,
+                area.and_then(|a| ctrl.open_resistance(*minor_loss_k, a)),
+                ValveState {
+                    h_from,
+                    h_to,
+                    q,
+                    z_from: node_elev.get(&edge.from).copied().unwrap_or(f64::NAN),
+                    z_to: node_elev.get(&edge.to).copied().unwrap_or(f64::NAN),
+                    rho,
+                },
+            );
+            match (check.status, check.residual_unit.as_str()) {
+                (Some(ValveStatus::Closed), _) => record_closed_flow(check.residual),
+                (Some(ValveStatus::Open), _) => {
+                    if check.residual.is_nan() || check.residual > max_energy_residual_m {
+                        max_energy_residual_m = check.residual;
+                    }
+                }
+                _ => {}
+            }
+            valves.push(check);
+            continue;
+        }
 
         if matches!(edge.kind, EdgeKind::Valve { open: false, .. }) {
             record_closed_flow(q.abs());
@@ -205,7 +283,8 @@ pub(crate) fn verify_hydraulics(
         && all_finite
         && max_mass_residual_m3_s <= MASS_CERT_TOL_M3_S
         && max_energy_residual_m <= ENERGY_CERT_TOL_M
-        && max_closed_link_flow_m3_s <= MASS_CERT_TOL_M3_S;
+        && max_closed_link_flow_m3_s <= MASS_CERT_TOL_M3_S
+        && valves.iter().all(|v| v.passed);
 
     HydraulicCertificate {
         certified,
@@ -214,5 +293,111 @@ pub(crate) fn verify_hydraulics(
         global_mass_balance_error_m3_s,
         max_closed_link_flow_m3_s,
         solver_backend,
+        valves,
+    }
+}
+
+struct ValveState {
+    h_from: f64,
+    h_to: f64,
+    q: f64,
+    z_from: f64,
+    z_to: f64,
+    rho: f64,
+}
+
+/// Check one valve with `control` at its reported status. `r_open` is the open
+/// resistance (`None`: shut throttle valve or unknown pipe size).
+fn check_valve(
+    edge_id: EdgeId,
+    ctrl: &ValveControl,
+    open: bool,
+    status: Option<ValveStatus>,
+    r_open: Option<f64>,
+    st: ValveState,
+) -> ValveCheck {
+    let ValveState {
+        h_from: h1,
+        h_to: h2,
+        q,
+        z_from,
+        z_to,
+        rho,
+    } = st;
+    let htol = ENERGY_CERT_TOL_M;
+    let qtol = MASS_CERT_TOL_M3_S;
+    let r = r_open.unwrap_or(f64::NAN);
+    let hml = r * q * q;
+    let shut = !open
+        || (ctrl.valve_type == ValveType::Throttle && ctrl.coeff_fraction() <= 0.0);
+    let hset = match ctrl.valve_type {
+        ValveType::Prv => ctrl.setpoint_head_m(z_to, rho),
+        ValveType::Psv => ctrl.setpoint_head_m(z_from, rho),
+        _ => None,
+    }
+    .unwrap_or(f64::NAN);
+    let qset = ctrl.setpoint_m3_s.unwrap_or(f64::NAN);
+
+    let (residual, unit, consistent) = match status {
+        None => (f64::NAN, "m", false),
+        Some(ValveStatus::Closed) => {
+            let consistent = match ctrl.valve_type {
+                _ if shut => true,
+                // Throttle valves are never closed by the solver unless shut.
+                ValveType::Throttle | ValveType::Fcv => false,
+                // A closed check valve must not see a forward head difference.
+                ValveType::Check => h1 - h2 <= htol,
+                // EPANET's CLOSED rules: neither the ACTIVE nor the OPEN condition.
+                ValveType::Prv => {
+                    !((h1 >= hset + htol && h2 < hset - htol) || (h1 < hset - htol && h1 > h2 + htol))
+                }
+                ValveType::Psv => {
+                    !((h2 > hset + htol && h1 > h2 + htol) || (h1 >= hset + htol && h1 > h2 + htol))
+                }
+            };
+            (q.abs(), "m3/s", consistent)
+        }
+        Some(ValveStatus::Open) => {
+            let energy = ((h1 - h2) - r * q.abs() * q).abs();
+            let consistent = !shut
+                && match ctrl.valve_type {
+                    ValveType::Throttle => true,
+                    ValveType::Check => q >= -qtol,
+                    ValveType::Prv => q >= -qtol && h2 <= hset + htol,
+                    ValveType::Psv => q >= -qtol && h1 >= hset - htol,
+                    // An open FCV passes no more than its setpoint (reverse flow
+                    // through it is allowed, as EPANET's XFCV).
+                    ValveType::Fcv => q <= qset + qtol,
+                };
+            (energy, "m", consistent)
+        }
+        Some(ValveStatus::Active) => {
+            let not_shut = !shut;
+            match ctrl.valve_type {
+                ValveType::Prv => (
+                    (h2 - hset).abs(),
+                    "m",
+                    not_shut && q >= -qtol && h1 - h2 >= hml - htol,
+                ),
+                ValveType::Psv => (
+                    (h1 - hset).abs(),
+                    "m",
+                    not_shut && q >= -qtol && h1 - h2 >= hml - htol,
+                ),
+                ValveType::Fcv => ((q - qset).abs(), "m3/s", not_shut && h1 - h2 >= hml - htol),
+                ValveType::Throttle | ValveType::Check => (f64::NAN, "m", false),
+            }
+        }
+    };
+    let tol = if unit == "m" { ENERGY_CERT_TOL_M } else { MASS_CERT_TOL_M3_S };
+    let passed = consistent && residual.is_finite() && residual <= tol;
+    ValveCheck {
+        edge_id,
+        valve_type: ctrl.valve_type,
+        status,
+        residual,
+        residual_unit: unit.to_string(),
+        status_consistent: consistent,
+        passed,
     }
 }

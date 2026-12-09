@@ -581,6 +581,7 @@ fn a_check_with_no_pipe_edges_does_not_pass() {
             minor_loss_k: 0.2,
             open: true,
             mass_kg: 0.0,
+            control: None,
         };
     }
     let res = run(&net, PipelineCode::B31_4, AxialRestraint::Restrained);

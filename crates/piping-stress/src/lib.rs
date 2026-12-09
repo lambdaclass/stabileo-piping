@@ -1132,6 +1132,7 @@ mod tests {
                         minor_loss_k: 2.0,
                         open: true,
                         mass_kg: 120.0,
+                        control: None,
                     },
                     material: "a106".into(),
                 },

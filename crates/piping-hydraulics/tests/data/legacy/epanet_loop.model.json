@@ -1,0 +1,283 @@
+{
+  "version": 1,
+  "name": "Two-Loop Water Distribution Network",
+  "installTemperatureC": 21.0,
+  "fluid": {
+    "name": "Water 20C",
+    "densityKgM3": 998.2,
+    "dynamicViscosityPaS": 0.001002,
+    "vaporPressurePa": 2338.8
+  },
+  "materials": {
+    "a106": {
+      "name": "ASTM A106 Gr. B",
+      "grade": "a106GrB",
+      "eAmbientMpa": 202280.0,
+      "nu": 0.3,
+      "densityKgM3": 7850.0,
+      "alphaPerC": 0.0000121,
+      "scMpa": 138.0,
+      "shMpa": 138.0,
+      "syMpa": 241.0
+    }
+  },
+  "conditions": [
+    {
+      "id": "OPE1",
+      "name": "Ambient Distribution (25 C, 0.6 MPa)",
+      "temperatureC": 25.0,
+      "pressurePa": 600000.0,
+      "cycles": 7000
+    }
+  ],
+  "nodes": [
+    {
+      "id": 1,
+      "name": "RES_SUPPLY",
+      "position": [
+        0.0,
+        0.0,
+        2.0
+      ],
+      "hydraulic": {
+        "kind": "reservoir",
+        "total_head_m": 65.0
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    },
+    {
+      "id": 2,
+      "name": "J_NW",
+      "position": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.0
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 3,
+      "name": "J_N1",
+      "position": [
+        5.0,
+        0.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.015
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 4,
+      "name": "J_N2",
+      "position": [
+        10.0,
+        0.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.02
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 5,
+      "name": "J_SW",
+      "position": [
+        0.0,
+        5.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.01
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 6,
+      "name": "J_S1",
+      "position": [
+        5.0,
+        5.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.025
+      },
+      "support": {
+        "kind": "rest",
+        "friction": 0.3
+      }
+    },
+    {
+      "id": 7,
+      "name": "J_S2",
+      "position": [
+        10.0,
+        5.0,
+        0.0
+      ],
+      "hydraulic": {
+        "kind": "junction",
+        "demand_m3_s": 0.02
+      },
+      "support": {
+        "kind": "anchor"
+      }
+    }
+  ],
+  "edges": [
+    {
+      "id": 1,
+      "name": "SUPPLY_RISER",
+      "from": 1,
+      "to": 2,
+      "kind": {
+        "kind": "pipe",
+        "dn": 250,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.5,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 2,
+      "name": "LOOP1_NORTH",
+      "from": 2,
+      "to": 3,
+      "kind": {
+        "kind": "pipe",
+        "dn": 200,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.2,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 3,
+      "name": "LOOP2_NORTH",
+      "from": 3,
+      "to": 4,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.2,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 4,
+      "name": "LOOP1_WEST",
+      "from": 2,
+      "to": 5,
+      "kind": {
+        "kind": "pipe",
+        "dn": 200,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.2,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 5,
+      "name": "LOOP_BRIDGE",
+      "from": 3,
+      "to": 6,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.3,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 6,
+      "name": "LOOP2_EAST",
+      "from": 4,
+      "to": 7,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.2,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 7,
+      "name": "LOOP1_SOUTH",
+      "from": 5,
+      "to": 6,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.2,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    },
+    {
+      "id": 8,
+      "name": "LOOP2_SOUTH",
+      "from": 6,
+      "to": 7,
+      "kind": {
+        "kind": "pipe",
+        "dn": 150,
+        "schedule": "40",
+        "roughness_m": 0.000045,
+        "minor_loss_k": 0.2,
+        "insulation_thickness_m": 0.0,
+        "insulation_density_kg_m3": 0.0
+      },
+      "material": "a106"
+    }
+  ],
+  "obstacles": []
+}

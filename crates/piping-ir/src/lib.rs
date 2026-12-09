@@ -8,7 +8,9 @@ pub use catalog::{lookup_pipe, MaterialGrade, MaterialSpec, PipeDimensions, STAN
 pub use model::{
     BranchType, StressBendArc, StressCase, StressEdgeCase, StressModelData, StressSection,
     EdgeId, EdgeKind, Fluid, HydraulicNodeKind, NodeId, ObstacleBox, OperatingCondition,
-    PipingEdge, PipingNetwork, PipingNode, PumpCurve, SupportKind, Vec3,
+    PipingEdge, PipingNetwork, PipingNode, PumpCurve, SupportKind, ValveCharacteristic, ValveControl,
+    ValveFlowCoeff, ValveType, Vec3, DEFAULT_LIQUID_FF, M3_S_PER_US_GPM, PA_PER_BAR, PA_PER_PSI,
+    VALVE_SG_REFERENCE_DENSITY_KG_M3,
 };
 pub use validate::{validate_network, TopologySummary, ValidationError};
 
@@ -16,6 +18,102 @@ pub use validate::{validate_network, TopologySummary, ValidationError};
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    /// A valve edge written before the `control` field existed still loads (control
+    /// = None, legacy open/closed behaviour) and serializes exactly as before, while
+    /// the new control fields round-trip in camelCase.
+    #[test]
+    fn valve_without_control_loads_and_serializes_as_before() {
+        let old: EdgeKind = serde_json::from_str(
+            r#"{"kind":"valve","dn":100,"schedule":"40","minor_loss_k":2.0,"open":true,"mass_kg":15.0}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old,
+            EdgeKind::Valve {
+                dn: 100,
+                schedule: "40".into(),
+                minor_loss_k: 2.0,
+                open: true,
+                mass_kg: 15.0,
+                control: None,
+            }
+        );
+        assert_eq!(
+            serde_json::to_string(&old).unwrap(),
+            r#"{"kind":"valve","dn":100,"schedule":"40","minor_loss_k":2.0,"open":true,"mass_kg":15.0}"#
+        );
+
+        let new: EdgeKind = serde_json::from_str(
+            r#"{"kind":"valve","dn":100,"schedule":"40","minor_loss_k":0.0,"open":true,"mass_kg":15.0,
+                "control":{"type":"prv","setpointPa":250000.0}}"#,
+        )
+        .unwrap();
+        let EdgeKind::Valve { control: Some(c), .. } = &new else {
+            panic!("control must parse")
+        };
+        assert_eq!(c.valve_type, ValveType::Prv);
+        assert_eq!(c.setpoint_pa, Some(250_000.0));
+        assert_eq!(c.opening, 1.0);
+        let back: EdgeKind = serde_json::from_str(&serde_json::to_string(&new).unwrap()).unwrap();
+        assert_eq!(back, new);
+
+        let sized: ValveControl = serde_json::from_str(
+            r#"{"type":"throttle","flowCoeff":{"kv":120.0},"opening":0.6,"characteristic":"equalPercentage"}"#,
+        )
+        .unwrap();
+        assert_eq!(sized.flow_coeff, Some(ValveFlowCoeff::Kv(120.0)));
+        assert_eq!(sized.characteristic, ValveCharacteristic::EqualPercentage);
+        assert_eq!(sized.rangeability, 50.0);
+        sized.validate().unwrap();
+    }
+
+    /// The Cv and Kv relations against their unit definitions, and the inherent
+    /// characteristics at a few openings.
+    #[test]
+    fn valve_flow_coefficients_follow_their_unit_definitions() {
+        // Cv = 1 passes 1 US gpm of water with 1 psi drop.
+        let c = ValveFlowCoeff::Cv(1.0).dp_per_q2_pa(1.0).unwrap();
+        let q = 6.309_019_64e-5; // 1 gpm in m³/s
+        assert!((c * q * q - 6_894.757_293).abs() < 1e-5);
+        // Kv = 1 passes 1 m³/h with 1 bar drop.
+        let c = ValveFlowCoeff::Kv(1.0).dp_per_q2_pa(1.0).unwrap();
+        let q = 1.0 / 3600.0;
+        assert!((c * q * q - 1.0e5).abs() < 1e-6);
+        // Same valve in both systems: Kv/Cv = (m³/h per gpm)·sqrt(psi per bar) = 0.86497.
+        let kv_per_cv = 0.227_124_707 * (1.0e5_f64 / 6_894.757_293).sqrt();
+        assert!((kv_per_cv - 0.864_97).abs() < 1e-5);
+        let cv = ValveFlowCoeff::Cv(100.0).dp_per_q2_pa(1.0).unwrap();
+        let kv = ValveFlowCoeff::Kv(100.0 * kv_per_cv).dp_per_q2_pa(1.0).unwrap();
+        assert!((cv / kv - 1.0).abs() < 1e-8);
+        // Equivalent Cv inverts the relation.
+        let q = 0.02;
+        let dp = 1.3 * cv * q * q;
+        assert!((ValveFlowCoeff::cv_from_flow(q, dp, 1.3) - 100.0).abs() < 1e-9);
+        // Shut: no finite resistance.
+        assert_eq!(ValveFlowCoeff::Cv(100.0).dp_per_q2_pa(0.0), None);
+
+        let r = 50.0;
+        let eq = ValveCharacteristic::EqualPercentage;
+        assert_eq!(eq.fraction(1.0, r), 1.0);
+        assert!((eq.fraction(0.6, r) - 50.0_f64.powf(-0.4)).abs() < 1e-15);
+        assert!((eq.fraction(0.5, r) - 1.0 / 50.0_f64.sqrt()).abs() < 1e-15);
+        assert_eq!(eq.fraction(0.0, r), 0.0, "zero travel is shut, not 1/R");
+        assert_eq!(ValveCharacteristic::Linear.fraction(0.3, r), 0.3);
+        assert!((ValveCharacteristic::QuickOpening.fraction(0.25, r) - 0.5).abs() < 1e-15);
+
+        let bad = ValveControl {
+            valve_type: ValveType::Prv,
+            ..ValveControl::default()
+        };
+        assert!(bad.validate().is_err(), "a PRV without setpoint");
+        let bad = ValveControl {
+            valve_type: ValveType::Check,
+            opening: 0.5,
+            ..ValveControl::default()
+        };
+        assert!(bad.validate().is_err(), "opening on a check valve");
+    }
 
     /// Spring JSON written before the preset field existed still loads, as a bare stiffness,
     /// and a spring without a preset serializes as before.

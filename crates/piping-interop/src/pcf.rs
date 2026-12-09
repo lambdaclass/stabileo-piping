@@ -2003,6 +2003,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                         minor_loss_k: valve_minor_loss_k(skey),
                         open: true,
                         mass_kg: *mass_kg,
+                        control: None,
                     },
                 ),
                 Some(EdgeComponent::Flange { name }) => (

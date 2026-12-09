@@ -3121,6 +3121,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                     minor_loss_k: 0.5,
                     open: true,
                     mass_kg,
+                    control: None,
                 }
             } else {
                 EdgeKind::Pipe {
