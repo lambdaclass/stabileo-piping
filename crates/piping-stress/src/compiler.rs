@@ -207,6 +207,8 @@ pub(crate) fn compile_network(
     let mut solver_sections: HashMap<String, SolverSection3D> = HashMap::new();
 
     let stress_case = net.stress_data.cases.get(&cond.id);
+    let condition_pressures = opts.edge_pressures_pa_by_condition.get(&cond.id);
+    let condition_temperatures = opts.edge_temperatures_c_by_condition.get(&cond.id);
     let mut resolved_edges: Vec<EdgeResolved<'_>> = Vec::with_capacity(net.edges.len());
     let mut node_edges: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
 
@@ -361,21 +363,22 @@ pub(crate) fn compile_network(
 
         let is_rigid = matches!(edge.kind, EdgeKind::Valve { .. } | EdgeKind::Pump { .. });
         let edge_case = stress_case.and_then(|case| case.edges.get(&edge.id));
-        let pressure_pa = opts
-            .edge_pressures_pa
-            .get(&edge.id)
+        let pressure_pa = condition_pressures
+            .and_then(|pressures| pressures.get(&edge.id))
+            .or_else(|| opts.edge_pressures_pa.get(&edge.id))
             .copied()
             .or(edge_case.map(|data| data.pressure_pa))
             .unwrap_or(cond.pressure_pa);
-        let temperature_c = opts
-            .edge_temperatures_c
-            .get(&edge.id)
-            .copied()
+        let temperature_override = condition_temperatures
+            .and_then(|temperatures| temperatures.get(&edge.id))
+            .or_else(|| opts.edge_temperatures_c.get(&edge.id))
+            .copied();
+        let temperature_c = temperature_override
             .or(edge_case.map(|data| data.temperature_c))
             .unwrap_or(cond.temperature_c);
         let thermal_strain = edge_case
             .and_then(|data| data.thermal_strain)
-            .filter(|_| !opts.edge_temperatures_c.contains_key(&edge.id));
+            .filter(|_| temperature_override.is_none());
 
         resolved_edges.push(EdgeResolved {
             edge,

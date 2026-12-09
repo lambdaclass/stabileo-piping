@@ -27,7 +27,6 @@ This file records reproduced defects and limits identified by the audits. Treat 
 
 ## Results that are wrong but not reported as a pass
 
-- Multiple operating conditions in `evaluate_coupled` (`piping-optimize/src/coupled.rs`): hydraulics is solved once, and `solve_thermal` keeps the thermal result of a single condition (the one with the hottest surface); both are passed to `solve_stress` as `StressOptions::edge_pressures_pa` / `edge_temperatures_c`, which `compile_network` applies to every condition. All conditions are then analysed at the same per-edge pressure and temperature, so the displacement ranges between them come out zero and a cold condition is checked hot. Fixing it needs per-condition overrides in `StressOptions` and one thermal solve per condition.
 - Multiple operating conditions, still open in `solve_stress`: the allowable S_A of a range between two conditions uses f at the larger of their two cycle counts; the equivalent-cycle combination of B31.3 §302.3.5(d), eq. (1d) (N = N_E + Σ r_i³·N_i in the 2022 edition), is not implemented.
 - ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
 - API 610: Annex F takes the flange midpoint as the pump centre.

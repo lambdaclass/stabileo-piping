@@ -71,9 +71,25 @@ pub struct StressOptions {
     /// (`mu = 0`) and envelope governing edge stresses and support reactions.
     pub friction_envelope: bool,
     /// Optional per-edge internal pressure overrides (Pa), overriding `OperatingCondition::pressure_pa`.
+    #[serde(deserialize_with = "piping_ir::model::deserialize_id_map")]
     pub edge_pressures_pa: BTreeMap<EdgeId, f64>,
     /// Optional per-edge mean operating temperature overrides (°C), overriding `OperatingCondition::temperature_c`.
+    #[serde(deserialize_with = "piping_ir::model::deserialize_id_map")]
     pub edge_temperatures_c: BTreeMap<EdgeId, f64>,
+    /// Per-edge pressure overrides (Pa) keyed by operating condition ID.
+    /// Edges absent from a condition's map fall back to `edge_pressures_pa`.
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_condition_edge_values"
+    )]
+    pub edge_pressures_pa_by_condition: BTreeMap<String, BTreeMap<EdgeId, f64>>,
+    /// Per-edge metal temperature overrides (°C) keyed by operating condition ID.
+    /// Edges absent from a condition's map fall back to `edge_temperatures_c`.
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "deserialize_condition_edge_values"
+    )]
+    pub edge_temperatures_c_by_condition: BTreeMap<String, BTreeMap<EdgeId, f64>>,
     /// Automatically evaluate API 610 Table 5 / Annex F nozzle checks on every `EdgeKind::Pump` edge.
     pub auto_check_api610: bool,
     /// Also check the pipe against a pipeline code (ASME B31.4 or B31.8).
@@ -100,10 +116,30 @@ impl Default for StressOptions {
             friction_envelope: false,
             edge_pressures_pa: BTreeMap::new(),
             edge_temperatures_c: BTreeMap::new(),
+            edge_pressures_pa_by_condition: BTreeMap::new(),
+            edge_temperatures_c_by_condition: BTreeMap::new(),
             auto_check_api610: true,
             pipeline_code: None,
         }
     }
+}
+
+fn deserialize_condition_edge_values<'de, D>(
+    deserializer: D,
+) -> Result<BTreeMap<String, BTreeMap<EdgeId, f64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(transparent)]
+    struct EdgeValues(
+        #[serde(deserialize_with = "piping_ir::model::deserialize_id_map")] BTreeMap<EdgeId, f64>,
+    );
+
+    Ok(BTreeMap::<String, EdgeValues>::deserialize(deserializer)?
+        .into_iter()
+        .map(|(id, values)| (id, values.0))
+        .collect())
 }
 
 /// Governing ASME B31.3 stress check results for one `PipingEdge`.

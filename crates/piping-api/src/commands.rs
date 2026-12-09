@@ -781,11 +781,11 @@ pub fn describe_tools() -> Value {
     });
     let constraints_schema = json!({
         "type": "object",
-        "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive, coupleEdgePressures, coupleThermalProfile, enforceTouchTemperature, enforceApi610 [default true: a failing or unevaluable API 610 pump check makes the design infeasible], thermalOptions, stressOptions). The result's `issues` lists every finding with severity fail | warn | info; `feasible` is true when there is no fail."
+        "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive, coupleEdgePressures, coupleThermalProfile, enforceTouchTemperature, enforceApi610 [default true: a failing or unevaluable API 610 pump check makes the design infeasible], thermalOptions, stressOptions). Coupled stress defaults to shared hydraulic pressures and a thermal profile per operating condition. In stressOptions, edgePressuresPaByCondition and edgeTemperaturesCByCondition are keyed by condition ID and then edge ID. They take precedence over edgePressuresPa and edgeTemperaturesC, which take precedence over the coupled values. The result's `issues` lists every finding with severity fail | warn | info; `feasible` is true when there is no fail."
     });
     let stress_options_schema = json!({
         "type": "object",
-        "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW, yCoeff, certifyLinear, useNonlinearContact)."
+        "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW, yCoeff, certifyLinear, useNonlinearContact). Per-edge edgePressuresPaByCondition and edgeTemperaturesCByCondition overrides are keyed by condition ID and then edge ID, with fallback to edgePressuresPa and edgeTemperaturesC."
     });
     let vec3_schema = json!({
         "type": "array",

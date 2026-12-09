@@ -354,9 +354,8 @@ pub struct StressEdgeCase {
     pub thermal_strain: Option<f64>,
 }
 
-// Internally tagged commands buffer the network before decoding it. In that
-// buffer, JSON object keys arrive as strings even when they represent IDs.
-fn deserialize_id_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<usize, T>, D::Error>
+/// Decode ID maps from numeric keys or JSON object keys buffered by an internally tagged command.
+pub fn deserialize_id_map<'de, D, T>(deserializer: D) -> Result<BTreeMap<usize, T>, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Deserialize<'de>,

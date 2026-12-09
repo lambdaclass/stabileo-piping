@@ -589,6 +589,38 @@ mod tests {
     }
 
     #[test]
+    fn solve_coupled_accepts_condition_stress_overrides_and_global_fallback() {
+        let mut net = epanet_loop_example();
+        let mut ambient = net.conditions[0].clone();
+        ambient.id = "AMBIENT".into();
+        ambient.name = "Ambient".into();
+        ambient.temperature_c = 20.0;
+        net.conditions.push(ambient);
+
+        let mut cmd = json!({
+            "command": "solveCoupled",
+            "network": net,
+            "constraints": { "stressOptions": {
+                "edgePressuresPa": { "1": 1_000_000.0 },
+                "edgeTemperaturesC": { "1": 400.0, "2": 400.0 }
+            } }
+        });
+        let old_options = parse_ok_response(&execute_json(&cmd.to_string()));
+        assert_eq!(old_options["stress"]["edges"][0]["shMpa"], 95.1);
+        assert_eq!(old_options["stress"]["edges"][0]["pressureThicknessOk"], true);
+
+        let opts = &mut cmd["constraints"]["stressOptions"];
+        opts["edgeTemperaturesCByCondition"] = json!({ "AMBIENT": { "1": 20.0 } });
+        opts["edgePressuresPaByCondition"] = json!({ "AMBIENT": { "1": 45_000_000.0 } });
+        let out = parse_ok_response(&execute_json(&cmd.to_string()));
+        let edges = &out["stress"]["edges"];
+        assert_eq!(edges[0]["shMpa"], 138.0);
+        assert_eq!(edges[0]["pressureThicknessOk"], false);
+        assert_eq!(edges[1]["shMpa"], 95.1);
+        assert_eq!(out["hydraulics"], old_options["hydraulics"]);
+    }
+
+    #[test]
     fn solve_coupled_pump_to_vessel_reports_stress_nozzle_and_span_failures() {
         let net = pump_to_vessel_example();
         let cmd = json!({ "command": "solveCoupled", "network": net }).to_string();

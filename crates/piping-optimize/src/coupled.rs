@@ -1,10 +1,10 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use piping_hydraulics::{solve_hydraulics, HydraulicOptions, HydraulicResult};
 use piping_ir::units::STEEL_DENSITY_KG_M3;
 use piping_ir::{lookup_pipe, EdgeId, EdgeKind, NodeId, PipingNetwork, SupportKind};
 use piping_stress::{solve_stress, StressOptions, StressResult};
-use piping_thermal::{solve_thermal, ThermalOptions, ThermalResult};
+use piping_thermal::{solve_thermal, solve_thermal_condition, ThermalOptions, ThermalResult};
 use serde::{Deserialize, Serialize};
 
 use crate::clearance::{check_clearance, ClearanceReport};
@@ -21,9 +21,12 @@ pub struct CoupledConstraints {
     pub min_pressure_pa: f64,
     pub min_clearance_m: f64,
     pub require_npsh_positive: bool,
-    /// Feed per-edge mean hydraulic pressures `(P_from + P_to) / 2` into `piping-stress`.
+    /// Use per-edge mean hydraulic pressures `(P_from + P_to) / 2` as shared stress defaults.
+    /// Explicit stress pressure overrides take precedence. When disabled, stress uses its
+    /// own pressure inputs, including the nominal pressure of each operating condition.
     pub couple_edge_pressures: bool,
-    /// Run steady-state 1D heat transfer (`piping-thermal`) and feed per-edge mean temperatures into `piping-stress`.
+    /// Run steady-state 1D heat transfer for each operating condition and use its per-edge
+    /// mean temperatures for stress analysis unless explicitly overridden in `stress_options`.
     pub couple_thermal_profile: bool,
     /// Fail feasibility if any edge outer surface exceeds `ThermalOptions::max_touch_temperature_c`.
     pub enforce_touch_temperature: bool,
@@ -60,8 +63,12 @@ impl Default for CoupledConstraints {
 pub struct CoupledEvaluation {
     pub feasible: bool,
     pub hydraulics: HydraulicResult,
+    /// Thermal profile of the condition with the highest outer surface temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalResult>,
+    /// With several operating conditions: IDs of any thermal solves that did not certify.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uncertified_thermal_conditions: Vec<String>,
     pub stress: StressResult,
     pub clearance: ClearanceReport,
     pub long_span_edges: Vec<EdgeId>,
@@ -113,14 +120,8 @@ pub fn evaluate_coupled(
         min_pressure_pa: constraints.min_pressure_pa,
         ..HydraulicOptions::default()
     };
+    // Hydraulic boundary conditions and fluid properties are network-wide.
     let hydraulics = solve_hydraulics(net, &hyd_opts)?;
-
-    let thermal = if constraints.couple_thermal_profile {
-        let t_opts = constraints.thermal_options.clone().unwrap_or_default();
-        Some(solve_thermal(net, &hydraulics, &t_opts)?)
-    } else {
-        None
-    };
 
     let mut stress_opts = constraints.stress_options.clone().unwrap_or_default();
     // Enforcing API 610 needs the checks: never let the stress options switch them off.
@@ -144,42 +145,6 @@ pub fn evaluate_coupled(
         }
     }
 
-    if let Some(ref th) = thermal {
-        let has_active_flow = th.edges.iter().any(|e| e.mass_flow_kg_s.abs() > 0.0);
-        let has_explicit_sources = constraints
-            .thermal_options
-            .as_ref()
-            .is_some_and(|o| !o.source_temperatures_c.is_empty());
-        if has_active_flow || has_explicit_sources {
-            for (eid, t_mean) in th.edge_mean_temperatures_c() {
-                stress_opts.edge_temperatures_c.entry(eid).or_insert(t_mean);
-            }
-        }
-    }
-
-    let stress = solve_stress(net, &stress_opts)?;
-    let clearance = check_clearance(net, constraints.min_clearance_m);
-    let long_spans = long_span_edges(net);
-
-    let max_velocity_m_s = hydraulics
-        .edges
-        .iter()
-        .map(|e| e.velocity_m_s.abs())
-        .fold(0.0_f64, f64::max);
-
-    let min_pressure_pa = hydraulics
-        .nodes
-        .iter()
-        .map(|n| n.pressure_pa)
-        .fold(f64::INFINITY, f64::min);
-    let min_pressure_pa = if min_pressure_pa.is_finite() {
-        min_pressure_pa
-    } else {
-        0.0
-    };
-
-    let estimated_cost_usd = estimate_network_cost_usd(net);
-
     let mut issues = Issues::default();
 
     if !hydraulics.converged {
@@ -198,25 +163,9 @@ pub fn evaluate_coupled(
     for w in &hydraulics.warnings {
         issues.warn("hydraulics", w.clone());
     }
-    if let Some(ref th) = thermal {
-        if !th.converged {
-            issues.fail("thermal", "thermal solver did not converge".to_string());
-        }
-        // Without enforcement the thermal solver's own warning already reports the hazard.
-        if constraints.enforce_touch_temperature && !th.burn_hazard_edges.is_empty() {
-            issues.fail(
-                "thermal",
-                format!(
-                    "{} edge(s) exceed safe outer-surface touch temperature limit: {:?}",
-                    th.burn_hazard_edges.len(),
-                    th.burn_hazard_edges
-                ),
-            );
-        }
-        for w in &th.warnings {
-            issues.warn("thermal", w.clone());
-        }
-    }
+    let thermal = evaluate_thermal(net, &hydraulics, constraints, &mut stress_opts, &mut issues)?;
+    let stress = solve_stress(net, &stress_opts)?;
+
     if !stress.converged {
         issues.fail("stress", "stress solver did not converge".to_string());
     }
@@ -318,6 +267,22 @@ pub fn evaluate_coupled(
         };
         issues.warn(source, w.clone()).node_id = leading_node_id(w);
     }
+
+    let max_velocity_m_s = hydraulics
+        .edges
+        .iter()
+        .map(|e| e.velocity_m_s.abs())
+        .fold(0.0_f64, f64::max);
+    let min_pressure_pa = hydraulics
+        .nodes
+        .iter()
+        .map(|n| n.pressure_pa)
+        .fold(f64::INFINITY, f64::min);
+    let min_pressure_pa = if min_pressure_pa.is_finite() {
+        min_pressure_pa
+    } else {
+        0.0
+    };
     if max_velocity_m_s > constraints.max_velocity_m_s + 1e-9 {
         issues.fail(
             "hydraulics",
@@ -353,6 +318,7 @@ pub fn evaluate_coupled(
             }
         }
     }
+    let clearance = check_clearance(net, constraints.min_clearance_m);
     if clearance.collision_count > 0 {
         issues.fail(
             "clearance",
@@ -362,6 +328,7 @@ pub fn evaluate_coupled(
             ),
         );
     }
+    let long_spans = long_span_edges(net);
     if !long_spans.is_empty() {
         let issue = issues.fail(
             "supports",
@@ -387,16 +354,112 @@ pub fn evaluate_coupled(
     Ok(CoupledEvaluation {
         feasible,
         hydraulics,
-        thermal,
+        thermal: thermal.hottest_profile,
+        uncertified_thermal_conditions: thermal.uncertified_conditions,
         stress,
         clearance,
         long_span_edges: long_spans,
         max_velocity_m_s,
         min_pressure_pa,
-        estimated_cost_usd,
+        estimated_cost_usd: estimate_network_cost_usd(net),
         violations,
         issues,
     })
+}
+
+#[derive(Default)]
+struct ThermalEvaluation {
+    hottest_profile: Option<ThermalResult>,
+    uncertified_conditions: Vec<String>,
+}
+
+fn evaluate_thermal(
+    net: &PipingNetwork,
+    hydraulics: &HydraulicResult,
+    constraints: &CoupledConstraints,
+    stress_opts: &mut StressOptions,
+    issues: &mut Issues,
+) -> Result<ThermalEvaluation, String> {
+    let mut evaluation = ThermalEvaluation::default();
+    if !constraints.couple_thermal_profile {
+        return Ok(evaluation);
+    }
+    let opts = constraints.thermal_options.clone().unwrap_or_default();
+    let mut profile_ids = HashSet::with_capacity(net.conditions.len());
+    let conditions = net
+        .conditions
+        .iter()
+        .map(Some)
+        .chain(net.conditions.is_empty().then_some(None));
+    for condition in conditions {
+        let th = match condition {
+            Some(cond) => solve_thermal_condition(net, hydraulics, cond, &opts)?,
+            None => solve_thermal(net, hydraulics, &opts)?,
+        };
+        if !opts.source_temperatures_c.is_empty()
+            || th.edges.iter().any(|e| e.mass_flow_kg_s.abs() > 0.0)
+        {
+            if let Some(cond) = condition {
+                if !profile_ids.insert(&cond.id) {
+                    return Err(format!("Duplicate operating condition id '{}'", cond.id));
+                }
+                let overrides = stress_opts
+                    .edge_temperatures_c_by_condition
+                    .entry(cond.id.clone())
+                    .or_default();
+                for edge in &th.edges {
+                    // Generated profiles fill in only edges without a caller override.
+                    if !stress_opts.edge_temperatures_c.contains_key(&edge.edge_id) {
+                        overrides.entry(edge.edge_id).or_insert(edge.t_mean_c);
+                    }
+                }
+            } else {
+                for edge in &th.edges {
+                    stress_opts
+                        .edge_temperatures_c
+                        .entry(edge.edge_id)
+                        .or_insert(edge.t_mean_c);
+                }
+            }
+        }
+
+        let reported_condition = condition.filter(|_| net.conditions.len() > 1);
+        if let Some(cond) = reported_condition.filter(|_| !th.certificate.certified) {
+            evaluation.uncertified_conditions.push(cond.id.clone());
+        }
+        let message = |message: String| match reported_condition {
+            Some(cond) => format!("condition '{}': {message}", cond.id),
+            None => message,
+        };
+        if !th.converged {
+            issues.fail(
+                "thermal",
+                message("thermal solver did not converge".to_string()),
+            );
+        }
+        // Without enforcement the thermal solver's own warning already reports the hazard.
+        if constraints.enforce_touch_temperature && !th.burn_hazard_edges.is_empty() {
+            issues.fail(
+                "thermal",
+                message(format!(
+                    "{} edge(s) exceed safe outer-surface touch temperature limit: {:?}",
+                    th.burn_hazard_edges.len(),
+                    th.burn_hazard_edges
+                )),
+            );
+        }
+        for warning in &th.warnings {
+            issues.warn("thermal", message(warning.clone()));
+        }
+        if evaluation
+            .hottest_profile
+            .as_ref()
+            .is_none_or(|prev| th.max_surface_temp_c > prev.max_surface_temp_c)
+        {
+            evaluation.hottest_profile = Some(th);
+        }
+    }
+    Ok(evaluation)
 }
 
 /// What a certified upper bound `ub` on the stress ratio adds to the verdict; `None` when the
@@ -534,7 +597,11 @@ fn estimate_network_cost_usd(net: &PipingNetwork) -> f64 {
 mod tests {
     use super::*;
     use piping_ir::{
-        Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge, PipingNode,
+        Fluid, HydraulicNodeKind, MaterialGrade, MaterialSpec, OperatingCondition, PipingEdge,
+        PipingNode,
+    };
+    use piping_stress::b31j::{
+        allowable_displacement_range_mpa, cycle_factor_f, max_stress_range_factor,
     };
     use std::collections::BTreeMap;
 
@@ -560,10 +627,7 @@ mod tests {
         assert_eq!(leading_node_id("OPE: Gap element 1 (nodes 8-2)"), None);
     }
 
-    #[test]
-    fn evaluate_coupled_feeds_thermal_cooling_and_hydraulic_pressure_into_stress() {
-        // Long uninsulated hot water line (2 x 40 m = 80 m) at low flow rate so downstream
-        // pipe cools noticeably relative to upstream pipe -> edge 2 has strictly lower SE than edge 1!
+    fn anchored_hot_water_line(span_m: f64) -> PipingNetwork {
         let mut materials = BTreeMap::new();
         materials.insert("a106".into(), MaterialSpec::a106_gr_b());
 
@@ -584,7 +648,7 @@ mod tests {
             material: "a106".into(),
         };
 
-        let net = PipingNetwork {
+        PipingNetwork {
             version: 1,
             name: "coupled-thermal-stress".into(),
             install_temperature_c: 21.0,
@@ -610,7 +674,7 @@ mod tests {
                 PipingNode {
                     id: 2,
                     name: Some("MID".into()),
-                    position: [40.0, 0.0, 0.0],
+                    position: [span_m, 0.0, 0.0],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
                     support: SupportKind::Anchor,
                     imposed_displacement_m: None,
@@ -619,7 +683,7 @@ mod tests {
                 PipingNode {
                     id: 3,
                     name: Some("END".into()),
-                    position: [80.0, 0.0, 0.0],
+                    position: [2.0 * span_m, 0.0, 0.0],
                     hydraulic: HydraulicNodeKind::Junction {
                         demand_m3_s: 0.001,
                     },
@@ -631,7 +695,78 @@ mod tests {
             edges: vec![pipe(1, 1, 2), pipe(2, 2, 3)],
             stress_data: Default::default(),
             obstacles: vec![],
-        };
+        }
+    }
+
+    fn hot_and_ambient_line() -> PipingNetwork {
+        let mut net = anchored_hot_water_line(2.0);
+        // Installation is between the operating temperatures, so neither individual
+        // installation-to-operation range bounds the full operating cycle.
+        net.install_temperature_c = 110.0;
+        net.conditions[0].temperature_c = 200.0;
+        net.conditions[0].name = "Hot 200C".into();
+        net.conditions.push(OperatingCondition {
+            id: "AMBIENT".into(),
+            name: "Ambient".into(),
+            temperature_c: 20.0,
+            ..net.conditions[0].clone()
+        });
+        net
+    }
+
+    #[test]
+    fn coupled_expansion_range_uses_hot_and_ambient_allowables() {
+        let mut net = hot_and_ambient_line();
+        let material = net.materials.get_mut("a106").unwrap();
+        material.grade = MaterialGrade::Custom;
+        material.sc_mpa = 138.0;
+        material.sh_mpa = 100.0;
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+
+        let edge = &eval.stress.edges[0];
+        let range = edge.se_range.as_ref().unwrap();
+        assert_eq!(range.from_condition.as_deref(), Some("OPE1"));
+        assert_eq!(range.to_condition, "AMBIENT");
+        assert!(edge.se_mpa > 300.0, "S_E = {:.2} MPa", edge.se_mpa);
+        let material = &net.materials["a106"];
+        let f = cycle_factor_f(7_000, max_stress_range_factor(material, 200.0));
+        let sa = allowable_displacement_range_mpa(f, 138.0, 100.0, edge.sl_mpa);
+        assert!(
+            (edge.sa_mpa - sa).abs() < 1e-8,
+            "S_A = {:.2} MPa, expected {sa:.2}",
+            edge.sa_mpa
+        );
+    }
+
+    #[test]
+    fn coupled_verdict_fails_when_only_the_hot_to_ambient_range_exceeds_the_limit() {
+        let net = hot_and_ambient_line();
+        let constraints = CoupledConstraints::default();
+        for condition in &net.conditions {
+            let mut single = net.clone();
+            single.conditions = vec![condition.clone()];
+            let eval = evaluate_coupled(&single, &constraints).unwrap();
+            assert!(eval.feasible, "{}: {:?}", condition.id, eval.violations);
+        }
+
+        let eval = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(
+            !eval.feasible,
+            "coupled evaluation passed with S_E ratio {:.4}",
+            eval.stress.max_se_ratio
+        );
+        assert!(eval.stress.max_se_ratio > constraints.max_stress_ratio);
+        assert!(eval
+            .violations
+            .iter()
+            .any(|v| v.starts_with("stress ratio")));
+    }
+
+    #[test]
+    fn evaluate_coupled_feeds_thermal_cooling_and_hydraulic_pressure_into_stress() {
+        // Long uninsulated hot water line (2 x 40 m = 80 m) at low flow rate so downstream
+        // pipe cools noticeably relative to upstream pipe -> edge 2 has strictly lower SE than edge 1!
+        let net = anchored_hot_water_line(40.0);
 
         let coupled_eval =
             evaluate_coupled(&net, &CoupledConstraints::default()).expect("coupled eval");

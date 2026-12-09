@@ -83,7 +83,15 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
         if !th.converged {
             gap("thermal solve did not converge", None);
         }
-        if !th.certificate.certified {
+        if !eval.uncertified_thermal_conditions.is_empty() {
+            gap(
+                "thermal certificate failed",
+                Some(format!(
+                    "operating conditions {}",
+                    eval.uncertified_thermal_conditions.join(", ")
+                )),
+            );
+        } else if !th.certificate.certified {
             gap(
                 "thermal certificate failed",
                 Some(format!(
@@ -448,6 +456,10 @@ fn write_thermal_section(
         return;
     };
     let cert = &th.certificate;
+    if net.conditions.len() > 1 {
+        let _ = writeln!(out, "The thermal profile shown here has the highest outer surface temperature. Stress uses the thermal profile of each operating condition, subject to the stress options.");
+        let _ = writeln!(out);
+    }
 
     let _ = writeln!(
         out,
@@ -1139,6 +1151,16 @@ mod tests {
         let overall = line_starting(md, "| **Overall Coupled Evaluation** |");
         assert!(overall.contains("NOT CERTIFIED"), "{overall}");
         assert!(line_starting(md, "**Design Check:**").contains("PASS"));
+    }
+
+    #[test]
+    fn report_checks_thermal_certificates_beyond_the_displayed_profile() {
+        let (net, mut eval) = feasible_eval();
+        assert!(eval.thermal.as_ref().unwrap().certificate.certified);
+        eval.uncertified_thermal_conditions.push("AMBIENT".into());
+        let report = render_markdown_report(&net, &eval);
+        assert_not_certified(&report);
+        assert!(report.contains("operating conditions AMBIENT"));
     }
 
     #[test]
