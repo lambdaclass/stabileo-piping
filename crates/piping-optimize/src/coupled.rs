@@ -230,23 +230,10 @@ pub fn evaluate_coupled(
         );
     }
     if let Some(ub) = stress.certificate.max_ratio_upper_bound {
-        if ub > constraints.max_stress_ratio + 1e-9 && stress.max_ratio <= constraints.max_stress_ratio + 1e-9 {
-            issues.warn(
-                "stress",
-                format!(
-                    "stress ratio {:.6} meets the limit {:.3} but its certified upper bound {:.6} does not",
-                    stress.max_ratio, constraints.max_stress_ratio, ub
-                ),
-            );
-        } else if ub <= constraints.max_stress_ratio + 1e-9 {
-            issues.push(
-                IssueSeverity::Info,
-                "stress",
-                format!(
-                    "certified stress utilization: {:.6} <= {:.6} (upper bound) <= limit {:.3}",
-                    stress.max_ratio, ub, constraints.max_stress_ratio
-                ),
-            );
+        if let Some((severity, message)) =
+            ratio_bound_issue(stress.max_ratio, ub, constraints.max_stress_ratio)
+        {
+            issues.push(severity, "stress", message);
         }
     }
     for edge_stress in &stress.edges {
@@ -412,6 +399,31 @@ pub fn evaluate_coupled(
     })
 }
 
+/// What a certified upper bound `ub` on the stress ratio adds to the verdict; `None` when the
+/// point estimate `ratio` already exceeds `limit` (that fails on its own).
+///
+/// A bound above the limit fails the design: the exact ratio may lie anywhere up to `ub`,
+/// so compliance is not established, whatever the point estimate says.
+fn ratio_bound_issue(ratio: f64, ub: f64, limit: f64) -> Option<(IssueSeverity, String)> {
+    if ratio > limit + 1e-9 {
+        None
+    } else if ub > limit + 1e-9 {
+        Some((
+            IssueSeverity::Fail,
+            format!(
+                "stress ratio {ratio:.6} meets the limit {limit:.3} but its certified upper bound {ub:.6} does not, so compliance is not established"
+            ),
+        ))
+    } else {
+        Some((
+            IssueSeverity::Info,
+            format!(
+                "certified stress utilization: {ratio:.6} <= {ub:.6} (upper bound) <= limit {limit:.3}"
+            ),
+        ))
+    }
+}
+
 #[derive(Default)]
 struct Issues(Vec<EvaluationIssue>);
 
@@ -525,6 +537,21 @@ mod tests {
         Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge, PipingNode,
     };
     use std::collections::BTreeMap;
+
+    #[test]
+    fn certified_ratio_bound_above_the_limit_fails_the_design() {
+        // The point estimate meets the limit, but the certified bound does not: the exact
+        // ratio may exceed the limit, so the evaluation cannot accept it.
+        let issue = ratio_bound_issue(0.899_999, 0.900_002, 0.90).expect("an issue");
+        assert_eq!(issue.0, IssueSeverity::Fail);
+        assert!(issue.1.contains("certified upper bound"), "{}", issue.1);
+
+        let ok = ratio_bound_issue(0.85, 0.850_001, 0.90).expect("an info issue");
+        assert_eq!(ok.0, IssueSeverity::Info);
+
+        // A point estimate above the limit already fails on its own: no second issue.
+        assert!(ratio_bound_issue(0.95, 0.950_001, 0.90).is_none());
+    }
 
     #[test]
     fn warnings_name_their_node_when_they_lead_with_one() {
