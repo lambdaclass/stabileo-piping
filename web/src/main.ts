@@ -33,6 +33,9 @@ import {
   type RouteBuildRequest,
   type SelectionTarget,
   type SupportKind,
+  type ValveControl,
+  type ValveEdgeResult,
+  type ValveType,
   type Vec3,
 } from "./types.ts";
 import {
@@ -2338,6 +2341,7 @@ class PipingWorkbenchApp {
             <td class="num">${(eh.flowM3S * 3600).toFixed(1)}</td>
             <td class="num">${eh.velocityMS.toFixed(2)}</td>
             <td class="num">${eh.headLossM.toFixed(2)}</td>
+            <td>${valveStatusCell(eh.valve)}</td>
           </tr>`;
       })
       .join("");
@@ -2484,6 +2488,7 @@ class PipingWorkbenchApp {
           </label>
           <label class="field"><span>Minor Loss K</span><input type="number" id="ed-e-vk" step="0.5" min="0" value="${edge.kind.minorLossK}" /></label>
         </div>
+        ${valveControlHtml(edge.kind.control)}
       `;
     } else {
       specificHtml = `
@@ -2525,6 +2530,15 @@ class PipingWorkbenchApp {
       } else if (edge.kind.kind === "valve") {
         edge.kind.open = byId<HTMLSelectElement>("ed-e-open").value === "1";
         edge.kind.minorLossK = Math.max(0, Number(byId<HTMLInputElement>("ed-e-vk").value) || 0);
+        const previousType = edge.kind.control?.type;
+        const control = readValveControl(edge.kind.control);
+        if (control) edge.kind.control = control;
+        else delete edge.kind.control;
+        if (control?.type !== previousType) {
+          // The parameter fields depend on the valve type.
+          this.renderedEditorKey = "";
+          this.renderSelectedEditor(false);
+        }
       } else {
         const sh = Number(byId<HTMLInputElement>("ed-e-shutoff").value);
         const dh = Number(byId<HTMLInputElement>("ed-e-dhead").value);
@@ -2839,3 +2853,117 @@ class PipingWorkbenchApp {
 }
 
 new PipingWorkbenchApp();
+
+const VALVE_TYPE_LABELS: Record<ValveType | "none", string> = {
+  none: "None (open/closed)",
+  throttle: "Throttle (Cv/Kv)",
+  prv: "PRV (downstream setpoint)",
+  psv: "PSV (upstream setpoint)",
+  fcv: "FCV (flow setpoint)",
+  check: "Check valve",
+};
+
+/** Control fields of the valve editor; empty inputs mean "not given". */
+function valveControlHtml(control: ValveControl | undefined): string {
+  const type = control?.type ?? "none";
+  const typeOpts = (Object.keys(VALVE_TYPE_LABELS) as (ValveType | "none")[])
+    .map((t) => `<option value="${t}" ${t === type ? "selected" : ""}>${VALVE_TYPE_LABELS[t]}</option>`)
+    .join("");
+  const typeRow = `<label class="field"><span>Control</span><select id="ed-e-vtype" title="Process-plant valve behaviour in the steady-state solver">${typeOpts}</select></label>`;
+  if (!control) return typeRow;
+
+  const coeff = control.flowCoeff;
+  const unit = coeff ? ("cv" in coeff ? "cv" : "kv") : "none";
+  const coeffValue = coeff ? ("cv" in coeff ? coeff.cv : coeff.kv) : "";
+  const num = (v: number | undefined) => (v === undefined ? "" : String(v));
+  const rows: string[] = [
+    `<div class="form-grid-2">
+      <label class="field"><span>Flow coeff.</span>
+        <select id="ed-e-vcoeff-unit" title="Rated (fully open) coefficient: Cv in US gpm at 1 psi, Kv in m³/h at 1 bar. Incompressible, non-choked relation Δp = SG·(Q/Cv)².">
+          <option value="none" ${unit === "none" ? "selected" : ""}>— (K only)</option>
+          <option value="cv" ${unit === "cv" ? "selected" : ""}>Cv</option>
+          <option value="kv" ${unit === "kv" ? "selected" : ""}>Kv</option>
+        </select>
+      </label>
+      <label class="field"><span>Value</span><input type="number" id="ed-e-vcoeff" step="any" min="0" value="${coeffValue}" /></label>
+    </div>`,
+  ];
+  if (control.type === "throttle") {
+    const ch = control.characteristic ?? "linear";
+    rows.push(`<div class="form-grid-2">
+      <label class="field"><span>Opening (%)</span><input type="number" id="ed-e-vopening" step="5" min="0" max="100" value="${Math.round((control.opening ?? 1) * 1000) / 10}" title="Relative travel; below 100 % needs a flow coefficient." /></label>
+      <label class="field"><span>Characteristic</span>
+        <select id="ed-e-vchar">
+          <option value="linear" ${ch === "linear" ? "selected" : ""}>Linear</option>
+          <option value="equalPercentage" ${ch === "equalPercentage" ? "selected" : ""}>Equal % (R ${control.rangeability ?? 50})</option>
+          <option value="quickOpening" ${ch === "quickOpening" ? "selected" : ""}>Quick opening</option>
+        </select>
+      </label>
+    </div>`);
+  } else if (control.type === "prv" || control.type === "psv") {
+    const bar = control.setpointPa === undefined ? "" : String(control.setpointPa / 1e5);
+    const side = control.type === "prv" ? "downstream" : "upstream";
+    rows.push(`<label class="field"><span>Setpoint (bar g)</span><input type="number" id="ed-e-vsetpa" step="0.1" value="${bar}" title="Gauge pressure the valve holds at its ${side} node." /></label>`);
+  } else if (control.type === "fcv") {
+    const m3h = control.setpointM3S === undefined ? "" : String(control.setpointM3S * 3600);
+    rows.push(`<label class="field"><span>Setpoint (m³/h)</span><input type="number" id="ed-e-vsetq" step="0.5" min="0" value="${m3h}" title="Flow the valve holds in the run direction (from → to)." /></label>`);
+  }
+  rows.push(`<label class="field"><span>F<sub>L</sub> (optional)</span><input type="number" id="ed-e-vfl" step="0.05" min="0" max="1" value="${num(control.fl)}" title="Liquid pressure recovery factor: flags choked flow when Δp > F_L²(P1 − F_F·Pv). Leave empty to skip the check." /></label>`);
+  return typeRow + rows.join("");
+}
+
+function optionalNumber(id: string): number | undefined {
+  const el = document.getElementById(id) as HTMLInputElement | null;
+  if (!el || el.value.trim() === "") return undefined;
+  const v = Number(el.value);
+  return Number.isFinite(v) ? v : undefined;
+}
+
+/** Valve control from the editor fields, carrying over what the new type keeps. */
+function readValveControl(previous: ValveControl | undefined): ValveControl | undefined {
+  const typeEl = document.getElementById("ed-e-vtype") as HTMLSelectElement | null;
+  const type = (typeEl?.value ?? previous?.type ?? "none") as ValveType | "none";
+  if (type === "none") return undefined;
+  const sameType = previous?.type === type;
+  const control: ValveControl = { type };
+
+  const unitEl = document.getElementById("ed-e-vcoeff-unit") as HTMLSelectElement | null;
+  const coeff = optionalNumber("ed-e-vcoeff");
+  if (unitEl) {
+    if (unitEl.value === "cv" && coeff !== undefined) control.flowCoeff = { cv: coeff };
+    if (unitEl.value === "kv" && coeff !== undefined) control.flowCoeff = { kv: coeff };
+  } else if (previous?.flowCoeff) {
+    control.flowCoeff = previous.flowCoeff;
+  }
+  const fl = previous ? optionalNumber("ed-e-vfl") : undefined;
+  if (fl !== undefined) control.fl = fl;
+  if (previous?.ff !== undefined) control.ff = previous.ff;
+
+  if (type === "throttle") {
+    const opening = sameType ? optionalNumber("ed-e-vopening") : undefined;
+    if (opening !== undefined) control.opening = Math.min(1, Math.max(0, opening / 100));
+    const ch = sameType ? (document.getElementById("ed-e-vchar") as HTMLSelectElement | null)?.value : undefined;
+    if (ch === "linear" || ch === "equalPercentage" || ch === "quickOpening") control.characteristic = ch;
+    if (sameType && previous?.rangeability !== undefined) control.rangeability = previous.rangeability;
+  } else if (type === "prv" || type === "psv") {
+    const bar = sameType ? optionalNumber("ed-e-vsetpa") : undefined;
+    control.setpointPa = bar !== undefined ? bar * 1e5 : previous?.setpointPa ?? 3e5;
+  } else if (type === "fcv") {
+    const m3h = sameType ? optionalNumber("ed-e-vsetq") : undefined;
+    control.setpointM3S = m3h !== undefined ? m3h / 3600 : previous?.setpointM3S ?? 0.01;
+  }
+  return control;
+}
+
+/** Valve status in the hydraulics table: type, status and, on hover, Δp and residual. */
+function valveStatusCell(valve: ValveEdgeResult | undefined): string {
+  if (!valve) return "";
+  const label = valve.valveType === "throttle" ? "Throttle" : valve.valveType === "check" ? "Check" : valve.valveType.toUpperCase();
+  const details = [`Δp ${(valve.dpPa / 1e5).toFixed(3)} bar`];
+  if (valve.controlResidualPa !== undefined) details.push(`p − setpoint ${(valve.controlResidualPa / 1e5).toFixed(3)} bar`);
+  if (valve.controlResidualM3S !== undefined) details.push(`Q − setpoint ${(valve.controlResidualM3S * 3600).toFixed(3)} m³/h`);
+  if (valve.equivalentCv !== undefined) details.push(`Cv eq. ${valve.equivalentCv.toFixed(1)}`);
+  if (valve.choked !== undefined) details.push(valve.choked ? "choked (flagged)" : "not choked");
+  const color = valve.choked ? "var(--fail)" : valve.status === "closed" ? "var(--warn)" : "var(--ok)";
+  return `<span title="${escapeHtml(details.join(" · "))}" style="color:${color};font-weight:600">${label} · ${valve.status}${valve.choked ? " · choked" : ""}</span>`;
+}

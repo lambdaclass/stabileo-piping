@@ -80,7 +80,46 @@ export type EdgeKind =
       minorLossK: number;
       open?: boolean;
       massKg?: number;
+      /** Process-plant behaviour; absent = plain open/closed valve with loss K. */
+      control?: ValveControl;
     };
+
+export type ValveType = "throttle" | "prv" | "psv" | "fcv" | "check";
+export type ValveCharacteristic = "linear" | "equalPercentage" | "quickOpening";
+export type ValveFlowCoeff = { cv: number } | { kv: number };
+
+/** Mirrors piping_ir::ValveControl (camelCase on the wire). */
+export interface ValveControl {
+  type: ValveType;
+  /** Rated (fully open) Cv (US gpm at 1 psi) or Kv (m³/h at 1 bar). */
+  flowCoeff?: ValveFlowCoeff;
+  /** Relative travel 0..1 of a throttle valve. */
+  opening?: number;
+  characteristic?: ValveCharacteristic;
+  rangeability?: number;
+  /** PRV downstream / PSV upstream setpoint, Pa gauge. */
+  setpointPa?: number;
+  /** FCV flow setpoint, m³/s. */
+  setpointM3S?: number;
+  fl?: number;
+  ff?: number;
+}
+
+export type ValveStatus = "open" | "active" | "closed";
+
+export interface ValveEdgeResult {
+  valveType: ValveType;
+  status: ValveStatus;
+  dpPa: number;
+  setpointPa?: number;
+  controlledPressurePa?: number;
+  controlResidualPa?: number;
+  setpointM3S?: number;
+  controlResidualM3S?: number;
+  equivalentCv?: number;
+  choked?: boolean;
+  statusChanges?: number;
+}
 
 export interface PipingEdge {
   id: number;
@@ -165,6 +204,7 @@ export interface EdgeHydraulicResult {
   frictionFactor?: number;
   npshAvailableM?: number;
   npshMarginM?: number;
+  valve?: ValveEdgeResult;
 }
 
 export interface PumpNpshResult {
@@ -667,6 +707,59 @@ function normalizeSupport(raw: unknown): SupportKind {
   }
 }
 
+const VALVE_TYPES: readonly ValveType[] = ["throttle", "prv", "psv", "fcv", "check"];
+const VALVE_CHARACTERISTICS: readonly ValveCharacteristic[] = ["linear", "equalPercentage", "quickOpening"];
+
+function normalizeValveControl(raw: unknown): { control: ValveControl } | undefined {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const r = asRec(raw);
+  const type = VALVE_TYPES.find((t) => t === r.type);
+  if (!type) return undefined;
+  const coeff = asRec(r.flowCoeff);
+  const cv = asOptNum(coeff.cv);
+  const kv = asOptNum(coeff.kv);
+  const characteristic = VALVE_CHARACTERISTICS.find((c) => c === r.characteristic);
+  const control: ValveControl = { type };
+  if (cv !== undefined) control.flowCoeff = { cv };
+  else if (kv !== undefined) control.flowCoeff = { kv };
+  const opt = (key: keyof ValveControl & string) => asOptNum(r[key]);
+  const opening = opt("opening");
+  if (opening !== undefined) control.opening = opening;
+  if (characteristic) control.characteristic = characteristic;
+  const rangeability = opt("rangeability");
+  if (rangeability !== undefined) control.rangeability = rangeability;
+  const setpointPa = opt("setpointPa");
+  if (setpointPa !== undefined) control.setpointPa = setpointPa;
+  const setpointM3S = opt("setpointM3S");
+  if (setpointM3S !== undefined) control.setpointM3S = setpointM3S;
+  const fl = opt("fl");
+  if (fl !== undefined) control.fl = fl;
+  const ff = opt("ff");
+  if (ff !== undefined) control.ff = ff;
+  return { control };
+}
+
+function normalizeValveResult(raw: unknown): ValveEdgeResult | undefined {
+  if (raw === null || typeof raw !== "object") return undefined;
+  const r = asRec(raw);
+  const valveType = VALVE_TYPES.find((t) => t === r.valveType);
+  const status = (["open", "active", "closed"] as const).find((s) => s === r.status);
+  if (!valveType || !status) return undefined;
+  return {
+    valveType,
+    status,
+    dpPa: pickNum(r, ["dpPa"], 0),
+    setpointPa: asOptNum(r.setpointPa),
+    controlledPressurePa: asOptNum(r.controlledPressurePa),
+    controlResidualPa: asOptNum(r.controlResidualPa),
+    setpointM3S: asOptNum(r.setpointM3S),
+    controlResidualM3S: asOptNum(r.controlResidualM3S),
+    equivalentCv: asOptNum(r.equivalentCv),
+    choked: typeof r.choked === "boolean" ? r.choked : undefined,
+    statusChanges: asOptNum(r.statusChanges),
+  };
+}
+
 function normalizeEdgeKind(raw: unknown): EdgeKind {
   const r = asRec(raw);
   const kind = asStr(r.kind, "pipe").toLowerCase();
@@ -694,6 +787,7 @@ function normalizeEdgeKind(raw: unknown): EdgeKind {
       minorLossK: pickNum(r, ["minorLossK", "minor_loss_k"], 2.0),
       open: pickBool(r, ["open"], true),
       massKg: pickNum(r, ["massKg", "mass_kg"], 0),
+      ...(normalizeValveControl(r.control) ?? {}),
     };
   }
   const bendRadiusM = pickOptNum(r, ["bendRadiusM", "bend_radius_m"]);
@@ -991,6 +1085,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         frictionFactor: pickOptNum(er, ["frictionFactor", "friction_factor"]),
         npshAvailableM: pickOptNum(er, ["npshAvailableM", "npsh_available_m"]),
         npshMarginM: pickOptNum(er, ["npshMarginM", "npsh_margin_m"]),
+        valve: normalizeValveResult(er.valve),
       };
     }),
     pumps: derivedPumps,
