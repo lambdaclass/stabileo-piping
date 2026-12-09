@@ -276,10 +276,11 @@ mod tests {
         assert_eq!(gas["designFactor"].as_f64(), Some(0.5));
         let edges = gas["edges"].as_array().expect("edges");
         assert!(!edges.is_empty());
-        // 150 °C = 302 °F: Table 841.116A interpolates 0.967 → 0.933.
+        // 150 °C = 302 °F: Table 841.1.8-1 interpolates 0.967 → 0.933.
         let t = edges[0]["temperatureFactor"].as_f64().unwrap();
         assert!((t - (0.967 - 0.034 * 2.0 / 50.0)).abs() < 1e-9, "{t}");
-        assert!(gas["provenance"]["edition"] == "2003");
+        assert_eq!(gas["edition"], "2014");
+        assert_eq!(gas["provenance"]["edition"], "2014");
         assert!(gas.get("occasional").is_none());
 
         let windy = parse_ok_response(&execute_json(
@@ -298,7 +299,10 @@ mod tests {
         assert_eq!(occ.len(), 2);
         assert_eq!(occ[1]["caseName"], "Seismic +Y");
         let check = &occ[0]["edges"][0]["checks"][0];
-        assert!(check["clause"].as_str().unwrap().contains("402.3.3(a)"));
+        assert_eq!(windy["edition"], "2012");
+        assert_eq!(windy["provenance"]["edition"], "2012");
+        assert!(check["clause"].as_str().unwrap().contains("403.3.1-1"));
+        assert!(occ[0]["notes"].to_string().contains("§401.3"));
         assert!(occ.iter().all(|c| c["maxRatio"].as_f64().unwrap() > 0.0));
         let all = windy["edges"].as_array().unwrap().iter().all(|e| e["passed"] == true)
             && occ.iter().all(|c| c["passed"] == true);

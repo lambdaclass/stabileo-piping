@@ -362,22 +362,22 @@ fn provenance_pipeline(code: piping_stress::pipeline_codes::PipelineCode) -> Cod
     match code {
         PipelineCode::B31_4 => CodeProvenance {
             standard: "ASME B31.4".into(),
-            edition: "2002".into(),
-            clause: "§402.3.1(a), §402.3.2(a), (c), (d), §404.1.2, §419.6.4(b), (c)".into(),
-            scope: "Liquid pipeline checks on the 3D beam FEA: pressure design wall t = P·D/(2·0.72·E·SMYS) and hoop stress; restrained lines: SL = E·α·(T2 − T1) − ν·SH with beam bending, maximum-shear equivalent stress ≤ 0.90·SMYS; unrestrained lines: expansion range √(Sb² + 4·St²) ≤ SA = 0.72·SMYS and pressure + weight longitudinal stress ≤ 0.75·SA.".into(),
+            edition: "2012".into(),
+            clause: "§401.2.1, §401.3, §402.3, §§402.5–402.7, §403.2.1, Table 403.3.1-1, §403.3.2".into(),
+            scope: "Onshore liquid pipeline pipe edges. Pressure design uses F·E·SMYS and checks the wall available after corrosion allowance. Restrained longitudinal, thermal expansion and combined stress (including torsion) are limited to 0.90·SMYS. Unrestrained longitudinal stress is limited to 0.75·SMYS, or 0.80·SMYS with occasional loads. The unrestrained expansion limit uses the cycle factor and sustained longitudinal stress.".into(),
             exclusions: vec![
-                "Checked against the 2002 edition (public through 49 CFR 195); later editions renumber the clauses and changed Table 403.3.1-1 allowables. Verify against the edition in force.".into(),
-                "Occasional loads (§402.3.3(a), 0.80·SMYS) are checked only for the cases passed in `occasional`. External pressure collapse, road/rail crossings (API RP 1102), buckling, soil interaction and offshore (Chapter IX) are not checked; the restraint condition is chosen by the user for the whole line.".into(),
+                "Provide the pipe specification, weld joint factor, design pressure and design temperature. The selected restraint applies to the whole line.".into(),
+                "The checks cover straight-pipe pressure containment and beam stresses. Bends and other component pressure design, crossings, external-pressure collapse, buckling, soil interaction, transient overpressure and offshore or slurry rules require separate assessment.".into(),
             ],
         },
         PipelineCode::B31_8 { .. } => CodeProvenance {
             standard: "ASME B31.8".into(),
-            edition: "2003".into(),
-            clause: "§841.11 with Tables 841.114A and 841.116A, §833.2–§833.4, §833.6, §833.8".into(),
-            scope: "Gas pipeline checks on the 3D beam FEA: design pressure P = 2·S·t/D·F·E·T and hoop stress; restrained: SL = 0.3·SH + E·α·(T1 − T2) ± SB, |SL| ≤ 0.9·S·T and |SH − SL| ≤ k·S·T (k = 0.90); unrestrained: SL = 0.5·SH + SX + SB ≤ 0.75·S·T and SE = ME/Z ≤ f·[1.25·(Sc + Sh) − SL] with Sc = Sh = 0.33·Su·T.".into(),
+            edition: "2014".into(),
+            clause: "§805.2.3, §§833.1–833.4, §833.6, §833.8, §§841.1.1 and 841.1.6–841.1.8 with their tables".into(),
+            scope: "Onshore steel gas pipeline pipe edges. Pressure design uses the nominal wall and F·E·T·SMYS. Restrained longitudinal stress is limited to 0.90·S·T and straight-pipe biaxial stress to k·S·T. Unrestrained longitudinal stress is limited to 0.75·S·T and the flexibility allowable uses separate cold and hot temperature factors.".into(),
             exclusions: vec![
-                "Checked against the 2003 edition (public through 49 CFR 192); later editions renumber the clauses. Verify against the edition in force.".into(),
-                "Table 841.114B facility factors (crossings, stations, bridges), mill test pressure limits (§841.111), strain-based design (§833.5), buckling (§833.10) and local stresses (§833.9) are not checked; the restraint condition is chosen by the user for the whole line.".into(),
+                "Select the location class, any lower governing facility factor from Table 841.1.6-2, and the weld joint factor for the specified pipe. The selected restraint applies to the whole line.".into(),
+                "Mill test pressure, fracture control, minimum wall for nonpressure loads, strain-based design, buckling, local stresses, and existing corrosion require separate assessment.".into(),
             ],
         },
     }
@@ -1019,7 +1019,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "checkPipelineCode",
-                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4 (liquids, 2002 edition) or ASME B31.8 (gas, 2003 edition, location class factor F and temperature derating T). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict.",
+                "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4-2012 (liquids) or ASME B31.8-2014 (gas). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict.",
                 "provenance": provenance_pipeline(piping_stress::pipeline_codes::PipelineCode::B31_4),
                 "inputSchema": {
                     "type": "object",
@@ -1031,8 +1031,9 @@ pub fn describe_tools() -> Value {
                             "properties": {
                                 "code": { "type": "string", "enum": ["B31.4", "B31.8"] },
                                 "locationClass": { "type": "string", "enum": ["class1Div1", "class1Div2", "class2", "class3", "class4"], "description": "B31.8 only (default class1Div1, F = 0.80)." },
-                                "restraint": { "type": "string", "enum": ["restrained", "unrestrained"], "description": "Restrained: buried or on rigid supports. Unrestrained (default): free to grow axially and flex at bends." },
-                                "weldJointFactor": { "type": "number", "exclusiveMinimum": 0, "maximum": 1 },
+                                "restraint": { "type": "string", "enum": ["restrained", "unrestrained"], "description": "Restrained: soil or rigid supports prevent axial displacement or flexure at bends. Unrestrained (default): free to displace axially or flex at bends." },
+                                "designFactor": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.8, "description": "Optional lower F for the whole line. The maximum is 0.72 for B31.4 or the B31.8 basic factor for the selected location class." },
+                                "weldJointFactor": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "E from B31.4 Table 403.2.1-1 or B31.8 Table 841.1.7-1 for the specified pipe. Defaults to 1." },
                                 "smysMpa": { "type": "number", "exclusiveMinimum": 0, "description": "Overrides the material SMYS." },
                                 "combinedK": { "type": "number", "exclusiveMinimum": 0, "maximum": 0.9 }
                             },
@@ -1042,7 +1043,7 @@ pub fn describe_tools() -> Value {
                         "options": stress_options_schema,
                         "occasional": {
                             "type": "array",
-                            "description": "Occasional load cases checked with the pipeline limits (B31.4 §402.3.3(a) 0.80·SMYS; B31.8 §833.3(b), §833.4(c) k = 1.0, §833.6(b)). Each runs on every operating condition, in both senses, with signed section forces combined per element end; rests that lift off leave the case unverified (verified: false).",
+                            "description": "Occasional load cases checked with the pipeline limits (B31.4 Table 403.3.1-1; B31.8 §833.3(b), §833.4(c) k = 1.0, §833.6(b)). Each runs on every operating condition, in both senses, with signed section forces combined per element end; rests that lift off leave the case unverified (verified: false).",
                             "items": {
                                 "type": "object",
                                 "properties": {

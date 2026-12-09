@@ -1,50 +1,23 @@
-//! Pipeline code checks: ASME B31.4 (liquid pipelines) and ASME B31.8 (gas pipelines).
+//! ASME B31.4-2012 and B31.8-2014 checks for onshore steel pipeline pipe edges.
 //!
-//! The FEA is the same as for B31.3; only the stress definitions and limits change. Clauses
-//! are those of the editions publicly available for reference, ASME B31.4-2002 and
-//! ASME B31.8-2003 (incorporated by reference in 49 CFR 195/192); later editions renumber
-//! several paragraphs and must be checked before relying on a verdict.
+//! B31.4 uses §403.2.1 for pressure wall and allowances, §§402.3 and 402.5–402.7
+//! for stresses, and Table 403.3.1-1 and §403.3.2 for limits. B31.8 uses §§805.2.3
+//! and 841.1.1 for nominal-wall pressure design and §§833.1–833.4, 833.6 and 833.8
+//! for longitudinal, straight-pipe biaxial and flexibility checks.
 //!
-//! B31.4-2002
-//! * §404.1.2 / §402.3.1(a): `t = P·D / (2·S)`, `S = 0.72·E·SMYS`; hoop stress ≤ S.
-//! * Restrained lines, §419.6.4(b) and §402.3.2(c): `SL = E·α·(T2 − T1) − ν·SH`
-//!   (compression positive), beam bending added for supported above-ground portions; the
-//!   equivalent tensile stress (maximum shear) ≤ 0.90·SMYS.
-//! * Unrestrained lines, §419.6.4(c), §402.3.2(c)–(d): `SE = √(Sb² + 4·St²)` from the
-//!   expansion moments ≤ `SA = 0.72·SMYS`; pressure + weight + sustained longitudinal
-//!   stress ≤ `0.75·SA`.
-//!
-//! B31.8-2003
-//! * §841.11: `P = (2·S·t / D)·F·E·T` with F from Table 841.114A and T from Table 841.116A.
-//! * Restrained, §833.2–§833.4: `SL = SP + ST + SX + SB`, `SP = 0.3·SH`, `ST = E·α·(T1 − T2)`;
-//!   `|SL| ≤ 0.9·S·T`; combined `|SH − SL|` (or von Mises) ≤ `k·S·T` with `k = 0.90`.
-//! * Unrestrained, §833.6: `SL = SP + SX + SB`, `SP = 0.5·SH`, ≤ `0.75·S·T`.
-//! * Unrestrained, §833.8: `SE = ME / Z` ≤ `SA = f·[1.25·(Sc + Sh) − SL]`,
-//!   `Sc = Sh = 0.33·Su·T`, `f = 6·N^−0.2 ≤ 1.0`.
-//!
-//! Occasional loads (wind, earthquake, thrusts), `check_pipeline_occasional`, per element end
-//! and condition with signed section forces:
-//! * B31.4-2002 §402.3.3(a): longitudinal stress from pressure, live and dead loads plus the
-//!   occasional loads ≤ 0.80·SMYS (pressure term ν·SH restrained, P·D/4t unrestrained).
-//! * B31.8-2003 restrained: |SL| ≤ 0.9·S·T (§833.3(b)) and |SH − SL| ≤ k·S·T with k = 1.0 for
-//!   occasional non-periodic loads of short duration (§833.4(c)).
-//! * B31.8-2003 unrestrained: §833.6 gives no occasional allowance, so SL with the occasional
-//!   stress is held to 0.75·S·T (conservative reading).
-//!
-//! Restrained lines add the sustained FEA axial stress SX (signed) at each end.
-//!
-//! Bending moments come from the FEA with the in/out-of-plane SIFs of the B31.3 model
-//! (governing of the two, applied to the resultant). Sustained bending uses `0.75·i ≥ 1`
-//! (B31.8 §833.2(e)); expansion bending uses `i`.
+//! The beam model supplies signed section forces and B31J fitting factors in place
+//! of the legacy correlations in B31.4 Table 402.1-1 and B31.8 Mandatory Appendix E.
+//! Restrained checks use the closed-form pressure and thermal axial stress plus
+//! external axial force and operating moments. Occasional loads use the same section
+//! rules with signed force combinations as described in `check_pipeline_occasional`.
 
 use std::collections::HashMap;
-use std::f64::consts::PI;
 
 use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D};
-use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork};
+use piping_ir::{EdgeId, EdgeKind, MaterialSpec, NodeId, OperatingCondition, PipingNetwork};
 use serde::{Deserialize, Serialize};
 
-use crate::compiler::{CompiledElementMeta, CompiledModel};
+use crate::compiler::{CompiledEdgeMeta, CompiledElementMeta, CompiledModel};
 use crate::occasional::{lifted_rests, occasional_solutions, OccasionalLoadCase};
 use crate::StressOptions;
 
@@ -63,7 +36,7 @@ pub enum PipelineCode {
     },
 }
 
-/// ASME B31.8 location class (Table 841.114A basic design factor).
+/// ASME B31.8 location class (Table 841.1.6-1 basic design factor).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum LocationClass {
@@ -76,7 +49,7 @@ pub enum LocationClass {
 }
 
 impl LocationClass {
-    /// Basic design factor F, ASME B31.8-2003 Table 841.114A.
+    /// Basic design factor F, ASME B31.8-2014 Table 841.1.6-1.
     pub fn design_factor(self) -> f64 {
         match self {
             Self::Class1Div1 => 0.80,
@@ -88,13 +61,13 @@ impl LocationClass {
     }
 }
 
-/// Axial restraint condition of the line (B31.4 §419.6.4(a), B31.8 §833.1).
+/// Axial restraint condition of the line (B31.4 §401.2.1, B31.8 §833.1).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum AxialRestraint {
-    /// Buried, or above ground on rigid supports: axial growth is prevented.
+    /// Soil or rigid supports prevent axial displacement or flexure at bends.
     Restrained,
-    /// Free to displace axially and flex at bends (above-ground, flexible layout).
+    /// Free to displace axially or flex at bends, including some buried sections.
     #[default]
     Unrestrained,
 }
@@ -107,7 +80,11 @@ pub struct PipelineCheckOptions {
     pub code: PipelineCode,
     #[serde(default)]
     pub restraint: AxialRestraint,
-    /// Longitudinal weld joint factor E (B31.4 Table 402.4.3, B31.8 Table 841.115A).
+    /// Optional lower design factor F (§403.2.1 or B31.8 Table 841.1.6-2).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_factor: Option<f64>,
+    /// Longitudinal weld joint factor E from the purchase specification and manufacturing
+    /// process (B31.4 Table 403.2.1-1, B31.8 Table 841.1.7-1).
     #[serde(default = "one")]
     pub weld_joint_factor: f64,
     /// Overrides the material SMYS, MPa.
@@ -131,6 +108,7 @@ impl PipelineCheckOptions {
         Self {
             code,
             restraint: AxialRestraint::default(),
+            design_factor: None,
             weld_joint_factor: 1.0,
             smys_mpa: None,
             combined_k: 0.90,
@@ -138,12 +116,19 @@ impl PipelineCheckOptions {
     }
 }
 
-/// Temperature derating factor T, ASME B31.8-2003 Table 841.116A (interpolated; 1.0 at
-/// 121 °C (250 °F) and below). Above 232 °C (450 °F) the table ends and the last slope is
-/// extrapolated, with a warning from the caller.
+const B31_8_MAX_C: f64 = (450.0 - 32.0) * 5.0 / 9.0;
+
+/// Interpolate T within ASME B31.8-2014 Table 841.1.8-1. Values above its last row
+/// use the endpoint for diagnostics. The pipeline verdict is unverified there.
 pub fn temperature_derating_factor(temp_c: f64) -> f64 {
-    const TABLE_F: [(f64, f64); 5] = [(250.0, 1.000), (300.0, 0.967), (350.0, 0.933), (400.0, 0.900), (450.0, 0.867)];
-    let temp_f = temp_c * 9.0 / 5.0 + 32.0;
+    const TABLE_F: [(f64, f64); 5] = [
+        (250.0, 1.000),
+        (300.0, 0.967),
+        (350.0, 0.933),
+        (400.0, 0.900),
+        (450.0, 0.867),
+    ];
+    let temp_f = (temp_c * 9.0 / 5.0 + 32.0).min(450.0);
     if temp_f <= TABLE_F[0].0 {
         return 1.0;
     }
@@ -173,13 +158,13 @@ pub struct PipelineEdgeResult {
     pub edge_id: EdgeId,
     pub smys_mpa: f64,
     pub hoop_stress_mpa: f64,
-    /// Pressure design wall (B31.4 §404.1.2 / B31.8 §841.11 solved for t), m.
+    /// Pressure-only wall before B31.4 allowances (§403.2.1), or minimum nominal B31.8 wall (§841.1.1), m.
     pub required_wall_m: f64,
-    /// Design pressure the nominal wall allows, Pa gauge.
+    /// Design pressure in Pa gauge, with the specified corrosion allowance deducted for B31.4.
     pub design_pressure_pa: f64,
     /// B31.8 temperature derating factor T (1 for B31.4).
     pub temperature_factor: f64,
-    /// FEA components on the nominal section less corrosion allowance, MPa: sustained
+    /// FEA components on the nominal section, MPa: sustained
     /// axial + bending (no pressure), operating bending and torsional shear, expansion range.
     pub sustained_longitudinal_mpa: f64,
     pub operating_bending_mpa: f64,
@@ -198,7 +183,7 @@ pub struct PipelineCodeResult {
     pub code: String,
     pub edition: String,
     pub restraint: AxialRestraint,
-    /// Design factor: 0.72 for B31.4, F of the location class for B31.8.
+    /// Applied design factor F, including any user-supplied reduction.
     pub design_factor: f64,
     pub edges: Vec<PipelineEdgeResult>,
     pub max_ratio: f64,
@@ -212,21 +197,189 @@ fn check(name: &str, clause: &str, stress: f64, allowable: f64) -> PipelineStres
         clause: clause.into(),
         stress_mpa: stress,
         allowable_mpa: allowable,
-        ratio: if allowable > 0.0 { stress / allowable } else { f64::INFINITY },
+        ratio: if allowable > 0.0 {
+            stress.max(0.0) / allowable
+        } else {
+            f64::INFINITY
+        },
     }
 }
 
-/// Element-end stresses from the FEA, MPa, for one edge.
-#[derive(Default)]
-struct EndStresses {
-    /// Max sustained bending + axial (non-pressure) longitudinal stress, tension positive.
-    sus_long: f64,
-    /// Max expansion stress range √(Sb² + 4·St²).
-    expansion: f64,
-    /// Max operating bending stress (magnitude; checked with both signs).
-    ope_bending: f64,
-    /// Max operating torsional shear.
-    ope_torsion: f64,
+const NU: f64 = 0.3;
+const B31_4_LONGITUDINAL: &str = "B31.4 §402.6, Table 403.3.1-1";
+const B31_4_COMBINED: &str = "B31.4 §402.7, Table 403.3.1-1";
+const B31_8_LONGITUDINAL: &str = "B31.8 §833.3(b): ≤ 0.90·S·T";
+const B31_8_UNRESTRAINED: &str = "B31.8 §833.6(b): ≤ 0.75·S·T";
+
+#[derive(Clone, Copy)]
+struct BendingFactors {
+    i_in: f64,
+    i_out: f64,
+    normal: Option<[f64; 2]>,
+    fitting: bool,
+}
+
+impl BendingFactors {
+    fn at_end(em: &CompiledElementMeta, end: usize) -> Self {
+        let (i_in, i_out, normal) = if end == 0 {
+            (em.i_in_start, em.i_out_start, em.in_plane_start)
+        } else {
+            (em.i_in_end, em.i_out_end, em.in_plane_end)
+        };
+        Self {
+            i_in,
+            i_out,
+            normal,
+            fitting: em.is_bend || normal.is_some() || i_in > 1.0 || i_out > 1.0,
+        }
+    }
+
+    fn moment(self, m: [f64; 2], scale: f64) -> f64 {
+        let i_in = (scale * self.i_in).max(1.0);
+        let i_out = (scale * self.i_out).max(1.0);
+        let [my, mz] = m;
+        if let Some([ny, nz]) = self.normal {
+            let norm = ny.hypot(nz);
+            (i_in * (ny * my + nz * mz)).hypot(i_out * (-nz * my + ny * mz)) / norm
+        } else {
+            i_in.max(i_out) * my.hypot(mz)
+        }
+    }
+
+    fn longitudinal_bending(
+        self,
+        f: EndForces,
+        code: PipelineCode,
+        restraint: AxialRestraint,
+    ) -> f64 {
+        match (code, restraint) {
+            (PipelineCode::B31_4, AxialRestraint::Restrained) => f.m[0].hypot(f.m[1]),
+            (PipelineCode::B31_8 { .. }, _) if self.fitting => self.moment(f.m, 0.75).hypot(f.t),
+            _ => self.moment(f.m, 0.75),
+        }
+    }
+}
+
+struct PipeSection {
+    area: f64,
+    z: f64,
+    hoop: f64,
+    pressure_wall: f64,
+}
+
+impl PipeSection {
+    fn new(
+        meta: &CompiledEdgeMeta,
+        opts: &StressOptions,
+        code: PipelineCode,
+    ) -> Result<Self, String> {
+        let dims = meta.dims;
+        let allowance = match code {
+            PipelineCode::B31_4 => opts.corrosion_allowance_m.max(0.0),
+            PipelineCode::B31_8 { .. } => 0.0,
+        };
+        let pressure_wall = dims.wall_m - allowance;
+        if !(pressure_wall > 1e-6 && 2.0 * pressure_wall < dims.od_m) {
+            return Err(format!(
+                "Edge {}: corrosion allowance exceeds the usable wall",
+                meta.edge_id
+            ));
+        }
+        Ok(Self {
+            area: dims.area_metal_m2,
+            z: dims.section_modulus_m3,
+            hoop: meta.pressure_pa * 1e-6 * dims.od_m / (2.0 * pressure_wall),
+            pressure_wall,
+        })
+    }
+}
+
+fn temperature_limits(code: PipelineCode) -> (f64, f64, &'static str) {
+    match code {
+        PipelineCode::B31_4 => (-30.0, 120.0, "B31.4 §400.1.2(c)"),
+        PipelineCode::B31_8 { .. } => (-29.0, B31_8_MAX_C, "B31.8 §801(b)(2), §812"),
+    }
+}
+
+fn verify_pressure_scope(
+    meta: &CompiledEdgeMeta,
+    code: PipelineCode,
+    section: &PipeSection,
+    warnings: &mut Vec<String>,
+) -> bool {
+    let (min, max, clause) = temperature_limits(code);
+    let mut complete = true;
+    if !(min..=max).contains(&meta.temperature_c) {
+        warnings.push(format!(
+            "Edge {}: {:.1} °C is outside the checked temperature range of {min:.0} to {max:.0} °C ({clause}).",
+            meta.edge_id, meta.temperature_c
+        ));
+        complete = false;
+    }
+    if meta.pressure_pa < 0.0 {
+        warnings.push(format!(
+            "Edge {}: negative gauge pressure requires a separate external pressure check.",
+            meta.edge_id
+        ));
+        complete = false;
+    }
+    if code == PipelineCode::B31_4 && meta.dims.od_m / section.pressure_wall < 20.0 {
+        warnings.push(format!(
+            "Edge {}: D/t < 20 requires verification of the hoop equation (B31.4 §402.3).",
+            meta.edge_id
+        ));
+        complete = false;
+    }
+    complete
+}
+
+fn thermal_stress(mat: &MaterialSpec, install_c: f64, operating_c: f64) -> f64 {
+    mat.e_ambient() * mat.equivalent_alpha(install_c, operating_c) * (operating_c - install_c)
+}
+
+fn b31_8_combined(hoop: f64, sl: f64) -> f64 {
+    (hoop - sl).abs().max(hoop.abs()).max(sl.abs())
+}
+
+fn expansion_stress(delta: EndForces, factors: BendingFactors, z: f64, modulus_ratio: f64) -> f64 {
+    factors.moment(delta.m, 1.0).hypot(delta.t) * modulus_ratio / (1000.0 * z)
+}
+
+fn expansion_modulus_ratio(code: PipelineCode, mat: &MaterialSpec, install_c: f64) -> f64 {
+    match code {
+        PipelineCode::B31_4 => mat.modulus_mpa(install_c) / mat.e_ambient(),
+        PipelineCode::B31_8 { .. } => 1.0,
+    }
+}
+
+fn expansion_check(
+    code: PipelineCode,
+    mat: &MaterialSpec,
+    smys: f64,
+    temperatures: [f64; 2],
+    sl: f64,
+    se: f64,
+    cycles: f64,
+) -> Option<PipelineStressCheck> {
+    let (clause, sc_plus_sh, cap) = match code {
+        PipelineCode::B31_4 => ("B31.4 §§402.5.2, 403.3.2", 4.0 * smys / 3.0, 1.2),
+        PipelineCode::B31_8 { .. } => {
+            let [tc, th] = temperatures;
+            let factors = temperature_derating_factor(tc) + temperature_derating_factor(th);
+            (
+                "B31.8 §833.8",
+                0.33 * mat.tensile_strength_mpa()? * factors,
+                1.0,
+            )
+        }
+    };
+    let f = (6.0 * cycles.max(1.0).powf(-0.2)).min(cap);
+    Some(check(
+        "Expansion stress range",
+        clause,
+        se,
+        (f * (1.25 * sc_plus_sh - sl)).max(0.0),
+    ))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -241,23 +394,33 @@ pub(crate) fn evaluate_pipeline_code(
     ope_ef: &HashMap<usize, &ElementForces3D>,
 ) -> Result<PipelineCodeResult, String> {
     let mut warnings = Vec::new();
-    let (code, edition, design_factor) = match pipeline.code {
-        PipelineCode::B31_4 => ("ASME B31.4", "2002", 0.72),
-        PipelineCode::B31_8 { location_class } => ("ASME B31.8", "2003", location_class.design_factor()),
+    let (code, edition, basic_factor) = match pipeline.code {
+        PipelineCode::B31_4 => ("ASME B31.4", "2012", 0.72),
+        PipelineCode::B31_8 { location_class } => {
+            ("ASME B31.8", "2014", location_class.design_factor())
+        }
     };
+    let design_factor = pipeline.design_factor.unwrap_or(basic_factor);
+    if !(design_factor > 0.0 && design_factor <= basic_factor) {
+        return Err(format!(
+            "designFactor must be in (0, {basic_factor}], got {design_factor}"
+        ));
+    }
     let e_joint = pipeline.weld_joint_factor;
     if !(e_joint > 0.0 && e_joint <= 1.0) {
         return Err(format!("weldJointFactor must be in (0, 1], got {e_joint}"));
     }
     let k = pipeline.combined_k;
     if !(k > 0.0 && k <= 0.90) {
-        return Err(format!("combinedK must be in (0, 0.90] for long-duration loads, got {k}"));
+        return Err(format!(
+            "combinedK must be in (0, 0.90] for long-duration loads, got {k}"
+        ));
     }
     let mut edges = Vec::new();
-    let mut beyond_scope: Vec<EdgeId> = Vec::new();
-    let mut max_temp = f64::NEG_INFINITY;
     for meta in &compiled.edges {
-        let Some(edge) = net.edge(meta.edge_id) else { continue };
+        let Some(edge) = net.edge(meta.edge_id) else {
+            continue;
+        };
         if !matches!(edge.kind, EdgeKind::Pipe { .. }) {
             continue;
         }
@@ -266,161 +429,161 @@ pub(crate) fn evaluate_pipeline_code(
             .get(&meta.material_key)
             .ok_or_else(|| format!("Missing material '{}'", meta.material_key))?;
         let smys = pipeline.smys_mpa.unwrap_or(mat.sy_mpa);
-        if smys.is_nan() || smys <= 0.0 {
-            return Err(format!("Edge {}: SMYS must be positive", meta.edge_id));
+        if !smys.is_finite() || smys <= 0.0 {
+            return Err(format!(
+                "Edge {}: SMYS must be finite and positive",
+                meta.edge_id
+            ));
         }
-        let od = meta.dims.od_m;
-        let t = meta.dims.wall_m - opts.corrosion_allowance_m.max(0.0);
-        if !(t > 1e-6 && 2.0 * t < od) {
-            return Err(format!("Edge {}: corrosion allowance exceeds the wall", meta.edge_id));
-        }
-        let p_mpa = meta.pressure_pa.max(0.0) * 1e-6;
-        let hoop = p_mpa * od / (2.0 * t);
+        let section = PipeSection::new(meta, opts, pipeline.code)?;
+        let hoop = section.hoop;
+        let thermal = thermal_stress(mat, net.install_temperature_c, meta.temperature_c);
+        let restrained = pipeline.restraint == AxialRestraint::Restrained;
+        let sp = (if restrained { NU } else { 0.5 }) * hoop;
         let temp_factor = match pipeline.code {
-            PipelineCode::B31_4 => {
-                if meta.temperature_c > 120.0 {
-                    beyond_scope.push(meta.edge_id);
-                    max_temp = max_temp.max(meta.temperature_c);
-                }
-                1.0
-            }
-            PipelineCode::B31_8 { .. } => {
-                if meta.temperature_c > 232.0 {
-                    beyond_scope.push(meta.edge_id);
-                    max_temp = max_temp.max(meta.temperature_c);
-                }
-                temperature_derating_factor(meta.temperature_c)
-            }
+            PipelineCode::B31_4 => 1.0,
+            PipelineCode::B31_8 { .. } => temperature_derating_factor(meta.temperature_c),
         };
         let s_hoop = design_factor * e_joint * temp_factor * smys;
+        let p_mpa = meta.pressure_pa.max(0.0) * 1e-6;
+        let od = meta.dims.od_m;
         let required_wall_m = p_mpa * od / (2.0 * s_hoop);
-        let design_pressure_pa = 2.0 * s_hoop * t / od * 1e6;
-
-        // FEA stresses on the nominal (corroded) section.
-        let id = od - 2.0 * t;
-        let area = 0.25 * PI * (od * od - id * id);
-        let z = (PI / 32.0) * (od.powi(4) - id.powi(4)) / od;
-        let mut s = EndStresses::default();
-        // Per end: signed sustained axial stress SX (tension positive), OPE bending SB and
-        // OPE torsional shear, for the restrained checks.
-        let mut restrained_ends: Vec<(f64, f64, f64)> = Vec::new();
-        for em in elems_by_edge.get(&meta.edge_id).map(Vec::as_slice).unwrap_or(&[]) {
-            let (Some(fs), Some(fo)) = (sus_ef.get(&em.solver_element_id), ope_ef.get(&em.solver_element_id)) else {
-                continue;
-            };
-            let ends = [
-                ((fs.n_start, fs.mx_start, fs.my_start, fs.mz_start), (fo.mx_start, fo.my_start, fo.mz_start), em.i_in_start.max(em.i_out_start)),
-                ((fs.n_end, fs.mx_end, fs.my_end, fs.mz_end), (fo.mx_end, fo.my_end, fo.mz_end), em.i_in_end.max(em.i_out_end)),
-            ];
-            for ((n_s, mt_s, my_s, mz_s), (mt_o, my_o, mz_o), i) in ends {
-                let i_sus = (0.75 * i).max(1.0);
-                // kN / m² / 1000 = MPa.
-                let sus_axial = n_s.abs() / area / 1000.0;
-                let sus_bend = i_sus * my_s.hypot(mz_s) / z / 1000.0;
-                s.sus_long = s.sus_long.max(sus_axial + sus_bend);
-                let sb = i * (my_o - my_s).hypot(mz_o - mz_s) / z / 1000.0;
-                let st = (mt_o - mt_s).abs() / (2.0 * z) / 1000.0;
-                s.expansion = s.expansion.max(sb.hypot(2.0 * st));
-                s.ope_bending = s.ope_bending.max(i_sus * my_o.hypot(mz_o) / z / 1000.0);
-                s.ope_torsion = s.ope_torsion.max(mt_o.abs() / (2.0 * z) / 1000.0);
-                restrained_ends.push((
-                    n_s / area / 1000.0,
-                    i_sus * my_o.hypot(mz_o) / z / 1000.0,
-                    mt_o.abs() / (2.0 * z) / 1000.0,
-                ));
-            }
-        }
-
-        let e_mod = mat.e_ambient();
-        let alpha = mat.equivalent_alpha(net.install_temperature_c, meta.temperature_c);
-        let delta_t = meta.temperature_c - net.install_temperature_c;
-        // False when a check the code requires could not be run on this edge.
-        let mut complete = true;
+        let design_pressure_pa = 2.0 * s_hoop * section.pressure_wall / od * 1e6;
+        let mut complete = verify_pressure_scope(meta, pipeline.code, &section, &mut warnings);
         let mut checks = vec![check(
             "Hoop stress",
             match pipeline.code {
-                PipelineCode::B31_4 => "B31.4 §402.3.2(a), S = 0.72·E·SMYS",
-                PipelineCode::B31_8 { .. } => "B31.8 §841.11, F·E·T·S",
+                PipelineCode::B31_4 => "B31.4 §402.3, §403.2.1, Table 403.3.1-1",
+                PipelineCode::B31_8 { .. } => "B31.8 §805.2.3, §841.1.1(a)",
             },
             hoop,
             s_hoop,
         )];
-        let nu = 0.3;
+
+        let mut sus_long: Option<f64> = None;
+        let mut long = 0.0_f64;
+        let mut combined: Option<f64> = None;
+        let mut expansion = 0.0_f64;
+        let mut ope_bending = 0.0_f64;
+        let mut ope_torsion = 0.0_f64;
+        let modulus_ratio = expansion_modulus_ratio(pipeline.code, mat, net.install_temperature_c);
+        for em in elems_by_edge
+            .get(&meta.edge_id)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+        {
+            let id = em.solver_element_id;
+            let (Some(fs), Some(fo)) = (sus_ef.get(&id), ope_ef.get(&id)) else {
+                continue;
+            };
+            let (sus, ope) = (end_forces(fs), end_forces(fo));
+            for end in 0..2 {
+                let factors = BendingFactors::at_end(em, end);
+                let axial = sus[end].n / (1000.0 * section.area);
+                let sb_sus =
+                    factors.longitudinal_bending(sus[end], pipeline.code, pipeline.restraint)
+                        / (1000.0 * section.z);
+                let sb_ope =
+                    factors.longitudinal_bending(ope[end], pipeline.code, pipeline.restraint)
+                        / (1000.0 * section.z);
+                let tau = ope[end].t / (2000.0 * section.z);
+                sus_long = Some(sus_long.map_or(axial + sb_sus, |v| v.max(axial + sb_sus)));
+                ope_bending = ope_bending.max(sb_ope);
+                ope_torsion = ope_torsion.max(tau.abs());
+                expansion = expansion.max(expansion_stress(
+                    ope[end].plus(sus[end], -1.0),
+                    factors,
+                    section.z,
+                    modulus_ratio,
+                ));
+                if restrained {
+                    for sl in [sp - thermal + axial + sb_ope, sp - thermal + axial - sb_ope] {
+                        long = long.max(sl.abs());
+                        let seq = match pipeline.code {
+                            PipelineCode::B31_4 => (hoop - sl).hypot(2.0 * tau),
+                            PipelineCode::B31_8 { .. } if !factors.fitting => {
+                                b31_8_combined(hoop, sl)
+                            }
+                            PipelineCode::B31_8 { .. } => continue,
+                        };
+                        combined = Some(combined.map_or(seq, |v| v.max(seq)));
+                    }
+                }
+            }
+        }
+
+        if sus_long.is_none() {
+            warnings.push(format!(
+                "Edge {}: no section forces for the pipe stress checks.",
+                meta.edge_id
+            ));
+            complete = false;
+        }
+        let s_sus = sus_long.unwrap_or(0.0);
         match (pipeline.code, pipeline.restraint) {
             (PipelineCode::B31_4, AxialRestraint::Restrained) => {
-                // Tension-positive longitudinal stress, both signs of the beam bending, plus the
-                // sustained axial stress SX at the same end.
-                let base = nu * hoop - e_mod * alpha * delta_t;
-                let eq = restrained_ends
-                    .iter()
-                    .flat_map(|&(sx, sb, _)| [base + sx + sb, base + sx - sb])
-                    .map(|sl| (hoop - sl).abs().max(hoop.abs()).max(sl.abs()))
-                    .fold((hoop - base).abs().max(hoop.abs()).max(base.abs()), f64::max);
+                if let Some(seq) = combined {
+                    checks.push(check(
+                        "Equivalent tensile stress (restrained)",
+                        B31_4_COMBINED,
+                        seq,
+                        0.90 * smys,
+                    ));
+                }
                 checks.push(check(
-                    "Equivalent tensile stress (restrained)",
-                    "B31.4 §419.6.4(b), §402.3.2(c): ≤ 0.90·SMYS",
-                    eq,
+                    "Longitudinal stress |SL|",
+                    B31_4_LONGITUDINAL,
+                    long,
+                    0.90 * smys,
+                ));
+                checks.push(check(
+                    "Restrained thermal expansion stress",
+                    "B31.4 §402.5.1, Table 403.3.1-1",
+                    thermal.abs(),
                     0.90 * smys,
                 ));
             }
-            (PipelineCode::B31_4, AxialRestraint::Unrestrained) => {
-                let sa = 0.72 * smys;
-                checks.push(check("Expansion stress range", "B31.4 §419.6.4(c): SE ≤ SA = 0.72·SMYS", s.expansion, sa));
-                checks.push(check(
-                    "Additive longitudinal stress",
-                    "B31.4 §402.3.2(d): pressure + weight + sustained ≤ 0.75·SA",
-                    p_mpa * od / (4.0 * t) + s.sus_long,
-                    0.75 * sa,
-                ));
-            }
             (PipelineCode::B31_8 { .. }, AxialRestraint::Restrained) => {
-                // SL = SP + ST + SX + SB per end (§833.2), both signs of SB.
-                let base = 0.3 * hoop + e_mod * alpha * (-delta_t);
-                let ends: Vec<(f64, f64, f64)> =
-                    if restrained_ends.is_empty() { vec![(0.0, 0.0, 0.0)] } else { restrained_ends.clone() };
-                let sl_max = ends
-                    .iter()
-                    .flat_map(|&(sx, sb, _)| [base + sx + sb, base + sx - sb])
-                    .fold(0.0_f64, |m, v| m.max(v.abs()));
-                checks.push(check("Longitudinal stress |SL|", "B31.8 §833.3(b): ≤ 0.9·S·T", sl_max, 0.9 * smys * temp_factor));
-                let tresca = ends
-                    .iter()
-                    .map(|&(sx, sb, tau)| {
-                        [base + sx + sb, base + sx - sb]
-                            .iter()
-                            .fold(0.0_f64, |m, sl| m.max((hoop - sl).abs()))
-                            .hypot(2.0 * tau)
-                    })
-                    .fold(0.0_f64, f64::max);
                 checks.push(check(
-                    "Combined biaxial stress (Tresca)",
-                    "B31.8 §833.4(a)(1): |SH − SL| ≤ k·S·T",
-                    tresca,
-                    k * smys * temp_factor,
+                    "Longitudinal stress |SL|",
+                    B31_8_LONGITUDINAL,
+                    long,
+                    0.90 * smys * temp_factor,
                 ));
+                if let Some(seq) = combined {
+                    checks.push(check(
+                        "Combined biaxial stress (Tresca)",
+                        "B31.8 §833.4(a)(1), (b), (f)",
+                        seq,
+                        k * smys * temp_factor,
+                    ));
+                }
             }
-            (PipelineCode::B31_8 { .. }, AxialRestraint::Unrestrained) => {
-                let sl = 0.5 * hoop + s.sus_long;
-                checks.push(check("Longitudinal stress", "B31.8 §833.6(b): SL ≤ 0.75·S·T", sl, 0.75 * smys * temp_factor));
-                match mat.tensile_strength_mpa() {
-                    Some(su) => {
-                        let f = (6.0 * (cond.cycles.max(1) as f64).powf(-0.2)).min(1.0);
-                        let sch = 0.33 * su * temp_factor;
-                        let sa = f * (1.25 * (sch + sch) - sl);
-                        checks.push(check(
-                            "Expansion stress range",
-                            "B31.8 §833.8: SE = ME/Z ≤ f·[1.25·(Sc + Sh) − SL]",
-                            s.expansion,
-                            sa.max(0.0),
-                        ));
-                    }
-                    None => {
-                        complete = false;
-                        warnings.push(format!(
-                            "Edge {}: material '{}' has no tensile strength; B31.8 §833.8 expansion range not checked, so the edge cannot pass.",
-                            meta.edge_id, meta.material_key
-                        ));
-                    }
+            (code, AxialRestraint::Unrestrained) => {
+                let sl = sp + s_sus;
+                let (name, clause) = match code {
+                    PipelineCode::B31_4 => ("Additive longitudinal stress", B31_4_LONGITUDINAL),
+                    PipelineCode::B31_8 { .. } => ("Longitudinal stress", B31_8_UNRESTRAINED),
+                };
+                checks.push(check(name, clause, sl, 0.75 * smys * temp_factor));
+                let low = net.install_temperature_c.min(meta.temperature_c);
+                let high = net.install_temperature_c.max(meta.temperature_c);
+                if let Some(range) = expansion_check(
+                    code,
+                    mat,
+                    smys,
+                    [low, high],
+                    sl,
+                    expansion,
+                    cond.cycles as f64,
+                ) {
+                    checks.push(range);
+                } else {
+                    complete = false;
+                    warnings.push(format!(
+                        "Edge {}: material '{}' needs a specified minimum tensile strength for B31.8 §833.8.",
+                        meta.edge_id, meta.material_key
+                    ));
                 }
             }
         }
@@ -432,11 +595,11 @@ pub(crate) fn evaluate_pipeline_code(
             required_wall_m,
             design_pressure_pa,
             temperature_factor: temp_factor,
-            sustained_longitudinal_mpa: s.sus_long,
-            operating_bending_mpa: s.ope_bending,
-            operating_torsion_mpa: s.ope_torsion,
-            expansion_range_mpa: s.expansion,
-            thermal_stress_mpa: e_mod * alpha * delta_t,
+            sustained_longitudinal_mpa: s_sus,
+            operating_bending_mpa: ope_bending,
+            operating_torsion_mpa: ope_torsion,
+            expansion_range_mpa: expansion,
+            thermal_stress_mpa: thermal,
             checks,
             governing_ratio,
             passed: complete && governing_ratio <= 1.0,
@@ -444,19 +607,6 @@ pub(crate) fn evaluate_pipeline_code(
     }
     if edges.is_empty() {
         warnings.push("No pipe edges to check against the pipeline code; nothing passes.".into());
-    }
-    if !beyond_scope.is_empty() {
-        warnings.insert(
-            0,
-            match pipeline.code {
-                PipelineCode::B31_4 => format!(
-                    "Edges {beyond_scope:?} run up to {max_temp:.0} °C, above the 120 °C (250 °F) scope of B31.4 §400.1."
-                ),
-                PipelineCode::B31_8 { .. } => format!(
-                    "Edges {beyond_scope:?} run up to {max_temp:.0} °C, beyond Table 841.116A (232 °C / 450 °F); T extrapolated."
-                ),
-            },
-        );
     }
     let max_ratio = edges.iter().map(|e| e.governing_ratio).fold(0.0, f64::max);
     Ok(PipelineCodeResult {
@@ -511,29 +661,37 @@ struct EndForces {
 
 impl EndForces {
     fn plus(self, o: EndForces, sign: f64) -> EndForces {
-        EndForces { n: self.n + sign * o.n, t: self.t + sign * o.t, m: [self.m[0] + sign * o.m[0], self.m[1] + sign * o.m[1]] }
+        EndForces {
+            n: self.n + sign * o.n,
+            t: self.t + sign * o.t,
+            m: [self.m[0] + sign * o.m[0], self.m[1] + sign * o.m[1]],
+        }
     }
 }
 
 fn end_forces(ef: &ElementForces3D) -> [EndForces; 2] {
     [
-        EndForces { n: ef.n_start, t: ef.mx_start, m: [ef.my_start, ef.mz_start] },
-        EndForces { n: ef.n_end, t: ef.mx_end, m: [ef.my_end, ef.mz_end] },
+        EndForces {
+            n: ef.n_start,
+            t: ef.mx_start,
+            m: [ef.my_start, ef.mz_start],
+        },
+        EndForces {
+            n: ef.n_end,
+            t: ef.mx_end,
+            m: [ef.my_end, ef.mz_end],
+        },
     ]
 }
 
-/// Checks occasional load cases (wind, earthquake, thrusts) against the pipeline code.
+/// Checks occasional loads for each operating condition and both load directions.
+/// The signed SUS or OPE forces are combined with the occasional forces at each
+/// element end before the stress evaluation.
 ///
-/// For every operating condition the linear model (rests and guides bilateral) is solved for
-/// SUS, OPE and the pure occasional load, and at every element end, with the occasional
-/// load in both senses, the signed section forces are combined before the code rule is
-/// applied: axial N/A and intensified bending i·|M|/Z (0.75·i ≥ 1), torsion as shear.
-/// * B31.4 §402.3.3(a): |S_P + N/A ± S_B| ≤ 0.80·SMYS, S_P = ν·SH restrained or SH/2
-///   unrestrained, with SUS + OCC forces.
-/// * B31.8 restrained: SL = 0.3·SH − E·α·ΔT + N_SUS±OCC/A ± S_B(OPE ± OCC); |SL| ≤ 0.9·S·T
-///   (§833.3(b)) and the Tresca combination with torsion ≤ 1.0·S·T (§833.4(c)).
-/// * B31.8 unrestrained: |0.5·SH + N/A ± S_B| ≤ 0.75·S·T (§833.6(b), no occasional
-///   allowance), with SUS + OCC forces.
+/// B31.4 §401.3 and Table 403.3.1-1 use the applicable longitudinal limits of
+/// 0.90·SMYS (restrained) and 0.80·SMYS (unrestrained), plus §402.7 for restrained
+/// lines. B31.8 uses §§833.3 and 833.4(c) for restrained pipe and retains the
+/// §833.6(b) limit for unrestrained pipe as a screening criterion.
 ///
 /// The governing end and condition are chosen after applying the rule.
 pub fn check_pipeline_occasional(
@@ -553,13 +711,13 @@ pub fn check_pipeline_occasional(
     } else {
         net.conditions.clone()
     };
-    let nu = 0.3;
     cases
         .iter()
         .map(|case| {
             let mut best: HashMap<EdgeId, PipelineOccasionalEdge> = HashMap::new();
             let mut lifted: Vec<NodeId> = Vec::new();
             let mut warnings: Vec<String> = Vec::new();
+            let mut complete = true;
             for cond in &conditions {
                 let sol = occasional_solutions(net, cond, case, opts)?;
                 for w in &sol.warnings {
@@ -586,80 +744,69 @@ pub fn check_pipeline_occasional(
                         .get(&meta.material_key)
                         .ok_or_else(|| format!("Missing material '{}'", meta.material_key))?;
                     let smys = pipeline.smys_mpa.unwrap_or(mat.sy_mpa);
-                    let od = meta.dims.od_m;
-                    let t = meta.dims.wall_m - opts.corrosion_allowance_m.max(0.0);
-                    if !(t > 1e-6 && 2.0 * t < od) {
-                        return Err(format!("Edge {}: corrosion allowance exceeds the wall", meta.edge_id));
-                    }
-                    let hoop = meta.pressure_pa.max(0.0) * 1e-6 * od / (2.0 * t);
+                    let section = PipeSection::new(meta, opts, pipeline.code)?;
+                    let hoop = section.hoop;
+                    complete &= verify_pressure_scope(meta, pipeline.code, &section, &mut warnings);
                     let st = smys
                         * match pipeline.code {
                             PipelineCode::B31_4 => 1.0,
                             PipelineCode::B31_8 { .. } => temperature_derating_factor(meta.temperature_c),
                         };
-                    let id = od - 2.0 * t;
-                    let area = 0.25 * PI * (od * od - id * id);
-                    let z = (PI / 32.0) * (od.powi(4) - id.powi(4)) / od;
-                    let thermal = mat.e_ambient()
-                        * mat.equivalent_alpha(net.install_temperature_c, meta.temperature_c)
-                        * (meta.temperature_c - net.install_temperature_c);
+                    let thermal = thermal_stress(mat, net.install_temperature_c, meta.temperature_c);
                     for em in sol.compiled.elements.iter().filter(|em| em.edge_id == meta.edge_id) {
                         let id_e = em.solver_element_id;
                         let (Some(fs), Some(fo), Some(fc)) = (sus.get(&id_e), ope.get(&id_e), occ.get(&id_e)) else {
                             continue;
                         };
-                        let sif = [em.i_in_start.max(em.i_out_start), em.i_in_end.max(em.i_out_end)];
                         for end in 0..2 {
-                            let i_sus = (0.75 * sif[end]).max(1.0);
+                            let factors = BendingFactors::at_end(em, end);
                             let c = fc[end];
-                            // kN / m² / 1000 = MPa.
-                            let s_occ = (c.n.abs() / area + i_sus * c.m[0].hypot(c.m[1]) / z) / 1000.0;
+                            let bending = |forces| {
+                                factors.longitudinal_bending(forces, pipeline.code, pipeline.restraint) / (1000.0 * section.z)
+                            };
+                            let s_occ = c.n.abs() / (1000.0 * section.area) + bending(c);
                             for sign in [1.0, -1.0] {
                                 let sus_occ = fs[end].plus(c, sign);
-                                let axial = sus_occ.n / area / 1000.0;
-                                let checks = match (pipeline.code, pipeline.restraint) {
-                                    (PipelineCode::B31_4, restraint) => {
-                                        let sp = match restraint {
-                                            AxialRestraint::Restrained => nu * hoop,
-                                            AxialRestraint::Unrestrained => 0.5 * hoop,
+                                let axial = sus_occ.n / (1000.0 * section.area);
+                                let checks = match pipeline.restraint {
+                                    AxialRestraint::Unrestrained => {
+                                        let sl = 0.5 * hoop + axial + bending(sus_occ);
+                                        let (clause, limit) = match pipeline.code {
+                                            PipelineCode::B31_4 => ("B31.4 §402.6.2, Table 403.3.1-1: ≤ 0.80·SMYS", 0.80),
+                                            PipelineCode::B31_8 { .. } => (B31_8_UNRESTRAINED, 0.75),
                                         };
-                                        let sb = i_sus * sus_occ.m[0].hypot(sus_occ.m[1]) / z / 1000.0;
-                                        let sl = (sp + axial + sb).abs().max((sp + axial - sb).abs());
-                                        vec![check(
-                                            "Longitudinal stress with occasional loads",
-                                            "B31.4 §402.3.3(a): pressure + live + dead + occasional ≤ 0.80·SMYS",
-                                            sl,
-                                            0.80 * smys,
-                                        )]
+                                        vec![check("Longitudinal stress with occasional loads", clause, sl, limit * st)]
                                     }
-                                    (PipelineCode::B31_8 { .. }, AxialRestraint::Restrained) => {
+                                    AxialRestraint::Restrained => {
                                         let ope_occ = fo[end].plus(c, sign);
-                                        let sb = i_sus * ope_occ.m[0].hypot(ope_occ.m[1]) / z / 1000.0;
-                                        let tau = ope_occ.t.abs() / (2.0 * z) / 1000.0;
-                                        let base = 0.3 * hoop - thermal + axial;
+                                        let sb = bending(ope_occ);
+                                        let base = NU * hoop - thermal + axial;
                                         let sls = [base + sb, base - sb];
-                                        let sl_max = sls.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
-                                        let tresca =
-                                            sls.iter().fold(0.0_f64, |m, sl| m.max((hoop - sl).abs())).hypot(2.0 * tau);
-                                        vec![
-                                            check("Longitudinal stress |SL| with occasional loads", "B31.8 §833.3(b): ≤ 0.9·S·T", sl_max, 0.9 * st),
-                                            check(
-                                                "Combined biaxial stress with occasional loads",
-                                                "B31.8 §833.4(c): |SH − SL| ≤ 1.0·S·T for occasional short-duration loads",
-                                                tresca,
-                                                st,
-                                            ),
-                                        ]
-                                    }
-                                    (PipelineCode::B31_8 { .. }, AxialRestraint::Unrestrained) => {
-                                        let sb = i_sus * sus_occ.m[0].hypot(sus_occ.m[1]) / z / 1000.0;
-                                        let sp = 0.5 * hoop + axial;
-                                        vec![check(
-                                            "Longitudinal stress with occasional loads",
-                                            "B31.8 §833.6(b): SL ≤ 0.75·S·T",
-                                            (sp + sb).abs().max((sp - sb).abs()),
-                                            0.75 * st,
-                                        )]
+                                        let sl_max = base.abs() + sb;
+                                        match pipeline.code {
+                                            PipelineCode::B31_4 => {
+                                                let tau = ope_occ.t / (2000.0 * section.z);
+                                                let seq = ((hoop - base).abs() + sb).hypot(2.0 * tau);
+                                                vec![
+                                                    check("Longitudinal stress with occasional loads", B31_4_LONGITUDINAL, sl_max, 0.90 * st),
+                                                    check("Equivalent stress with occasional loads", B31_4_COMBINED, seq, 0.90 * st),
+                                                ]
+                                            }
+                                            PipelineCode::B31_8 { .. } => {
+                                                let mut checks = vec![check(
+                                                    "Longitudinal stress |SL| with occasional loads", B31_8_LONGITUDINAL, sl_max, 0.90 * st,
+                                                )];
+                                                if !factors.fitting {
+                                                    let seq = b31_8_combined(hoop, sls[0]).max(b31_8_combined(hoop, sls[1]));
+                                                    checks.push(check(
+                                                        "Combined biaxial stress with occasional loads",
+                                                        "B31.8 §833.4(c): ≤ 1.0·S·T for occasional short-duration loads",
+                                                        seq, st,
+                                                    ));
+                                                }
+                                                checks
+                                            }
+                                        }
                                     }
                                 };
                                 let ratio = checks.iter().map(|c| c.ratio).fold(0.0, f64::max);
@@ -686,19 +833,17 @@ pub fn check_pipeline_occasional(
             edges.sort_by_key(|e| e.edge_id);
             let mut notes = vec![
                 "Signed SUS (or OPE) and occasional section forces are combined at each element end, with the occasional load in both senses; the governing end and condition are taken after the code rule.".to_string(),
-                "Wind and earthquake need not act together (B31.4 §402.3.3(a)); run them as separate cases.".to_string(),
                 "Occasional loads are taken in both senses (wind and earthquake reverse; for a one-way thrust this is conservative).".to_string(),
                 "Linear supports: rests and guides are bilateral in the occasional solve; rests that would lift off are reported and the case is then not verified.".to_string(),
             ];
-            if matches!((pipeline.code, pipeline.restraint), (PipelineCode::B31_8 { .. }, AxialRestraint::Unrestrained)) {
-                notes.push("B31.8-2003 §833.6 has no occasional allowance; the 0.75·S·T limit is applied with the occasional stress included.".into());
-            }
-            if matches!((pipeline.code, pipeline.restraint), (PipelineCode::B31_8 { .. }, AxialRestraint::Restrained)) {
-                notes.push("Restrained B31.8: ST = E·α·(T1 − T2) is the closed form; SX is the sustained (plus occasional) FEA axial force; SB combines OPE and occasional moments.".into());
+            match (pipeline.code, pipeline.restraint) {
+                (PipelineCode::B31_4, _) => notes.push("Supply the credible operating and environmental load combinations required by B31.4 §401.3.".into()),
+                (PipelineCode::B31_8 { .. }, AxialRestraint::Unrestrained) => notes.push("The B31.8 §833.6(b) 0.75·S·T limit is used to screen unrestrained pipe with occasional stress included.".into()),
+                (PipelineCode::B31_8 { .. }, AxialRestraint::Restrained) => {}
             }
             lifted.sort_unstable();
-            let verified = lifted.is_empty();
-            if !verified {
+            let verified = complete && lifted.is_empty() && !edges.is_empty();
+            if !lifted.is_empty() {
                 warnings.push(format!(
                     "Rest(s) at node(s) {lifted:?} lift off under SUS ± OCC: the linear occasional solve holds them down, so this case is not verified."
                 ));
@@ -723,7 +868,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn temperature_derating_follows_table_841_116a() {
+    fn temperature_derating_follows_table_841_1_8_1() {
         assert_eq!(temperature_derating_factor(20.0), 1.0);
         assert_eq!(temperature_derating_factor(121.0), 1.0);
         // 300 °F = 148.89 °C, 400 °F = 204.44 °C.
@@ -734,7 +879,7 @@ mod tests {
     }
 
     #[test]
-    fn location_class_design_factors_follow_table_841_114a() {
+    fn location_class_design_factors_follow_table_841_1_6_1() {
         let f: Vec<f64> = [
             LocationClass::Class1Div1,
             LocationClass::Class1Div2,
@@ -750,9 +895,16 @@ mod tests {
 
     #[test]
     fn options_parse_from_json() {
-        let o: PipelineCheckOptions =
-            serde_json::from_str(r#"{"code":"B31.8","locationClass":"class3","restraint":"restrained"}"#).unwrap();
-        assert_eq!(o.code, PipelineCode::B31_8 { location_class: LocationClass::Class3 });
+        let o: PipelineCheckOptions = serde_json::from_str(
+            r#"{"code":"B31.8","locationClass":"class3","restraint":"restrained"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            o.code,
+            PipelineCode::B31_8 {
+                location_class: LocationClass::Class3
+            }
+        );
         assert_eq!(o.restraint, AxialRestraint::Restrained);
         assert_eq!(o.weld_joint_factor, 1.0);
         let o: PipelineCheckOptions = serde_json::from_str(r#"{"code":"B31.4"}"#).unwrap();
