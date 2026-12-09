@@ -22,7 +22,8 @@ use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
 use crate::{
-    EdgeStressResult, StressCertificate, StressOptions, StressResult, SupportReactionResult,
+    ConditionReactions, EdgeStressResult, ExpansionRange, StressCertificate, StressOptions,
+    StressResult, SupportReactionResult,
 };
 
 pub(crate) fn solve_and_check_condition(
@@ -30,6 +31,32 @@ pub(crate) fn solve_and_check_condition(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<StressResult, String> {
+    solve_condition(net, cond, opts).map(|(res, _)| res)
+}
+
+/// One solved pair of sustained and operating cases of a condition, with the certified member
+/// force bounds (already widened for force recovery) when the solve was certified.
+pub(crate) struct SolvedCases {
+    pub sus: AnalysisResults3D,
+    pub ope: AnalysisResults3D,
+    pub bounds: Option<ForceBounds>,
+}
+
+/// What a condition's check was computed from, kept so that displacement stress ranges between
+/// two operating conditions can be evaluated on the same members.
+pub(crate) struct ConditionSolution {
+    pub cond: OperatingCondition,
+    pub compiled: CompiledModel,
+    /// One entry, or two under the friction envelope: (with friction, frictionless).
+    pub cases: Vec<SolvedCases>,
+}
+
+/// Solves and checks one operating condition, returning the check and the solution it used.
+pub(crate) fn solve_condition(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+) -> Result<(StressResult, ConditionSolution), String> {
     let compiled = compile_network(net, cond, opts)?;
 
     let has_friction = compiled.use_nonlinear_contact
@@ -47,6 +74,7 @@ pub(crate) fn solve_and_check_condition(
             &mut fric_warnings,
             opts.certify_linear,
         )?;
+        let bounds_f = bounds_f.map(|b| widen_for_recovery(&b, &compiled, &sus_f, &ope_f));
         let res_fric = evaluate_compiled_results(
             net,
             cond,
@@ -79,6 +107,7 @@ pub(crate) fn solve_and_check_condition(
             &mut zero_warnings,
             opts.certify_linear,
         )?;
+        let bounds_z = bounds_z.map(|b| widen_for_recovery(&b, &compiled, &sus_z, &ope_z));
         let res_zero = evaluate_compiled_results(
             net,
             cond,
@@ -92,7 +121,12 @@ pub(crate) fn solve_and_check_condition(
             bounds_z.as_ref(),
         )?;
 
-        return Ok(envelope_stress_results(res_fric, res_zero));
+        let res = envelope_stress_results(res_fric, res_zero);
+        let cases = vec![
+            SolvedCases { sus: sus_f, ope: ope_f, bounds: bounds_f },
+            SolvedCases { sus: sus_z, ope: ope_z, bounds: bounds_z },
+        ];
+        return Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }));
     }
 
     let mut warnings = compiled.warnings.clone();
@@ -107,8 +141,9 @@ pub(crate) fn solve_and_check_condition(
     } else {
         solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
     };
+    let bounds = bounds.map(|b| widen_for_recovery(&b, &compiled, &sus_results, &ope_results));
 
-    evaluate_compiled_results(
+    let res = evaluate_compiled_results(
         net,
         cond,
         opts,
@@ -119,7 +154,77 @@ pub(crate) fn solve_and_check_condition(
         certificate,
         warnings,
         bounds.as_ref(),
-    )
+    )?;
+    let cases = vec![SolvedCases { sus: sus_results, ope: ope_results, bounds }];
+    Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }))
+}
+
+/// Section properties of one edge for the ASME B31.3 stress formulas: nominal for the
+/// displacement range S_E, corroded for the sustained S_L, plus the pressure end thrust.
+struct EdgeSection {
+    a_nom: f64,
+    z_nom: f64,
+    a_corr: f64,
+    z_corr: f64,
+    /// Pressure axial end thrust P·A_bore, kN.
+    thrust_kn: f64,
+}
+
+impl EdgeSection {
+    /// Sustained longitudinal stress S_L (MPa) from member end forces (kN, kN·m). Grows with
+    /// each force magnitude, so magnitudes widened by a bound give an upper bound.
+    fn sustained(&self, n: f64, mt: f64, my: f64, mz: f64, i_sus: f64, i_t_sus: f64) -> f64 {
+        let s_a = (n.abs() + self.thrust_kn) / self.a_corr / 1000.0;
+        let s_b = (i_sus * my.hypot(mz)) / self.z_corr / 1000.0;
+        let s_t = (i_t_sus * mt.abs()) / (2.0 * self.z_corr) / 1000.0;
+        (s_a + s_b).hypot(2.0 * s_t)
+    }
+
+    /// Displacement stress range S_E (MPa) from the range of member end forces.
+    fn expansion(&self, dn: f64, dmt: f64, dmy: f64, dmz: f64, i_max: f64, i_t: f64) -> f64 {
+        let s_a = dn.abs() / self.a_nom / 1000.0;
+        let s_b = (i_max * dmy.hypot(dmz)) / self.z_nom / 1000.0;
+        let s_t = (i_t * dmt.abs()) / (2.0 * self.z_nom) / 1000.0;
+        (s_a + s_b).hypot(2.0 * s_t)
+    }
+}
+
+fn edge_section(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    edge_meta: &crate::compiler::CompiledEdgeMeta,
+) -> Result<EdgeSection, String> {
+    let od = edge_meta.dims.od_m;
+    let t_nom = edge_meta.dims.wall_m;
+    // Heavy cast/forged pump casings rigidized in FEA are governed by API 610 nozzle
+    // loads rather than thin-walled Schedule pipe bending stress; scale casing section
+    // area/modulus consistently with its rigidized stiffness while keeping Valve & Pipe
+    // edges on their exact nominal pipe sections.
+    let is_rigid_pump = opts.rigidize_valves_and_pumps
+        && net
+            .edge(edge_meta.edge_id)
+            .is_some_and(|e| matches!(e.kind, EdgeKind::Pump { .. }));
+    let casing_factor = if is_rigid_pump {
+        RIGID_STIFFNESS_FACTOR
+    } else {
+        1.0
+    };
+    let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
+    if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
+        return Err(format!(
+            "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
+            edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
+        ));
+    }
+    let id_corr = od - 2.0 * t_corr;
+    let a_bore_corr = 0.25 * PI * id_corr * id_corr;
+    Ok(EdgeSection {
+        a_nom: edge_meta.dims.area_metal_m2 * casing_factor,
+        z_nom: edge_meta.dims.section_modulus_m3 * casing_factor,
+        a_corr: 0.25 * PI * (od * od - id_corr * id_corr) * casing_factor,
+        z_corr: (PI / 32.0) * (od.powi(4) - id_corr.powi(4)) / od * casing_factor,
+        thrust_kn: (edge_meta.pressure_pa.max(0.0) * 1e-3) * a_bore_corr,
+    })
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -133,10 +238,9 @@ fn evaluate_compiled_results(
     converged: bool,
     mut certificate: StressCertificate,
     mut warnings: Vec<String>,
+    // Already widened for force recovery (`widen_for_recovery`).
     bounds: Option<&ForceBounds>,
 ) -> Result<StressResult, String> {
-    let widened = bounds.map(|b| widen_for_recovery(b, compiled, sus_results, ope_results));
-    let bounds = widened.as_ref();
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
         .iter()
@@ -194,35 +298,9 @@ fn evaluate_compiled_results(
             }
         };
 
+        let sec = edge_section(net, opts, edge_meta)?;
         let od = edge_meta.dims.od_m;
         let t_nom = edge_meta.dims.wall_m;
-        // Heavy cast/forged pump casings rigidized in FEA are governed by API 610 nozzle
-        // loads rather than thin-walled Schedule pipe bending stress; scale casing section
-        // area/modulus consistently with its rigidized stiffness while keeping Valve & Pipe
-        // edges on their exact nominal pipe sections.
-        let is_rigid_pump = opts.rigidize_valves_and_pumps
-            && net
-                .edge(edge_meta.edge_id)
-                .is_some_and(|e| matches!(e.kind, EdgeKind::Pump { .. }));
-        let casing_factor = if is_rigid_pump {
-            RIGID_STIFFNESS_FACTOR
-        } else {
-            1.0
-        };
-        let a_nom = edge_meta.dims.area_metal_m2 * casing_factor;
-        let z_nom = edge_meta.dims.section_modulus_m3 * casing_factor;
-
-        let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
-        if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
-            return Err(format!(
-                "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
-                edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
-            ));
-        }
-        let id_corr = od - 2.0 * t_corr;
-        let a_corr = 0.25 * PI * (od * od - id_corr * id_corr) * casing_factor;
-        let a_bore_corr = 0.25 * PI * id_corr * id_corr;
-        let z_corr = (PI / 32.0) * (od.powi(4) - id_corr.powi(4)) / od * casing_factor;
 
         let t_req = pressure_design_thickness_m(
             edge_meta.pressure_pa,
@@ -235,9 +313,6 @@ fn evaluate_compiled_results(
             opts.mill_tolerance,
         );
         let pressure_thickness_ok = t_nom >= t_req;
-
-        // Pressure axial end thrust P * A_bore in kN.
-        let thrust_kn = (edge_meta.pressure_pa.max(0.0) * 1e-3) * a_bore_corr;
 
         let mut best_sl = 0.0_f64;
         let mut best_sl_ratio = 0.0_f64;
@@ -287,10 +362,7 @@ fn evaluate_compiled_results(
                 let i_t_sus = (0.75 * i_t_e).max(1.0);
 
                 // Sustained longitudinal stress SL (ASME B31.3 para. 302.3.5 / 320.2).
-                let s_a_sus = (n_s.abs() + thrust_kn) / a_corr / 1000.0;
-                let s_b_sus = (i_sus * my_s.hypot(mz_s)) / z_corr / 1000.0;
-                let s_t_sus = (i_t_sus * mt_s.abs()) / (2.0 * z_corr) / 1000.0;
-                let sl = (s_a_sus + s_b_sus).hypot(2.0 * s_t_sus);
+                let sl = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);
                 let sl_r = if sh > 0.0 { sl / sh } else { f64::INFINITY };
 
                 // Expansion stress range SE from (OPE - SUS) using nominal section & B31J SIFs.
@@ -299,11 +371,7 @@ fn evaluate_compiled_results(
                 let dmt = mt_o - mt_s;
                 let dmy = my_o - my_s;
                 let dmz = mz_o - mz_s;
-
-                let s_a_exp = dn.abs() / a_nom / 1000.0;
-                let s_b_exp = (i_max * dmy.hypot(dmz)) / z_nom / 1000.0;
-                let s_t_exp = (i_t_e * dmt.abs()) / (2.0 * z_nom) / 1000.0;
-                let se = (s_a_exp + s_b_exp).hypot(2.0 * s_t_exp);
+                let se = sec.expansion(dn, dmt, dmy, dmz, i_max, i_t_e);
 
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
                 let sa = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl).max(0.0));
@@ -314,14 +382,16 @@ fn evaluate_compiled_results(
                 // bounds the ratio at the exact solution from above.
                 if let (Some(ub), Some((bs, bo))) = (ratio_upper_bound.as_mut(), element_bounds) {
                     let w = |v: f64, b: f64| v.abs() + b;
-                    let s_a = (w(n_s, bs.n) + thrust_kn) / a_corr / 1000.0;
-                    let s_b = (i_sus * w(my_s, bs.my).hypot(w(mz_s, bs.mz))) / z_corr / 1000.0;
-                    let s_t = (i_t_sus * w(mt_s, bs.t)) / (2.0 * z_corr) / 1000.0;
-                    let sl_ub = (s_a + s_b).hypot(2.0 * s_t) * (1.0 + FORMULA_ROUNDING);
-                    let e_a = w(dn, bs.n + bo.n) / a_nom / 1000.0;
-                    let e_b = (i_max * w(dmy, bs.my + bo.my).hypot(w(dmz, bs.mz + bo.mz))) / z_nom / 1000.0;
-                    let e_t = (i_t_e * w(dmt, bs.t + bo.t)) / (2.0 * z_nom) / 1000.0;
-                    let se_ub = (e_a + e_b).hypot(2.0 * e_t) * (1.0 + FORMULA_ROUNDING);
+                    let sl_ub = sec.sustained(w(n_s, bs.n), w(mt_s, bs.t), w(my_s, bs.my), w(mz_s, bs.mz), i_sus, i_t_sus)
+                        * (1.0 + FORMULA_ROUNDING);
+                    let se_ub = sec.expansion(
+                        w(dn, bs.n + bo.n),
+                        w(dmt, bs.t + bo.t),
+                        w(dmy, bs.my + bo.my),
+                        w(dmz, bs.mz + bo.mz),
+                        i_max,
+                        i_t_e,
+                    ) * (1.0 + FORMULA_ROUNDING);
                     let sa_lb = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl_ub).max(0.0))
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
@@ -360,6 +430,7 @@ fn evaluate_compiled_results(
             governing_ratio,
             temperature_within_limits,
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
+            se_range: None,
         });
     }
     if bounds.is_some() {
@@ -488,6 +559,8 @@ fn evaluate_compiled_results(
         detected_tees: compiled.detected_tees,
         friction_enveloped: false,
         pipeline,
+        governing_condition_id: None,
+        condition_reactions: Vec::new(),
     })
 }
 
@@ -750,6 +823,296 @@ fn attached_pipe_dn(net: &PipingNetwork, node_id: NodeId, pump_edge: EdgeId) -> 
     sizes.all(|d| d == first).then_some(first)
 }
 
+/// Displacement stress range of one edge between two operating conditions.
+struct OperatingRangeEdge {
+    se_mpa: f64,
+    sa_mpa: f64,
+    se_ratio: f64,
+    ratio_upper_bound: Option<f64>,
+}
+
+/// ASME B31.3 displacement stress range S_E of every edge between operating conditions `a`
+/// and `b`: the range of the displacement member forces `(OPE_a − SUS_a) − (OPE_b − SUS_b)`
+/// (the sustained part, which pressure changes between conditions, is taken out of each side,
+/// as for the range against the installed state). Under the friction envelope the ranges are
+/// taken case by case (with friction against with friction, frictionless against frictionless).
+///
+/// The allowable S_A of the range takes, conservatively: f from the larger cycle count of the
+/// two (the equivalent-cycle combination of §302.3.5(d) is not implemented), S_c at the lower
+/// and S_h at the higher of the two metal temperatures, and S_L as the larger of the two
+/// conditions' sustained stresses at that point.
+///
+/// Returns `None` when the two compiled meshes do not have the same members.
+fn operating_range(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    a: &ConditionSolution,
+    b: &ConditionSolution,
+) -> Result<Option<HashMap<EdgeId, OperatingRangeEdge>>, String> {
+    let members = |c: &CompiledModel| -> Vec<(usize, EdgeId)> {
+        let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
+        m.sort_unstable();
+        m
+    };
+    if members(&a.compiled) != members(&b.compiled) {
+        return Ok(None);
+    }
+    let b_edges: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
+        b.compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
+    let b_elems: HashMap<usize, &CompiledElementMeta> =
+        b.compiled.elements.iter().map(|e| (e.solver_element_id, e)).collect();
+    let forces = |r: &AnalysisResults3D| -> HashMap<usize, ElementForces3D> {
+        r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
+    };
+    let cases: Vec<_> = a
+        .cases
+        .iter()
+        .zip(&b.cases)
+        .map(|(ca, cb)| {
+            (
+                [forces(&ca.sus), forces(&ca.ope), forces(&cb.sus), forces(&cb.ope)],
+                ca.bounds.as_ref().zip(cb.bounds.as_ref()),
+            )
+        })
+        .collect();
+    let f_cycle = cycle_factor_f(a.cond.cycles.max(b.cond.cycles));
+
+    let mut out = HashMap::with_capacity(a.compiled.edges.len());
+    for meta_a in &a.compiled.edges {
+        let Some(meta_b) = b_edges.get(&meta_a.edge_id) else {
+            return Ok(None);
+        };
+        let mat = net
+            .materials
+            .get(&meta_a.material_key)
+            .ok_or_else(|| format!("Missing material '{}'", meta_a.material_key))?;
+        let t_lo = meta_a.temperature_c.min(meta_b.temperature_c);
+        let t_hi = meta_a.temperature_c.max(meta_b.temperature_c);
+        let sc = mat.allowable_mpa(t_lo);
+        let sh = mat.allowable_mpa(t_hi);
+        let sec_a = edge_section(net, opts, meta_a)?;
+        let sec_b = edge_section(net, opts, meta_b)?;
+
+        let mut best = OperatingRangeEdge {
+            se_mpa: 0.0,
+            sa_mpa: f_cycle * (1.25 * sc + 0.25 * sh + sh),
+            se_ratio: 0.0,
+            ratio_upper_bound: cases.first().and_then(|c| c.1).map(|_| 0.0),
+        };
+        for em_a in a.compiled.elements.iter().filter(|e| e.edge_id == meta_a.edge_id) {
+            let id = em_a.solver_element_id;
+            let Some(em_b) = b_elems.get(&id) else {
+                return Ok(None);
+            };
+            for ([sus_a, ope_a, sus_b, ope_b], bounds) in &cases {
+                let (Some(fsa), Some(foa), Some(fsb), Some(fob)) =
+                    (sus_a.get(&id), ope_a.get(&id), sus_b.get(&id), ope_b.get(&id))
+                else {
+                    continue;
+                };
+                let element_bounds = bounds.and_then(|(ba, bb)| {
+                    Some([ba.sus.get(&id)?, ba.ope.get(&id)?, bb.sus.get(&id)?, bb.ope.get(&id)?])
+                });
+                if element_bounds.is_none() {
+                    best.ratio_upper_bound = None;
+                }
+                let end = |f: &ElementForces3D, start: bool| {
+                    if start {
+                        [f.n_start, f.mx_start, f.my_start, f.mz_start]
+                    } else {
+                        [f.n_end, f.mx_end, f.my_end, f.mz_end]
+                    }
+                };
+                for start in [true, false] {
+                    let (i_in, i_out, i_t) = if start {
+                        (
+                            em_a.i_in_start.max(em_b.i_in_start),
+                            em_a.i_out_start.max(em_b.i_out_start),
+                            em_a.i_t_start.max(em_b.i_t_start),
+                        )
+                    } else {
+                        (
+                            em_a.i_in_end.max(em_b.i_in_end),
+                            em_a.i_out_end.max(em_b.i_out_end),
+                            em_a.i_t_end.max(em_b.i_t_end),
+                        )
+                    };
+                    let i_max = i_in.max(i_out);
+                    let i_sus = (0.75 * i_max).max(1.0);
+                    let i_t_sus = (0.75 * i_t).max(1.0);
+                    let [sa_, oa, sb, ob] = [end(fsa, start), end(foa, start), end(fsb, start), end(fob, start)];
+                    let sl = sec_a
+                        .sustained(sa_[0], sa_[1], sa_[2], sa_[3], i_sus, i_t_sus)
+                        .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus));
+                    let d: [f64; 4] = std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]));
+                    let se = sec_a.expansion(d[0], d[1], d[2], d[3], i_max, i_t);
+                    let sa = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl).max(0.0));
+                    let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
+
+                    if let (Some(ub), Some([bsa, boa, bsb, bob])) =
+                        (best.ratio_upper_bound.as_mut(), element_bounds)
+                    {
+                        let w = |v: f64, b: f64| v.abs() + b;
+                        let sl_ub = sec_a
+                            .sustained(w(sa_[0], bsa.n), w(sa_[1], bsa.t), w(sa_[2], bsa.my), w(sa_[3], bsa.mz), i_sus, i_t_sus)
+                            .max(sec_b.sustained(w(sb[0], bsb.n), w(sb[1], bsb.t), w(sb[2], bsb.my), w(sb[3], bsb.mz), i_sus, i_t_sus))
+                            * (1.0 + FORMULA_ROUNDING);
+                        let se_ub = sec_a.expansion(
+                            w(d[0], bsa.n + boa.n + bsb.n + bob.n),
+                            w(d[1], bsa.t + boa.t + bsb.t + bob.t),
+                            w(d[2], bsa.my + boa.my + bsb.my + bob.my),
+                            w(d[3], bsa.mz + boa.mz + bsb.mz + bob.mz),
+                            i_max,
+                            i_t,
+                        ) * (1.0 + FORMULA_ROUNDING);
+                        let sa_lb = f_cycle * (1.25 * sc + 0.25 * sh + (sh - sl_ub).max(0.0))
+                            * (1.0 - FORMULA_ROUNDING);
+                        *ub = ub.max(if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY });
+                    }
+
+                    if se_r >= best.se_ratio {
+                        best.se_mpa = se;
+                        best.sa_mpa = sa;
+                        best.se_ratio = se_r;
+                    }
+                }
+            }
+        }
+        out.insert(meta_a.edge_id, best);
+    }
+    Ok(Some(out))
+}
+
+/// Envelopes the checks of several operating conditions into one result, starting from the
+/// governing condition `governing` (whose reactions, pump checks and certificate it keeps):
+/// per edge, the largest S_L of any condition and the largest displacement stress range S_E,
+/// either a condition against the installed state or two conditions against each other
+/// (`operating_range`), naming in `se_range` the pair that governs. The reactions of every
+/// condition are kept in `condition_reactions`.
+pub(crate) fn envelope_conditions(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    runs: &[(StressResult, ConditionSolution)],
+    governing: usize,
+) -> Result<StressResult, String> {
+    let mut out = runs[governing].0.clone();
+    let mut warnings = out.warnings.clone();
+    for (res, _) in runs {
+        for w in &res.warnings {
+            if !warnings.contains(w) {
+                warnings.push(w.clone());
+            }
+        }
+    }
+
+    // Every range: (from, to, per-edge results) with `from == None` the installed state.
+    let mut ranges: Vec<(Option<&str>, &str, HashMap<EdgeId, OperatingRangeEdge>)> = Vec::new();
+    for (res, sol) in runs {
+        let per_edge = res
+            .edges
+            .iter()
+            .map(|e| {
+                (
+                    e.edge_id,
+                    OperatingRangeEdge {
+                        se_mpa: e.se_mpa,
+                        sa_mpa: e.sa_mpa,
+                        se_ratio: e.se_ratio,
+                        ratio_upper_bound: e.governing_ratio_upper_bound,
+                    },
+                )
+            })
+            .collect();
+        ranges.push((None, sol.cond.id.as_str(), per_edge));
+    }
+    for i in 0..runs.len() {
+        for j in i + 1..runs.len() {
+            let (a, b) = (&runs[i].1, &runs[j].1);
+            match operating_range(net, opts, a, b)? {
+                Some(per_edge) => ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge)),
+                None => warnings.push(format!(
+                    "Conditions '{}' and '{}' compile to different structural models; the displacement stress range between them was not evaluated.",
+                    a.cond.id, b.cond.id
+                )),
+            }
+        }
+    }
+
+    let mut max_sl_ratio = 0.0_f64;
+    let mut max_se_ratio = 0.0_f64;
+    for edge in &mut out.edges {
+        let id = edge.edge_id;
+        // An upper bound on the enveloped ratio needs one on every candidate.
+        let mut ub = edge.governing_ratio_upper_bound;
+        for (res, _) in runs {
+            let Some(e) = res.edges.iter().find(|e| e.edge_id == id) else {
+                continue;
+            };
+            if e.sl_ratio > edge.sl_ratio {
+                edge.sl_mpa = e.sl_mpa;
+                edge.sh_mpa = e.sh_mpa;
+                edge.sl_ratio = e.sl_ratio;
+            }
+            edge.pressure_thickness_ok &= e.pressure_thickness_ok;
+            edge.temperature_within_limits &= e.temperature_within_limits;
+            edge.flexibility_factor_k = edge.flexibility_factor_k.max(e.flexibility_factor_k);
+            edge.sif_in_plane = edge.sif_in_plane.max(e.sif_in_plane);
+            edge.sif_out_plane = edge.sif_out_plane.max(e.sif_out_plane);
+            ub = ub.zip(e.governing_ratio_upper_bound).map(|(x, y)| x.max(y));
+        }
+        let mut best: Option<(&OperatingRangeEdge, Option<&str>, &str)> = None;
+        for (from, to, per_edge) in &ranges {
+            let Some(r) = per_edge.get(&id) else {
+                ub = None;
+                continue;
+            };
+            ub = ub.zip(r.ratio_upper_bound).map(|(x, y)| x.max(y));
+            if best.is_none_or(|(b, _, _)| r.se_ratio > b.se_ratio) {
+                best = Some((r, *from, *to));
+            }
+        }
+        if let Some((r, from, to)) = best {
+            edge.se_mpa = r.se_mpa;
+            edge.sa_mpa = r.sa_mpa;
+            edge.se_ratio = r.se_ratio;
+            edge.se_range = Some(ExpansionRange {
+                from_condition: from.map(str::to_owned),
+                to_condition: to.to_owned(),
+            });
+        }
+        edge.governing_ratio = edge.sl_ratio.max(edge.se_ratio);
+        edge.governing_ratio_upper_bound = ub.map(|u| u.max(edge.governing_ratio));
+        max_sl_ratio = max_sl_ratio.max(edge.sl_ratio);
+        max_se_ratio = max_se_ratio.max(edge.se_ratio);
+    }
+
+    out.converged = runs.iter().all(|(r, _)| r.converged);
+    out.max_sl_ratio = max_sl_ratio;
+    out.max_se_ratio = max_se_ratio;
+    out.max_ratio = max_sl_ratio.max(max_se_ratio);
+    out.max_displacement_m = runs.iter().map(|(r, _)| r.max_displacement_m).fold(0.0, f64::max);
+    out.passed = out.passed
+        && runs.iter().all(|(r, _)| r.passed)
+        && out.converged
+        && out.max_ratio <= 1.0
+        && out.edges.iter().all(|e| e.pressure_thickness_ok && e.temperature_within_limits);
+    out.certificate.max_ratio_upper_bound = out
+        .edges
+        .iter()
+        .map(|e| e.governing_ratio_upper_bound)
+        .try_fold(0.0_f64, |acc, ub| ub.map(|u| acc.max(u)));
+    out.warnings = warnings;
+    out.governing_condition_id = Some(runs[governing].1.cond.id.clone());
+    out.condition_reactions = runs
+        .iter()
+        .map(|(r, sol)| ConditionReactions {
+            condition_id: sol.cond.id.clone(),
+            reactions: r.reactions.clone(),
+        })
+        .collect();
+    Ok(out)
+}
+
 fn envelope_component(a: f64, b: f64) -> f64 {
     if b.abs() > a.abs() { b } else { a }
 }
@@ -827,6 +1190,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     .governing_ratio_upper_bound
                     .zip(eb.governing_ratio_upper_bound)
                     .map(|(x, y)| x.max(y)),
+
+                se_range: None,
             }
         } else {
             ea.clone()
@@ -930,6 +1295,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         detected_tees: a.detected_tees.max(b.detected_tees),
         friction_enveloped: true,
         pipeline: envelope_pipeline(a.pipeline, b.pipeline),
+        governing_condition_id: None,
+        condition_reactions: Vec::new(),
     }
 }
 
@@ -1005,7 +1372,7 @@ type LinearCases = (
 );
 
 /// Certified bounds on |force(u*) - force(u~)| of every member, per load case, by element id.
-struct ForceBounds {
+pub(crate) struct ForceBounds {
     sus: HashMap<usize, ForceBound3D>,
     ope: HashMap<usize, ForceBound3D>,
 }

@@ -119,6 +119,29 @@ pub struct EdgeStressResult {
     /// Certified upper bound on `governing_ratio` (see [`StressCertificate::max_ratio_upper_bound`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub governing_ratio_upper_bound: Option<f64>,
+    /// With several operating conditions: the two states whose difference gives `se_mpa`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_range: Option<ExpansionRange>,
+}
+
+/// The two states between which a displacement stress range S_E is taken: an operating
+/// condition against the installed state, or two operating conditions against each other.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExpansionRange {
+    /// Operating condition id at one end of the range; `None` is the installed state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_condition: Option<String>,
+    /// Operating condition id at the other end.
+    pub to_condition: String,
+}
+
+/// Support reactions computed for one operating condition.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditionReactions {
+    pub condition_id: String,
+    pub reactions: Vec<SupportReactionResult>,
 }
 
 fn default_true() -> bool {
@@ -190,6 +213,14 @@ pub struct StressResult {
     /// It does not change `passed`, which stays the B31.3 verdict.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<pipeline_codes::PipelineCodeResult>,
+    /// With several operating conditions: the condition whose solve `reactions`,
+    /// `pump_checks` and `certificate` come from (the failing one, else the highest ratio).
+    /// `edges` and the ratios are enveloped over every condition and every range between them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub governing_condition_id: Option<String>,
+    /// With several operating conditions: the support reactions of each one, in input order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub condition_reactions: Vec<ConditionReactions>,
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
@@ -218,12 +249,17 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     // Evaluate all operating conditions and return the governing condition (highest stress ratio).
     // The pipeline code check is enveloped edge by edge over every condition instead.
     // So are the API 610 nozzle checks, pump by pump: a pump can be overloaded in a condition
-    // that does not govern the pipe stress.
-    let mut governing: Option<StressResult> = None;
+    // that does not govern the pipe stress. The B31.3 edge stresses are enveloped over every
+    // condition and every displacement range between two conditions (`check::envelope_conditions`).
+    let mut runs = Vec::with_capacity(net.conditions.len());
+    for cond in &net.conditions {
+        runs.push(check::solve_condition(net, cond, opts)?);
+    }
+    let mut governing_idx = 0;
     let mut pipeline: Option<pipeline_codes::PipelineCodeResult> = None;
     let mut pumps: Vec<api610::Api610PumpCheckResult> = Vec::new();
-    for cond in &net.conditions {
-        let mut res = check::solve_and_check_condition(net, cond, opts)?;
+    for idx in 0..runs.len() {
+        let res = &mut runs[idx].0;
         pipeline = check::envelope_pipeline(pipeline, res.pipeline.take());
         for check in &res.pump_checks {
             let key = |c: &api610::Api610PumpCheckResult| (c.edge_id, c.label.clone());
@@ -233,18 +269,12 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
                 None => pumps.push(check.clone()),
             }
         }
-        let replace = match &governing {
-            None => true,
-            Some(prev) => {
-                (!res.passed && prev.passed)
-                    || (res.passed == prev.passed && res.max_ratio > prev.max_ratio)
-            }
-        };
-        if replace {
-            governing = Some(res);
+        let (res, prev) = (&runs[idx].0, &runs[governing_idx].0);
+        if (!res.passed && prev.passed) || (res.passed == prev.passed && res.max_ratio > prev.max_ratio) {
+            governing_idx = idx;
         }
     }
-    let mut governing = governing.expect("conditions is non-empty");
+    let mut governing = check::envelope_conditions(net, opts, &runs, governing_idx)?;
     governing.pipeline = pipeline;
     for check in &pumps {
         if check.passed == Some(false) && check.condition_id != governing.pump_checks.iter().find(|p| p.edge_id == check.edge_id).and_then(|p| p.condition_id.clone()) {

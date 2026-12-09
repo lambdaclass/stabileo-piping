@@ -1,0 +1,164 @@
+//! Several operating conditions on one line: the displacement stress range between two
+//! operating states, against the closed form for a straight line held between two anchors,
+//! where S_E = Ea·|ε_i − ε_j| exactly.
+
+use std::collections::BTreeMap;
+
+use piping_ir::{
+    EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge,
+    PipingNetwork, PipingNode, SupportKind,
+};
+use piping_stress::{solve_stress, StressOptions};
+
+const INSTALL_C: f64 = 21.0;
+const HOT_C: f64 = 200.0;
+const COLD_C: f64 = -20.0;
+
+fn condition(id: &str, temperature_c: f64) -> OperatingCondition {
+    OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c,
+        pressure_pa: 1_000_000.0,
+        cycles: 7_000,
+    }
+}
+
+fn node(id: usize, x: f64, support: SupportKind) -> PipingNode {
+    PipingNode {
+        id,
+        name: None,
+        position: [x, 0.0, 0.0],
+        hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+        support,
+        imposed_displacement_m: None,
+        external_load_kn: None,
+    }
+}
+
+/// DN150 line between two anchors, 10 m, with a free node at mid-span.
+fn anchored_line(conditions: Vec<OperatingCondition>) -> PipingNetwork {
+    let mut materials = BTreeMap::new();
+    materials.insert("a106".into(), MaterialSpec::a106_gr_b());
+    let pipe = |id, from, to| PipingEdge {
+        id,
+        name: None,
+        from,
+        to,
+        kind: EdgeKind::Pipe {
+            dn: 150,
+            schedule: "40".into(),
+            roughness_m: 4.5e-5,
+            minor_loss_k: 0.0,
+            bend_radius_m: None,
+            insulation_thickness_m: 0.0,
+            insulation_density_kg_m3: 0.0,
+        },
+        material: "a106".into(),
+    };
+    PipingNetwork {
+        version: 1,
+        name: "two-conditions".into(),
+        install_temperature_c: INSTALL_C,
+        fluid: Fluid::water_20c(),
+        materials,
+        conditions,
+        nodes: vec![
+            node(1, 0.0, SupportKind::Anchor),
+            node(2, 5.0, SupportKind::Free),
+            node(3, 10.0, SupportKind::Anchor),
+        ],
+        edges: vec![pipe(1, 1, 2), pipe(2, 2, 3)],
+        obstacles: vec![],
+    }
+}
+
+/// With a hot and a cold operating condition the governing expansion range is the one between
+/// the two operating states, not either of them against the installed state.
+#[test]
+fn expansion_range_between_hot_and_cold_operating_conditions_governs() {
+    let mat = MaterialSpec::a106_gr_b();
+    let ea = mat.e_ambient();
+    let opts = StressOptions::default();
+
+    let hot_only = solve_stress(&anchored_line(vec![condition("HOT", HOT_C)]), &opts).unwrap();
+    let se_hot = hot_only.edges[0].se_mpa;
+    let expected_hot = ea * mat.thermal_strain(INSTALL_C, HOT_C);
+    assert!((se_hot - expected_hot).abs() < 1e-5 * expected_hot, "{se_hot} vs {expected_hot}");
+
+    let both = anchored_line(vec![condition("HOT", HOT_C), condition("COLD", COLD_C)]);
+    let res = solve_stress(&both, &opts).unwrap();
+    let expected_range = ea * mat.thermal_strain(COLD_C, HOT_C);
+    assert!(expected_range > 1.2 * expected_hot);
+    for e in &res.edges {
+        assert!(
+            (e.se_mpa - expected_range).abs() < 1e-5 * expected_range,
+            "edge {}: S_E {:.2} MPa, expected the HOT–COLD range {:.2} MPa (HOT vs installed alone is {:.2})",
+            e.edge_id,
+            e.se_mpa,
+            expected_range,
+            expected_hot
+        );
+    }
+    assert!(res.max_se_ratio > hot_only.max_se_ratio * 1.2);
+    for e in &res.edges {
+        let range = e.se_range.as_ref().expect("the governing range is named");
+        assert_eq!(range.from_condition.as_deref(), Some("HOT"));
+        assert_eq!(range.to_condition, "COLD");
+    }
+    // The certified bound covers the enveloped ratio, ranges between conditions included.
+    let ub = res.certificate.max_ratio_upper_bound.expect("certified linear solves");
+    assert!(ub >= res.max_ratio, "{ub} < {}", res.max_ratio);
+
+    // A single condition reports no range and no per-condition reactions, as before.
+    assert!(hot_only.edges.iter().all(|e| e.se_range.is_none()));
+    assert!(hot_only.condition_reactions.is_empty());
+}
+
+/// The reactions of a condition that does not govern the stress are kept: the anchors push
+/// the line one way when hot and the other way when cold.
+#[test]
+fn reactions_of_every_condition_are_kept() {
+    let opts = StressOptions::default();
+    let both = anchored_line(vec![condition("HOT", HOT_C), condition("COLD", COLD_C)]);
+    let res = solve_stress(&both, &opts).unwrap();
+    assert_eq!(res.governing_condition_id.as_deref(), Some("HOT"));
+    let ids: Vec<_> = res.condition_reactions.iter().map(|c| c.condition_id.as_str()).collect();
+    assert_eq!(ids, ["HOT", "COLD"]);
+
+    for c in &res.condition_reactions {
+        let alone = solve_stress(
+            &anchored_line(vec![both.conditions.iter().find(|k| k.id == c.condition_id).unwrap().clone()]),
+            &opts,
+        )
+        .unwrap();
+        assert_eq!(c.reactions, alone.reactions, "condition {}", c.condition_id);
+    }
+    let fx = |id: &str| {
+        let c = res.condition_reactions.iter().find(|c| c.condition_id == id).unwrap();
+        c.reactions.iter().find(|r| r.node_id == 1).unwrap().ope_force_kn[0]
+    };
+    assert!(fx("HOT") > 0.0 && fx("COLD") < 0.0, "HOT {} kN, COLD {} kN", fx("HOT"), fx("COLD"));
+    // The top-level reactions stay those of the governing condition.
+    assert_eq!(res.reactions, res.condition_reactions[0].reactions);
+}
+
+/// Under the friction envelope each condition is solved twice; the range between conditions
+/// is taken case by case and still covers each condition against the installed state.
+#[test]
+fn operating_range_under_friction_envelope() {
+    let mut net = anchored_line(vec![condition("HOT", HOT_C), condition("COLD", COLD_C)]);
+    net.nodes[1].support = SupportKind::Rest { friction: 0.3 };
+    let opts = StressOptions {
+        friction_envelope: true,
+        ..StressOptions::default()
+    };
+    let res = solve_stress(&net, &opts).unwrap();
+    assert!(res.friction_enveloped);
+    let mat = MaterialSpec::a106_gr_b();
+    let expected_range = mat.e_ambient() * mat.thermal_strain(COLD_C, HOT_C);
+    for e in &res.edges {
+        assert!(e.se_mpa >= 0.99 * expected_range, "edge {}: {} MPa", e.edge_id, e.se_mpa);
+        assert!(e.se_range.as_ref().unwrap().from_condition.is_some());
+    }
+}

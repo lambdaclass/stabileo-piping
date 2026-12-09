@@ -734,7 +734,29 @@ fn multi_condition_moment_reversal_and_governing_condition_selection() {
 
     // Multi-condition solve must select the higher-ratio (HOT) governing condition.
     assert!(res_hot.max_ratio > res_cold.max_ratio);
-    assert!((res_both.max_ratio - res_hot.max_ratio).abs() < 1e-12);
+    assert_eq!(res_both.governing_condition_id.as_deref(), Some("HOT"));
+
+    // But the governing displacement stress range is between the two operating states
+    // (S_E on the algebraic difference of strains between the extreme displacement conditions,
+    // ASME B31.3 §319.2.3 as cited by the audit). The model is linear with one modulus Ea, so each displacement
+    // state is its thermal strain times one shape, and with the moments reversed the HOT–COLD
+    // range is the sum of the two ranges against the installed state at every point.
+    for e in &res_both.edges {
+        let hot = res_hot.edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        let cold = res_cold.edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        let expected = hot.se_mpa + cold.se_mpa;
+        assert!(
+            (e.se_mpa - expected).abs() < 1e-6 * expected,
+            "edge {}: S_E {:.3} MPa vs HOT {:.3} + COLD {:.3}",
+            e.edge_id,
+            e.se_mpa,
+            hot.se_mpa,
+            cold.se_mpa
+        );
+        let range = e.se_range.as_ref().unwrap();
+        assert_eq!((range.from_condition.as_deref(), range.to_condition.as_str()), (Some("COLD"), "HOT"));
+    }
+    assert!(res_both.max_ratio > res_hot.max_ratio);
 }
 
 fn solve_3x3(m: [[f64; 3]; 3], b: [f64; 3]) -> [f64; 3] {
