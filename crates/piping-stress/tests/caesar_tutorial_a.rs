@@ -59,11 +59,11 @@
 //! * WRC 297 nozzle flexibility at 40 is drawn on the isometric for Tutorial B; Tutorial A
 //!   defines node 40 as fixed with imposed movements (rotations 0 in the output), and so does
 //!   this model.
-//! * Displacements: `StressResult` has no nodal displacements. They are read from probe
-//!   supports: `SupportKind::Flexible` with 1e-3 kN/m and 1e-3 kN m/rad on every DOF. The
-//!   pipe stiffness at those nodes is above 100 kN/m, so a probe changes the solution by
-//!   less than 1e-5 relative. The probe at 36 stands in for CAESAR 35 (1 in away; 35 itself
-//!   carries the +Y support), 621 for CAESAR 620 (0.5 in away).
+//! * Displacements are read from `StressResult::displacements`. The CAESAR elbow tangent
+//!   points 30, 33, 35 and 620 are read at the solver's bend points (the far point of the
+//!   corner 300, the near point of 350, the far point of 350 and the far point of 620), which
+//!   sit exactly where CAESAR's nodes do; the other nodes at the network node of the same
+//!   number.
 //!
 //! # Load cases
 //!
@@ -87,7 +87,7 @@ use piping_ir::{
 use piping_stress::{
     solve_stress,
     tees::{BranchGeometry, BranchSpec, BranchType},
-    StressOptions, StressResult, SupportReactionResult,
+    BendPoint, StressOptions, StressResult, SupportReactionResult,
 };
 
 // Exact unit conversions.
@@ -114,8 +114,6 @@ const PIPE_DENSITY_LB_IN3: f64 = 0.283;
 const SPRING_RATE_LB_IN: f64 = 260.0;
 const SPRING_COLD_LOAD_LB: f64 = 1404.0;
 
-/// Probe stiffness for reading displacements from reactions (kN/m and kN m/rad).
-const PROBE_K: f64 = 1e-3;
 /// Distance of nodes placed next to an elbow tangent point (see module docs).
 const TANGENT_OFFSET_IN: f64 = 0.5;
 
@@ -135,13 +133,6 @@ fn node(id: usize, p: Vec3, support: SupportKind, imposed: Option<Vec3>) -> Pipi
         support,
         imposed_displacement_m: imposed,
         external_load_kn: None,
-    }
-}
-
-fn probe() -> SupportKind {
-    SupportKind::Flexible {
-        k_trans_kn_m: [PROBE_K; 3],
-        k_rot_knm_rad: [PROBE_K; 3],
     }
 }
 
@@ -255,10 +246,10 @@ fn tutor_a() -> PipingNetwork {
                 SupportKind::Anchor,
                 Some(pos(0.0, 0.077, 0.046)),
             ),
-            node(10, pos(0.0, 24.0, 0.0), probe(), None),
-            node(15, pos(0.0, 31.0, 0.0), probe(), None),
-            node(20, pos(0.0, 31.0 + CHECK_VALVE_IN, 0.0), probe(), None),
-            node(25, pos(0.0, y25, 0.0), probe(), None),
+            node(10, pos(0.0, 24.0, 0.0), free(), None),
+            node(15, pos(0.0, 31.0, 0.0), free(), None),
+            node(20, pos(0.0, 31.0 + CHECK_VALVE_IN, 0.0), free(), None),
+            node(25, pos(0.0, y25, 0.0), free(), None),
             node(
                 28,
                 pos(0.0, y30 - r8 - d, 0.0),
@@ -269,8 +260,8 @@ fn tutor_a() -> PipingNetwork {
                 None,
             ),
             node(300, pos(0.0, y30, 0.0), free(), None),
-            node(30, pos(-(r8 + d), y30, 0.0), probe(), None),
-            node(33, pos(-(144.0 - r8 - d), y30, 0.0), probe(), None),
+            node(30, pos(-(r8 + d), y30, 0.0), free(), None),
+            node(33, pos(-(144.0 - r8 - d), y30, 0.0), free(), None),
             node(350, pos(-144.0, y30, 0.0), free(), None),
             node(
                 35,
@@ -278,7 +269,7 @@ fn tutor_a() -> PipingNetwork {
                 SupportKind::Rest { friction: 0.0 },
                 None,
             ),
-            node(36, pos(-144.0, y30, r8 + 2.0 * d), probe(), None),
+            node(36, pos(-144.0, y30, r8 + 2.0 * d), free(), None),
             node(
                 40,
                 pos(-144.0, y30, 216.0),
@@ -286,10 +277,10 @@ fn tutor_a() -> PipingNetwork {
                 Some(pos(0.0, 0.28, -0.1)),
             ),
             node(605, pos(-24.0, 24.0, 0.0), free(), None),
-            node(610, pos(-24.0, y610, 0.0), probe(), None),
-            node(615, pos(-24.0, y615, 0.0), probe(), None),
+            node(610, pos(-24.0, y610, 0.0), free(), None),
+            node(615, pos(-24.0, y615, 0.0), free(), None),
             node(620, pos(-24.0, y25, 0.0), free(), None),
-            node(621, pos(-24.0 + r6 + d, y25, 0.0), probe(), None),
+            node(621, pos(-24.0 + r6 + d, y25, 0.0), free(), None),
         ],
         edges: vec![
             pipe(1, 5, 10, 200, None),
@@ -355,16 +346,28 @@ fn reaction(res: &StressResult, node: usize) -> &SupportReactionResult {
         .unwrap_or_else(|| panic!("no reaction at node {node}"))
 }
 
-/// Probe displacement in CAESAR axes: ([DX, DY, DZ] in, [RX, RY, RZ] deg).
-fn probe_disp(r: &SupportReactionResult, ope: bool) -> ([f64; 3], [f64; 3]) {
-    let (f, m) = if ope {
-        (r.ope_force_kn, r.ope_moment_knm)
-    } else {
-        (r.sus_force_kn, r.sus_moment_knm)
+/// Where a CAESAR node's displacement is read: a network node, or a point of the bend at a
+/// corner node.
+#[derive(Clone, Copy)]
+enum At {
+    Node(usize),
+    Bend(usize, BendPoint),
+}
+
+/// Displacement in CAESAR axes: ([DX, DY, DZ] in, [RX, RY, RZ] deg).
+fn disp(res: &StressResult, at: At, ope: bool) -> ([f64; 3], [f64; 3]) {
+    let (node, point) = match at {
+        At::Node(n) => (n, None),
+        At::Bend(n, p) => (n, Some(p)),
     };
-    // Reaction on the pipe = -k u.
-    let u = f.map(|v| -v / PROBE_K / IN);
-    let th = m.map(|v| (-v / PROBE_K).to_degrees());
+    let d = res
+        .displacements
+        .iter()
+        .find(|d| d.node_id == node && d.bend_point == point)
+        .unwrap_or_else(|| panic!("no displacement at node {node} {point:?}"));
+    let d = if ope { d.ope } else { d.sus };
+    let u = d.translation_m.map(|v| v / IN);
+    let th = d.rotation_rad.map(f64::to_degrees);
     ([u[0], u[2], -u[1]], [th[0], th[2], -th[1]])
 }
 
@@ -412,129 +415,129 @@ fn assert_all(label: &str, oks: &[bool]) {
 // CAESAR II results (Applications Guide 15.1, Tutorial A, output listings).
 // ---------------------------------------------------------------------------------------
 
-/// CASE 3 (OPE) displacements: node, DX DY DZ (in), RX RY RZ (deg), and our probe node.
-const OPE_DISP: &[(usize, usize, [f64; 3], [f64; 3])] = &[
+/// CASE 3 (OPE) displacements: node, where ours is read, DX DY DZ (in), RX RY RZ (deg).
+const OPE_DISP: &[(usize, At, [f64; 3], [f64; 3])] = &[
     (
         10,
-        10,
+        At::Node(10),
         [0.0091, 0.1688, 0.0300],
         [-0.0725, -0.0297, -0.0393],
     ),
     (
         15,
-        15,
+        At::Node(15),
         [0.0145, 0.1956, 0.0199],
         [-0.0904, -0.0375, -0.0474],
     ),
     (
         20,
-        20,
+        At::Node(20),
         [0.0377, 0.3019, -0.0245],
         [-0.0927, -0.0387, -0.0483],
     ),
     (
         25,
-        25,
+        At::Node(25),
         [0.0440, 0.3287, -0.0367],
         [-0.1063, -0.0466, -0.0517],
     ),
     (
         30,
-        30,
+        At::Bend(300, BendPoint::Far),
         [0.0707, 0.7633, -0.4440],
         [-0.1802, -0.2299, 0.2420],
     ),
     (
         33,
-        33,
+        At::Bend(350, BendPoint::Near),
         [-0.3888, 0.1687, -0.9119],
         [-0.0818, -0.1650, 0.2769],
     ),
     (
         35,
-        36,
+        At::Bend(350, BendPoint::Far),
         [-0.4350, 0.1323, -0.8811],
         [-0.0662, 0.0912, 0.2322],
     ),
     (
         610,
-        610,
+        At::Node(610),
         [-0.0752, 0.2220, 0.0018],
         [-0.0981, -0.0422, -0.0489],
     ),
     (
         615,
-        615,
+        At::Node(615),
         [-0.0601, 0.2900, -0.0286],
         [-0.0983, -0.0422, -0.0488],
     ),
     (
         620,
-        621,
+        At::Bend(620, BendPoint::Far),
         [-0.0135, 0.3409, -0.0485],
         [-0.1046, -0.0441, -0.0447],
     ),
 ];
 
 /// CASE 4 (SUS) displacements, same layout.
-const SUS_DISP: &[(usize, usize, [f64; 3], [f64; 3])] = &[
+const SUS_DISP: &[(usize, At, [f64; 3], [f64; 3])] = &[
     (
         10,
-        10,
+        At::Node(10),
         [-0.0010, -0.0001, -0.0001],
         [-0.0005, -0.0002, 0.0048],
     ),
     (
         15,
-        15,
+        At::Node(15),
         [-0.0016, -0.0001, -0.0002],
         [-0.0006, -0.0002, 0.0054],
     ),
     (
         20,
-        20,
+        At::Node(20),
         [-0.0042, -0.0001, -0.0005],
         [-0.0006, -0.0002, 0.0055],
     ),
     (
         25,
-        25,
+        At::Node(25),
         [-0.0049, -0.0001, -0.0006],
         [-0.0007, -0.0003, 0.0059],
     ),
     (
         30,
-        30,
+        At::Bend(300, BendPoint::Far),
         [-0.0193, -0.0021, -0.0010],
         [0.0028, -0.0004, 0.0108],
     ),
     (
         33,
-        33,
+        At::Bend(350, BendPoint::Near),
         [-0.0193, -0.0007, -0.0007],
         [0.0078, 0.0015, -0.0124],
     ),
     (
         35,
-        36,
+        At::Bend(350, BendPoint::Far),
         [-0.0184, -0.0000, 0.0000],
         [0.0148, 0.0061, -0.0109],
     ),
     (
         610,
-        610,
+        At::Node(610),
         [-0.0020, -0.0030, -0.0003],
         [-0.0007, -0.0003, 0.0049],
     ),
     (
         615,
-        615,
+        At::Node(615),
         [-0.0035, -0.0030, -0.0005],
         [-0.0007, -0.0003, 0.0048],
     ),
     (
         620,
-        621,
+        At::Bend(620, BendPoint::Far),
         [-0.0049, -0.0019, -0.0007],
         [-0.0007, -0.0003, 0.0072],
     ),
@@ -687,21 +690,29 @@ fn tutorial_a_total_weight_and_hanger_loads() {
         DISP_REL,
         DISP_ABS_IN,
     ));
+    // The same travel read directly from the node displacement (the hanger acts 0.5 in below
+    // CAESAR's 28, as the module notes explain).
+    oks.push(row(
+        "node 28 OPE DY (displacement), in",
+        OPE_DY_28_IN,
+        disp(&res, At::Node(28), true).0[1],
+        DISP_REL,
+        DISP_ABS_IN,
+    ));
     assert_all("weight and hanger", &oks);
 }
 
-/// CASE 3 (OPE) displacements. Tolerance max(3%, 0.005 in) and max(3%, 0.005 deg). The
-/// absolute floors cover the probe offsets: probes sit 0.5 in (1 in at 35) from the CAESAR
-/// node, and the rotations there (up to 0.28 deg = 0.0049 rad) move a point 0.0025-0.005 in
-/// over that distance; the curvature at those nodes changes the rotation by under 0.004 deg
-/// per inch. The 3% covers the stiffness conventions (rigid valves, no shear deformation, 8
+/// CASE 3 (OPE) displacements. Tolerance max(3%, 0.005 in) and max(3%, 0.005 deg), kept from
+/// when these were read from probe supports 0.5-1 in away from the CAESAR nodes; they are now
+/// read at the CAESAR node positions (bend tangent points included). The absolute floors still
+/// cover the hanger and +Y support acting 0.5 in from their CAESAR nodes. The 3% covers the stiffness conventions (rigid valves, no shear deformation, 8
 /// chords per elbow) that also move the reactions by about 1%.
 #[test]
 fn tutorial_a_operating_displacements_match_case_3() {
     let res = model();
     let mut oks = Vec::new();
-    for &(c_node, probe_node, u, th) in OPE_DISP {
-        let (du, dth) = probe_disp(reaction(&res, probe_node), true);
+    for &(c_node, at, u, th) in OPE_DISP {
+        let (du, dth) = disp(&res, at, true);
         for (i, axis) in ["DX", "DY", "DZ"].iter().enumerate() {
             oks.push(row(
                 &format!("OPE {c_node} {axis}, in"),
@@ -736,8 +747,8 @@ fn tutorial_a_operating_displacements_match_case_3() {
 fn tutorial_a_installed_displacements_match_case_4() {
     let res = model();
     let mut oks = Vec::new();
-    for &(c_node, probe_node, u, th) in SUS_DISP {
-        let (du, dth) = probe_disp(reaction(&res, probe_node), false);
+    for &(c_node, at, u, th) in SUS_DISP {
+        let (du, dth) = disp(&res, at, false);
         for (i, axis) in ["DX", "DY", "DZ"].iter().enumerate() {
             oks.push(row(
                 &format!("SUS {c_node} {axis}, in"),
