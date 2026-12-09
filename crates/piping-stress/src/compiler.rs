@@ -20,7 +20,7 @@ use piping_ir::{
 
 use crate::tees::{
     bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
-    tee_branch_fittings, FittingPipe, FittingSpec, Junction, PipeLeg,
+    tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
 use crate::StressOptions;
 
@@ -123,9 +123,13 @@ struct EdgeResolved<'a> {
     mat_id: usize,
     sec_id: usize,
     weight_kn_m: f64,
+    thermal_strain: Option<f64>,
     bend_radius_m: Option<f64>,
+    /// Flanged ends declared by an imported section (`None`: not declared, detect).
+    bend_flanged_ends: Option<u8>,
     is_pipe: bool,
     is_rigid: bool,
+    imported_rigid: bool,
     pressure_pa: f64,
     temperature_c: f64,
     length: f64,
@@ -195,9 +199,10 @@ pub(crate) fn compile_network(
     // Deterministic material and section ID tables.
     let mut mat_ids: BTreeMap<String, usize> = BTreeMap::new();
     let mut solver_materials: HashMap<String, SolverMaterial> = HashMap::new();
-    let mut sec_ids: BTreeMap<(u32, String), usize> = BTreeMap::new();
+    let mut sec_ids: BTreeMap<(u64, u64), usize> = BTreeMap::new();
     let mut solver_sections: HashMap<String, SolverSection3D> = HashMap::new();
 
+    let stress_case = net.stress_data.cases.get(&cond.id);
     let mut resolved_edges: Vec<EdgeResolved<'_>> = Vec::with_capacity(net.edges.len());
     let mut node_edges: BTreeMap<NodeId, Vec<usize>> = BTreeMap::new();
 
@@ -262,15 +267,33 @@ pub(crate) fn compile_network(
                 } => (*dn, schedule.as_str(), 0.0, 0.0, None, *mass_kg, false),
             };
 
-        let dims = lookup_pipe(dn, schedule).ok_or_else(|| {
+        let section = net.stress_data.sections.get(&edge.id);
+        let dims = match section {
+            Some(section) => {
+                PipeDimensions::from_od_wall(dn, section.od_m, section.wall_m, mat.density_kg_m3)
+            }
+            None => lookup_pipe(dn, schedule),
+        }
+        .ok_or_else(|| {
             format!(
-                "Edge {} references unknown pipe size DN{} Sch '{}'",
+                "Edge {} has invalid pipe dimensions (DN{} Sch '{}')",
                 edge.id, dn, schedule
             )
         })?;
-
+        let imported_rigid = section.is_some_and(|section| section.rigid_mass_kg.is_some());
+        // CAESAR II makes rigid elements stiffer by using ten times the input wall.
+        // Cap at a solid section. Keep the original dimensions for weight and fluid.
+        let stiffness_dims = if imported_rigid && opts.rigidize_valves_and_pumps {
+            let wall = (10.0 * dims.wall_m).min(0.5 * dims.od_m * (1.0 - f64::EPSILON));
+            PipeDimensions::from_od_wall(dn, dims.od_m, wall, mat.density_kg_m3).unwrap_or(dims)
+        } else {
+            dims
+        };
         let sched_key = schedule.trim().to_ascii_uppercase();
-        let sec_key = (dn, sched_key.clone());
+        let sec_key = (
+            stiffness_dims.od_m.to_bits(),
+            stiffness_dims.wall_m.to_bits(),
+        );
         let sec_id = if let Some(&id) = sec_ids.get(&sec_key) {
             id
         } else {
@@ -281,10 +304,10 @@ pub(crate) fn compile_network(
                 SolverSection3D {
                     id,
                     name: Some(format!("DN{} Sch {}", dn, sched_key)),
-                    a: dims.area_metal_m2,
-                    iy: dims.moment_of_inertia_m4,
-                    iz: dims.moment_of_inertia_m4,
-                    j: dims.polar_inertia_m4,
+                    a: stiffness_dims.area_metal_m2,
+                    iy: stiffness_dims.moment_of_inertia_m4,
+                    iz: stiffness_dims.moment_of_inertia_m4,
+                    j: stiffness_dims.polar_inertia_m4,
                     cw: None,
                     as_y: None,
                     as_z: None,
@@ -295,36 +318,60 @@ pub(crate) fn compile_network(
             id
         };
 
-        // Distributed weight (kN/m): pipe metal + fluid contents + insulation + valve mass.
-        let mass_metal = dims.area_metal_m2 * mat.density_kg_m3;
-        let mass_fluid = dims.area_bore_m2 * net.fluid.density_kg_m3.max(0.0);
-        let mass_ins = if ins_thick > 0.0 && ins_dens > 0.0 {
+        // Imported rigid weight replaces the pipe shell. Weightless rigids also exclude contents.
+        let mut mass_per_m = dims.area_metal_m2 * mat.density_kg_m3;
+        let mut fluid_density = net.fluid.density_kg_m3.max(0.0);
+        let mut insulation = (ins_thick, ins_dens);
+        let mut insulation_factor = 1.0;
+        if let Some(section) = section {
+            fluid_density = section.fluid_density_kg_m3;
+            insulation = (
+                section.insulation_thickness_m,
+                section.insulation_density_kg_m3,
+            );
+            if let Some(mass) = section.rigid_mass_kg {
+                mass_per_m = mass / len;
+                insulation_factor = 1.75;
+                if mass == 0.0 {
+                    fluid_density = 0.0;
+                    insulation_factor = 0.0;
+                }
+            }
+        } else {
+            mass_per_m += valve_mass_kg.max(0.0) / len;
+        }
+        mass_per_m += dims.area_bore_m2 * fluid_density;
+        let (ins_thick, ins_dens) = insulation;
+        if ins_thick > 0.0 && ins_dens > 0.0 {
             let od_ins = dims.od_m + 2.0 * ins_thick;
-            0.25 * PI * (od_ins * od_ins - dims.od_m * dims.od_m) * ins_dens
-        } else {
-            0.0
-        };
-        let mass_valve_per_m = if valve_mass_kg > 0.0 {
-            valve_mass_kg / len
-        } else {
-            0.0
-        };
-        let weight_kn_m = (mass_metal + mass_fluid + mass_ins + mass_valve_per_m) * GRAVITY / 1000.0;
+            mass_per_m += 0.25
+                * PI
+                * (od_ins * od_ins - dims.od_m * dims.od_m)
+                * ins_dens
+                * insulation_factor;
+        }
+        let weight_kn_m = mass_per_m * GRAVITY / 1000.0;
 
         node_edges.entry(edge.from).or_default().push(edge_idx);
         node_edges.entry(edge.to).or_default().push(edge_idx);
 
         let is_rigid = matches!(edge.kind, EdgeKind::Valve { .. } | EdgeKind::Pump { .. });
+        let edge_case = stress_case.and_then(|case| case.edges.get(&edge.id));
         let pressure_pa = opts
             .edge_pressures_pa
             .get(&edge.id)
             .copied()
+            .or(edge_case.map(|data| data.pressure_pa))
             .unwrap_or(cond.pressure_pa);
         let temperature_c = opts
             .edge_temperatures_c
             .get(&edge.id)
             .copied()
+            .or(edge_case.map(|data| data.temperature_c))
             .unwrap_or(cond.temperature_c);
+        let thermal_strain = edge_case
+            .and_then(|data| data.thermal_strain)
+            .filter(|_| !opts.edge_temperatures_c.contains_key(&edge.id));
 
         resolved_edges.push(EdgeResolved {
             edge,
@@ -333,9 +380,12 @@ pub(crate) fn compile_network(
             mat_id,
             sec_id,
             weight_kn_m,
+            thermal_strain,
             bend_radius_m,
+            bend_flanged_ends: section.map(|section| section.bend_flanged_ends),
             is_pipe,
             is_rigid,
+            imported_rigid,
             pressure_pa,
             temperature_c,
             length: len,
@@ -390,6 +440,11 @@ pub(crate) fn compile_network(
         if !matches!(corner_node.support, SupportKind::Free)
             || corner_node.external_load_kn.is_some()
             || corner_node.imposed_displacement_m.is_some()
+            || net
+                .stress_data
+                .cases
+                .values()
+                .any(|case| case.loads.contains_key(&corner_id))
         {
             warnings.push(format!(
                 "Node {}: bend radius {:.3} m ignored because corner carries a support or nodal load; using straight corner.",
@@ -518,8 +573,12 @@ pub(crate) fn compile_network(
                     .map(|rigid| (far, rigid))
             })
             .collect();
-        let declared = opts.flanged_bend_ends.get(&re_in.edge.id).map(|&n| n.min(2));
-        let flanged_ends = declared.unwrap_or(rigid_ends.len() as u8);
+        let declared = opts
+            .flanged_bend_ends
+            .get(&re_in.edge.id)
+            .map(|&n| (n.min(2), "declared in flanged_bend_ends"))
+            .or(re_in.bend_flanged_ends.map(|n| (n.min(2), "declared by the imported bend record")));
+        let flanged_ends = declared.map_or(rigid_ends.len() as u8, |(n, _)| n);
         let (k_flex, i_in, i_out) = bend_factors(
             re_in.dims.od_m,
             re_in.dims.wall_m,
@@ -531,7 +590,7 @@ pub(crate) fn compile_network(
         .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
         if flanged_ends > 0 {
             let source = match declared {
-                Some(_) => "declared in flanged_bend_ends".to_string(),
+                Some((_, how)) => how.to_string(),
                 None => rigid_ends
                     .iter()
                     .map(|(far, rigid)| format!("edge {rigid} at node {far}"))
@@ -638,7 +697,7 @@ pub(crate) fn compile_network(
             elem_flexibility.push((elem_id, b.k_flex));
         }
 
-        if re.is_rigid && bend.is_none() {
+        if re.is_rigid && !re.imported_rigid && bend.is_none() {
             rigid_elem_ids.push(elem_id);
         }
 
@@ -688,9 +747,9 @@ pub(crate) fn compile_network(
 
         // Thermal load in OPE reproducing exact mat.thermal_strain(install, edge_t)
         // plus optional closed-end Bourdon pressure elongation strain.
-        let mut eps_total = re
+        let mut eps_total = re.thermal_strain.unwrap_or_else(|| re
             .mat
-            .thermal_strain(net.install_temperature_c, re.temperature_c);
+            .thermal_strain(net.install_temperature_c, re.temperature_c));
         if opts.enable_bourdon {
             eps_total += bourdon_axial_strain(
                 re.pressure_pa,
@@ -737,7 +796,25 @@ pub(crate) fn compile_network(
     for (idx, re) in resolved_edges.iter().enumerate() {
         let ni = override_from[idx].unwrap_or(re.edge.from);
         let nj = override_to[idx].unwrap_or(re.edge.to);
-        push_element(ni, nj, re, None);
+        let arc = net
+            .stress_data
+            .sections
+            .get(&re.edge.id)
+            .and_then(|s| s.bend_arc)
+            .map(|arc| {
+                let (k_flex, i_in, i_out) = resolved_bend_factors(re, arc.radius_m);
+                edge_bend_factors[idx] = (k_flex, i_in, i_out);
+                accepted_bend_radii[idx] = Some(arc.radius_m);
+                AcceptedBend {
+                    incoming_edge_idx: idx,
+                    arc_node_ids: Vec::new(),
+                    k_flex,
+                    i_in,
+                    i_out,
+                    normal: arc.normal,
+                }
+            });
+        push_element(ni, nj, re, arc.as_ref());
     }
 
     // 8-chord bend arcs with B31J flexibility_factor and SIFs.
@@ -763,7 +840,17 @@ pub(crate) fn compile_network(
     if opts.enable_tee_fittings {
         let node_coords_btree: BTreeMap<usize, [f64; 3]> =
             node_coords.iter().map(|(&k, &v)| (k, v)).collect();
-        let junctions = pipe_junctions(&pipe_legs, &node_coords_btree, &opts.branch_specs);
+        let mut branches = opts.branch_specs.clone();
+        for (&node_id, &branch_type) in &net.stress_data.branches {
+            if !opts.branch_specs.iter().any(|spec| spec.node_id == node_id) {
+                branches.push(BranchSpec {
+                    node_id,
+                    branch_type,
+                    geometry: Default::default(),
+                });
+            }
+        }
+        let junctions = pipe_junctions(&pipe_legs, &node_coords_btree, &branches);
         detected_tees = junctions
             .iter()
             .filter(|j| matches!(j, Junction::Tee { .. }))
@@ -855,6 +942,23 @@ pub(crate) fn compile_network(
         }
     }
 
+    if let Some(case) = stress_case {
+        for (&node_id, &[fx, fy, fz, mx, my, mz]) in &case.loads {
+            if node_map.contains_key(&node_id) {
+                ope_loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
+                    node_id,
+                    fx,
+                    fy,
+                    fz,
+                    mx,
+                    my,
+                    mz,
+                    bw: None,
+                }));
+            }
+        }
+    }
+
     // Support compilation: linear vs nonlinear contact path.
     let has_contact_support = node_map.values().any(|n| {
         !trimmed_corners.contains(&n.id)
@@ -912,7 +1016,10 @@ pub(crate) fn compile_network(
         if trimmed_corners.contains(&nid) {
             continue;
         }
-        let imposed = n.imposed_displacement_m;
+        let movement = stress_case
+            .and_then(|case| case.movements.get(&nid))
+            .copied();
+        let imposed = n.imposed_displacement_m.filter(|_| movement.is_none());
         match n.support {
             SupportKind::Rest { .. } => vertical_bearings.push(n.id),
             SupportKind::Guide { .. } | SupportKind::LineStop { .. } => {
@@ -930,7 +1037,11 @@ pub(crate) fn compile_network(
                 next_support_id += 1;
                 let base = plain_support(nid, [true; 6]);
                 sus_supports.insert(sid.to_string(), base.clone());
-                ope_supports.insert(sid.to_string(), with_imposed_disp(base, imposed));
+                let ope = match movement {
+                    Some(movement) => with_case_movement(base, movement),
+                    None => with_imposed_disp(base, imposed),
+                };
+                ope_supports.insert(sid.to_string(), ope);
             }
             SupportKind::Spring {
                 rate_kn_m,
@@ -976,8 +1087,18 @@ pub(crate) fn compile_network(
                 sup.krx = (k_rot_knm_rad[0] > 0.0).then_some(k_rot_knm_rad[0]);
                 sup.kry = (k_rot_knm_rad[1] > 0.0).then_some(k_rot_knm_rad[1]);
                 sup.krz = (k_rot_knm_rad[2] > 0.0).then_some(k_rot_knm_rad[2]);
-                sus_supports.insert(sid.to_string(), sup.clone());
-                ope_supports.insert(sid.to_string(), sup);
+                if let Some(fixed) = net.stress_data.fixed_dofs.get(&nid) {
+                    sup = with_case_movement(sup, fixed.map(|b| b.then_some(0.0)));
+                }
+                let (sus, ope) = match movement {
+                    Some(values) => (
+                        with_case_movement(sup.clone(), values.map(|v| v.map(|_| 0.0))),
+                        with_case_movement(sup, values),
+                    ),
+                    None => (sup.clone(), sup),
+                };
+                sus_supports.insert(sid.to_string(), sus);
+                ope_supports.insert(sid.to_string(), ope);
             }
             SupportKind::Rest { friction } => {
                 if use_nonlinear_contact {
@@ -1029,6 +1150,7 @@ pub(crate) fn compile_network(
             } => {
                 let run = pipe_run_direction(nid, &node_edges, &resolved_edges, &node_map);
                 let is_riser = run[2].abs() > 0.95;
+                let stop = net.stress_data.guide_stops.get(&nid).copied();
                 if use_nonlinear_contact {
                     let ground_id = next_node_id;
                     next_node_id += 1;
@@ -1112,10 +1234,38 @@ pub(crate) fn compile_network(
                             next_gap_id += 1;
                         }
                     }
+                    if let Some(clearance) = stop {
+                        let (normal, lat, up, direction) = if is_riser {
+                            ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], 2)
+                        } else {
+                            let (along, lat) = horizontal_run_and_lateral(run);
+                            (along, lat, [0.0, 0.0, 1.0], nearest_horizontal_axis(along))
+                        };
+                        for side in [normal, neg3(normal)] {
+                            gap_elements.push(GapElement {
+                                id: next_gap_id,
+                                node_i: ground_id,
+                                node_j: nid,
+                                direction,
+                                initial_gap: clearance,
+                                stiffness: penalty,
+                                friction: None,
+                                friction_direction: None,
+                                friction_direction_2: None,
+                                friction_coefficient: None,
+                                frame: Some([side, lat, up]),
+                            });
+                            next_gap_id += 1;
+                        }
+                    }
                 } else {
                     let sid = next_support_id;
                     next_support_id += 1;
-                    let base = linear_guide_support(nid, run, is_riser);
+                    let base = if stop.is_some() {
+                        plain_support(nid, [true, true, true, false, false, false])
+                    } else {
+                        linear_guide_support(nid, run, is_riser)
+                    };
                     sus_supports.insert(sid.to_string(), base.clone());
                     ope_supports.insert(sid.to_string(), with_imposed_disp(base, imposed));
                 }
@@ -1540,6 +1690,38 @@ fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverS
             if sup.rz && dz != 0.0 {
                 sup.dz = Some(dz);
             }
+        }
+    }
+    sup
+}
+
+fn resolved_bend_factors(edge: &EdgeResolved<'_>, radius_m: f64) -> (f64, f64, f64) {
+    bend_factors(
+        edge.dims.od_m,
+        edge.dims.wall_m,
+        radius_m,
+        edge.pressure_pa / 1000.0,
+        edge.mat.e_ambient(),
+        edge.bend_flanged_ends.unwrap_or(0),
+    )
+    .map_or((1.0, 1.0, 1.0), |factors| {
+        (factors.k, factors.i_in, factors.i_out)
+    })
+}
+
+fn with_case_movement(mut sup: SolverSupport3D, values: [Option<f64>; 6]) -> SolverSupport3D {
+    for (value, fixed, spring, imposed) in [
+        (values[0], &mut sup.rx, &mut sup.kx, &mut sup.dx),
+        (values[1], &mut sup.ry, &mut sup.ky, &mut sup.dy),
+        (values[2], &mut sup.rz, &mut sup.kz, &mut sup.dz),
+        (values[3], &mut sup.rrx, &mut sup.krx, &mut sup.drx),
+        (values[4], &mut sup.rry, &mut sup.kry, &mut sup.dry),
+        (values[5], &mut sup.rrz, &mut sup.krz, &mut sup.drz),
+    ] {
+        if let Some(value) = value {
+            *fixed = true;
+            *spring = None;
+            *imposed = (value != 0.0).then_some(value);
         }
     }
     sup

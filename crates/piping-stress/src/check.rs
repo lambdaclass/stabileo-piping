@@ -352,6 +352,14 @@ fn evaluate_compiled_results(
     let mut max_se_ratio = 0.0_f64;
 
     for edge_meta in &compiled.edges {
+        if net
+            .stress_data
+            .sections
+            .get(&edge_meta.edge_id)
+            .is_some_and(|section| section.rigid_mass_kg.is_some())
+        {
+            continue;
+        }
         let mat = net
             .materials
             .get(&edge_meta.material_key)
