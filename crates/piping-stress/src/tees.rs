@@ -251,10 +251,11 @@ fn sketch_23(g: &Geo) -> TeeFactors {
     }
 }
 
-/// Sketch 2.4: Extruded outlet; `rx` defaults to `0.05 * do`.
+/// Sketch 2.4: Extruded outlet. Note (9): `rx` defaults to `0.05 * do` and is capped at the
+/// branch mean radius `r` ("If rx/r > 1 use rx/r = 1").
 fn sketch_24(g: &Geo) -> TeeFactors {
     let (rt, x, tt, r_run) = (g.rt, g.x, g.tt, g.r_run);
-    let rx = g.rx.unwrap_or(0.05 * g.branch_od);
+    let rx = g.rx.unwrap_or(0.05 * g.branch_od).min(g.r_branch);
     let c = (1.0 + rx / r_run).powf(-2.0 / 3.0);
     let rt_2_3 = rt.powf(2.0 / 3.0);
     let tee = sketch_21(g);
@@ -305,11 +306,12 @@ fn sketch_25(g: &Geo) -> TeeFactors {
 }
 
 /// Sketch 2.6: Integrally reinforced welded-on fitting (weldolet).
-/// `r / rp` defaults to `1.0` when `fitting_radius` is omitted (worst-case SIF).
+/// `r / rp` defaults to `1.0` when `fitting_radius` is omitted (worst-case SIF; Note (10)
+/// permits 0.85) and is floored at 0.6 per Note (10).
 fn sketch_26(g: &Geo) -> TeeFactors {
     let (rt, x, tt, r_branch) = (g.rt, g.x, g.tt, g.r_branch);
     let rrp = match g.rp {
-        Some(rp) if rp > r_branch => r_branch / rp,
+        Some(rp) if rp > r_branch => (r_branch / rp).max(0.6),
         _ => 1.0,
     };
     TeeFactors {
@@ -1543,6 +1545,28 @@ mod tests {
                 assert!(l.i_t >= lo.i_t - 1e-12 && l.i_t <= hi.i_t + 1e-12);
             }
         }
+    }
+
+    #[test]
+    fn note_9_caps_rx_at_r_and_note_10_floors_r_over_rp_at_0_6() {
+        let r_branch = 0.5 * (DN500.od - DN500.wall);
+        let geo = |given| build_geo(DN600, DN500, given);
+
+        // Note (9), sketch 2.4: "If rx/r > 1 use rx/r = 1".
+        let rx = |v| BranchGeometry {
+            crotch_radius: Some(v),
+            ..Default::default()
+        };
+        assert_eq!(sketch_24(&geo(rx(1.6 * r_branch))), sketch_24(&geo(rx(r_branch))));
+        assert_ne!(sketch_24(&geo(rx(0.9 * r_branch))), sketch_24(&geo(rx(r_branch))));
+
+        // Note (10), sketch 2.6: "If r/rp < 0.6, then use r/rp = 0.6".
+        let rp = |v| BranchGeometry {
+            fitting_radius: Some(v),
+            ..Default::default()
+        };
+        assert_eq!(sketch_26(&geo(rp(r_branch / 0.4))), sketch_26(&geo(rp(r_branch / 0.6))));
+        assert_ne!(sketch_26(&geo(rp(r_branch / 0.7))), sketch_26(&geo(rp(r_branch / 0.6))));
     }
 
     #[test]
