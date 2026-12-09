@@ -1,0 +1,446 @@
+/**
+ * Load cases named the CAESAR II way, built only from what the engine computes.
+ *
+ * Basic loads: W (weight), P1..Pn and T1..Tn (pressure and temperature of each operating
+ * condition), D1 (imposed support displacements, operating only), F1 (external nodal forces),
+ * WIN/U (occasional wind / seismic commands), WW+HP (hydrotest).
+ *
+ * Combinations, per operating condition i (engine solves each one separately):
+ *   OPE  W+D1+Ti+Pi+F1          displacements, reactions; B31.3 sets no OPE stress limit
+ *   SUS  W+Pi+F1 (installed)    S_L ≤ S_h, displacements, reactions
+ *   SUS  held operating supports, only where a support changes state
+ *   EXP  OPE − SUS              S_E ≤ S_A, displacements
+ *   EXP  OPE_i − OPE_j          range between two conditions (S_E, displacements)
+ *   OCC  SUS1 + WIN/U           S_L + S_occ ≤ k·S_h, reactions (occasional commands use condition 1)
+ */
+import type {
+  ElementStressResult,
+  HydrotestResult,
+  NodalDisplacement,
+  NodeDisplacementResult,
+  OccasionalStressResult,
+  PipingBundle,
+  SupportReactionResult,
+  Vec3,
+} from "./types.ts";
+
+export type StressType = "OPE" | "SUS" | "EXP" | "OCC" | "HYD";
+
+export interface CaseEdgeStress {
+  edgeId: number;
+  stressMpa: number;
+  allowableMpa: number;
+  ratio: number;
+  sifIn?: number;
+  sifOut?: number;
+  /** Short qualifier, e.g. which support state or range governs. */
+  note?: string;
+}
+
+export interface CaseReaction {
+  nodeId: number;
+  forceKn: Vec3;
+  momentKnm: Vec3;
+}
+
+export interface CasePoint {
+  nodeId: number;
+  bendPoint?: NodeDisplacementResult["bendPoint"];
+  positionM: Vec3;
+  disp: NodalDisplacement;
+}
+
+export interface LoadCase {
+  /** Stable key across re-solves of the same model. */
+  key: string;
+  /** CAESAR-style number, e.g. "L3". */
+  name: string;
+  /** Load combination, e.g. "W+T1+P1". */
+  combo: string;
+  type: StressType;
+  conditionId?: string;
+  description: string;
+  /** Code check applied (citations as in the engine source). */
+  codeCheck: string;
+  stresses?: CaseEdgeStress[];
+  stressNA?: string;
+  /** Short status when there are no stresses, e.g. "no code check" or "see L3". */
+  stressStatus?: string;
+  reactions?: CaseReaction[];
+  reactionsNA?: string;
+  displacements?: CasePoint[];
+  displacementsNA?: string;
+  /** Cases that hold only the support-state variant of another one. */
+  variantOf?: string;
+}
+
+export interface BasicLoad {
+  name: string;
+  description: string;
+}
+
+export type OccasionalKind = "WIN" | "U";
+
+export interface OccasionalRecord {
+  /** Source command, used to replace a previous run of the same command. */
+  source: string;
+  kind: OccasionalKind;
+  title: string;
+  result: OccasionalStressResult;
+}
+
+export interface LoadCaseSet {
+  basic: BasicLoad[];
+  cases: LoadCase[];
+}
+
+export const CODE_SUS = "B31.3 §302.3.5(c): S_L ≤ S_h";
+export const CODE_EXP = "B31.3 §302.3.5(d): S_E ≤ S_A (Eq. 1b)";
+export const CODE_OCC = "B31.3 §302.3.6: S_L + S_occ ≤ k·S_h";
+export const CODE_HYD = "B31.3 §345.4.2: S_L ≤ 0.9·S_y, hoop ≤ S_y";
+export const CODE_NONE = "None — B31.3 sets no operating stress limit";
+
+const OPE_STRESS_NA = "The engine reports no operating-case stresses: B31.3 has no OPE stress check.";
+const EXP_REACTIONS_NA =
+  "The engine reports OPE reactions scaled per §319.5.1 and SUS reactions, not the EXP range reactions.";
+const OCC_DISP_NA = "The occasional commands report only the peak displacement, not nodal values.";
+
+function governingOf(stresses: CaseEdgeStress[] | undefined): CaseEdgeStress | undefined {
+  return stresses?.reduce<CaseEdgeStress | undefined>((m, s) => (!m || s.ratio > m.ratio ? s : m), undefined);
+}
+
+export function caseGoverning(c: LoadCase): CaseEdgeStress | undefined {
+  return governingOf(c.stresses);
+}
+
+function sub(a: NodalDisplacement, b: NodalDisplacement): NodalDisplacement {
+  return {
+    translationM: [0, 1, 2].map((i) => a.translationM[i] - b.translationM[i]) as Vec3,
+    rotationRad: [0, 1, 2].map((i) => a.rotationRad[i] - b.rotationRad[i]) as Vec3,
+  };
+}
+
+function points(list: NodeDisplacementResult[], pick: (d: NodeDisplacementResult) => NodalDisplacement): CasePoint[] {
+  return list.map((d) => ({ nodeId: d.nodeId, bendPoint: d.bendPoint, positionM: d.positionM, disp: pick(d) }));
+}
+
+function pointKey(d: { nodeId: number; bendPoint?: string }): string {
+  return `${d.nodeId}:${d.bendPoint ?? ""}`;
+}
+
+function stateNote(state: ElementStressResult["slSupportState"]): string | undefined {
+  return state === "installed" ? "installed state governs" : state === "operating" ? "held state governs" : undefined;
+}
+
+function sustained(edges: ElementStressResult[]): CaseEdgeStress[] {
+  return edges.map((e) => ({
+    edgeId: e.edgeId,
+    stressMpa: e.slMpa,
+    allowableMpa: e.shMpa,
+    ratio: e.sustainedRatio,
+    sifIn: e.sifInPlane,
+    sifOut: e.sifOutPlane,
+    note: stateNote(e.slSupportState),
+  }));
+}
+
+function expansion(edges: ElementStressResult[]): CaseEdgeStress[] {
+  return edges.map((e) => ({
+    edgeId: e.edgeId,
+    stressMpa: e.seMpa,
+    allowableMpa: e.saMpa,
+    ratio: e.expansionRatio,
+    sifIn: e.sifInPlane,
+    sifOut: e.sifOutPlane,
+    note: e.seSupportState === "operating" ? "range from held SUS" : e.seSupportState === "installed" ? "range from installed SUS" : undefined,
+  }));
+}
+
+/** Builds the load cases the engine evaluated for `bundle`, plus occasional / hydrotest runs. */
+export function buildLoadCases(
+  bundle: PipingBundle,
+  occasional: readonly OccasionalRecord[] = [],
+  hydro?: HydrotestResult,
+): LoadCaseSet {
+  const { network, evaluation } = bundle;
+  const stress = evaluation.stress;
+  const conds = network.conditions.length
+    ? network.conditions
+    : [{ id: "DEFAULT", name: "Ambient", temperatureC: network.installTemperatureC, pressurePa: 0 }];
+  const multi = conds.length > 1;
+  const n = conds.length;
+
+  const hasD = network.nodes.some((node) => node.imposedDisplacementM?.some((v) => v !== 0));
+  const hasF = network.nodes.some((node) => node.externalLoadKn?.some((v) => v !== 0));
+  const basic: BasicLoad[] = [
+    { name: "W", description: "Weight: pipe, contents, insulation and valves" },
+    ...conds.map((c, i) => ({ name: `T${i + 1}`, description: `Temperature of ${c.name || c.id}` })),
+    ...conds.map((c, i) => ({ name: `P${i + 1}`, description: `Pressure of ${c.name || c.id}` })),
+  ];
+  if (hasD) basic.push({ name: "D1", description: "Imposed support displacements (operating cases only)" });
+  if (hasF) basic.push({ name: "F1", description: "External nodal forces (sustained and operating cases)" });
+  const occNames = new Map<OccasionalRecord, string>();
+  const counters: Record<OccasionalKind, number> = { WIN: 0, U: 0 };
+  for (const rec of occasional) {
+    counters[rec.kind] += 1;
+    const name = `${rec.kind}${counters[rec.kind]}`;
+    occNames.set(rec, name);
+    basic.push({ name, description: `${rec.kind === "WIN" ? "Wind" : "Seismic"}: ${rec.title}` });
+  }
+  if (hydro) {
+    basic.push({ name: "WW", description: "Water-filled weight (hydrotest)" });
+    basic.push({ name: "HP", description: "Hydrotest pressure" });
+  }
+
+  const dispOf = (i: number): NodeDisplacementResult[] | undefined => {
+    if (!multi) return stress.displacements;
+    return stress.conditionDisplacements?.find((c) => c.conditionId === conds[i].id)?.displacements;
+  };
+  const reactOf = (i: number): SupportReactionResult[] | undefined => {
+    if (!multi) return stress.reactions;
+    return stress.conditionReactions?.find((c) => c.conditionId === conds[i].id)?.reactions;
+  };
+  const edgesOf = (i: number): ElementStressResult[] | undefined => {
+    if (!multi) return stress.elements;
+    return stress.conditionStresses?.find((c) => c.conditionId === conds[i].id)?.edges;
+  };
+  const noDisp = "No nodal displacements in this result (older bundle or unsolved).";
+  const noReact = "No support reactions reported for this condition.";
+  const noStress = multi
+    ? "Per-condition stresses are missing from this result (rebuild the WASM engine)."
+    : "No element stresses in this result.";
+
+  const cases: LoadCase[] = [];
+  let next = 1;
+  const name = () => `L${next++}`;
+  const extra = `${hasD ? "+D1" : ""}`;
+  const force = hasF ? "+F1" : "";
+
+  const opeNames: string[] = [];
+  const susNames: string[] = [];
+  conds.forEach((c, i) => {
+    const disp = dispOf(i);
+    const react = reactOf(i);
+    const nm = name();
+    opeNames.push(nm);
+    cases.push({
+      key: `ope:${c.id}`,
+      name: nm,
+      combo: `W${extra}+T${i + 1}+P${i + 1}${force}`,
+      type: "OPE",
+      conditionId: c.id,
+      description: `Operating, ${c.name || c.id}`,
+      codeCheck: CODE_NONE,
+      stressNA: OPE_STRESS_NA,
+      stressStatus: "no code check",
+      displacements: disp ? points(disp, (d) => d.ope) : undefined,
+      displacementsNA: disp ? undefined : noDisp,
+      reactions: react?.map((r) => ({ nodeId: r.nodeId, forceKn: r.opeForceKn, momentKnm: r.opeMomentKnm })),
+      reactionsNA: react ? undefined : noReact,
+    });
+  });
+  conds.forEach((c, i) => {
+    const disp = dispOf(i);
+    const react = reactOf(i);
+    const edges = edgesOf(i);
+    const nm = name();
+    susNames.push(nm);
+    cases.push({
+      key: `sus:${c.id}`,
+      name: nm,
+      combo: `W+P${i + 1}${force}`,
+      type: "SUS",
+      conditionId: c.id,
+      description: `Sustained, installed support state, ${c.name || c.id}`,
+      codeCheck: CODE_SUS,
+      stresses: edges ? sustained(edges) : undefined,
+      stressNA: edges ? undefined : noStress,
+      displacements: disp ? points(disp, (d) => d.sus) : undefined,
+      displacementsNA: disp ? undefined : noDisp,
+      reactions: react?.map((r) => ({ nodeId: r.nodeId, forceKn: r.susForceKn, momentKnm: r.susMomentKnm })),
+      reactionsNA: react ? undefined : noReact,
+    });
+  });
+  // Held sustained state: only where a support changes state between installation and operation.
+  conds.forEach((c, i) => {
+    const disp = dispOf(i);
+    const react = reactOf(i);
+    const held = disp?.some((d) => d.susHeld) || react?.some((r) => r.susHeldForceKn);
+    if (!held) return;
+    cases.push({
+      key: `susHeld:${c.id}`,
+      name: name(),
+      combo: `W+P${i + 1}${force} (held)`,
+      type: "SUS",
+      conditionId: c.id,
+      description: `Sustained with the operating support state held, ${c.name || c.id}`,
+      codeCheck: CODE_SUS,
+      variantOf: `sus:${c.id}`,
+      stressNA: `S_L is the larger of the installed and held states and is reported once, on ${susNames[i]}.`,
+      stressStatus: `see ${susNames[i]}`,
+      displacements: disp ? points(disp, (d) => d.susHeld ?? d.sus) : undefined,
+      displacementsNA: disp ? undefined : noDisp,
+      reactions: react?.map((r) => ({
+        nodeId: r.nodeId,
+        forceKn: r.susHeldForceKn ?? r.susForceKn,
+        momentKnm: r.susHeldMomentKnm ?? r.susMomentKnm,
+      })),
+    });
+  });
+  conds.forEach((c, i) => {
+    const disp = dispOf(i);
+    const edges = edgesOf(i);
+    cases.push({
+      key: `exp:${c.id}`,
+      name: name(),
+      combo: `${opeNames[i]}−${susNames[i]}`,
+      type: "EXP",
+      conditionId: c.id,
+      description: `Expansion range, installed → ${c.name || c.id}`,
+      codeCheck: CODE_EXP,
+      stresses: edges ? expansion(edges) : undefined,
+      stressNA: edges ? undefined : noStress,
+      displacements: disp ? points(disp, (d) => d.exp) : undefined,
+      displacementsNA: disp ? undefined : noDisp,
+      reactionsNA: EXP_REACTIONS_NA,
+    });
+  });
+  // Ranges between operating conditions (several conditions only).
+  if (multi) {
+    const idx = new Map(conds.map((c, i) => [c.id, i]));
+    for (let i = 0; i < n; i++) {
+      for (let j = i + 1; j < n; j++) {
+        const a = conds[i];
+        const b = conds[j];
+        const range = stress.conditionRanges?.find((r) => r.fromCondition === a.id && r.toCondition === b.id);
+        const da = dispOf(i);
+        const db = dispOf(j);
+        let displacements: CasePoint[] | undefined;
+        if (da && db) {
+          const byKey = new Map(da.map((d) => [pointKey(d), d]));
+          displacements = db.flatMap((d) => {
+            const other = byKey.get(pointKey(d));
+            return other ? [{ nodeId: d.nodeId, bendPoint: d.bendPoint, positionM: d.positionM, disp: sub(d.ope, other.ope) }] : [];
+          });
+        }
+        cases.push({
+          key: `range:${a.id}:${b.id}`,
+          name: name(),
+          combo: `${opeNames[idx.get(b.id)!]}−${opeNames[idx.get(a.id)!]}`,
+          type: "EXP",
+          description: `Expansion range between ${a.name || a.id} and ${b.name || b.id}`,
+          codeCheck: CODE_EXP,
+          stresses: range?.edges.map((e) => {
+            const env = stress.elements.find((x) => x.edgeId === e.edgeId);
+            return {
+              edgeId: e.edgeId,
+              stressMpa: e.seMpa,
+              allowableMpa: e.saMpa,
+              ratio: e.seRatio,
+              sifIn: env?.sifInPlane,
+              sifOut: env?.sifOutPlane,
+              note: e.seSupportState === "operating" ? "range from held SUS" : undefined,
+            };
+          }),
+          stressNA: range ? undefined
+            : stress.conditionRanges?.length || stress.conditionStresses?.length
+              ? "The two conditions compile to different structural models; the engine did not evaluate this range."
+              : "Ranges between conditions are missing from this result (rebuild the WASM engine).",
+          displacements,
+          displacementsNA: displacements ? undefined : noDisp,
+          reactionsNA: EXP_REACTIONS_NA,
+        });
+      }
+    }
+  }
+  for (const rec of occasional) {
+    const load = occNames.get(rec)!;
+    const r = rec.result;
+    const occName = name();
+    cases.push({
+      key: `occonly:${rec.source}`,
+      name: occName,
+      combo: load,
+      type: "OCC",
+      description: `Occasional load alone: ${rec.title}`,
+      codeCheck: "None — the code check applies to the SUS + occasional combination",
+      stressNA: "Checked on the combination with the sustained case.",
+      stressStatus: `see L${next}`,
+      reactions: r.reactions?.map((x) => ({ nodeId: x.nodeId, forceKn: x.occForceKn, momentKnm: x.occMomentKnm })),
+      reactionsNA: r.reactions?.length ? undefined : "No reactions in this occasional result.",
+      displacementsNA: OCC_DISP_NA,
+    });
+    cases.push({
+      key: `occ:${rec.source}`,
+      name: name(),
+      combo: `${susNames[0]}+${occName}`,
+      type: "OCC",
+      conditionId: conds[0].id,
+      description: `Sustained (${conds[0].name || conds[0].id}) + ${rec.title}`,
+      codeCheck: `${CODE_OCC}, k = ${r.kFactor.toFixed(2)}`,
+      stresses: r.edges.map((e) => {
+        const env = stress.elements.find((x) => x.edgeId === e.edgeId);
+        return {
+          edgeId: e.edgeId,
+          stressMpa: e.totalStressMpa,
+          allowableMpa: e.allowableMpa,
+          ratio: e.ratio,
+          sifIn: env?.sifInPlane,
+          sifOut: env?.sifOutPlane,
+        };
+      }),
+      reactions: r.reactions?.map((x) => ({ nodeId: x.nodeId, forceKn: x.combinedForceKn, momentKnm: x.combinedMomentKnm })),
+      reactionsNA: r.reactions?.length ? undefined : "No reactions in this occasional result.",
+      displacementsNA: OCC_DISP_NA,
+    });
+  }
+  if (hydro) {
+    cases.push({
+      key: "hyd",
+      name: name(),
+      combo: "WW+HP",
+      type: "HYD",
+      description: `Hydrostatic test at ${(hydro.testPressurePa / 1e5).toFixed(2)} bar g`,
+      codeCheck: CODE_HYD,
+      stresses: hydro.edges.map((e) => {
+        const hoop = e.hoopRatio > e.slRatio;
+        return {
+          edgeId: e.edgeId,
+          stressMpa: hoop ? e.hoopMpa : e.slHydroMpa,
+          allowableMpa: hoop ? e.hoopAllowableMpa : e.slAllowableMpa,
+          ratio: e.governingRatio,
+          note: hoop ? "hoop" : "longitudinal",
+        };
+      }),
+      reactions: hydro.reactions?.map((x) => ({ nodeId: x.nodeId, forceKn: x.forceKn, momentKnm: x.momentKnm })),
+      reactionsNA: hydro.reactions?.length ? undefined : "No reactions in this hydrotest result.",
+      displacementsNA: "The hydrotest command reports only the peak displacement, not nodal values.",
+    });
+  }
+  return { basic, cases };
+}
+
+/** Default case: the operating case of the governing condition. */
+export function defaultCaseKey(bundle: PipingBundle, set: LoadCaseSet): string | undefined {
+  const gov = bundle.evaluation.stress.governingConditionId ?? bundle.network.conditions[0]?.id;
+  return set.cases.find((c) => c.key === `ope:${gov}`)?.key ?? set.cases[0]?.key;
+}
+
+/** Parses an occasional command's result payload into an `OccasionalStressResult`, if it is one. */
+export function parseOccasional(data: unknown, fallbackName: string): OccasionalStressResult | undefined {
+  if (!data || typeof data !== "object") return undefined;
+  const r = data as Record<string, unknown>;
+  if (!Array.isArray(r.edges)) return undefined;
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  return {
+    caseName: typeof r.caseName === "string" ? r.caseName : fallbackName,
+    kFactor: num(r.kFactor) || 1.33,
+    passed: r.passed === true,
+    governingRatio: num(r.governingRatio),
+    maxDisplacementM: num(r.maxDisplacementM),
+    maxOccDisplacementM: num(r.maxOccDisplacementM),
+    edges: r.edges as OccasionalStressResult["edges"],
+    reactions: Array.isArray(r.reactions) ? (r.reactions as OccasionalStressResult["reactions"]) : [],
+    warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === "string") : [],
+  };
+}

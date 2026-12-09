@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { formatLoadComponents } from "./types.ts";
+import type { CasePoint } from "./load-cases.ts";
 import type {
   EdgeHydraulicResult,
   ElementStressResult,
@@ -11,6 +12,7 @@ import type {
   PipingNode,
   PumpNpshResult,
   SelectionTarget,
+  SupportKind,
   SupportReactionResult,
   Vec3,
 } from "./types.ts";
@@ -84,6 +86,28 @@ export function headColor(head: number, minHead: number, maxHead: number): strin
     g.toString(16).padStart(2, "0") +
     bl.toString(16).padStart(2, "0")
   );
+}
+
+/** Support symbol colours and names, shared by the 3D symbols and the legend. */
+export const SUPPORT_SYMBOLS: readonly { kind: Exclude<SupportKind["kind"], "free">; label: string; detail: string; color: string }[] = [
+  { kind: "anchor", label: "Anchor", detail: "ANC · all 6 DOF", color: "#b42318" },
+  { kind: "rest", label: "Rest", detail: "+Z one-way, lifts off", color: "#2f9e44" },
+  { kind: "guide", label: "Guide", detail: "GUI · lateral, rests in +Z", color: "#1c7ed6" },
+  { kind: "lineStop", label: "Line stop", detail: "Axial stop, rests in +Z", color: "#e8590c" },
+  { kind: "spring", label: "Spring hanger", detail: "Variable spring, Z", color: "#7048e8" },
+  { kind: "flexible", label: "Flexible support", detail: "6-DOF springs", color: "#0c8599" },
+];
+
+const SUPPORT_COLOR = new Map(SUPPORT_SYMBOLS.map((s) => [s.kind, new THREE.Color(s.color).getHex()]));
+const COLOR_DEFORMED = 0xc2255c;
+const GHOST_OPACITY = 0.22;
+
+/** A "nice" 1/2/5 × 10^k number at or below `v`. */
+function niceFloor(v: number): number {
+  if (!(v > 0) || !Number.isFinite(v)) return 1;
+  const p = Math.pow(10, Math.floor(Math.log10(v)));
+  const m = v / p;
+  return (m >= 5 ? 5 : m >= 2 ? 2 : 1) * p;
 }
 
 export interface Viewer3DCallbacks {
@@ -389,6 +413,12 @@ export class PipingViewer3D {
   private headRange: [number, number] = [0, 100];
   private renderedBends = 0;
 
+  // Load-case driven views
+  private caseRatios: Map<number, number> | null = null;
+  private deformPoints: CasePoint[] | null = null;
+  private deformScale = 1;
+  private readonly deformedGroup = new THREE.Group();
+
   // Tracked materials for instant color-mode & selection updates without rebuilding geometry
   private edgePrimaryMaterials = new Map<number, THREE.MeshStandardMaterial[]>();
   private targetMaterials = new Map<string, THREE.MeshStandardMaterial[]>();
@@ -513,6 +543,7 @@ export class PipingViewer3D {
     this.scene.add(this.gridGroup);
     this.scene.add(this.modelGroup);
     this.scene.add(this.flowArrowsGroup);
+    this.scene.add(this.deformedGroup);
 
     // OrbitControls (Z-up, damped, zoom-to-cursor)
     this.controls = new OrbitControls(this.camera, canvas);
@@ -582,6 +613,37 @@ export class PipingViewer3D {
     this.colorMode = mode;
     this.applyColorMode();
     this.applySelectionHighlight();
+  }
+
+  /**
+   * Stress ratios of the selected load case for the B31.3 colour mode, by edge id.
+   * `null` falls back to the governing (enveloped) ratio of each edge.
+   */
+  public setCaseRatios(ratios: Map<number, number> | null): void {
+    this.caseRatios = ratios;
+    this.applyColorMode();
+    this.applySelectionHighlight();
+  }
+
+  /** Shows the deformed shape for these points (undeformed shape ghosted), or hides it. */
+  public setDeformedShape(points: CasePoint[] | null): void {
+    this.deformPoints = points && points.length ? points : null;
+    this.rebuildDeformed();
+  }
+
+  public setDeformedScale(scale: number): void {
+    this.deformScale = Number.isFinite(scale) && scale >= 0 ? scale : 1;
+    this.rebuildDeformed();
+  }
+
+  /** Scale at which the largest translation of `points` draws as about 8 % of the model size. */
+  public autoDeformScale(points: CasePoint[] | null): number {
+    const max = (points ?? []).reduce((m, p) => Math.max(m, Math.hypot(...p.disp.translationM)), 0);
+    return max > 1e-12 ? Math.max(1, niceFloor((0.08 * this.boundsDiag) / max)) : 1;
+  }
+
+  public get hasDeformedShape(): boolean {
+    return this.deformPoints !== null;
   }
 
   public setSelection(target: SelectionTarget): void {
@@ -665,6 +727,7 @@ export class PipingViewer3D {
     disposeObjectTree(this.gridGroup);
     disposeObjectTree(this.modelGroup);
     disposeObjectTree(this.flowArrowsGroup);
+    disposeObjectTree(this.deformedGroup);
     this.backdropTexture.dispose();
     this.renderer.dispose();
 
@@ -953,7 +1016,7 @@ export class PipingViewer3D {
     if (!this.lookup) return COLOR_STEEL_PIPE;
 
     if (this.colorMode === "stress") {
-      const ratio = this.lookup.stress.get(edge.id)?.governingRatio;
+      const ratio = this.caseRatios ? this.caseRatios.get(edge.id) : this.lookup.stress.get(edge.id)?.governingRatio;
       return ratio === undefined || !Number.isFinite(ratio) ? COLOR_STEEL_PIPE
         : new THREE.Color(stressRatioColor(ratio)).getHex();
     }
@@ -1316,7 +1379,7 @@ export class PipingViewer3D {
           node.hydraulic.kind === "reservoir" || node.hydraulic.kind === "tank"
             ? COLOR_FLANGE
             : node.support.kind !== "free"
-              ? COLOR_SUPPORT
+              ? (SUPPORT_COLOR.get(node.support.kind) ?? COLOR_SUPPORT)
               : COLOR_WELD_RING;
         const jointMat = new THREE.MeshStandardMaterial({
           color: jointColor,
@@ -1351,6 +1414,120 @@ export class PipingViewer3D {
 
     // Ensure flow arrows visibility matches current mode
     this.flowArrowsGroup.visible = this.colorMode === "velocity" || this.colorMode === "head";
+    this.rebuildDeformed();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Deformed shape
+  // ---------------------------------------------------------------------------
+
+  /** Ghosts (or restores) every material of the undeformed model. */
+  private setModelGhosted(ghost: boolean): void {
+    this.modelGroup.traverse((obj) => {
+      const mesh = obj as THREE.Mesh | THREE.LineSegments;
+      const mats = (mesh as { material?: THREE.Material | THREE.Material[] }).material;
+      if (!mats) return;
+      for (const mat of Array.isArray(mats) ? mats : [mats]) {
+        const ud = mat.userData as { ghostBase?: { opacity: number; transparent: boolean; depthWrite: boolean } };
+        if (ghost) {
+          if (!ud.ghostBase) ud.ghostBase = { opacity: mat.opacity, transparent: mat.transparent, depthWrite: mat.depthWrite };
+          mat.transparent = true;
+          mat.opacity = Math.min(ud.ghostBase.opacity, GHOST_OPACITY);
+          mat.depthWrite = false;
+        } else if (ud.ghostBase) {
+          mat.opacity = ud.ghostBase.opacity;
+          mat.transparent = ud.ghostBase.transparent;
+          mat.depthWrite = ud.ghostBase.depthWrite;
+          delete ud.ghostBase;
+        }
+        mat.needsUpdate = true;
+      }
+    });
+  }
+
+  private rebuildDeformed(): void {
+    disposeObjectTree(this.deformedGroup);
+    const points = this.deformPoints;
+    if (!points || !this.bundle || !this.lookup) {
+      this.setModelGhosted(false);
+      return;
+    }
+    this.setModelGhosted(true);
+    const scale = this.deformScale;
+    const plain = new Map<number, CasePoint>();
+    const bends = new Map<number, Partial<Record<"near" | "mid" | "far", CasePoint>>>();
+    for (const p of points) {
+      if (p.bendPoint) {
+        const entry = bends.get(p.nodeId) ?? {};
+        entry[p.bendPoint] = p;
+        bends.set(p.nodeId, entry);
+      } else {
+        plain.set(p.nodeId, p);
+      }
+    }
+    const deformed = (p: CasePoint) => vec3ToThree(p.positionM).addScaledVector(vec3ToThree(p.disp.translationM), scale);
+    /** End point of an element at `nodeId`: the node itself, or the bend tangent point on this element. */
+    const endPoint = (nodeId: number, towards: THREE.Vector3): CasePoint | undefined => {
+      const direct = plain.get(nodeId);
+      if (direct) return direct;
+      const b = bends.get(nodeId);
+      const candidates = [b?.near, b?.far].filter((x): x is CasePoint => !!x);
+      return candidates.sort((x, y) => vec3ToThree(x.positionM).distanceTo(towards) - vec3ToThree(y.positionM).distanceTo(towards))[0];
+    };
+    const mat = new THREE.MeshStandardMaterial({ color: COLOR_DEFORMED, metalness: 0.15, roughness: 0.4 });
+    const addTube = (curve: THREE.Curve<THREE.Vector3>, radius: number, segments: number) => {
+      const mesh = new THREE.Mesh(new THREE.TubeGeometry(curve, segments, radius, 10, false), mat);
+      this.deformedGroup.add(mesh);
+    };
+
+    for (const edge of this.bundle.network.edges) {
+      const a = this.lookup.nodes.get(edge.from);
+      const b = this.lookup.nodes.get(edge.to);
+      if (!a || !b) continue;
+      const pa = endPoint(edge.from, vec3ToThree(b.position));
+      const pb = endPoint(edge.to, vec3ToThree(a.position));
+      if (!pa || !pb) continue;
+      const A = vec3ToThree(pa.positionM);
+      const B = vec3ToThree(pb.positionM);
+      const L = A.distanceTo(B);
+      if (L < 1e-6) continue;
+      const t = B.clone().sub(A).divideScalar(L);
+      // Cubic Hermite through the end displacements with the slopes given by the end rotations
+      // (du/ds = θ × t for small rotations): the beam's own deflected shape between its ends.
+      const uA = vec3ToThree(pa.disp.translationM).multiplyScalar(scale);
+      const uB = vec3ToThree(pb.disp.translationM).multiplyScalar(scale);
+      const sA = vec3ToThree(pa.disp.rotationRad).cross(t).multiplyScalar(scale * L);
+      const sB = vec3ToThree(pb.disp.rotationRad).cross(t).multiplyScalar(scale * L);
+      const pts: THREE.Vector3[] = [];
+      const n = 16;
+      for (let i = 0; i <= n; i++) {
+        const x = i / n;
+        const h00 = 2 * x ** 3 - 3 * x ** 2 + 1;
+        const h10 = x ** 3 - 2 * x ** 2 + x;
+        const h01 = -2 * x ** 3 + 3 * x ** 2;
+        const h11 = x ** 3 - x ** 2;
+        pts.push(A.clone().lerp(B, x)
+          .addScaledVector(uA, h00).addScaledVector(sA, h10).addScaledVector(uB, h01).addScaledVector(sB, h11));
+      }
+      addTube(new THREE.CatmullRomCurve3(pts), this.visualPipeRadius(edge.kind.dn) * 0.5, 24);
+    }
+    // Bends: through the deformed near, mid and far points.
+    for (const [nodeId, b] of bends) {
+      if (!b.near || !b.mid || !b.far) continue;
+      const near = deformed(b.near);
+      const mid = deformed(b.mid);
+      const far = deformed(b.far);
+      const ctrl = mid.clone().multiplyScalar(2).sub(near.clone().add(far).multiplyScalar(0.5));
+      const dn = Math.max(...this.bundle.network.edges.filter((e) => e.from === nodeId || e.to === nodeId).map((e) => e.kind.dn), 50);
+      addTube(new THREE.QuadraticBezierCurve3(near, ctrl, far), this.visualPipeRadius(dn) * 0.5, 16);
+    }
+    // Small markers at the reported points.
+    const markerGeo = new THREE.SphereGeometry(Math.max(this.boundsDiag * 0.0025, 0.02), 10, 8);
+    for (const p of points) {
+      const m = new THREE.Mesh(markerGeo, mat);
+      m.position.copy(deformed(p));
+      this.deformedGroup.add(m);
+    }
   }
 
   private buildGroundGrid(): void {
@@ -1932,7 +2109,7 @@ export class PipingViewer3D {
     if (kind === "free") return;
 
     const supportMat = new THREE.MeshStandardMaterial({
-      color: COLOR_SUPPORT,
+      color: SUPPORT_COLOR.get(kind) ?? COLOR_SUPPORT,
       metalness: 0.25,
       roughness: 0.42,
     });
@@ -1941,9 +2118,10 @@ export class PipingViewer3D {
     const group = new THREE.Group();
     group.position.copy(anchor);
 
-    // Horizontal heading aligned with pipe XY projection so saddles/guides stay upright in Z
+    // Local X follows the pipe's horizontal heading so saddles, guides and stops stay upright in Z.
     const horizTan = new THREE.Vector3(tangent.x, tangent.y, 0);
-    if (horizTan.lengthSq() > 1e-5) {
+    const verticalRun = horizTan.lengthSq() <= 1e-5;
+    if (!verticalRun) {
       horizTan.normalize();
       group.rotation.z = Math.atan2(horizTan.y, horizTan.x);
     }
@@ -1952,15 +2130,43 @@ export class PipingViewer3D {
       this.registerPickable(mesh, target, isPrimary ? supportMat : undefined);
       group.add(mesh);
     };
+    /** Restraint arrow: a cone whose tip sits at `tip`, pointing along `dir` (local axes). */
+    const arrow = (tip: THREE.Vector3, dir: THREE.Vector3, len = r * 1.5) => {
+      const geo = new THREE.ConeGeometry(len * 0.42, len, 14);
+      const cone = new THREE.Mesh(geo, supportMat);
+      cone.quaternion.copy(makeYAlignedQuaternion(dir.clone().normalize()));
+      cone.position.copy(tip).addScaledVector(dir.clone().normalize(), -len * 0.5);
+      addPart(cone);
+    };
+    /** Vertical stanchion from below the pipe down toward grade, with a baseplate. */
+    const stanchion = (top: number) => {
+      const heightAboveGround = Math.max(0, anchor.z - this.boundsMinZ + top);
+      const maxPostH = Math.max(r * 20, Math.min(9.0, this.boundsDiag * 0.45));
+      const postH = THREE.MathUtils.clamp(heightAboveGround, r * 2.4, maxPostH);
+      const post = new THREE.Mesh(new THREE.CylinderGeometry(r * 0.42, r * 0.48, postH, 12), supportMat);
+      post.rotation.x = Math.PI * 0.5;
+      post.position.set(0, 0, top - postH * 0.5);
+      addPart(post);
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(r * 3.1, r * 3.1, r * 0.38), baseplateMat);
+      plate.position.set(0, 0, top - postH);
+      addPart(plate, false);
+    };
+    const coil = (axis: "x" | "y" | "z", at: THREE.Vector3, radius: number, turns: number, pitch: number) => {
+      const geo = new THREE.TorusGeometry(radius, radius * 0.14, 8, 18);
+      for (let i = 0; i < turns; i++) {
+        const ring = new THREE.Mesh(geo, supportMat);
+        const offset = (i - (turns - 1) / 2) * pitch;
+        ring.position.copy(at);
+        if (axis === "z") ring.position.z += offset;
+        if (axis === "x") { ring.rotation.y = Math.PI / 2; ring.position.x += offset; }
+        if (axis === "y") { ring.rotation.x = Math.PI / 2; ring.position.y += offset; }
+        addPart(ring);
+      }
+    };
 
     if (kind === "anchor") {
-      // Heavy flanged anchor block + 4 gusset fins + dark steel baseplate
-      const block = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 2.5, r * 2.7, r * 2.6),
-        supportMat,
-      );
-      addPart(block);
-
+      // Encasing block, gussets and a hatched-looking heavy baseplate: fixed in all six DOF.
+      addPart(new THREE.Mesh(new THREE.BoxGeometry(r * 2.5, r * 2.7, r * 2.6), supportMat));
       const finGeo = new THREE.BoxGeometry(r * 0.35, r * 1.15, r * 1.65);
       for (const sx of [-1, 1]) {
         for (const sy of [-1, 1]) {
@@ -1969,110 +2175,86 @@ export class PipingViewer3D {
           addPart(fin);
         }
       }
-
-      const plate = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 4.2, r * 4.2, r * 0.42),
-        baseplateMat,
-      );
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(r * 4.2, r * 4.2, r * 0.42), baseplateMat);
       plate.position.set(0, 0, -r * 1.48);
       addPart(plate, false);
+      // Diagonal cross on the plate reads as the conventional anchor hatch.
+      const barGeo = new THREE.BoxGeometry(r * 5.6, r * 0.22, r * 0.2);
+      for (const ang of [Math.PI / 4, -Math.PI / 4]) {
+        const bar = new THREE.Mesh(barGeo, supportMat);
+        bar.rotation.z = ang;
+        bar.position.set(0, 0, -r * 1.22);
+        addPart(bar);
+      }
     } else if (kind === "rest") {
-      // Curved pipe saddle + vertical steel stanchion post down toward ground + baseplate
-      const saddleH = r * 1.15;
-      const saddle = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 2.2, r * 2.35, saddleH),
-        supportMat,
-      );
-      saddle.position.set(0, 0, -r * 0.92);
-      addPart(saddle);
-
-      const heightAboveGround = Math.max(0, anchor.z - this.boundsMinZ - r * 1.4);
-      const maxPostH = Math.max(r * 20, Math.min(9.0, this.boundsDiag * 0.45));
-      const postH = THREE.MathUtils.clamp(heightAboveGround, r * 2.4, maxPostH);
-      const post = new THREE.Mesh(
-        new THREE.CylinderGeometry(r * 0.48, r * 0.52, postH, 12),
-        supportMat,
-      );
-      post.rotation.x = Math.PI * 0.5;
-      post.position.set(0, 0, -r * 1.35 - postH * 0.5);
-      addPart(post);
-
-      const plate = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 3.1, r * 3.1, r * 0.38),
-        baseplateMat,
-      );
-      plate.position.set(0, 0, -r * 1.35 - postH);
-      addPart(plate, false);
+      // Shoe on a stanchion, with an upward arrow: one-way +Z restraint (the pipe can lift off).
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(r * 2.2, r * 1.6, r * 0.5), supportMat);
+      shoe.position.set(0, 0, -r * 1.25);
+      addPart(shoe);
+      stanchion(-r * 1.5);
+      arrow(new THREE.Vector3(r * 2.1, 0, -r * 1.0), new THREE.Vector3(0, 0, 1));
     } else if (kind === "guide") {
-      // Saddle base + twin lateral vertical guide plates flanking the pipe
-      const base = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 2.4, r * 3.4, r * 0.72),
-        supportMat,
-      );
-      base.position.set(0, 0, -r * 1.25);
-      addPart(base);
-
-      const plateGeo = new THREE.BoxGeometry(r * 2.1, r * 0.42, r * 2.55);
+      // Shoe on a stanchion plus two lateral plates with inward arrows: restrains ±lateral.
+      const shoe = new THREE.Mesh(new THREE.BoxGeometry(r * 2.2, r * 3.6, r * 0.5), supportMat);
+      shoe.position.set(0, 0, -r * 1.25);
+      addPart(shoe);
+      const plateGeo = new THREE.BoxGeometry(r * 1.8, r * 0.36, r * 2.3);
       for (const sy of [-1, 1]) {
         const sidePlate = new THREE.Mesh(plateGeo, supportMat);
-        sidePlate.position.set(0, sy * r * 1.42, -r * 0.08);
+        sidePlate.position.set(0, sy * r * 1.62, -r * 0.1);
         addPart(sidePlate);
+        arrow(new THREE.Vector3(0, sy * r * 1.85, r * 1.6), new THREE.Vector3(0, -sy, 0), r * 1.2);
       }
-
-      const foot = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 3.0, r * 3.8, r * 0.32),
-        baseplateMat,
-      );
-      foot.position.set(0, 0, -r * 1.72);
-      addPart(foot, false);
+      stanchion(-r * 1.5);
     } else if (kind === "lineStop") {
-      // Axial stop collar + twin fore/aft thrust lugs
-      const collarGeo = new THREE.CylinderGeometry(r * 1.42, r * 1.42, r * 1.3, 20);
+      // Collar with two lugs bearing on a stop, with axial arrows: restrains ±axial.
+      const collarGeo = new THREE.CylinderGeometry(r * 1.32, r * 1.32, r * 0.9, 20);
       collarGeo.rotateZ(Math.PI * 0.5);
-      const collar = new THREE.Mesh(collarGeo, supportMat);
-      addPart(collar);
-
-      const lugGeo = new THREE.BoxGeometry(r * 0.48, r * 2.9, r * 1.85);
+      addPart(new THREE.Mesh(collarGeo, supportMat));
+      const lugGeo = new THREE.BoxGeometry(r * 0.42, r * 2.6, r * 1.4);
       for (const sx of [-1, 1]) {
         const lug = new THREE.Mesh(lugGeo, supportMat);
-        lug.position.set(sx * r * 1.15, 0, -r * 0.45);
+        lug.position.set(sx * r * 0.95, 0, -r * 1.05);
         addPart(lug);
+        arrow(new THREE.Vector3(sx * r * 1.25, 0, r * 1.75), new THREE.Vector3(-sx, 0, 0), r * 1.2);
       }
-
-      const stopBase = new THREE.Mesh(
-        new THREE.BoxGeometry(r * 3.4, r * 3.2, r * 0.4),
-        baseplateMat,
-      );
-      stopBase.position.set(0, 0, -r * 1.48);
-      addPart(stopBase, false);
-    } else {
-      // Spring / flexible hanger: collar + spring can + vertical rod silhouette
-      const clampGeo = new THREE.CylinderGeometry(r * 1.32, r * 1.32, r * 1.1, 20);
+      stanchion(-r * 1.75);
+    } else if (kind === "spring") {
+      // Variable spring can above the pipe on a hanger rod, with visible coils.
+      const clampGeo = new THREE.CylinderGeometry(r * 1.22, r * 1.22, r * 0.8, 20);
       clampGeo.rotateZ(Math.PI * 0.5);
-      const clamp = new THREE.Mesh(clampGeo, supportMat);
-      addPart(clamp);
-
-      const rodH = r * 4.4;
-      const rodGeo = new THREE.CylinderGeometry(r * 0.18, r * 0.18, rodH, 10);
+      addPart(new THREE.Mesh(clampGeo, supportMat));
+      const rodH = r * 2.4;
+      const rodGeo = new THREE.CylinderGeometry(r * 0.16, r * 0.16, rodH, 10);
       rodGeo.rotateX(Math.PI * 0.5);
       const rod = new THREE.Mesh(rodGeo, baseplateMat);
-      rod.position.set(0, 0, r * 1.0 + rodH * 0.5);
+      rod.position.set(0, 0, r * 1.1 + rodH * 0.5);
       addPart(rod, false);
-
-      const canH = r * 2.0;
-      const canGeo = new THREE.CylinderGeometry(r * 0.72, r * 0.72, canH, 16);
+      const canH = r * 2.4;
+      const canGeo = new THREE.CylinderGeometry(r * 0.85, r * 0.85, canH, 18, 1, true);
       canGeo.rotateX(Math.PI * 0.5);
-      const can = new THREE.Mesh(canGeo, supportMat);
-      can.position.set(0, 0, r * 2.65);
-      addPart(can);
-
-      // Coil rings for instant visual recognition
-      const coilGeo = new THREE.TorusGeometry(r * 0.8, r * 0.1, 8, 18);
-      for (const dz of [-0.55, 0, 0.55]) {
-        const coil = new THREE.Mesh(coilGeo, baseplateMat);
-        coil.position.set(0, 0, r * 2.65 + dz * r);
-        group.add(coil);
-      }
+      const canMat = supportMat.clone();
+      canMat.transparent = true;
+      canMat.opacity = 0.35;
+      canMat.side = THREE.DoubleSide;
+      const can = new THREE.Mesh(canGeo, canMat);
+      can.position.set(0, 0, r * 3.5 + canH * 0.5);
+      addPart(can, false);
+      coil("z", new THREE.Vector3(0, 0, r * 3.5 + canH * 0.5), r * 0.62, 5, r * 0.42);
+      const top = new THREE.Mesh(new THREE.BoxGeometry(r * 3.0, r * 1.4, r * 0.3), baseplateMat);
+      top.position.set(0, 0, r * 3.5 + canH + r * 0.15);
+      addPart(top, false);
+    } else {
+      // Flexible support: a pad on springs in all three directions.
+      const pad = new THREE.Mesh(new THREE.BoxGeometry(r * 2.0, r * 2.0, r * 0.5), supportMat);
+      pad.position.set(0, 0, -r * 1.25);
+      addPart(pad);
+      coil("z", new THREE.Vector3(0, 0, -r * 2.35), r * 0.55, 4, r * 0.4);
+      coil("x", new THREE.Vector3(-r * 2.1, 0, -r * 1.25), r * 0.45, 3, r * 0.35);
+      coil("y", new THREE.Vector3(0, -r * 2.1, -r * 1.25), r * 0.45, 3, r * 0.35);
+      const plate = new THREE.Mesh(new THREE.BoxGeometry(r * 3.0, r * 3.0, r * 0.3), baseplateMat);
+      plate.position.set(0, 0, -r * 3.35);
+      addPart(plate, false);
     }
 
     this.modelGroup.add(group);

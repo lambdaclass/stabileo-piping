@@ -552,6 +552,7 @@ export class PipingEngine {
         maxOccDisplacementM:
           typeof raw.maxOccDisplacementM === "number" ? raw.maxOccDisplacementM : 0,
         edges: Array.isArray(raw.edges) ? (raw.edges as OccasionalStressResult["edges"]) : [],
+        reactions: Array.isArray(raw.reactions) ? (raw.reactions as OccasionalStressResult["reactions"]) : [],
         warnings: Array.isArray(raw.warnings)
           ? raw.warnings.filter((w): w is string => typeof w === "string")
           : [],
@@ -592,6 +593,7 @@ export class PipingEngine {
         governingRatio: typeof raw.governingRatio === "number" ? raw.governingRatio : 0,
         maxDisplacementM: typeof raw.maxDisplacementM === "number" ? raw.maxDisplacementM : 0,
         edges: Array.isArray(raw.edges) ? (raw.edges as HydrotestResult["edges"]) : [],
+        reactions: Array.isArray(raw.reactions) ? (raw.reactions as HydrotestResult["reactions"]) : [],
         warnings: Array.isArray(raw.warnings)
           ? raw.warnings.filter((w): w is string => typeof w === "string")
           : [],

@@ -215,6 +215,49 @@ export interface ElementStressResult {
   sifInPlane: number;
   sifOutPlane: number;
   pass: boolean;
+  /** Within the material's Table A-1M temperature limits (absent in older bundles). */
+  temperatureWithinLimits?: boolean;
+  /** With several conditions: the two states whose difference gives `seMpa`. */
+  seRange?: ExpansionRange;
+  /** Support state of the sustained case that gives `slMpa`, when a support changes state. */
+  slSupportState?: SustainedSupportState;
+  /** Sustained state subtracted in the range that gives `seMpa`, when a support changes state. */
+  seSupportState?: SustainedSupportState;
+}
+
+/** Support scenario of a sustained case (B31.3 Appendix S, Table S302.6.2). */
+export type SustainedSupportState = "installed" | "operating";
+
+export interface ExpansionRange {
+  /** Undefined is the installed state. */
+  fromCondition?: string;
+  toCondition: string;
+}
+
+export interface ConditionReactions {
+  conditionId: string;
+  reactions: SupportReactionResult[];
+}
+
+/** B31.3 edge stresses of one operating condition on its own (before the envelope). */
+export interface ConditionStresses {
+  conditionId: string;
+  edges: ElementStressResult[];
+}
+
+export interface RangeEdgeStress {
+  edgeId: number;
+  seMpa: number;
+  saMpa: number;
+  seRatio: number;
+  seSupportState?: SustainedSupportState;
+}
+
+/** Displacement stress range of every edge between two operating conditions. */
+export interface ConditionRangeStresses {
+  fromCondition: string;
+  toCondition: string;
+  edges: RangeEdgeStress[];
 }
 
 export interface SupportReactionResult {
@@ -302,6 +345,12 @@ export interface StressResult {
   displacements?: NodeDisplacementResult[];
   /** Nodal displacements of each operating condition, with several. */
   conditionDisplacements?: ConditionDisplacements[];
+  /** Support reactions of each operating condition, with several. */
+  conditionReactions?: ConditionReactions[];
+  /** Edge stresses of each operating condition on its own, with several. */
+  conditionStresses?: ConditionStresses[];
+  /** Displacement stress ranges between pairs of operating conditions, with several. */
+  conditionRanges?: ConditionRangeStresses[];
 }
 
 export interface ClearanceReport {
@@ -350,6 +399,16 @@ export interface OccasionalEdgeResult {
   passed: boolean;
 }
 
+export interface OccasionalReactionResult {
+  nodeId: number;
+  susForceKn: Vec3;
+  susMomentKnm: Vec3;
+  occForceKn: Vec3;
+  occMomentKnm: Vec3;
+  combinedForceKn: Vec3;
+  combinedMomentKnm: Vec3;
+}
+
 export interface OccasionalStressResult {
   caseName: string;
   kFactor: number;
@@ -358,6 +417,7 @@ export interface OccasionalStressResult {
   maxDisplacementM: number;
   maxOccDisplacementM: number;
   edges: OccasionalEdgeResult[];
+  reactions?: OccasionalReactionResult[];
   warnings: string[];
 }
 
@@ -382,6 +442,7 @@ export interface HydrotestResult {
   governingRatio: number;
   maxDisplacementM: number;
   edges: HydrotestEdgeResult[];
+  reactions?: { nodeId: number; forceKn: Vec3; momentKnm: Vec3 }[];
   warnings: string[];
 }
 
@@ -648,6 +709,78 @@ function normalizeEdgeKind(raw: unknown): EdgeKind {
   };
 }
 
+function asSupportState(v: unknown): SustainedSupportState | undefined {
+  return v === "installed" || v === "operating" ? v : undefined;
+}
+
+function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStressResult {
+  const r = asRec(el);
+  const slMpa = pickNum(r, ["slMpa", "sl_mpa", "sustainedMpa"]);
+  const shMpa = pickNum(r, ["shMpa", "sh_mpa", "allowableSustainedMpa"], 138);
+  const seMpa = pickNum(r, ["seMpa", "se_mpa", "expansionMpa"]);
+  const saMpa = pickNum(r, ["saMpa", "sa_mpa", "allowableExpansionMpa"], 207);
+  const sustainedRatio = pickNum(
+    r,
+    ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"],
+    shMpa > 0 ? slMpa / shMpa : 0,
+  );
+  const expansionRatio = pickNum(
+    r,
+    ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"],
+    saMpa > 0 ? seMpa / saMpa : 0,
+  );
+  const governingRatio = pickNum(
+    r,
+    ["governingRatio", "governing_ratio", "ratio", "maxRatio", "max_ratio"],
+    Math.max(sustainedRatio, expansionRatio),
+  );
+  const pressureThicknessOk = pickBool(r, ["pressureThicknessOk", "pressure_thickness_ok"], true);
+  const rangeRaw = asRec(r.seRange ?? r.se_range);
+  const toCondition = asOptStr(rangeRaw.toCondition ?? rangeRaw.to_condition);
+  const temperatureWithinLimits = r.temperatureWithinLimits ?? r.temperature_within_limits;
+  return {
+    edgeId: pickNum(r, ["edgeId", "edge_id", "id"], fallbackEdgeId),
+    nodeId: asOptNum(r.nodeId),
+    label: typeof r.label === "string" ? r.label : undefined,
+    slMpa,
+    shMpa,
+    seMpa,
+    saMpa,
+    sustainedRatio,
+    expansionRatio,
+    governingRatio,
+    pressureThicknessOk,
+    flexibilityFactorK: pickNum(r, ["flexibilityFactorK", "flexibility_factor_k"], 1.0),
+    sifInPlane: pickNum(r, ["sifInPlane", "sif_in_plane"], 1.0),
+    sifOutPlane: pickNum(r, ["sifOutPlane", "sif_out_plane"], 1.0),
+    pass: pickBool(r, ["pass", "passed", "ok"], governingRatio <= 1.0 && pressureThicknessOk),
+    ...(typeof temperatureWithinLimits === "boolean" ? { temperatureWithinLimits } : {}),
+    ...(toCondition !== undefined
+      ? { seRange: { fromCondition: asOptStr(rangeRaw.fromCondition ?? rangeRaw.from_condition), toCondition } }
+      : {}),
+    slSupportState: asSupportState(r.slSupportState ?? r.sl_support_state),
+    seSupportState: asSupportState(r.seSupportState ?? r.se_support_state),
+  };
+}
+
+function normalizeReaction(rx: unknown): SupportReactionResult {
+  const r = asRec(rx);
+  return {
+    nodeId: pickNum(r, ["nodeId", "node_id"]),
+    susForceKn: asVec3(r.susForceKn ?? r.sus_force_kn),
+    susMomentKnm: asVec3(r.susMomentKnm ?? r.sus_moment_knm),
+    susHeldForceKn: asOptVec3(r.susHeldForceKn ?? r.sus_held_force_kn),
+    susHeldMomentKnm: asOptVec3(r.susHeldMomentKnm ?? r.sus_held_moment_knm),
+    opeForceKn: asVec3(r.opeForceKn ?? r.ope_force_kn),
+    opeMomentKnm: asVec3(r.opeMomentKnm ?? r.ope_moment_knm),
+    reactionModulusRatio: pickNum(r, ["reactionModulusRatio", "reaction_modulus_ratio"], 1.0),
+  };
+}
+
+function asArray(v: unknown): unknown[] {
+  return Array.isArray(v) ? v : [];
+}
+
 /**
  * Normalizes a JSON bundle emitted by `piping-wasm`, `piping-api`, or `piping-cli`
  * into a strongly typed `PipingBundle`, faithfully preserving every Rust solver field.
@@ -893,64 +1026,9 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       evalRaw.linearFemCertificate,
   );
 
-  const elements: ElementStressResult[] = stressElemsRaw.map((el, idx) => {
-    const r = asRec(el);
-    const slMpa = pickNum(r, ["slMpa", "sl_mpa", "sustainedMpa"]);
-    const shMpa = pickNum(r, ["shMpa", "sh_mpa", "allowableSustainedMpa"], 138);
-    const seMpa = pickNum(r, ["seMpa", "se_mpa", "expansionMpa"]);
-    const saMpa = pickNum(r, ["saMpa", "sa_mpa", "allowableExpansionMpa"], 207);
-    const sustainedRatio = pickNum(
-      r,
-      ["slRatio", "sustainedRatio", "sl_ratio", "sustained_ratio"],
-      shMpa > 0 ? slMpa / shMpa : 0,
-    );
-    const expansionRatio = pickNum(
-      r,
-      ["seRatio", "expansionRatio", "se_ratio", "expansion_ratio"],
-      saMpa > 0 ? seMpa / saMpa : 0,
-    );
-    const governingRatio = pickNum(
-      r,
-      ["governingRatio", "governing_ratio", "ratio", "maxRatio", "max_ratio"],
-      Math.max(sustainedRatio, expansionRatio),
-    );
-    const pressureThicknessOk = pickBool(
-      r,
-      ["pressureThicknessOk", "pressure_thickness_ok"],
-      true,
-    );
-    return {
-      edgeId: pickNum(r, ["edgeId", "edge_id", "id"], network.edges[idx]?.id ?? idx + 1),
-      nodeId: asOptNum(r.nodeId),
-      label: typeof r.label === "string" ? r.label : undefined,
-      slMpa,
-      shMpa,
-      seMpa,
-      saMpa,
-      sustainedRatio,
-      expansionRatio,
-      governingRatio,
-      pressureThicknessOk,
-      flexibilityFactorK: pickNum(r, ["flexibilityFactorK", "flexibility_factor_k"], 1.0),
-      sifInPlane: pickNum(r, ["sifInPlane", "sif_in_plane"], 1.0),
-      sifOutPlane: pickNum(r, ["sifOutPlane", "sif_out_plane"], 1.0),
-      pass: pickBool(r, ["pass", "passed", "ok"], governingRatio <= 1.0 && pressureThicknessOk),
-    };
-  });
-
-  const reactions: SupportReactionResult[] = reactionsRaw.map((rx) => {
-    const r = asRec(rx);
-    return {
-      nodeId: pickNum(r, ["nodeId", "node_id"]),
-      susForceKn: asVec3(r.susForceKn ?? r.sus_force_kn),
-      susMomentKnm: asVec3(r.susMomentKnm ?? r.sus_moment_knm),
-      susHeldForceKn: asOptVec3(r.susHeldForceKn ?? r.sus_held_force_kn),
-      susHeldMomentKnm: asOptVec3(r.susHeldMomentKnm ?? r.sus_held_moment_knm),
-      opeForceKn: asVec3(r.opeForceKn ?? r.ope_force_kn),
-      opeMomentKnm: asVec3(r.opeMomentKnm ?? r.ope_moment_knm),
-      reactionModulusRatio: pickNum(r, ["reactionModulusRatio", "reaction_modulus_ratio"], 1.0),
-    };
-  });
+  const elements: ElementStressResult[] = stressElemsRaw.map((el, idx) =>
+    normalizeElementStress(el, network.edges[idx]?.id ?? idx + 1));
+  const reactions: SupportReactionResult[] = reactionsRaw.map(normalizeReaction);
 
   const maxSlRatio = pickNum(
     stressRaw,
@@ -1060,6 +1138,37 @@ export function normalizeBundle(raw: unknown): PipingBundle {
           };
         })
       : undefined,
+    conditionReactions: asArray(stressRaw.conditionReactions ?? stressRaw.condition_reactions).map((entry) => {
+      const c = asRec(entry);
+      return {
+        conditionId: asStr(c.conditionId ?? c.condition_id, ""),
+        reactions: asArray(c.reactions).map(normalizeReaction),
+      };
+    }),
+    conditionStresses: asArray(stressRaw.conditionStresses ?? stressRaw.condition_stresses).map((entry) => {
+      const c = asRec(entry);
+      return {
+        conditionId: asStr(c.conditionId ?? c.condition_id, ""),
+        edges: asArray(c.edges).map((el, idx) => normalizeElementStress(el, network.edges[idx]?.id ?? idx + 1)),
+      };
+    }),
+    conditionRanges: asArray(stressRaw.conditionRanges ?? stressRaw.condition_ranges).map((entry) => {
+      const c = asRec(entry);
+      return {
+        fromCondition: asStr(c.fromCondition ?? c.from_condition, ""),
+        toCondition: asStr(c.toCondition ?? c.to_condition, ""),
+        edges: asArray(c.edges).map((el) => {
+          const e = asRec(el);
+          return {
+            edgeId: pickNum(e, ["edgeId", "edge_id"]),
+            seMpa: pickNum(e, ["seMpa", "se_mpa"]),
+            saMpa: pickNum(e, ["saMpa", "sa_mpa"]),
+            seRatio: pickNum(e, ["seRatio", "se_ratio"]),
+            seSupportState: asSupportState(e.seSupportState ?? e.se_support_state),
+          };
+        }),
+      };
+    }),
   };
 
   // Clearance

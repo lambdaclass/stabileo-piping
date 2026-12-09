@@ -4,6 +4,18 @@ import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } 
 import { engine, networkCommandPayload, toWasmNetwork, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
 import { checkModelInputs, collectIssues, issueTarget } from "./issues.ts";
 import {
+  buildLoadCases,
+  caseGoverning,
+  defaultCaseKey,
+  parseOccasional,
+  type LoadCase,
+  type LoadCaseSet,
+  type OccasionalKind,
+  type OccasionalRecord,
+} from "./load-cases.ts";
+import { buildReport, REPORTS, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId } from "./reports.ts";
+import { Units, type UnitSystem } from "./units.ts";
+import {
   formatLoadComponents,
   normalizeBundle,
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
@@ -27,6 +39,7 @@ import {
   B313_STRESS_BANDS,
   VELOCITY_BANDS,
   PipingViewer3D,
+  SUPPORT_SYMBOLS,
   headColor,
   stressRatioColor,
   type CameraPreset,
@@ -37,12 +50,45 @@ const DOCK_TABS = ["line", "supports", "cases", "results", "issues", "tool"] as 
 type DockTab = typeof DOCK_TABS[number];
 type DockTool = "add-pipe" | "add-obstacle" | "route" | "checks" | "command";
 type LineGrid = "runs" | "points";
-type ResultGrid = "stress" | "hydraulics";
+type ResultGrid = "stress" | "reports" | "hydraulics";
 type SolveState = "loading" | "ready" | "solving" | "solved" | "failed" | "preview";
 type HydraulicsSubTab = "nodes" | "edges" | "pumps";
 type ToastKind = "ok" | "warn" | "fail";
 
 const DOCK_HEIGHT_KEY = "stabileo.dockHeight";
+const UNITS_KEY = "stabileo.units";
+const SELECTED_CASE = "__selected";
+const ALL_CASES = "__all";
+const OCCASIONAL_COMMANDS: Partial<Record<NetworkCommand, OccasionalKind>> = {
+  solveWindAsce7: "WIN",
+  solveCirsocWind: "WIN",
+  solveSeismicAsce7: "U",
+  solveCirsocSeismic: "U",
+};
+
+function readStoredUnits(): UnitSystem {
+  try {
+    return window.localStorage.getItem(UNITS_KEY) === "English" ? "English" : "SI";
+  } catch {
+    return "SI";
+  }
+}
+
+/** Small 2D glyph per support type for the legend, in the type's 3D colour. */
+function supportGlyph(kind: string, color: string): string {
+  const pipe = (cy: number) => `<circle cx="12" cy="${cy}" r="4" fill="none" stroke="#5b6773" stroke-width="1.6"/>`;
+  const line = (d: string, w = 2) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"/>`;
+  const head = (x: number, y: number) => `<circle cx="${x}" cy="${y}" r="1.7" fill="${color}"/>`;
+  const body: Record<string, string> = {
+    anchor: `${pipe(8)}<rect x="5" y="13" width="14" height="7" fill="${color}"/>${`<path d="M5 13l14 7M19 13L5 20" stroke="#fff" stroke-width="1.1"/>`}`,
+    rest: `${pipe(8)}${line("M12 12v7M7 20h10")}${line("M20 20v-8", 1.6)}${head(20, 12)}`,
+    guide: `${pipe(8)}${line("M5 3v10M19 3v10M12 12v7M7 20h10")}`,
+    lineStop: `${pipe(8)}${line("M9 3v10M15 3v10M12 12v7M7 20h10")}${line("M2 8h4", 1.6)}${head(6, 8)}${line("M22 8h-4", 1.6)}${head(18, 8)}`,
+    spring: `${pipe(17)}${line("M6 2h12M12 2v2", 1.6)}${line("M12 4l-3 1 6 1.2-6 1.2 6 1.2-6 1.2 3 1v2", 1.4)}`,
+    flexible: `${pipe(7)}${line("M12 11l-3 1 6 1.2-6 1.2 6 1.2-3 1v2M7 20h10", 1.4)}${line("M1 7l1.2-3 1.2 6 1.2-6 1.2 6 1.2-3", 1.4)}`,
+  };
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${body[kind] ?? ""}</svg>`;
+}
 const DOCK_MIN_HEIGHT = 168;
 const DOCK_MAX_HEIGHT = 600;
 
@@ -84,10 +130,6 @@ function fmtSci(v: number): string {
 
 function fmtUsd(v: number): string {
   return v > 0 ? `$${Math.round(v).toLocaleString("en-US")}` : "—";
-}
-
-function vec3Norm(v: Vec3): number {
-  return Math.hypot(v[0], v[1], v[2]);
 }
 
 function slugify(name: string): string {
@@ -254,6 +296,19 @@ class PipingWorkbenchApp {
   private mcpLoaded = false;
   private mcpReturnedNetwork: PipingNetwork | null = null;
 
+  // Load cases & reports
+  private units = new Units(readStoredUnits());
+  private occasionalRuns: OccasionalRecord[] = [];
+  private hydroResult: HydrotestResult | undefined;
+  private caseSet: LoadCaseSet = { basic: [], cases: [] };
+  private selectedCaseKey: string | undefined;
+  private showDeformed = false;
+  private deformAuto = true;
+  private deformScale = 1;
+  private reportId: ReportId = "summary";
+  private reportCase = SELECTED_CASE;
+  private showSupportLegend = false;
+
   private readonly viewer: PipingViewer3D;
 
   constructor() {
@@ -333,6 +388,8 @@ class PipingWorkbenchApp {
       this.viewer.setShowLabels(this.showLabels);
     });
 
+    this.bindLoadCaseControls();
+
     byId<HTMLButtonElement>("btn-toggle-inspector").addEventListener("click", () => {
       this.setDockCollapsed(!this.inspectorCollapsed);
     });
@@ -404,6 +461,11 @@ class PipingWorkbenchApp {
       button.addEventListener("click", () => this.closeDockTool());
     });
     byId("inspector-body").addEventListener("click", (event) => {
+      const caseRow = (event.target as Element).closest<HTMLTableRowElement>("tr[data-case-key]");
+      if (caseRow?.dataset.caseKey) {
+        this.selectCase(caseRow.dataset.caseKey);
+        return;
+      }
       const row = (event.target as Element).closest<HTMLTableRowElement>("tr.clickable");
       if (row) this.selectTableRow(row);
     });
@@ -677,7 +739,7 @@ class PipingWorkbenchApp {
     this.setDockCollapsed(false);
     if (this.dockTab !== tab) {
       byId("inspector-body").scrollTop = 0;
-      if (tab === "results") this.setMode(this.resultGrid === "stress" ? "stress" : "velocity");
+      if (tab === "results") this.setMode(this.resultGrid === "hydraulics" ? "velocity" : "stress");
     }
     this.dockTab = tab;
     if (tab !== "tool") this.lastDataTab = tab;
@@ -711,10 +773,12 @@ class PipingWorkbenchApp {
       button.setAttribute("aria-pressed", String(active));
     }
     byId("stress-result-grid").hidden = grid !== "stress";
+    byId("reports-result-grid").hidden = grid !== "reports";
     byId("hydraulics-result-grid").hidden = grid !== "hydraulics";
-    byId("stress-verdict").hidden = grid !== "stress";
-    byId("result-heading").textContent = grid === "stress" ? "ASME B31.3 results" : "Hydraulic results";
-    this.setMode(grid === "stress" ? "stress" : "velocity");
+    byId("stress-verdict").hidden = grid === "hydraulics";
+    byId("result-heading").textContent = grid === "hydraulics" ? "Hydraulic results" : "ASME B31.3 results";
+    this.setMode(grid === "hydraulics" ? "velocity" : "stress");
+    if (grid === "reports") this.renderReports();
   }
 
   private showResults(grid: ResultGrid): void {
@@ -1043,6 +1107,9 @@ class PipingWorkbenchApp {
         engine.solveHydrotest(this.bundle.network, hydroPa),
       ]);
       outEl.innerHTML = `${this.renderOccasionalCard(occ.result, occ.solveMs)}${this.renderHydrotestCard(hydro.result, hydro.solveMs)}`;
+      this.upsertOccasional({ source: "checks-seismic", kind: "U", title: occ.result.caseName, result: occ.result });
+      this.hydroResult = hydro.result;
+      this.rebuildCases();
     } catch (err) {
       outEl.innerHTML = `<div class="issue-row fail">${escapeHtml(err instanceof Error ? err.message : String(err))}</div>`;
     }
@@ -1162,6 +1229,7 @@ class PipingWorkbenchApp {
       try {
         const data = await engine.runNetworkCommand(network, readRequest());
         if (results.parentElement !== out) return;
+        this.recordOccasional(command, data);
         const { download, updatedNetwork } = renderCommandResult(command, data, results);
         if (download) {
           downloadButton.textContent = download.label;
@@ -1562,6 +1630,11 @@ class PipingWorkbenchApp {
     }
     this.clearPreviousChecks();
     this.bundle = bundle;
+    // Occasional and hydrotest runs belong to the previous model.
+    this.occasionalRuns = [];
+    this.hydroResult = undefined;
+    // A new model (not a re-solve of this one) opens on its governing operating case.
+    if (!preserveCamera) this.selectedCaseKey = undefined;
 
     if (this.selection) {
       const sel = this.selection;
@@ -1588,6 +1661,7 @@ class PipingWorkbenchApp {
     this.renderSelectedEditor(preserveCamera);
     this.renderReport();
     this.renderStatusCounts();
+    this.rebuildCases();
     this.syncTableSelection();
   }
 
@@ -1628,8 +1702,16 @@ class PipingWorkbenchApp {
     byId("results-unavailable").hidden = hasResults;
     byId("results-unavailable").textContent = problem ? "Solve failed. See Issues for details." : "Solve the line to update results.";
     byId("support-reactions").hidden = !hasResults;
-    byId("nodal-displacements").hidden = !hasResults || !this.bundle.evaluation.stress.displacements?.length;
+    byId("nodal-displacements").hidden = !hasResults;
+    byId("load-cases-card").hidden = !hasResults;
+    byId("case-hud").hidden = !hasResults;
     this.viewer.setResultsAvailable(hasResults);
+    if (!hasResults) {
+      this.viewer.setDeformedShape(null);
+      this.viewer.setCaseRatios(null);
+    } else if (this.caseSet.cases.length) {
+      this.applyCase();
+    }
     this.renderIssues(issues);
     this.setMode(this.mode);
   }
@@ -1761,13 +1843,266 @@ class PipingWorkbenchApp {
     3, "No governing runs reported.");
   }
 
+  // ── Load cases ────────────────────────────────────────────────────
+
+  private bindLoadCaseControls(): void {
+    byId<HTMLSelectElement>("case-select").addEventListener("change", (e) => {
+      this.selectCase((e.currentTarget as HTMLSelectElement).value);
+    });
+    byId<HTMLButtonElement>("btn-deformed").addEventListener("click", () => {
+      this.showDeformed = !this.showDeformed;
+      this.applyCase();
+    });
+    const slider = byId<HTMLInputElement>("deform-scale");
+    slider.addEventListener("input", () => {
+      this.deformAuto = false;
+      this.deformScale = Math.round(Math.pow(10, Number(slider.value)));
+      this.viewer.setDeformedScale(this.deformScale);
+      this.syncDeformControls();
+    });
+    byId<HTMLButtonElement>("btn-deform-auto").addEventListener("click", () => {
+      this.deformAuto = true;
+      this.applyCase();
+    });
+    byId<HTMLButtonElement>("btn-support-legend").addEventListener("click", () => {
+      this.showSupportLegend = !this.showSupportLegend;
+      this.renderSupportLegend();
+    });
+    byId<HTMLButtonElement>("btn-units").addEventListener("click", () => {
+      this.units = new Units(this.units.system === "SI" ? "English" : "SI");
+      try {
+        window.localStorage.setItem(UNITS_KEY, this.units.system);
+      } catch {
+        // Display preference only.
+      }
+      this.renderUnitsStatus();
+      this.renderCaseTables();
+      this.renderReports();
+    });
+    const reportSelect = byId<HTMLSelectElement>("report-select");
+    reportSelect.innerHTML = REPORTS.map((r) => `<option value="${r.id}">${escapeHtml(r.label)}</option>`).join("");
+    reportSelect.addEventListener("change", () => {
+      this.reportId = reportSelect.value as ReportId;
+      this.renderReports();
+    });
+    byId<HTMLSelectElement>("report-case-select").addEventListener("change", (e) => {
+      this.reportCase = (e.currentTarget as HTMLSelectElement).value;
+      this.renderReports();
+    });
+    byId<HTMLButtonElement>("btn-report-csv").addEventListener("click", () => {
+      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys());
+      downloadText(`${slugify(this.bundle.network.name)}-${this.reportId}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+    });
+    byId<HTMLButtonElement>("btn-report-csv-all").addEventListener("click", () => {
+      const keys = this.caseSet.cases.map((c) => c.key);
+      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys));
+      downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+    });
+    byId<HTMLButtonElement>("btn-report-print").addEventListener("click", () => this.printReports());
+    window.addEventListener("afterprint", () => document.body.classList.remove("printing-report"));
+    this.renderUnitsStatus();
+    this.renderSupportLegend();
+  }
+
+  private renderUnitsStatus(): void {
+    byId("units-name").textContent = this.units.system;
+    byId("units-detail").textContent = ` · ${this.units.describe()}`;
+  }
+
+  private renderSupportLegend(): void {
+    const el = byId<HTMLElement>("support-legend");
+    const button = byId<HTMLButtonElement>("btn-support-legend");
+    button.classList.toggle("active", this.showSupportLegend);
+    button.setAttribute("aria-pressed", String(this.showSupportLegend));
+    el.hidden = !this.showSupportLegend;
+    if (el.hidden) return;
+    const present = new Set(this.bundle.network.nodes.map((n) => n.support.kind));
+    el.innerHTML = `<span class="legend-title">Supports</span>${SUPPORT_SYMBOLS.map((s) => `
+      <span class="support-legend-item"${present.has(s.kind) ? "" : ' style="opacity:.45"'}>${supportGlyph(s.kind, s.color)}
+        <span><strong>${escapeHtml(s.label)}</strong> · ${escapeHtml(s.detail)}</span></span>`).join("")}
+      ${this.viewer.hasDeformedShape ? `<span class="support-legend-item"><span class="legend-deformed"></span><span>Deformed (×${this.deformScale})</span></span>
+      <span class="support-legend-item"><span class="legend-ghost"></span><span>Undeformed</span></span>` : ""}`;
+  }
+
+  private recordOccasional(command: NetworkCommand, data: unknown): void {
+    const kind = OCCASIONAL_COMMANDS[command];
+    if (!kind) return;
+    const result = parseOccasional(data, COMMAND_TITLES[command]);
+    if (!result) return;
+    this.upsertOccasional({ source: command, kind, title: `${COMMAND_TITLES[command]} — ${result.caseName}`, result });
+    this.rebuildCases();
+    this.toast("ok", "Load case added", `${COMMAND_TITLES[command]} is now an OCC case in the Cases tab.`);
+  }
+
+  private upsertOccasional(record: OccasionalRecord): void {
+    const at = this.occasionalRuns.findIndex((r) => r.source === record.source);
+    if (at >= 0) this.occasionalRuns[at] = record;
+    else this.occasionalRuns.push(record);
+  }
+
+  private selectedCase(): LoadCase | undefined {
+    return this.caseSet.cases.find((c) => c.key === this.selectedCaseKey);
+  }
+
+  private rebuildCases(): void {
+    this.caseSet = buildLoadCases(this.bundle, this.occasionalRuns, this.hydroResult);
+    if (!this.caseSet.cases.some((c) => c.key === this.selectedCaseKey)) {
+      this.selectedCaseKey = defaultCaseKey(this.bundle, this.caseSet);
+    }
+    const options = this.caseSet.cases.map((c) =>
+      `<option value="${escapeHtml(c.key)}">${escapeHtml(`${c.name} ${c.type} · ${c.combo}`)}</option>`).join("");
+    byId<HTMLSelectElement>("case-select").innerHTML = options;
+    const reportCase = byId<HTMLSelectElement>("report-case-select");
+    reportCase.innerHTML = `<option value="${SELECTED_CASE}">Selected case</option><option value="${ALL_CASES}">All cases</option>${options}`;
+    if (this.reportCase !== SELECTED_CASE && this.reportCase !== ALL_CASES && !this.caseSet.cases.some((c) => c.key === this.reportCase)) {
+      this.reportCase = SELECTED_CASE;
+    }
+    reportCase.value = this.reportCase;
+    byId("case-count").textContent = String(this.caseSet.cases.length);
+    this.applyCase();
+  }
+
+  private selectCase(key: string): void {
+    if (!this.caseSet.cases.some((c) => c.key === key)) return;
+    this.selectedCaseKey = key;
+    this.applyCase();
+  }
+
+  /** Pushes the selected case to the viewport, the case tables, the legend and the reports. */
+  private applyCase(): void {
+    const lc = this.selectedCase();
+    const hasResults = this.solveState === "solved" || this.solveState === "preview";
+    byId<HTMLSelectElement>("case-select").value = this.selectedCaseKey ?? "";
+    this.viewer.setCaseRatios(hasResults && lc?.stresses ? new Map(lc.stresses.map((s) => [s.edgeId, s.ratio])) : null);
+    const points = hasResults && this.showDeformed ? lc?.displacements ?? null : null;
+    if (this.deformAuto) this.deformScale = this.viewer.autoDeformScale(points ?? lc?.displacements ?? null);
+    this.viewer.setDeformedScale(this.deformScale);
+    this.viewer.setDeformedShape(points);
+    const deformedButton = byId<HTMLButtonElement>("btn-deformed");
+    deformedButton.setAttribute("aria-pressed", String(this.showDeformed));
+    deformedButton.disabled = !lc?.displacements;
+    deformedButton.title = lc?.displacements ? "Show the deformed shape of the selected case"
+      : lc?.displacementsNA ?? "No displacements for this case";
+    this.syncDeformControls();
+    this.renderLoadCaseTable();
+    this.renderCaseTables();
+    this.renderLegend();
+    this.renderSupportLegend();
+    if (this.resultGrid === "reports") this.renderReports();
+  }
+
+  private syncDeformControls(): void {
+    const lc = this.selectedCase();
+    byId("deform-controls").hidden = !(this.showDeformed && lc?.displacements);
+    byId<HTMLInputElement>("deform-scale").value = String(Math.log10(Math.max(1, this.deformScale)));
+    byId("deform-scale-value").textContent = `×${this.deformScale.toLocaleString("en-US")}${this.deformAuto ? " auto" : ""}`;
+    if (this.showSupportLegend) this.renderSupportLegend();
+  }
+
+  private renderLoadCaseTable(): void {
+    const set = this.caseSet;
+    const governing = this.bundle.evaluation.stress.governingConditionId;
+    byId("load-cases-meta").textContent = `${set.cases.length} cases${governing ? ` · governing condition ${governing}` : ""}`;
+    const avail = (ok: boolean, label: string, na?: string) =>
+      `<span class="${ok ? "" : "na"}" title="${escapeHtml(ok ? label : na ?? "Not available")}">${label}</span>`;
+    this.setGridRows("load-cases-table", set.cases.map((lc) => {
+      const g = caseGoverning(lc);
+      const edge = g ? this.bundle.network.edges.find((e) => e.id === g.edgeId) : undefined;
+      const gov = g ? `<span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(g.ratio)}"></span>${(g.ratio * 100).toFixed(1)}%</span>
+        <span class="row-detail">${edge ? `${edge.from}–${edge.to}` : `E${g.edgeId}`}</span>`
+        : `<span class="na-hint" title="${escapeHtml(lc.stressNA ?? "")}">${escapeHtml(lc.stressStatus ?? "n/a")}</span>`;
+      return `<tr class="case-row${lc.key === this.selectedCaseKey ? " case-selected" : ""}${lc.variantOf ? " case-variant" : ""}"
+          data-case-key="${escapeHtml(lc.key)}" title="${escapeHtml(lc.description)}" aria-selected="${lc.key === this.selectedCaseKey}">
+        <td><strong>${escapeHtml(lc.name)}</strong></td>
+        <td>${escapeHtml(lc.combo)}<span class="row-detail">${escapeHtml(lc.description)}</span></td>
+        <td><span class="case-type" data-type="${lc.type}">${lc.type}</span></td>
+        <td class="case-code">${escapeHtml(lc.codeCheck)}</td>
+        <td class="num">${gov}</td>
+        <td><span class="case-avail">${avail(!!lc.stresses, "σ", lc.stressNA)}${avail(!!lc.displacements, "Δ", lc.displacementsNA)}${avail(!!lc.reactions, "R", lc.reactionsNA)}</span></td>
+      </tr>`;
+    }), 6, "No load cases.");
+    byId("basic-loads").innerHTML = set.basic.length
+      ? `Basic loads: ${set.basic.map((b) => `<code title="${escapeHtml(b.description)}">${escapeHtml(b.name)}</code> ${escapeHtml(b.description)}`).join(" · ")}`
+      : "";
+  }
+
+  /** Restraint loads and displacements of the selected case (Supports tab). */
+  private renderCaseTables(): void {
+    const lc = this.selectedCase();
+    const u = this.units;
+    const nodeMap = new Map(this.bundle.network.nodes.map((n) => [n.id, n]));
+    const head = (cells: string[]) => cells.map((c, i) => `<th${i > 1 ? ' class="num"' : ""}>${escapeHtml(c)}</th>`).join("");
+    const caseLabel = lc ? `${lc.name} ${lc.type} · ${lc.combo}` : "No case";
+
+    byId<HTMLTableElement>("reactions-table").tHead!.rows[0].innerHTML = head(["Node", "Type",
+      u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
+      u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment")]);
+    byId("reactions-meta").textContent = caseLabel;
+    const reactions = lc?.reactions ?? [];
+    byId<HTMLTableElement>("reactions-table").tBodies[0].innerHTML = reactions.length
+      ? reactions.map((r) => {
+        const node = nodeMap.get(r.nodeId);
+        return `<tr class="clickable" data-select-node="${r.nodeId}">
+          <td>${this.rowButton(`N${r.nodeId}`, node?.name)}</td><td>${escapeHtml(node ? supportTypeLabel(node.support) : "—")}</td>
+          ${r.forceKn.map((v) => `<td class="num">${u.fmt("force", v)}</td>`).join("")}
+          ${r.momentKnm.map((v) => `<td class="num">${u.fmt("moment", v)}</td>`).join("")}</tr>`;
+      }).join("")
+      : `<tr><td colspan="8" class="empty-hint">${escapeHtml(lc?.reactionsNA ?? "No support reactions reported.")}</td></tr>`;
+
+    byId<HTMLTableElement>("displacements-table").tHead!.rows[0].innerHTML = head(["Node", "Point",
+      u.head("DX", "displacement"), u.head("DY", "displacement"), u.head("DZ", "displacement"),
+      u.head("RX", "rotation"), u.head("RY", "rotation"), u.head("RZ", "rotation")]);
+    const points = lc?.displacements ?? [];
+    byId("displacements-meta").textContent = points.length ? `${caseLabel} · ${points.length} points` : caseLabel;
+    byId<HTMLTableElement>("displacements-table").tBodies[0].innerHTML = points.length
+      ? points.map((d) => {
+        const node = nodeMap.get(d.nodeId);
+        return `<tr class="clickable" data-select-node="${d.nodeId}">
+          <td>${this.rowButton(`N${d.nodeId}`, node?.name)}</td><td>${d.bendPoint ? `bend ${d.bendPoint}` : "node"}</td>
+          ${d.disp.translationM.map((v) => `<td class="num">${u.fmt("displacement", v)}</td>`).join("")}
+          ${d.disp.rotationRad.map((v) => `<td class="num">${u.fmt("rotation", v)}</td>`).join("")}</tr>`;
+      }).join("")
+      : `<tr><td colspan="8" class="empty-hint">${escapeHtml(lc?.displacementsNA ?? "No displacements reported.")}</td></tr>`;
+    this.syncTableSelection();
+  }
+
+  private reportCaseKeys(): string[] {
+    if (this.reportCase === ALL_CASES) return this.caseSet.cases.map((c) => c.key);
+    if (this.reportCase === SELECTED_CASE) return this.selectedCaseKey ? [this.selectedCaseKey] : [];
+    return [this.reportCase];
+  }
+
+  private renderReports(): void {
+    const perCase = REPORTS.find((r) => r.id === this.reportId)?.perCase ?? false;
+    byId("report-case-field").hidden = !perCase;
+    byId<HTMLSelectElement>("report-select").value = this.reportId;
+    if (this.resultGrid !== "reports") return;
+    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys());
+    byId("report-body").innerHTML = tables.map((t) => tableToHtml(t, stressRatioColor)).join("");
+  }
+
+  /** Every report for every case on one printable page (the browser can save it as PDF). */
+  private printReports(): void {
+    const keys = this.caseSet.cases.map((c) => c.key);
+    const root = byId("print-root");
+    const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
+    root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
+      <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
+        · verdict ${this.bundle.evaluation.stress.pass ? "PASS" : "FAIL"}</p>
+      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
+    document.body.classList.add("printing-report");
+    window.print();
+  }
+
   private renderLegend(): void {
     const legendEl = byId<HTMLElement>("color-legend");
     legendEl.hidden = this.mode === "model" || !["solved", "preview"].includes(this.solveState);
     if (legendEl.hidden) return;
     if (this.mode === "stress") {
+      const lc = this.selectedCase();
+      const basis = lc?.stresses ? `${lc.name} ${lc.type}` : lc ? `code envelope (${lc.name} ${lc.type} has no code check)` : "code envelope";
       legendEl.innerHTML = `
-        <span class="legend-title">B31.3 utilization</span>
+        <span class="legend-title">B31.3 utilization · ${escapeHtml(basis)}</span>
         <span class="legend-items">
           ${B313_STRESS_BANDS.map(
             (b) => `<span class="legend-item"><span class="swatch" style="background:${b.color}"></span>${b.label}</span>`,
@@ -1937,7 +2272,6 @@ class PipingWorkbenchApp {
   private renderStressTables(): void {
     const { network, evaluation } = this.bundle;
     const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
-    const nodeMap = new Map(network.nodes.map((n) => [n.id, n]));
 
     byId<HTMLElement>("stress-meta").textContent =
       `Max ${(evaluation.stress.maxRatio * 100).toFixed(1)}% · Δmax ${(evaluation.stress.maxDisplacementM * 1000).toFixed(1)} mm`;
@@ -1961,62 +2295,6 @@ class PipingWorkbenchApp {
       })
       .join("");
 
-
-    const rxns = evaluation.stress.reactions;
-    byId<HTMLElement>("reactions-meta").textContent = `${rxns.length} restrained`;
-    const rxnBody = byId<HTMLTableElement>("reactions-table").tBodies[0];
-    rxnBody.innerHTML =
-      rxns.length === 0
-        ? `<tr><td colspan="5" class="empty-hint">No support reactions reported.</td></tr>`
-        : rxns
-            .map((rx) => {
-              const node = nodeMap.get(rx.nodeId);
-              const name = node?.name ?? `N${rx.nodeId}`;
-              const sup = node ? supportLabel(node.support) : "—";
-              return `
-                <tr class="clickable" data-select-node="${rx.nodeId}">
-                  <td>${this.rowButton(`N${rx.nodeId}`, name)}</td>
-                  <td>${escapeHtml(sup)}</td>
-                  <td class="num">${rx.susForceKn[2].toFixed(2)}${
-                    rx.susHeldForceKn && rx.susHeldForceKn[2].toFixed(2) !== rx.susForceKn[2].toFixed(2)
-                      ? `<br><span title="Sustained reaction with the operating support state held (a support changes state between installation and operation)">held ${rx.susHeldForceKn[2].toFixed(2)}</span>`
-                      : ""
-                  }</td>
-                  <td class="num">${vec3Norm(rx.opeForceKn).toFixed(2)}</td>
-                  <td class="num">${rx.reactionModulusRatio.toFixed(3)}</td>
-                </tr>`;
-            })
-            .join("");
-
-    this.renderDisplacementTable(nodeMap);
-  }
-
-  private renderDisplacementTable(nodeMap: Map<number, PipingNode>): void {
-    const stress = this.bundle.evaluation.stress;
-    const rows = stress.displacements ?? [];
-    byId("nodal-displacements").hidden = rows.length === 0;
-    const governing = stress.governingConditionId ? ` · condition ${stress.governingConditionId}` : "";
-    byId<HTMLElement>("displacements-meta").textContent = `${rows.length} points${governing}`;
-    const mm = (v: number) => (v * 1000).toFixed(2);
-    const body = byId<HTMLTableElement>("displacements-table").tBodies[0];
-    body.innerHTML = rows
-      .map((d) => {
-        const node = nodeMap.get(d.nodeId);
-        const name = node?.name ?? `N${d.nodeId}`;
-        const [dx, dy, dz] = d.ope.translationM;
-        const held = d.susHeld
-          ? `<br><span title="Sustained displacement with the operating support state held (a support changes state between installation and operation)">held ${mm(d.susHeld.translationM[2])}</span>`
-          : "";
-        return `
-          <tr class="clickable" data-select-node="${d.nodeId}">
-            <td>${this.rowButton(`N${d.nodeId}`, name)}</td>
-            <td>${d.bendPoint ? `bend ${d.bendPoint}` : "node"}</td>
-            <td class="num">${mm(dx)} / ${mm(dy)} / ${mm(dz)}</td>
-            <td class="num">${mm(d.sus.translationM[2])}${held}</td>
-            <td class="num">${mm(vec3Norm(d.exp.translationM))}</td>
-          </tr>`;
-      })
-      .join("");
   }
 
   private renderHydraulicsTables(): void {

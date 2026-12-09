@@ -1,0 +1,314 @@
+/**
+ * CAESAR-style output reports as plain table models, rendered to HTML, CSV or a printable page.
+ * Every value comes from the engine result or the input network; units convert display only.
+ */
+import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
+import type { PipingBundle, PipingNode, SupportKind } from "./types.ts";
+import type { Units } from "./units.ts";
+
+export type ReportId = "summary" | "elements" | "restraints" | "displacements" | "hangers" | "input";
+
+export const REPORTS: { id: ReportId; label: string; perCase: boolean }[] = [
+  { id: "summary", label: "Stress summary", perCase: false },
+  { id: "elements", label: "Element stresses", perCase: true },
+  { id: "restraints", label: "Restraint summary", perCase: true },
+  { id: "displacements", label: "Displacements", perCase: true },
+  { id: "hangers", label: "Hanger table", perCase: false },
+  { id: "input", label: "Input echo", perCase: false },
+];
+
+export interface Cell {
+  text: string;
+  /** Ratio in [0, ∞) to tint the cell. */
+  ratio?: number;
+  tone?: "fail" | "warn" | "muted";
+}
+
+export interface ReportTable {
+  title: string;
+  caption?: string;
+  columns: string[];
+  /** Column indexes that hold numbers (right-aligned). */
+  numeric: number[];
+  rows: Cell[][];
+  empty?: string;
+}
+
+const c = (text: string | number, extra: Partial<Cell> = {}): Cell => ({ text: String(text), ...extra });
+const pct = (ratio: number) => `${(ratio * 100).toFixed(1)}`;
+
+export function supportTypeLabel(s: SupportKind): string {
+  switch (s.kind) {
+    case "free": return "Free";
+    case "anchor": return "ANC";
+    case "rest": return "+Z (rest)";
+    case "guide": return "GUI";
+    case "lineStop": return "LIM (line stop)";
+    case "spring": return "Spring hanger";
+    case "flexible": return "Flexible (6-DOF springs)";
+  }
+}
+
+function nodeName(node: PipingNode | undefined, id: number): string {
+  return node?.name ? `${id} ${node.name}` : String(id);
+}
+
+function pointLabel(bendPoint: string | undefined): string {
+  return bendPoint ? `bend ${bendPoint}` : "";
+}
+
+export function buildReport(
+  id: ReportId,
+  bundle: PipingBundle,
+  set: LoadCaseSet,
+  u: Units,
+  caseKeys: readonly string[],
+): ReportTable[] {
+  const { network } = bundle;
+  const nodes = new Map(network.nodes.map((n) => [n.id, n]));
+  const edges = new Map(network.edges.map((e) => [e.id, e]));
+  const cases = set.cases.filter((lc) => caseKeys.includes(lc.key));
+  const caseTitle = (lc: LoadCase) => `${lc.name} (${lc.type}) ${lc.combo}`;
+
+  switch (id) {
+    case "summary": {
+      const rows = set.cases.map((lc) => {
+        const g = caseGoverning(lc);
+        const edge = g ? edges.get(g.edgeId) : undefined;
+        return [
+          c(lc.name), c(lc.combo), c(lc.type), c(lc.codeCheck),
+          g ? c(u.fmt("stress", g.stressMpa)) : c("n/a", { tone: "muted" }),
+          g ? c(u.fmt("stress", g.allowableMpa)) : c("—", { tone: "muted" }),
+          g ? c(pct(g.ratio), { ratio: g.ratio }) : c("—", { tone: "muted" }),
+          g ? c(edge ? `${edge.from}–${edge.to}` : `E${g.edgeId}`) : c("—", { tone: "muted" }),
+          g ? c(g.ratio <= 1 ? "PASS" : "FAIL", { tone: g.ratio <= 1 ? undefined : "fail" })
+            : c(lc.stressStatus ?? "not available", { tone: "muted" }),
+        ];
+      });
+      return [{
+        title: "Stress summary",
+        caption: "Highest code stress of each load case. Element stresses are the larger end of each element.",
+        columns: ["Case", "Load combination", "Type", "Code check", u.head("Max code stress", "stress"),
+          u.head("Allowable", "stress"), "Ratio %", "Element (from–to)", "Status"],
+        numeric: [4, 5, 6],
+        rows,
+        empty: "No load cases.",
+      }];
+    }
+    case "elements":
+      return cases.map((lc) => {
+        const list = lc.stresses ?? [];
+        return {
+          title: `Element stresses — ${caseTitle(lc)}`,
+          caption: lc.stresses ? lc.codeCheck : lc.stressNA,
+          columns: ["Element", "From", "To", u.head("Code stress", "stress"), u.head("Allowable", "stress"),
+            "Ratio %", "SIF in", "SIF out", "Note"],
+          numeric: [3, 4, 5, 6, 7],
+          rows: list.map((s) => {
+            const edge = edges.get(s.edgeId);
+            return [
+              c(edge?.name ? `E${s.edgeId} ${edge.name}` : `E${s.edgeId}`),
+              c(edge ? nodeName(nodes.get(edge.from), edge.from) : "—"),
+              c(edge ? nodeName(nodes.get(edge.to), edge.to) : "—"),
+              c(u.fmt("stress", s.stressMpa)), c(u.fmt("stress", s.allowableMpa)),
+              c(pct(s.ratio), { ratio: s.ratio }),
+              c(s.sifIn !== undefined ? s.sifIn.toFixed(2) : "—"), c(s.sifOut !== undefined ? s.sifOut.toFixed(2) : "—"),
+              c(s.note ?? ""),
+            ];
+          }),
+          empty: lc.stressNA ?? "No element stresses.",
+        };
+      });
+    case "restraints": {
+      // One table per case, CAESAR "restraint summary" style.
+      return cases.map((lc) => ({
+        title: `Restraint loads — ${caseTitle(lc)}`,
+        caption: lc.reactions
+          ? "Global axes, Z up. Load exerted by the support on the pipe."
+            + (lc.type === "OPE" ? " Operating reactions per §319.5.1 (Em/Ea, cold spring) as the engine reports them." : "")
+          : lc.reactionsNA,
+        columns: ["Node", "Type", u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
+          u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment")],
+        numeric: [2, 3, 4, 5, 6, 7],
+        rows: (lc.reactions ?? []).map((r) => {
+          const node = nodes.get(r.nodeId);
+          return [
+            c(nodeName(node, r.nodeId)), c(node ? supportTypeLabel(node.support) : "—"),
+            ...r.forceKn.map((v) => c(u.fmt("force", v))), ...r.momentKnm.map((v) => c(u.fmt("moment", v))),
+          ];
+        }),
+        empty: lc.reactionsNA ?? "No restraints.",
+      }));
+    }
+    case "displacements":
+      return cases.map((lc) => ({
+        title: `Displacements — ${caseTitle(lc)}`,
+        caption: lc.displacements
+          ? "Global axes, Z up. Bends are reported at their near, mid and far points."
+          : lc.displacementsNA,
+        columns: ["Node", "Point", u.head("DX", "displacement"), u.head("DY", "displacement"), u.head("DZ", "displacement"),
+          u.head("RX", "rotation"), u.head("RY", "rotation"), u.head("RZ", "rotation")],
+        numeric: [2, 3, 4, 5, 6, 7],
+        rows: (lc.displacements ?? []).map((d) => [
+          c(nodeName(nodes.get(d.nodeId), d.nodeId)), c(pointLabel(d.bendPoint)),
+          ...d.disp.translationM.map((v) => c(u.fmt("displacement", v))),
+          ...d.disp.rotationRad.map((v) => c(u.fmt("rotation", v))),
+        ]),
+        empty: lc.displacementsNA ?? "No displacements.",
+      }));
+    case "hangers": {
+      const springs = network.nodes.filter((n) => n.support.kind === "spring");
+      const rows: Cell[][] = [];
+      for (const node of springs) {
+        if (node.support.kind !== "spring") continue;
+        const spring = node.support;
+        for (const ope of set.cases.filter((lc) => lc.type === "OPE" && lc.conditionId)) {
+          const sus = set.cases.find((lc) => lc.key === `sus:${ope.conditionId}`);
+          const fz = (lc?: LoadCase) => lc?.reactions?.find((r) => r.nodeId === node.id)?.forceKn[2];
+          const dz = (lc?: LoadCase) => lc?.displacements?.find((d) => d.nodeId === node.id && !d.bendPoint)?.disp.translationM[2];
+          const hot = fz(ope);
+          const travel = dz(ope);
+          const susDz = dz(sus);
+          rows.push([
+            c(nodeName(node, node.id)), c(ope.name),
+            c(u.fmt("stiffness", spring.rateKnM)),
+            c(u.fmt("force", spring.coldLoadKn)),
+            c(u.fmt("force", fz(sus))),
+            c(u.fmt("force", hot)),
+            c(u.fmt("displacement", travel)),
+            c(u.fmt("displacement", travel !== undefined && susDz !== undefined ? travel - susDz : undefined)),
+          ]);
+        }
+      }
+      return [{
+        title: "Hanger table",
+        caption: "Variable spring hangers as modelled (rate and preset are inputs). Loads are the vertical support reactions; "
+          + "travel is the vertical displacement from the installed geometry. Run Optimize › Design Spring Hangers to size them.",
+        columns: ["Node", "OPE case", u.head("Spring rate", "stiffness"), u.head("Preset (cold) load", "force"),
+          u.head("SUS FZ", "force"), u.head("OPE (hot) FZ", "force"), u.head("OPE travel DZ", "displacement"),
+          u.head("EXP DZ", "displacement")],
+        numeric: [2, 3, 4, 5, 6, 7],
+        rows,
+        empty: "No spring hangers in this model.",
+      }];
+    }
+    case "input": {
+      const conds = network.conditions;
+      const general: ReportTable = {
+        title: "Input echo — general",
+        columns: ["Item", "Value"],
+        numeric: [],
+        rows: [
+          [c("Line"), c(network.name)],
+          [c("Piping code"), c("ASME B31.3")],
+          [c("Installation temperature"), c(`${u.fmt("temperature", network.installTemperatureC)} ${u.label("temperature")}`)],
+          [c("Fluid"), c(`${network.fluid.name}, ${network.fluid.densityKgM3.toFixed(1)} kg/m³`)],
+          [c("Nodes / elements"), c(`${network.nodes.length} / ${network.edges.length}`)],
+        ],
+      };
+      const conditions: ReportTable = {
+        title: "Input echo — operating conditions",
+        columns: ["Condition", "Name", u.head("Temperature", "temperature"), u.head("Pressure", "pressure"), "Cycles"],
+        numeric: [2, 3, 4],
+        rows: conds.map((cd, i) => [c(`T${i + 1} / P${i + 1}`), c(cd.name || cd.id), c(u.fmt("temperature", cd.temperatureC)),
+          c(u.fmt("pressure", cd.pressurePa)), c(cd.cycles?.toLocaleString("en-US") ?? "—")]),
+        empty: "No operating conditions (evaluated at installation temperature, zero pressure).",
+      };
+      const materials: ReportTable = {
+        title: "Input echo — materials",
+        columns: ["Key", "Material", u.head("E ambient", "stress"), "ν", "α (1/°C)", u.head("Sc", "stress"),
+          u.head("Sh", "stress"), u.head("Sy", "stress"), "Density (kg/m³)"],
+        numeric: [2, 3, 4, 5, 6, 7, 8],
+        rows: Object.entries(network.materials).map(([key, m]) => [
+          c(key), c(m.name ?? m.grade ?? key), c(u.fmt("stress", m.eAmbientMpa, 0)), c(m.nu?.toFixed(2) ?? "—"),
+          c(m.alphaPerC !== undefined ? m.alphaPerC.toExponential(3) : "—"),
+          c(u.fmt("stress", m.scMpa)), c(u.fmt("stress", m.shMpa)), c(u.fmt("stress", m.syMpa)),
+          c(m.densityKgM3?.toFixed(0) ?? "—"),
+        ]),
+        caption: "Sh and Sc listed here are the material's reference values; the code check uses Table A-1M at each condition's temperature.",
+      };
+      const pipes: ReportTable = {
+        title: "Input echo — elements",
+        columns: ["Element", "From", "To", u.head("Length", "length"), "Kind", "DN", "Schedule", "Material",
+          u.head("Bend radius", "diameter"), u.head("Insulation", "diameter")],
+        numeric: [3, 5, 8, 9],
+        rows: network.edges.map((e) => {
+          const a = nodes.get(e.from);
+          const b = nodes.get(e.to);
+          const len = a && b ? Math.hypot(...b.position.map((v, i) => v - a.position[i])) : undefined;
+          const k = e.kind;
+          return [
+            c(e.name ? `E${e.id} ${e.name}` : `E${e.id}`), c(e.from), c(e.to), c(u.fmt("length", len)), c(k.kind),
+            c(k.dn), c(k.schedule), c(e.material),
+            c(k.kind === "pipe" && k.bendRadiusM ? u.fmt("diameter", k.bendRadiusM) : "—"),
+            c(k.kind === "pipe" && k.insulationThicknessM ? u.fmt("diameter", k.insulationThicknessM) : "—"),
+          ];
+        }),
+      };
+      const supports: ReportTable = {
+        title: "Input echo — restraints",
+        columns: ["Node", "Type", "Parameters", u.head("X", "length"), u.head("Y", "length"), u.head("Z", "length")],
+        numeric: [3, 4, 5],
+        rows: network.nodes.filter((n) => n.support.kind !== "free").map((n) => {
+          const s = n.support;
+          const params: string[] = [];
+          if ("friction" in s && s.friction) params.push(`μ = ${s.friction}`);
+          if ("clearanceM" in s && s.clearanceM) params.push(`gap ${u.fmt("displacement", s.clearanceM)} ${u.label("displacement")}`);
+          if (s.kind === "spring") {
+            params.push(`k = ${u.fmt("stiffness", s.rateKnM)} ${u.label("stiffness")}`);
+            if (s.coldLoadKn !== undefined) params.push(`preset ${u.fmt("force", s.coldLoadKn)} ${u.label("force")}`);
+          }
+          if (s.kind === "flexible") {
+            params.push(`kT = ${s.kTransKnM.map((v) => u.fmt("stiffness", v)).join(", ")} ${u.label("stiffness")}`);
+            params.push(`kR = ${s.kRotKnmRad.map((v) => v.toFixed(0)).join(", ")} kN·m/rad`);
+          }
+          if (n.imposedDisplacementM?.some((v) => v !== 0)) {
+            params.push(`D1 = ${n.imposedDisplacementM.map((v) => u.fmt("displacement", v)).join(", ")} ${u.label("displacement")}`);
+          }
+          return [c(nodeName(n, n.id)), c(supportTypeLabel(s)), c(params.join("; ") || "—"),
+            ...n.position.map((v) => c(u.fmt("length", v)))];
+        }),
+        empty: "No restraints.",
+      };
+      return [general, conditions, materials, pipes, supports];
+    }
+  }
+}
+
+function csvEscape(text: string): string {
+  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+export function tablesToCsv(tables: ReportTable[]): string {
+  const out: string[] = [];
+  for (const t of tables) {
+    out.push(csvEscape(t.title));
+    if (t.caption) out.push(csvEscape(t.caption));
+    out.push(t.columns.map(csvEscape).join(","));
+    for (const row of t.rows) out.push(row.map((cell) => csvEscape(cell.text)).join(","));
+    out.push("");
+  }
+  return out.join("\n");
+}
+
+function escapeHtml(s: string): string {
+  return s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+export function tableToHtml(t: ReportTable, ratioColor: (r: number) => string, headingTag = "h3"): string {
+  const head = t.columns.map((col, i) => `<th scope="col"${t.numeric.includes(i) ? ' class="num"' : ""}>${escapeHtml(col)}</th>`).join("");
+  const body = t.rows.length
+    ? t.rows.map((row) => `<tr>${row.map((cell, i) => {
+        const cls = [t.numeric.includes(i) ? "num" : "", cell.tone ? `tone-${cell.tone}` : ""].filter(Boolean).join(" ");
+        const content = cell.ratio !== undefined
+          ? `<span class="ratio-value"><span class="swatch" style="background:${ratioColor(cell.ratio)}"></span>${escapeHtml(cell.text)}</span>`
+          : escapeHtml(cell.text);
+        return `<td${cls ? ` class="${cls}"` : ""}>${content}</td>`;
+      }).join("")}</tr>`).join("")
+    : `<tr><td colspan="${t.columns.length}" class="empty-hint">${escapeHtml(t.empty ?? "No rows.")}</td></tr>`;
+  return `<section class="report-block">
+    <${headingTag} class="report-title">${escapeHtml(t.title)}</${headingTag}>
+    ${t.caption ? `<p class="report-caption">${escapeHtml(t.caption)}</p>` : ""}
+    <div class="table-wrap"><table class="data-table report-table"><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table></div>
+  </section>`;
+}
