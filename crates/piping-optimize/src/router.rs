@@ -403,7 +403,7 @@ pub fn route_pipe_3d(req: &RouteRequest) -> Result<RouteResult, String> {
 
 /// Converts a `RouteResult` together with pipe sizing, fluid, material, operating condition,
 /// boundary hydraulics, and obstacles into a validated, end-anchored `PipingNetwork` with
-/// long-radius (`1.5 * OD`) elbows at all interior corners.
+/// long-radius (ASME B16.9, `1.5 * NPS`) elbows at all interior corners.
 #[allow(clippy::too_many_arguments)]
 pub fn build_routed_network(
     name: impl Into<String>,
@@ -1573,7 +1573,7 @@ mod tests {
         )
         .expect("network construction must succeed");
 
-        // Confirm every interior corner has a long-radius (1.5 * OD) bend assigned.
+        // Confirm every interior corner has a long-radius (B16.9, 1.5 * NPS) bend assigned.
         let expected_r = lookup_pipe(options.dn, &options.schedule)
             .unwrap()
             .long_radius_m();

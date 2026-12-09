@@ -372,7 +372,7 @@ mod tests {
         assert_eq!(outcome.network.edges.len(), net.edges.len() + 4);
         assert!(validate_network(&outcome.network).is_ok());
 
-        // Verify 4 long-radius (1.5 * OD) elbows were inserted at the loop corners.
+        // Verify 4 long-radius (B16.9, 1.5 * NPS) elbows were inserted at the loop corners.
         let bend_count = outcome
             .network
             .edges

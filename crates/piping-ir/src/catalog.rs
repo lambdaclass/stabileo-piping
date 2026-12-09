@@ -52,8 +52,13 @@ impl PipeDimensions {
         })
     }
 
+    /// Long-radius elbow bend radius: the 90° centre-to-end dimension A of ASME B16.9-2012
+    /// Table 1 (1.5·NPS, with NPS ½ and ¾ at 38 mm). Sizes outside the table fall back
+    /// to 1.5·OD.
     pub fn long_radius_m(&self) -> f64 {
-        1.5 * self.od_m
+        nps_from_dn(self.dn)
+            .and_then(b16_9_long_radius_mm)
+            .map_or(1.5 * self.od_m, |a_mm| a_mm / 1000.0)
     }
 }
 
@@ -533,6 +538,24 @@ pub fn dn_from_nps(nps: f64) -> Option<u32> {
 }
 
 /// Converts an ISO 6708 metric DN designation to its imperial NPS size (inches).
+/// ASME B16.9-2012 Table 1, 90° long-radius elbow centre-to-end A (mm), by NPS.
+const B16_9_LONG_RADIUS_MM: &[(f64, f64)] = &[
+    (0.5, 38.0), (0.75, 38.0), (1.0, 38.0), (1.25, 48.0), (1.5, 57.0),
+    (2.0, 76.0), (2.5, 95.0), (3.0, 114.0), (3.5, 133.0), (4.0, 152.0),
+    (5.0, 190.0), (6.0, 229.0), (8.0, 305.0), (10.0, 381.0), (12.0, 457.0),
+    (14.0, 533.0), (16.0, 610.0), (18.0, 686.0), (20.0, 762.0), (22.0, 838.0),
+    (24.0, 914.0), (26.0, 991.0), (28.0, 1067.0), (30.0, 1143.0), (32.0, 1219.0),
+    (34.0, 1295.0), (36.0, 1372.0), (38.0, 1448.0), (40.0, 1524.0), (42.0, 1600.0),
+    (44.0, 1676.0), (46.0, 1753.0), (48.0, 1829.0),
+];
+
+fn b16_9_long_radius_mm(nps: f64) -> Option<f64> {
+    B16_9_LONG_RADIUS_MM
+        .iter()
+        .find(|(n, _)| (n - nps).abs() < 1e-3)
+        .map(|&(_, a)| a)
+}
+
 pub fn nps_from_dn(dn: u32) -> Option<f64> {
     PIPE_SCHEDULE_TABLE
         .iter()
@@ -1930,6 +1953,16 @@ fn interp(xs: &[f64], ys: &[f64], x: f64) -> f64 {
 
 #[cfg(test)]
 mod tests {
+    /// ASME B16.9-2012 Table 1: the 90° long-radius elbow centre-to-end A is 1.5·NPS
+    /// (e.g. NPS 6 → 229 mm), not 1.5·OD (252 mm); NPS ½ and ¾ share NPS 1's 38 mm.
+    #[test]
+    fn long_radius_follows_b16_9_table_1() {
+        for (dn, a_mm) in [(15, 38.0), (20, 38.0), (25, 38.0), (50, 76.0), (150, 229.0), (200, 305.0), (300, 457.0), (400, 610.0), (600, 914.0), (900, 1372.0)] {
+            let r = lookup_pipe(dn, "STD").or_else(|| lookup_pipe(dn, "40")).unwrap().long_radius_m();
+            assert!((r - a_mm / 1000.0).abs() < 1e-9, "DN{dn}: {r} m vs {a_mm} mm");
+        }
+    }
+
     use super::*;
 
     #[test]

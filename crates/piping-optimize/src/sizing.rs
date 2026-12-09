@@ -184,7 +184,7 @@ pub fn optimize_diameters(
     })
 }
 
-/// Inserts and sizes a 4-bend long-radius (`1.5 * OD`) U-shaped expansion loop on straight
+/// Inserts and sizes a 4-bend long-radius (ASME B16.9, `1.5 * NPS`) U-shaped expansion loop on straight
 /// pipe `edge_id`, protruding in direction `side` (must be perpendicular to the pipe axis).
 ///
 /// Starting from the guided-cantilever estimate `sqrt(3 * E * OD * (delta / 2) / SA)`, the
@@ -256,7 +256,7 @@ pub fn size_expansion_loop(
         .ok_or_else(|| format!("unknown material '{}'", edge.material))?;
 
     let max_height = 0.5 * length;
-    if max_height <= 1.5 * dim.od_m {
+    if max_height <= dim.long_radius_m() {
         return Err(format!(
             "edge {} is too short ({:.2} m) to accommodate a DN{} U-loop",
             edge_id, length, dn
@@ -300,7 +300,7 @@ pub fn size_expansion_loop(
                       trials: &mut usize,
                       best_any: &mut (PipingNetwork, CoupledEvaluation)|
      -> Result<(PipingNetwork, CoupledEvaluation, bool), String> {
-        let cand = insert_u_loop(net, edge_id, u, s, length, h, dim.od_m, constraints.min_clearance_m)?;
+        let cand = insert_u_loop(net, edge_id, u, s, length, h, dim.od_m, dim.long_radius_m(), constraints.min_clearance_m)?;
         let eval = evaluate_coupled(&cand, constraints)?;
         *trials += 1;
         if is_better_loop_fallback(&eval, &best_any.1) {
@@ -470,6 +470,7 @@ fn insert_u_loop(
     length: f64,
     height: f64,
     od_m: f64,
+    bend_r: f64,
     min_clearance_m: f64,
 ) -> Result<PipingNetwork, String> {
     let edge_idx = net
@@ -497,7 +498,6 @@ fn insert_u_loop(
         .ok_or_else(|| format!("node {} not found", orig.from))?
         .position;
 
-    let bend_r = 1.5 * od_m;
     let min_approach = (2.0 * bend_r).min(0.2 * length);
     let max_w = (0.5 * length).min((length - 2.0 * min_approach).max(0.2 * length));
     let min_w = (3.0 * od_m + min_clearance_m).min(max_w);

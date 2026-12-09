@@ -1672,7 +1672,7 @@ fn assemble_manifold_network(
         });
     }
 
-    // 5. Assign long-radius (1.5 * OD) elbows to true degree-2 orthogonal pipe corners
+    // 5. Assign long-radius (B16.9, 1.5 * NPS) elbows to true degree-2 orthogonal pipe corners
     //    (never on tee nodes, anchored nodes, or pump/valve junctions).
     assign_long_radius_elbows(&nodes, &mut edges, &tee_set);
 
