@@ -69,12 +69,13 @@
 //!
 //! CAESAR CASE 3 (OPE) = W+D1+T1+P1+H; CASE 4 (SUS) = W+P1+H with the support state of the
 //! installed (cold) system: the +Y at 35 carries 740 lb; CASE 5 (EXP) = L3 - L4.
-//! Our solver's `sus_force_kn` holds the vertical support state of OPE into SUS (the +Y at 35
-//! is lifted in OPE), which is CAESAR's *alternate* sustained case; it also solves the
-//! installed state (CASE 4, `sus_installed_force_kn`) and takes the larger S_L of the two
-//! (B31.3 §302.3.5(d)). To compare the mechanics, OPE results come from the model with the
-//! one-way contact support and SUS results from the same model with the +Y support made
-//! two-way (it bears down in CASE 4, so a two-way support gives the same installed solution).
+//! Our solver's sustained reactions (`sus_force_kn`) are the installed state too, so OPE and
+//! SUS loads and displacements come from one model, with the one-way contact support. The +Y
+//! at 35 lifts off in OPE; the solver also solves the sustained case with that operating state
+//! held (CAESAR's *alternate* sustained case, `sus_held_force_kn`), takes the larger S_L of the
+//! two (B31.3 §302.3.5(d)) and the larger S_E of the ranges from either. The S_L comparison
+//! with CASE 4 alone therefore uses the model with the +Y support made two-way (it bears down
+//! in CASE 4, so a two-way support gives the same installed solution).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -593,12 +594,14 @@ const FORCE_ABS_LB: f64 = 15.0;
 const MOMENT_ABS_FTLB: f64 = 50.0;
 const STRESS_REL: f64 = 0.03;
 
-/// The mechanics models: OPE with the one-way +Y at 35 (CAESAR CASE 3), SUS with it two-way
-/// (CAESAR CASE 4, installed state). Tees rigid with unit SIF as in CAESAR's Appendix D tee.
-fn ope_model() -> StressResult {
+/// The mechanics model: the one-way +Y at 35, OPE = CAESAR CASE 3 and SUS = CASE 4 (installed
+/// state). Tees rigid with unit SIF as in CAESAR's Appendix D tee.
+fn model() -> StressResult {
     solve(true, false)
 }
-fn sus_model() -> StressResult {
+/// The +Y at 35 two-way: CASE 4's installed state is then the only sustained state, so its S_L
+/// is not enveloped with the held operating state (S_L comparisons with CASE 4 alone).
+fn installed_only_model() -> StressResult {
     solve(false, false)
 }
 
@@ -653,8 +656,8 @@ fn edge_result(res: &StressResult, id: usize) -> &piping_stress::EdgeStressResul
 /// a 3% travel error moves it by 0.5%.
 #[test]
 fn tutorial_a_total_weight_and_hanger_loads() {
-    let sus = sus_model();
-    let ope = ope_model();
+    let res = model();
+    let (sus, ope) = (&res, &res);
     let total_lb: f64 = sus.reactions.iter().map(|r| r.sus_force_kn[2]).sum::<f64>() / LBF;
     let caesar_total: f64 = RESTRAINTS.iter().map(|(_, _, s)| -s.0[1]).sum();
     let mut oks = vec![row(
@@ -664,8 +667,8 @@ fn tutorial_a_total_weight_and_hanger_loads() {
         0.001,
         0.0,
     )];
-    let hot = restraint_load(reaction(&ope, 28), true).0[1];
-    let cold = restraint_load(reaction(&sus, 28), false).0[1];
+    let hot = restraint_load(reaction(ope, 28), true).0[1];
+    let cold = restraint_load(reaction(sus, 28), false).0[1];
     oks.push(row("hanger 28 OPE load, lb", -1209.0, hot, 0.01, 0.0));
     oks.push(row(
         "hanger 28 SUS (installed) load, lb",
@@ -694,7 +697,7 @@ fn tutorial_a_total_weight_and_hanger_loads() {
 /// chords per elbow) that also move the reactions by about 1%.
 #[test]
 fn tutorial_a_operating_displacements_match_case_3() {
-    let res = ope_model();
+    let res = model();
     let mut oks = Vec::new();
     for &(c_node, probe_node, u, th) in OPE_DISP {
         let (du, dth) = probe_disp(reaction(&res, probe_node), true);
@@ -730,7 +733,7 @@ fn tutorial_a_operating_displacements_match_case_3() {
 /// 0.02 in and 0.015 deg, so the absolute floors govern.
 #[test]
 fn tutorial_a_installed_displacements_match_case_4() {
-    let res = sus_model();
+    let res = model();
     let mut oks = Vec::new();
     for &(c_node, probe_node, u, th) in SUS_DISP {
         let (du, dth) = probe_disp(reaction(&res, probe_node), false);
@@ -761,15 +764,15 @@ fn tutorial_a_installed_displacements_match_case_4() {
 /// 50 ft lb is that force over the 3.3 ft between the hanger offset and the elbow: the
 /// hanger and +Y support act 0.5 in from the CAESAR nodes and the gate valve sits 0.5 in
 /// higher, which redistributes weight by a few pounds. The 3% covers the stiffness
-/// conventions listed for the displacements.
+/// conventions listed for the displacements. OPE and SUS come from the same solve: the
+/// sustained reactions are the installed state, as CASE 4.
 #[test]
 fn tutorial_a_restraint_loads_match_the_restraint_summary() {
-    let ope = ope_model();
-    let sus = sus_model();
+    let res = model();
     let mut oks = Vec::new();
     for &(n, c_ope, c_sus) in RESTRAINTS {
-        for (case, res, c, is_ope) in [("OPE", &ope, c_ope, true), ("SUS", &sus, c_sus, false)] {
-            let (f, m) = restraint_load(reaction(res, n), is_ope);
+        for (case, c, is_ope) in [("OPE", c_ope, true), ("SUS", c_sus, false)] {
+            let (f, m) = restraint_load(reaction(&res, n), is_ope);
             for (i, axis) in ["FX", "FY", "FZ"].iter().enumerate() {
                 oks.push(row(
                     &format!("{case} {n} {axis}, lb"),
@@ -797,7 +800,7 @@ fn tutorial_a_restraint_loads_match_the_restraint_summary() {
 /// the pressure term with the cold modulus), so the tolerance is CAESAR's print resolution.
 #[test]
 fn tutorial_a_8in_elbow_sifs_match() {
-    let res = sus_model();
+    let res = model();
     let mut oks = Vec::new();
     for id in [6, 9] {
         let e = edge_result(&res, id);
@@ -828,7 +831,7 @@ fn tutorial_a_8in_elbow_sifs_match() {
 /// Edges: 7 = 30 far point (0.5 in piece), 8 = 30..33 straight, 10 = 35 far point, 12 = 36..40.
 #[test]
 fn tutorial_a_sustained_stresses_on_straight_pipe_match_case_4() {
-    let res = sus_model();
+    let res = installed_only_model();
     let p = pressure_term_psi();
     let eq23a = |sb: f64, st: f64, code: f64| {
         let axial = code - sb - p; // F_ax / A, signed, from CAESAR's S_a
@@ -888,11 +891,10 @@ fn tutorial_a_expansion_stress_at_node_10_matches_case_5() {
     ];
     assert_all("rebuild of CAESAR's own node 10 stress", &self_check);
 
-    let ope = ope_model();
-    let sus = sus_model();
+    let res = model();
     let (sb, se) = exp_node_10_appendix_d(
-        restraint_load(reaction(&ope, 5), true),
-        restraint_load(reaction(&sus, 5), false),
+        restraint_load(reaction(&res, 5), true),
+        restraint_load(reaction(&res, 5), false),
     );
     let oks = [
         row(
@@ -919,46 +921,28 @@ fn tutorial_a_expansion_stress_at_node_10_matches_case_5() {
 
 /// The solver's own sustained check (ASME B31.3 §302.3.5(d): the maximum S_L over all support
 /// conditions). The +Y at 35 lifts off in OPE, so the solver evaluates two sustained cases:
-/// the operating support state held (CAESAR's alternate sustained case) and the installed
-/// state (CAESAR's CASE 4). Its installed-state restraint loads reproduce CASE 4 without the
-/// two-way support of `sus_model`. S_L is the larger of the two per edge: at the node 40
-/// anchor the held state (6470 psi, above CASE 4's 1591.4), on the 6" branch into the node 25
-/// tee the installed state (689 psi; 388 psi held).
+/// the installed state (CAESAR's CASE 4, the primary sustained reactions, compared with the
+/// restraint summary in `tutorial_a_restraint_loads_match_the_restraint_summary`) and the
+/// operating support state held (CAESAR's alternate sustained case, `sus_held_force_kn`, with
+/// the +Y at 35 inactive). S_L is the larger of the two per edge: at the node 40 anchor the
+/// held state (6470 psi, above CASE 4's 1591.4), on the 6" branch into the node 25 tee the
+/// installed state (689 psi; 388 psi held).
 #[test]
 fn tutorial_a_sustained_check_envelopes_both_support_states() {
     use piping_stress::SustainedSupportState::{Installed, Operating};
-    let res = ope_model();
-    let mut oks = Vec::new();
-    for &(n, _, c_sus) in RESTRAINTS {
-        let r = reaction(&res, n);
-        let as_sus = SupportReactionResult {
-            sus_force_kn: r.sus_installed_force_kn.expect("installed state reported"),
-            sus_moment_knm: r.sus_installed_moment_knm.expect("installed state reported"),
-            ..r.clone()
-        };
-        let (f, m) = restraint_load(&as_sus, false);
-        for (i, axis) in ["FX", "FY", "FZ"].iter().enumerate() {
-            oks.push(row(&format!("SUS installed {n} {axis}, lb"), c_sus.0[i], f[i], LOAD_REL, FORCE_ABS_LB));
-        }
-        for (i, axis) in ["MX", "MY", "MZ"].iter().enumerate() {
-            oks.push(row(
-                &format!("SUS installed {n} {axis}, ft lb"),
-                c_sus.1[i],
-                m[i],
-                LOAD_REL,
-                MOMENT_ABS_FTLB,
-            ));
-        }
-    }
-    // The held state keeps the +Y at 35 inactive.
-    oks.push(row(
-        "SUS held 35 FY, lb",
-        0.0,
-        restraint_load(reaction(&res, 35), false).0[1],
-        0.0,
-        FORCE_ABS_LB,
-    ));
-    assert_all("installed-state restraint loads", &oks);
+    let res = model();
+    // The installed state seats the +Y at 35 (CASE 4: 740 lb); the held state keeps it inactive.
+    let r35 = reaction(&res, 35);
+    let held = SupportReactionResult {
+        sus_force_kn: r35.sus_held_force_kn.expect("held state reported"),
+        sus_moment_knm: r35.sus_held_moment_knm.expect("held state reported"),
+        ..r35.clone()
+    };
+    let oks = [
+        row("SUS 35 FY (installed), lb", -740.0, restraint_load(r35, false).0[1], LOAD_REL, FORCE_ABS_LB),
+        row("SUS held 35 FY, lb", 0.0, restraint_load(&held, false).0[1], 0.0, FORCE_ABS_LB),
+    ];
+    assert_all("sustained support states at 35", &oks);
 
     // At the anchor the held state governs: above CASE 4.
     let e12 = edge_result(&res, 12);
@@ -978,23 +962,65 @@ fn tutorial_a_sustained_check_envelopes_both_support_states() {
     );
 }
 
-/// The solver's own expansion check at the node 10 tee: B31J-2017 welding tee factors and
-/// a range taken against the held sustained state, against CAESAR's Appendix D tee and a range
-/// against the installed state. With CAESAR's tee SIFs on our moments, the held-state range
-/// alone gives 15 846 psi (-1.0%), so the tee factors carry the difference.
+/// Eq. (17) S_E with unit SIFs on edge 1 (5-10, along CAESAR Y) at the node 5 anchor and at
+/// node 10, from the node 5 restraint loads in OPE and in a sustained state, psi. Edge 1 carries
+/// no load in the range, so the range moment at 10 is the anchor's carried 2 ft up.
+fn edge_1_unit_sif_se(ope: Load, sus: Load) -> [f64; 2] {
+    let df: Vec<f64> = (0..3).map(|i| ope.0[i] - sus.0[i]).collect();
+    let dm: Vec<f64> = (0..3).map(|i| ope.1[i] - sus.1[i]).collect();
+    let m10 = [dm[0] - 2.0 * df[2], dm[1], dm[2] + 2.0 * df[0]];
+    let area_in2 = lookup_pipe(200, "STD").unwrap().area_metal_m2 / (IN * IN);
+    let z = z_nominal_8in();
+    let se = |m: [f64; 3]| (df[1].abs() / area_in2 + 12.0 * m[0].hypot(m[2]) / z).hypot(12.0 * m[1].abs() / z);
+    [se([dm[0], dm[1], dm[2]]), se(m10)]
+}
+
+/// The solver's S_E is the larger of the ranges from the installed SUS (CAESAR's CASE 5,
+/// EXP = L3 - L4) and from the held SUS. On edge 1 (5-10, unit SIF tees in `model`) the range
+/// from the installed state is the larger, the solver names it, and its S_E is that range
+/// rebuilt from the node 5 anchor loads. With CAESAR's Appendix D tee SIFs the installed range
+/// at node 10 is 16 200 psi (CASE 5: 16 004.9) and the held one 15 840 psi.
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: S_E at node 10 11442 psi vs 16004.9 (-29%); B31J run SIF i_o 1.000 vs Appendix D 2.328 (held-SUS range: 15846 vs 16210 with Appendix D SIFs)"]
+fn tutorial_a_expansion_range_takes_the_installed_sustained_state() {
+    use piping_stress::SustainedSupportState::Installed;
+    let res = model();
+    let r5 = reaction(&res, 5);
+    let held = SupportReactionResult {
+        sus_force_kn: r5.sus_held_force_kn.expect("held state reported"),
+        sus_moment_knm: r5.sus_held_moment_knm.expect("held state reported"),
+        ..r5.clone()
+    };
+    let (ope, installed, held) =
+        (restraint_load(r5, true), restraint_load(r5, false), restraint_load(&held, false));
+    let (_, tee_installed) = exp_node_10_appendix_d(ope, installed);
+    let (_, tee_held) = exp_node_10_appendix_d(ope, held);
+    println!("EXP 10 S_E with CAESAR's tee SIFs: installed range {tee_installed:.1} psi, held {tee_held:.1} psi");
+    assert!(tee_installed > tee_held);
+
+    let [i5, i10] = edge_1_unit_sif_se(ope, installed);
+    let [h5, h10] = edge_1_unit_sif_se(ope, held);
+    println!("edge 1 unit SIF S_E at 5 / 10: installed {i5:.1} / {i10:.1} psi, held {h5:.1} / {h10:.1} psi");
+    let e1 = edge_result(&res, 1);
+    assert_eq!(e1.se_support_state, Some(Installed));
+    let oks = [row("EXP S_E edge 1 (unit SIF), psi", i5.max(i10).max(h5).max(h10), e1.se_mpa / PSI, 0.001, 0.0)];
+    assert_all("solver range on edge 1", &oks);
+}
+
+/// The solver's own expansion check at the node 10 tee: B31J-2017 welding tee factors against
+/// CAESAR's Appendix D tee. The range convention now matches CASE 5 (installed SUS, enveloped
+/// with the held one); with CAESAR's tee SIFs on our moments the installed range gives
+/// 16 210 psi (+1.3%) and the held one 15 846 psi, so the tee factors carry the difference.
+#[test]
+#[ignore = "disagrees with CAESAR II Tutorial A: S_E at node 10 11442 psi vs 16004.9 (-29%); B31J run SIF i_o 1.000 vs Appendix D 2.328 (with Appendix D SIFs on our moments: installed range 16210, held 15846)"]
 fn tutorial_a_expansion_check_as_reported_by_the_solver() {
     let res = solve(true, true);
     // Part due to the range convention alone, with CAESAR's tee SIFs on our moments.
-    let held = exp_node_10_appendix_d(
-        restraint_load(reaction(&res, 5), true),
-        restraint_load(reaction(&res, 5), false),
-    );
+    let r5 = reaction(&res, 5);
+    let installed = exp_node_10_appendix_d(restraint_load(r5, true), restraint_load(r5, false));
     row(
-        "  EXP 10 S_E, Appendix D tee, range vs held SUS",
+        "  EXP 10 S_E, Appendix D tee, range vs installed SUS",
         EXP_NODE_10.0,
-        held.1,
+        installed.1,
         STRESS_REL,
         0.0,
     );
@@ -1049,7 +1075,7 @@ fn tutorial_a_welding_tee_sifs() {
 /// `flanged_bend_ends` (see `options`).
 #[test]
 fn tutorial_a_flanged_bypass_elbow_sifs() {
-    let res = sus_model();
+    let res = model();
     let mut oks = Vec::new();
     for id in [13, 16] {
         let e = edge_result(&res, id);
@@ -1078,7 +1104,7 @@ fn tutorial_a_flanged_bypass_elbow_sifs() {
 /// material gives S_c there (before the fix it gave S_h above 21.0 C: 43250 = 2.5 S_h).
 #[test]
 fn tutorial_a_allowable_displacement_stress_range() {
-    let res = sus_model();
+    let res = installed_only_model();
     // The formula itself, from CAESAR's printed values.
     assert!((1.25 * (20_000.0 + 17_300.0) - SUS_NODE_10 - EXP_NODE_10.2).abs() < 0.1);
     let e = edge_result(&res, 12);

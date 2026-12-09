@@ -134,6 +134,12 @@ pub struct EdgeStressResult {
     /// conditions). `None` when every support has the same state in both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sl_support_state: Option<SustainedSupportState>,
+    /// Sustained state subtracted from the operating case in the range that gives `se_mpa`,
+    /// when a support changes state between installation and operation: S_E is the larger of
+    /// the ranges against the installed and against the held sustained state. `None` when
+    /// every support has the same state in both.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_support_state: Option<SustainedSupportState>,
 }
 
 /// Support scenario of a sustained case (ASME B31.3 Appendix S, Example 2, Table S302.6.2).
@@ -175,8 +181,11 @@ fn default_true() -> bool {
 /// Sustained and operating support reactions at a supported pipe node.
 ///
 /// Forces are in kN and moments in kN·m in global coordinates (reaction exerted
-/// by the support on the pipe). Operating reactions scale the thermal range
-/// `(OPE - SUS)` by `(1 - 2/3 * C) * (Em / Ea)` per ASME B31.3 §319.5.1.
+/// by the support on the pipe). The sustained reactions are those of the installed support
+/// state. Operating reactions scale the thermal range `(OPE - SUS)` by
+/// `(1 - 2/3 * C) * (Em / Ea)` per ASME B31.3 §319.5.1, with SUS in the operating support
+/// state (`sus_held_force_kn` when a support changes state), so that the scaled range holds
+/// no change of support state.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportReactionResult {
@@ -192,14 +201,15 @@ pub struct SupportReactionResult {
     /// Cold (ambient shutdown) support moment when cold spring `C > 0` is applied (kN·m).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cold_moment_knm: Option<[f64; 3]>,
-    /// Sustained force with the installed support state, when it differs from the operating
-    /// state held into `sus_force_kn` (a support lifts off in operation). See
-    /// [`SustainedSupportState`].
+    /// Sustained force with the operating support state held into the sustained case, when a
+    /// support changes state between installation and operation and the force here differs
+    /// from `sus_force_kn`, which is always the installed state (CAESAR II's sustained case).
+    /// See [`SustainedSupportState`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sus_installed_force_kn: Option<[f64; 3]>,
-    /// Sustained moment with the installed support state (see `sus_installed_force_kn`).
+    pub sus_held_force_kn: Option<[f64; 3]>,
+    /// Sustained moment with the operating support state held (see `sus_held_force_kn`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sus_installed_moment_knm: Option<[f64; 3]>,
+    pub sus_held_moment_knm: Option<[f64; 3]>,
 }
 
 /// A posteriori interval certification summary for linear 3D operating solves.

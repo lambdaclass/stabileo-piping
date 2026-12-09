@@ -130,10 +130,10 @@ fn sustained_stress_is_the_maximum_over_installed_and_operating_support_states()
     assert!(ub >= res.max_ratio, "{ub} < {}", res.max_ratio);
 }
 
-/// The governing support state is named per edge, and the sustained reactions of the
-/// installed state are reported next to those of the held operating state.
+/// The governing support state is named per edge, and the sustained reactions of the held
+/// operating state are reported next to the primary ones, of the installed state.
 #[test]
-fn governing_support_state_and_installed_reactions_are_reported() {
+fn governing_support_state_and_held_reactions_are_reported() {
     use piping_stress::SustainedSupportState::{Installed, Operating};
     let res = solve_stress(&riser_line(SupportKind::Rest { friction: 0.0 }), &contact()).unwrap();
     let state = |id: usize| res.edges.iter().find(|e| e.edge_id == id).unwrap().sl_support_state;
@@ -142,13 +142,15 @@ fn governing_support_state_and_installed_reactions_are_reported() {
 
     let installed = installed_reference();
     let r = rest_reaction(&res);
-    assert_eq!(r.sus_force_kn[2], 0.0, "held operating state: the rest is inactive");
-    let fz = r.sus_installed_force_kn.expect("installed reactions")[2];
+    let held = r.sus_held_force_kn.expect("held reactions");
+    assert_eq!(held[2], 0.0, "held operating state: the rest is inactive");
+    let fz = r.sus_force_kn[2];
     let fz_ref = rest_reaction(&installed).sus_force_kn[2];
     assert!((fz - fz_ref).abs() < TOL * fz_ref, "{fz} vs {fz_ref}");
-    // The installed reactions carry the whole weight, as the held ones do.
-    let held_sum: f64 = res.reactions.iter().map(|r| r.sus_force_kn[2]).sum();
-    let inst_sum: f64 = res.reactions.iter().map(|r| r.sus_installed_force_kn.unwrap()[2]).sum();
+    // The held reactions carry the whole weight, as the installed ones do.
+    let held_of = |r: &piping_stress::SupportReactionResult| r.sus_held_force_kn.unwrap_or(r.sus_force_kn);
+    let held_sum: f64 = res.reactions.iter().map(|r| held_of(r)[2]).sum();
+    let inst_sum: f64 = res.reactions.iter().map(|r| r.sus_force_kn[2]).sum();
     assert!((held_sum - inst_sum).abs() < 1e-6 * held_sum, "{held_sum} vs {inst_sum}");
     assert!(res.warnings.iter().any(|w| w.contains("§302.3.5(d)")), "{:?}", res.warnings);
 }
@@ -161,7 +163,8 @@ fn without_a_state_change_there_is_one_sustained_state() {
     net.conditions[0].temperature_c = net.install_temperature_c;
     let res = solve_stress(&net, &contact()).unwrap();
     assert!(res.edges.iter().all(|e| e.sl_support_state.is_none()));
-    assert!(res.reactions.iter().all(|r| r.sus_installed_force_kn.is_none()));
+    assert!(res.reactions.iter().all(|r| r.sus_held_force_kn.is_none()));
+    assert!(res.edges.iter().all(|e| e.se_support_state.is_none()));
     assert!(!res.warnings.iter().any(|w| w.contains("§302.3.5(d)")));
     let installed = installed_reference();
     for (e, i) in res.edges.iter().zip(&installed.edges) {
@@ -198,5 +201,144 @@ fn condition_and_friction_envelopes_keep_the_installed_state() {
     let e = edge10(&res);
     assert!(e.sl_mpa >= inst10 * (1.0 - TOL), "{} < {inst10}", e.sl_mpa);
     assert_eq!(e.sl_support_state, Some(Installed));
-    assert!(rest_reaction(&res).sus_installed_force_kn.is_some());
+    assert!(rest_reaction(&res).sus_held_force_kn.is_some());
+    assert!(rest_reaction(&res).sus_force_kn[2] > 1.0, "installed state: the rest bears");
+}
+
+/// The primary sustained reactions are those of the installed state, as CAESAR II's sustained
+/// case (Applications Guide, Tutorial A: "Installed (Sustained) Case"): the rest that lifts off
+/// in operation carries its installed load. The held operating state is reported apart.
+#[test]
+fn primary_sustained_reactions_are_the_installed_state() {
+    let res = solve_stress(&riser_line(SupportKind::Rest { friction: 0.0 }), &contact()).unwrap();
+    let installed = installed_reference();
+    for (r, i) in res.reactions.iter().zip(&installed.reactions) {
+        assert_eq!(r.node_id, i.node_id);
+        for k in 0..3 {
+            let tol = TOL * i.sus_force_kn.iter().map(|v| v.abs()).fold(1.0, f64::max);
+            assert!(
+                (r.sus_force_kn[k] - i.sus_force_kn[k]).abs() < tol,
+                "node {} F{k}: {} vs installed {}",
+                r.node_id,
+                r.sus_force_kn[k],
+                i.sus_force_kn[k]
+            );
+        }
+    }
+    assert!(rest_reaction(&res).sus_force_kn[2] > 1.0, "the rest bears in the installed state");
+}
+
+/// Displacement stress range S_E of one straight edge at an anchor, from the anchor reactions:
+/// eq. (17) with unit SIFs on the nominal section, `axis` the pipe axis (0 = X, 2 = Z).
+fn anchor_se_mpa(ope: ([f64; 3], [f64; 3]), sus: ([f64; 3], [f64; 3]), axis: usize) -> f64 {
+    let d = piping_ir::lookup_pipe(150, "40").unwrap();
+    let df: Vec<f64> = (0..3).map(|i| ope.0[i] - sus.0[i]).collect();
+    let dm: Vec<f64> = (0..3).map(|i| ope.1[i] - sus.1[i]).collect();
+    let (b1, b2) = match axis {
+        0 => (1, 2),
+        _ => (0, 1),
+    };
+    let s_a = df[axis].abs() / d.area_metal_m2;
+    let s_b = dm[b1].hypot(dm[b2]) / d.section_modulus_m3;
+    let two_s_t = dm[axis].abs() / d.section_modulus_m3;
+    (s_a + s_b).hypot(two_s_t) / 1000.0
+}
+
+/// S_E is the larger of the ranges against the installed and the held sustained states (the
+/// first is CAESAR's EXP = OPE − SUS with SUS installed, the second the range in the operating
+/// support configuration). At the riser anchor, where the rest that the installed state seats
+/// carries part of the weight, the range against the installed state is the larger one.
+#[test]
+fn displacement_range_is_the_maximum_over_both_sustained_references() {
+    let res = solve_stress(&riser_line(SupportKind::Rest { friction: 0.0 }), &contact()).unwrap();
+    let installed = installed_reference();
+    let node = |r: &piping_stress::StressResult, id: usize| {
+        r.reactions.iter().find(|x| x.node_id == id).unwrap().clone()
+    };
+    let edge = |id: usize| res.edges.iter().find(|e| e.edge_id == id).unwrap();
+    for (anchor, edge_id, axis) in [(1, 1, 0), (15, 14, 2)] {
+        let r = node(&res, anchor);
+        let i = node(&installed, anchor);
+        let ope = (r.ope_force_kn, r.ope_moment_knm);
+        let se_inst = anchor_se_mpa(ope, (i.sus_force_kn, i.sus_moment_knm), axis);
+        let e = edge(edge_id);
+        let held = (r.sus_held_force_kn.unwrap(), r.sus_held_moment_knm.unwrap());
+        let se_held = anchor_se_mpa(ope, held, axis);
+        println!(
+            "anchor {anchor}: S_E edge {edge_id} = {:.3} MPa ({:?}); at the anchor vs installed {se_inst:.3}, vs held {se_held:.3}",
+            e.se_mpa, e.se_support_state
+        );
+        assert!(e.se_mpa >= se_held * (1.0 - 1e-9), "edge {edge_id}: below the held range");
+        assert!(
+            e.se_mpa >= se_inst * (1.0 - TOL),
+            "edge {edge_id}: S_E {:.3} MPa below the range against the installed state {se_inst:.3}",
+            e.se_mpa
+        );
+    }
+}
+
+/// Every edge names the sustained state of its governing range, and where the range against
+/// the installed state governs it is the larger: at the riser anchor (edge 14).
+#[test]
+fn governing_range_reference_is_reported() {
+    use piping_stress::SustainedSupportState::Installed;
+    let res = solve_stress(&riser_line(SupportKind::Rest { friction: 0.0 }), &contact()).unwrap();
+    assert!(res.edges.iter().all(|e| e.se_support_state.is_some()));
+    let e14 = res.edges.iter().find(|e| e.edge_id == 14).unwrap();
+    assert_eq!(e14.se_support_state, Some(Installed));
+    // The certified bound covers the range against either state.
+    let ub = res.certificate.max_ratio_upper_bound.expect("certified contact solves");
+    assert!(ub >= res.max_ratio, "{ub} < {}", res.max_ratio);
+}
+
+/// Between two operating conditions the range is taken with both sides held and with both
+/// installed, and the larger kept: it is never below either matched pair, and with a support
+/// changing state the envelope names the reference that governs.
+#[test]
+fn ranges_between_conditions_consider_both_sustained_references() {
+    let mut two = riser_line(SupportKind::Rest { friction: 0.0 });
+    let mut cold = two.conditions[0].clone();
+    cold.id = "COLD".into();
+    cold.name = "COLD".into();
+    cold.temperature_c = -20.0;
+    two.conditions.push(cold);
+    let res = solve_stress(&two, &contact()).unwrap();
+    let mut single = |id: &str| {
+        let mut n = two.clone();
+        n.conditions.retain(|c| c.id == id);
+        solve_stress(&n, &contact()).unwrap()
+    };
+    let (hot, cold) = (single("HOT"), single("COLD"));
+    for e in &res.edges {
+        let h = hot.edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        let c = cold.edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        assert!(e.se_mpa >= h.se_mpa.max(c.se_mpa) * (1.0 - 1e-12), "edge {}", e.edge_id);
+        assert!(e.se_support_state.is_some(), "edge {}", e.edge_id);
+    }
+    // At the riser anchor the HOT–COLD range with both sustained states installed governs
+    // (the rest lifts off only in HOT, so COLD's installed state is its held one). Rebuilt
+    // from the anchor reactions of each condition, both matched pairs stay below the edge.
+    let e14 = res.edges.iter().find(|e| e.edge_id == 14).unwrap();
+    let range = e14.se_range.as_ref().unwrap();
+    assert_eq!((range.from_condition.as_deref(), range.to_condition.as_str()), (Some("HOT"), "COLD"));
+    assert_eq!(e14.se_support_state, Some(piping_stress::SustainedSupportState::Installed));
+    let at = |cond: &str| {
+        let c = res.condition_reactions.iter().find(|c| c.condition_id == cond).unwrap();
+        c.reactions.iter().find(|r| r.node_id == 15).unwrap().clone()
+    };
+    let (h, c) = (at("HOT"), at("COLD"));
+    let pair = |sh: ([f64; 3], [f64; 3]), sc: ([f64; 3], [f64; 3])| {
+        let dh = |i: usize, o: [f64; 3], s: [f64; 3]| o[i] - s[i];
+        let f: [f64; 3] = std::array::from_fn(|i| dh(i, h.ope_force_kn, sh.0) - dh(i, c.ope_force_kn, sc.0));
+        let m: [f64; 3] = std::array::from_fn(|i| dh(i, h.ope_moment_knm, sh.1) - dh(i, c.ope_moment_knm, sc.1));
+        anchor_se_mpa((f, m), ([0.0; 3], [0.0; 3]), 2)
+    };
+    let held = |r: &piping_stress::SupportReactionResult| {
+        (r.sus_held_force_kn.unwrap_or(r.sus_force_kn), r.sus_held_moment_knm.unwrap_or(r.sus_moment_knm))
+    };
+    let se_installed = pair((h.sus_force_kn, h.sus_moment_knm), (c.sus_force_kn, c.sus_moment_knm));
+    let se_held = pair(held(&h), held(&c));
+    println!("edge 14: S_E {:.3} MPa; at the anchor, installed pair {se_installed:.3}, held pair {se_held:.3}", e14.se_mpa);
+    assert!(se_installed > se_held, "{se_installed} vs {se_held}");
+    assert!(e14.se_mpa >= se_installed * (1.0 - TOL), "{} < {se_installed}", e14.se_mpa);
 }

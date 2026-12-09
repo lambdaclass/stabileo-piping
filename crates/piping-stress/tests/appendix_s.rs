@@ -719,13 +719,13 @@ fn appendix_s_example_2_operating_reactions_and_lift_off() {
 
 #[test]
 fn appendix_s_example_2_sustained_condition_3_fails_sh() {
-    // With the node 50 Y+ lifted off in the operating case, the solver holds
-    // that support state into the sustained solve, which is exactly
-    // Sustained Condition 3 of Table S302.6.2.
+    // With the node 50 Y+ lifted off in the operating case, the solver also holds
+    // that support state into a sustained solve, which is exactly
+    // Sustained Condition 3 of Table S302.6.2 (the held reactions).
     let net = example_2_network(SupportKind::Rest { friction: 0.0 });
     let res = solve_stress(&net, &example_2_options()).expect("Example 2 solve");
     assert_eq!(
-        reaction(&res, 50).sus_force_kn[2],
+        reaction(&res, 50).sus_held_force_kn.expect("held reactions")[2],
         0.0,
         "Sustained Condition 3 keeps the node 50 Y+ inactive"
     );
@@ -797,11 +797,11 @@ fn appendix_s_example_2_sustained_condition_3_fails_sh() {
         77.5,
         0.05,
     );
-    // The installed reaction of the node 50 Y+ is reported apart (Table S302.5 Note (3):
-    // 26 300 N in Sustained Condition 2).
+    // The primary sustained reactions are the installed state (Table S302.5 Note (3):
+    // 26 300 N at the node 50 Y+ in Sustained Condition 2).
     check_published(
         "S302.6.2 node 50 Y+ installed-state load, kN",
-        reaction(&res, 50).sus_installed_force_kn.expect("installed reactions")[2],
+        reaction(&res, 50).sus_force_kn[2],
         26.3,
         0.03,
     );

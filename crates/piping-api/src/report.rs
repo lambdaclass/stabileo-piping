@@ -743,6 +743,11 @@ fn write_stress_section(
     let _ = writeln!(out);
     let _ = writeln!(
         out,
+        "SUS is the installed support state. Where a support changes state between installation and operation, the sustained reaction with the operating support state held follows in parentheses."
+    );
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
         "| Node | Name | Support | SUS Fz (kN) | OPE Fx (kN) | OPE Fy (kN) | OPE Fz (kN) | OPE |F| (kN) | OPE Mx/My/Mz (kN·m) | $E_m/E_a$ |"
     );
     let _ = writeln!(
@@ -764,13 +769,18 @@ fn write_stress_section(
         let f = r.ope_force_kn;
         let m = r.ope_moment_knm;
         let f_mag = (f[0] * f[0] + f[1] * f[1] + f[2] * f[2]).sqrt();
+        // SUS is the installed support state; the held operating state only where it differs.
+        let sus_fz = match r.sus_held_force_kn {
+            Some(held) => format!("{:.2} (held {:.2})", r.sus_force_kn[2], held[2]),
+            None => format!("{:.2}", r.sus_force_kn[2]),
+        };
         let _ = writeln!(
             out,
-            "| {} | {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} / {:.2} | {:.4} |",
+            "| {} | {} | {} | {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} / {:.2} / {:.2} | {:.4} |",
             node.id,
             name,
             support_kind_label(&node.support),
-            r.sus_force_kn[2],
+            sus_fz,
             f[0],
             f[1],
             f[2],

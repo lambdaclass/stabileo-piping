@@ -1976,7 +1976,11 @@ class PipingWorkbenchApp {
                 <tr class="clickable" data-select-node="${rx.nodeId}">
                   <td>${this.rowButton(`N${rx.nodeId}`, name)}</td>
                   <td>${escapeHtml(sup)}</td>
-                  <td class="num">${rx.susForceKn[2].toFixed(2)}</td>
+                  <td class="num">${rx.susForceKn[2].toFixed(2)}${
+                    rx.susHeldForceKn && rx.susHeldForceKn[2].toFixed(2) !== rx.susForceKn[2].toFixed(2)
+                      ? `<br><span title="Sustained reaction with the operating support state held (a support changes state between installation and operation)">held ${rx.susHeldForceKn[2].toFixed(2)}</span>`
+                      : ""
+                  }</td>
                   <td class="num">${vec3Norm(rx.opeForceKn).toFixed(2)}</td>
                   <td class="num">${rx.reactionModulusRatio.toFixed(3)}</td>
                 </tr>`;

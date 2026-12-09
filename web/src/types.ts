@@ -219,8 +219,15 @@ export interface ElementStressResult {
 
 export interface SupportReactionResult {
   nodeId: number;
+  /** Sustained reactions of the installed support state (CAESAR II's sustained case). */
   susForceKn: Vec3;
   susMomentKnm: Vec3;
+  /**
+   * Sustained reactions with the operating support state held, only where a support changes
+   * state between installation and operation and they differ from the installed ones.
+   */
+  susHeldForceKn?: Vec3;
+  susHeldMomentKnm?: Vec3;
   opeForceKn: Vec3;
   opeMomentKnm: Vec3;
   reactionModulusRatio: number;
@@ -425,6 +432,10 @@ function asVec3(v: unknown, fallback: Vec3 = [0, 0, 0]): Vec3 {
     return [asNum(v[0], fallback[0]), asNum(v[1], fallback[1]), asNum(v[2], fallback[2])];
   }
   return fallback;
+}
+
+function asOptVec3(v: unknown): Vec3 | undefined {
+  return Array.isArray(v) && v.length >= 3 ? asVec3(v) : undefined;
 }
 
 function asVec6(v: unknown): [number, number, number, number, number, number] | undefined {
@@ -868,6 +879,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       nodeId: pickNum(r, ["nodeId", "node_id"]),
       susForceKn: asVec3(r.susForceKn ?? r.sus_force_kn),
       susMomentKnm: asVec3(r.susMomentKnm ?? r.sus_moment_knm),
+      susHeldForceKn: asOptVec3(r.susHeldForceKn ?? r.sus_held_force_kn),
+      susHeldMomentKnm: asOptVec3(r.susHeldMomentKnm ?? r.sus_held_moment_knm),
       opeForceKn: asVec3(r.opeForceKn ?? r.ope_force_kn),
       opeMomentKnm: asVec3(r.opeMomentKnm ?? r.ope_moment_knm),
       reactionModulusRatio: pickNum(r, ["reactionModulusRatio", "reaction_modulus_ratio"], 1.0),

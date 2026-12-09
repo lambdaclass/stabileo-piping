@@ -428,6 +428,7 @@ fn evaluate_compiled_results(
         let mut best_sl_ratio = 0.0_f64;
         let mut best_sl_state = inst_ef.as_ref().map(|_| SustainedSupportState::Operating);
         let mut best_se = 0.0_f64;
+        let mut best_se_state = best_sl_state;
         let mut best_sa = allowable_range(f_cycle, sc_cycle, sh_cycle, 0.0);
         let mut best_se_ratio = 0.0_f64;
         let mut ratio_upper_bound = bounds.map(|_| 0.0_f64);
@@ -505,9 +506,19 @@ fn evaluate_compiled_results(
                 let sl_r = if sh > 0.0 { sl / sh } else { f64::INFINITY };
 
                 // Expansion stress range SE from (OPE - SUS) using nominal section & B31J SIFs.
-                // Per ASME B31.3 §319.5.1, cold spring C does NOT reduce SE.
+                // Per ASME B31.3 §319.5.1, cold spring C does NOT reduce SE. When a support
+                // changes state, SE is the larger of the ranges against the installed SUS
+                // (CAESAR II's EXP = OPE - SUS) and against the held SUS (the range in the
+                // operating support configuration); ties go to the installed state.
                 let d = [n_o - n_s, mt_o - mt_s, my_o - my_s, mz_o - mz_s];
-                let se = sec.expansion(d, &sif, [0.0; 4]);
+                let se_held = sec.expansion(d, &sif, [0.0; 4]);
+                let d_inst = inst.map(|[n, mt, my, mz]| [n_o - n, mt_o - mt, my_o - my, mz_o - mz]);
+                let se_inst = d_inst.map(|di| sec.expansion(di, &sif, [0.0; 4]));
+                let (se, se_state) = match se_inst {
+                    Some(si) if si >= se_held => (si, Some(SustainedSupportState::Installed)),
+                    Some(_) => (se_held, Some(SustainedSupportState::Operating)),
+                    None => (se_held, None),
+                };
 
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
                 let sa = allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
@@ -527,7 +538,14 @@ fn evaluate_compiled_results(
                         .max(sl_inst_ub)
                         * (1.0 + FORMULA_ROUNDING);
                     let error = [bs.n + bo.n, bs.t + bo.t, bs.my + bo.my, bs.mz + bo.mz];
-                    let se_ub = sec.expansion(d, &sif, error) * (1.0 + FORMULA_ROUNDING);
+                    let se_inst_ub = match (d_inst, bi) {
+                        (Some(di), Some(bi)) => {
+                            let error = [bi.n + bo.n, bi.t + bo.t, bi.my + bo.my, bi.mz + bo.mz];
+                            sec.expansion(di, &sif, error)
+                        }
+                        _ => 0.0,
+                    };
+                    let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub) * (1.0 + FORMULA_ROUNDING);
                     let sa_lb = allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
@@ -544,6 +562,7 @@ fn evaluate_compiled_results(
                     best_se = se;
                     best_sa = sa;
                     best_se_ratio = se_r;
+                    best_se_state = se_state;
                 }
             }
         }
@@ -569,6 +588,7 @@ fn evaluate_compiled_results(
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
             se_range: None,
             sl_support_state: best_sl_state,
+            se_support_state: best_se_state,
         });
     }
     if sus_installed.is_some() {
@@ -577,8 +597,13 @@ fn evaluate_compiled_results(
             .filter(|e| e.sl_support_state == Some(SustainedSupportState::Installed))
             .map(|e| e.edge_id)
             .collect();
+        let held_range_governs: Vec<EdgeId> = edge_results
+            .iter()
+            .filter(|e| e.se_support_state == Some(SustainedSupportState::Operating))
+            .map(|e| e.edge_id)
+            .collect();
         warnings.push(format!(
-            "Supports change state between installation and operation: S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on edge(s) {installed_governs:?}. Sustained reactions are those of the held operating state; the installed ones are in `susInstalledForceKn`."
+            "Supports change state between installation and operation: S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on edge(s) {installed_governs:?}. S_E is the larger of the ranges from the installed and from the held sustained state; the held state governs S_E on edge(s) {held_range_governs:?}. Sustained reactions are those of the installed state (as CAESAR II's sustained case); the held ones, where they differ, are in `susHeldForceKn`."
         ));
     }
     if bounds.is_some() {
@@ -602,7 +627,13 @@ fn evaluate_compiled_results(
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
     let hot_cs_scale = 1.0 - (2.0 / 3.0) * cold_spring;
 
+    // `reactions`: sustained reactions of the installed state, operating (and cold) reactions
+    // scaled from the held state, which has the operating support state, so the scaled range
+    // holds no change of support state. `alt_reactions` (only when a support changes state):
+    // the operating reactions scaled from the installed state instead, for the API 610
+    // envelope below; they coincide with `reactions` when `hot_factor` is 1.
     let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
+    let mut alt_reactions = Vec::new();
     for (&node_id, &ratio) in &compiled.node_modulus_ratio {
         let (sus_f, sus_m) = sus_rxn_map
             .get(&node_id)
@@ -612,62 +643,61 @@ fn evaluate_compiled_results(
             .get(&node_id)
             .copied()
             .unwrap_or(([0.0; 3], [0.0; 3]));
+        let installed = inst_rxn_map
+            .as_ref()
+            .map(|m| m.get(&node_id).copied().unwrap_or(([0.0; 3], [0.0; 3])));
 
         let hot_factor = hot_cs_scale * ratio;
-        let ope_f = [
-            sus_f[0] + hot_factor * (ope_raw_f[0] - sus_f[0]),
-            sus_f[1] + hot_factor * (ope_raw_f[1] - sus_f[1]),
-            sus_f[2] + hot_factor * (ope_raw_f[2] - sus_f[2]),
-        ];
-        let ope_m = [
-            sus_m[0] + hot_factor * (ope_raw_m[0] - sus_m[0]),
-            sus_m[1] + hot_factor * (ope_raw_m[1] - sus_m[1]),
-            sus_m[2] + hot_factor * (ope_raw_m[2] - sus_m[2]),
-        ];
+        let scale = |base: [f64; 3], raw: [f64; 3], k: f64| -> [f64; 3] {
+            std::array::from_fn(|i| base[i] + k * (raw[i] - base[i]))
+        };
         let (cold_force_kn, cold_moment_knm) = if cold_spring > 0.0 {
             (
-                Some([
-                    sus_f[0] - cold_spring * (ope_raw_f[0] - sus_f[0]),
-                    sus_f[1] - cold_spring * (ope_raw_f[1] - sus_f[1]),
-                    sus_f[2] - cold_spring * (ope_raw_f[2] - sus_f[2]),
-                ]),
-                Some([
-                    sus_m[0] - cold_spring * (ope_raw_m[0] - sus_m[0]),
-                    sus_m[1] - cold_spring * (ope_raw_m[1] - sus_m[1]),
-                    sus_m[2] - cold_spring * (ope_raw_m[2] - sus_m[2]),
-                ]),
+                Some(scale(sus_f, ope_raw_f, -cold_spring)),
+                Some(scale(sus_m, ope_raw_m, -cold_spring)),
             )
         } else {
             (None, None)
         };
+        let (prim_f, prim_m) = installed.unwrap_or((sus_f, sus_m));
+        let held_differs = installed.is_some_and(|(f, m)| f != sus_f || m != sus_m);
 
-        reactions.push(SupportReactionResult {
+        let result = SupportReactionResult {
             node_id,
-            sus_force_kn: sus_f,
-            sus_moment_knm: sus_m,
-            ope_force_kn: ope_f,
-            ope_moment_knm: ope_m,
+            sus_force_kn: prim_f,
+            sus_moment_knm: prim_m,
+            ope_force_kn: scale(sus_f, ope_raw_f, hot_factor),
+            ope_moment_knm: scale(sus_m, ope_raw_m, hot_factor),
             reaction_modulus_ratio: ratio,
             cold_force_kn,
             cold_moment_knm,
-            sus_installed_force_kn: inst_rxn_map
-                .as_ref()
-                .map(|m| m.get(&node_id).map_or([0.0; 3], |r| r.0)),
-            sus_installed_moment_knm: inst_rxn_map
-                .as_ref()
-                .map(|m| m.get(&node_id).map_or([0.0; 3], |r| r.1)),
-        });
+            sus_held_force_kn: held_differs.then_some(sus_f),
+            sus_held_moment_knm: held_differs.then_some(sus_m),
+        };
+        if let Some((inst_f, inst_m)) = installed {
+            alt_reactions.push(SupportReactionResult {
+                ope_force_kn: scale(inst_f, ope_raw_f, hot_factor),
+                ope_moment_knm: scale(inst_m, ope_raw_m, hot_factor),
+                ..result.clone()
+            });
+        }
+        reactions.push(result);
     }
 
-    // Automatic API 610 Table 5 / Annex F pump nozzle checks.
+    // Automatic API 610 Table 5 / Annex F pump nozzle checks. When a support changes state
+    // the operating nozzle loads, whose thermal part is scaled like the reactions, are taken
+    // from both sustained states and each pump keeps the worse (`ApiBase`).
     let mut pump_checks = if opts.auto_check_api610 {
+        let mut bases = vec![ApiBase { sus_ef: &sus_ef, reactions: &reactions }];
+        if let Some(inst_ef) = inst_ef.as_ref() {
+            bases.push(ApiBase { sus_ef: inst_ef, reactions: &alt_reactions });
+        }
         evaluate_pump_api610_checks(
             net,
             compiled,
             &elems_by_edge,
-            &sus_ef,
+            &bases,
             &ope_ef,
-            &reactions,
             hot_cs_scale,
             &mut warnings,
         )
@@ -723,19 +753,23 @@ fn evaluate_compiled_results(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+/// A sustained state the API 610 operating nozzle loads are scaled from: its member forces and
+/// the support reactions whose operating part is scaled from it.
+struct ApiBase<'a> {
+    sus_ef: &'a HashMap<usize, &'a ElementForces3D>,
+    reactions: &'a [SupportReactionResult],
+}
+
+/// API 610 checks of every pump, each with the worse result over `bases`.
 fn evaluate_pump_api610_checks(
     net: &PipingNetwork,
     compiled: &CompiledModel,
     elems_by_edge: &HashMap<EdgeId, Vec<&CompiledElementMeta>>,
-    sus_ef: &HashMap<usize, &ElementForces3D>,
+    bases: &[ApiBase],
     ope_ef: &HashMap<usize, &ElementForces3D>,
-    reactions: &[SupportReactionResult],
     hot_cs_scale: f64,
     warnings: &mut Vec<String>,
 ) -> Vec<Api610PumpCheckResult> {
-    let rxn_by_node: HashMap<NodeId, &SupportReactionResult> =
-        reactions.iter().map(|r| (r.node_id, r)).collect();
     let edge_meta_by_id: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
         compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
 
@@ -771,7 +805,6 @@ fn evaluate_pump_api610_checks(
             .get(&edge.id)
             .and_then(|list| list.first())
             .copied();
-        let pump_fs = pump_em.and_then(|em| sus_ef.get(&em.solver_element_id).copied());
         let pump_fo = pump_em.and_then(|em| ope_ef.get(&em.solver_element_id).copied());
         let pump_mod_ratio = edge_meta_by_id
             .get(&edge.id)
@@ -796,83 +829,6 @@ fn evaluate_pump_api610_checks(
                 v[0] * ex[1] + v[1] * ey[1] + v[2] * ez[1],
                 v[0] * ex[2] + v[1] * ey[2] + v[2] * ez[2],
             ]
-        };
-
-        // Load the node transmits into the pump element at this flange, in global axes,
-        // with the operating range scaled by `hot_factor` like the support reactions.
-        let pump_end_load = |is_start: bool, hot_factor: f64| -> Option<Load6> {
-            let (fs, fo) = (pump_fs?, pump_fo?);
-            let scaled = |s: f64, o: f64| s + hot_factor * (o - s);
-            let (f_loc, m_loc) = if is_start {
-                (
-                    [
-                        -scaled(fs.n_start, fo.n_start),
-                        scaled(fs.vy_start, fo.vy_start),
-                        scaled(fs.vz_start, fo.vz_start),
-                    ],
-                    [
-                        scaled(fs.mx_start, fo.mx_start),
-                        scaled(fs.my_start, fo.my_start),
-                        scaled(fs.mz_start, fo.mz_start),
-                    ],
-                )
-            } else {
-                (
-                    [
-                        scaled(fs.n_end, fo.n_end),
-                        -scaled(fs.vy_end, fo.vy_end),
-                        -scaled(fs.vz_end, fo.vz_end),
-                    ],
-                    [
-                        -scaled(fs.mx_end, fo.mx_end),
-                        -scaled(fs.my_end, fo.my_end),
-                        -scaled(fs.mz_end, fo.mz_end),
-                    ],
-                )
-            };
-            Some(Load6::from_vectors(local_to_global(f_loc), local_to_global(m_loc)))
-        };
-
-        // API 610 Table 5 limits the loads the piping imposes on the nozzle, so the
-        // pump body's own weight (the pump element, between the two flanges) must stay
-        // out. Equilibrium of the flange node: what the pipe side delivers to it
-        // (attached pipe end forces plus any load applied at the flange) equals what
-        // the node passes into the pump element minus the support reaction at the
-        // node, `L_pump − R`. On a free flange `R = 0` and that is the pump element's
-        // end force. On an anchored or flexible flange the support stands for the
-        // pump casing, so the reaction alone, `−R`, also carries the share of the pump
-        // weight that the pump element hands to that node (≈ W/2 per nozzle); adding
-        // `L_pump` removes it. The pump term uses the node's modulus ratio so both
-        // terms are scaled the same way.
-        let extract_nozzle_load = |node: &piping_ir::PipingNode, is_start: bool| -> Load6 {
-            let supported = matches!(
-                node.support,
-                SupportKind::Anchor | SupportKind::Flexible { .. }
-            );
-            let rxn = rxn_by_node.get(&node.id).filter(|_| supported);
-            let node_hot_factor = compiled
-                .node_modulus_ratio
-                .get(&node.id)
-                .map_or(hot_factor, |ratio| hot_cs_scale * ratio);
-            match (rxn, pump_end_load(is_start, node_hot_factor)) {
-                (Some(r), Some(l)) => {
-                    let minus_r = Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
-                    Load6::new(
-                        minus_r.fx + l.fx,
-                        minus_r.fy + l.fy,
-                        minus_r.fz + l.fz,
-                        minus_r.mx + l.mx,
-                        minus_r.my + l.my,
-                        minus_r.mz + l.mz,
-                    )
-                }
-                (Some(r), None) => Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm),
-                (None, Some(_)) => pump_end_load(is_start, hot_factor).unwrap_or_else(Load6::zero),
-                (None, None) => rxn_by_node
-                    .get(&node.id)
-                    .map(|r| Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm))
-                    .unwrap_or_else(Load6::zero),
-            }
         };
 
         let adjacent_pipe_axis = |node_id: NodeId, pos: Vec3| -> Vec3 {
@@ -932,22 +888,110 @@ fn evaluate_pump_api610_checks(
             }
         }
 
-        let suction = Api610NozzleInput {
-            name: "Suction".into(),
-            dn: suction_dn,
-            axis: adjacent_pipe_axis(n_from.id, pf),
-            at: pf,
-            load: extract_nozzle_load(n_from, true),
-        };
-        let discharge = Api610NozzleInput {
-            name: "Discharge".into(),
-            dn: discharge_dn,
-            axis: adjacent_pipe_axis(n_to.id, pt),
-            at: pt,
-            load: extract_nozzle_load(n_to, false),
-        };
+        let mut worst: Option<Api610PumpCheckResult> = None;
+        for base in bases {
+            let rxn_by_node: HashMap<NodeId, &SupportReactionResult> =
+                base.reactions.iter().map(|r| (r.node_id, r)).collect();
+            let pump_fs = pump_em.and_then(|em| base.sus_ef.get(&em.solver_element_id).copied());
+            // Load the node transmits into the pump element at this flange, in global axes,
+            // with the operating range scaled by `hot_factor` like the support reactions.
+            let pump_end_load = |is_start: bool, hot_factor: f64| -> Option<Load6> {
+                let (fs, fo) = (pump_fs?, pump_fo?);
+                let scaled = |s: f64, o: f64| s + hot_factor * (o - s);
+                let (f_loc, m_loc) = if is_start {
+                    (
+                        [
+                            -scaled(fs.n_start, fo.n_start),
+                            scaled(fs.vy_start, fo.vy_start),
+                            scaled(fs.vz_start, fo.vz_start),
+                        ],
+                        [
+                            scaled(fs.mx_start, fo.mx_start),
+                            scaled(fs.my_start, fo.my_start),
+                            scaled(fs.mz_start, fo.mz_start),
+                        ],
+                    )
+                } else {
+                    (
+                        [
+                            scaled(fs.n_end, fo.n_end),
+                            -scaled(fs.vy_end, fo.vy_end),
+                            -scaled(fs.vz_end, fo.vz_end),
+                        ],
+                        [
+                            -scaled(fs.mx_end, fo.mx_end),
+                            -scaled(fs.my_end, fo.my_end),
+                            -scaled(fs.mz_end, fo.mz_end),
+                        ],
+                    )
+                };
+                Some(Load6::from_vectors(local_to_global(f_loc), local_to_global(m_loc)))
+            };
 
-        let mut res = check_api610(pump_label, centre, shaft, &[suction, discharge]);
+            // API 610 Table 5 limits the loads the piping imposes on the nozzle, so the
+            // pump body's own weight (the pump element, between the two flanges) must stay
+            // out. Equilibrium of the flange node: what the pipe side delivers to it
+            // (attached pipe end forces plus any load applied at the flange) equals what
+            // the node passes into the pump element minus the support reaction at the
+            // node, `L_pump − R`. On a free flange `R = 0` and that is the pump element's
+            // end force. On an anchored or flexible flange the support stands for the
+            // pump casing, so the reaction alone, `−R`, also carries the share of the pump
+            // weight that the pump element hands to that node (≈ W/2 per nozzle); adding
+            // `L_pump` removes it. The pump term uses the node's modulus ratio so both
+            // terms are scaled the same way.
+            let extract_nozzle_load = |node: &piping_ir::PipingNode, is_start: bool| -> Load6 {
+                let supported = matches!(
+                    node.support,
+                    SupportKind::Anchor | SupportKind::Flexible { .. }
+                );
+                let rxn = rxn_by_node.get(&node.id).filter(|_| supported);
+                let node_hot_factor = compiled
+                    .node_modulus_ratio
+                    .get(&node.id)
+                    .map_or(hot_factor, |ratio| hot_cs_scale * ratio);
+                match (rxn, pump_end_load(is_start, node_hot_factor)) {
+                    (Some(r), Some(l)) => {
+                        let minus_r = Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
+                        Load6::new(
+                            minus_r.fx + l.fx,
+                            minus_r.fy + l.fy,
+                            minus_r.fz + l.fz,
+                            minus_r.mx + l.mx,
+                            minus_r.my + l.my,
+                            minus_r.mz + l.mz,
+                        )
+                    }
+                    (Some(r), None) => Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm),
+                    (None, Some(_)) => pump_end_load(is_start, hot_factor).unwrap_or_else(Load6::zero),
+                    (None, None) => rxn_by_node
+                        .get(&node.id)
+                        .map(|r| Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm))
+                        .unwrap_or_else(Load6::zero),
+                }
+            };
+
+            let suction = Api610NozzleInput {
+                name: "Suction".into(),
+                dn: suction_dn,
+                axis: adjacent_pipe_axis(n_from.id, pf),
+                at: pf,
+                load: extract_nozzle_load(n_from, true),
+            };
+            let discharge = Api610NozzleInput {
+                name: "Discharge".into(),
+                dn: discharge_dn,
+                axis: adjacent_pipe_axis(n_to.id, pt),
+                at: pt,
+                load: extract_nozzle_load(n_to, false),
+            };
+            let res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
+            if worst.as_ref().is_none_or(|w| pump_check_worse(&res, w)) {
+                worst = Some(res);
+            }
+        }
+        let Some(mut res) = worst else {
+            continue;
+        };
         res.edge_id = Some(edge.id);
         if res.passed == Some(false) {
             warnings.push(format!(
@@ -966,6 +1010,16 @@ fn evaluate_pump_api610_checks(
         checks.push(res);
     }
     checks
+}
+
+/// Whether pump check `b` is worse than `a`: a larger ratio, a ratio where `a` has none, or a
+/// failure where `a` does not fail.
+fn pump_check_worse(b: &Api610PumpCheckResult, a: &Api610PumpCheckResult) -> bool {
+    match (a.ratio, b.ratio) {
+        (Some(ra), Some(rb)) => rb > ra,
+        (None, Some(_)) => true,
+        _ => b.passed == Some(false) && a.passed != Some(false),
+    }
 }
 
 /// DN of the pipe attached to a pump flange node, if exactly one size meets there.
@@ -988,6 +1042,8 @@ struct OperatingRangeEdge {
     sa_mpa: f64,
     se_ratio: f64,
     ratio_upper_bound: Option<f64>,
+    /// Sustained state of the governing range (see `EdgeStressResult::se_support_state`).
+    se_support_state: Option<SustainedSupportState>,
 }
 
 /// ASME B31.3 displacement stress range S_E of every edge between operating conditions `a`
@@ -995,6 +1051,15 @@ struct OperatingRangeEdge {
 /// (the sustained part, which pressure changes between conditions, is taken out of each side,
 /// as for the range against the installed state). Under the friction envelope the ranges are
 /// taken case by case (with friction against with friction, frictionless against frictionless).
+///
+/// When a support changes state between installation and operation in either condition, the
+/// sustained parts are taken out twice and the larger range kept: both held (each condition's
+/// sustained case in its own operating support state) and both installed (a condition without
+/// a state change has its installed state equal to its held one). The two sides always use the
+/// same reference: mixing them, `SUS_a` held and `SUS_b` installed, would turn the difference
+/// between the two support states into a displacement range between `a` and `b` that no
+/// operating cycle goes through, while each matched pair is a range that does occur against
+/// that sustained state (CAESAR II's EXP convention is the installed pair).
 ///
 /// The allowable S_A of the range takes, conservatively: f from the larger cycle count of the
 /// two (the equivalent-cycle combination of §302.3.5(d) is not implemented), S_c at the lower
@@ -1061,6 +1126,7 @@ fn operating_range(
             sa_mpa: allowable_range(f_cycle, sc, sh, 0.0),
             se_ratio: 0.0,
             ratio_upper_bound: cases.first().and_then(|c| c.2).map(|_| 0.0),
+            se_support_state: None,
         };
         for em_a in a.compiled.elements.iter().filter(|e| e.edge_id == meta_a.edge_id) {
             let id = em_a.solver_element_id;
@@ -1120,8 +1186,21 @@ fn operating_range(
                         .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus))
                         .max(sl_inst(&sec_a, fia))
                         .max(sl_inst(&sec_b, fib));
-                    let d: [f64; 4] = std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]));
-                    let se = sec_a.expansion(d, &sif, [0.0; 4]);
+                    let range = |sa_: [f64; 4], sb: [f64; 4]| -> [f64; 4] {
+                        std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]))
+                    };
+                    let d = range(sa_, sb);
+                    let se_held = sec_a.expansion(d, &sif, [0.0; 4]);
+                    let any_inst = fia.is_some() || fib.is_some();
+                    let d_inst = any_inst.then(|| {
+                        range(fia.map_or(sa_, |f| end(f, start)), fib.map_or(sb, |f| end(f, start)))
+                    });
+                    let se_inst = d_inst.map(|di| sec_a.expansion(di, &sif, [0.0; 4]));
+                    let (se, se_state) = match se_inst {
+                        Some(si) if si >= se_held => (si, Some(SustainedSupportState::Installed)),
+                        Some(_) => (se_held, Some(SustainedSupportState::Operating)),
+                        None => (se_held, None),
+                    };
                     let sa = allowable_range(f_cycle, sc, sh, sl);
                     let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
@@ -1150,7 +1229,17 @@ fn operating_range(
                             bsa.my + boa.my + bsb.my + bob.my,
                             bsa.mz + boa.mz + bsb.mz + bob.mz,
                         ];
-                        let se_ub = sec_a.expansion(d, &sif, error) * (1.0 + FORMULA_ROUNDING);
+                        let se_inst_ub = d_inst.map_or(0.0, |di| {
+                            let (ia, ib) = (bia.unwrap_or(bsa), bib.unwrap_or(bsb));
+                            let error = [
+                                ia.n + boa.n + ib.n + bob.n,
+                                ia.t + boa.t + ib.t + bob.t,
+                                ia.my + boa.my + ib.my + bob.my,
+                                ia.mz + boa.mz + ib.mz + bob.mz,
+                            ];
+                            sec_a.expansion(di, &sif, error)
+                        });
+                        let se_ub = sec_a.expansion(d, &sif, error).max(se_inst_ub) * (1.0 + FORMULA_ROUNDING);
                         let sa_lb = allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
                         *ub = ub.max(if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY });
                     }
@@ -1159,6 +1248,7 @@ fn operating_range(
                         best.se_mpa = se;
                         best.sa_mpa = sa;
                         best.se_ratio = se_r;
+                        best.se_support_state = se_state;
                     }
                 }
             }
@@ -1204,6 +1294,7 @@ pub(crate) fn envelope_conditions(
                         sa_mpa: e.sa_mpa,
                         se_ratio: e.se_ratio,
                         ratio_upper_bound: e.governing_ratio_upper_bound,
+                        se_support_state: e.se_support_state,
                     },
                 )
             })
@@ -1261,6 +1352,7 @@ pub(crate) fn envelope_conditions(
             edge.se_mpa = r.se_mpa;
             edge.sa_mpa = r.sa_mpa;
             edge.se_ratio = r.se_ratio;
+            edge.se_support_state = r.se_support_state;
             edge.se_range = Some(ExpansionRange {
                 from_condition: from.map(str::to_owned),
                 to_condition: to.to_owned(),
@@ -1301,13 +1393,6 @@ pub(crate) fn envelope_conditions(
 
 fn envelope_component(a: f64, b: f64) -> f64 {
     if b.abs() > a.abs() { b } else { a }
-}
-
-fn envelope_opt_vec3(a: Option<[f64; 3]>, b: Option<[f64; 3]>) -> Option<[f64; 3]> {
-    match (a, b) {
-        (Some(a), Some(b)) => Some(envelope_vec3(a, b)),
-        (a, b) => a.or(b),
-    }
 }
 
 fn envelope_vec3(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
@@ -1376,10 +1461,10 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             } else {
                 (ea.sl_mpa, ea.sl_ratio, ea.sl_support_state)
             };
-            let (se_mpa, sa_mpa, se_ratio) = if eb.se_ratio > ea.se_ratio {
-                (eb.se_mpa, eb.sa_mpa, eb.se_ratio)
+            let (se_mpa, sa_mpa, se_ratio, se_support_state) = if eb.se_ratio > ea.se_ratio {
+                (eb.se_mpa, eb.sa_mpa, eb.se_ratio, eb.se_support_state)
             } else {
-                (ea.se_mpa, ea.sa_mpa, ea.se_ratio)
+                (ea.se_mpa, ea.sa_mpa, ea.se_ratio, ea.se_support_state)
             };
             EdgeStressResult {
                 edge_id: ea.edge_id,
@@ -1403,6 +1488,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
 
                 se_range: None,
                 sl_support_state,
+                se_support_state,
             }
         } else {
             ea.clone()
@@ -1429,20 +1515,29 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                 (None, Some(cb)) => Some(cb),
                 (None, None) => None,
             };
+            // The held state of a case without one at this node equals its installed state.
+            let sus_force_kn = envelope_vec3(ra.sus_force_kn, rb.sus_force_kn);
+            let sus_moment_knm = envelope_vec3(ra.sus_moment_knm, rb.sus_moment_knm);
+            let held_force = envelope_vec3(
+                ra.sus_held_force_kn.unwrap_or(ra.sus_force_kn),
+                rb.sus_held_force_kn.unwrap_or(rb.sus_force_kn),
+            );
+            let held_moment = envelope_vec3(
+                ra.sus_held_moment_knm.unwrap_or(ra.sus_moment_knm),
+                rb.sus_held_moment_knm.unwrap_or(rb.sus_moment_knm),
+            );
+            let held_differs = held_force != sus_force_kn || held_moment != sus_moment_knm;
             reactions.push(SupportReactionResult {
                 node_id: ra.node_id,
-                sus_force_kn: envelope_vec3(ra.sus_force_kn, rb.sus_force_kn),
-                sus_moment_knm: envelope_vec3(ra.sus_moment_knm, rb.sus_moment_knm),
+                sus_force_kn,
+                sus_moment_knm,
                 ope_force_kn: envelope_vec3(ra.ope_force_kn, rb.ope_force_kn),
                 ope_moment_knm: envelope_vec3(ra.ope_moment_knm, rb.ope_moment_knm),
                 reaction_modulus_ratio: ra.reaction_modulus_ratio,
                 cold_force_kn,
                 cold_moment_knm,
-                sus_installed_force_kn: envelope_opt_vec3(ra.sus_installed_force_kn, rb.sus_installed_force_kn),
-                sus_installed_moment_knm: envelope_opt_vec3(
-                    ra.sus_installed_moment_knm,
-                    rb.sus_installed_moment_knm,
-                ),
+                sus_held_force_kn: held_differs.then_some(held_force),
+                sus_held_moment_knm: held_differs.then_some(held_moment),
             });
         } else {
             reactions.push(ra.clone());
@@ -1452,12 +1547,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
     let mut pump_checks = Vec::with_capacity(a.pump_checks.len());
     for (idx, pa) in a.pump_checks.iter().enumerate() {
         if let Some(pb) = b.pump_checks.get(idx) {
-            let b_worse = match (pa.ratio, pb.ratio) {
-                (Some(ra), Some(rb)) => rb > ra,
-                (None, Some(_)) => true,
-                _ => pb.passed == Some(false) && pa.passed != Some(false),
-            };
-            pump_checks.push(if b_worse { pb.clone() } else { pa.clone() });
+            pump_checks.push(if pump_check_worse(pb, pa) { pb.clone() } else { pa.clone() });
         } else {
             pump_checks.push(pa.clone());
         }
