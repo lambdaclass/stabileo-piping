@@ -527,8 +527,10 @@ mod tests {
             let (a, b) = (solve(&net), solve(&far));
             let ratio = |r: &Value| r["maxRatio"].as_f64().unwrap();
             let rel = (ratio(&a) - ratio(&b)).abs() / ratio(&a);
-            // Measured: ≤ 2.5e-13 centred; 1.2e-11 (ratio) and 4.9e-10 (displacement) without.
-            assert!(rel < 2e-12, "{example}: {} vs {}", ratio(&a), ratio(&b));
+            // Measured centred: ≤ 2.5e-13 on S_E/S_A, 7.5e-12 on S_L/S_h (which governs
+            // pump-to-vessel since f follows B31.3-2022 eq. (1c)); without centring, 1.2e-11
+            // (ratio) and 4.9e-10 (displacement).
+            assert!(rel < 1e-11, "{example}: {} vs {}", ratio(&a), ratio(&b));
             let disp = |r: &Value| r["maxDisplacementM"].as_f64().unwrap();
             assert!((disp(&a) - disp(&b)).abs() <= 5e-11 * disp(&a), "{example}");
         }

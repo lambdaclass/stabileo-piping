@@ -1,6 +1,8 @@
 //! ASME B31J-2017 bend flexibility/stress intensification factors and
 //! ASME B31.3 cycle factor & pressure design thickness helpers.
 
+use piping_ir::MaterialSpec;
+
 /// ASME B31J-2017 Table 1-1 item 1.1 bend flexibility and stress intensification
 /// factors `(k, i_in, i_out)`, including Note (4) internal pressure stiffening.
 ///
@@ -55,13 +57,36 @@ pub fn b31j_bend_factors(
     (k, i_in, i_out)
 }
 
-/// ASME B31.3 stress range factor `f` per eq. (1d):
-/// `1.0` for `cycles <= 7000`, otherwise `min(1.0, 6.0 * N^(-0.2))` with floor `0.15`.
-pub fn cycle_factor_f(cycles: u64) -> f64 {
-    if cycles <= 7_000 {
-        return 1.0;
+/// ASME B31.3-2022 stress range factor `f` per eq. (1c): `f = 20·N^-0.333 ≤ f_m`, never below
+/// 0.15 (footnote 4). `f_max` is `f_m` ([`max_stress_range_factor`]); `N = 0` is taken as one
+/// cycle.
+pub fn cycle_factor_f(cycles: u64, f_max: f64) -> f64 {
+    let n = cycles.max(1) as f64;
+    (20.0 * n.powf(-0.333)).min(f_max).max(0.15)
+}
+
+/// `f_m` of ASME B31.3-2022 eq. (1c): 1.2 for ferrous materials with a specified minimum
+/// tensile strength ≤ 517 MPa at metal temperatures ≤ 371 °C, otherwise 1.0. `t_max_c` is the
+/// highest metal temperature of the displacement cycle. Every catalog grade is a steel; a
+/// `Custom` material has no tensile strength on record and gets 1.0.
+pub fn max_stress_range_factor(mat: &MaterialSpec, t_max_c: f64) -> f64 {
+    match mat.tensile_strength_mpa() {
+        Some(su) if su <= 517.0 && t_max_c <= 371.0 => 1.2,
+        _ => 1.0,
     }
-    (6.0 * (cycles as f64).powf(-0.2)).clamp(0.15, 1.0)
+}
+
+/// Upper limit on `Sc` and `Sh` in ASME B31.3-2022 eqs. (1a) and (1b), MPa.
+pub const SA_BASIC_STRESS_CAP_MPA: f64 = 138.0;
+
+/// Allowable displacement stress range `S_A` (MPa) per ASME B31.3-2022 §302.3.5(d): eq. (1a)
+/// `f·(1.25·Sc + 0.25·Sh)`, plus `Sh − SL` when `Sh > SL` (eq. (1b)), with `Sc` and `Sh`
+/// limited to 138 MPa. `sc_mpa` and `sh_mpa` are the basic allowables at the lowest and highest
+/// metal temperatures of the cycle. Decreases as `sl_mpa` grows.
+pub fn allowable_displacement_range_mpa(f: f64, sc_mpa: f64, sh_mpa: f64, sl_mpa: f64) -> f64 {
+    let sc = sc_mpa.min(SA_BASIC_STRESS_CAP_MPA);
+    let sh = sh_mpa.min(SA_BASIC_STRESS_CAP_MPA);
+    f * (1.25 * sc + 0.25 * sh + (sh - sl_mpa).max(0.0))
 }
 
 /// Minimum required nominal wall thickness (m) for internal design pressure per

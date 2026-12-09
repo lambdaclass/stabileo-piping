@@ -17,7 +17,7 @@ use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D, Reaction3D};
 use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork, SupportKind, Vec3};
 
 use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load6};
-use crate::b31j::{cycle_factor_f, pressure_design_thickness_m};
+use crate::b31j::{cycle_factor_f, max_stress_range_factor, pressure_design_thickness_m};
 use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
 };
@@ -257,7 +257,6 @@ fn evaluate_compiled_results(
         elems_by_edge.entry(em.edge_id).or_default().push(em);
     }
 
-    let f_cycle = cycle_factor_f(cond.cycles);
     let mut edge_results = Vec::with_capacity(compiled.edges.len());
     let mut max_sl_ratio = 0.0_f64;
     let mut max_se_ratio = 0.0_f64;
@@ -269,6 +268,10 @@ fn evaluate_compiled_results(
             .ok_or_else(|| format!("Missing material '{}'", edge_meta.material_key))?;
         let sc = mat.allowable_mpa(net.install_temperature_c);
         let sh = mat.allowable_mpa(edge_meta.temperature_c);
+        let f_cycle = cycle_factor_f(
+            cond.cycles,
+            max_stress_range_factor(mat, net.install_temperature_c.max(edge_meta.temperature_c)),
+        );
         // Table A-1M only gives allowables between the grade's limits; past them the
         // interpolation clamps, so the ratio would be computed against a value the code
         // does not grant.
@@ -875,7 +878,6 @@ fn operating_range(
             )
         })
         .collect();
-    let f_cycle = cycle_factor_f(a.cond.cycles.max(b.cond.cycles));
 
     let mut out = HashMap::with_capacity(a.compiled.edges.len());
     for meta_a in &a.compiled.edges {
@@ -890,6 +892,10 @@ fn operating_range(
         let t_hi = meta_a.temperature_c.max(meta_b.temperature_c);
         let sc = mat.allowable_mpa(t_lo);
         let sh = mat.allowable_mpa(t_hi);
+        let f_cycle = cycle_factor_f(
+            a.cond.cycles.max(b.cond.cycles),
+            max_stress_range_factor(mat, t_hi),
+        );
         let sec_a = edge_section(net, opts, meta_a)?;
         let sec_b = edge_section(net, opts, meta_b)?;
 
