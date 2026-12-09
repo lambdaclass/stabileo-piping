@@ -776,6 +776,76 @@ mod tests {
     }
 
     #[test]
+    fn tee_branch_connector_uses_the_b31j_factor_of_each_direction() {
+        // B31.3-2022 §319.3.6 and B31J-2017 Table 1-2, General Note (c) and Figure C-2-6: the
+        // branch leg takes k_ib in plane, k_ob out of plane and k_tb in torsion, each with
+        // E·I_b/(k·d). Run along global X, branch along +Y: the in-plane bending axis is Z,
+        // the out-of-plane axis is X (the run) and torsion is about Y.
+        let net = PipingNetwork {
+            version: 1,
+            name: "tee-directions".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [-2.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [0.0, 0.0, 0.0], SupportKind::Free),
+                make_node(3, [5.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(4, [0.0, 3.0, 0.0], SupportKind::Anchor),
+            ],
+            edges: vec![
+                pipe_edge(1, 1, 2, 200, None),
+                pipe_edge(2, 2, 3, 200, None),
+                pipe_edge(3, 2, 4, 200, None),
+            ],
+            obstacles: vec![],
+        };
+        let opts = StressOptions {
+            branch_specs: vec![tees::BranchSpec {
+                node_id: 2,
+                branch_type: tees::BranchType::WeldingTee,
+                geometry: tees::BranchGeometry::default(),
+            }],
+            ..StressOptions::default()
+        };
+        let dims = lookup_pipe(200, "40").unwrap();
+        let pipe = tees::PipeDims {
+            od: dims.od_m,
+            wall: dims.wall_m,
+        };
+        let k = tees::branch_factors(tees::BranchType::WeldingTee, pipe, pipe, tees::BranchGeometry::default(), 0)
+            .unwrap()
+            .branch;
+        assert!(k.k_in > 1.0 && k.k_out > 1.0 && k.k_t > 1.0, "{k:?}");
+        assert!((k.k_in - k.k_out).abs() > 0.1 && (k.k_in - k.k_t).abs() > 0.1, "{k:?}");
+        let stiffness = |factor| {
+            tees::fitting_stiffness(
+                factor,
+                tees::FittingPipe {
+                    e_mpa: MaterialSpec::a106_gr_b().e_ambient(),
+                    i_m4: dims.moment_of_inertia_m4,
+                    d_mean_m: dims.od_m - dims.wall_m,
+                },
+            )
+        };
+        let compiled = compiler::compile_network(&net, &net.conditions[0], &opts).unwrap();
+        let c = compiled.ope_input.connectors.values().next().unwrap();
+        // A zero-length connector acts in global axes: torsion spring about X, local y = -Z,
+        // local z = +Y (engine `connector_axes_3d` for the [1, 0, 0] fallback direction).
+        let rel = |a: f64, b: f64| (a - b).abs() / b;
+        assert!(rel(c.k_moment, stiffness(k.k_out)) < 1e-9, "about X: {} vs k_ob {}", c.k_moment, stiffness(k.k_out));
+        assert!(rel(c.k_bend_y, stiffness(k.k_in)) < 1e-9, "about Z: {} vs k_ib {}", c.k_bend_y, stiffness(k.k_in));
+        assert!(rel(c.k_bend_z, stiffness(k.k_t)) < 1e-9, "about Y: {} vs k_tb {}", c.k_bend_z, stiffness(k.k_t));
+    }
+
+    #[test]
     fn rigidize_valve_reduces_bending_deflection_while_preserving_nominal_pipe_dims() {
         // Cantilever beam with a heavy inline valve in the middle, loaded vertically at tip.
         let mut tip = make_node(4, [3.0, 0.0, 0.0], SupportKind::Free);

@@ -785,7 +785,7 @@ pub(crate) fn compile_network(
                 }
             }
 
-            let node_fittings = tee_branch_fittings(&pipe_legs, &junctions);
+            let node_fittings = tee_branch_fittings(&pipe_legs, &junctions, Some(&node_coords_btree));
             for nf in &node_fittings {
                 if let Some(em) = compiled_elements
                     .iter()
@@ -793,11 +793,17 @@ pub(crate) fn compile_network(
                 {
                     if let Some(&edge_idx) = edge_idx_by_id.get(&em.edge_id) {
                         let (k_f, i_in_e, i_out_e) = edge_bend_factors[edge_idx];
-                        edge_bend_factors[edge_idx] = (k_f.max(nf.factor), i_in_e, i_out_e);
+                        edge_bend_factors[edge_idx] = (k_f.max(nf.k_in), i_in_e, i_out_e);
                     }
                 }
             }
             let translation = fittings_of(&node_fittings, |eid| elem_fitting_pipe.get(&eid).copied());
+            for f in translation.fittings.iter().filter(|f| !f.directional) {
+                warnings.push(format!(
+                    "Node {}: B31J branch connection is not aligned with the global axes; its branch flexibility uses k_ib about every axis instead of k_ib, k_ob and k_tb in their directions.",
+                    f.node_id
+                ));
+            }
             fitting_specs = translation.fittings;
         }
     }
@@ -1284,8 +1290,8 @@ impl CompiledModel {
 
 /// Inserts zero-length rotational flexibility connectors for ASME B31J branch connections:
 /// lifts each branch element's end at `f.node_id` onto a twin node at the exact same coordinates
-/// and connects `f.node_id` to `twin` with rigid translation (`1e12 kN/m`) and rotational stiffness
-/// `f.stiffness_knm_per_rad`.
+/// and connects `f.node_id` to `twin` with rigid translation (`1e12 kN/m`) and the rotational
+/// stiffnesses `f.stiffness_knm_per_rad` about global X, Y and Z.
 pub(crate) fn apply_fittings(
     input: &mut SolverInput3D,
     fittings: &[FittingSpec],
@@ -1322,20 +1328,25 @@ pub(crate) fn apply_fittings(
         );
         let cid = *next_connector_id;
         *next_connector_id += 1;
-        input.connectors.insert(
-            cid.to_string(),
-            ConnectorElement {
-                id: cid,
-                node_i: f.node_id,
-                node_j: twin,
-                k_axial: FITTING_RIGID_TRANS_STIFFNESS,
-                k_shear: FITTING_RIGID_TRANS_STIFFNESS,
-                k_shear_z: FITTING_RIGID_TRANS_STIFFNESS,
-                k_moment: f.stiffness_knm_per_rad,
-                k_bend_y: f.stiffness_knm_per_rad,
-                k_bend_z: f.stiffness_knm_per_rad,
-            },
-        );
+        input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, f.node_id, twin) });
+    }
+}
+
+/// Zero-length connector from `node_i` to `node_j` with rigid translation and the rotational
+/// stiffnesses of `f`. A zero-length connector acts in global axes, with local x = X, y = -Z
+/// and z = +Y (the engine's `connector_axes_3d` for its [1, 0, 0] fallback direction).
+fn fitting_connector(f: &FittingSpec, node_i: usize, node_j: usize) -> ConnectorElement {
+    let [kx, ky, kz] = f.stiffness_knm_per_rad;
+    ConnectorElement {
+        id: 0,
+        node_i,
+        node_j,
+        k_axial: FITTING_RIGID_TRANS_STIFFNESS,
+        k_shear: FITTING_RIGID_TRANS_STIFFNESS,
+        k_shear_z: FITTING_RIGID_TRANS_STIFFNESS,
+        k_moment: kx,
+        k_bend_y: kz,
+        k_bend_z: ky,
     }
 }
 
@@ -1748,5 +1759,99 @@ fn normalize3(a: Vec3) -> Vec3 {
         [a[0] / n, a[1] / n, a[2] / n]
     } else {
         [1.0, 0.0, 0.0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dedaliano_engine::solver::linear::solve_3d;
+
+    #[test]
+    fn branch_connector_stiffness_acts_about_the_global_axis_it_names() {
+        // Node 1 is fixed; the branch connector joins it to a coincident node 2 loaded by a unit
+        // moment about each global axis in turn. Node 2 must rotate 1/K about that axis only.
+        let stiffness = [1.0e4, 2.0e4, 5.0e4];
+        let fitting = FittingSpec {
+            element_id: 1,
+            node_id: 1,
+            stiffness_knm_per_rad: stiffness,
+            directional: true,
+        };
+        for axis in 0..3 {
+            let mut nodes = HashMap::new();
+            for (id, x) in [(1, 0.0), (2, 0.0), (3, 1.0)] {
+                nodes.insert(id.to_string(), SolverNode3D { id, x, y: 0.0, z: 0.0 });
+            }
+            let mut supports = HashMap::new();
+            for id in [1, 3] {
+                supports.insert(id.to_string(), plain_support(id, [true; 6]));
+            }
+            // A frame between the two fixed nodes gives the model rotational DOFs and adds
+            // no stiffness at node 2.
+            let materials = HashMap::from([("1".to_string(), SolverMaterial { id: 1, e: 2.0e8, nu: 0.3 })]);
+            let sections = HashMap::from([(
+                "1".to_string(),
+                SolverSection3D {
+                    id: 1,
+                    name: None,
+                    a: 1e-2,
+                    iy: 1e-4,
+                    iz: 1e-4,
+                    j: 2e-4,
+                    cw: None,
+                    as_y: None,
+                    as_z: None,
+                    shear_center_y: None,
+                    shear_center_z: None,
+                },
+            )]);
+            let elements = HashMap::from([(
+                "1".to_string(),
+                SolverElement3D {
+                    id: 1,
+                    elem_type: "frame".into(),
+                    node_i: 1,
+                    node_j: 3,
+                    material_id: 1,
+                    section_id: 1,
+                    release_my_start: false,
+                    release_my_end: false,
+                    release_mz_start: false,
+                    release_mz_end: false,
+                    release_t_start: false,
+                    release_t_end: false,
+                    local_yx: None,
+                    local_yy: None,
+                    local_yz: None,
+                    roll_angle: None,
+                },
+            )]);
+            let mut m = [0.0; 3];
+            m[axis] = 1.0;
+            let loads = vec![SolverLoad3D::Nodal(SolverNodalLoad3D {
+                node_id: 2,
+                fx: 0.0,
+                fy: 0.0,
+                fz: 0.0,
+                mx: m[0],
+                my: m[1],
+                mz: m[2],
+                bw: None,
+            })];
+            let mut input = build_solver_input(nodes, materials, sections, elements, supports, loads);
+            input.connectors.insert("1".into(), ConnectorElement { id: 1, ..fitting_connector(&fitting, 1, 2) });
+            let res = solve_3d(&input).unwrap();
+            let d = res.displacements.iter().find(|d| d.node_id == 2).unwrap();
+            let rot = [d.rx, d.ry, d.rz];
+            assert!(
+                (rot[axis] * stiffness[axis] - 1.0).abs() < 1e-6,
+                "axis {axis}: rotation {:?}",
+                rot
+            );
+            for other in (0..3).filter(|&o| o != axis) {
+                assert!(rot[other].abs() < 1e-12, "axis {axis}: coupling {:?}", rot);
+            }
+        }
     }
 }

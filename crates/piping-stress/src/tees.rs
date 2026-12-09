@@ -1217,14 +1217,37 @@ pub fn junction_sifs(
 // Local rotational fitting flexibility (fittings.ts + B31J Table 1-2)
 // ---------------------------------------------------------------------------
 
-/// Rotational flexibility factor declared on a member end meeting a node.
+/// Flexibility factor standing for a rigid direction of a branch connection. B31J-2017
+/// Table 1-1 Note (7): a Table 1-2 flexibility factor ≤ 1.0 makes that direction rigid. The
+/// spring keeps `E * I / (k * d)` with this `k`: a rotation of `1e-4` pipe diameters of the
+/// branch, negligible next to any pipe element, while staying within four orders of magnitude
+/// of the flexible directions at the same node so the solver's conditioning check passes.
+pub const RIGID_FLEXIBILITY_FACTOR: f64 = 1.0e-4;
+
+/// Global orientation of a branch connection, unit vectors in global coordinates.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BranchAxes {
+    /// Branch leg axis, the torsional direction of `k_tb`.
+    pub branch: [f64; 3],
+    /// Normal to the plane of the run and branch axes, the in-plane bending axis of `k_ib`.
+    pub normal: [f64; 3],
+}
+
+/// B31J flexibility factors of a branch leg at the node where it meets the run.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct NodeFitting {
     pub element_id: usize,
     pub node_id: usize,
-    /// Dimensionless B31J flexibility factor `k >= 1.0`.
-    pub factor: f64,
+    /// In-plane, out-of-plane and torsional flexibility factors `k_ib`, `k_ob`, `k_tb`
+    /// (each `>= 1.0`; `1.0` is rigid).
+    pub k_in: f64,
+    pub k_out: f64,
+    pub k_t: f64,
+    /// Orientation of the connection, when the node coordinates are known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axes: Option<BranchAxes>,
 }
 
 /// Leg properties used to convert a B31J flexibility factor `k` into rotational stiffness.
@@ -1239,13 +1262,18 @@ pub struct FittingPipe {
     pub d_mean_m: f64,
 }
 
-/// Rotational release stiffness `E * I / (k * d)` (kN·m/rad) at a member end.
+/// Rotational stiffnesses `E * I / (k * d)` (kN·m/rad) of a branch connection, about the
+/// global X, Y and Z axes.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FittingSpec {
     pub element_id: usize,
     pub node_id: usize,
-    pub stiffness_knm_per_rad: f64,
+    pub stiffness_knm_per_rad: [f64; 3],
+    /// `true` when each B31J direction lies on a global axis and got its own factor. `false`
+    /// when the connection is skewed to the global axes: the solver's zero-length connector
+    /// acts in global axes, so the in-plane stiffness (`k_ib`) is applied about all three.
+    pub directional: bool,
 }
 
 /// Reason a [`NodeFitting`] could not be translated into a rotational stiffness.
@@ -1294,52 +1322,85 @@ pub fn fitting_stiffness(factor: f64, pipe: FittingPipe) -> f64 {
     (pipe.e_mpa * 1000.0 * pipe.i_m4) / (factor * pipe.d_mean_m)
 }
 
+/// Index of the global axis a unit vector lies on, if any.
+fn global_axis(v: [f64; 3]) -> Option<usize> {
+    (0..3).find(|&a| v[a].abs() > 1.0 - 1e-9)
+}
+
 /// Translates model fittings into rotational stiffnesses, reporting invalid entries instead
-/// of silently clamping or dropping them.
+/// of silently clamping or dropping them. A factor of exactly `1.0` is rigid
+/// ([`RIGID_FLEXIBILITY_FACTOR`]).
 pub fn fittings_of<F>(fittings: &[NodeFitting], pipe_of: F) -> FittingTranslation
 where
     F: Fn(usize) -> Option<FittingPipe>,
 {
     let mut out = FittingTranslation::default();
     for f in fittings {
+        let skip = |reason| SkippedFitting {
+            element_id: f.element_id,
+            node_id: f.node_id,
+            reason,
+        };
         let Some(pipe) = pipe_of(f.element_id) else {
-            out.skipped.push(SkippedFitting {
-                element_id: f.element_id,
-                node_id: f.node_id,
-                reason: FittingSkipReason::NoPipe,
-            });
+            out.skipped.push(skip(FittingSkipReason::NoPipe));
             continue;
         };
-        if !(f.factor >= MIN_FLEXIBILITY_FACTOR && f.factor.is_finite()) {
-            out.skipped.push(SkippedFitting {
-                element_id: f.element_id,
-                node_id: f.node_id,
-                reason: FittingSkipReason::FactorBelowOne,
-            });
+        let factors = [f.k_in, f.k_out, f.k_t];
+        if !factors.iter().all(|&k| k >= MIN_FLEXIBILITY_FACTOR && k.is_finite()) {
+            out.skipped.push(skip(FittingSkipReason::FactorBelowOne));
             continue;
         }
-        let stiffness = fitting_stiffness(f.factor, pipe);
-        if !(stiffness > 0.0 && stiffness.is_finite()) {
-            out.skipped.push(SkippedFitting {
-                element_id: f.element_id,
-                node_id: f.node_id,
-                reason: FittingSkipReason::NoStiffness,
-            });
+        let stiffness = |k: f64| {
+            if k > MIN_FLEXIBILITY_FACTOR {
+                fitting_stiffness(k, pipe)
+            } else {
+                fitting_stiffness(MIN_FLEXIBILITY_FACTOR, pipe) * (MIN_FLEXIBILITY_FACTOR / RIGID_FLEXIBILITY_FACTOR)
+            }
+        };
+        let [k_in, k_out, k_t] = factors.map(stiffness);
+        if ![k_in, k_out, k_t].iter().all(|&k| k > 0.0 && k.is_finite()) {
+            out.skipped.push(skip(FittingSkipReason::NoStiffness));
             continue;
         }
+        let aligned = f.axes.and_then(|a| {
+            let (b, n) = (global_axis(a.branch)?, global_axis(a.normal)?);
+            (b != n).then_some((b, n))
+        });
+        let (stiffness_knm_per_rad, directional) = match aligned {
+            Some((b, n)) => {
+                let mut by_axis = [k_out; 3];
+                by_axis[b] = k_t;
+                by_axis[n] = k_in;
+                (by_axis, true)
+            }
+            None => ([k_in; 3], false),
+        };
         out.fittings.push(FittingSpec {
             element_id: f.element_id,
             node_id: f.node_id,
-            stiffness_knm_per_rad: stiffness,
+            stiffness_knm_per_rad,
+            directional,
         });
     }
     out
 }
 
-/// Extracts branch rotational fittings (`k_in > 1.0`) for every in-range tee junction
-/// (B31J Appendix C branch springs model).
-pub fn tee_branch_fittings(members: &[PipeLeg], junctions: &[Junction]) -> Vec<NodeFitting> {
+/// Extracts the branch leg's rotational flexibility (`k_ib`, `k_ob`, `k_tb`) for every
+/// in-range tee junction with any factor above 1.0: the branch-side model of ASME B31J-2017
+/// Figure C-2-3. Run leg factors are not modelled (Figure C-2-3 treats the run as rigid). With
+/// `nodes`, each fitting carries the global orientation of its connection.
+pub fn tee_branch_fittings(
+    members: &[PipeLeg],
+    junctions: &[Junction],
+    nodes: Option<&BTreeMap<usize, [f64; 3]>>,
+) -> Vec<NodeFitting> {
     let by_id: BTreeMap<usize, &PipeLeg> = members.iter().map(|m| (m.id, m)).collect();
+    let away = |m: &PipeLeg, from: usize| -> Option<[f64; 3]> {
+        let map = nodes?;
+        let to = if m.node_i == from { m.node_j } else { m.node_i };
+        let (a, b) = (map.get(&from)?, map.get(&to)?);
+        unit3([b[0] - a[0], b[1] - a[1], b[2] - a[2]])
+    };
     let mut out = Vec::new();
     for j in junctions {
         let Junction::Tee {
@@ -1370,11 +1431,19 @@ pub fn tee_branch_fittings(members: &[PipeLeg], junctions: &[Junction]) -> Vec<N
         ) else {
             continue;
         };
-        if factors.branch.k_in > 1.0 {
+        let k = factors.branch;
+        if k.k_in.max(k.k_out).max(k.k_t) > MIN_FLEXIBILITY_FACTOR {
+            let axes = match (away(run_leg, node_id), away(branch_leg, node_id)) {
+                (Some(r), Some(b)) => unit3(cross3(r, b)).map(|normal| BranchAxes { branch: b, normal }),
+                _ => None,
+            };
             out.push(NodeFitting {
                 element_id: branch,
                 node_id,
-                factor: factors.branch.k_in,
+                k_in: k.k_in,
+                k_out: k.k_out,
+                k_t: k.k_t,
+                axes,
             });
         }
     }
@@ -1734,10 +1803,16 @@ mod tests {
         assert!(sifs.undeclared.is_empty());
         assert_eq!(sifs.by_end[&1].j.unwrap().in_plane, Some([0.0, 1.0]));
 
-        let branch_fittings = tee_branch_fittings(&members, &junctions);
+        let branch_fittings = tee_branch_fittings(&members, &junctions, Some(&nodes));
         assert_eq!(branch_fittings.len(), 1);
-        assert_eq!(branch_fittings[0].element_id, 3);
-        assert_close(branch_fittings[0].factor, 2.0007, 5e-4);
+        let bf = branch_fittings[0];
+        assert_eq!(bf.element_id, 3);
+        let factors = welding_tee_factors(DN600, DN500).unwrap().branch;
+        assert_close(bf.k_in, 2.0007, 5e-4);
+        assert_eq!((bf.k_out, bf.k_t), (factors.k_out, factors.k_t));
+        let axes = bf.axes.unwrap();
+        assert_eq!(axes.branch, [0.0, 1.0, 0.0]);
+        assert_eq!(axes.normal.map(f64::abs), [0.0, 0.0, 1.0]);
 
         // Fitting stiffness E*I / (k*d)
         let pipe = FittingPipe {
@@ -1750,27 +1825,41 @@ mod tests {
         assert_close(fitting_stiffness(4.0, pipe), k2 / 2.0, 1e-6);
         assert_eq!(fitting_stiffness(0.9, pipe), 0.0);
 
+        let fitting = |element_id, k_in, axes| NodeFitting {
+            element_id,
+            node_id: 7,
+            k_in,
+            k_out: 4.0,
+            k_t: 1.0,
+            axes,
+        };
+        let aligned = BranchAxes {
+            branch: [0.0, 1.0, 0.0],
+            normal: [0.0, 0.0, -1.0],
+        };
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let skewed = BranchAxes {
+            branch: [s, s, 0.0],
+            normal: [0.0, 0.0, 1.0],
+        };
         let trans = fittings_of(
             &[
-                NodeFitting {
-                    element_id: 1,
-                    node_id: 7,
-                    factor: 2.0,
-                },
-                NodeFitting {
-                    element_id: 1,
-                    node_id: 7,
-                    factor: 0.5,
-                },
-                NodeFitting {
-                    element_id: 9,
-                    node_id: 7,
-                    factor: 2.0,
-                },
+                fitting(1, 2.0, Some(aligned)),
+                fitting(1, 2.0, Some(skewed)),
+                fitting(1, 0.5, Some(aligned)),
+                fitting(9, 2.0, Some(aligned)),
             ],
             |id| if id == 1 { Some(pipe) } else { None },
         );
-        assert_eq!(trans.fittings.len(), 1);
+        assert_eq!(trans.fittings.len(), 2);
+        // Out of plane about X (the run), rigid torsion about Y (k_tb = 1), in plane about Z.
+        assert_eq!(
+            trans.fittings[0].stiffness_knm_per_rad,
+            [fitting_stiffness(4.0, pipe), 2.0e4 * k2, k2]
+        );
+        assert!(trans.fittings[0].directional);
+        assert_eq!(trans.fittings[1].stiffness_knm_per_rad, [k2; 3]);
+        assert!(!trans.fittings[1].directional);
         assert_eq!(trans.skipped.len(), 2);
         assert_eq!(trans.skipped[0].reason, FittingSkipReason::FactorBelowOne);
         assert_eq!(trans.skipped[1].reason, FittingSkipReason::NoPipe);
