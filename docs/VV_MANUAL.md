@@ -13,11 +13,11 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `13e8222e55da73d9fa33b34aead1382eec2175b8` |
+| Source revision | `7c92599cc69f25628c7b4e6b95a7a5480ae535cb` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
-| Generated on | 2026-12-09 |
+| Generated on | 2026-12-10 |
 
 The source revision is the commit the tests were run on. A commit that only updates this file is therefore one commit later than the revision above.
 
@@ -956,9 +956,9 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S301.6 SL on edge 10-20 (node 20 governs), MPa | 98.9000 | 99.7615 | 0.861548 | 0.871% | rel 3% | yes |
-| S301.6 SL on edge 20-30 (node 20 governs), MPa | 98.9000 | 99.7615 | 0.861548 | 0.871% | rel 3% | yes |
-| S301.6 SL on edge 45-50 (node 50 governs), MPa | 79.5000 | 80.8786 | 1.37860 | 1.734% | rel 3% | yes |
+| S301.6 SL on edge 10-20 (node 20 governs), MPa | 98.9000 | 99.0992 | 0.199183 | 0.201% | rel 3% | yes |
+| S301.6 SL on edge 20-30 (node 20 governs), MPa | 98.9000 | 99.0992 | 0.199183 | 0.201% | rel 3% | yes |
+| S301.6 SL on edge 45-50 (node 50 governs), MPa | 79.5000 | 80.2162 | 0.716240 | 0.901% | rel 3% | yes |
 
 </details>
 
@@ -969,8 +969,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 | S301.7 node 10 in-plane moment range, kN m | 4.84000 | 4.81519 | -0.0248094 | 0.513% | abs 0.15 | yes |
 | S301.7 node 50 in-plane moment range, kN m | 97.0000 | 97.4023 | 0.402295 | 0.415% | abs 3 | yes |
 | S301.7 SE on edge 10-20 (node 20 governs), MPa | 10.7000 | 10.5417 | -0.158309 | 1.480% | rel 8% | yes |
-| S301.7 SE on edge 20-30 (elbow 30 governs), MPa | 147.000 | 146.876 | -0.123744 | 0.084% | rel 8% | yes |
-| S301.7 SE on edge 30-40 (elbow 40 governs), MPa | 187.000 | 186.867 | -0.133237 | 0.071% | rel 8% | yes |
+| S301.7 SE on edge 20-30 (elbow 30 governs), MPa | 147.000 | 146.946 | -0.0537056 | 0.037% | rel 8% | yes |
+| S301.7 SE on edge 30-40 (elbow 40 governs), MPa | 187.000 | 186.829 | -0.171068 | 0.091% | rel 8% | yes |
 | S301.7 SE on edge 45-50 (node 50 governs), MPa | 86.4000 | 86.7783 | 0.378252 | 0.438% | rel 8% | yes |
 | S301.4 elbow B31J flexibility factor k | 9.49800 | 9.49839 | 3.94965e-4 | 4.2e-5 | rel 0.2% | yes |
 | S301.4 elbow B31J in-plane SIF ii | 2.61700 | 2.61695 | -5.32919e-5 | 2.0e-5 | rel 0.2% | yes |
@@ -985,7 +985,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S301.6 SL at the node 30 elbow (governing station), MPa | 73.3000 | 60.4533 | -12.8467 | 17.526% | rel 3% | **no** |
+| S301.6 SL at the node 30 elbow (governing station), MPa | 73.3000 | 56.4459 | -16.8541 | 22.993% | rel 3% | **no** |
 
 </details>
 
@@ -1009,13 +1009,13 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S302.6.3 SL at node 20 (edge 15-20), MPa | 95.6000 | 97.7129 | 2.11295 | 2.210% | rel 5% | yes |
-| S302.6.3 SL across the node 40 elbow, MPa | 124.000 | 132.647 | 8.64732 | 6.974% | rel 8% | yes |
-| S302.6.3 SL at node 50 Y+, MPa | 128.000 | 130.207 | 2.20750 | 1.725% | rel 5% | yes |
-| S302.6.3 SL at node 10 (edge 10-15), Condition 3, MPa | 77.5000 | 80.1381 | 2.63811 | 3.404% | rel 5% | yes |
-| S302.6.3 SL at node 110 (edge 115-110), Condition 3, MPa | 77.5000 | 80.1381 | 2.63811 | 3.404% | rel 5% | yes |
+| S302.6.3 SL at node 20 (edge 15-20), MPa | 95.6000 | 95.4608 | -0.139186 | 0.146% | rel 5% | yes |
+| S302.6.3 SL across the node 40 elbow, MPa | 124.000 | 126.594 | 2.59424 | 2.092% | rel 8% | yes |
+| S302.6.3 SL at node 50 Y+, MPa | 128.000 | 127.955 | -0.0446353 | 0.035% | rel 5% | yes |
+| S302.6.3 SL at node 10 (edge 10-15), Condition 3, MPa | 77.5000 | 77.8860 | 0.385973 | 0.498% | rel 5% | yes |
+| S302.6.3 SL at node 110 (edge 115-110), Condition 3, MPa | 77.5000 | 77.8860 | 0.385973 | 0.498% | rel 5% | yes |
 | S302.6.2 node 50 Y+ installed-state load, kN | 26.3000 | 26.2985 | -0.00153193 | 5.8e-5 | rel 3% | yes |
-| S302.6.3 SL at node 120 (edge 130-120), MPa | 95.6000 | 97.7129 | 2.11295 | 2.210% | rel 5% | yes |
+| S302.6.3 SL at node 120 (edge 130-120), MPa | 95.6000 | 95.4608 | -0.139186 | 0.146% | rel 5% | yes |
 
 </details>
 
@@ -1024,7 +1024,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
 | S302.6.2 node 50 Y+ support load in Condition 2, kN | 26.3000 | 26.3120 | 0.0120403 | 0.046% | rel 3% | yes |
-| S302.6.3 node 50 SL with the Y+ active (Condition 2), MPa | 76.3000 | 76.7185 | 0.418486 | 0.548% | rel 5% | yes |
+| S302.6.3 node 50 SL with the Y+ active (Condition 2), MPa | 76.3000 | 76.2100 | -0.0900224 | 0.118% | rel 5% | yes |
 
 </details>
 
@@ -1413,11 +1413,11 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| SUS S_L edge 7 (CAESAR 30) | 309.433 | 317.028 | 7.59514 | 2.455% | rel 3% | yes |
-| SUS S_L edge 8 (CAESAR max 30, 33) | 368.232 | 374.408 | 6.17614 | 1.677% | rel 3% | yes |
-| SUS S_L edge 10 (CAESAR 35) | 549.141 | 556.920 | 7.77861 | 1.417% | rel 3% | yes |
-| SUS S_L edge 12 (CAESAR 40) | 1597.52 | 1588.96 | -8.55734 | 0.536% | rel 3% | yes |
-|   (CAESAR 40 as printed) | 1591.40 | 1588.96 | -2.43854 | 0.153% | rel 3% | yes |
+| SUS S_L edge 7 (CAESAR 30) | 309.433 | 311.393 | 1.95948 | 0.633% | rel 3% | yes |
+| SUS S_L edge 8 (CAESAR max 30, 33) | 368.232 | 368.725 | 0.493104 | 0.134% | rel 3% | yes |
+| SUS S_L edge 10 (CAESAR 35) | 549.141 | 554.037 | 4.89545 | 0.891% | rel 3% | yes |
+| SUS S_L edge 12 (CAESAR 40) | 1597.52 | 1586.04 | -11.4834 | 0.719% | rel 3% | yes |
+|   (CAESAR 40 as printed) | 1591.40 | 1586.04 | -5.36463 | 0.337% | rel 3% | yes |
 
 </details>
 
@@ -1491,7 +1491,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S_A + S_L on edge 12, psi | 46625.0 | 46625.0 | 7.27596e-12 | 1.6e-16 | rel 0.1% | yes |
+| S_A + S_L on edge 12, psi | 46625.0 | 46625.0 | 0 | 0 | rel 0.1% | yes |
 
 </details>
 
@@ -1815,7 +1815,7 @@ Benchmarks kept in the suite but marked `#[ignore]`, with the reason recorded in
 
 | Suite | Test | Reason |
 |---|---|---|
-| `appendix_s` | `appendix_s_example_1_disagreement_at_the_node_30_elbow` | disagrees with Appendix S Table S301.6: SL at the node 30 elbow stations is 52.7/69.1/73.3 MPa and our chorded elbow reports 60.5 MPa (17.6% below the governing station) because our station is the bend tangent, not the ASME '30 far' node |
+| `appendix_s` | `appendix_s_example_1_disagreement_at_the_node_30_elbow` | disagrees with Appendix S Table S301.6: SL at the node 30 elbow stations is 52.7/69.1/73.3 MPa and our chorded elbow reports 56.4 MPa (23% below the governing station) because our station is the bend tangent, not the ASME '30 far' node |
 | `appendix_s` | `appendix_s_example_3_node_310_anchor_moment_range` | disagrees with Appendix S Table S303.7.1: the node 310 anchor MY range is 122 kN m against 180 kN m published (-32%); Table S303.3 gives node 310 a 3.05 m anchor leg and node 10 a 1.52 m one, so our frame is not symmetric in X and the two anchors cannot both reproduce the published value (node 10 gives 157 kN m, -13%); the node 320 tee S_E follows at 157.5 MPa against 224 (-30%) |
 | `appendix_s` | `appendix_s_example_3_far_tee_and_branch_stress_ranges` | disagrees with Appendix S Tables S303.7.1/S303.7.3: our branch run ranges are 24.7-28.5 MPa against 35.2 published (-19% to -30%) and the far tees 330/340 reach 78.5 MPa against 110 (-29%); the closed frame's in-plane ranges depend on the B31J tee flexibility factors we apply (k_in 2.84/4.13), which the averaged vendor results include only partially - with tee flexibility disabled the anchor moment rises to 333 kN m against 180 published |
 | `caesar_tutorial_a` | `tutorial_a_expansion_check_as_reported_by_the_solver` | disagrees with CAESAR II Tutorial A: S_E at node 10 11442 psi vs 16004.9 (-29%); B31J run SIF i_o 1.000 vs Appendix D 2.328 (with Appendix D SIFs on our moments: installed range 16210, held 15846) |
@@ -1828,7 +1828,7 @@ Reproduced from `docs/KNOWN_ISSUES.md` at the source revision above. Results are
 
 ### Known issues
 
-Last updated 2026-12-09 after the ASME B31.3-2022 audits (§302.3, Table A-1M, §304, §319), the ASME B31J-2017 factor audit, the ASME B31.4-2012 and B31.8-2014 pipeline audit, the CAESAR II Tutorial A fixes (sustained support states, Custom S_c, welding tee run SIF check, B31J Note (2) flanged bends), and the installed-state sustained reactions with the S_E envelope over both sustained states.
+Last updated 2026-12-09 after the CAESAR II XML export comparison (held sustained friction, signed sustained axial force, vertical guides, entered bend k), the ASME B31.3-2022 audits (§302.3, Table A-1M, §304, §319), the ASME B31J-2017 factor audit, the ASME B31.4-2012 and B31.8-2014 pipeline audit, the CAESAR II Tutorial A fixes (sustained support states, Custom S_c, welding tee run SIF check, B31J Note (2) flanged bends), and the installed-state sustained reactions with the S_E envelope over both sustained states.
 
 This file records reproduced defects and limits identified by the audits. Treat pass and certification results as valid only within the checks and assumptions used to produce them.
 
@@ -1860,7 +1860,7 @@ This file records reproduced defects and limits identified by the audits. Treat 
 - API 610: Annex F takes the flange midpoint as the pump centre.
 - Response spectrum returns displacements and base shear only (no member forces, stresses or missing mass).
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional, hydrotest and pipeline-code results do not carry nodal displacements; the web viewer has a displacement table but no deformed-shape view.
-- ASME B31.3-2022 Appendix S, Example 1: the sustained stress at the node 30 elbow is 60.5 MPa against the published "30 far" station of 73.3 MPa (−17.6%). Our station is the bend tangent point, not the ASME "30 far" node, and the other elbow (node 40) lands 11% above its published stations instead, so the chorded elbow redistributes the moment along the arc differently. Regression test: `appendix_s_example_1_disagreement_at_the_node_30_elbow` (ignored).
+- ASME B31.3-2022 Appendix S, Example 1: the sustained stress at the node 30 elbow is 56.4 MPa against the published "30 far" station of 73.3 MPa (−23%; 60.5 MPa before S_a took the member force and the pressure force with their signs, §320.2). Our station is the bend tangent point, not the ASME "30 far" node, and the other elbow (node 40) lands 11% above its published stations instead, so the chorded elbow redistributes the moment along the arc differently. Regression test: `appendix_s_example_1_disagreement_at_the_node_30_elbow` (ignored).
 - ASME B31.3-2022 Appendix S, Example 3: the in-plane ranges of the closed header/branch frame come out 19–32% below the published values — 24.7–28.5 MPa against 35.2 MPa in the branch runs, 78.5 against 110 MPa at the far tees 330/340, and 122.4 against 180 kN·m at the node 310 anchor. With B31J tee flexibility disabled the anchor moment rises to 333 kN·m against 180 published, so the averaged vendor results include the tee flexibility only partially; Table S303.7 Note (1) states the ranges depend on the assumed stiffness of valves, flanges, meters and branch connections, none of which the example specifies. The published tables also report every mirror pair (including both anchors) as identical, which Table S303.3's unequal anchor legs (1.52 m at node 10, 3.05 m at node 310) cannot produce: our two anchors differ by 22%. Regression tests: `appendix_s_example_3_node_310_anchor_moment_range` and `appendix_s_example_3_far_tee_and_branch_stress_ranges` (ignored). With the directional SIFs of eqs. (17)–(18), the node 20 tee S_E is 192 MPa (−14%) and the node 320 tee 157.5 MPa (−30%) against 224 published, following the anchor moment deficits; the larger-SIF-on-both-components rule used before read 245/200 MPa and hid them.
 - NRC benchmark NRG4 (BNL-NUREG-21241-R2 Problem 4, Spence's pipe work): the bending stress at node 6 comes out 3094 psi against EPIPE's published 2628 psi (+17.7%), while CAESAR II prints 2970 psi at the same node (ours is +4.2% from it) and the node-6 displacements match the published values within 0.5%. The 6-7-8 source stretch is ambiguous — Table 4-1 prints chords of 67.2/68.6 in against the 67.88 in of a clean R = 48 in bend, node 7 at (274, −49, 216) off the (276, −48, 216) tangent point, and Table 4-3 lists elements 6 and 7 as bends — so the two published programs themselves spread 12% at that node. Read as a source-ambiguity / modelling difference, not a solver defect. Regression test: `nrg4_bending_stress_node6` (ignored) in `crates/piping-stress/tests/nrc_benchmarks.rs`.
 
@@ -1923,9 +1923,28 @@ Modelling limits found while building the benchmark: a node cannot sit on an elb
 - Stress uses the input OD, wall, per-edge fluid and insulation, rigid weight, temperatures and pressures. Hydraulics and other catalog-based tools use the nearest catalog designation. The importer uses English units when UNITS is missing, infers the vertical axis when CONTROL lacks it, and supplies defaults for ambient temperature and insulation density when needed. Very thin walls are retained at the declared scale and flagged. They can cause excessive displacement or an ill-conditioned stiffness matrix.
 - The importer synthesizes operating cases from same-index T/P/D/F fields. Source analysis combinations, blank versus explicit zero loads and temperatures, the temperature-versus-strain cutoff, DISPLMNT unit conventions, and the P1 fallback need confirmation for other exporters. Only operating cases receive imported nodal forces and moments. Imported pressure and temperature do not change source-code provenance. The solver reports B31.3-2022 checks and B31J-2017 fitting factors.
 - ALLOWBLS is readable for inspection, but allowable stress, material identity, thermal curves and entered hot/cold elastic properties do not override the A106 Gr B stress material model. The importer warns about source corrosion allowance. The CII value is not passed to the solver's corrosion option. Mill tolerance, cladding, refractory and thermal bowing are not transferred.
-- Expansion joints, uniform loads, wind/wave data, offsets, nozzle and equipment flexibility, flange and equipment auxiliaries, and source node names are not modeled. Reducers are split into two straight, uniform sections. RIGID subtype is reported but not modeled. BEND miter cuts, special fitting wall, weld data and user flexibility override are ignored. The automatic bend-station marker is assumed to denote the midpoint. Bends with ambiguous adjacency or insufficient tangents can remain straight.
-- SIF&TEES codes 1–6 supply branch type. Codes 7–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, snubbers, spring and bilinear types) are unsupported. Some one-way restraints and mixed supports use bilateral approximations. Some connecting nodes are treated as ground, and off-pipe equipment displacements can be approximated at the element endpoint. Unsized hangers need further input.
+- Expansion joints, uniform loads, wind/wave data, offsets, nozzle and equipment flexibility, flange and equipment auxiliaries, and source node names are not modeled. Reducers are split into two straight, uniform sections. RIGID subtype is reported but not modeled. BEND miter cuts, special fitting wall and weld data are ignored. The bend flexibility factor entered on a bend (KFACTOR) replaces the B31J k when it comes from an XML input export, which names the field; the neutral file's field position for it is not confirmed, so a `.cii` bend still reports it among the ignored data. The automatic bend-station marker is assumed to denote the midpoint. Bends with ambiguous adjacency or insufficient tangents can remain straight.
+- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, snubbers, spring and bilinear types) are unsupported. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. Some connecting nodes are treated as ground, and off-pipe equipment displacements can be approximated at the element endpoint. Unsized hangers need further input.
 - The ignored corpus harness runs with `CII_REAL_DIR=/path/to/files cargo test -p piping-stress --release real_cii_import_and_solve -- --ignored --nocapture`. It checks force balance of the sustained solution against the assembled model gravity. This check does not validate source weight, convergence or CAESAR parity. Some real models fail the contact convergence or stiffness conditioning checks. BM_CII comparison uses the two local reports via `pdftotext` when they are next to the source file.
+
+#### CAESAR II XML exports
+
+`piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. On three of the four models tried, after the fixes below, displacements, restraint loads and code stresses agree within about 5%, most cases within 1–3%.
+
+Where the Code leaves a choice, `StressOptions` offers CAESAR II's and the harness reads which one a run made from its output:
+
+- `bend_sustained_index_is_sif`: the sustained index of a bend is i itself (B31J-2017 Table 1-1 General Note (d), "can be taken as the component stress intensification factor" for Sketch 1.1, which B31.3-2022 footnote 9 points to) instead of §320.2's "greater of 0.75ii or 1.00". Default off. The B31.3-2022 run took it; the B31.3-2018 runs did not.
+- `bend_k_90deg_note3`: a 90° bend takes k from 1.3/h (B31J Table 1-1 Note (3): "may be found from 1.3/h" when the bend is 90° and as thick as the pipe) instead of 1.65/h. Default off. The k backed out of the B31.3-2022 run's moments and rotations is 4.2, against 1.3/h = 4.16 and 1.65/h = 5.28.
+- `allowable_range_equation`: S_A by eq. (1a), f(1.25 S_c + 0.25 S_h), or eq. (1b), which adds S_h − S_L. Default eq. (1b). Every run with an EXP case used eq. (1a).
+- `StressCase::without_hanger_preset`: the operating state of a condition solved with the springs' stiffness only. CAESAR II's `H` is "the sized hanger preload" (Applications Guide 15.1, tutorial A), and in a case without it the designed springs carry under 0.1 kN against a 6.3 kN preset.
+
+Differences that remain:
+
+- CAESAR II uses i = 2.3 itself as the sustained index of a threaded joint (B31J item 5.1), where §320.2 gives max(0.75 i, 1) = 1.725 and B31J General Note (d) does not list item 5.1. The solver follows §320.2.
+- CAESAR II prints bend stresses at its nodes; where a bend has no station at its near tangent, the harness rebuilds CAESAR II's stress there by statics from its element end forces (GLOBAL_FORCE_REPORT) and compares that.
+- One model with sub-millimetre elements still differs by 7–110% in places, notably in its two sustained cases; not yet diagnosed.
+
+Fixed while building the comparison: the sustained case held the operating friction (sliding direction and stick reference) along with the support contact, carrying thermal friction loads into S_L and the sustained reactions; Appendix S, para. S302.6.3, says every sustained condition excludes thermal effects. S_a added |F| to the pressure thrust; §320.2 defines F_a as including the pressure force, so the two now add with their signs. A rest plus guide on a vertical pipe lost the rest, and a guide with direction cosines restrained both horizontal axes. An imported rigid element was the pipe's OD with a wall capped at the solid section, only 2–3 times as stiff as the pipe; CAESAR II's rigid keeps the bore and takes ten times the wall, which its printed rotations and moments across a rigid reproduce (rotation about Y within 0.00432°, J backed out at 1.188e8 against 1.1877e8 mm⁴). One-way translations of a general restraint (`+Y`, `+Z`) were held both ways; they are now contact gaps that lift off (`StressModelData::one_way_dofs`). Straight elements and leftover bend tangents shorter than 1% of the pipe OD are joined into their neighbours on import (`ciiShortElement`): at 0.2–1 mm they took the stiffness matrix to a scaled condition number of 1.3e14, and they add no flexibility. Threaded joints, double-welded slip-on and lap-joint flanges (SIF&TEES types 11–13) now carry their B31J Table 1-1 SIF (items 5.1, 4.7, 4.8: 2.3, 1.2, 1.6) on the pipe ends at their node (`StressModelData::joints`).
 
 #### Not defects
 
@@ -1934,7 +1953,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 13e8222e55da73d9fa33b34aead1382eec2175b8
+git checkout 7c92599cc69f25628c7b4e6b95a7a5480ae535cb
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
