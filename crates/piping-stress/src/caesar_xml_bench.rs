@@ -100,21 +100,47 @@ fn find_models(root: &Path, dir: &Path, models: &mut Vec<ModelFiles>) -> std::io
             }
         }
     }
+    let name = dir
+        .strip_prefix(root)
+        .ok()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(dir)
+        .display()
+        .to_string();
     if let ([input], [output]) = (inputs.as_slice(), outputs.as_slice()) {
-        let name = dir
-            .strip_prefix(root)
-            .ok()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(dir)
-            .display()
-            .to_string();
         models.push(ModelFiles {
             name,
             input: input.clone(),
             output: output.clone(),
         });
+        return Ok(());
+    }
+    // Several jobs in one folder: pair `<job>_INPUT.XML` with `<job>_OUTPUT.XML`.
+    for input in &inputs {
+        let Some(job) = job_stem(input, "input") else {
+            continue;
+        };
+        if let Some(output) = outputs
+            .iter()
+            .find(|o| job_stem(o, "output").as_deref() == Some(job.as_str()))
+        {
+            models.push(ModelFiles {
+                name: format!("{name}/{job}"),
+                input: input.clone(),
+                output: output.clone(),
+            });
+        }
     }
     Ok(())
+}
+
+/// The file name without its extension and a trailing `_input`/`_output` tag (any case).
+fn job_stem(path: &Path, tag: &str) -> Option<String> {
+    let stem = path.file_stem()?.to_str()?;
+    let cut = stem.len().checked_sub(tag.len() + 1)?;
+    let (job, suffix) = stem.split_at(cut);
+    (suffix.starts_with(['_', '-', ' ']) && suffix[1..].eq_ignore_ascii_case(tag))
+        .then(|| job.trim().to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -292,6 +318,20 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                         let sum = stress_case.loads.entry(*node).or_insert([0.0; 6]);
                         for (s, v) in sum.iter_mut().zip(load) {
                             *s += v;
+                        }
+                    }
+                }
+                // A displacement vector the case leaves out holds its node at zero, as a
+                // restraint (CAESAR II solves a case without `D` that way); the imported model
+                // would otherwise move the node by its first nonzero displacement.
+                for c in imported.values() {
+                    for (node, m) in &c.movements {
+                        let held = m.map(|v| v.map(|_| 0.0));
+                        let entry = stress_case.movements.entry(*node).or_insert([None; 6]);
+                        for (e, h) in entry.iter_mut().zip(held) {
+                            if e.is_none() {
+                                *e = h;
+                            }
                         }
                     }
                 }
@@ -735,6 +775,10 @@ struct NearTangent {
     along: [f64; 3],
     /// Unit normal of the bend plane: the in-plane bending axis.
     normal: [f64; 3],
+    /// The bend's far point and its listed stations: a CAESAR II element from the from node
+    /// spans the near tangent only when it ends at one of them (not at a tee's other leg, nor
+    /// at a node CAESAR II inserts on the tangent, whose short element cannot be extrapolated).
+    ends: [Option<usize>; 3],
 }
 
 fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
@@ -780,9 +824,11 @@ fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
         if tangent_m < 0.0 {
             continue;
         }
+        let mut stations = bend.nodes.iter().map(|n| n.node).filter(|&n| n > 0);
         out.insert(
             e.from,
             NearTangent {
+                ends: [Some(e.to), stations.next(), stations.next()],
                 tangent_m,
                 length_m: tangent_m + radius * angle,
                 along,
@@ -1329,6 +1375,9 @@ fn compare_case(
                 let Some(geometry) = stations.unreported_near.get(&from) else {
                     continue;
                 };
+                if !geometry.ends.contains(&Some(case.stresses[k].to)) {
+                    continue;
+                }
                 match caesar_near_tangent_code(case, from, geometry) {
                     Some(near) => {
                         rebuilt_near.push(format!("{}-{}", from, case.stresses[k].to));

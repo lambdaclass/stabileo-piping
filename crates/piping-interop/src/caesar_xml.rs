@@ -11,9 +11,14 @@
 //!   forward; the neutral file of the same job writes the repeated values out). A blank delta,
 //!   weight, gap, stiffness or friction is zero.
 //! * Restraint `TYPE` uses its own numbering: 0 ANC, 1 X, 2 Y, 3 Z, 4 RX, 5 RY, 6 RZ, 7 GUI,
-//!   10 LIM, 16 +X, 17 +Y, 18 +Z. 0, 2, 7, 10, 17 and 18 were matched against the restraint
-//!   types printed in the output export of the same jobs; 1, 3–6 and 16 follow from the
-//!   contiguous axis groups. Other codes are skipped with a warning.
+//!   10 LIM, 16 +X, 17 +Y, 18 +Z, and also 9 GUI, 12 LIM, 31 RX2, 32 RY2, 33 RZ2. 0–3, 5–7,
+//!   9, 10, 12, 17, 18 and 31–33 were matched against the restraint types printed in the output
+//!   export of the same jobs; 4 and 16 follow from the contiguous axis groups. Other codes
+//!   are skipped with a warning. Guides and limit stops take no skewed direction (the CAESAR II
+//!   User's Guide lists ANC, GUIDE and LIM as the exceptions): a GUI acts across the pipe in
+//!   the horizontal plane and a LIM along it. Under 9 and 12 the export writes the cosines
+//!   (0, 0, 1) on pipes along X and along Z alike, while the output shows the guide's load
+//!   across the pipe and the stop's along it, so those cosines are dropped.
 //! * Rigid `TYPE` is a name; the neutral file writes 1 for "Valve" and 3 for "Flange Pair".
 //! * The `TEMP` unit has a factor and no offset; the offset follows from the label.
 //! * The vertical axis is not exported; the importer infers it from the restraint codes.
@@ -27,8 +32,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::cii::{
-    import_cii_raw, CiiAllowable, CiiAuxPointers, CiiBend, CiiBendNode, CiiElement, CiiForce,
-    CiiHanger, CiiRaw, CiiRestraint, CiiRigid, CiiSif,
+    import_cii_raw, CiiAllowable, CiiAuxPointers, CiiBend, CiiBendNode, CiiDisplacement,
+    CiiElement, CiiForce, CiiHanger, CiiRaw, CiiReducer, CiiRestraint, CiiRigid, CiiSif, FREE_DOF,
 };
 use crate::{ImportResult, ImportWarning};
 
@@ -294,10 +299,18 @@ fn node_number(el: &XmlElement, key: &str) -> usize {
 fn restraint_code(xml_type: i32) -> Option<i32> {
     match xml_type {
         0..=7 => Some(xml_type + 1),
-        10 => Some(9),
+        9 => Some(8),
+        10 | 12 => Some(9),
         16..=18 => Some(xml_type - 3),
+        31..=33 => Some(xml_type + 8),
         _ => None,
     }
+}
+
+/// XML restraint `TYPE`s whose direction cosines are a placeholder: guides and limit stops
+/// exported with (0, 0, 1) whatever the pipe direction (see the module docs).
+fn placeholder_cosines(xml_type: i32) -> bool {
+    matches!(xml_type, 9 | 12)
 }
 
 fn rigid_code(name: &str) -> f64 {
@@ -519,7 +532,11 @@ pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
                     gap: given(r, "GAP").unwrap_or(0.0),
                     friction: given(r, "FRIC_COEF").unwrap_or(0.0),
                     connecting_node: node_number(r, "CNODE"),
-                    cosines: ["XCOSINE", "YCOSINE", "ZCOSINE"].map(|k| given(r, k).unwrap_or(0.0)),
+                    cosines: if placeholder_cosines(xml_type) {
+                        [0.0; 3]
+                    } else {
+                        ["XCOSINE", "YCOSINE", "ZCOSINE"].map(|k| given(r, k).unwrap_or(0.0))
+                    },
                     tag: r.attr("TAG").unwrap_or("").to_string(),
                 });
             }
@@ -585,9 +602,54 @@ pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
             element.aux.force = raw.forces.len() / 2;
         }
 
+        // Imposed displacements, two records per element as in the neutral file: a blank
+        // component is free, a given one (zero included) is imposed.
+        let displacements: Vec<_> = el.children_named("DISPLACEMENTS").take(2).collect();
+        if displacements.iter().any(|d| node_number(d, "NODE_NUM") > 0) {
+            let mut pair: Vec<CiiDisplacement> = displacements
+                .iter()
+                .map(|d| {
+                    let mut held = [false; 6];
+                    let vectors: Vec<[f64; 6]> = (1..=9)
+                        .map(|n| {
+                            let v = d
+                                .children_named("VECTOR")
+                                .find(|v| v.num("NUMBER") == Some(n as f64));
+                            let mut out = [FREE_DOF; 6];
+                            for (k, key) in ["DX", "DY", "DZ", "RX", "RY", "RZ"].iter().enumerate()
+                            {
+                                if let Some(value) = v.and_then(|v| given(v, key)) {
+                                    out[k] = value;
+                                    held[k] = true;
+                                }
+                            }
+                            out
+                        })
+                        .collect();
+                    let moved = vectors.iter().flatten().any(|&v| v != 0.0 && v != FREE_DOF);
+                    CiiDisplacement {
+                        node: node_number(d, "NODE_NUM"),
+                        held,
+                        moved,
+                        vectors,
+                    }
+                })
+                .collect();
+            while pair.len() < 2 {
+                pair.push(CiiDisplacement {
+                    node: 0,
+                    held: [false; 6],
+                    moved: false,
+                    vectors: vec![[FREE_DOF; 6]; 9],
+                });
+            }
+            raw.displacements.extend(pair);
+            element.aux.displacement = raw.displacements.len() / 2;
+        }
+
         for child in &el.children {
             match child.name.as_str() {
-                "RESTRAINT" | "SIF" | "FORCESMOMENTS" => {}
+                "RESTRAINT" | "SIF" | "FORCESMOMENTS" | "DISPLACEMENTS" => {}
                 "BEND" => {
                     let nodes = (1..=3)
                         .filter_map(|k| {
@@ -700,6 +762,17 @@ pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
             None,
         ));
     }
+    let reducers = infer_b169_reducers(&mut raw, &factors);
+    if !reducers.is_empty() {
+        raw.format_warnings.push(ImportWarning::new(
+            "ciiXmlReducerInferred",
+            format!(
+                "The XML export has no reducer records; taken as ASME B16.9 reducers (Table 11 end-to-end length, concentric or eccentric): {}",
+                reducers.join(", ")
+            ),
+            None,
+        ));
+    }
     raw.format_warnings.extend(warnings);
     raw.format_warnings.push(ImportWarning::new(
         "ciiXmlInput",
@@ -707,6 +780,116 @@ pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
         None,
     ));
     Ok(raw)
+}
+
+/// ASME B16.9-2012 Table 11 (Dimensions of Reducers), NPS 3/4 to 34: outside diameter of the
+/// large end, the smallest small-end outside diameter listed with it, and the end-to-end
+/// length H, all in mm. The table's larger sizes are not read.
+const B169_REDUCERS: [(f64, f64, f64); 25] = [
+    (26.7, 17.3, 38.0),
+    (33.4, 21.3, 51.0),
+    (42.2, 21.3, 51.0),
+    (48.3, 21.3, 64.0),
+    (60.3, 26.7, 76.0),
+    (73.0, 33.4, 89.0),
+    (88.9, 42.2, 89.0),
+    (101.6, 42.2, 102.0),
+    (114.3, 48.3, 102.0),
+    (141.3, 60.3, 127.0),
+    (168.3, 73.0, 140.0),
+    (219.1, 101.6, 152.0),
+    (273.0, 114.3, 178.0),
+    (323.8, 141.3, 203.0),
+    (355.6, 168.3, 330.0),
+    (406.4, 219.1, 356.0),
+    (457.0, 273.0, 381.0),
+    (508.0, 323.8, 508.0),
+    (559.0, 355.4, 508.0),
+    (610.0, 406.4, 508.0),
+    (660.0, 457.0, 610.0),
+    (711.0, 457.0, 610.0),
+    (762.0, 508.0, 610.0),
+    (813.0, 610.0, 610.0),
+    (864.0, 610.0, 610.0),
+];
+
+/// Same pipe size within the rounding of metric outside diameters: ASME B36.10M (Foreword)
+/// rounds those of 16 in. and smaller to the nearest 0.1 mm, larger ones to the millimetre.
+fn same_od_mm(a: f64, b: f64) -> bool {
+    let rounding = if a.min(b) <= 406.5 { 0.06 } else { 0.6 };
+    (a - b).abs() <= rounding
+}
+
+/// The XML export carries no reducer records (no `REDUCER` element and no reducer count in
+/// `PIPINGMODEL`), so a reducer arrives as a plain element followed by a smaller pipe. An
+/// element is taken for an ASME B16.9 reducer, and given the neutral file's reducer record
+/// (far-end diameter and wall of the next element), when
+/// * it is straight pipe (no bend, rigid, expansion joint) and the next element, the only one
+///   leaving its far node and the only other one meeting there, has another outside diameter,
+///   the two being a size pair B16.9 Table 11 lists (either end first: a reducer is laid in
+///   either flow direction);
+/// * its length along the next element is the table's end-to-end length H (±1 mm), and its
+///   offset across it is nil (concentric) or `(D1 − D2)/2` (eccentric, flat side), ±1 mm.
+///
+/// Returns the elements taken.
+fn infer_b169_reducers(raw: &mut CiiRaw, factors: &[f64; 22]) -> Vec<String> {
+    let mm = |v: f64, slot: usize| v / factors[slot] * 25.4;
+    let mut taken = Vec::new();
+    for k in 0..raw.elements.len() {
+        let e = &raw.elements[k];
+        let aux = &e.aux;
+        if aux.bend != 0 || aux.rigid != 0 || aux.expansion_joint != 0 || aux.reducer != 0 {
+            continue;
+        }
+        let leaving: Vec<_> = raw.elements.iter().filter(|n| n.from == e.to).collect();
+        let meeting = raw.elements.iter().filter(|n| n.to == e.to).count();
+        let ([next], 1) = (leaving.as_slice(), meeting) else {
+            continue;
+        };
+        let (d1, d2) = (mm(e.od, 20), mm(next.od, 20));
+        let (large_od, small_od) = (d1.max(d2), d1.min(d2));
+        let Some(&(_, smallest, h)) = B169_REDUCERS
+            .iter()
+            .find(|&&(large, _, _)| same_od_mm(large_od, large))
+        else {
+            continue;
+        };
+        if same_od_mm(d1, d2) || small_od < smallest - 0.06 {
+            continue;
+        }
+        let delta = e.delta.map(|v| mm(v, 0));
+        let axis_len = next.delta.iter().map(|v| v * v).sum::<f64>().sqrt();
+        if axis_len == 0.0 {
+            continue;
+        }
+        let axis = next.delta.map(|v| v / axis_len);
+        let along: f64 = (0..3).map(|i| delta[i] * axis[i]).sum();
+        let across = (0..3)
+            .map(|i| delta[i] - along * axis[i])
+            .map(|v| v * v)
+            .sum::<f64>()
+            .sqrt();
+        let eccentric = (across - 0.5 * (large_od - small_od)).abs() <= 1.0;
+        if (along - h).abs() > 1.0 || !(across <= 1.0 || eccentric) {
+            continue;
+        }
+        let (od, wall) = (next.od, next.wall);
+        taken.push(format!(
+            "{}-{} ({:.1} x {:.1} mm{})",
+            e.from,
+            e.to,
+            d1,
+            d2,
+            if across > 1.0 { ", eccentric" } else { "" }
+        ));
+        raw.reducers.push(CiiReducer {
+            od,
+            wall,
+            transition_parameters: false,
+        });
+        raw.elements[k].aux.reducer = raw.reducers.len();
+    }
+    taken
 }
 
 /// Import a CAESAR II XML input export into a [`piping_ir::PipingNetwork`].
@@ -1131,6 +1314,218 @@ mod tests {
 </PIPINGMODEL>
 </CAESARII>"#
         )
+    }
+
+    /// A straight run of elements `(from, to, dx, dy, od, wall)` in mm, anchored at its start.
+    fn run_xml(elements: &[(u32, u32, f64, f64, f64, f64)]) -> String {
+        let body: String = elements
+            .iter()
+            .enumerate()
+            .map(|(k, &(from, to, dx, dy, od, wall))| {
+                let inner = if k == 0 {
+                    restraint(1, &format!("{from}.000000"), "0.000000", ["0.000000"; 3])
+                } else {
+                    String::new()
+                };
+                format!(
+                    r#"<PIPINGELEMENT FROM_NODE="{from}.000000" TO_NODE="{to}.000000" DELTA_X="{dx:.6}" DELTA_Y="{dy:.6}" DELTA_Z="-1.010100" DIAMETER="{od:.6}" WALL_THICK="{wall:.6}" INSUL_THICK="-1.010100" CORR_ALLOW="-1.010100" TEMP_EXP_C1="150.000000" PRESSURE1="1000.000000" MODULUS="203395328.000000" POISSONS="0.292000" PIPE_DENSITY="0.007833" INSUL_DENSITY="-1.010100" FLUID_DENSITY="0.001000" MATERIAL_NAME="A106 Grade B" NAME="">{inner}</PIPINGELEMENT>"#
+                )
+            })
+            .collect();
+        format!(
+            r#"<CAESARII xmlns="COADE" VERSION="14.00" XML_TYPE="Input">
+<PIPINGMODEL xmlns="" JOBNAME="TEST" NUMELT="{}" NORTH_Z="-1" NORTH_Y="0" NORTH_X="0">
+{body}
+{UNITS_METRIC}
+</PIPINGMODEL>
+</CAESARII>"#,
+            elements.len()
+        )
+    }
+
+    /// The XML export drops reducer records. A 10 in. element whose length is the ASME B16.9
+    /// Table 11 end-to-end length of a 10 in. reducer (178 mm), followed by 8 in. pipe and offset
+    /// by half the diameter difference (eccentric), is read back as a reducer to the 8 in. pipe;
+    /// a concentric 6 x 3 one too, and one laid as an expander (3 in. element, 6 in. pipe next).
+    /// An 8 in. pipe of another length is left alone.
+    #[test]
+    fn xml_reducers_are_inferred_from_b169_lengths() {
+        let half = (273.05 - 219.08) / 2.0;
+        let raw = parse_caesar_input_xml(&run_xml(&[
+            (10, 20, 1000.0, 0.0, 273.05, 9.27),
+            (20, 30, 178.0, -half, 273.05, 9.27),
+            (30, 40, 1000.0, 0.0, 219.08, 8.18),
+            (40, 50, 200.0, 0.0, 219.08, 8.18),
+            (50, 60, 1000.0, 0.0, 168.275, 7.11),
+            (60, 70, 140.0, 0.0, 168.275, 7.11),
+            (70, 80, 1000.0, 0.0, 88.9, 5.49),
+            (80, 90, 140.0, 0.0, 88.9, 5.49),
+            (90, 100, 1000.0, 0.0, 168.275, 7.11),
+        ]))
+        .unwrap();
+        let reducer_of = |from| {
+            raw.elements
+                .iter()
+                .find(|e| e.from == from)
+                .unwrap()
+                .aux
+                .reducer
+        };
+        assert_eq!(reducer_of(20), 1);
+        assert_eq!(reducer_of(40), 0, "8 in. x 200 mm is no B16.9 reducer");
+        assert_eq!(reducer_of(60), 2);
+        assert_eq!(reducer_of(80), 3, "an expander, 3 in. to 6 in.");
+        assert_eq!(
+            raw.elements.iter().filter(|e| e.aux.reducer != 0).count(),
+            3
+        );
+        assert_eq!(raw.reducers.len(), 3);
+        assert!((raw.reducers[2].od - 168.275).abs() < 1e-9);
+        assert!((raw.reducers[0].od - 219.08).abs() < 1e-9);
+        assert!((raw.reducers[0].wall - 8.18).abs() < 1e-9);
+        assert!((raw.reducers[1].od - 88.9).abs() < 1e-9);
+        let warning = raw
+            .format_warnings
+            .iter()
+            .find(|w| w.code == "ciiXmlReducerInferred")
+            .unwrap();
+        assert!(warning.message.contains("20-30"), "{}", warning.message);
+        assert!(warning.message.contains("eccentric"), "{}", warning.message);
+        assert!(!warning.message.contains("40-50"), "{}", warning.message);
+    }
+
+    /// A swivel between two pipe segments, as CAESAR II models one: restraints X, Y, Z, RY, RZ
+    /// at node 30 with connecting node 40, where the next segment starts, and a bilinear RX2
+    /// (XML `TYPE` 31) at 40. The segment starting at 40 is placed on 30, the restraints become
+    /// a link free in RX and the RX2 a rigid RX restraint (with its warning). A guide of `TYPE`
+    /// 9 is read as a guide; the anchor at 10 tied to off-pipe node 11 takes 11's displacement.
+    #[test]
+    fn swivel_bilinear_and_anchor_displacement_via_connecting_node() {
+        let rest = |n: usize, node: &str, ty: &str, cos: [&str; 3], cnode: &str, extra: &str| {
+            restraint(n, node, ty, cos)
+                .replacen(r#"CNODE="-1.010100""#, &format!(r#"CNODE="{cnode}""#), 1)
+                .replacen(r#"GAP="-1.010100" FRIC_COEF="0.300000""#, extra, 1)
+        };
+        let blank = r#"GAP="-1.010100" FRIC_COEF="0.300000""#;
+        let mut xml = run_xml(&[
+            (10, 20, 1000.0, 0.0, 168.275, 7.11),
+            (20, 30, 1000.0, 0.0, 168.275, 7.11),
+            (40, 50, 1000.0, 0.0, 168.275, 7.11),
+        ]);
+        // Anchor at 10 tied to 11, which moves 100 mm up (Y) in vector 1.
+        xml = xml.replacen(r#"CNODE="-1.010100""#, r#"CNODE="11.000000""#, 1);
+        let displacement = r#"<DISPLACEMENTS DISP_NUM="1" NODE_NUM="11.000000"><VECTOR NUMBER="1" DX="0.000000" DY="100.000000" DZ="0.000000" RX="0.000000" RY="0.000000" RZ="0.000000"/></DISPLACEMENTS><DISPLACEMENTS DISP_NUM="2" NODE_NUM="-1.010100"/></PIPINGELEMENT>"#;
+        xml = xml.replacen("</PIPINGELEMENT>", displacement, 1);
+        let swivel: String = [
+            ("1", "1.000000", ["1.000000", "0.000000", "0.000000"]),
+            ("2", "2.000000", ["0.000000", "1.000000", "0.000000"]),
+            ("3", "3.000000", ["0.000000", "0.000000", "1.000000"]),
+            ("4", "5.000000", ["0.000000", "1.000000", "0.000000"]),
+            ("5", "6.000000", ["0.000000", "0.000000", "1.000000"]),
+        ]
+        .iter()
+        .map(|(n, ty, cos)| {
+            rest(
+                n.parse().unwrap(),
+                "30.000000",
+                ty,
+                *cos,
+                "40.000000",
+                blank,
+            )
+        })
+        .collect();
+        let bilinear = rest(
+            1,
+            "40.000000",
+            "31.000000",
+            ["1.000000", "0.000000", "0.000000"],
+            "-1.010100",
+            r#"GAP="1.000000" FRIC_COEF="1000.000000""#,
+        );
+        let supports = rest(
+            2,
+            "50.000000",
+            "17.000000",
+            ["0.000000", "1.000000", "0.000000"],
+            "-1.010100",
+            blank,
+        ) + &rest(
+            3,
+            "50.000000",
+            "9.000000",
+            ["0.000000", "0.000000", "1.000000"],
+            "-1.010100",
+            blank,
+        );
+        let mut parts = xml
+            .splitn(4, "</PIPINGELEMENT>")
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        parts[1].push_str(&swivel);
+        parts[2].push_str(&(bilinear + &supports));
+        let xml = parts.join("</PIPINGELEMENT>");
+
+        let result = import_caesar_input_xml(&xml).unwrap();
+        let net = &result.network;
+        let codes: Vec<_> = result.warnings.iter().map(|w| w.code.as_str()).collect();
+        for code in ["ciiNodeLink", "ciiBilinear", "ciiDisplacementVia"] {
+            assert!(codes.contains(&code), "{code} missing: {codes:?}");
+        }
+        assert!(!codes.contains(&"ciiRestraintSkipped"), "{codes:?}");
+        // Y up in CAESAR: X, Y, Z, RY, RZ are X, Z, Y, RZ, RY here; RX stays free.
+        assert_eq!(
+            net.stress_data.node_links,
+            [piping_ir::NodeLink {
+                a: 30,
+                b: 40,
+                dofs: [true, true, true, false, true, true]
+            }]
+        );
+        let at = |id| net.nodes.iter().find(|n| n.id == id).unwrap().position;
+        assert_eq!(at(30), at(40));
+        assert!(piping_ir::validate_network(net).is_ok());
+        let guide = &net.nodes.iter().find(|n| n.id == 50).unwrap().support;
+        assert!(
+            matches!(guide, piping_ir::SupportKind::Guide { .. }),
+            "{guide:?}"
+        );
+        let lift = net.stress_data.cases["OPE1"].movements[&10];
+        assert!((lift[2].unwrap() - 0.1).abs() < 1e-12, "{lift:?}");
+    }
+
+    /// A weldolet (CAESAR II SIF type 5) entered at a node with no branch pipe has no d/D to
+    /// evaluate the B31J run SIFs with: it is reported, not turned into a branch connection.
+    /// With a branch modelled at the node it is one.
+    #[test]
+    fn weldolet_without_a_branch_pipe_is_reported() {
+        let weldolet = r#"<SIF SIF_NUM="1" NODE="20.000000" TYPE="5.000000" SUBTYPE="0.000000" NC="0.000000"/></PIPINGELEMENT>"#;
+        let with_sif = |xml: String| xml.replacen("</PIPINGELEMENT>", weldolet, 1);
+        let straight = [
+            (10, 20, 1000.0, 0.0, 168.275, 7.11),
+            (20, 30, 1000.0, 0.0, 168.275, 7.11),
+        ];
+        let alone = import_caesar_input_xml(&with_sif(run_xml(&straight))).unwrap();
+        assert!(alone.network.stress_data.branches.is_empty());
+        let warning = alone
+            .warnings
+            .iter()
+            .find(|w| w.code == "ciiBranchWithoutBranch")
+            .expect("reported");
+        assert!(
+            warning.message.contains("20 (weldedOnFitting)"),
+            "{}",
+            warning.message
+        );
+
+        let mut teed = straight.to_vec();
+        teed.push((20, 40, 0.0, 1000.0, 114.3, 6.02));
+        let tee = import_caesar_input_xml(&with_sif(run_xml(&teed))).unwrap();
+        assert_eq!(tee.network.stress_data.branches.len(), 1);
+        assert!(!tee
+            .warnings
+            .iter()
+            .any(|w| w.code == "ciiBranchWithoutBranch"));
     }
 
     #[test]

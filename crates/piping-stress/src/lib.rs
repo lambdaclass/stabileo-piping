@@ -1612,6 +1612,77 @@ mod tests {
         assert!(close(line(0.15, Some(2.0)), given), "{:?} vs {given:?}", line(0.15, Some(2.0)));
     }
 
+    /// A node link joins two coincident pipe ends: held in all six DOFs it is the continuous
+    /// pipe; with the rotation about Y free it is a hinge, and a 10 m line fixed at both ends and
+    /// hinged at mid-span sags under its weight as two 5 m cantilevers, w·a⁴/(8EI), three times
+    /// the continuous beam's w·L⁴/(384EI).
+    #[test]
+    fn node_link_is_a_rigid_joint_or_a_hinge() {
+        let sag = |link: Option<[bool; 6]>| {
+            let mut nodes = vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [5.0, 0.0, 0.0], SupportKind::Free),
+                make_node(4, [10.0, 0.0, 0.0], SupportKind::Anchor),
+            ];
+            let mut edges = vec![pipe_edge(1, 1, 2, 150, None)];
+            let mut stress_data = piping_ir::StressModelData::default();
+            if let Some(dofs) = link {
+                nodes.push(make_node(3, [5.0, 0.0, 0.0], SupportKind::Free));
+                edges.push(pipe_edge(2, 3, 4, 150, None));
+                stress_data
+                    .node_links
+                    .push(piping_ir::NodeLink { a: 2, b: 3, dofs });
+            } else {
+                edges.push(pipe_edge(2, 2, 4, 150, None));
+            }
+            let net = PipingNetwork {
+                version: 1,
+                name: "linked".into(),
+                install_temperature_c: 21.0,
+                fluid: Fluid::water_20c(),
+                materials: a106_materials(),
+                conditions: vec![OperatingCondition {
+                    id: "OPE1".into(),
+                    name: "Ambient".into(),
+                    temperature_c: 21.0,
+                    pressure_pa: 0.0,
+                    cycles: 7_000,
+                }],
+                nodes,
+                edges,
+                stress_data,
+                obstacles: vec![],
+            };
+            assert!(piping_ir::validate_network(&net).is_ok() || link.is_none());
+            let r = solve_stress(&net, &StressOptions::default()).expect("solve");
+            let at = |id| {
+                r.displacements
+                    .iter()
+                    .find(|d| d.node_id == id)
+                    .unwrap()
+                    .sus
+                    .translation_m
+            };
+            if link.is_some() {
+                let (a, b) = (at(2), at(3));
+                assert!((0..3).all(|i| (a[i] - b[i]).abs() < 1e-9), "{a:?} vs {b:?}");
+            }
+            at(2)[2]
+        };
+        let continuous = sag(None);
+        assert!(continuous < 0.0);
+        let joined = sag(Some([true; 6]));
+        assert!(
+            (joined / continuous - 1.0).abs() < 1e-6,
+            "{joined} vs {continuous}"
+        );
+        let hinged = sag(Some([true, true, true, true, false, true]));
+        assert!(
+            (hinged / continuous - 3.0).abs() < 0.03,
+            "{hinged} vs {continuous}"
+        );
+    }
+
     /// A flexibility factor entered on a bend's section replaces the B31J one: k = 1 makes the
     /// L between two anchors stiffer, so its thermal reactions grow.
     #[test]

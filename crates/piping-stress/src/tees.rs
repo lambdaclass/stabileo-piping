@@ -437,7 +437,7 @@ pub fn branch_factors(
     given: BranchGeometry,
     flanges_on_run: u8,
 ) -> Result<TeeFactors, TeeLimit> {
-    let g = build_geo(run, branch, given);
+    let g = build_geo(run, same_size_branch(run, branch), given);
     let kind = if branch_type == BranchType::ReinforcedTee && g.tp.is_none() {
         BranchType::FabricatedTee
     } else {
@@ -454,6 +454,27 @@ pub fn branch_factors(
         factors.branch.k_t = (factors.branch.k_t * c.k_t).max(1.0);
     }
     Ok(factors)
+}
+
+/// A branch whose outside diameter exceeds the run's by no more than the rounding of the
+/// metric pipe ODs is the run size. ASME B36.10M (Foreword) rounds the converted outside
+/// diameters of 16 in. and smaller to the nearest 0.1 mm and larger ones to the nearest
+/// millimetre, so the same size can come as 168.275 mm (6.625 in.) and 168.3 mm; read
+/// literally, B31J Note (7)(c) (`d/D ≤ 1`) would reject that equal tee.
+fn same_size_branch(run: PipeDims, branch: PipeDims) -> PipeDims {
+    let rounding = if run.od <= 16.0 * 0.0254 + 1e-9 {
+        0.05e-3
+    } else {
+        0.5e-3
+    };
+    if branch.od > run.od && branch.od - run.od <= rounding + 1e-12 {
+        PipeDims {
+            od: run.od,
+            ..branch
+        }
+    } else {
+        branch
+    }
 }
 
 /// Convenience wrapper for an ASME B16.9 welding tee (sketch 2.1) with no flanged run ends.
@@ -1530,6 +1551,19 @@ mod tests {
             welding_tee_factors(DN600, PipeDims { od: 0.508, wall: 0.0127 }),
             Err(TeeLimit::BranchWall)
         );
+    }
+
+    /// The same pipe size written with the inch OD (168.275 mm) on the run and the rounded
+    /// metric OD of ASME B36.10M (168.3 mm) on the branch is an equal tee, not a branch over
+    /// its run; a branch a full rounding step larger still is.
+    #[test]
+    fn equal_tee_with_rounded_metric_branch_od() {
+        let run = PipeDims { od: 0.168275, wall: 0.0109728 };
+        let metric = PipeDims { od: 0.1683, wall: 0.0109728 };
+        assert_eq!(welding_tee_factors(run, metric), welding_tee_factors(run, run));
+        assert!(welding_tee_factors(run, run).is_ok());
+        let larger = PipeDims { od: 0.1684, wall: 0.0109728 };
+        assert_eq!(welding_tee_factors(run, larger), Err(TeeLimit::BranchOverRun));
     }
 
     #[test]

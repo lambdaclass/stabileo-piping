@@ -28,7 +28,8 @@ const EXECUTION_LINES: usize = 4;
 const NOZZLE_LINES: usize = 4;
 const HANGER_LINES: usize = 4;
 
-const FREE_DOF: f64 = 9999.99;
+/// Neutral-file marker of a free component in a displacement vector.
+pub(crate) const FREE_DOF: f64 = 9999.99;
 
 fn displacement_specified(value: f64) -> bool {
     (value - FREE_DOF).abs() > 1e-6
@@ -2375,9 +2376,39 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             }
         }
     }
-    for segment in &segments {
-        if !positions.contains_key(&segment.from) {
-            walk_from(segment.from, [0.0, 0.0, 0.0], &mut positions);
+    // A piping segment reached from nothing placed starts where a restraint with a connecting
+    // node ties its first node to a placed node (a hinge or swivel between two pipe ends is
+    // modeled that way, on coincident nodes), otherwise at the origin. A connecting-node
+    // restraint couples the two nodes' movements wherever they are, so this placement changes
+    // no result; it lets the coupling be a zero-length link.
+    let mut partners: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+    for r in raw.restraints.iter().flatten() {
+        if let (true, Some(&a), Some(&b)) = (
+            r.connecting_node > 0,
+            ids.get(&r.node),
+            ids.get(&r.connecting_node),
+        ) {
+            partners.entry(a).or_default().push(b);
+            partners.entry(b).or_default().push(a);
+        }
+    }
+    loop {
+        let tied = segments
+            .iter()
+            .flat_map(|s| [s.from, s.to])
+            .filter(|n| !positions.contains_key(n))
+            .find_map(|n| {
+                partners
+                    .get(&n)
+                    .and_then(|p| p.iter().find_map(|b| positions.get(b).copied()))
+                    .map(|at| (n, at))
+            });
+        if let Some((node, at)) = tied {
+            walk_from(node, at, &mut positions);
+        } else if let Some(s) = segments.iter().find(|s| !positions.contains_key(&s.from)) {
+            walk_from(s.from, [0.0, 0.0, 0.0], &mut positions);
+        } else {
+            break;
         }
     }
 
@@ -2591,6 +2622,10 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
 
     // 1. Restraints (`#$ RESTRANT`)
     let mut seen_restraint_blocks = HashSet::new();
+    let pipe_nodes: HashSet<NodeId> = segments.iter().flat_map(|s| [s.from, s.to]).collect();
+    let mut links: BTreeMap<(NodeId, NodeId), [bool; 6]> = BTreeMap::new();
+    let mut link_labels: BTreeMap<(NodeId, NodeId), Vec<String>> = BTreeMap::new();
+    let mut bilinear: Vec<String> = Vec::new();
     for e in &raw.elements {
         if e.aux.restraint == 0 || !seen_restraint_blocks.insert(e.aux.restraint) {
             continue;
@@ -2634,6 +2669,37 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                 ));
                 continue;
             }
+            let rotational = matches!(r.restraint_type, 5..=7 | 19..=24 | 39..=41);
+            // A rigid double-acting X, Y, Z, RX, RY or RZ restraint between two pipe nodes joins
+            // them in that DOF (with all six it is a joint, with fewer a hinge or swivel); it
+            // has no support of its own.
+            let linked = (r.connecting_node > 0
+                && matches!(r.restraint_type, 2..=7)
+                && r.gap == 0.0
+                && !(r.stiffness > 0.0
+                    && english_stiffness(r.stiffness, rotational) < RIGID_ENGLISH))
+                .then(|| resolve_support_node(r.connecting_node))
+                .flatten()
+                .filter(|&other| {
+                    other != node_id
+                        && pipe_nodes.contains(&other)
+                        && pipe_nodes.contains(&node_id)
+                        && matches!(
+                            (positions.get(&node_id), positions.get(&other)),
+                            (Some(&a), Some(&b)) if norm3(sub3(a, b)) <= 1e-4
+                        )
+                });
+            if let Some(other) = linked {
+                let k = ((r.restraint_type - 2) % 3) as usize;
+                let dof = if r.restraint_type >= 5 { 3 } else { 0 } + axis_map[k];
+                let key = (node_id.min(other), node_id.max(other));
+                links.entry(key).or_insert([false; 6])[dof] = true;
+                link_labels
+                    .entry(key)
+                    .or_default()
+                    .push(format!("{} {}", r.node, name));
+                continue;
+            }
             if r.connecting_node > 0 {
                 warnings.push(ImportWarning::new(
                     "ciiConnected",
@@ -2644,7 +2710,6 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                     Some(e.line),
                 ));
             }
-            let rotational = matches!(r.restraint_type, 5..=7 | 19..=24);
             let flex_stiffness = if r.stiffness > 0.0
                 && english_stiffness(r.stiffness, rotational) < RIGID_ENGLISH
             {
@@ -2822,6 +2887,30 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                         })
                     }
                 }
+                36..=41 => {
+                    // Double-acting bilinear restraint: K1 in the stiffness field, K2 and the
+                    // yield load Fy in the gap and friction fields (CAESAR II User's Guide,
+                    // restraint types X2 ... RZ2 and the Mu field). Held with K1 throughout:
+                    // right while the load stays under Fy.
+                    let k = ((r.restraint_type - 36) % 3) as usize;
+                    let rot = r.restraint_type >= 39;
+                    let mut dofs = [false; 6];
+                    dofs[if rot { 3 } else { 0 } + axis_map[k]] = true;
+                    bilinear.push(format!("{} (Fy {})", at, r.friction));
+                    Some(CiiRestraintPart {
+                        kind: CiiPartKind::Custom(dofs),
+                        label: format!(
+                            "stop {}{}",
+                            if rot { "R" } else { "" },
+                            ["X", "Y", "Z"][axis_map[k]]
+                        ),
+                        at,
+                        friction: None,
+                        gap_m: None,
+                        sense: None,
+                        flex_stiffness,
+                    })
+                }
                 _ => {
                     warnings.push(ImportWarning::new(
                         "ciiRestraintSkipped",
@@ -2836,6 +2925,36 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                 parts_by_node.entry(node_id).or_default().push(part);
             }
         }
+    }
+    if !bilinear.is_empty() {
+        warnings.push(ImportWarning::new(
+            "ciiBilinear",
+            format!(
+                "Bilinear restraints held with their first stiffness K1; the yield load Fy and the stiffness K2 beyond it are not modeled: {}",
+                bilinear.join(", ")
+            ),
+            None,
+        ));
+    }
+    for (&(a, b), &dofs) in &links {
+        stress_data
+            .node_links
+            .push(piping_ir::NodeLink { a, b, dofs });
+        warnings.push(ImportWarning::new(
+            "ciiNodeLink",
+            format!(
+                "Nodes {a} and {b} joined in {} by restraints with a connecting node ({})",
+                ["X", "Y", "Z", "RX", "RY", "RZ"]
+                    .iter()
+                    .zip(dofs)
+                    .filter(|(_, held)| *held)
+                    .map(|(n, _)| *n)
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                link_labels[&(a, b)].join(", ")
+            ),
+            None,
+        ));
     }
 
     // 2. Spring hangers (`#$ MISCEL_1`)
@@ -2921,8 +3040,34 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                     .bends
                     .iter()
                     .any(|b| b.nodes.iter().any(|bn| bn.node == d.node));
+            // An anchor tying a pipe node to an off-pipe connecting node makes the pipe node
+            // follow it in all six DOFs, so a displacement given on that connecting node moves
+            // the anchored pipe node.
+            let anchored_via = raw
+                .restraints
+                .iter()
+                .flatten()
+                .find(|r| {
+                    r.restraint_type == 1
+                        && r.connecting_node == d.node
+                        && r.gap == 0.0
+                        && !(r.stiffness > 0.0
+                            && english_stiffness(r.stiffness, false) < RIGID_ENGLISH)
+                        && ids.contains_key(&r.node)
+                })
+                .map(|r| r.node);
             let node_id = if on_pipe {
                 resolve_support_node(d.node)
+            } else if let Some(pipe_node) = anchored_via {
+                warnings.push(ImportWarning::new(
+                    "ciiDisplacementVia",
+                    format!(
+                        "Displacement of node {} applied to pipe node {pipe_node}, anchored to it",
+                        d.node
+                    ),
+                    Some(e.line),
+                ));
+                resolve_support_node(pipe_node)
             } else if raw.sections.get("EQUIPMNT").is_some_and(|&n| n > 0) {
                 warnings.push(ImportWarning::new("ciiDisplacementOff",
                     format!("Off-pipe displacement node {} approximated at end {} of its owner element; equipment flexibility is unavailable", d.node, e.to),
@@ -3073,6 +3218,14 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
 
     // 5. SIF & Tees (`#$ SIF&TEES`)
     let mut unread_notes: Vec<String> = Vec::new();
+    // Elements meeting at each node: a branch connection needs a third pipe, the branch, whose
+    // size enters every B31J Table 1-1 run SIF through d/D.
+    let mut meeting: HashMap<usize, usize> = HashMap::new();
+    for e in &raw.elements {
+        *meeting.entry(e.from).or_default() += 1;
+        *meeting.entry(e.to).or_default() += 1;
+    }
+    let mut branchless: Vec<String> = Vec::new();
     for e in &raw.elements {
         if e.aux.sif == 0 {
             continue;
@@ -3097,6 +3250,11 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                     continue;
                 }
                 match (sif_branch_type(x.sif_type), resolve_support_node(x.node)) {
+                    (Some((_, label)), Some(_))
+                        if meeting.get(&x.node).copied().unwrap_or(0) < 3 =>
+                    {
+                        branchless.push(format!("{} ({label})", x.node));
+                    }
                     (Some((branch, label)), Some(nid)) => {
                         if let Some(old) = stress_data.branches.get(&nid) {
                             if *old != branch {
@@ -3188,6 +3346,16 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         warnings.push(ImportWarning::new(
             "ciiNotRead",
             format!("Sections/items not modeled: {}", unread_notes.join(", ")),
+            None,
+        ));
+    }
+    if !branchless.is_empty() {
+        warnings.push(ImportWarning::new(
+            "ciiBranchWithoutBranch",
+            format!(
+                "Branch connection SIF type at a node without a branch pipe; the run SIFs of ASME B31J Table 1-1 depend on the branch size (d/D), so none is applied there: {}",
+                branchless.join(", ")
+            ),
             None,
         ));
     }
@@ -4251,8 +4419,23 @@ mod tests {
             format!("{prefix}#$ SIF&TEES\r\n{sifs}#$ REDUCERS\r\n{reducers}#$ MISCEL_1\r\n{rest}");
         let result = import_cii(&file).unwrap();
         assert_eq!(result.summary.reducer_count, 2);
-        let value = serde_json::to_value(result.network).unwrap();
-        assert_eq!(value["stressData"]["branches"]["82"], "weldedOnFitting");
+        // The SIF records stay aligned: the weldolet lands on node 82 (two pipes meet there, no
+        // branch, so it is reported rather than applied) and the welding tee on 51.
+        let warning = result
+            .warnings
+            .iter()
+            .find(|w| w.code == "ciiBranchWithoutBranch")
+            .unwrap();
+        assert!(
+            warning.message.contains("82 (weldedOnFitting)"),
+            "{}",
+            warning.message
+        );
+        assert!(
+            warning.message.contains("51 (weldingTee)"),
+            "{}",
+            warning.message
+        );
     }
 
     #[test]

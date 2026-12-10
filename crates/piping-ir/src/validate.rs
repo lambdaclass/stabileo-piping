@@ -146,6 +146,12 @@ pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<Vali
         errors.push(ValidationError::NoStructuralSupport);
     }
 
+    // A rigid node link joins two pipe ends structurally (a hinge between coincident nodes).
+    for link in &net.stress_data.node_links {
+        adj.entry(link.a).or_default().push(link.b);
+        adj.entry(link.b).or_default().push(link.a);
+    }
+
     let mut visited = HashSet::new();
     if let Some(first) = net.nodes.first() {
         let mut q = VecDeque::new();

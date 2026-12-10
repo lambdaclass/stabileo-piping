@@ -538,6 +538,21 @@ pub struct StressModelData {
     /// Information needed to write physical bend chords as CAESAR II virtual corners.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub cii_bends: Vec<CiiBendGeometry>,
+    /// Rigid connections between two pipe nodes in some of their degrees of freedom (a
+    /// hinge or swivel between coincident pipe ends: CAESAR II restraints with a connecting
+    /// node). The nodes move together in the held DOFs and independently in the others.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub node_links: Vec<NodeLink>,
+}
+
+/// A rigid connection between nodes `a` and `b` in the DOFs `dofs` holds, in global order
+/// `[X, Y, Z, RX, RY, RZ]`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeLink {
+    pub a: NodeId,
+    pub b: NodeId,
+    pub dofs: [bool; 6],
 }
 
 impl StressModelData {
@@ -551,6 +566,7 @@ impl StressModelData {
             && self.joints.is_empty()
             && self.cii_reducer_midpoints.is_empty()
             && self.cii_bends.is_empty()
+            && self.node_links.is_empty()
     }
 }
 

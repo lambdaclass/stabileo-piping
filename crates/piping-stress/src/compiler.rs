@@ -1596,6 +1596,33 @@ pub(crate) fn compile_network(
         );
     }
 
+    // Rigid links between pipe nodes: zero-length connectors, rigid in the held DOFs.
+    for link in &net.stress_data.node_links {
+        for (a, b) in [(link.a, link.b), (link.b, link.a)] {
+            if !node_coords.contains_key(&a) {
+                return Err(format!(
+                    "Node link {}-{}: node {a} is not a pipe node of the stress model",
+                    link.a, link.b
+                ));
+            }
+            let (pa, pb) = (node_coords[&a], node_coords[&b]);
+            if norm3(sub3(pa, pb)) > NODE_LINK_MAX_OFFSET_M {
+                return Err(format!(
+                    "Node link {}-{}: the nodes are {:.3} m apart; a link joins coincident nodes",
+                    link.a,
+                    link.b,
+                    norm3(sub3(pa, pb))
+                ));
+            }
+        }
+        for input in [&mut sus_input, &mut ope_input] {
+            let id = input.connectors.values().map(|c| c.id).max().unwrap_or(0) + 1;
+            input
+                .connectors
+                .insert(id.to_string(), link_connector(id, link));
+        }
+    }
+
     let edges = resolved_edges
         .iter()
         .enumerate()
@@ -1719,6 +1746,33 @@ pub(crate) fn apply_fittings(
         let cid = *next_connector_id;
         *next_connector_id += 1;
         input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, f.node_id, twin) });
+    }
+}
+
+/// Largest distance between the nodes of a [`piping_ir::NodeLink`] (a link is zero-length).
+const NODE_LINK_MAX_OFFSET_M: f64 = 1e-3;
+
+/// Zero-length connector of a [`piping_ir::NodeLink`]: rigid (`1e12` kN/m, kN·m/rad) in the
+/// held DOFs, free in the others. A zero-length connector acts in global axes with local
+/// x = X, y = −Z and z = +Y (see [`fitting_connector`]).
+fn link_connector(id: usize, link: &piping_ir::NodeLink) -> ConnectorElement {
+    let k = |dof: usize| {
+        if link.dofs[dof] {
+            FITTING_RIGID_TRANS_STIFFNESS
+        } else {
+            0.0
+        }
+    };
+    ConnectorElement {
+        id,
+        node_i: link.a,
+        node_j: link.b,
+        k_axial: k(0),
+        k_shear: k(2),
+        k_shear_z: k(1),
+        k_moment: k(3),
+        k_bend_y: k(5),
+        k_bend_z: k(4),
     }
 }
 
