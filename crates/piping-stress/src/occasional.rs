@@ -300,7 +300,7 @@ pub(crate) fn lifted_rests(_net: &PipingNetwork, sol: &OccasionalSolutions) -> V
     let mut sus = aggregate_reactions(&sol.sus.reactions, &sol.compiled.ground_to_pipe);
     let mut ope = aggregate_reactions(&sol.ope.reactions, &sol.compiled.ground_to_pipe);
     sol.compiled.add_spring_preloads(&mut sus);
-    sol.compiled.add_spring_preloads(&mut ope);
+    sol.compiled.add_ope_spring_preloads(&mut ope);
     let occ = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
     sol.compiled
         .vertical_bearings
@@ -1423,14 +1423,15 @@ pub fn solve_hydrotest(
                 continue;
             };
             let i_max = em.i_in.max(em.i_out);
-            let i_sus = (0.75 * i_max).max(1.0);
+            let i_sus = opts.sustained_index(i_max, em.is_bend);
 
             let ends = [
                 (fh.n_start, fh.mx_start, fh.my_start, fh.mz_start),
                 (fh.n_end, fh.mx_end, fh.my_end, fh.mz_end),
             ];
             for (n_h, mt_h, my_h, mz_h) in ends {
-                let s_a = (n_h.abs() + thrust_kn) / a_min / 1000.0;
+                // F_a includes the pressure force with its sign (§320.2), as in S_L.
+                let s_a = (n_h + thrust_kn).abs() / a_min / 1000.0;
                 let s_b = (i_sus * my_h.hypot(mz_h)) / z_min / 1000.0;
                 let s_t = mt_h.abs() / (2.0 * z_min) / 1000.0;
                 let sl_hydro = (s_a + s_b).hypot(2.0 * s_t);
@@ -1677,7 +1678,7 @@ pub(crate) fn evaluate_occasional_with_sus(
             ];
 
             for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), (i_in_e, i_out_e, i_t_e)) in ends {
-                let i_sus = (0.75 * i_in_e.max(i_out_e)).max(1.0);
+                let i_sus = opts.sustained_index(i_in_e.max(i_out_e), em.is_bend);
                 let i_t_sus = (0.75 * i_t_e).max(1.0);
                 // Sustained longitudinal stress S_L (ASME B31.3 §302.3.5(c) / §320.2).
                 let sl = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);

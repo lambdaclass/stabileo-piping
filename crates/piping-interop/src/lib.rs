@@ -1,17 +1,19 @@
 //! Interoperability importers for piping CAD and stress neutral formats:
 //! - PCF (Piping Component File — ISOGEN / AutoCAD Plant 3D / SmartPlant)
-//! - CAESAR II Neutral File (`.cii`)
+//! - CAESAR II Neutral File (`.cii`) and CAESAR II XML input export
 //!
 //! Both importers convert into a validated [`piping_ir::PipingNetwork`] alongside
 //! structured [`ImportWarning`] diagnostics and an [`ImportSummary`].
 
 pub mod bom;
+pub mod caesar_xml;
 pub mod cii;
 pub mod isometric;
 pub mod pcf;
 pub mod pcf_export;
 
 pub use bom::{generate_bom, render_bom_csv, render_bom_markdown, BomReport};
+pub use caesar_xml::{import_caesar_input_xml, parse_caesar_output_xml};
 pub use cii::import_cii;
 pub use isometric::{render_isometric_svg, IsometricSheetOptions};
 pub use pcf::import_pcf;
@@ -133,8 +135,12 @@ pub fn detect_format(content: &str) -> Option<ImportFormat> {
     }
 }
 
-/// Automatically detect whether `content` is a PCF or CAESAR II `.cii` file and import it.
+/// Automatically detect whether `content` is a PCF file, a CAESAR II `.cii` file or a CAESAR II
+/// XML input export, and import it.
 pub fn detect_and_import(content: &str) -> Result<ImportResult, String> {
+    if caesar_xml::is_caesar_input_xml(content) {
+        return import_caesar_input_xml(content);
+    }
     match detect_format(content) {
         Some(ImportFormat::Cii) => import_cii(content),
         Some(ImportFormat::Pcf) => import_pcf(content),

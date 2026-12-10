@@ -523,6 +523,15 @@ pub struct StressModelData {
     /// Exactly fixed components of a directional support, in global DOF order.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub fixed_dofs: BTreeMap<NodeId, [bool; 6]>,
+    /// Translations of a `Flexible` support that act one way, in global axis order: `1`
+    /// holds the pipe against moving toward −axis and leaves it free toward +axis (a rest
+    /// under the pipe is `1` on Z), `-1` the reverse, `0` acts both ways. A stress solve with
+    /// contact models them as one-way gaps that lift off; a linear solve keeps them two-way.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub one_way_dofs: BTreeMap<NodeId, [i8; 3]>,
+    /// Pipe joints at nodes, whose SIF applies to the pipe ends meeting there.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub joints: BTreeMap<NodeId, PipeJoint>,
 }
 
 impl StressModelData {
@@ -532,6 +541,8 @@ impl StressModelData {
             && self.branches.is_empty()
             && self.guide_stops.is_empty()
             && self.fixed_dofs.is_empty()
+            && self.one_way_dofs.is_empty()
+            && self.joints.is_empty()
     }
 }
 
@@ -561,6 +572,10 @@ pub struct StressSection {
     /// Number of explicit flanged ends on the source bend (0–2).
     #[serde(default)]
     pub bend_flanged_ends: u8,
+    /// Flexibility factor k entered on the source bend, used instead of the ASME B31J
+    /// value (the SIFs are still computed).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_flexibility_factor: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -570,6 +585,9 @@ pub struct StressBendArc {
     pub radius_m: f64,
     /// Global unit normal to the bend plane.
     pub normal: Vec3,
+    /// Angle of the whole bend this arc belongs to (rad), when the source gives it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub angle_rad: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -584,6 +602,11 @@ pub struct StressCase {
     /// Operating-only forces (kN) and moments (kN·m).
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub loads: BTreeMap<NodeId, [f64; 6]>,
+    /// The operating state is solved with the spring hangers' stiffness only, without their
+    /// preset (cold) load, as a CAESAR II operating case without the hanger preload term `H`.
+    /// The installed sustained state keeps the preset.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub without_hanger_preset: bool,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -644,6 +667,18 @@ impl PipingNetwork {
         let dz = b[2] - a[2];
         Some((dx * dx + dy * dy + dz * dz).sqrt())
     }
+}
+
+/// Joints of ASME B31J-2017 Table 1-1 with a constant SIF (`ii = io = it`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(rename_all = "camelCase")]
+pub enum PipeJoint {
+    /// Item 4.7: double-welded slip-on flange, 1.2.
+    DoubleWeldedSlipOnFlange,
+    /// Item 4.8: lap joint flange with an ASME B16.9 lap joint stub, 1.6.
+    LapJointFlange,
+    /// Item 5.1: threaded pipe joint or threaded flange, 2.3.
+    Threaded,
 }
 
 /// The six branch connection types of ASME B31J-2017 Table 1-1, sketches 2.1 through 2.6.

@@ -64,6 +64,15 @@ pub fn flange_sif(joint: FlangeJoint, thin_wall: bool) -> f64 {
     }
 }
 
+/// SIF of a pipe joint declared at a node, ASME B31J-2017 Table 1-1 (`ii = io = it`).
+pub fn pipe_joint_sif(joint: piping_ir::PipeJoint) -> f64 {
+    match joint {
+        piping_ir::PipeJoint::DoubleWeldedSlipOnFlange => flange_sif(FlangeJoint::SlipOnDouble, false),
+        piping_ir::PipeJoint::LapJointFlange => flange_sif(FlangeJoint::LapJoint, false),
+        piping_ir::PipeJoint::Threaded => flange_sif(FlangeJoint::Threaded, false),
+    }
+}
+
 /// Returns an isotropic [`EndSif`] for a flange joint (`i = i_in = i_out = i_t`,
 /// `i_sustained = max(1.0, 0.75 * i)`).
 pub fn flange_end_sif(joint: FlangeJoint, thin_wall: bool) -> EndSif {

@@ -499,8 +499,10 @@ mod tests {
         assert!(out.final_support_cost_usd < out.initial_support_cost_usd);
         assert!(out.changes.iter().all(|c| c.cost_delta_usd < 0.0));
         // The global optimum for spans of 4.3 m from the anchor at x = 0 with a free end at
-        // 12 m is two rests, at 4 and 8 m (runs 4, 4 and a 4 m overhang). Pruning alone stops
-        // at three (2, 6, 10 m); the span-minimal second start finds the two.
+        // 12 m is two rests, at 4 and 8 m (runs 4, 4 and a 4 m overhang). Which start reaches it
+        // depends on the pruning order, which follows the stress margins (pruning the given
+        // layout stopped at three rests, 2, 6 and 10 m, until S_L took the pressure thrust with
+        // its sign, ASME B31.3 §320.2); the better of the two starts is kept either way.
         let rests: Vec<f64> = out
             .network
             .nodes
@@ -510,7 +512,11 @@ mod tests {
             .collect();
         assert_eq!(rests, vec![4.0, 8.0]);
         assert_eq!(out.final_support_cost_usd, 450.0 + 2.0 * 120.0);
-        assert!(out.method.contains("span-minimal start won"));
+        assert!(
+            out.method.contains("span-minimal start won") || out.method.contains("given layout kept"),
+            "{}",
+            out.method
+        );
         assert!(out.evaluation.long_span_edges.is_empty());
         // The pruned layout still has supports: no span may exceed the B31.1 limit.
         let supported = out.network.nodes.iter().filter(|n| !matches!(n.support, SupportKind::Free)).count();

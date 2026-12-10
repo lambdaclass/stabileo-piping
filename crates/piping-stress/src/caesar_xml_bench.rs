@@ -1,0 +1,1455 @@
+//! Comparison against CAESAR II results from its XML exports (local data only).
+//!
+//! `CAESAR_XML_DIR=/path cargo test -p piping-stress --release caesar_xml -- --ignored --nocapture`
+//!
+//! Every directory under `CAESAR_XML_DIR` holding one CAESAR II XML input export and one
+//! output export of the same job is a model (`CAESAR_XML_MATCH` filters by directory name,
+//! `CAESAR_XML_VERBOSE` prints every compared item). The input is imported with
+//! [`piping_interop::caesar_xml`]; the load cases are rebuilt from the output's case labels:
+//!
+//! * A primary case with a temperature, a force or a displacement set (`W+T1+P1+H`,
+//!   `W+P1+H+F1`) becomes one operating condition with exactly those terms; its `ope` state is
+//!   compared with the case. Cases with the same terms share a condition.
+//! * A primary case with weight and pressure only (`W+P1+H`) is the installed sustained state
+//!   (`sus`) of a condition with the same pressure; a `SUS` case of that form is compared with
+//!   that condition's S_L and S_h.
+//! * A primary case without `H` in a model with spring hangers is a condition of its own whose
+//!   operating state carries no hanger preset (`StressCase::without_hanger_preset`).
+//! * `La=Lb-Lc` compares displacement and load differences; its stresses are compared with the
+//!   condition's S_E and S_A when `Lc` is the sustained state of `Lb`'s condition, and with the
+//!   range between two conditions otherwise.
+//! * Other terms (`WW`, `HP`, wind, uniform loads) are not modeled and the case is skipped.
+//!
+//! CAESAR II designs the spring hangers it is asked to design; the hangers of its hanger table
+//! (rate and theoretical installed load) are installed in the model before solving, so hanger
+//! sizing is not part of the comparison.
+//!
+//! Stresses are compared per run between two nodes that both models have (CAESAR II's bend
+//! points and our split nodes are interior to a run): the largest value over the run.
+//! Operating reactions are compared before our ASME B31.3 §319.5.1 `Em/Ea` scaling, since
+//! CAESAR II's operating case reports the plain solve; a sustained case's SIF is compared as
+//! the sustained index CAESAR II prints there. Where a CAESAR II bend has no station at its
+//! near tangent, its stress there is rebuilt by statics from its element end forces.
+//!
+//! The Code choices CAESAR II made are read from the output and set in `StressOptions`: S_A by
+//! eq. (1a) (`CAESAR_XML_SA_EQ1B` switches to eq. (1b)), and under B31.3-2022 the 90° bend k from
+//! 1.3/h and the bend SIF as its sustained index.
+//!
+//! A model whose B31J tee fittings push it past the solver's conditioning limit is solved
+//! again with plain tee junctions (noted); `CAESAR_XML_NO_TEE_FITTINGS` does that up front.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use piping_interop::caesar_xml::{
+    parse_caesar_input_xml, parse_caesar_output_xml, CaesarCase, CaesarOutput,
+};
+use piping_interop::cii::{import_cii_raw, CiiRaw};
+use piping_ir::{OperatingCondition, PipingNetwork, StressCase};
+
+use crate::{
+    solve_stress, BendPoint, EdgeStressResult, NodalDisplacement, StressOptions, StressResult,
+};
+
+const N_PER_LBF: f64 = 4.448_222;
+
+/// Cycles that give the stress range factor f = 1.0 by ASME B31.3-2022 eq. (1c),
+/// 20·N^-0.333 (N = 20^(1/0.333) ≈ 8070). None of the inputs enters CYC_RED_FACTOR, and the
+/// S_A that CAESAR II prints for BM1 and BM3 (eq. (1a) with Sc = Sh = 137.9 MPa: 206.84 MPa)
+/// is f = 1.0.
+const CAESAR_DEFAULT_CYCLES: u64 = 8_070;
+
+fn sniff(path: &Path) -> Option<&'static str> {
+    let bytes = fs::read(path).ok()?;
+    let head = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]).into_owned();
+    if !head.contains("<CAESARII") {
+        None
+    } else if head.contains("XML_TYPE=\"Input\"") {
+        Some("input")
+    } else if head.contains("XML_TYPE=\"Output\"") {
+        Some("output")
+    } else {
+        None
+    }
+}
+
+struct ModelFiles {
+    name: String,
+    input: PathBuf,
+    output: PathBuf,
+}
+
+fn find_models(root: &Path, dir: &Path, models: &mut Vec<ModelFiles>) -> std::io::Result<()> {
+    let mut inputs = Vec::new();
+    let mut outputs = Vec::new();
+    let mut entries: Vec<_> = fs::read_dir(dir)?.collect::<Result<_, _>>()?;
+    entries.sort_by_key(|e| e.path());
+    for entry in entries {
+        let path = entry.path();
+        if entry.file_type()?.is_dir() {
+            find_models(root, &path, models)?;
+        } else if path
+            .extension()
+            .is_some_and(|e| e.eq_ignore_ascii_case("xml"))
+        {
+            match sniff(&path) {
+                Some("input") => inputs.push(path),
+                Some("output") => outputs.push(path),
+                _ => {}
+            }
+        }
+    }
+    if let ([input], [output]) = (inputs.as_slice(), outputs.as_slice()) {
+        let name = dir
+            .strip_prefix(root)
+            .ok()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(dir)
+            .display()
+            .to_string();
+        models.push(ModelFiles {
+            name,
+            input: input.clone(),
+            output: output.clone(),
+        });
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Load cases
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Terms {
+    temperature: Option<usize>,
+    pressure: Option<usize>,
+    forces: Vec<usize>,
+    displacements: Vec<usize>,
+    hanger: bool,
+    weight: bool,
+    other: Vec<String>,
+}
+
+fn parse_terms(definition: &str) -> Terms {
+    let mut t = Terms {
+        temperature: None,
+        pressure: None,
+        forces: Vec::new(),
+        displacements: Vec::new(),
+        hanger: false,
+        weight: false,
+        other: Vec::new(),
+    };
+    for term in definition.split('+').map(str::trim) {
+        let slot = |prefix: &str| {
+            term.strip_prefix(prefix)
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| (1..=9).contains(n))
+        };
+        if term == "W" {
+            t.weight = true;
+        } else if term == "H" {
+            t.hanger = true;
+        } else if let (Some(n), None) = (slot("T"), t.temperature) {
+            t.temperature = Some(n);
+        } else if let (Some(n), None) = (slot("P"), t.pressure) {
+            t.pressure = Some(n);
+        } else if let Some(n) = slot("F") {
+            t.forces.push(n);
+        } else if let Some(n) = slot("D") {
+            t.displacements.push(n);
+        } else {
+            t.other.push(term.to_string());
+        }
+    }
+    t
+}
+
+/// `L5=L3-L4` -> (3, 4).
+fn parse_difference(definition: &str) -> Option<(u32, u32)> {
+    let rhs = definition.split_once('=')?.1;
+    let (a, b) = rhs.split_once('-')?;
+    let num = |s: &str| s.trim().strip_prefix('L')?.parse().ok();
+    Some((num(a)?, num(b)?))
+}
+
+/// What a CAESAR II case corresponds to in our results.
+#[derive(Debug, Clone, PartialEq)]
+enum Source {
+    /// `ope` of the condition.
+    Ope(String),
+    /// Installed sustained state of the condition.
+    Sus(String),
+    /// Difference of two sources.
+    Diff(Box<Source>, Box<Source>),
+}
+
+struct CasePlan {
+    /// CAESAR case number -> source.
+    sources: BTreeMap<u32, Source>,
+    /// CAESAR case number -> reason it is not compared.
+    skipped: BTreeMap<u32, String>,
+    conditions: Vec<OperatingCondition>,
+    cases: BTreeMap<String, StressCase>,
+    notes: Vec<String>,
+}
+
+fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
+    let install = net.install_temperature_c;
+    let mut plan = CasePlan {
+        sources: BTreeMap::new(),
+        skipped: BTreeMap::new(),
+        conditions: Vec::new(),
+        cases: BTreeMap::new(),
+        notes: Vec::new(),
+    };
+    let imported = &net.stress_data.cases;
+    let has_hangers = net
+        .nodes
+        .iter()
+        .any(|n| matches!(n.support, piping_ir::SupportKind::Spring { .. }));
+    type TermsKey = (Option<usize>, Option<usize>, Vec<usize>, Vec<usize>, bool);
+    let mut by_terms: BTreeMap<TermsKey, String> = BTreeMap::new();
+    let mut sustained: Vec<(u32, Option<usize>)> = Vec::new();
+    for case in &out.cases {
+        let Some(number) = case.number else { continue };
+        if parse_difference(&case.definition).is_some() {
+            continue;
+        }
+        let terms = parse_terms(&case.definition);
+        if !terms.other.is_empty() || !terms.weight {
+            plan.skipped
+                .insert(number, format!("terms not modeled: {}", case.definition));
+            continue;
+        }
+        // Without `H` CAESAR II solves its spring hangers with their stiffness only, no
+        // preset (CAESAR II Applications Guide 15.1, tutorial A: `H` is "the sized hanger
+        // preload"; BM3's `W+P1` case prints spring loads of under 0.1 kN against a 6.3 kN
+        // preset): its own condition, solved without the preset.
+        let without_preset = has_hangers && !terms.hanger;
+        if !without_preset
+            && terms.temperature.is_none()
+            && terms.forces.is_empty()
+            && terms.displacements.is_empty()
+        {
+            sustained.push((number, terms.pressure));
+            continue;
+        }
+        let key = (
+            terms.temperature,
+            terms.pressure,
+            terms.forces.clone(),
+            terms.displacements.clone(),
+            without_preset,
+        );
+        let id = by_terms
+            .entry(key)
+            .or_insert_with(|| {
+                let id = format!("L{number}");
+                let slot_case = |slot: usize| imported.get(&format!("OPE{slot}"));
+                let mut stress_case = StressCase {
+                    without_hanger_preset: without_preset,
+                    ..StressCase::default()
+                };
+                let edge_ids: BTreeSet<_> = imported
+                    .values()
+                    .flat_map(|c| c.edges.keys().copied())
+                    .collect();
+                for edge in edge_ids {
+                    let t = terms
+                        .temperature
+                        .and_then(slot_case)
+                        .and_then(|c| c.edges.get(&edge));
+                    let p = terms
+                        .pressure
+                        .and_then(slot_case)
+                        .and_then(|c| c.edges.get(&edge));
+                    stress_case.edges.insert(
+                        edge,
+                        piping_ir::StressEdgeCase {
+                            temperature_c: t.map_or(install, |e| e.temperature_c),
+                            pressure_pa: p.map_or(0.0, |e| e.pressure_pa),
+                            thermal_strain: t.and_then(|e| e.thermal_strain),
+                        },
+                    );
+                }
+                for &slot in &terms.forces {
+                    for (node, load) in slot_case(slot).into_iter().flat_map(|c| &c.loads) {
+                        let sum = stress_case.loads.entry(*node).or_insert([0.0; 6]);
+                        for (s, v) in sum.iter_mut().zip(load) {
+                            *s += v;
+                        }
+                    }
+                }
+                for &slot in &terms.displacements {
+                    for (node, m) in slot_case(slot).into_iter().flat_map(|c| &c.movements) {
+                        stress_case.movements.insert(*node, *m);
+                    }
+                }
+                let temperature_c = stress_case
+                    .edges
+                    .values()
+                    .map(|e| e.temperature_c)
+                    .fold(install, f64::max);
+                let pressure_pa = stress_case
+                    .edges
+                    .values()
+                    .map(|e| e.pressure_pa)
+                    .fold(0.0, f64::max);
+                plan.conditions.push(OperatingCondition {
+                    id: id.clone(),
+                    name: case.label.clone(),
+                    temperature_c,
+                    pressure_pa,
+                    cycles: CAESAR_DEFAULT_CYCLES,
+                });
+                if without_preset {
+                    plan.notes.push(format!(
+                        "{}: without H, solved with the springs' stiffness only (no preset)",
+                        case.label
+                    ));
+                }
+                plan.cases.insert(id.clone(), stress_case);
+                id
+            })
+            .clone();
+        plan.sources.insert(number, Source::Ope(id));
+    }
+    // Sustained cases: the installed state of the first condition with the same pressure.
+    let pressure_of = |id: &str| {
+        out.cases
+            .iter()
+            .find(|c| c.number.is_some_and(|n| format!("L{n}") == id))
+            .and_then(|c| parse_terms(&c.definition).pressure)
+    };
+    if plan.conditions.is_empty() && !sustained.is_empty() {
+        plan.conditions.push(OperatingCondition {
+            id: "AMBIENT".into(),
+            name: "ambient".into(),
+            temperature_c: install,
+            pressure_pa: 0.0,
+            cycles: CAESAR_DEFAULT_CYCLES,
+        });
+    }
+    for (number, pressure) in sustained {
+        let owner = plan
+            .conditions
+            .iter()
+            .find(|c| {
+                pressure_of(&c.id) == pressure
+                    && !plan.cases.get(&c.id).is_some_and(|k| k.without_hanger_preset)
+            })
+            .map(|c| c.id.clone());
+        match owner {
+            Some(id) => {
+                plan.sources.insert(number, Source::Sus(id));
+            }
+            None => {
+                plan.skipped.insert(
+                    number,
+                    "no condition with the same pressure for its sustained state".into(),
+                );
+            }
+        }
+    }
+    for case in &out.cases {
+        let (Some(number), Some((a, b))) = (case.number, parse_difference(&case.definition)) else {
+            continue;
+        };
+        match (plan.sources.get(&a), plan.sources.get(&b)) {
+            (Some(sa), Some(sb)) => {
+                let diff = Source::Diff(Box::new(sa.clone()), Box::new(sb.clone()));
+                plan.sources.insert(number, diff);
+            }
+            _ => {
+                plan.skipped
+                    .insert(number, format!("L{a} or L{b} not compared"));
+            }
+        }
+    }
+    plan
+}
+
+// ---------------------------------------------------------------------------
+// Our results seen from CAESAR II
+// ---------------------------------------------------------------------------
+
+struct Ours<'a> {
+    result: &'a StressResult,
+    single: bool,
+    y_up: bool,
+    nodes: HashSet<usize>,
+}
+
+impl Ours<'_> {
+    /// Z-up plant axes -> CAESAR II axes.
+    fn has_node(&self, node: usize) -> bool {
+        self.nodes.contains(&node)
+    }
+
+    fn axes(&self, v: [f64; 3]) -> [f64; 3] {
+        if self.y_up {
+            [v[0], v[2], -v[1]]
+        } else {
+            v
+        }
+    }
+
+    fn displacements(&self, condition: &str) -> &[crate::NodeDisplacementResult] {
+        if self.single {
+            &self.result.displacements
+        } else {
+            self.result
+                .condition_displacements
+                .iter()
+                .find(|c| c.condition_id == condition)
+                .map_or(&[], |c| &c.displacements)
+        }
+    }
+
+    fn reactions(&self, condition: &str) -> &[crate::SupportReactionResult] {
+        if self.single {
+            &self.result.reactions
+        } else {
+            self.result
+                .condition_reactions
+                .iter()
+                .find(|c| c.condition_id == condition)
+                .map_or(&[], |c| &c.reactions)
+        }
+    }
+
+    fn edges(&self, condition: &str) -> &[EdgeStressResult] {
+        if self.single {
+            &self.result.edges
+        } else {
+            self.result
+                .condition_stresses
+                .iter()
+                .find(|c| c.condition_id == condition)
+                .map_or(&[], |c| &c.edges)
+        }
+    }
+
+    fn displacement(
+        &self,
+        source: &Source,
+        node: usize,
+        point: Option<BendPoint>,
+    ) -> Option<NodalDisplacement> {
+        match source {
+            Source::Ope(c) | Source::Sus(c) => {
+                let d = self
+                    .displacements(c)
+                    .iter()
+                    .find(|d| d.node_id == node && d.bend_point == point)?;
+                Some(if matches!(source, Source::Ope(_)) {
+                    d.ope
+                } else {
+                    d.sus
+                })
+            }
+            Source::Diff(a, b) => Some(
+                self.displacement(a, node, point)?
+                    .minus(&self.displacement(b, node, point)?),
+            ),
+        }
+    }
+
+    /// Load on the restraints at `node` (the negative of the support force on the pipe), N
+    /// and N m in CAESAR II axes.
+    fn restraint_load(&self, source: &Source, node: usize) -> ([f64; 3], [f64; 3]) {
+        match source {
+            Source::Ope(c) | Source::Sus(c) => {
+                let Some(r) = self.reactions(c).iter().find(|r| r.node_id == node) else {
+                    return ([0.0; 3], [0.0; 3]);
+                };
+                let (f, m) = if matches!(source, Source::Ope(_)) {
+                    // Our operating reactions scale the range from the sustained state (held
+                    // in the operating support state) by `(1 - 2C/3)·Em/Ea` (ASME B31.3
+                    // §319.5.1); CAESAR II's operating case is the plain solve, so undo it.
+                    let ratio = r.reaction_modulus_ratio;
+                    let sf = r.sus_held_force_kn.unwrap_or(r.sus_force_kn);
+                    let sm = r.sus_held_moment_knm.unwrap_or(r.sus_moment_knm);
+                    let raw = |o: [f64; 3], s: [f64; 3]| -> [f64; 3] {
+                        std::array::from_fn(|i| {
+                            if ratio > 0.0 {
+                                s[i] + (o[i] - s[i]) / ratio
+                            } else {
+                                o[i]
+                            }
+                        })
+                    };
+                    (raw(r.ope_force_kn, sf), raw(r.ope_moment_knm, sm))
+                } else {
+                    (r.sus_force_kn, r.sus_moment_knm)
+                };
+                (
+                    self.axes(f.map(|v| -v * 1000.0)),
+                    self.axes(m.map(|v| -v * 1000.0)),
+                )
+            }
+            Source::Diff(a, b) => {
+                let (fa, ma) = self.restraint_load(a, node);
+                let (fb, mb) = self.restraint_load(b, node);
+                (
+                    std::array::from_fn(|i| fa[i] - fb[i]),
+                    std::array::from_fn(|i| ma[i] - mb[i]),
+                )
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Statistics
+// ---------------------------------------------------------------------------
+
+#[derive(Default)]
+struct Stat {
+    items: Vec<(String, f64, f64)>,
+}
+
+impl Stat {
+    fn push(&mut self, label: String, caesar: f64, ours: f64) {
+        self.items.push((label, caesar, ours));
+    }
+
+    fn reference(&self) -> f64 {
+        self.items.iter().map(|i| i.1.abs()).fold(0.0, f64::max)
+    }
+
+    fn worst(&self) -> Option<&(String, f64, f64)> {
+        self.items
+            .iter()
+            .max_by(|a, b| (a.2 - a.1).abs().total_cmp(&(b.2 - b.1).abs()))
+    }
+
+    fn rms(&self) -> f64 {
+        let n = self.items.len().max(1) as f64;
+        (self.items.iter().map(|i| (i.2 - i.1).powi(2)).sum::<f64>() / n).sqrt()
+    }
+
+    /// Largest error relative to the item's own CAESAR value, over items above 10% of the
+    /// largest CAESAR value.
+    fn max_rel_significant(&self) -> f64 {
+        let floor = 0.1 * self.reference();
+        self.items
+            .iter()
+            .filter(|i| i.1.abs() >= floor && i.1 != 0.0)
+            .map(|i| ((i.2 - i.1) / i.1).abs())
+            .fold(0.0, f64::max)
+    }
+}
+
+fn print_stat(case: &str, what: &str, unit: &str, scale: f64, stat: &Stat) {
+    let Some((label, c, o)) = stat.worst() else {
+        println!("  {case:<26} {what:<10} (nothing to compare)");
+        return;
+    };
+    let reference = stat.reference() * scale;
+    let max_err = (o - c).abs() * scale;
+    let pct = |v: f64| {
+        if reference > 0.0 {
+            format!("{:>6.2}%", 100.0 * v / reference)
+        } else {
+            "      -".into()
+        }
+    };
+    println!(
+        "  {case:<26} {what:<10} n={:<4} max|C|={reference:>10.3} {unit:<5} maxerr={max_err:>9.3} ({}) rms={:>9.3} ({}) maxrel>10%={:>6.2}%  worst {label}: C={:.3} ours={:.3}",
+        stat.items.len(),
+        pct(max_err),
+        stat.rms() * scale,
+        pct(stat.rms() * scale),
+        100.0 * stat.max_rel_significant(),
+        c * scale,
+        o * scale,
+    );
+    if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+        for (label, c, o) in &stat.items {
+            println!(
+                "      {label:<24} C={:>12.4} ours={:>12.4} err={:>10.4}",
+                c * scale,
+                o * scale,
+                (o - c) * scale
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Runs between common nodes
+// ---------------------------------------------------------------------------
+
+/// Group `edges` into runs whose ends are in `common` (or are not plain pass-through
+/// nodes); the key is the sorted pair of end nodes.
+fn runs<T: Copy>(
+    edges: &[(usize, usize, T)],
+    common: &HashSet<usize>,
+) -> BTreeMap<(usize, usize), Vec<T>> {
+    let mut adjacency: HashMap<usize, Vec<usize>> = HashMap::new();
+    for (k, &(a, b, _)) in edges.iter().enumerate() {
+        adjacency.entry(a).or_default().push(k);
+        adjacency.entry(b).or_default().push(k);
+    }
+    let is_end = |n: usize| common.contains(&n) || adjacency[&n].len() != 2;
+    let mut used = vec![false; edges.len()];
+    let mut out: BTreeMap<(usize, usize), Vec<T>> = BTreeMap::new();
+    for start in adjacency.keys().copied().filter(|&n| is_end(n)) {
+        for &first in &adjacency[&start] {
+            if used[first] {
+                continue;
+            }
+            let mut members = Vec::new();
+            let (mut node, mut edge) = (start, first);
+            loop {
+                used[edge] = true;
+                members.push(edges[edge].2);
+                let (a, b, _) = edges[edge];
+                node = if a == node { b } else { a };
+                if is_end(node) {
+                    break;
+                }
+                match adjacency[&node].iter().copied().find(|&k| !used[k]) {
+                    Some(next) => edge = next,
+                    None => break,
+                }
+            }
+            out.entry((start.min(node), start.max(node)))
+                .or_default()
+                .extend(members);
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// One model
+// ---------------------------------------------------------------------------
+
+/// CAESAR node -> our displacement point: bend far points carry the corner's number, near
+/// and mid points the numbers listed in the bend record.
+fn displacement_points(raw: &CiiRaw) -> HashMap<usize, (usize, Option<BendPoint>)> {
+    let mut map = HashMap::new();
+    let direction = |d: [f64; 3]| {
+        let n = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        d.map(|v| v / n)
+    };
+    for e in &raw.elements {
+        let Some(bend) = raw.bends.get(e.aux.bend.wrapping_sub(1)) else {
+            continue;
+        };
+        map.insert(e.to, (e.to, Some(BendPoint::Far)));
+        let next = raw.elements.iter().find(|n| n.from == e.to);
+        let angle = next.map(|n| {
+            let (a, b) = (direction(e.delta), direction(n.delta));
+            (a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+                .clamp(-1.0, 1.0)
+                .acos()
+                .to_degrees()
+        });
+        for station in &bend.nodes {
+            let point = if station.angle == 0.0 {
+                Some(BendPoint::Near)
+            } else if (station.angle + 2.0202).abs() < 1e-3
+                || angle.is_some_and(|a| (station.angle - a / 2.0).abs() < 0.5)
+            {
+                Some(BendPoint::Mid)
+            } else {
+                None
+            };
+            if let Some(point) = point {
+                map.insert(station.node, (e.to, Some(point)));
+            }
+        }
+    }
+    map
+}
+
+/// A CAESAR II element whose bend has no station at its near tangent: CAESAR II prints its
+/// stresses at the element's from node and at the far point only, so the largest bend stress,
+/// at the near tangent, is not in its report. Its geometry, for rebuilding that stress from
+/// CAESAR II's own element end forces.
+#[derive(Clone, Copy)]
+struct NearTangent {
+    /// From node to near tangent, m.
+    tangent_m: f64,
+    /// Centerline length from node to far point (tangent plus arc), m.
+    length_m: f64,
+    /// Unit direction of the incoming tangent (CAESAR II global axes).
+    along: [f64; 3],
+    /// Unit normal of the bend plane: the in-plane bending axis.
+    normal: [f64; 3],
+}
+
+fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
+    let n = dot(a, a).sqrt();
+    (n > 0.0).then(|| a.map(|v| v / n))
+}
+
+fn bends_without_near_station(raw: &CiiRaw) -> HashMap<usize, NearTangent> {
+    let metre = 0.0254 / raw.units.map_or(1.0, |u| u[0]);
+    let mut out = HashMap::new();
+    for e in &raw.elements {
+        let Some(bend) = raw.bends.get(e.aux.bend.wrapping_sub(1)) else {
+            continue;
+        };
+        if bend.nodes.iter().any(|s| s.angle == 0.0) {
+            continue;
+        }
+        let Some(next) = raw.elements.iter().find(|n| n.from == e.to) else {
+            continue;
+        };
+        let (Some(along), Some(out_dir)) = (unit(e.delta), unit(next.delta)) else {
+            continue;
+        };
+        let Some(normal) = unit(cross(along, out_dir)) else {
+            continue;
+        };
+        let angle = dot(along, out_dir).clamp(-1.0, 1.0).acos();
+        let radius = if bend.radius > 0.0 { bend.radius } else { 1.5 * e.od } * metre;
+        let chord = dot(e.delta, e.delta).sqrt() * metre;
+        let tangent_m = chord - radius * (angle / 2.0).tan();
+        if tangent_m < 0.0 {
+            continue;
+        }
+        out.insert(
+            e.from,
+            NearTangent {
+                tangent_m,
+                length_m: tangent_m + radius * angle,
+                along,
+                normal,
+            },
+        );
+    }
+    out
+}
+
+/// CAESAR II's code stress at the near tangent of a bend it has no station at, by statics
+/// from its own element end forces: the internal moment at the tangent point (its distributed
+/// load taken uniform over the element), split into in-plane, out-of-plane and torsion about
+/// the bend plane, with the bend's printed SIFs. The section modulus and the way CAESAR II
+/// combines the components are the ones that reproduce its printed stress at the element's
+/// from node. `None` when the from end does not pin them down.
+fn caesar_near_tangent_code(
+    case: &CaesarCase,
+    from: usize,
+    geometry: &NearTangent,
+) -> Option<f64> {
+    let stress = case.stresses.iter().find(|s| s.from == from)?;
+    let force = case.forces.iter().find(|f| f.from == from && f.to == stress.to)?;
+    let g = geometry;
+    let out_plane = cross(g.along, g.normal);
+    let (f0, m0) = (force.force_n[0], force.moment_nm[0]);
+    let load: [f64; 3] = std::array::from_fn(|k| -(f0[k] + force.force_n[1][k]) / g.length_m);
+    let a = g.tangent_m;
+    let uf = cross(g.along, f0);
+    let uq = cross(g.along, load);
+    let at_near: [f64; 3] = std::array::from_fn(|k| -m0[k] + a * uf[k] + a * a / 2.0 * uq[k]);
+    let parts = |m: [f64; 3]| (dot(m, g.normal), dot(m, out_plane), dot(m, g.along));
+    // From end: section modulus from the printed bending stress.
+    let (mi0, mo0, mt0) = parts(m0);
+    let bending0 = (stress.sif_in[0] * mi0).hypot(stress.sif_out[0] * mo0);
+    if stress.bending_pa[0] <= 0.0 || bending0 <= 0.0 {
+        return None;
+    }
+    let z = bending0 / stress.bending_pa[0];
+    let combine = |axial: f64, bending: f64, torsion: f64, with_axial: bool| {
+        let normal = if with_axial { axial.abs() + bending } else { bending };
+        normal.hypot(2.0 * torsion)
+    };
+    let printed = stress.code_pa[0];
+    let torsion0 = mt0.abs() / (2.0 * z);
+    let with_axial = (combine(stress.axial_pa[0], stress.bending_pa[0], torsion0, true) - printed)
+        .abs()
+        < (combine(stress.axial_pa[0], stress.bending_pa[0], torsion0, false) - printed).abs();
+    // The axial stress changes along the tangent only with the distributed load, which a
+    // range case does not have; keep the printed one.
+    let (mi, mo, mt) = parts(at_near);
+    let bending = (stress.sif_in[1] * mi).hypot(stress.sif_out[1] * mo) / z;
+    Some(combine(stress.axial_pa[0], bending, mt.abs() / (2.0 * z), with_axial))
+}
+
+/// Where CAESAR II prints stresses, seen from our model.
+struct Stations {
+    /// Our edges with an end at a node CAESAR II prints stresses at.
+    edges: HashSet<usize>,
+    /// CAESAR II elements (by from node) whose bend has no near-tangent station.
+    unreported_near: HashMap<usize, NearTangent>,
+}
+
+fn vertical_axis_from_output(out: &CaesarOutput) -> Option<usize> {
+    let case = out.cases.iter().find(|c| c.kind == "SUS")?;
+    let mut sum = [0.0f64; 3];
+    for r in &case.restraints {
+        for (s, f) in sum.iter_mut().zip(r.force_n) {
+            *s += f;
+        }
+    }
+    (0..3).max_by(|&a, &b| sum[a].abs().total_cmp(&sum[b].abs()))
+}
+
+fn install_caesar_hangers(raw: &mut CiiRaw, out: &CaesarOutput, notes: &mut Vec<String>) {
+    let units = raw.units.unwrap_or([1.0; 22]);
+    for h in &mut raw.hangers {
+        let Some(designed) = out.hangers.iter().find(|d| d.node == h.node) else {
+            continue;
+        };
+        if h.rate > 0.0 {
+            continue;
+        }
+        // User units of the input: stiffness factor 13 (per lb/in), force factor 1 (per lbf).
+        h.rate = designed.rate_n_m / (N_PER_LBF / 0.0254) * units[13];
+        h.cold_load = designed.installed_load_n / N_PER_LBF * units[1];
+        h.count = designed.count;
+        notes.push(format!(
+            "hanger {}: CAESAR II design installed ({:.1} kN/m, installed load {:.3} kN, hot load {:.3} kN)",
+            h.node,
+            designed.rate_n_m / 1000.0,
+            designed.installed_load_n / 1000.0,
+            designed.hot_load_n / 1000.0
+        ));
+    }
+}
+
+struct ModelReport {
+    compared: usize,
+}
+
+fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
+    let read = |p: &Path| {
+        fs::read(p)
+            .map(|b| String::from_utf8_lossy(&b).into_owned())
+            .map_err(|e| e.to_string())
+    };
+    let output_text = read(&model.output)?;
+    let out = parse_caesar_output_xml(&output_text)?;
+    let mut raw = parse_caesar_input_xml(&read(&model.input)?)?;
+    let mut notes = Vec::new();
+    if !out.repeated_cases.is_empty() {
+        notes.push(format!(
+            "output repeats the reports of {} case(s); first kept",
+            out.repeated_cases.len()
+        ));
+    }
+    let vertical = vertical_axis_from_output(&out);
+    raw.z_up = vertical.map(|axis| axis == 2);
+    let y_up = vertical != Some(2);
+    install_caesar_hangers(&mut raw, &out, &mut notes);
+    let corrosion_mm: f64 = raw.elements.iter().map(|e| e.corrosion).fold(0.0, f64::max)
+        * (0.0254 / raw.units.map_or(1.0, |u| u[0]));
+    let points = displacement_points(&raw);
+    let unreported_near = bends_without_near_station(&raw);
+    let imported = import_cii_raw(raw)?;
+    let mut net = imported.network;
+    let mut warning_counts: BTreeMap<&str, usize> = BTreeMap::new();
+    for w in &imported.warnings {
+        *warning_counts.entry(w.code.as_str()).or_default() += 1;
+        if matches!(
+            w.code.as_str(),
+            "ciiNotRead"
+                | "ciiRestraintSkipped"
+                | "ciiSkewed"
+                | "ciiXmlMaterial"
+                | "ciiElementOptions"
+        ) || std::env::var_os("CAESAR_XML_VERBOSE").is_some()
+        {
+            println!("  import {}: {}", w.code, w.message);
+        }
+    }
+    println!(
+        "  import: {} edges, {} nodes, warnings {warning_counts:?}",
+        net.edges.len(),
+        net.nodes.len()
+    );
+
+    let plan = plan_cases(&net, &out);
+    net.conditions = plan.conditions.clone();
+    net.stress_data.cases = plan.cases.clone();
+    notes.extend(plan.notes.iter().cloned());
+    let mut opts = StressOptions::default();
+    opts.corrosion_allowance_m = corrosion_mm;
+    // CAESAR II's choices where the Code leaves one, read back from its output:
+    // * S_A by eq. (1a): BM1 and BM3, the only models with EXP cases, print f(1.25 Sc + 0.25 Sh).
+    // * Under B31.3-2022 its bends take k = 1.3/h (B31J Table 1-1 Note (3); the k backed out
+    //   of BM2's printed moments and rotations is 4.2 against 1.3/h = 4.16 and 1.65/h = 5.28)
+    //   and print the SIF itself as the sustained index (B31J General Note (d)). Under
+    //   B31.3-2018 (BM1, BM3) they take 1.65/h and print max(0.75 i, 1).
+    opts.allowable_range_equation = if std::env::var_os("CAESAR_XML_SA_EQ1B").is_some() {
+        crate::AllowableRangeEquation::Eq1b
+    } else {
+        crate::AllowableRangeEquation::Eq1a
+    };
+    let edition_2022 = output_text.contains("CODE=\"B31.3 -2022");
+    opts.bend_k_90deg_note3 = edition_2022;
+    opts.bend_sustained_index_is_sif = edition_2022;
+    if corrosion_mm > 0.0 {
+        notes.push(format!(
+            "corrosion allowance {:.2} mm applied to every element (largest in the file)",
+            corrosion_mm * 1000.0
+        ));
+    }
+    notes.push(format!(
+        "options: S_A {:?}, 90 deg bend k from 1.3/h: {}, bend sustained index = SIF: {}",
+        opts.allowable_range_equation, opts.bend_k_90deg_note3, opts.bend_sustained_index_is_sif
+    ));
+    for note in &notes {
+        println!("  note: {note}");
+    }
+    println!(
+        "  conditions: {}",
+        net.conditions
+            .iter()
+            .map(|c| format!(
+                "{} ({:.1} C, {:.0} kPa)",
+                c.id,
+                c.temperature_c,
+                c.pressure_pa / 1e3
+            ))
+            .collect::<Vec<_>>()
+            .join("; ")
+    );
+    if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
+        opts.enable_tee_fittings = false;
+        println!("  note: B31J tee fittings off (CAESAR_XML_NO_TEE_FITTINGS)");
+    }
+    let start = std::time::Instant::now();
+    let result = match solve_stress(&net, &opts) {
+        Err(e) if opts.enable_tee_fittings && e.contains("condition number") => {
+            // The rigid connectors of the B31J tee fittings can push a model past the
+            // solver's conditioning limit; solve again with plain tee junctions.
+            println!("  note: retried without B31J tee fittings after: {e}");
+            opts.enable_tee_fittings = false;
+            solve_stress(&net, &opts)?
+        }
+        r => r?,
+    };
+    println!(
+        "  solve: converged={} max_ratio={:.3} time={:.2}s",
+        result.converged,
+        result.max_ratio,
+        start.elapsed().as_secs_f64()
+    );
+    if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+        for w in &result.warnings {
+            println!("  solver: {w}");
+        }
+    }
+    let ours = Ours {
+        result: &result,
+        single: net.conditions.len() == 1,
+        y_up,
+        nodes: net.nodes.iter().map(|n| n.id).collect(),
+    };
+
+    // Our pipe runs between nodes CAESAR II also has.
+    let caesar_nodes: HashSet<usize> = out
+        .cases
+        .iter()
+        .flat_map(|c| c.stresses.iter().flat_map(|s| [s.from, s.to]))
+        .collect();
+    let our_nodes: HashSet<usize> = net.nodes.iter().map(|n| n.id).collect();
+    let common: HashSet<usize> = caesar_nodes.intersection(&our_nodes).copied().collect();
+    let our_runs = runs(
+        &net.edges
+            .iter()
+            .map(|e| (e.from, e.to, e.id))
+            .collect::<Vec<_>>(),
+        &common,
+    );
+    let stations = Stations {
+        edges: net
+            .edges
+            .iter()
+            .filter(|e| caesar_nodes.contains(&e.from) || caesar_nodes.contains(&e.to))
+            .map(|e| e.id)
+            .collect(),
+        unreported_near,
+    };
+
+    let mut compared = 0;
+    for case in &out.cases {
+        let Some(number) = case.number else { continue };
+        let name = format!("L{number} {} {}", case.kind, case.definition);
+        if let Some(reason) = plan.skipped.get(&number) {
+            println!("  {name:<26} skipped: {reason}");
+            continue;
+        }
+        let Some(source) = plan.sources.get(&number) else {
+            continue;
+        };
+        compared += compare_case(
+            case, &name, source, &ours, &points, &common, &our_runs, &stations, &opts,
+        );
+    }
+    Ok(ModelReport { compared })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn compare_case(
+    case: &CaesarCase,
+    name: &str,
+    source: &Source,
+    ours: &Ours,
+    points: &HashMap<usize, (usize, Option<BendPoint>)>,
+    common: &HashSet<usize>,
+    our_runs: &BTreeMap<(usize, usize), Vec<usize>>,
+    stations: &Stations,
+    opts: &StressOptions,
+) -> usize {
+    let mut translation = Stat::default();
+    let mut rotation = Stat::default();
+    let mut unmatched = 0;
+    for (&node, d) in &case.displacements {
+        let (our_node, point) = points.get(&node).copied().unwrap_or((node, None));
+        // A bend modeled with physical stations keeps CAESAR II's station numbers as nodes.
+        let found = ours
+            .displacement(source, our_node, point)
+            .or_else(|| ours.displacement(source, node, None));
+        let Some(o) = found else {
+            if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+                println!("    {name} node {node} ({our_node} {point:?}): no displacement");
+            }
+            unmatched += 1;
+            continue;
+        };
+        let (t, r) = (ours.axes(o.translation_m), ours.axes(o.rotation_rad));
+        if let Some(path) = std::env::var_os("CAESAR_XML_DUMP") {
+            use std::io::Write as _;
+            let line = format!(
+                "{name}\t{node}\t{}\t{}\t{}\t{}\n",
+                d.translation_m.map(|v| format!("{:.4}", v * 1e3)).join(","),
+                t.map(|v| format!("{:.4}", v * 1e3)).join(","),
+                d.rotation_rad
+                    .map(|v| format!("{:.5}", v.to_degrees()))
+                    .join(","),
+                r.map(|v| format!("{:.5}", v.to_degrees())).join(","),
+            );
+            if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
+                let _ = f.write_all(line.as_bytes());
+            }
+        }
+        let norm = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let diff = |a: [f64; 3], b: [f64; 3]| norm(std::array::from_fn(|i| a[i] - b[i]));
+        // Vector comparison: CAESAR magnitude against it plus our error magnitude.
+        translation.push(
+            format!("node {node}"),
+            norm(d.translation_m),
+            norm(d.translation_m) + diff(t, d.translation_m),
+        );
+        rotation.push(
+            format!("node {node}"),
+            norm(d.rotation_rad),
+            norm(d.rotation_rad) + diff(r, d.rotation_rad),
+        );
+    }
+
+    let mut force = Stat::default();
+    let mut moment = Stat::default();
+    let mut by_node: BTreeMap<usize, ([f64; 3], [f64; 3], Vec<&str>)> = BTreeMap::new();
+    for r in &case.restraints {
+        let e = by_node.entry(r.node).or_default();
+        for i in 0..3 {
+            e.0[i] += r.force_n[i];
+            e.1[i] += r.moment_nm[i];
+        }
+        e.2.push(&r.restraint_type);
+    }
+    let mut restraints_unmatched = Vec::new();
+    for (&node, (f, m, types)) in &by_node {
+        // A node joined into a neighbour on import (a negligible element) has no reaction.
+        if !ours.has_node(node) {
+            restraints_unmatched.push(node.to_string());
+            continue;
+        }
+        let (of, om) = ours.restraint_load(source, node);
+        let label = format!("node {node} {}", types.join("+"));
+        for i in 0..3 {
+            force.push(format!("{label} F{}", ["X", "Y", "Z"][i]), f[i], of[i]);
+            moment.push(format!("{label} M{}", ["X", "Y", "Z"][i]), m[i], om[i]);
+        }
+    }
+
+    // Stresses per run.
+    let mut code = Stat::default();
+    let mut allowable = Stat::default();
+    let mut sif = Stat::default();
+    let stress_view: Option<(String, Box<dyn Fn(&EdgeStressResult) -> (f64, f64)>)> =
+        match (case.kind.as_str(), source) {
+            // CAESAR II's SUS case is the sustained loads solved on their own: the installed
+            // support state, not our S_L over every support state (§302.3.5(d)).
+            ("SUS", Source::Sus(c)) => Some((
+                c.clone(),
+                Box::new(|e: &EdgeStressResult| (e.sl_installed_mpa.unwrap_or(e.sl_mpa), e.sh_mpa)),
+            )),
+            ("EXP", Source::Diff(a, b)) => match (a.as_ref(), b.as_ref()) {
+                (Source::Ope(ca), Source::Sus(cb)) if ca == cb => Some((
+                    ca.clone(),
+                    Box::new(|e: &EdgeStressResult| (e.se_mpa, e.sa_mpa)),
+                )),
+                _ => None,
+            },
+            _ => None,
+        };
+    let range_view = match (case.kind.as_str(), source) {
+        ("EXP", Source::Diff(a, b)) => match (a.as_ref(), b.as_ref()) {
+            (Source::Ope(ca), Source::Ope(cb)) => ours
+                .result
+                .condition_ranges
+                .iter()
+                .find(|r| {
+                    (r.from_condition == *cb && r.to_condition == *ca)
+                        || (r.from_condition == *ca && r.to_condition == *cb)
+                })
+                .map(|r| {
+                    r.edges
+                        .iter()
+                        .map(|e| (e.edge_id, (e.se_mpa, e.sa_mpa)))
+                        .collect::<HashMap<_, _>>()
+                }),
+            _ => None,
+        },
+        _ => None,
+    };
+    let mut stress_note = None;
+    if stress_view.is_some() || range_view.is_some() {
+        let caesar_runs = runs(
+            &case
+                .stresses
+                .iter()
+                .enumerate()
+                .map(|(k, s)| (s.from, s.to, k))
+                .collect::<Vec<_>>(),
+            common,
+        );
+        let edge_results: HashMap<usize, (f64, f64, f64)> = match (&stress_view, &range_view) {
+            (Some((c, view)), _) => ours
+                .edges(c)
+                .iter()
+                .map(|e| {
+                    let (s, a) = view(e);
+                    // CAESAR II reports the sustained index of ASME B31.3 §320.2 in a
+                    // sustained case, and i itself elsewhere.
+                    let i = e.sif_in_plane.max(e.sif_out_plane);
+                    let i = if case.kind == "SUS" {
+                        opts.sustained_index(i, matches!(e.sif_source, crate::SifSource::Bend { .. }))
+                    } else {
+                        i
+                    };
+                    (e.edge_id, (s, a, i))
+                })
+                .collect(),
+            (None, Some(range)) => {
+                let sifs: HashMap<usize, f64> = ours
+                    .result
+                    .edges
+                    .iter()
+                    .map(|e| (e.edge_id, e.sif_in_plane.max(e.sif_out_plane)))
+                    .collect();
+                range
+                    .iter()
+                    .map(|(&id, &(s, a))| (id, (s, a, sifs.get(&id).copied().unwrap_or(1.0))))
+                    .collect()
+            }
+            _ => HashMap::new(),
+        };
+        let mut unmatched_runs = 0;
+        let mut rebuilt_near = Vec::new();
+        let mut unbuilt_near = Vec::new();
+        for (key, members) in &caesar_runs {
+            let Some(our_edges) = our_runs.get(key) else {
+                unmatched_runs += 1;
+                continue;
+            };
+            // CAESAR II prints stresses at its nodes; compare the edges that end at one (on
+            // a bend modeled with physical stations, the chords next to the stations).
+            let at_stations: Vec<_> = our_edges
+                .iter()
+                .filter(|id| stations.edges.contains(id))
+                .filter_map(|id| edge_results.get(id))
+                .collect();
+            let values: Vec<_> = if at_stations.is_empty() {
+                our_edges.iter().filter_map(|id| edge_results.get(id)).collect()
+            } else {
+                at_stations
+            };
+            if values.is_empty() {
+                continue; // rigid-only run
+            }
+            let mut c_code = members
+                .iter()
+                .flat_map(|&k| case.stresses[k].code_pa)
+                .fold(0.0, f64::max);
+            // Our edges carry the bend's near-tangent stress; CAESAR II does not print it
+            // for a bend without a station there, so rebuild it from its element forces.
+            for &k in members {
+                let from = case.stresses[k].from;
+                let Some(geometry) = stations.unreported_near.get(&from) else {
+                    continue;
+                };
+                match caesar_near_tangent_code(case, from, geometry) {
+                    Some(near) => {
+                        rebuilt_near.push(format!("{}-{}", from, case.stresses[k].to));
+                        c_code = c_code.max(near);
+                    }
+                    None => unbuilt_near.push(format!("{}-{}", from, case.stresses[k].to)),
+                }
+            }
+            let c_allow = members
+                .iter()
+                .flat_map(|&k| case.stresses[k].allowable_pa)
+                .filter(|&a| a > 0.0)
+                .fold(f64::INFINITY, f64::min);
+            let c_sif = members
+                .iter()
+                .flat_map(|&k| {
+                    let s = &case.stresses[k];
+                    [s.sif_in[0], s.sif_in[1], s.sif_out[0], s.sif_out[1]]
+                })
+                .fold(0.0, f64::max);
+            if c_code == 0.0 && c_sif == 0.0 {
+                continue; // CAESAR II prints no stresses on rigid elements
+            }
+            let o_code = values.iter().map(|v| v.0).fold(0.0, f64::max) * 1e6;
+            let o_allow = values.iter().map(|v| v.1).fold(f64::INFINITY, f64::min) * 1e6;
+            let o_sif = values.iter().map(|v| v.2).fold(0.0, f64::max);
+            let label = format!("run {}-{}", key.0, key.1);
+            if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
+                let theirs: Vec<String> = members
+                    .iter()
+                    .map(|&k| {
+                        let s = &case.stresses[k];
+                        format!("{}-{} {:.2?} MPa", s.from, s.to, s.code_pa.map(|v| v / 1e6))
+                    })
+                    .collect();
+                let mine: Vec<String> = our_edges
+                    .iter()
+                    .filter_map(|id| {
+                        edge_results
+                            .get(id)
+                            .map(|v| format!("e{id} {:.2} MPa sif {:.3}", v.0, v.2))
+                    })
+                    .collect();
+                println!(
+                    "    {name} {label}: CAESAR [{}] ours [{}]",
+                    theirs.join("; "),
+                    mine.join("; ")
+                );
+            }
+            code.push(label.clone(), c_code, o_code);
+            if c_allow.is_finite() && o_allow.is_finite() {
+                allowable.push(label.clone(), c_allow, o_allow);
+            }
+            sif.push(label, c_sif, o_sif);
+        }
+        let mut parts = Vec::new();
+        if unmatched_runs > 0 {
+            parts.push(format!("{unmatched_runs} CAESAR runs without a counterpart"));
+        }
+        if !rebuilt_near.is_empty() {
+            parts.push(format!(
+                "CAESAR II near-tangent stress rebuilt by statics on {}",
+                rebuilt_near.join(", ")
+            ));
+        }
+        if !unbuilt_near.is_empty() {
+            parts.push(format!(
+                "near-tangent stress of {} not rebuilt (no printed bending at the from node or no end forces): compared at the printed stations only",
+                unbuilt_near.join(", ")
+            ));
+        }
+        if !parts.is_empty() {
+            stress_note = Some(parts.join("; "));
+        }
+    }
+
+    print_stat(name, "transl", "mm", 1e3, &translation);
+    print_stat(
+        name,
+        "rotation",
+        "deg",
+        180.0 / std::f64::consts::PI,
+        &rotation,
+    );
+    print_stat(name, "force", "kN", 1e-3, &force);
+    print_stat(name, "moment", "kN m", 1e-3, &moment);
+    if !code.items.is_empty() {
+        let what = if case.kind == "SUS" { "S_L" } else { "S_E" };
+        let allow = if case.kind == "SUS" { "S_h" } else { "S_A" };
+        print_stat(name, what, "MPa", 1e-6, &code);
+        print_stat(name, allow, "MPa", 1e-6, &allowable);
+        print_stat(name, "SIF", "", 1.0, &sif);
+    } else if matches!(case.kind.as_str(), "SUS" | "EXP") {
+        println!("  {name:<26} stresses not compared (no matching S_L/S_E view)");
+    }
+    if unmatched > 0 {
+        println!("  {name:<26} {unmatched} CAESAR nodes without a displacement counterpart");
+    }
+    if !restraints_unmatched.is_empty() {
+        println!(
+            "  {name:<26} restraints at nodes {} not compared: not in our model (joined on import)",
+            restraints_unmatched.join(", ")
+        );
+    }
+    if let Some(note) = stress_note {
+        println!("  {name:<26} {note}");
+    }
+    translation.items.len() + force.items.len() + code.items.len()
+}
+
+#[test]
+#[ignore = "requires local CAESAR II XML exports via CAESAR_XML_DIR"]
+fn caesar_xml_benchmarks() {
+    let Some(dir) = std::env::var_os("CAESAR_XML_DIR") else {
+        return;
+    };
+    let dir = PathBuf::from(dir);
+    let mut models = Vec::new();
+    find_models(&dir, &dir, &mut models).expect("read CAESAR_XML_DIR");
+    if let Ok(pattern) = std::env::var("CAESAR_XML_MATCH") {
+        models.retain(|m| m.name.contains(&pattern));
+    }
+    assert!(
+        !models.is_empty(),
+        "no input/output XML pairs under CAESAR_XML_DIR"
+    );
+    let mut failures = Vec::new();
+    for model in &models {
+        println!("\n=== {}", model.name);
+        match std::panic::catch_unwind(|| run_model(model)) {
+            Ok(Ok(report)) if report.compared > 0 => {}
+            Ok(Ok(_)) => failures.push(format!("{}: nothing compared", model.name)),
+            Ok(Err(e)) => failures.push(format!("{}: {e}", model.name)),
+            Err(_) => failures.push(format!("{}: panic", model.name)),
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+/// The XML input export and the neutral file of the same job import to the same model.
+/// `CAESAR_XML_CII_PAIR=/path/input.xml:/path/job.cii`.
+#[test]
+#[ignore = "requires a local XML input export and the .cii of the same job"]
+fn caesar_xml_input_matches_neutral_file() {
+    let Some(pair) = std::env::var_os("CAESAR_XML_CII_PAIR") else {
+        return;
+    };
+    let pair = pair.to_string_lossy().into_owned();
+    let (xml, cii) = pair.split_once(':').expect("xml:cii");
+    let read = |p: &str| String::from_utf8_lossy(&fs::read(p).unwrap()).into_owned();
+    let a = piping_interop::caesar_xml::import_caesar_input_xml(&read(xml))
+        .unwrap()
+        .network;
+    let b = piping_interop::import_cii(&read(cii)).unwrap().network;
+    let mut diffs = Vec::new();
+    if a.edges.len() != b.edges.len() || a.nodes.len() != b.nodes.len() {
+        diffs.push(format!(
+            "counts: xml {} edges {} nodes, cii {} edges {} nodes",
+            a.edges.len(),
+            a.nodes.len(),
+            b.edges.len(),
+            b.nodes.len()
+        ));
+    }
+    for (ea, eb) in a.edges.iter().zip(&b.edges) {
+        // Same kind, numbers equal to the 6 significant digits of the XML export.
+        let numbers = |e: &piping_ir::PipingEdge| -> Vec<f64> {
+            let mut out = Vec::new();
+            let mut walk = vec![serde_json::to_value(&e.kind).unwrap()];
+            while let Some(v) = walk.pop() {
+                match v {
+                    serde_json::Value::Number(n) => out.push(n.as_f64().unwrap()),
+                    serde_json::Value::Object(m) => walk.extend(m.into_iter().map(|(_, v)| v)),
+                    serde_json::Value::Array(a) => walk.extend(a),
+                    _ => {}
+                }
+            }
+            out
+        };
+        let same_numbers = numbers(ea)
+            .iter()
+            .zip(numbers(eb))
+            .all(|(x, y)| (x - y).abs() <= 1e-5 * y.abs().max(1e-3));
+        let tag = |e: &piping_ir::PipingEdge| {
+            let mut v = serde_json::to_value(&e.kind).unwrap();
+            if let Some(m) = v.as_object_mut() {
+                m.retain(|_, x| !x.is_number());
+            }
+            v
+        };
+        if (ea.from, ea.to) != (eb.from, eb.to) || tag(ea) != tag(eb) || !same_numbers {
+            diffs.push(format!("edge {}: {:?} vs {:?}", ea.id, ea, eb));
+        }
+    }
+    // The neutral file may carry absolute coordinates (COORDS); the XML export does not.
+    let (oa, ob) = (a.nodes[0].position, b.nodes[0].position);
+    for (na, nb) in a.nodes.iter().zip(&b.nodes) {
+        let dp = (0..3)
+            .map(|i| ((na.position[i] - oa[i]) - (nb.position[i] - ob[i])).abs())
+            .fold(0.0, f64::max);
+        if na.id != nb.id || na.support != nb.support || dp > 1e-4 {
+            diffs.push(format!(
+                "node {}: {:?} {:?} vs {} {:?} {:?}",
+                na.id, na.support, na.position, nb.id, nb.support, nb.position
+            ));
+        }
+    }
+    for (id, sa) in &a.stress_data.sections {
+        let Some(sb) = b.stress_data.sections.get(id) else {
+            diffs.push(format!("section {id} missing in cii"));
+            continue;
+        };
+        let rel = |x: f64, y: f64| (x - y).abs() / y.abs().max(1e-12);
+        if rel(sa.od_m, sb.od_m) > 1e-4
+            || rel(sa.wall_m, sb.wall_m) > 1e-4
+            || (sa.fluid_density_kg_m3 - sb.fluid_density_kg_m3).abs() > 1.0
+            || sa.rigid_mass_kg.is_some() != sb.rigid_mass_kg.is_some()
+            || sa
+                .rigid_mass_kg
+                .zip(sb.rigid_mass_kg)
+                .is_some_and(|(x, y)| (x - y).abs() > 0.05)
+        {
+            diffs.push(format!("section {id}: {sa:?} vs {sb:?}"));
+        }
+    }
+    if a.stress_data.branches != b.stress_data.branches {
+        diffs.push(format!(
+            "branches {:?} vs {:?}",
+            a.stress_data.branches, b.stress_data.branches
+        ));
+    }
+    for (id, ca) in &a.stress_data.cases {
+        let Some(cb) = b.stress_data.cases.get(id) else {
+            diffs.push(format!("case {id} missing in cii"));
+            continue;
+        };
+        for (edge, xa) in &ca.edges {
+            let xb = cb.edges[edge];
+            if (xa.temperature_c - xb.temperature_c).abs() > 0.01
+                || (xa.pressure_pa - xb.pressure_pa).abs() > 1.0
+            {
+                diffs.push(format!("{id} edge {edge}: {xa:?} vs {xb:?}"));
+            }
+        }
+    }
+    for d in &diffs {
+        println!("{d}");
+    }
+    assert!(diffs.is_empty(), "{} differences", diffs.len());
+}

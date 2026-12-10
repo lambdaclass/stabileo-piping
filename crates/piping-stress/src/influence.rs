@@ -34,7 +34,8 @@ impl Affine {
 }
 
 /// One element end with what ASME B31.3 SL needs:
-/// SL = √((|N| + thrust)/A + i·√(My² + Mz²)/Z)² + (i_t·|Mt|/Z)²), stresses in MPa.
+/// SL = √((|N + thrust|/A + i·√(My² + Mz²)/Z)² + (i_t·|Mt|/Z)²), stresses in MPa, with `N`
+/// positive in tension (F_a includes the pressure force, ASME B31.3 §320.2).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SustainedEnd {
@@ -59,7 +60,7 @@ pub struct SustainedEnd {
 impl SustainedEnd {
     /// SL in MPa at the given candidate reactions.
     pub fn sl_mpa(&self, reactions: &[f64]) -> f64 {
-        let s_a = (self.axial_kn.at(reactions).abs() + self.thrust_kn) / self.area_m2 / 1000.0;
+        let s_a = (self.axial_kn.at(reactions) + self.thrust_kn).abs() / self.area_m2 / 1000.0;
         let s_b = self.i_sus * self.moment_y_knm.at(reactions).hypot(self.moment_z_knm.at(reactions))
             / self.modulus_m3
             / 1000.0;
@@ -214,7 +215,7 @@ pub fn sustained_influence(
                     torsion_knm: t,
                     moment_y_knm: my,
                     moment_z_knm: mz,
-                    i_sus: (0.75 * i_in.max(i_out)).max(1.0),
+                    i_sus: linear.sustained_index(i_in.max(i_out), em.is_bend),
                     i_t_sus: (0.75 * i_t).max(1.0),
                     area_m2: area,
                     modulus_m3: modulus,

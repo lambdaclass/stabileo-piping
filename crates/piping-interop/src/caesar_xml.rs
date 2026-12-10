@@ -1,0 +1,1372 @@
+//! CAESAR II XML exports (`<CAESARII XML_TYPE="Input">` and `XML_TYPE="Output"`).
+//!
+//! The input export carries the same data as the neutral file (`.cii`): elements in the
+//! units of the job's `UNITS` block, with the auxiliary records (bends, rigids, restraints,
+//! SIFs, forces, hangers, allowables) nested in the element that owns them. It is mapped onto
+//! [`CiiRaw`] and imported with the `.cii` mapping ([`crate::cii::import_cii_raw`]).
+//!
+//! Differences from the neutral file, read from the exports themselves:
+//! * `-1.0101` marks a blank field. A blank dimension, temperature, pressure or material
+//!   property repeats the value of the previous element (CAESAR II carries element data
+//!   forward; the neutral file of the same job writes the repeated values out). A blank delta,
+//!   weight, gap, stiffness or friction is zero.
+//! * Restraint `TYPE` uses its own numbering: 0 ANC, 1 X, 2 Y, 3 Z, 4 RX, 5 RY, 6 RZ, 7 GUI,
+//!   10 LIM, 16 +X, 17 +Y, 18 +Z. 0, 2, 7, 10, 17 and 18 were matched against the restraint
+//!   types printed in the output export of the same jobs; 1, 3–6 and 16 follow from the
+//!   contiguous axis groups. Other codes are skipped with a warning.
+//! * Rigid `TYPE` is a name; the neutral file writes 1 for "Valve" and 3 for "Flange Pair".
+//! * The `TEMP` unit has a factor and no offset; the offset follows from the label.
+//! * The vertical axis is not exported; the importer infers it from the restraint codes.
+//!
+//! The output export ([`parse_caesar_output_xml`]) gives, per load case, nodal displacements,
+//! restraint loads and element stresses in the job's units with a `CNVCON` factor from
+//! CAESAR II's internal English units; they are converted to SI here.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::cii::{
+    import_cii_raw, CiiAllowable, CiiAuxPointers, CiiBend, CiiBendNode, CiiElement, CiiForce,
+    CiiHanger, CiiRaw, CiiRestraint, CiiRigid, CiiSif,
+};
+use crate::{ImportResult, ImportWarning};
+
+// ---------------------------------------------------------------------------
+// Minimal XML reader: elements and attributes only.
+// ---------------------------------------------------------------------------
+
+const MAX_DEPTH: usize = 64;
+
+/// One XML element with its attributes and child elements (text content is dropped).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct XmlElement {
+    pub name: String,
+    pub attrs: Vec<(String, String)>,
+    pub children: Vec<XmlElement>,
+    /// Byte offset of the start tag in the source text.
+    pub offset: usize,
+}
+
+impl XmlElement {
+    pub fn attr(&self, key: &str) -> Option<&str> {
+        self.attrs
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    }
+
+    pub fn num(&self, key: &str) -> Option<f64> {
+        self.attr(key)?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
+    }
+
+    pub fn children_named<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a XmlElement> {
+        self.children.iter().filter(move |c| c.name == name)
+    }
+
+    pub fn child(&self, name: &str) -> Option<&XmlElement> {
+        self.children.iter().find(|c| c.name == name)
+    }
+}
+
+fn decode_entities(raw: &str) -> String {
+    if !raw.contains('&') {
+        return raw.to_string();
+    }
+    let mut out = String::with_capacity(raw.len());
+    let mut rest = raw;
+    while let Some(at) = rest.find('&') {
+        out.push_str(&rest[..at]);
+        rest = &rest[at..];
+        let Some(end) = rest.find(';').filter(|&e| e <= 10) else {
+            out.push('&');
+            rest = &rest[1..];
+            continue;
+        };
+        let entity = &rest[1..end];
+        let decoded = match entity {
+            "amp" => Some('&'),
+            "lt" => Some('<'),
+            "gt" => Some('>'),
+            "quot" => Some('"'),
+            "apos" => Some('\''),
+            _ => entity
+                .strip_prefix("#x")
+                .or_else(|| entity.strip_prefix("#X"))
+                .map(|hex| u32::from_str_radix(hex, 16))
+                .or_else(|| entity.strip_prefix('#').map(str::parse::<u32>))
+                .and_then(Result::ok)
+                .and_then(char::from_u32),
+        };
+        match decoded {
+            Some(c) => {
+                out.push(c);
+                rest = &rest[end + 1..];
+            }
+            None => {
+                out.push('&');
+                rest = &rest[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+/// Parse an XML document into its root element. Text outside the root element (for example
+/// a line a browser prepends when the file is saved from its viewer) is ignored, as are
+/// processing instructions, comments, CDATA and document type declarations (no entity
+/// expansion beyond the five predefined entities and character references).
+pub(crate) fn parse_xml(text: &str) -> Result<XmlElement, String> {
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    let mut stack: Vec<XmlElement> = Vec::new();
+    let mut root: Option<XmlElement> = None;
+    let skip_to = |from: usize, pattern: &str| -> Result<usize, String> {
+        text[from..]
+            .find(pattern)
+            .map(|at| from + at + pattern.len())
+            .ok_or_else(|| format!("XML: unterminated markup at byte {from}"))
+    };
+    while i < bytes.len() {
+        if bytes[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        let rest = &text[i..];
+        if rest.starts_with("<?") {
+            i = skip_to(i, "?>")?;
+        } else if rest.starts_with("<!--") {
+            i = skip_to(i, "-->")?;
+        } else if rest.starts_with("<![CDATA[") {
+            i = skip_to(i, "]]>")?;
+        } else if rest.starts_with("<!") {
+            i = skip_to(i, ">")?;
+        } else if let Some(close) = rest.strip_prefix("</") {
+            let end = close
+                .find('>')
+                .ok_or_else(|| format!("XML: unterminated closing tag at byte {i}"))?;
+            let name = close[..end].trim();
+            let element = stack
+                .pop()
+                .ok_or_else(|| format!("XML: unexpected closing tag </{name}>"))?;
+            if element.name != name {
+                return Err(format!(
+                    "XML: closing tag </{name}> does not match <{}>",
+                    element.name
+                ));
+            }
+            match stack.last_mut() {
+                Some(parent) => parent.children.push(element),
+                None if root.is_none() => root = Some(element),
+                None => return Err("XML: more than one root element".into()),
+            }
+            i += 2 + end + 1;
+        } else {
+            let start = i;
+            let mut j = i + 1;
+            while j < bytes.len()
+                && !bytes[j].is_ascii_whitespace()
+                && bytes[j] != b'>'
+                && bytes[j] != b'/'
+            {
+                j += 1;
+            }
+            let name = &text[i + 1..j];
+            let valid_name = name
+                .chars()
+                .next()
+                .is_some_and(|c| c.is_alphabetic() || c == '_' || c == ':');
+            if !valid_name {
+                if stack.is_empty() && root.is_none() {
+                    // A stray '<' in text before the root element.
+                    i += 1;
+                    continue;
+                }
+                return Err(format!("XML: invalid tag at byte {i}"));
+            }
+            let mut element = XmlElement {
+                name: name.to_string(),
+                attrs: Vec::new(),
+                children: Vec::new(),
+                offset: start,
+            };
+            let self_closing;
+            loop {
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j >= bytes.len() {
+                    return Err(format!("XML: unterminated tag <{name}>"));
+                }
+                if bytes[j] == b'>' {
+                    self_closing = false;
+                    j += 1;
+                    break;
+                }
+                if text[j..].starts_with("/>") {
+                    self_closing = true;
+                    j += 2;
+                    break;
+                }
+                let key_start = j;
+                while j < bytes.len()
+                    && !bytes[j].is_ascii_whitespace()
+                    && bytes[j] != b'='
+                    && bytes[j] != b'>'
+                    && bytes[j] != b'/'
+                {
+                    j += 1;
+                }
+                let key = &text[key_start..j];
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if key.is_empty() || j >= bytes.len() || bytes[j] != b'=' {
+                    return Err(format!("XML: malformed attribute in <{name}> at byte {j}"));
+                }
+                j += 1;
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let quote = *bytes
+                    .get(j)
+                    .filter(|&&q| q == b'"' || q == b'\'')
+                    .ok_or_else(|| format!("XML: unquoted attribute {key} in <{name}>"))?;
+                let value_start = j + 1;
+                let value_len = text[value_start..]
+                    .find(quote as char)
+                    .ok_or_else(|| format!("XML: unterminated attribute {key} in <{name}>"))?;
+                element.attrs.push((
+                    key.to_string(),
+                    decode_entities(&text[value_start..value_start + value_len]),
+                ));
+                j = value_start + value_len + 1;
+            }
+            i = j;
+            if self_closing {
+                match stack.last_mut() {
+                    Some(parent) => parent.children.push(element),
+                    None if root.is_none() => root = Some(element),
+                    None => return Err("XML: more than one root element".into()),
+                }
+            } else {
+                if stack.len() >= MAX_DEPTH {
+                    return Err("XML: nesting too deep".into());
+                }
+                stack.push(element);
+            }
+        }
+    }
+    if let Some(open) = stack.last() {
+        return Err(format!("XML: element <{}> is not closed", open.name));
+    }
+    root.ok_or_else(|| "XML: no root element".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Input export -> CiiRaw
+// ---------------------------------------------------------------------------
+
+/// CAESAR II's blank-field marker in XML exports.
+const XML_BLANK: f64 = -1.0101;
+
+fn is_blank(v: f64) -> bool {
+    (v - XML_BLANK).abs() < 1e-4
+}
+
+/// Numeric attribute, `None` when absent, unparsable or blank.
+fn given(el: &XmlElement, key: &str) -> Option<f64> {
+    el.num(key).filter(|&v| !is_blank(v))
+}
+
+fn node_number(el: &XmlElement, key: &str) -> usize {
+    given(el, key)
+        .filter(|&v| v > 0.0)
+        .map_or(0, |v| v.round() as usize)
+}
+
+/// Neutral-file restraint code for an XML restraint `TYPE` (see the module docs).
+fn restraint_code(xml_type: i32) -> Option<i32> {
+    match xml_type {
+        0..=7 => Some(xml_type + 1),
+        10 => Some(9),
+        16..=18 => Some(xml_type - 3),
+        _ => None,
+    }
+}
+
+fn rigid_code(name: &str) -> f64 {
+    match name.trim() {
+        "" | "Unspecified" => 0.0,
+        "Valve" => 1.0,
+        "Flange" => 2.0,
+        "Flange Pair" => 3.0,
+        _ => 99.0,
+    }
+}
+
+/// `true` when the document is a CAESAR II XML input export.
+pub fn is_caesar_input_xml(content: &str) -> bool {
+    let head = &content[..content.len().min(4096)];
+    head.contains("<CAESARII") && head.contains("XML_TYPE=\"Input\"")
+}
+
+fn line_of(text: &str, offset: usize) -> usize {
+    text[..offset.min(text.len())].matches('\n').count() + 1
+}
+
+fn units_from_xml(
+    model: &XmlElement,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<([f64; 22], Vec<String>), String> {
+    let units = model
+        .child("UNITS")
+        .ok_or("CAESAR II XML input has no UNITS block")?;
+    let unit = |names: &[&str]| -> Result<(f64, String), String> {
+        let el = names
+            .iter()
+            .find_map(|n| units.child(n))
+            .ok_or_else(|| format!("CAESAR II XML UNITS lacks {}", names[0]))?;
+        let factor = el
+            .num("FACTOR")
+            .ok_or_else(|| format!("CAESAR II XML UNITS {} has no FACTOR", names[0]))?;
+        Ok((factor, el.attr("LABEL").unwrap_or("").trim().to_string()))
+    };
+    let mut factors = [0.0; 22];
+    let mut labels = vec!["XML".to_string(), String::new()];
+    let order: [&[&str]; 21] = [
+        &["LENGTH"],
+        &["FORCE"],
+        &["MASS-DYNAMICS", "MASS"],
+        &["MOMENT-INPUT", "MOMENT"],
+        &["MOMENT-OUTPUT", "MOMENT"],
+        &["STRESS"],
+        &["TEMP"],
+        &["PRESSURE"],
+        &["EMOD"],
+        &["PDENS"],
+        &["IDENS"],
+        &["FDENS"],
+        &["TRANS_STIFF"],
+        &["ROTL_STIFF"],
+        &["UNIF_LOAD"],
+        &["G_LOAD"],
+        &["WIND_LOAD"],
+        &["ELEVATION"],
+        &["COMPOUND_LENGTH"],
+        &["DIAMETER"],
+        &["THICKNESS"],
+    ];
+    let mut slot = 0;
+    for names in order {
+        let (factor, label) = unit(names)?;
+        labels.push(label.clone());
+        factors[slot] = factor;
+        slot += 1;
+        if names[0] == "TEMP" {
+            // Neutral-file temperature conversion: user = English * scale + offset.
+            let offset = match label.trim_end_matches('.') {
+                "C" if (factor - 5.0 / 9.0).abs() < 1e-3 => -160.0 / 9.0,
+                "F" if (factor - 1.0).abs() < 1e-6 => 0.0,
+                _ => {
+                    return Err(format!(
+                    "CAESAR II XML temperature unit '{label}' (factor {factor}) is not supported"
+                ))
+                }
+            };
+            labels.push(label);
+            factors[slot] = offset;
+            slot += 1;
+        }
+    }
+    debug_assert_eq!(slot, 22);
+    if factors.iter().enumerate().any(|(k, &f)| k != 7 && f <= 0.0) {
+        warnings.push(ImportWarning::new(
+            "ciiXmlUnits",
+            "A UNITS factor is not positive",
+            None,
+        ));
+    }
+    Ok((factors, labels))
+}
+
+/// Map a CAESAR II XML input export onto the neutral-file structure.
+pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
+    let root = parse_xml(text)?;
+    if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Input") {
+        return Err("Not a CAESAR II XML input export".into());
+    }
+    let model = root
+        .child("PIPINGMODEL")
+        .ok_or("CAESAR II XML input has no PIPINGMODEL")?;
+    let mut warnings = Vec::new();
+    let (factors, unit_labels) = units_from_xml(model, &mut warnings)?;
+
+    let mut raw = CiiRaw {
+        version: root
+            .attr("VERSION")
+            .and_then(|v| v.trim().parse::<f64>().ok()),
+        elements: Vec::new(),
+        bends: Vec::new(),
+        rigids: Vec::new(),
+        restraints: Vec::new(),
+        sifs: Vec::new(),
+        displacements: Vec::new(),
+        forces: Vec::new(),
+        uniform_loads: Vec::new(),
+        wind_records: Vec::new(),
+        allowables: Vec::new(),
+        reducers: Vec::new(),
+        hangers: Vec::new(),
+        z_up: None,
+        ambient: None,
+        units: Some(factors),
+        unit_labels,
+        coords: Vec::new(),
+        sections: BTreeMap::new(),
+        format_warnings: Vec::new(),
+    };
+
+    let mut previous: Option<CiiElement> = None;
+    let mut extended: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut materials: BTreeMap<String, usize> = BTreeMap::new();
+    let mut restraint_codes_skipped: Vec<String> = Vec::new();
+    for el in model.children_named("PIPINGELEMENT") {
+        let line = line_of(text, el.offset);
+        let carry = |key: &str, old: Option<f64>| given(el, key).or(old).unwrap_or(0.0);
+        let prev = previous.as_ref();
+        let temperatures: [f64; 9] = std::array::from_fn(|k| {
+            carry(
+                &format!("TEMP_EXP_C{}", k + 1),
+                prev.map(|p| p.temperatures[k]),
+            )
+        });
+        let pressures: [f64; 9] = std::array::from_fn(|k| {
+            carry(&format!("PRESSURE{}", k + 1), prev.map(|p| p.pressures[k]))
+        });
+        for key in [
+            "HYDRO_PRESSURE",
+            "REFRACTORY_DENSITY",
+            "REFRACTORY_THK",
+            "CLADDING_DEN",
+            "CLADDING_THK",
+            "INSUL_CLAD_UNIT_WEIGHT",
+            "MILL_TOL_PLUS",
+            "MILL_TOL_MINUS",
+            "SEAM_WELD",
+        ] {
+            if given(el, key).is_some_and(|v| v != 0.0) {
+                *extended.entry(key).or_default() += 1;
+            }
+        }
+        if let Some(name) = el.attr("MATERIAL_NAME").filter(|n| !n.trim().is_empty()) {
+            *materials.entry(name.trim().to_string()).or_default() += 1;
+        }
+        let mut element = CiiElement {
+            index: raw.elements.len(),
+            line,
+            from: node_number(el, "FROM_NODE"),
+            to: node_number(el, "TO_NODE"),
+            delta: ["DELTA_X", "DELTA_Y", "DELTA_Z"].map(|k| given(el, k).unwrap_or(0.0)),
+            od: carry("DIAMETER", prev.map(|p| p.od)),
+            wall: carry("WALL_THICK", prev.map(|p| p.wall)),
+            insulation: carry("INSUL_THICK", prev.map(|p| p.insulation)),
+            corrosion: carry("CORR_ALLOW", prev.map(|p| p.corrosion)),
+            temperatures,
+            pressures,
+            modulus: carry("MODULUS", prev.map(|p| p.modulus)),
+            poisson: carry("POISSONS", prev.map(|p| p.poisson)),
+            pipe_density: carry("PIPE_DENSITY", prev.map(|p| p.pipe_density)),
+            insulation_density: carry("INSUL_DENSITY", prev.map(|p| p.insulation_density)),
+            fluid_density: carry("FLUID_DENSITY", prev.map(|p| p.fluid_density)),
+            aux: CiiAuxPointers::default(),
+        };
+        if element.from == 0 || element.to == 0 {
+            raw.format_warnings.push(ImportWarning::new(
+                "ciiElementFields",
+                format!(
+                    "ELEMENTS record {} has no FROM_NODE/TO_NODE",
+                    raw.elements.len() + 1
+                ),
+                Some(line),
+            ));
+        }
+
+        let restraints: Vec<_> = el.children_named("RESTRAINT").collect();
+        if !restraints.is_empty() {
+            let mut block = Vec::new();
+            for r in restraints {
+                let node = node_number(r, "NODE");
+                let Some(xml_type) = given(r, "TYPE").map(|t| t.round() as i32) else {
+                    continue;
+                };
+                if node == 0 {
+                    continue;
+                }
+                let Some(code) = restraint_code(xml_type) else {
+                    restraint_codes_skipped.push(format!("{node} TYPE {xml_type}"));
+                    continue;
+                };
+                block.push(CiiRestraint {
+                    node,
+                    restraint_type: code,
+                    stiffness: given(r, "STIFFNESS").unwrap_or(0.0),
+                    gap: given(r, "GAP").unwrap_or(0.0),
+                    friction: given(r, "FRIC_COEF").unwrap_or(0.0),
+                    connecting_node: node_number(r, "CNODE"),
+                    cosines: ["XCOSINE", "YCOSINE", "ZCOSINE"].map(|k| given(r, k).unwrap_or(0.0)),
+                    tag: r.attr("TAG").unwrap_or("").to_string(),
+                });
+            }
+            raw.restraints.push(block);
+            element.aux.restraint = raw.restraints.len();
+        }
+
+        let sifs: Vec<_> = el.children_named("SIF").collect();
+        if !sifs.is_empty() {
+            let block = sifs
+                .iter()
+                .filter_map(|s| {
+                    let node = node_number(s, "NODE");
+                    (node > 0).then(|| CiiSif {
+                        node,
+                        sif_type: given(s, "TYPE").map_or(0, |t| t.round() as i32),
+                        stated: s.attrs.iter().any(|(k, v)| {
+                            !matches!(k.as_str(), "SIF_NUM" | "NODE" | "TYPE")
+                                && v.trim()
+                                    .parse::<f64>()
+                                    .is_ok_and(|v| v != 0.0 && !is_blank(v))
+                        }),
+                    })
+                })
+                .collect();
+            raw.sifs.push(block);
+            element.aux.sif = raw.sifs.len();
+        }
+
+        let forces: Vec<_> = el.children_named("FORCESMOMENTS").collect();
+        if !forces.is_empty() {
+            let mut pair: Vec<CiiForce> = forces
+                .iter()
+                .take(2)
+                .map(|f| CiiForce {
+                    node: node_number(f, "NODE_NUM"),
+                    vectors: (1..=9)
+                        .map(|n| {
+                            f.children_named("VECTOR")
+                                .find(|v| v.num("NUMBER") == Some(n as f64))
+                                .map_or([0.0; 6], |v| {
+                                    ["FX", "FY", "FZ", "MX", "MY", "MZ"]
+                                        .map(|k| given(v, k).unwrap_or(0.0))
+                                })
+                        })
+                        .collect(),
+                })
+                .collect();
+            if forces.len() > 2 {
+                raw.format_warnings.push(ImportWarning::new(
+                    "ciiXmlForces",
+                    "More than two FORCESMOMENTS records on one element; kept the first two",
+                    Some(line),
+                ));
+            }
+            while pair.len() < 2 {
+                pair.push(CiiForce {
+                    node: 0,
+                    vectors: vec![[0.0; 6]; 9],
+                });
+            }
+            raw.forces.extend(pair);
+            element.aux.force = raw.forces.len() / 2;
+        }
+
+        for child in &el.children {
+            match child.name.as_str() {
+                "RESTRAINT" | "SIF" | "FORCESMOMENTS" => {}
+                "BEND" => {
+                    let nodes = (1..=3)
+                        .filter_map(|k| {
+                            let node = node_number(child, &format!("NODE{k}"));
+                            (node > 0).then(|| CiiBendNode {
+                                angle: given(child, &format!("ANGLE{k}")).unwrap_or(0.0),
+                                node,
+                            })
+                        })
+                        .collect();
+                    raw.bends.push(CiiBend {
+                        radius: given(child, "RADIUS").unwrap_or(0.0),
+                        bend_type: given(child, "TYPE").unwrap_or(0.0),
+                        auxiliary_parameters: ["NUM_MITER", "FITTINGTHICKNESS"]
+                            .iter()
+                            .any(|k| given(child, k).is_some_and(|v| v != 0.0)),
+                        flexibility_factor: given(child, "KFACTOR").filter(|&k| k > 0.0),
+                        nodes,
+                    });
+                    element.aux.bend = raw.bends.len();
+                }
+                "RIGID" => {
+                    raw.rigids.push(CiiRigid {
+                        weight: given(child, "WEIGHT").unwrap_or(0.0),
+                        rigid_type: rigid_code(child.attr("TYPE").unwrap_or("")),
+                    });
+                    element.aux.rigid = raw.rigids.len();
+                }
+                "HANGER" => {
+                    let node = node_number(child, "NODE");
+                    if node > 0 {
+                        raw.hangers.push(CiiHanger {
+                            node,
+                            rate: 0.0,
+                            cold_load: given(child, "COLD_LOAD").unwrap_or(0.0),
+                            hot_load: given(child, "HOT_LOAD").unwrap_or(0.0),
+                            count: given(child, "NUM_HGR")
+                                .filter(|&n| n >= 1.0)
+                                .map_or(1, |n| n.round() as usize),
+                            connecting_node: node_number(child, "CNODE"),
+                            tag: child.attr("TAG").unwrap_or("").to_string(),
+                        });
+                    }
+                }
+                "ALLOWABLESTRESS" => {
+                    let hot = child
+                        .children_named("CASE")
+                        .find_map(|c| given(c, "HOT_ALLOW"))
+                        .unwrap_or(0.0);
+                    raw.allowables.push(CiiAllowable {
+                        sc: given(child, "COLD_ALLOW").unwrap_or(0.0),
+                        sh: hot,
+                        values: Vec::new(),
+                    });
+                    element.aux.allowable = raw.allowables.len();
+                }
+                "FLANGES" => element.aux.flange = 1,
+                other => {
+                    *raw.sections.entry(other.to_string()).or_default() += 1;
+                }
+            }
+        }
+        previous = Some(element.clone());
+        raw.elements.push(element);
+    }
+
+    if let Some(n) = model.num("NUMELT") {
+        if n.round() as usize != raw.elements.len() {
+            raw.format_warnings.push(ImportWarning::new(
+                "ciiRecordCount",
+                format!(
+                    "ELEMENTS has {} records; NUMELT says {n}",
+                    raw.elements.len()
+                ),
+                None,
+            ));
+        }
+    }
+    if !extended.is_empty() {
+        raw.format_warnings.push(ImportWarning::new(
+            "ciiElementOptions",
+            format!(
+                "Element data outside the structural import: {}",
+                extended
+                    .iter()
+                    .map(|(k, n)| format!("{k} ({n})"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+            None,
+        ));
+    }
+    if !materials.is_empty() {
+        raw.format_warnings.push(ImportWarning::new(
+            "ciiXmlMaterial",
+            format!(
+                "Source materials (the import assigns its default material): {}",
+                materials.keys().cloned().collect::<Vec<_>>().join(", ")
+            ),
+            None,
+        ));
+    }
+    if !restraint_codes_skipped.is_empty() {
+        raw.format_warnings.push(ImportWarning::new(
+            "ciiRestraintSkipped",
+            format!(
+                "XML restraint TYPE codes without a verified mapping skipped: {}",
+                restraint_codes_skipped.join(", ")
+            ),
+            None,
+        ));
+    }
+    raw.format_warnings.extend(warnings);
+    raw.format_warnings.push(ImportWarning::new(
+        "ciiXmlInput",
+        "Read from a CAESAR II XML input export; blank element fields repeat the previous element",
+        None,
+    ));
+    Ok(raw)
+}
+
+/// Import a CAESAR II XML input export into a [`piping_ir::PipingNetwork`].
+pub fn import_caesar_input_xml(text: &str) -> Result<ImportResult, String> {
+    import_cii_raw(parse_caesar_input_xml(text)?)
+}
+
+// ---------------------------------------------------------------------------
+// Output export
+// ---------------------------------------------------------------------------
+
+/// Nodal displacement of one load case, global CAESAR II axes, SI.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarDisplacement {
+    pub translation_m: [f64; 3],
+    pub rotation_rad: [f64; 3],
+}
+
+/// Load on one restraint, global CAESAR II axes, SI, as printed (load on the restraint).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarRestraintLoad {
+    pub node: usize,
+    pub restraint_type: String,
+    pub force_n: [f64; 3],
+    pub moment_nm: [f64; 3],
+}
+
+/// Stresses at the two ends of one element, Pa (`[from, to]`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarElementStress {
+    pub from: usize,
+    pub to: usize,
+    pub axial_pa: [f64; 2],
+    pub bending_pa: [f64; 2],
+    pub torsion_pa: [f64; 2],
+    pub hoop_pa: [f64; 2],
+    pub code_pa: [f64; 2],
+    pub allowable_pa: [f64; 2],
+    pub sif_in: [f64; 2],
+    pub sif_out: [f64; 2],
+}
+
+/// Global-axis forces and moments CAESAR II applies to one element at its two ends, N and
+/// N m (`[from, to]`), from its GLOBAL_FORCE_REPORT.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarElementForce {
+    pub from: usize,
+    pub to: usize,
+    pub force_n: [[f64; 3]; 2],
+    pub moment_nm: [[f64; 3]; 2],
+}
+
+/// One load case of a CAESAR II output export.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarCase {
+    /// Full label, e.g. `CASE 3 (OPE) W+T1+P1+H`.
+    pub label: String,
+    pub number: Option<u32>,
+    /// Stress type in parentheses: OPE, SUS, EXP, OCC, HYD...
+    pub kind: String,
+    /// Load components (`W+T1+P1+H`) or combination (`L5=L3-L4`).
+    pub definition: String,
+    pub displacements: BTreeMap<usize, CaesarDisplacement>,
+    pub restraints: Vec<CaesarRestraintLoad>,
+    pub stresses: Vec<CaesarElementStress>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub forces: Vec<CaesarElementForce>,
+}
+
+/// Spring hanger selected by CAESAR II's hanger design.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarHanger {
+    pub node: usize,
+    pub count: usize,
+    pub rate_n_m: f64,
+    pub hot_load_n: f64,
+    pub installed_load_n: f64,
+    pub vertical_movement_m: f64,
+}
+
+/// Results of a CAESAR II XML output export.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CaesarOutput {
+    pub cases: Vec<CaesarCase>,
+    pub hangers: Vec<CaesarHanger>,
+    /// Load-case labels whose reports appeared more than once (only the first is kept).
+    pub repeated_cases: Vec<String>,
+}
+
+// Exact SI value of one CAESAR II internal (English) unit.
+const SI_IN: f64 = 0.0254;
+const SI_LBF: f64 = 4.448_221_615_260_5;
+const SI_IN_LBF: f64 = SI_IN * SI_LBF;
+const SI_PSI: f64 = SI_LBF / (SI_IN * SI_IN);
+
+/// SI factor of a printed value: `value / cnvcon` is the English value, times `si_english`.
+/// CNVCON is printed rounded (e.g. 4.448 for N per lbf), so a factor within 0.1% of a
+/// power of ten is the exact metric unit it stands for.
+fn si_factor(cnvcon: f64, si_english: f64) -> f64 {
+    let factor = si_english / cnvcon;
+    let decade = 10f64.powf(factor.log10().round());
+    if ((factor / decade) - 1.0).abs() < 1e-3 {
+        decade
+    } else {
+        factor
+    }
+}
+
+fn cnvcon(el: &XmlElement, key: &str) -> Result<f64, String> {
+    el.num(key)
+        .filter(|&c| c > 0.0)
+        .ok_or_else(|| format!("CAESAR II XML output: <{}> lacks a positive {key}", el.name))
+}
+
+fn parse_case_label(label: &str) -> (Option<u32>, String, String) {
+    let number = label
+        .strip_prefix("CASE ")
+        .and_then(|rest| rest.split_whitespace().next())
+        .and_then(|n| n.parse().ok());
+    let (kind, definition) = match (label.find('('), label.find(')')) {
+        (Some(a), Some(b)) if b > a => (
+            label[a + 1..b].trim().to_string(),
+            label[b + 1..].trim().to_string(),
+        ),
+        _ => (String::new(), label.to_string()),
+    };
+    (number, kind, definition)
+}
+
+fn pair(el: &XmlElement, child: &str, factor: f64) -> [f64; 2] {
+    el.child(child).map_or([0.0; 2], |c| {
+        [
+            c.num("FROM").unwrap_or(0.0) * factor,
+            c.num("TO").unwrap_or(0.0) * factor,
+        ]
+    })
+}
+
+/// Parse a CAESAR II XML output export (displacements, restraint loads, element stresses
+/// per load case and the hanger table), converted to SI.
+pub fn parse_caesar_output_xml(text: &str) -> Result<CaesarOutput, String> {
+    let root = parse_xml(text)?;
+    if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Output") {
+        return Err("Not a CAESAR II XML output export".into());
+    }
+    let model = root
+        .child("PIPINGMODEL")
+        .ok_or("CAESAR II XML output has no PIPINGMODEL")?;
+    let mut out = CaesarOutput::default();
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut case_index = |label: &str, out: &mut CaesarOutput| -> usize {
+        *seen.entry(label.to_string()).or_insert_with(|| {
+            let (number, kind, definition) = parse_case_label(label);
+            out.cases.push(CaesarCase {
+                label: label.to_string(),
+                number,
+                kind,
+                definition,
+                displacements: BTreeMap::new(),
+                restraints: Vec::new(),
+                stresses: Vec::new(),
+                forces: Vec::new(),
+            });
+            out.cases.len() - 1
+        })
+    };
+    let mut filled: Vec<(String, String)> = Vec::new();
+    for report in &model.children {
+        let Some(label) = report.attr("LOADCASE") else {
+            if report.name == "HANGER_REPORT" {
+                for h in report.children_named("HANGER") {
+                    let load = si_factor(cnvcon(h, "LOAD_CNVCON")?, SI_LBF);
+                    let length = si_factor(cnvcon(h, "MOVEMENT_CNVCON")?, SI_IN);
+                    let rate = si_factor(cnvcon(h, "SPRING_CNVCON")?, SI_LBF / SI_IN);
+                    out.hangers.push(CaesarHanger {
+                        node: node_number(h, "NODE"),
+                        count: h
+                            .num("NUMREQUIRED")
+                            .map_or(1, |n| n.round().max(1.0) as usize),
+                        rate_n_m: h.num("SPRING_RATE").unwrap_or(0.0) * rate,
+                        hot_load_n: h.num("HOT_LOAD").unwrap_or(0.0) * load,
+                        installed_load_n: h.num("TH_INSTALL_LOAD").unwrap_or(0.0) * load,
+                        vertical_movement_m: h.num("VERT_MOVEMENT").unwrap_or(0.0) * length,
+                    });
+                }
+            }
+            continue;
+        };
+        let label = label.trim().to_string();
+        let key = (label.clone(), report.name.clone());
+        if filled.contains(&key) {
+            if !out.repeated_cases.contains(&label) {
+                out.repeated_cases.push(label);
+            }
+            continue;
+        }
+        let index = case_index(&label, &mut out);
+        let case = &mut out.cases[index];
+        match report.name.as_str() {
+            "DISPLACEMENT_REPORT" => {
+                for node in report.children_named("NODE") {
+                    let id = node_number(node, "NUMBER");
+                    let (Some(t), Some(r)) = (node.child("TRANSLATIONS"), node.child("ROTATIONS"))
+                    else {
+                        continue;
+                    };
+                    let length = si_factor(cnvcon(t, "CNVCON")?, SI_IN);
+                    let degrees = r
+                        .attr("UNITS")
+                        .is_none_or(|u| u.trim().trim_end_matches('.') == "deg");
+                    let angle = if degrees { 1f64.to_radians() } else { 1.0 };
+                    case.displacements.insert(
+                        id,
+                        CaesarDisplacement {
+                            translation_m: ["DX", "DY", "DZ"]
+                                .map(|k| t.num(k).unwrap_or(0.0) * length),
+                            rotation_rad: ["RX", "RY", "RZ"]
+                                .map(|k| r.num(k).unwrap_or(0.0) * angle),
+                        },
+                    );
+                }
+            }
+            "RESTRAINT_REPORT" => {
+                for r in report.children_named("RESTRAINT") {
+                    let (Some(f), Some(m)) = (r.child("FORCES"), r.child("MOMENTS")) else {
+                        continue;
+                    };
+                    let force = si_factor(cnvcon(f, "CNVCON")?, SI_LBF);
+                    let moment = si_factor(cnvcon(m, "CNVCON")?, SI_IN_LBF);
+                    case.restraints.push(CaesarRestraintLoad {
+                        node: node_number(r, "NODE"),
+                        restraint_type: r.attr("TYPE").unwrap_or("").trim().to_string(),
+                        force_n: ["FX", "FY", "FZ"].map(|k| f.num(k).unwrap_or(0.0) * force),
+                        moment_nm: ["MX", "MY", "MZ"].map(|k| m.num(k).unwrap_or(0.0) * moment),
+                    });
+                }
+            }
+            "STRESS_REPORT" => {
+                for e in report.children_named("ELEMENT") {
+                    let stress = si_factor(cnvcon(e, "STRESS_CNVCON")?, SI_PSI);
+                    case.stresses.push(CaesarElementStress {
+                        from: node_number(e, "FROM_NODE"),
+                        to: node_number(e, "TO_NODE"),
+                        axial_pa: pair(e, "AXIAL_STRESS", stress),
+                        bending_pa: pair(e, "BENDING_STRESS", stress),
+                        torsion_pa: pair(e, "TORSION_STRESS", stress),
+                        hoop_pa: pair(e, "HOOP_STRESS", stress),
+                        code_pa: pair(e, "CODE_STRESS", stress),
+                        allowable_pa: pair(e, "ALLOWABLE_STRESS", stress),
+                        sif_in: pair(e, "SIF_IN_PLANE", 1.0),
+                        sif_out: pair(e, "SIF_OUT_PLANE", 1.0),
+                    });
+                }
+            }
+            "GLOBAL_FORCE_REPORT" => {
+                for e in report.children_named("ELEMENT") {
+                    let (Some(f), Some(m), Some(u)) =
+                        (e.child("FORCES"), e.child("MOMENTS"), e.child("UNITS"))
+                    else {
+                        continue;
+                    };
+                    let force = si_factor(cnvcon(u, "FORCE_CNVCON")?, SI_LBF);
+                    let moment = si_factor(cnvcon(u, "MOMENT_CNVCON")?, SI_IN_LBF);
+                    let ends = |el: &XmlElement, keys: [&str; 3], factor: f64| {
+                        ["FROM", "TO"].map(|end| {
+                            el.child(end).map_or([0.0; 3], |c| {
+                                keys.map(|k| c.num(k).unwrap_or(0.0) * factor)
+                            })
+                        })
+                    };
+                    case.forces.push(CaesarElementForce {
+                        from: node_number(e, "FROM_NODE"),
+                        to: node_number(e, "TO_NODE"),
+                        force_n: ends(f, ["FX", "FY", "FZ"], force),
+                        moment_nm: ends(m, ["MX", "MY", "MZ"], moment),
+                    });
+                }
+            }
+            _ => continue,
+        }
+        filled.push(key);
+    }
+    if out.cases.is_empty() {
+        return Err("CAESAR II XML output contains no load-case reports".into());
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn xml_reader_handles_prolog_junk_entities_and_nesting() {
+        let text = "This XML file does not appear to have any style information.\n\
+            <?xml version=\"1.0\"?>\n<!-- c --><A x=\"1 &amp; 2\" y='&#65;'>\
+            <B/><C z=\"&lt;\">text</C></A>\n";
+        let root = parse_xml(text).unwrap();
+        assert_eq!(root.name, "A");
+        assert_eq!(root.attr("x"), Some("1 & 2"));
+        assert_eq!(root.attr("y"), Some("A"));
+        assert_eq!(root.children.len(), 2);
+        assert_eq!(root.child("C").unwrap().attr("z"), Some("<"));
+        assert!(parse_xml("<A><B></A>").is_err());
+        assert!(parse_xml("<A></A><B/>").is_err());
+        assert!(parse_xml("<A x=1/>").is_err());
+        let deep = "<A>".repeat(MAX_DEPTH + 1) + &"</A>".repeat(MAX_DEPTH + 1);
+        assert!(parse_xml(&deep).is_err());
+    }
+
+    const UNITS_METRIC: &str = r#"<UNITS>
+<LENGTH LABEL="mm." FACTOR="25.400000"/><FORCE LABEL="N." FACTOR="4.448222"/>
+<MASS-DYNAMICS LABEL="Kg." FACTOR="0.453592"/><MOMENT-INPUT LABEL="N.m." FACTOR="0.112985"/>
+<MOMENT-OUTPUT LABEL="N.m." FACTOR="0.112985"/><STRESS LABEL="KPa" FACTOR="6.894757"/>
+<TEMP LABEL="C" FACTOR="0.555556"/><PRESSURE LABEL="KPa" FACTOR="6.894757"/>
+<EMOD LABEL="KPa" FACTOR="6.894757"/><PDENS LABEL="kg. / cu.cm." FACTOR="0.027680"/>
+<IDENS LABEL="kg. / cu.cm." FACTOR="0.027680"/><FDENS LABEL="kg. / cu.cm." FACTOR="0.027680"/>
+<TRANS_STIFF LABEL="N. / cm." FACTOR="1.751269"/><ROTL_STIFF LABEL="N.m. / deg" FACTOR="0.112985"/>
+<UNIF_LOAD LABEL="N. / cm." FACTOR="1.751269"/><G_LOAD LABEL="g's" FACTOR="1.000000"/>
+<WIND_LOAD LABEL="KPa" FACTOR="6.894757"/><ELEVATION LABEL="m." FACTOR="0.025400"/>
+<COMPOUND_LENGTH LABEL="mm." FACTOR="25.400000"/><DIAMETER LABEL="mm." FACTOR="25.400000"/>
+<THICKNESS LABEL="mm." FACTOR="25.400000"/></UNITS>"#;
+
+    fn restraint(num: usize, node: &str, ty: &str, cos: [&str; 3]) -> String {
+        format!(
+            r#"<RESTRAINT NUM="{num}" NODE="{node}" TYPE="{ty}" STIFFNESS="-1.010100" GAP="-1.010100" FRIC_COEF="0.300000" CNODE="-1.010100" XCOSINE="{}" YCOSINE="{}" ZCOSINE="{}" TAG="" GUID=""/>"#,
+            cos[0], cos[1], cos[2]
+        )
+    }
+
+    /// Two 10" elements around a long-radius bend: anchor at 10, +Y with friction at 30, a
+    /// flange pair rigid, carried-forward data and a force at 30.
+    fn input_xml() -> String {
+        let blank_rest: String = (2..=6)
+            .map(|n| restraint(n, "-1.010100", "-1.010100", ["-1.010100"; 3]))
+            .collect();
+        let element = |from: &str,
+                       to: &str,
+                       dx: &str,
+                       dy: &str,
+                       od: &str,
+                       t1: &str,
+                       p1: &str,
+                       inner: &str| {
+            format!(
+                r#"<PIPINGELEMENT FROM_NODE="{from}" TO_NODE="{to}" DELTA_X="{dx}" DELTA_Y="{dy}" DELTA_Z="-1.010100" DIAMETER="{od}" WALL_THICK="{w}" INSUL_THICK="-1.010100" CORR_ALLOW="-1.010100" TEMP_EXP_C1="{t1}" TEMP_EXP_C2="-1.010100" TEMP_EXP_C3="-1.010100" TEMP_EXP_C4="-1.010100" TEMP_EXP_C5="-1.010100" TEMP_EXP_C6="-1.010100" TEMP_EXP_C7="-1.010100" TEMP_EXP_C8="-1.010100" TEMP_EXP_C9="-1.010100" PRESSURE1="{p1}" PRESSURE2="-1.010100" PRESSURE3="-1.010100" PRESSURE4="-1.010100" PRESSURE5="-1.010100" PRESSURE6="-1.010100" PRESSURE7="-1.010100" PRESSURE8="-1.010100" PRESSURE9="-1.010100" MODULUS="{e}" POISSONS="{nu}" PIPE_DENSITY="{rho}" INSUL_DENSITY="-1.010100" FLUID_DENSITY="{fl}" MATERIAL_NAME="A106 Grade B" NAME="">{inner}</PIPINGELEMENT>"#,
+                w = if od == "-1.010100" {
+                    "-1.010100"
+                } else {
+                    "9.271000"
+                },
+                e = if od == "-1.010100" {
+                    "-1.010100"
+                } else {
+                    "203395328.000000"
+                },
+                nu = if od == "-1.010100" {
+                    "-1.010100"
+                } else {
+                    "0.292000"
+                },
+                rho = if od == "-1.010100" {
+                    "-1.010100"
+                } else {
+                    "0.007833"
+                },
+                fl = if od == "-1.010100" {
+                    "-1.010100"
+                } else {
+                    "0.001000"
+                },
+            )
+        };
+        let first = element(
+            "10.000000",
+            "20.000000",
+            "3000.000000",
+            "-1.010100",
+            "273.049988",
+            "150.000000",
+            "1000.000000",
+            &(restraint(1, "10.000000", "0.000000", ["0.000000"; 3])
+                + &blank_rest
+                + r#"<BEND RADIUS="381.000000" TYPE="-1.010100" ANGLE1="45.000000" NODE1="19.000000" ANGLE2="0.000000" NODE2="18.000000" ANGLE3="-1.010100" NODE3="-1.010100" NUM_MITER="-1.010100" FITTINGTHICKNESS="-1.010100" KFACTOR="-1.010100"/>"#),
+        );
+        let second = element(
+            "20.000000",
+            "30.000000",
+            "-1.010100",
+            "-2000.000000",
+            "-1.010100",
+            "-1.010100",
+            "-1.010100",
+            &(restraint(
+                1,
+                "30.000000",
+                "17.000000",
+                ["0.000000", "1.000000", "0.000000"],
+            ) + &restraint(
+                2,
+                "30.000000",
+                "1.000000",
+                ["1.000000", "0.000000", "0.000000"],
+            ) + &(3..=6)
+                .map(|n| restraint(n, "-1.010100", "-1.010100", ["-1.010100"; 3]))
+                .collect::<String>()
+                + r#"<RIGID WEIGHT="500.000000" TYPE="Flange Pair"/><FORCESMOMENTS FORCMNT_NUM="1" NODE_NUM="30.000000"><VECTOR NUMBER="1" FX="-1.010100" FY="-4000.000000" FZ="-1.010100" MX="-1.010100" MY="-1.010100" MZ="-1.010100"/></FORCESMOMENTS><FORCESMOMENTS FORCMNT_NUM="2" NODE_NUM="-1.010100"/>"#),
+        );
+        format!(
+            r#"<CAESARII xmlns="COADE" VERSION="14.00" XML_TYPE="Input">
+<PIPINGMODEL xmlns="" JOBNAME="TEST" NUMELT="2" NORTH_Z="-1" NORTH_Y="0" NORTH_X="0">
+{first}
+{second}
+{UNITS_METRIC}
+</PIPINGMODEL>
+</CAESARII>"#
+        )
+    }
+
+    #[test]
+    fn input_export_maps_onto_neutral_file_records() {
+        let raw = parse_caesar_input_xml(&input_xml()).unwrap();
+        assert_eq!(raw.elements.len(), 2);
+        let (a, b) = (&raw.elements[0], &raw.elements[1]);
+        assert_eq!((a.from, a.to, b.from, b.to), (10, 20, 20, 30));
+        assert_eq!(a.delta, [3000.0, 0.0, 0.0]);
+        assert_eq!(b.delta, [0.0, -2000.0, 0.0]);
+        // Carried forward from the first element.
+        assert_eq!(b.od, a.od);
+        assert_eq!(b.wall, 9.271);
+        assert_eq!(b.temperatures[0], 150.0);
+        assert_eq!(b.temperatures[1], 0.0);
+        assert_eq!(b.pressures[0], 1000.0);
+        assert_eq!(b.modulus, a.modulus);
+        assert_eq!(b.fluid_density, 0.001);
+        assert_eq!(a.insulation_density, 0.0);
+        // Auxiliary pointers and records.
+        assert_eq!((a.aux.restraint, a.aux.bend, a.aux.rigid), (1, 1, 0));
+        assert_eq!((b.aux.restraint, b.aux.rigid, b.aux.force), (2, 1, 1));
+        assert_eq!(raw.restraints[0].len(), 1);
+        assert_eq!(raw.restraints[0][0].restraint_type, 1);
+        let codes: Vec<_> = raw.restraints[1].iter().map(|r| r.restraint_type).collect();
+        assert_eq!(codes, [14, 2]);
+        assert_eq!(raw.restraints[1][0].friction, 0.3);
+        assert_eq!(raw.bends[0].nodes.len(), 2);
+        assert_eq!(raw.rigids[0].rigid_type, 3.0);
+        assert_eq!(raw.forces.len(), 2);
+        assert_eq!(raw.forces[0].node, 30);
+        assert_eq!(raw.forces[0].vectors[0], [0.0, -4000.0, 0.0, 0.0, 0.0, 0.0]);
+        let units = raw.units.unwrap();
+        assert!((units[7] + 160.0 / 9.0).abs() < 1e-12);
+        assert_eq!(units[21], 25.4);
+    }
+
+    #[test]
+    fn input_export_imports_like_a_neutral_file() {
+        let result = import_caesar_input_xml(&input_xml()).unwrap();
+        let net = &result.network;
+        assert_eq!(net.conditions.len(), 1);
+        assert!((net.conditions[0].temperature_c - 150.0).abs() < 1e-9);
+        assert!((net.conditions[0].pressure_pa - 1.0e6).abs() < 1e-3);
+        let anchor = net.nodes.iter().find(|n| n.id == 10).unwrap();
+        assert_eq!(anchor.support, piping_ir::SupportKind::Anchor);
+        // Y up in CAESAR -> Z up: 20 -> 30 runs down.
+        let p = |id| net.nodes.iter().find(|n| n.id == id).unwrap().position;
+        assert!((p(30)[2] - p(20)[2] + 2.0).abs() < 1e-9);
+        assert!((p(20)[0] - p(10)[0] - 3.0).abs() < 1e-9);
+        let section = &net.stress_data.sections[&1];
+        assert!((section.od_m - 0.27305).abs() < 1e-6);
+        assert!((section.fluid_density_kg_m3 - 1000.0).abs() < 1.0);
+        let load = net.stress_data.cases["OPE1"].loads[&30];
+        assert!((load[2] + 4.0).abs() < 1e-9, "{load:?}");
+        assert!(result.warnings.iter().any(|w| w.code == "ciiXmlInput"));
+    }
+
+    /// A guide whose direction cosines name one horizontal axis restrains only that axis on a
+    /// vertical pipe, and a rest at the same node keeps its vertical support (as a bilateral
+    /// restraint, with a warning). A k-factor entered on a bend is carried to its section.
+    #[test]
+    fn vertical_guide_direction_rest_and_bend_k_factor() {
+        let x_stop = r#"TYPE="1.000000" STIFFNESS="-1.010100" GAP="-1.010100" FRIC_COEF="0.300000" CNODE="-1.010100" XCOSINE="1.000000""#;
+        assert!(input_xml().contains(x_stop));
+        let guide_x = input_xml()
+            .replace(
+                x_stop,
+                &x_stop.replace(r#"TYPE="1.000000""#, r#"TYPE="7.000000""#),
+            )
+            .replace(r#"KFACTOR="-1.010100""#, r#"KFACTOR="2.500000""#);
+        let result = import_caesar_input_xml(&guide_x).unwrap();
+        let support = |net: &piping_ir::PipingNetwork| {
+            net.nodes
+                .iter()
+                .find(|n| n.id == 30)
+                .unwrap()
+                .support
+                .clone()
+        };
+        let rigid = 1.0e9;
+        assert_eq!(
+            support(&result.network),
+            piping_ir::SupportKind::Flexible {
+                k_trans_kn_m: [rigid, 0.0, rigid],
+                k_rot_knm_rad: [0.0; 3]
+            }
+        );
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.code == "ciiGuideDirection"));
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.code == "ciiSupportApproximation"));
+        let ks: Vec<_> = result
+            .network
+            .stress_data
+            .sections
+            .values()
+            .filter_map(|s| s.bend_flexibility_factor)
+            .collect();
+        assert!(!ks.is_empty() && ks.iter().all(|&k| k == 2.5), "{ks:?}");
+        assert!(!result
+            .warnings
+            .iter()
+            .any(|w| w.message.contains("override data")));
+
+        // Without direction cosines the guide holds both horizontal axes; the rest still stays.
+        let guide = guide_x.replace(
+            r#"TYPE="7.000000" STIFFNESS="-1.010100" GAP="-1.010100" FRIC_COEF="0.300000" CNODE="-1.010100" XCOSINE="1.000000""#,
+            r#"TYPE="7.000000" STIFFNESS="-1.010100" GAP="-1.010100" FRIC_COEF="0.300000" CNODE="-1.010100" XCOSINE="0.000000""#,
+        );
+        let result = import_caesar_input_xml(&guide).unwrap();
+        assert_eq!(
+            support(&result.network),
+            piping_ir::SupportKind::Flexible {
+                k_trans_kn_m: [rigid; 3],
+                k_rot_knm_rad: [0.0; 3]
+            }
+        );
+        assert!(!result
+            .warnings
+            .iter()
+            .any(|w| w.code == "ciiGuideDirection"));
+    }
+
+    #[test]
+    fn output_export_converts_to_si_and_skips_repeated_reports() {
+        let report = r#"<DISPLACEMENT_REPORT NUM_NODES="1" LOADCASE="CASE 4 (SUS) W+P1">
+<NODE NUMBER="20"><TRANSLATIONS DX="1.0" DY="-2.5" DZ="0.0" UNITS="mm." CNVCON="25.400000"/>
+<ROTATIONS RX="0.5" RY="0.0" RZ="0.0" UNITS="deg."/></NODE></DISPLACEMENT_REPORT>
+<RESTRAINT_REPORT NUM_RESTRAINTS="1" LOADCASE="CASE 4 (SUS) W+P1">
+<RESTRAINT NODE="10" TYPE="Rigid ANC" TAG="" GUID="">
+<FORCES FX="100.0" FY="-200.0" FZ="0.0" RESULTANT="1" UNITS="N." CNVCON="4.448000"/>
+<MOMENTS MX="10.0" MY="0.0" MZ="0.0" RESULTANT="1" UNITS="N.m." CNVCON="0.112980"/>
+</RESTRAINT></RESTRAINT_REPORT>
+<STRESS_REPORT NUM_ELEMENTS="1" LOADCASE="CASE 4 (SUS) W+P1" CODE="B31.3">
+<ELEMENT NAME="" FROM_NODE="10" TO_NODE="20" STRESS_UNITS=" MPa" STRESS_CNVCON="0.006895">
+<CODE_STRESS FROM="50.0" TO="40.0"/><ALLOWABLE_STRESS FROM="137.9" TO="137.9"/>
+<SIF_IN_PLANE FROM="1.0" TO="2.5"/><SIF_OUT_PLANE FROM="1.0" TO="2.1"/></ELEMENT>
+</STRESS_REPORT>"#;
+        let text = format!(
+            r#"<CAESARII VERSION="14" XML_TYPE="Output"><PIPINGMODEL JOBNAME="T">{report}{report}
+<HANGER_REPORT NUM_HANGERS="1"><HANGER NODE="20" NUMREQUIRED="1" VERT_MOVEMENT="-40.0" HOT_LOAD="7000.0" TH_INSTALL_LOAD="6000.0" SPRING_RATE="250.0" LOAD_CNVCON="4.448000" MOVEMENT_CNVCON="25.400000" SPRING_CNVCON="1.751200"/></HANGER_REPORT>
+</PIPINGMODEL></CAESARII>"#
+        );
+        let out = parse_caesar_output_xml(&text).unwrap();
+        assert_eq!(out.cases.len(), 1);
+        assert_eq!(out.repeated_cases, ["CASE 4 (SUS) W+P1"]);
+        let case = &out.cases[0];
+        assert_eq!(
+            (case.number, case.kind.as_str(), case.definition.as_str()),
+            (Some(4), "SUS", "W+P1")
+        );
+        let d = case.displacements[&20];
+        assert!((d.translation_m[1] + 0.0025).abs() < 1e-15);
+        assert!((d.rotation_rad[0] - 0.5f64.to_radians()).abs() < 1e-15);
+        assert_eq!(case.restraints[0].force_n, [100.0, -200.0, 0.0]);
+        assert_eq!(case.restraints[0].moment_nm, [10.0, 0.0, 0.0]);
+        let s = &case.stresses[0];
+        assert!((s.code_pa[0] - 50.0e6).abs() < 1e-6);
+        assert_eq!(s.sif_in, [1.0, 2.5]);
+        let h = &out.hangers[0];
+        assert!((h.rate_n_m - 25_000.0).abs() < 1e-9);
+        assert!((h.installed_load_n - 6000.0).abs() < 1e-9);
+        assert!((h.vertical_movement_m + 0.040).abs() < 1e-15);
+    }
+
+    /// A blank SIF of type 11 is a threaded joint (ASME B31J-2017 Table 1-1 item 5.1); the
+    /// `+Y` rest (XML type 17) at 30 acts one way, up after the Z-up conversion.
+    #[test]
+    fn threaded_joint_and_one_way_rest_import() {
+        let sif = r#"<SIF SIF_NUM="1" NODE="20.000000" TYPE="11.000000" SIF_IN="-1.010100" SIF_OUT="-1.010100"/><SIF SIF_NUM="2" NODE="-1.010100" TYPE="-1.010100"/>"#;
+        let text = input_xml().replacen("<BEND ", &format!("{sif}<BEND "), 1);
+        let result = import_caesar_input_xml(&text).unwrap();
+        let data = &result.network.stress_data;
+        assert_eq!(data.joints.get(&20), Some(&piping_ir::PipeJoint::Threaded), "{:?}", data.joints);
+        assert_eq!(data.one_way_dofs.get(&30), Some(&[0, 0, 1]), "{:?}", data.one_way_dofs);
+    }
+
+    /// A straight element shorter than 1 % of its diameter has its ends joined, and a bend
+    /// whose far tangent falls 0.3 mm short of the next node ends at that node: no sub-mm
+    /// beam reaches the stress model.
+    #[test]
+    fn negligible_elements_and_tangent_leftovers_are_absorbed() {
+        let mut raw = parse_caesar_input_xml(&input_xml()).unwrap();
+        // 90° bend of R = 381 mm at 20: its far tangent is 381 mm down the next element.
+        raw.elements[1].delta = [0.0, -381.3, 0.0];
+        raw.elements[1].aux.rigid = 0;
+        let mut stub = raw.elements[1].clone();
+        stub.aux = Default::default();
+        stub.from = 30;
+        stub.to = 35;
+        stub.delta = [0.0, -0.5, 0.0];
+        let mut tail = stub.clone();
+        tail.from = 35;
+        tail.to = 40;
+        tail.delta = [0.0, -1000.0, 0.0];
+        raw.elements.extend([stub, tail]);
+        let result = crate::cii::import_cii_raw(raw).unwrap();
+        let net = &result.network;
+        assert!(!net.nodes.iter().any(|n| n.id == 35));
+        assert!(net.nodes.iter().any(|n| n.id == 40));
+        assert!(result.warnings.iter().any(|w| w.code == "ciiShortElement"));
+        let at = |id| net.nodes.iter().find(|n| n.id == id).unwrap().position;
+        for e in &net.edges {
+            let (a, b) = (at(e.from), at(e.to));
+            let length = ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
+            assert!(length > 1e-3, "edge {}-{}: {length} m", e.from, e.to);
+        }
+        assert!(net.stress_data.sections.values().any(|s| s.bend_arc.is_some()));
+    }
+
+    #[test]
+    fn output_export_reads_element_global_forces() {
+        let text = r#"<CAESARII VERSION="14" XML_TYPE="Output"><PIPINGMODEL JOBNAME="T">
+<GLOBAL_FORCE_REPORT NUM_ELEMENTS="1" LOADCASE="CASE 8 (EXP) L8=L3-L5">
+<ELEMENT NAME="" FROM_NODE="5" TO_NODE="10"><FORCES><FROM FX="0.0" FY="14435.26" FZ="0.0"/>
+<TO FX="0.0" FY="-13170.9" FZ="0.0"/></FORCES><MOMENTS><FROM MX="61006.79" MY="0.0" MZ="-18242.25"/>
+<TO MX="-54856.66" MY="0.0" MZ="18242.25"/></MOMENTS>
+<UNITS FORCE=" N." MOMENT=" N.m. " FORCE_CNVCON="4.448000" MOMENT_CNVCON="0.112980"/></ELEMENT>
+</GLOBAL_FORCE_REPORT></PIPINGMODEL></CAESARII>"#;
+        let out = parse_caesar_output_xml(text).unwrap();
+        let f = &out.cases[0].forces[0];
+        assert_eq!((f.from, f.to), (5, 10));
+        assert_eq!(f.force_n[0], [0.0, 14435.26, 0.0]);
+        assert_eq!(f.moment_nm[1], [-54856.66, 0.0, 18242.25]);
+    }
+
+    #[test]
+    fn english_cnvcon_is_not_snapped() {
+        assert_eq!(si_factor(1.0, SI_IN), SI_IN);
+        assert_eq!(si_factor(25.4, SI_IN), 1e-3);
+        assert_eq!(si_factor(0.006895, SI_PSI), 1e6);
+        assert_eq!(si_factor(4.448, SI_LBF), 1.0);
+    }
+}

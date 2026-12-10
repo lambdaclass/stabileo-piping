@@ -461,9 +461,10 @@ fn cii_solver_uses_rigid_weight_and_case_specific_movements() {
             .ope_force_kn[0]
     };
     let base_material = &net.materials[&net.edges[0].material];
+    // The rigid keeps the 4.25" bore with a wall ten times the pipe's (CAESAR II's rigid).
     let stiff_section = piping_ir::PipeDimensions::from_od_wall(
         100,
-        4.5 * 0.0254,
+        (4.5 - 2.0 * 0.125 + 20.0 * 0.125) * 0.0254,
         0.125 * 0.0254 * 10.0,
         base_material.density_kg_m3,
     )

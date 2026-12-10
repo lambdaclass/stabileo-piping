@@ -121,6 +121,9 @@ pub(crate) struct CompiledModel {
     /// as a nodal load in both `sus_input` and `ope_input`, so it is missing from the engine's
     /// reactions and must be added to the reported vertical support force at that node.
     pub spring_preloads: BTreeMap<NodeId, f64>,
+    /// The operating state was solved without the spring preset
+    /// ([`piping_ir::StressCase::without_hanger_preset`]).
+    pub ope_without_preset: bool,
     /// Solver nodes standing in for each bend corner, which is trimmed out of the frame model:
     /// `(corner, [near tangent point, arc midpoint, far tangent point])`. The near tangent point
     /// lies on the edge that carries `bend_radius_m` (the one entering the corner).
@@ -139,6 +142,8 @@ struct EdgeResolved<'a> {
     bend_radius_m: Option<f64>,
     /// Flanged ends declared by an imported section (`None`: not declared, detect).
     bend_flanged_ends: Option<u8>,
+    /// Bend flexibility factor entered on an imported section, replacing the B31J one.
+    bend_flexibility_factor: Option<f64>,
     is_pipe: bool,
     is_rigid: bool,
     imported_rigid: bool,
@@ -215,6 +220,7 @@ pub(crate) fn compile_network(
     let mut solver_sections: HashMap<String, SolverSection3D> = HashMap::new();
 
     let stress_case = net.stress_data.cases.get(&cond.id);
+    let ope_without_preset = stress_case.is_some_and(|c| c.without_hanger_preset);
     let condition_pressures = opts.edge_pressures_pa_by_condition.get(&cond.id);
     let condition_temperatures = opts.edge_temperatures_c_by_condition.get(&cond.id);
     let mut resolved_edges: Vec<EdgeResolved<'_>> = Vec::with_capacity(net.edges.len());
@@ -295,11 +301,15 @@ pub(crate) fn compile_network(
             )
         })?;
         let imported_rigid = section.is_some_and(|section| section.rigid_mass_kg.is_some());
-        // CAESAR II makes rigid elements stiffer by using ten times the input wall.
-        // Cap at a solid section. Keep the original dimensions for weight and fluid.
+        // CAESAR II makes a rigid element ten times the input wall thick, keeping the bore:
+        // the section grows outward to OD + 18·t. Its printed rotations and moments on a
+        // rigid fix the section (see `imported_rigid_keeps_bore_with_ten_times_wall`); a wall
+        // capped at the solid section of the same OD is only 2–3 times the pipe and lets
+        // the "rigid" bend. Keep the original dimensions for weight and fluid.
         let stiffness_dims = if imported_rigid && opts.rigidize_valves_and_pumps {
-            let wall = (10.0 * dims.wall_m).min(0.5 * dims.od_m * (1.0 - f64::EPSILON));
-            PipeDimensions::from_od_wall(dn, dims.od_m, wall, mat.density_kg_m3).unwrap_or(dims)
+            let wall = 10.0 * dims.wall_m;
+            PipeDimensions::from_od_wall(dn, dims.id_m + 2.0 * wall, wall, mat.density_kg_m3)
+                .unwrap_or(dims)
         } else {
             dims
         };
@@ -403,6 +413,7 @@ pub(crate) fn compile_network(
             thermal_strain,
             bend_radius_m,
             bend_flanged_ends: section.map(|section| section.bend_flanged_ends),
+            bend_flexibility_factor: section.and_then(|section| section.bend_flexibility_factor),
             is_pipe,
             is_rigid,
             imported_rigid,
@@ -614,6 +625,8 @@ pub(crate) fn compile_network(
             flanged_ends,
         )
         .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
+        let k_flex = opts.bend_flexibility(k_flex, Some(deflection));
+        let k_flex = entered_bend_k(re_in, k_flex, corner_id, &mut warnings);
         if flanged_ends > 0 {
             let source = match declared {
                 Some((_, how)) => how.to_string(),
@@ -830,6 +843,8 @@ pub(crate) fn compile_network(
             .and_then(|s| s.bend_arc)
             .map(|arc| {
                 let (k_flex, i_in, i_out) = resolved_bend_factors(re, arc.radius_m);
+                let k_flex = opts.bend_flexibility(k_flex, arc.angle_rad);
+                let k_flex = entered_bend_k(re, k_flex, re.edge.from, &mut warnings);
                 edge_bend_factors[idx] = (k_flex, i_in, i_out);
                 edge_sif_source[idx] = SifSource::Bend {
                     flanged_ends: re.bend_flanged_ends.unwrap_or(0).min(2),
@@ -967,6 +982,46 @@ pub(crate) fn compile_network(
         }
     }
 
+    // Pipe joints declared at nodes (ASME B31J-2017 Table 1-1 items 4.7, 4.8 and 5.1): the
+    // joint's SIF on every pipe end meeting there. A rigid element carries no stress check.
+    if !net.stress_data.joints.is_empty() {
+        let leg_ends: HashMap<usize, (usize, usize, bool)> = pipe_legs
+            .iter()
+            .map(|l| (l.id, (l.node_i, l.node_j, l.rigid)))
+            .collect();
+        for em in &mut compiled_elements {
+            let Some(&(ni, nj, rigid)) = leg_ends.get(&em.solver_element_id) else {
+                continue;
+            };
+            if rigid {
+                continue;
+            }
+            for (node, start) in [(ni, true), (nj, false)] {
+                let Some(&joint) = net.stress_data.joints.get(&node) else {
+                    continue;
+                };
+                let i = crate::flanges::pipe_joint_sif(joint);
+                let (i_in, i_out, i_t) = if start {
+                    (&mut em.i_in_start, &mut em.i_out_start, &mut em.i_t_start)
+                } else {
+                    (&mut em.i_in_end, &mut em.i_out_end, &mut em.i_t_end)
+                };
+                *i_in = i_in.max(i);
+                *i_out = i_out.max(i);
+                *i_t = i_t.max(i);
+                em.i_in = em.i_in_start.max(em.i_in_end);
+                em.i_out = em.i_out_start.max(em.i_out_end);
+                if let Some(&edge_idx) = edge_idx_by_id.get(&em.edge_id) {
+                    let (k_f, i_in_e, i_out_e) = edge_bend_factors[edge_idx];
+                    if i > i_in_e.max(i_out_e) {
+                        edge_sif_source[edge_idx] = SifSource::Flange { node_id: node };
+                    }
+                    edge_bend_factors[edge_idx] = (k_f, i_in_e.max(em.i_in), i_out_e.max(em.i_out));
+                }
+            }
+        }
+    }
+
     // External nodal loads on remaining pipe nodes.
     for (&nid, &n) in &node_map {
         if trimmed_corners.contains(&nid) {
@@ -1008,12 +1063,19 @@ pub(crate) fn compile_network(
     }
 
     // Support compilation: linear vs nonlinear contact path.
+    // Translations of directional supports that act one way (see `one_way_dofs`).
+    let one_way_of = |n: &PipingNode| -> Option<[i8; 3]> {
+        matches!(n.support, SupportKind::Flexible { .. })
+            .then(|| net.stress_data.one_way_dofs.get(&n.id).copied())
+            .flatten()
+            .filter(|dofs| dofs.iter().any(|&d| d != 0))
+    };
     let has_contact_support = node_map.values().any(|n| {
         !trimmed_corners.contains(&n.id)
-            && matches!(
+            && (matches!(
                 n.support,
                 SupportKind::Rest { .. } | SupportKind::Guide { .. } | SupportKind::LineStop { .. }
-            )
+            ) || one_way_of(n).is_some())
     });
     let use_nonlinear_contact = opts.use_nonlinear_contact && has_contact_support;
 
@@ -1068,8 +1130,12 @@ pub(crate) fn compile_network(
             .and_then(|case| case.movements.get(&nid))
             .copied();
         let imposed = n.imposed_displacement_m.filter(|_| movement.is_none());
+        let one_way = one_way_of(n).filter(|_| use_nonlinear_contact);
         match n.support {
             SupportKind::Rest { .. } => vertical_bearings.push(n.id),
+            SupportKind::Flexible { .. } if one_way.is_some_and(|d| d[2] == 1) => {
+                vertical_bearings.push(n.id)
+            }
             SupportKind::Guide { .. } | SupportKind::LineStop { .. } => {
                 let run = pipe_run_direction(nid, &node_edges, &resolved_edges, &node_map);
                 if run[2].abs() <= 0.95 {
@@ -1118,7 +1184,9 @@ pub(crate) fn compile_network(
                         bw: None,
                     });
                     sus_loads.push(nload.clone());
-                    ope_loads.push(nload);
+                    if !ope_without_preset {
+                        ope_loads.push(nload);
+                    }
                     spring_preloads.insert(nid, preset);
                 }
             }
@@ -1128,15 +1196,58 @@ pub(crate) fn compile_network(
             } => {
                 let sid = next_support_id;
                 next_support_id += 1;
+                // One-way translations become contact gaps below; the support keeps the rest.
+                let one_way = one_way.unwrap_or([0; 3]);
+                let two_way = |j: usize, k: f64| (k > 0.0 && one_way[j] == 0).then_some(k);
                 let mut sup = plain_support(nid, [false; 6]);
-                sup.kx = (k_trans_kn_m[0] > 0.0).then_some(k_trans_kn_m[0]);
-                sup.ky = (k_trans_kn_m[1] > 0.0).then_some(k_trans_kn_m[1]);
-                sup.kz = (k_trans_kn_m[2] > 0.0).then_some(k_trans_kn_m[2]);
+                sup.kx = two_way(0, k_trans_kn_m[0]);
+                sup.ky = two_way(1, k_trans_kn_m[1]);
+                sup.kz = two_way(2, k_trans_kn_m[2]);
                 sup.krx = (k_rot_knm_rad[0] > 0.0).then_some(k_rot_knm_rad[0]);
                 sup.kry = (k_rot_knm_rad[1] > 0.0).then_some(k_rot_knm_rad[1]);
                 sup.krz = (k_rot_knm_rad[2] > 0.0).then_some(k_rot_knm_rad[2]);
                 if let Some(fixed) = net.stress_data.fixed_dofs.get(&nid) {
+                    let fixed: [bool; 6] =
+                        std::array::from_fn(|k| fixed[k] && (k >= 3 || one_way[k] == 0));
                     sup = with_case_movement(sup, fixed.map(|b| b.then_some(0.0)));
+                }
+                if one_way.iter().any(|&d| d != 0) {
+                    let ground_id = next_node_id;
+                    next_node_id += 1;
+                    solver_nodes.insert(
+                        ground_id.to_string(),
+                        SolverNode3D {
+                            id: ground_id,
+                            x: n.position[0],
+                            y: n.position[1],
+                            z: n.position[2],
+                        },
+                    );
+                    let gsid = next_support_id;
+                    next_support_id += 1;
+                    let g_sup = plain_support(ground_id, [true; 6]);
+                    sus_supports.insert(gsid.to_string(), g_sup.clone());
+                    ope_supports.insert(gsid.to_string(), with_imposed_disp(g_sup, imposed));
+                    ground_to_pipe.insert(ground_id, nid);
+                    let penalty = penalties.get(&nid).copied().unwrap_or(1e6);
+                    for (j, &sign) in one_way.iter().enumerate().filter(|(_, &d)| d != 0) {
+                        let axis = |k: usize| -> [f64; 3] { std::array::from_fn(|i| f64::from(u8::from(i == k))) };
+                        let normal = axis(j).map(|v| v * f64::from(sign));
+                        gap_elements.push(GapElement {
+                            id: next_gap_id,
+                            node_i: ground_id,
+                            node_j: nid,
+                            direction: j,
+                            initial_gap: 0.0,
+                            stiffness: penalty,
+                            friction: None,
+                            friction_direction: None,
+                            friction_direction_2: None,
+                            friction_coefficient: None,
+                            frame: Some([normal, axis((j + 1) % 3), axis((j + 2) % 3)]),
+                        });
+                        next_gap_id += 1;
+                    }
                 }
                 let (sus, ope) = match movement {
                     Some(values) => (
@@ -1500,6 +1611,7 @@ pub(crate) fn compile_network(
         plan_offset: offset,
         vertical_bearings,
         spring_preloads,
+        ope_without_preset,
         bend_points,
     })
 }
@@ -1511,6 +1623,13 @@ impl CompiledModel {
     pub(crate) fn add_spring_preloads(&self, map: &mut BTreeMap<NodeId, ([f64; 3], [f64; 3])>) {
         for (&nid, &preset) in &self.spring_preloads {
             map.entry(nid).or_insert(([0.0; 3], [0.0; 3])).0[2] += preset;
+        }
+    }
+
+    /// [`Self::add_spring_preloads`] for a reaction map of the operating state.
+    pub(crate) fn add_ope_spring_preloads(&self, map: &mut BTreeMap<NodeId, ([f64; 3], [f64; 3])>) {
+        if !self.ope_without_preset {
+            self.add_spring_preloads(map);
         }
     }
 }
@@ -1769,6 +1888,20 @@ fn junction_sif_source(source: EndSifSource, node_id: NodeId, junctions: &[Junct
         EndSifSource::Reducer => SifSource::Reducer { node_id },
         EndSifSource::Flange => SifSource::Flange { node_id },
     }
+}
+
+/// The flexibility factor entered on an imported bend, when there is one, in place of the
+/// B31J value `k_b31j` (the SIFs stay B31J's). Noted once per edge.
+fn entered_bend_k(edge: &EdgeResolved<'_>, k_b31j: f64, node: NodeId, warnings: &mut Vec<String>) -> f64 {
+    let Some(k) = edge.bend_flexibility_factor.filter(|k| k.is_finite() && *k > 0.0) else {
+        return k_b31j;
+    };
+    // A bend modeled as several arc edges gets one note.
+    let what = format!("flexibility factor k = {k} entered on the bend replaces the ASME B31J value {k_b31j:.3}");
+    if !warnings.iter().any(|w| w.contains(&what)) {
+        warnings.push(format!("Bend at node {node} (edge {}): {what}; the SIFs are B31J's.", edge.edge.id));
+    }
+    k
 }
 
 fn resolved_bend_factors(edge: &EdgeResolved<'_>, radius_m: f64) -> (f64, f64, f64) {

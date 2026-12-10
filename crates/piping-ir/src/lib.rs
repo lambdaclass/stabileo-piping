@@ -6,7 +6,7 @@ pub mod validate;
 
 pub use catalog::{lookup_pipe, MaterialGrade, MaterialSpec, PipeDimensions, STANDARD_DNS};
 pub use model::{
-    BranchType, StressBendArc, StressCase, StressEdgeCase, StressModelData, StressSection,
+    BranchType, PipeJoint, StressBendArc, StressCase, StressEdgeCase, StressModelData, StressSection,
     EdgeId, EdgeKind, Fluid, HydraulicNodeKind, NodeId, ObstacleBox, OperatingCondition,
     PipingEdge, PipingNetwork, PipingNode, PumpCurve, SupportKind, ValveCharacteristic, ValveControl,
     ValveFlowCoeff, ValveType, Vec3, DEFAULT_LIQUID_FF, M3_S_PER_US_GPM, PA_PER_BAR, PA_PER_PSI,

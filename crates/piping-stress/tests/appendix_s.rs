@@ -538,13 +538,14 @@ fn appendix_s_example_1_expansion_stresses_match_table_s301_7() {
 }
 
 #[test]
-#[ignore = "disagrees with Appendix S Table S301.6: SL at the node 30 elbow stations is 52.7/69.1/73.3 MPa and our chorded elbow reports 60.5 MPa (17.6% below the governing station) because our station is the bend tangent, not the ASME '30 far' node"]
+#[ignore = "disagrees with Appendix S Table S301.6: SL at the node 30 elbow stations is 52.7/69.1/73.3 MPa and our chorded elbow reports 56.4 MPa (23% below the governing station) because our station is the bend tangent, not the ASME '30 far' node"]
 fn appendix_s_example_1_disagreement_at_the_node_30_elbow() {
     // Documented disagreement, kept as an explicit test so that a later
     // solver change cannot silently move it: Table S301.6 publishes SL at the
     // node 30 elbow stations as 52.7 / 69.1 / 73.3 MPa (governing 73.3), and
     // the same 8-chord elbow at node 40 as 42.0 / 42.1 / 46.0 MPa, while our
-    // edge 30-40 reports 60.5 MPa at its node 30 tangent.
+    // edge 30-40 reports 56.4 MPa at its node 30 tangent (60.5 MPa before S_a
+    // took the member force and the pressure force with their signs, §320.2).
     let res = solve_stress(&example_1_network(), &example_1_options()).expect("Example 1 solve");
     check_published(
         "S301.6 SL at the node 30 elbow (governing station), MPa",

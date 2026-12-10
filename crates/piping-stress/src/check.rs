@@ -19,7 +19,7 @@ use piping_ir::{EdgeId, EdgeKind, MaterialGrade, NodeId, OperatingCondition, Pip
 
 use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load6};
 use crate::b31j::{
-    allowable_displacement_range_mpa as allowable_range, cycle_factor_f, max_stress_range_factor,
+    cycle_factor_f, max_stress_range_factor,
 };
 use crate::flanges::{pressure_design, PressureDesign, PressureDesignInput};
 use crate::compiler::{
@@ -201,6 +201,7 @@ struct ExpansionSifs {
     i_t: f64,
     i_a: f64,
     in_plane: Option<[f64; 2]>,
+    is_bend: bool,
 }
 
 impl ExpansionSifs {
@@ -228,6 +229,7 @@ impl ExpansionSifs {
             i_t,
             i_a,
             in_plane,
+            is_bend: element.is_bend,
         }
     }
 
@@ -238,15 +240,21 @@ impl ExpansionSifs {
             i_t: self.i_t.max(other.i_t),
             i_a: self.i_a.max(other.i_a),
             in_plane: self.in_plane.or(other.in_plane),
+            is_bend: self.is_bend || other.is_bend,
         }
     }
 }
 
 impl EdgeSection {
-    /// Sustained longitudinal stress S_L (MPa) from member end forces (kN, kN·m). Grows with
-    /// each force magnitude, so magnitudes widened by a bound give an upper bound.
+    /// Sustained longitudinal stress S_L (MPa) from member end forces (kN, kN·m; `n` positive
+    /// in tension). F_a is the member force plus the pressure force P·A_f, added with their
+    /// signs: ASME B31.3 §320.2 says F_a "includes the sustained force due to pressure", so
+    /// compression in the member offsets the pressure thrust (as CAESAR II reports it). The
+    /// network has no expansion joints, the exception that clause leaves to the designer.
+    /// Magnitudes widened by a bound (`|n| + b`) still give an upper bound, since
+    /// `|n + P·A_f| <= |n| + P·A_f`.
     pub(crate) fn sustained(&self, n: f64, mt: f64, my: f64, mz: f64, i_sus: f64, i_t_sus: f64) -> f64 {
-        self.longitudinal(n.abs() + self.thrust_kn, mt, my, mz, i_sus, i_t_sus)
+        self.longitudinal((n + self.thrust_kn).abs(), mt, my, mz, i_sus, i_t_sus)
     }
 
     /// Longitudinal stress of occasional loads (MPa): eqs. (23a)–(23d) of §320.2, as
@@ -446,9 +454,10 @@ fn evaluate_compiled_results(
         let mut best_sl = 0.0_f64;
         let mut best_sl_ratio = 0.0_f64;
         let mut best_sl_state = inst_ef.as_ref().map(|_| SustainedSupportState::Operating);
+        let mut best_sl_installed: Option<f64> = None;
         let mut best_se = 0.0_f64;
         let mut best_se_state = best_sl_state;
-        let mut best_sa = allowable_range(f_cycle, sc_cycle, sh_cycle, 0.0);
+        let mut best_sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, 0.0);
         let mut best_se_ratio = 0.0_f64;
         let mut ratio_upper_bound = bounds.map(|_| 0.0_f64);
 
@@ -510,13 +519,16 @@ fn evaluate_compiled_results(
 
             for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif, inst) in ends {
                 let i_max = sif.i_in.max(sif.i_out);
-                let i_sus = (0.75 * i_max).max(1.0);
+                let i_sus = opts.sustained_index(i_max, sif.is_bend);
                 let i_t_sus = (0.75 * sif.i_t).max(1.0);
 
                 // Sustained longitudinal stress SL (ASME B31.3 para. 302.3.5 / 320.2): the
                 // larger of the held operating and the installed support states (§302.3.5(d)).
                 let sl_held = sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus);
                 let sl_inst = inst.map(|[n, mt, my, mz]| sec.sustained(n, mt, my, mz, i_sus, i_t_sus));
+                if let Some(si) = sl_inst {
+                    best_sl_installed = Some(best_sl_installed.map_or(si, |b| b.max(si)));
+                }
                 let (sl, sl_state) = match sl_inst {
                     Some(si) if si > sl_held => (si, Some(SustainedSupportState::Installed)),
                     Some(_) => (sl_held, Some(SustainedSupportState::Operating)),
@@ -540,7 +552,7 @@ fn evaluate_compiled_results(
                 };
 
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
-                let sa = allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
+                let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                 // Bound the stresses using the member force errors. SA shrinks as SL grows.
@@ -565,7 +577,7 @@ fn evaluate_compiled_results(
                         _ => 0.0,
                     };
                     let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub) * (1.0 + FORMULA_ROUNDING);
-                    let sa_lb = allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
+                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
                     let se_r_ub = if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY };
@@ -609,6 +621,7 @@ fn evaluate_compiled_results(
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
             se_range: None,
             sl_support_state: best_sl_state,
+            sl_installed_mpa: best_sl_installed,
             se_support_state: best_se_state,
         });
     }
@@ -639,7 +652,7 @@ fn evaluate_compiled_results(
     let mut sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
     let mut ope_rxn_map = aggregate_reactions(&ope_results.reactions, &compiled.ground_to_pipe);
     compiled.add_spring_preloads(&mut sus_rxn_map);
-    compiled.add_spring_preloads(&mut ope_rxn_map);
+    compiled.add_ope_spring_preloads(&mut ope_rxn_map);
     let inst_rxn_map = sus_installed.map(|r| {
         let mut m = aggregate_reactions(&r.reactions, &compiled.ground_to_pipe);
         compiled.add_spring_preloads(&mut m);
@@ -1214,7 +1227,7 @@ fn operating_range(
 
         let mut best = OperatingRangeEdge {
             se_mpa: 0.0,
-            sa_mpa: allowable_range(f_cycle, sc, sh, 0.0),
+            sa_mpa: opts.allowable_range(f_cycle, sc, sh, 0.0),
             se_ratio: 0.0,
             ratio_upper_bound: cases.first().and_then(|c| c.2).map(|_| 0.0),
             se_support_state: None,
@@ -1263,7 +1276,7 @@ fn operating_range(
                     let sif = ExpansionSifs::at_end(em_a, start)
                         .envelope(&ExpansionSifs::at_end(em_b, start));
                     let i_max = sif.i_in.max(sif.i_out);
-                    let i_sus = (0.75 * i_max).max(1.0);
+                    let i_sus = opts.sustained_index(i_max, sif.is_bend);
                     let i_t_sus = (0.75 * sif.i_t).max(1.0);
                     let [sa_, oa, sb, ob] = [end(fsa, start), end(foa, start), end(fsb, start), end(fob, start)];
                     let sl_inst = |sec: &EdgeSection, f: Option<&ElementForces3D>| {
@@ -1292,7 +1305,7 @@ fn operating_range(
                         Some(_) => (se_held, Some(SustainedSupportState::Operating)),
                         None => (se_held, None),
                     };
-                    let sa = allowable_range(f_cycle, sc, sh, sl);
+                    let sa = opts.allowable_range(f_cycle, sc, sh, sl);
                     let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                     if let (Some(ub), Some(([bsa, boa, bsb, bob], [bia, bib]))) =
@@ -1331,7 +1344,7 @@ fn operating_range(
                             sec_a.expansion(di, &sif, error)
                         });
                         let se_ub = sec_a.expansion(d, &sif, error).max(se_inst_ub) * (1.0 + FORMULA_ROUNDING);
-                        let sa_lb = allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
+                        let sa_lb = opts.allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
                         *ub = ub.max(if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY });
                     }
 
@@ -1420,6 +1433,9 @@ pub(crate) fn envelope_conditions(
                 edge.sh_mpa = e.sh_mpa;
                 edge.sl_ratio = e.sl_ratio;
                 edge.sl_support_state = e.sl_support_state;
+            }
+            if let Some(si) = e.sl_installed_mpa {
+                edge.sl_installed_mpa = Some(edge.sl_installed_mpa.map_or(si, |b| b.max(si)));
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
             edge.pressure_design = thinner_margin(edge.pressure_design, e.pressure_design);
@@ -1625,6 +1641,10 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
 
                 se_range: None,
                 sl_support_state,
+                sl_installed_mpa: match (ea.sl_installed_mpa, eb.sl_installed_mpa) {
+                    (Some(x), Some(y)) => Some(x.max(y)),
+                    (x, y) => x.or(y),
+                },
                 se_support_state,
             }
         } else {
@@ -1964,7 +1984,7 @@ fn solve_nonlinear_cases(
         tolerance: Some(1e-7),
         max_flips: Some(6),
         initial_state: Some(if can_hold_from_ope {
-            ope_contact.state.clone()
+            held_support_state(&ope_contact.state)
         } else {
             initial_vertical_closed.clone()
         }),
@@ -2027,6 +2047,22 @@ fn solve_nonlinear_cases(
         bounds,
         installed.map(|i| i.results),
     ))
+}
+
+/// The operating support state to hold in the sustained case: each support's contact
+/// (closed or lifted off) as in OPE, with friction stuck at the installed position. The
+/// sliding direction and the stick reference of OPE come from the thermal movement; holding
+/// them would carry the operating friction forces into SUS, and ASME B31.3 Appendix S
+/// (para. S302.6.3) says the sustained conditions, including the one in the operating
+/// support scenario, "exclude thermal effects".
+fn held_support_state(ope: &ContactState) -> ContactState {
+    ContactState {
+        gaps: ope
+            .gaps
+            .iter()
+            .map(|g| GapStateEntry { slip: 0.0, slip_offset: 0.0, slip_2: 0.0, slip_offset_2: 0.0, ..g.clone() })
+            .collect(),
+    }
 }
 
 /// Folds the certificate of the installed-support sustained solve into the condition's: the
@@ -2181,4 +2217,28 @@ fn aggregate_reactions(
         entry.1[2] += r.mz;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// ASME B31.3 §320.2: F_a "includes the sustained force due to pressure", so S_a uses
+    /// the member force and the pressure force with their signs.
+    #[test]
+    fn sustained_axial_force_adds_pressure_thrust_with_its_sign() {
+        let sec = EdgeSection { a_nom: 0.01, z_nom: 1e-3, a_corr: 0.008, z_corr: 8e-4, thrust_kn: 100.0 };
+        let s_a = |n: f64| sec.sustained(n, 0.0, 0.0, 0.0, 1.0, 1.0);
+        // Pressure alone: P·A_f / A_p.
+        assert!((s_a(0.0) - 100.0 / 0.008 / 1000.0).abs() < 1e-12);
+        // Tension adds to the thrust, compression offsets it.
+        assert!((s_a(20.0) - 120.0 / 0.008 / 1000.0).abs() < 1e-12);
+        assert!((s_a(-20.0) - 80.0 / 0.008 / 1000.0).abs() < 1e-12);
+        // A compression larger than the thrust leaves a net compressive F_a.
+        assert!((s_a(-150.0) - 50.0 / 0.008 / 1000.0).abs() < 1e-12);
+        // A magnitude widened by a bound still bounds every signed force within it.
+        for n in [-30.0, -10.0, 0.0, 10.0, 30.0] {
+            assert!(s_a(n) <= s_a(f64::abs(n) + 5.0));
+        }
+    }
 }

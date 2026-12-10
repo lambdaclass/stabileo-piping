@@ -46,6 +46,13 @@ const DEFAULT_ROUGHNESS_M: f64 = 4.5e-5;
 const THERMAL_STRAIN_THRESHOLD: f64 = 0.1;
 const CLOSURE_NOTE_M: f64 = 0.001;
 
+/// Length, as a fraction of the pipe OD, below which a straight element or a bend's leftover
+/// tangent is not modeled as a beam. Its bending stiffness grows as 1/L³: a 0.5 mm element
+/// on a DN 250 pipe is about 1e10 times stiffer than a 1 m one, adds nothing to the
+/// system's flexibility and takes the stiffness matrix past double-precision conditioning
+/// (real CAESAR II models carry such elements from rounding a fitting length to the mm).
+const NEGLIGIBLE_LENGTH_OD: f64 = 0.01;
+
 const ENGLISH_UNITS: [f64; 22] = [
     1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0,
     1.0, 1.0, 1.0,
@@ -180,6 +187,11 @@ pub struct CiiBend {
     pub bend_type: f64,
     #[serde(default)]
     pub auxiliary_parameters: bool,
+    /// Flexibility factor k entered on the bend (CAESAR II's KFACTOR). Read from the XML
+    /// export, which names it; the neutral file's field order for it is not confirmed, so
+    /// there it stays among the auxiliary parameters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flexibility_factor: Option<f64>,
     pub nodes: Vec<CiiBendNode>,
 }
 
@@ -723,6 +735,7 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
             radius: v.first().copied().unwrap_or(0.0),
             bend_type: v.get(1).copied().unwrap_or(0.0),
             auxiliary_parameters: v.iter().skip(8).any(|&v| v != 0.0 && v != 1.0),
+            flexibility_factor: None,
             nodes,
         });
         i += bend_lines_per_block;
@@ -1092,6 +1105,16 @@ fn sif_type_name(code: i32) -> String {
         .map_or_else(|| format!("code {code}"), |name| (*name).into())
 }
 
+/// CAESAR II SIF types that are ASME B31J-2017 Table 1-1 joints with a constant SIF.
+fn sif_joint(code: i32) -> Option<piping_ir::PipeJoint> {
+    match code {
+        11 => Some(piping_ir::PipeJoint::Threaded),
+        12 => Some(piping_ir::PipeJoint::DoubleWeldedSlipOnFlange),
+        13 => Some(piping_ir::PipeJoint::LapJointFlange),
+        _ => None,
+    }
+}
+
 fn sif_branch_type(code: i32) -> Option<(BranchType, &'static str)> {
     match code {
         1 => Some((BranchType::ReinforcedTee, "reinforcedTee")),
@@ -1118,6 +1141,7 @@ struct CiiSegment {
     insulation_density_kg_m3: f64,
     bend_radius_m: Option<f64>,
     bend_flanged_ends: u8,
+    bend_flexibility_factor: Option<f64>,
     bend_arc: Option<StressBendArc>,
     rigid_mass_kg: Option<f64>,
 }
@@ -1184,7 +1208,7 @@ fn combine_parts(
         return SupportKind::Anchor;
     }
 
-    // 2. Guide + (Rest or Spring or vertical riser) -> SupportKind::Guide
+    // 2. Guide + Rest on a horizontal pipe, or a guide alone on a vertical riser -> Guide
     let guide_part = list
         .iter()
         .find(|p| matches!(p.kind, CiiPartKind::Guide))
@@ -1198,7 +1222,10 @@ fn combine_parts(
         let compatible = list.iter().all(|part| {
             is_across(part) || is_axial(part) || matches!(part.kind, CiiPartKind::Rest)
         });
-        if compatible && (along == Some(2) || has_rest) && !has_spring {
+        // A vertical pipe's guide restrains only the horizontal directions, so a rest on it
+        // would be lost: that combination goes to the general case below.
+        let guide_fits = if along == Some(2) { !has_rest } else { has_rest };
+        if compatible && guide_fits && !has_spring {
             for part in list
                 .iter()
                 .filter(|part| part.sense.is_some() || part.flex_stiffness.is_some())
@@ -1329,16 +1356,18 @@ fn combine_parts(
     // 6. General combination of directional / rotational DOFs -> Flexible (or Anchor if all 6 rigid)
     let mut k_trans = [0.0_f64; 3];
     let mut k_rot = [0.0_f64; 3];
+    let one_way = one_way_translations(list, pipe_axis);
     for p in list {
         if p.sense.is_some() {
-            warnings.push(ImportWarning::new(
-                "ciiOneWay",
+            let message = if one_way_part(p).is_some_and(|(j, _)| one_way[j] != 0) {
                 format!(
-                    "One-way stop {} approximated as double-acting restraint",
+                    "One-way stop {} acts one way (lifts off) in a solve with support contact and both ways in a linear solve",
                     p.at
-                ),
-                None,
-            ));
+                )
+            } else {
+                format!("One-way stop {} approximated as double-acting restraint", p.at)
+            };
+            warnings.push(ImportWarning::new("ciiOneWay", message, None));
         }
         if p.gap_m.is_some() {
             warnings.push(ImportWarning::new(
@@ -1360,11 +1389,15 @@ fn combine_parts(
                 }
             }
             CiiPartKind::Rest => {
-                warnings.push(ImportWarning::new(
-                    "ciiSupportApproximation",
-                    format!("Combined rest {} uses a bilateral vertical restraint", p.at),
-                    None,
-                ));
+                let message = if one_way[2] == 1 {
+                    format!(
+                        "Combined rest {} holds the pipe up only (lifts off) in a solve with support contact; a linear solve keeps it two-way",
+                        p.at
+                    )
+                } else {
+                    format!("Combined rest {} uses a bilateral vertical restraint", p.at)
+                };
+                warnings.push(ImportWarning::new("ciiSupportApproximation", message, None));
                 k_trans[2] = k_trans[2].max(RIGID_STIFFNESS_KN_M);
             }
             CiiPartKind::Spring {
@@ -1414,6 +1447,60 @@ fn combine_parts(
     }
 }
 
+/// The translation a part holds one way, as `(axis, sign)`: a rest holds the pipe up
+/// (`(2, 1)`), and a rigid one-way stop on one translation without a gap holds it against
+/// moving toward −axis (`'+'`, sign 1: free toward +axis) or +axis (`'-'`, sign −1).
+fn one_way_part(p: &CiiRestraintPart) -> Option<(usize, i8)> {
+    if p.gap_m.is_some() || p.flex_stiffness.is_some() {
+        return None;
+    }
+    match (&p.kind, p.sense) {
+        (CiiPartKind::Rest, _) => Some((2, 1)),
+        (CiiPartKind::Custom(dofs), Some(sense)) => {
+            let mut held = (0..6).filter(|&k| dofs[k]);
+            match (held.next(), held.next()) {
+                (Some(j), None) if j < 3 => Some((j, if sense == '+' { 1 } else { -1 })),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// One-way translations of a general restraint combination ([`StressModelData::one_way_dofs`]
+/// order and signs). A translation that another part also holds, or that opposite stops
+/// hold both ways, stays two-way.
+fn one_way_translations(list: &[CiiRestraintPart], pipe_axis: Option<Vec3>) -> [i8; 3] {
+    let mut sign = [0i8; 3];
+    let mut both = [false; 3];
+    let mut others = Vec::new();
+    for p in list {
+        match one_way_part(p) {
+            Some((j, s)) => {
+                both[j] |= sign[j] == -s;
+                sign[j] = s;
+            }
+            None => others.push(p.clone()),
+        }
+    }
+    if others.len() == list.len() {
+        return [0; 3];
+    }
+    if !others.is_empty() {
+        // What the other parts hold, without their warnings.
+        let held = match combine_parts(&others, pipe_axis, &mut Vec::new()) {
+            SupportKind::Free => [false; 3],
+            SupportKind::Flexible { k_trans_kn_m, .. } => k_trans_kn_m.map(|k| k > 0.0),
+            SupportKind::Rest { .. } => [false, false, true],
+            _ => [true; 3],
+        };
+        for j in 0..3 {
+            both[j] |= held[j];
+        }
+    }
+    std::array::from_fn(|j| if both[j] { 0 } else { sign[j] })
+}
+
 /// Replace a virtual vertex with the two tangencies and chorded circular arc.
 #[allow(clippy::too_many_arguments)]
 fn expand_bend(
@@ -1456,15 +1543,16 @@ fn expand_bend(
     let cos = dot3(u, v).clamp(-1.0, 1.0);
     let angle = cos.acos();
     let tangent = radius * (angle / 2.0).tan();
-    const TANGENT_TOL_M: f64 = 1e-6;
+    // A leftover tangent shorter than this is absorbed in the bend (`NEGLIGIBLE_LENGTH_OD`).
+    let tangent_tol_m = (NEGLIGIBLE_LENGTH_OD * before.od_m).max(1e-6);
     if !(angle > 1e-3
         && angle < std::f64::consts::PI - 1e-3
-        && tangent <= len_in.min(len_out) + TANGENT_TOL_M)
+        && tangent <= len_in.min(len_out) + tangent_tol_m)
     {
         return false;
     }
-    let starts_at_from = len_in - tangent <= TANGENT_TOL_M;
-    let ends_at_next = len_out - tangent <= TANGENT_TOL_M;
+    let starts_at_from = len_in - tangent <= tangent_tol_m;
+    let ends_at_next = len_out - tangent <= tangent_tol_m;
     if !attachment && !starts_at_from && !ends_at_next {
         return false;
     }
@@ -1505,6 +1593,7 @@ fn expand_bend(
     segments[incoming].delta = mul3(u, (len_in - tangent).max(0.0));
     segments[incoming].bend_radius_m = None;
     segments[incoming].bend_flanged_ends = 0;
+    segments[incoming].bend_flexibility_factor = None;
     let after = &mut segments[next];
     after.delta = mul3(after.delta, ((len_out - tangent) / len_out).max(0.0));
     if ends_at_next {
@@ -1594,6 +1683,7 @@ fn expand_bend(
             bend_arc: Some(StressBendArc {
                 radius_m: radius,
                 normal,
+                angle_rad: Some(angle),
             }),
             ..before.clone()
         });
@@ -1612,7 +1702,12 @@ fn expand_bend(
 
 /// Parse a CAESAR II neutral file (`.cii`) and convert it into a validated [`PipingNetwork`].
 pub fn import_cii(input: &str) -> Result<ImportResult, String> {
-    let raw = parse_cii_raw(input);
+    import_cii_raw(parse_cii_raw(input))
+}
+
+/// Convert parsed neutral-file records into a [`PipingNetwork`]. Also used for the CAESAR II
+/// XML input export, which carries the same records ([`crate::caesar_xml`]).
+pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
     let mut warnings = raw.format_warnings.clone();
 
     if raw.elements.is_empty() {
@@ -1795,12 +1890,23 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     }
 
     // A zero-length node-to-node record has no beam kinematics. Retain its
-    // connectivity and its nodal auxiliaries by joining the coincident ends.
+    // connectivity and its nodal auxiliaries by joining the coincident ends. A straight
+    // element shorter than `NEGLIGIBLE_LENGTH_OD` of its diameter is joined the same way
+    // (see the constant).
     let mut coincident = 0;
+    let mut negligible: Vec<String> = Vec::new();
     for e in &raw.elements {
-        if e.delta != [0.0; 3] || e.from == e.to || e.aux.expansion_joint != 0 || e.aux.offset != 0
-        {
+        if e.from == e.to || e.aux.expansion_joint != 0 || e.aux.offset != 0 {
             continue;
+        }
+        if e.delta != [0.0; 3] {
+            let length = norm3(e.delta.map(length_m));
+            let od = diameter_mm(e.od) / 1000.0;
+            let plain = e.aux.bend == 0 && e.aux.reducer == 0 && e.aux.rigid == 0;
+            if !(plain && od > 0.0 && length < NEGLIGIBLE_LENGTH_OD * od) {
+                continue;
+            }
+            negligible.push(format!("{}-{} ({:.2} mm)", e.from, e.to, length * 1000.0));
         }
         let (keep, gone) = (ids[&e.from], ids[&e.to]);
         if keep != gone {
@@ -1820,10 +1926,24 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
             ));
         }
     }
-    if coincident > 0 {
+    if coincident > negligible.len() {
         warnings.push(ImportWarning::new(
             "ciiCoincidentNodes",
-            format!("Joined the ends of {coincident} zero-length elements"),
+            format!(
+                "Joined the ends of {} zero-length elements",
+                coincident - negligible.len()
+            ),
+            None,
+        ));
+    }
+    if !negligible.is_empty() {
+        warnings.push(ImportWarning::new(
+            "ciiShortElement",
+            format!(
+                "Joined the ends of straight elements shorter than {:.0} % of their diameter (no beam flexibility of their own; the model downstream moves by their length): {}",
+                NEGLIGIBLE_LENGTH_OD * 100.0,
+                negligible.join(", ")
+            ),
             None,
         ));
     }
@@ -2194,6 +2314,10 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                     }
                 }
             }),
+            bend_flexibility_factor: raw
+                .bends
+                .get(e.aux.bend.wrapping_sub(1))
+                .and_then(|bend| bend.flexibility_factor),
             bend_arc: None,
             rigid_mass_kg,
         });
@@ -2552,6 +2676,17 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 }),
                 8 => {
                     let along = axis.and_then(axis_of);
+                    // Direction cosines on a guide of a vertical pipe give the one horizontal
+                    // direction it restrains: a CAESAR II output of such a model reports no
+                    // load on the other horizontal axis under a large movement along it (the
+                    // CAESAR II manual is not at hand to confirm the convention).
+                    let guided = r
+                        .cosines
+                        .iter()
+                        .any(|&c| c != 0.0)
+                        .then(|| axis_of(to_z_up(r.cosines)))
+                        .flatten()
+                        .filter(|&d| d != 2);
                     if along.is_none() {
                         warnings.push(ImportWarning::new(
                             "ciiSkewed",
@@ -2559,6 +2694,27 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                             Some(e.line),
                         ));
                         None
+                    } else if let (Some(2), Some(d)) = (along, guided) {
+                        warnings.push(ImportWarning::new(
+                            "ciiGuideDirection",
+                            format!(
+                                "Guide {} on a vertical pipe restrains {} only, as its direction cosines give",
+                                at,
+                                ["X", "Y", "Z"][d]
+                            ),
+                            Some(e.line),
+                        ));
+                        let mut dofs = [false; 6];
+                        dofs[d] = true;
+                        Some(CiiRestraintPart {
+                            kind: CiiPartKind::Custom(dofs),
+                            label: format!("guide {}", ["X", "Y", "Z"][d]),
+                            at,
+                            friction,
+                            gap_m,
+                            sense: None,
+                            flex_stiffness,
+                        })
                     } else {
                         Some(CiiRestraintPart {
                             kind: CiiPartKind::Guide,
@@ -2919,6 +3075,17 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 if x.sif_type == 0 {
                     continue;
                 }
+                if let (Some(joint), Some(nid)) = (sif_joint(x.sif_type), resolve_support_node(x.node)) {
+                    // Entered SIF values (noted above as not read) replace the table one;
+                    // only a blank entry takes the B31J joint SIF.
+                    if !x.stated {
+                        let held = stress_data.joints.entry(nid).or_insert(joint);
+                        if *held != joint {
+                            unread_notes.push(format!("conflicting SIF types at {}", x.node));
+                        }
+                    }
+                    continue;
+                }
                 match (sif_branch_type(x.sif_type), resolve_support_node(x.node)) {
                     (Some((branch, label)), Some(nid)) => {
                         if let Some(old) = stress_data.branches.get(&nid) {
@@ -3048,6 +3215,12 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 Some(list) if !list.is_empty() => {
                     let axis = axis_at(id, &segments);
                     let s = combine_parts(list, axis, &mut warnings);
+                    if matches!(s, SupportKind::Flexible { .. }) {
+                        let one_way = one_way_translations(list, axis);
+                        if one_way.iter().any(|&d| d != 0) {
+                            stress_data.one_way_dofs.insert(id, one_way);
+                        }
+                    }
                     if let SupportKind::Flexible { k_trans_kn_m, k_rot_knm_rad } = s {
                         let fixed = std::array::from_fn(|k| {
                             let rate = if k < 3 { k_trans_kn_m[k] } else { k_rot_knm_rad[k - 3] };
@@ -3169,6 +3342,7 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
                 insulation_density_kg_m3: s.insulation_density_kg_m3,
                 bend_arc: s.bend_arc,
                 bend_flanged_ends: s.bend_flanged_ends,
+                bend_flexibility_factor: s.bend_flexibility_factor,
             },
         );
         for cond in &conditions {
@@ -3228,6 +3402,14 @@ pub fn import_cii(input: &str) -> Result<ImportResult, String> {
     network
         .stress_data
         .fixed_dofs
+        .retain(|id, _| live_nodes.contains(id));
+    network
+        .stress_data
+        .one_way_dofs
+        .retain(|id, _| live_nodes.contains(id));
+    network
+        .stress_data
+        .joints
         .retain(|id, _| live_nodes.contains(id));
     for case in network.stress_data.cases.values_mut() {
         case.edges.retain(|id, _| live_edges.contains(id));

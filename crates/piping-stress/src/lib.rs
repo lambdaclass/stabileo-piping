@@ -20,6 +20,8 @@ pub mod support_contact;
 pub mod tees;
 
 #[cfg(test)]
+mod caesar_xml_bench;
+#[cfg(test)]
 mod real_cii;
 
 use std::collections::BTreeMap;
@@ -97,6 +99,68 @@ pub struct StressOptions {
     /// Also check the pipe against a pipeline code (ASME B31.4 or B31.8).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_code: Option<pipeline_codes::PipelineCheckOptions>,
+    /// Equation of ASME B31.3-2022 §302.3.5(d) for the allowable displacement stress range
+    /// S_A. The default is eq. (1b), which adds `Sh − SL` to eq. (1a), as the Code allows.
+    pub allowable_range_equation: AllowableRangeEquation,
+    /// Sustained moment index of pipe bends and welding elbows. ASME B31.3-2022 §320.2 takes
+    /// `max(0.75·i, 1)` "in the absence of more-applicable data"; its footnote 9 admits ASME
+    /// B31J-2017 Table 1-1 General Note (d) as such data, which lets the index of a bend
+    /// (Sketch 1.1) be its SIF. `true` uses the SIF for bends; other components keep
+    /// `max(0.75·i, 1)`.
+    pub bend_sustained_index_is_sif: bool,
+    /// ASME B31J-2017 Table 1-1 Note (3): the in-plane and out-of-plane flexibility factors of
+    /// a 90° bend as thick as its matching pipe "may be found from 1.3/h" instead of `1.65/h`.
+    /// `false` keeps `1.65/h` for every bend.
+    pub bend_k_90deg_note3: bool,
+}
+
+/// Allowable displacement stress range equation of ASME B31.3-2022 §302.3.5(d).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum AllowableRangeEquation {
+    /// Eq. (1a): `S_A = f·(1.25·Sc + 0.25·Sh)`.
+    Eq1a,
+    /// Eq. (1b): eq. (1a) plus `Sh − SL` when `Sh > SL`.
+    #[default]
+    Eq1b,
+}
+
+impl StressOptions {
+    /// Allowable displacement stress range S_A (MPa) with the selected equation.
+    pub(crate) fn allowable_range(&self, f: f64, sc_mpa: f64, sh_mpa: f64, sl_mpa: f64) -> f64 {
+        match self.allowable_range_equation {
+            // Eq. (1a) is eq. (1b) with no `Sh − SL` term, i.e. SL at Sh.
+            AllowableRangeEquation::Eq1a => {
+                b31j::allowable_displacement_range_mpa(f, sc_mpa, sh_mpa, f64::INFINITY)
+            }
+            AllowableRangeEquation::Eq1b => {
+                b31j::allowable_displacement_range_mpa(f, sc_mpa, sh_mpa, sl_mpa)
+            }
+        }
+    }
+
+    /// Sustained in-plane/out-of-plane moment index for a member end whose larger SIF is
+    /// `i` (ASME B31.3-2022 §320.2); see [`Self::bend_sustained_index_is_sif`].
+    pub(crate) fn sustained_index(&self, i: f64, is_bend: bool) -> f64 {
+        if is_bend && self.bend_sustained_index_is_sif {
+            i.max(1.0)
+        } else {
+            (0.75 * i).max(1.0)
+        }
+    }
+
+    /// Flexibility factor of a bend after ASME B31J-2017 Table 1-1 Note (3), when selected:
+    /// `k` computed from `1.65/h` becomes the one from `1.3/h` for a 90° bend. The factor
+    /// `c` of Note (2) and the pressure divisor of Note (4) scale both alike.
+    pub(crate) fn bend_flexibility(&self, k: f64, bend_angle_rad: Option<f64>) -> f64 {
+        let right_angle = bend_angle_rad
+            .is_some_and(|a| (a - std::f64::consts::FRAC_PI_2).abs() < 0.5_f64.to_radians());
+        if self.bend_k_90deg_note3 && right_angle && k > 1.0 {
+            (k * 1.3 / 1.65).max(1.0)
+        } else {
+            k
+        }
+    }
 }
 
 impl Default for StressOptions {
@@ -122,6 +186,9 @@ impl Default for StressOptions {
             edge_temperatures_c_by_condition: BTreeMap::new(),
             auto_check_api610: true,
             pipeline_code: None,
+            allowable_range_equation: AllowableRangeEquation::Eq1b,
+            bend_sustained_index_is_sif: false,
+            bend_k_90deg_note3: false,
         }
     }
 }
@@ -207,6 +274,12 @@ pub struct EdgeStressResult {
     /// conditions). `None` when every support has the same state in both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sl_support_state: Option<SustainedSupportState>,
+    /// S_L (MPa) of the installed support state alone, when a support changes state between
+    /// installation and operation (`None` otherwise, where it equals `sl_mpa`). It is the
+    /// sustained stress of a sustained case solved on its own, as CAESAR II's SUS case
+    /// reports it; `sl_mpa` is the larger of it and the held operating state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sl_installed_mpa: Option<f64>,
     /// Sustained state subtracted from the operating case in the range that gives `se_mpa`,
     /// when a support changes state between installation and operation: S_E is the larger of
     /// the ranges against the installed and against the held sustained state. `None` when
@@ -1376,6 +1449,104 @@ mod tests {
         }
     }
 
+    /// The sustained case holds the operating support state, but not the operating friction:
+    /// the thermal growth slides the line over its rests, and that drag is a thermal effect,
+    /// which ASME B31.3 Appendix S (para. S302.6.3) excludes from every sustained condition.
+    #[test]
+    fn sustained_case_does_not_hold_operating_friction() {
+        let net = PipingNetwork {
+            version: 1,
+            name: "sliding-line".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 1_000_000.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [5.0, 0.0, 0.0], SupportKind::Rest { friction: 0.35 }),
+                make_node(3, [10.0, 0.0, 0.0], SupportKind::Rest { friction: 0.35 }),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
+            obstacles: vec![],
+        };
+        let mut frictionless = net.clone();
+        for n in &mut frictionless.nodes {
+            if let SupportKind::Rest { friction } = &mut n.support {
+                *friction = 0.0;
+            }
+        }
+        let res = solve_stress(&net, &StressOptions::default()).expect("solve");
+        let free = solve_stress(&frictionless, &StressOptions::default()).expect("solve");
+        let anchor = res.reactions.iter().find(|r| r.node_id == 1).unwrap();
+        let rests: f64 = res.reactions.iter().filter(|r| r.node_id != 1).map(|r| r.sus_force_kn[2]).sum();
+        // In operation the rests slide and drag the anchor axially by about μ·N.
+        let drag = anchor.ope_force_kn[0].abs();
+        assert!(drag > 0.3 * 0.35 * rests, "operating drag {drag} kN, rest load {rests} kN");
+        // The sustained case has none of it.
+        assert!(anchor.sus_force_kn[0].abs() < 1e-3 * drag, "sustained axial {:?}", anchor.sus_force_kn);
+        assert!(anchor.sus_held_force_kn.is_none_or(|f| f[0].abs() < 1e-3 * drag));
+        for (e, f) in res.edges.iter().zip(&free.edges) {
+            assert!((e.sl_mpa - f.sl_mpa).abs() < 1e-3 * f.sl_mpa, "edge {}: S_L {} vs {}", e.edge_id, e.sl_mpa, f.sl_mpa);
+        }
+    }
+
+    /// A flexibility factor entered on a bend's section replaces the B31J one: k = 1 makes the
+    /// L between two anchors stiffer, so its thermal reactions grow.
+    #[test]
+    fn entered_bend_flexibility_factor_replaces_b31j() {
+        let mut net = PipingNetwork {
+            version: 1,
+            name: "l-bend".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Hot 200C".into(),
+                temperature_c: 200.0,
+                pressure_pa: 0.0,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [5.0, 0.0, 0.0], SupportKind::Free),
+                make_node(3, [5.0, 5.0, 0.0], SupportKind::Anchor),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, Some(0.2286)), pipe_edge(2, 2, 3, 150, None)],
+            stress_data: Default::default(),
+            obstacles: vec![],
+        };
+        let section = |k| piping_ir::StressSection {
+            od_m: 0.1683,
+            wall_m: 0.00711,
+            fluid_density_kg_m3: 0.0,
+            rigid_mass_kg: None,
+            insulation_thickness_m: 0.0,
+            insulation_density_kg_m3: 0.0,
+            bend_arc: None,
+            bend_flanged_ends: 0,
+            bend_flexibility_factor: k,
+        };
+        net.stress_data.sections.insert(1, section(None));
+        let b31j = solve_stress(&net, &StressOptions::default()).expect("B31J bend");
+        net.stress_data.sections.insert(1, section(Some(1.0)));
+        let entered = solve_stress(&net, &StressOptions::default()).expect("entered k");
+        assert!(!b31j.warnings.iter().any(|w| w.contains("entered on the bend")));
+        assert!(entered.warnings.iter().any(|w| w.contains("flexibility factor k = 1 entered on the bend")), "{:?}", entered.warnings);
+        let thermal = |r: &StressResult| {
+            let a = r.reactions.iter().find(|x| x.node_id == 1).unwrap();
+            (0..3).map(|i| (a.ope_force_kn[i] - a.sus_force_kn[i]).powi(2)).sum::<f64>().sqrt()
+        };
+        assert!(thermal(&entered) > 1.2 * thermal(&b31j), "{} vs {}", thermal(&entered), thermal(&b31j));
+    }
+
     /// Anchored at one end and free at the other, so temperature adds no stress.
     fn straight_anchored(dn: u32) -> PipingNetwork {
         PipingNetwork {
@@ -1609,5 +1780,230 @@ mod tests {
         assert!(e1.pressure_thickness_ok);
         assert!(!e2.pressure_thickness_ok);
         assert!(!res.passed);
+    }
+
+    fn ambient_line(nodes: Vec<PipingNode>, edges: Vec<PipingEdge>) -> PipingNetwork {
+        PipingNetwork {
+            version: 1,
+            name: "line".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "Ambient".into(),
+                temperature_c: 21.0,
+                pressure_pa: 0.0,
+                cycles: 7_000,
+            }],
+            nodes,
+            edges,
+            stress_data: Default::default(),
+            obstacles: vec![],
+        }
+    }
+
+    fn sus_rotation(r: &StressResult, node: usize) -> [f64; 3] {
+        r.displacements
+            .iter()
+            .find(|d| d.node_id == node && d.bend_point.is_none())
+            .unwrap()
+            .sus
+            .rotation_rad
+    }
+
+    /// CAESAR II's rigid element keeps the bore and takes ten times the wall (its printed
+    /// moments and rotations on a rigid fix it): a weightless imported rigid cantilever under
+    /// a tip load turns by P L² / (2 E I) of that section. The previous section, capped at the
+    /// solid one of the same OD, turned 2.5 times as much here.
+    #[test]
+    fn imported_rigid_keeps_bore_with_ten_times_wall() {
+        let mut tip = make_node(2, [1.0, 0.0, 0.0], SupportKind::Free);
+        tip.external_load_kn = Some([0.0, 0.0, -50.0, 0.0, 0.0, 0.0]);
+        let mut net = ambient_line(
+            vec![make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor), tip],
+            vec![pipe_edge(1, 1, 2, 150, None)],
+        );
+        let (od, wall) = (0.1683, 0.00711);
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: od,
+                wall_m: wall,
+                fluid_density_kg_m3: 0.0,
+                rigid_mass_kg: Some(0.0),
+                insulation_thickness_m: 0.0,
+                insulation_density_kg_m3: 0.0,
+                bend_arc: None,
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+            },
+        );
+        let r = solve_stress(&net, &StressOptions::default()).unwrap();
+        let bore = od - 2.0 * wall;
+        let outer = bore + 20.0 * wall;
+        let i = std::f64::consts::PI / 64.0 * (outer.powi(4) - bore.powi(4));
+        let ei = net.materials["a106"].e_ambient() * 1000.0 * i;
+        let theta = 50.0 / (2.0 * ei);
+        let turned = sus_rotation(&r, 2)[1].abs();
+        assert!((turned - theta).abs() < 1e-6 * theta, "{turned} vs {theta}");
+    }
+
+    /// A one-way translation of a flexible support (a CAESAR II `+Z`) holds the pipe pushed
+    /// toward −Z and lets it lift off toward +Z; the same support without it holds both ways.
+    #[test]
+    fn one_way_flexible_translation_lifts_off() {
+        let solve = |load_kn: f64, one_way: bool| {
+            let mut end = make_node(
+                2,
+                [3.0, 0.0, 0.0],
+                SupportKind::Flexible {
+                    k_trans_kn_m: [0.0, 0.0, 1.0e9],
+                    k_rot_knm_rad: [0.0; 3],
+                },
+            );
+            end.external_load_kn = Some([0.0, 0.0, load_kn, 0.0, 0.0, 0.0]);
+            let mut net = ambient_line(
+                vec![make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor), end],
+                vec![pipe_edge(1, 1, 2, 150, None)],
+            );
+            if one_way {
+                net.stress_data.one_way_dofs.insert(2, [0, 0, 1]);
+            }
+            let r = solve_stress(&net, &StressOptions::default()).unwrap();
+            let uz = r
+                .displacements
+                .iter()
+                .find(|d| d.node_id == 2 && d.bend_point.is_none())
+                .unwrap()
+                .sus
+                .translation_m[2];
+            let rz = r
+                .reactions
+                .iter()
+                .find(|x| x.node_id == 2)
+                .map_or(0.0, |x| x.sus_force_kn[2]);
+            (uz, rz)
+        };
+        // Pushed up well past the pipe's weight: lifts off.
+        let (uz, rz) = solve(20.0, true);
+        assert!(uz > 1e-3, "lifts off: uz = {uz}");
+        assert!(rz.abs() < 1e-6, "no reaction once lifted: {rz}");
+        // Held both ways without the one-way entry.
+        let (uz, rz) = solve(20.0, false);
+        assert!(uz.abs() < 1e-6 && rz.abs() > 10.0, "two-way: uz = {uz}, rz = {rz}");
+        // Pushed down: the one-way support bears it (its contact penalty yields microns).
+        let (uz, rz) = solve(-20.0, true);
+        assert!(uz.abs() < 1e-4 && rz.abs() > 10.0, "bearing: uz = {uz}, rz = {rz}");
+    }
+
+    /// A threaded joint at a node puts ASME B31J-2017 Table 1-1 item 5.1's SIF, 2.3, on the
+    /// pipe ends meeting there and on no other edge.
+    #[test]
+    fn threaded_joint_sif_applies_to_pipe_ends_at_its_node() {
+        let mut net = ambient_line(
+            vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [1.0, 0.0, 0.0], SupportKind::Free),
+                make_node(3, [2.0, 0.0, 0.0], SupportKind::Free),
+                make_node(4, [3.0, 0.0, 0.0], SupportKind::Anchor),
+            ],
+            vec![
+                pipe_edge(1, 1, 2, 50, None),
+                pipe_edge(2, 2, 3, 50, None),
+                pipe_edge(3, 3, 4, 50, None),
+            ],
+        );
+        net.stress_data.joints.insert(3, piping_ir::PipeJoint::Threaded);
+        let r = solve_stress(&net, &StressOptions::default()).unwrap();
+        let edge = |id| r.edges.iter().find(|e| e.edge_id == id).unwrap();
+        for id in [2, 3] {
+            assert_eq!((edge(id).sif_in_plane, edge(id).sif_out_plane), (2.3, 2.3));
+            assert_eq!(edge(id).sif_source, SifSource::Flange { node_id: 3 });
+        }
+        assert_eq!(edge(1).sif_in_plane, 1.0);
+        assert_eq!(edge(1).sif_source, SifSource::StraightPipe);
+    }
+
+    /// An operating state without the hanger preset (CAESAR II's case without `H`) is the
+    /// operating state of the same model with no preset, and the sustained state keeps it.
+    #[test]
+    fn operating_state_without_hanger_preset() {
+        let solve = |cold_load: Option<f64>, without_preset: bool| {
+            let mut net = ambient_line(
+                vec![
+                    make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                    make_node(
+                        2,
+                        [4.0, 0.0, 0.0],
+                        SupportKind::Spring {
+                            rate_kn_m: 200.0,
+                            cold_load_kn: cold_load,
+                        },
+                    ),
+                ],
+                vec![pipe_edge(1, 1, 2, 150, None)],
+            );
+            net.stress_data.cases.insert(
+                "OPE1".into(),
+                piping_ir::StressCase {
+                    without_hanger_preset: without_preset,
+                    ..Default::default()
+                },
+            );
+            solve_stress(&net, &StressOptions::default()).unwrap()
+        };
+        let at = |r: &StressResult| {
+            let d = r
+                .displacements
+                .iter()
+                .find(|d| d.node_id == 2 && d.bend_point.is_none())
+                .unwrap();
+            let x = r.reactions.iter().find(|x| x.node_id == 2).unwrap();
+            (
+                d.sus.translation_m[2],
+                d.ope.translation_m[2],
+                x.sus_force_kn[2],
+                x.ope_force_kn[2],
+            )
+        };
+        let without = at(&solve(Some(1.5), true));
+        let no_preset = at(&solve(None, false));
+        let preset = at(&solve(Some(1.5), false));
+        let close = |a: f64, b: f64| (a - b).abs() < 1e-9 * (1.0 + b.abs());
+        assert!(close(without.1, no_preset.1) && close(without.3, no_preset.3), "{without:?} vs {no_preset:?}");
+        assert!(close(without.0, preset.0) && close(without.2, preset.2), "{without:?} vs {preset:?}");
+        assert!(!close(preset.1, no_preset.1), "the preset moves the operating state");
+    }
+
+    /// The Code choices CAESAR II makes where ASME B31.3 / B31J leave one, as options.
+    #[test]
+    fn code_choice_options() {
+        let base = StressOptions::default();
+        // B31.3-2022 eq. (1b) adds Sh − SL; eq. (1a) does not.
+        let eq1a = StressOptions {
+            allowable_range_equation: AllowableRangeEquation::Eq1a,
+            ..StressOptions::default()
+        };
+        assert!((eq1a.allowable_range(1.0, 137.9, 137.9, 40.0) - 1.5 * 137.9).abs() < 1e-9);
+        assert!((base.allowable_range(1.0, 137.9, 137.9, 40.0) - (1.5 * 137.9 + 97.9)).abs() < 1e-9);
+        // §320.2: max(0.75 i, 1); B31J General Note (d) allows i itself on a bend.
+        let sif = StressOptions {
+            bend_sustained_index_is_sif: true,
+            ..StressOptions::default()
+        };
+        assert_eq!(base.sustained_index(2.0, true), 1.5);
+        assert_eq!(sif.sustained_index(2.0, true), 2.0);
+        assert_eq!(sif.sustained_index(2.0, false), 1.5);
+        // B31J Table 1-1 Note (3): 1.3/h instead of 1.65/h on a 90° bend only.
+        let note3 = StressOptions {
+            bend_k_90deg_note3: true,
+            ..StressOptions::default()
+        };
+        let right = Some(std::f64::consts::FRAC_PI_2);
+        assert_eq!(base.bend_flexibility(5.28, right), 5.28);
+        assert!((note3.bend_flexibility(5.28, right) - 5.28 * 1.3 / 1.65).abs() < 1e-12);
+        assert_eq!(note3.bend_flexibility(5.28, Some(std::f64::consts::FRAC_PI_4)), 5.28);
+        assert_eq!(note3.bend_flexibility(5.28, None), 5.28);
     }
 }
