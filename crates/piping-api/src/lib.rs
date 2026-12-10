@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 46);
+        assert_eq!(tools.len(), 47);
 
         let names: Vec<&str> = tools
             .iter()
@@ -183,6 +183,7 @@ mod tests {
             "importCii",
             "solveOccasional",
             "solveHydrotest",
+            "supportLoadSheet",
             "checkFlangeLeakage",
             "checkFlangeDesign",
             "checkApi610",
@@ -221,6 +222,7 @@ mod tests {
             "solveCirsocWind",
             "solveCirsocResponseSpectrum",
             "solveHydrotest",
+            "supportLoadSheet",
             "checkFlangeLeakage",
             "checkFlangeDesign",
             "checkApi610",
@@ -999,6 +1001,47 @@ SUPPORT
             explicit_data.get("testPressurePa").and_then(Value::as_f64),
             Some(3_000_000.0)
         );
+    }
+
+    #[test]
+    fn support_load_sheet_runs_through_json_with_a_stabileo_fragment() {
+        let net = pump_to_vessel_example();
+        let cmd = json!({
+            "command": "supportLoadSheet",
+            "network": net,
+            "sheetOptions": {
+                "occasional": [
+                    { "kind": "wind", "loadCase": { "name": "Wind +X", "accelerationG": [0.1, 0.0, 0.0] } },
+                    { "kind": "seismic", "loadCase": { "name": "Seismic +Y", "accelerationG": [0.0, 0.2, 0.0] } }
+                ]
+            }
+        })
+        .to_string();
+        let data = parse_ok_response(&execute_json(&cmd));
+        assert_eq!(data.get("schema").and_then(Value::as_str), Some("piping-support-loads/1"));
+        assert_eq!(data.pointer("/axes/verticalAxis").and_then(Value::as_str), Some("Z"));
+        let ids: Vec<&str> = data["cases"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter_map(|c| c.get("id").and_then(Value::as_str))
+            .collect();
+        for id in ["Do", "De", "Dt", "Af", "Ff", "W1", "E1", "OPE", "SUS"] {
+            assert!(ids.contains(&id), "missing case {id} in {ids:?}");
+        }
+        let supports = data["supports"].as_array().unwrap();
+        assert!(!supports.is_empty());
+        for s in supports {
+            assert_eq!(s["loads"].as_array().unwrap().len(), ids.len());
+        }
+        // Every support's total dead load is down: their sum is the weight, a load on the steel.
+        let col = ids.iter().position(|&id| id == "Do").unwrap();
+        let sum_fz: f64 = supports.iter().map(|s| s["loads"][col][2].as_f64().unwrap()).sum();
+        assert!(sum_fz < 0.0, "sum of Do Fz = {sum_fz}");
+        let fragment = data.get("stabileoFragment").and_then(Value::as_str).unwrap();
+        assert!(fragment.starts_with("stabileo-model 1\n"));
+        assert!(fragment.contains("category=\"wind\"") && fragment.contains("category=\"seismic\""));
+        assert!(data.pointer("/provenance/standard").is_some());
     }
 
     #[test]

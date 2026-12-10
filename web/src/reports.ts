@@ -3,15 +3,16 @@
  * Every value comes from the engine result or the input network; units convert display only.
  */
 import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
-import type { PipingBundle, PipingNode, SupportKind } from "./types.ts";
+import type { PipingBundle, PipingNode, SupportKind, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
 
-export type ReportId = "summary" | "elements" | "restraints" | "displacements" | "hangers" | "input";
+export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "displacements" | "hangers" | "input";
 
 export const REPORTS: { id: ReportId; label: string; perCase: boolean }[] = [
   { id: "summary", label: "Stress summary", perCase: false },
   { id: "elements", label: "Element stresses", perCase: true },
   { id: "restraints", label: "Restraint summary", perCase: true },
+  { id: "supportLoads", label: "Support load sheet", perCase: false },
   { id: "displacements", label: "Displacements", perCase: true },
   { id: "hangers", label: "Hanger table", perCase: false },
   { id: "input", label: "Input echo", perCase: false },
@@ -57,12 +58,91 @@ function pointLabel(bendPoint: string | undefined): string {
   return bendPoint ? `bend ${bendPoint}` : "";
 }
 
+/** Support load sheets of every operating condition, or why there are none yet. */
+export interface SupportSheets {
+  sheets: SupportLoadSheet[];
+  status?: string;
+}
+
+const SUPPORT_TYPE_LABEL: Record<string, string> = {
+  anchor: "ANC", rest: "+Z (rest)", guide: "GUI", lineStop: "LIM (line stop)", spring: "Spring hanger", flexible: "Flexible",
+};
+
+function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
+  const cond = sheet.conditionName || sheet.conditionId;
+  const label = (r: SupportLoadSheet["supports"][number]) => (r.tag === `N${r.nodeId}` ? String(r.nodeId) : `${r.nodeId} ${r.tag}`);
+  const typeOf = (r: SupportLoadSheet["supports"][number]) =>
+    (SUPPORT_TYPE_LABEL[r.supportType] ?? r.supportType) + (r.frictionCoefficient ? ` μ=${r.frictionCoefficient}` : "");
+  const superposition = sheet.superposable
+    ? "Linear model: the categories superpose exactly."
+    : "One-way or friction supports: the categories are not strictly superposable (see Closure residual).";
+  const loads: ReportTable = {
+    title: `Support load sheet — ${cond}`,
+    caption: `${sheet.signConvention} Global axes, ${sheet.axes.verticalAxis} up. Raw reactions (no §319.5.1 scaling). `
+      + `${superposition} OPE and SUS are reference totals, not categories.`,
+    columns: ["Support", "Type", "Case", u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
+      u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment")],
+    numeric: [3, 4, 5, 6, 7, 8],
+    rows: sheet.supports.flatMap((r) => sheet.cases.map((lc, i) => {
+      const tone = lc.reference ? { tone: "muted" as const } : {};
+      return [
+        c(label(r)), c(typeOf(r)), c(lc.id, tone),
+        ...r.loads[i].slice(0, 3).map((v) => c(u.fmt("force", v), tone)),
+        ...r.loads[i].slice(3).map((v) => c(u.fmt("moment", v), tone)),
+      ];
+    })),
+    empty: "No supports.",
+  };
+  const points: ReportTable = {
+    title: `Support points — ${cond}`,
+    caption: "Plant coordinates of each support, to match it to a beam point of the structural model. "
+      + "The §319.5.1 factor (1 − 2C/3)·Em/Ea is listed but not applied. Closure residual: largest component of "
+      + "Do + So + Af + Ff − OPE; nonzero where a support lifts off or seats between installation and operation.",
+    columns: ["Support", "Type", u.head("X", "length"), u.head("Y", "length"), u.head("Z", "length"),
+      "§319.5.1 factor", "Closure residual (kN, kN·m)"],
+    numeric: [2, 3, 4, 5, 6],
+    rows: sheet.supports.map((r) => [
+      c(label(r)), c(typeOf(r)), ...r.positionM.map((v) => c(u.fmt("length", v))),
+      c(r.operatingReactionFactor.toFixed(4)),
+      c(r.closureResidual.toFixed(3), r.closureResidual > 1e-3 ? { tone: "warn" } : {}),
+    ]),
+    empty: "No supports.",
+  };
+  const cases: ReportTable = {
+    title: `Support load cases — ${cond}`,
+    caption: [...sheet.notes, ...sheet.warnings.map((w) => `Warning: ${w}`)].join(" "),
+    columns: ["Case", "Name", "Computed as", "Stabileo category"],
+    numeric: [],
+    rows: sheet.cases.map((lc) => [c(lc.id), c(lc.name), c(lc.method), c(lc.actionCategory ?? "reference", lc.reference ? { tone: "muted" } : {})]),
+  };
+  const fmtVec = (v: number[]) => `(${v.map((x) => (Math.abs(x) < 1e-12 ? 0 : x).toFixed(2)).join(", ")})`;
+  const gapRows = sheet.supports.flatMap((r) => (r.gaps ?? []).map((g) => [
+    c(label(r)), c(fmtVec(g.normal)), c(g.frictionCoefficient ?? "—"),
+    c(g.operating.status, g.operating.unsettled ? { tone: "warn" } : {}),
+    c(u.fmt("force", g.operating.normalKn)), c(u.fmt("force", Math.hypot(...g.operating.frictionKn))),
+    c(g.sustained.status, g.sustained.unsettled ? { tone: "warn" } : {}),
+    c(u.fmt("force", g.sustained.normalKn)), c(u.fmt("force", Math.hypot(...g.sustained.frictionKn))),
+  ]));
+  const gaps: ReportTable = {
+    title: `Support contact forces — ${cond}`,
+    caption: "One-way restraints (gaps) of rests, guides and line stops: normal force (compression positive) and "
+      + "friction resultant, in the operating solve with friction (OPE) and the installed sustained solve (SUS).",
+    columns: ["Support", "Gap normal", "μ", "OPE status", u.head("OPE normal", "force"), u.head("OPE friction", "force"),
+      "SUS status", u.head("SUS normal", "force"), u.head("SUS friction", "force")],
+    numeric: [4, 5, 7, 8],
+    rows: gapRows,
+    empty: "No one-way supports.",
+  };
+  return [loads, points, cases, gaps];
+}
+
 export function buildReport(
   id: ReportId,
   bundle: PipingBundle,
   set: LoadCaseSet,
   u: Units,
   caseKeys: readonly string[],
+  supportSheets?: SupportSheets,
 ): ReportTable[] {
   const { network } = bundle;
   const nodes = new Map(network.nodes.map((n) => [n.id, n]));
@@ -139,6 +219,19 @@ export function buildReport(
         }),
         empty: lc.reactionsNA ?? "No restraints.",
       }));
+    }
+    case "supportLoads": {
+      const sheets = supportSheets?.sheets ?? [];
+      if (!sheets.length) {
+        return [{
+          title: "Support load sheet",
+          columns: ["Support", "Type", "Case", "FX", "FY", "FZ", "MX", "MY", "MZ"],
+          numeric: [],
+          rows: [],
+          empty: supportSheets?.status ?? "Not computed yet: open this report to compute it.",
+        }];
+      }
+      return sheets.flatMap((sheet) => supportSheetTables(sheet, u));
     }
     case "displacements":
       return cases.map((lc) => ({

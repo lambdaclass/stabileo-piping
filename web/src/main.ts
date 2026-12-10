@@ -14,7 +14,9 @@ import {
   type OccasionalKind,
   type OccasionalRecord,
 } from "./load-cases.ts";
-import { buildReport, REPORTS, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId } from "./reports.ts";
+import {
+  buildReport, REPORTS, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId, type SupportSheets,
+} from "./reports.ts";
 import { Units, type UnitSystem } from "./units.ts";
 import {
   formatLoadComponents,
@@ -312,6 +314,8 @@ class PipingWorkbenchApp {
   private deformScale = 1;
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
+  /** Support load sheets of `bundle`, computed when the report is first opened. */
+  private supportSheets: { bundle: PipingBundle; state: SupportSheets } | null = null;
   private showSupportLegend = false;
 
   private readonly viewer: PipingViewer3D;
@@ -1961,13 +1965,25 @@ class PipingWorkbenchApp {
       this.renderReports();
     });
     byId<HTMLButtonElement>("btn-report-csv").addEventListener("click", () => {
-      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys());
+      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets());
       downloadText(`${slugify(this.bundle.network.name)}-${this.reportId}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
     });
     byId<HTMLButtonElement>("btn-report-csv-all").addEventListener("click", () => {
       const keys = this.caseSet.cases.map((c) => c.key);
-      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys));
+      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets()));
       downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+    });
+    byId<HTMLButtonElement>("btn-report-stabileo").addEventListener("click", () => {
+      const slug = slugify(this.bundle.network.name);
+      for (const sheet of this.currentSupportSheets()?.sheets ?? []) {
+        downloadText(`${slug}-support-loads-${slugify(sheet.conditionId)}.stabileo.txt`, sheet.stabileoFragment, "text/plain;charset=utf-8");
+      }
+    });
+    byId<HTMLButtonElement>("btn-report-sheet-json").addEventListener("click", () => {
+      const sheets = this.currentSupportSheets()?.sheets ?? [];
+      if (!sheets.length) return;
+      const body = sheets.length === 1 ? sheets[0] : sheets;
+      downloadText(`${slugify(this.bundle.network.name)}-support-loads.json`, JSON.stringify(body, null, 2), "application/json");
     });
     byId<HTMLButtonElement>("btn-report-print").addEventListener("click", () => this.printReports());
     window.addEventListener("afterprint", () => document.body.classList.remove("printing-report"));
@@ -2143,12 +2159,43 @@ class PipingWorkbenchApp {
     return [this.reportCase];
   }
 
+  private currentSupportSheets(): SupportSheets | undefined {
+    return this.supportSheets?.bundle === this.bundle ? this.supportSheets.state : undefined;
+  }
+
+  /** Computes the support load sheet of every operating condition once per solved bundle. */
+  private ensureSupportSheets(): void {
+    if (this.currentSupportSheets()) return;
+    const bundle = this.bundle;
+    const state: SupportSheets = { sheets: [], status: "Computing the support load sheet…" };
+    this.supportSheets = { bundle, state };
+    const count = Math.max(1, bundle.network.conditions.length);
+    void (async () => {
+      try {
+        const sheets = [];
+        for (let i = 0; i < count; i++) sheets.push(await engine.supportLoadSheet(bundle.network, i));
+        state.sheets = sheets;
+        state.status = undefined;
+      } catch (err) {
+        state.status = `Support load sheet not available: ${err instanceof Error ? err.message : String(err)}`;
+      }
+      if (this.bundle === bundle) this.renderReports();
+    })();
+  }
+
   private renderReports(): void {
     const perCase = REPORTS.find((r) => r.id === this.reportId)?.perCase ?? false;
     byId("report-case-field").hidden = !perCase;
     byId<HTMLSelectElement>("report-select").value = this.reportId;
+    const sheetReport = this.reportId === "supportLoads";
+    const sheetReady = sheetReport && (this.currentSupportSheets()?.sheets.length ?? 0) > 0;
+    byId<HTMLButtonElement>("btn-report-stabileo").hidden = !sheetReport;
+    byId<HTMLButtonElement>("btn-report-sheet-json").hidden = !sheetReport;
+    byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady;
+    byId<HTMLButtonElement>("btn-report-sheet-json").disabled = !sheetReady;
     if (this.resultGrid !== "reports") return;
-    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys());
+    if (sheetReport) this.ensureSupportSheets();
+    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets());
     byId("report-body").innerHTML = tables.map((t) => tableToHtml(t, stressRatioColor)).join("");
   }
 
@@ -2160,7 +2207,7 @@ class PipingWorkbenchApp {
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
       <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
         · verdict ${this.bundle.evaluation.stress.pass ? "PASS" : "FAIL"}</p>
-      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
+      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets())).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
     document.body.classList.add("printing-report");
     window.print();
   }

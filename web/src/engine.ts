@@ -17,6 +17,7 @@ import {
   type RouteBuildRequest,
   type RouteResult,
   type SupportKind,
+  type SupportLoadSheet,
   type Vec3,
 } from "./types.ts";
 
@@ -654,6 +655,13 @@ export class PipingEngine {
       },
       solveMs,
     };
+  }
+
+  /** Support loads by category (Do, De, Dt, Af, Ff, ...) of one operating condition. */
+  public async supportLoadSheet(network: PipingNetwork, conditionIndex = 0): Promise<SupportLoadSheet> {
+    this.assertWasm("Support load sheet");
+    const cmd = JSON.stringify({ command: "supportLoadSheet", network: toWasmNetwork(network), conditionIndex });
+    return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
   }
 
   public async runNetworkCommand(network: PipingNetwork, request: CommandRequest): Promise<unknown> {

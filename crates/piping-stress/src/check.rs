@@ -2201,7 +2201,7 @@ fn push_contact_diagnostics(label: &str, diags: &[String], warnings: &mut Vec<St
     }
 }
 
-fn aggregate_reactions(
+pub(crate) fn aggregate_reactions(
     reactions: &[Reaction3D],
     ground_to_pipe: &HashMap<usize, NodeId>,
 ) -> BTreeMap<NodeId, ([f64; 3], [f64; 3])> {

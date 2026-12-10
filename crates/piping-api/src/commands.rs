@@ -41,6 +41,7 @@ use piping_stress::springs::{
     choose_spring, constant_hanger, max_rate_for, size_spring, standard_spring_catalog,
     SpringSizing, MAX_VARIABILITY,
 };
+use piping_stress::support_loads::{stabileo_fragment, support_load_sheet, SupportLoadSheetOptions};
 use piping_stress::tees::{branch_factors, BranchSpec, PipeDims, TeeLimit};
 use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
 use piping_thermal::{solve_thermal, ThermalOptions};
@@ -222,6 +223,20 @@ pub enum Command {
         test_pressure_pa: Option<f64>,
         #[serde(default)]
         options: Option<StressOptions>,
+    },
+    /// Support load sheet by load category (Do, De, Dt, So, Af, Ff, W, E) for the structural
+    /// design of pipe racks, with the same loads as a Stabileo model-code fragment.
+    SupportLoadSheet {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        #[serde(default)]
+        options: Option<StressOptions>,
+        #[serde(default, rename = "sheetOptions", alias = "sheet_options")]
+        sheet_options: SupportLoadSheetOptions,
+        /// Subtracted from the support coordinates written to the Stabileo fragment (m).
+        #[serde(default, rename = "stabileoOriginM", alias = "stabileo_origin_m")]
+        stabileo_origin_m: Option<Vec3>,
     },
     /// Check ASME B16.5 flange leakage using the Kellogg equivalent pressure method.
     CheckFlangeLeakage {
@@ -493,6 +508,20 @@ fn provenance_hydrotest() -> CodeProvenance {
         scope: "Ambient water-filled cold sustained longitudinal stress screen (S_L_hydro <= 0.90 * Sy, a conservative project limit) and Barlow circumferential hoop stress check (P_T * D / (2 t_min) <= Sy, §345.2.1(a)) on the minimum wall of new uncorroded pipe (nominal less mill tolerance), with automatic B31.3-2022 §345.4.2 minimum test pressure P_T = 1.5 * P * max(S_T / S, 1) when omitted.".into(),
         exclusions: vec![
             "Pneumatic test rules (§345.5), hydrostatic elevation head variation across tall risers, and spring-hanger travel-stop pinning verification are excluded.".into(),
+        ],
+    }
+}
+
+fn provenance_support_loads() -> CodeProvenance {
+    CodeProvenance {
+        standard: "Pipe rack load categories in the style of PIP STC01015, as described by Drake & Walter (AISC Engineering Journal, 4th quarter 2010)".into(),
+        edition: "Categories only; no PIP clause verified against its text".into(),
+        clause: "Do, De, Dt (dead: operating, empty, test), Af (anchor/guide: thermal and pressure), Ff (friction), W, E".into(),
+        scope: "Raw support reactions of the 3D piping model by load category, each a solve of the same compiled model with the stress check's contact algorithm in a stated support state (see each case's method). Loads are given as exerted by the pipe on the support, global axes Z up, kN and kN·m. ASME B31.3 §319.5.1 reaction scaling is not applied.".into(),
+        exclusions: vec![
+            "With one-way or friction supports the categories are not strictly superposable; closureResidual shows where Do + So + Af + Ff differs from the operating solve.".into(),
+            "Load combinations and the friction rules of the structural code (e.g. the reduced friction share in pipe rack design) are left to the structural engineer.".into(),
+            "Wind and seismic come only from the occasional cases passed in, solved with linear bilateral supports. Spring hangers are not locked for the test case.".into(),
         ],
     }
 }
@@ -1633,6 +1662,42 @@ pub fn describe_tools() -> Value {
                     "additionalProperties": false
                 }
             },
+            {
+                "name": "supportLoadSheet",
+                "description": "Support load sheet for the structural design of pipe racks and supporting steel: per support node (tag, type, plant coordinates) and per load category the force and moment the pipe exerts on the support, in global axes (Z up), kN and kN·m. Categories in the style of PIP STC01015 (Drake & Walter 2010): Do operating dead load, De empty, Dt hydrotest (test medium, water by default), So other sustained loads (only if present), Af anchor/guide loads from thermal and pressure without friction, Ff friction, W/E from the occasional cases given, plus OPE and SUS reference totals. Each case states how it was computed; with one-way or friction supports the categories are not strictly superposable (closureResidual per support). Per-gap normal and friction forces are listed for every one-way support. Raw reactions (no ASME B31.3 §319.5.1 scaling; the factor is listed per support). Also returns `stabileoFragment`: the loads as Stabileo model code (`stabileo-model 1`: one node per support, one case per category tagged with its ActionCategory, nodal3d loads) to paste into a Stabileo model.",
+                "provenance": provenance_support_loads(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "supportLoadSheet" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0, "description": "Operating condition for OPE, Af and Ff (default 0)." },
+                        "options": stress_options_schema,
+                        "sheetOptions": {
+                            "type": "object",
+                            "properties": {
+                                "testDensityKgM3": { "type": "number", "minimum": 0, "description": "Test medium density for Dt (default water at 20 °C)." },
+                                "occasional": {
+                                    "type": "array",
+                                    "description": "Occasional cases, each { kind: wind | seismic | other, loadCase: OccasionalLoadCase (name, accelerationG [gx, gy, gz], nodalForcesN, kFactor) }. Give each direction as its own case.",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "kind": { "enum": ["wind", "seismic", "other"] },
+                                            "loadCase": { "type": "object" }
+                                        },
+                                        "required": ["loadCase"]
+                                    }
+                                }
+                            },
+                            "additionalProperties": false
+                        },
+                        "stabileoOriginM": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Subtracted from the support coordinates written to the Stabileo fragment (m)." }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
             flange_design_tool(&network_schema, &stress_options_schema),
             {
                 "name": "checkFlangeLeakage",
@@ -2459,6 +2524,34 @@ pub fn execute(cmd: Command) -> CommandResponse {
                     message,
                     details: None,
                 },
+            }
+        }
+        Command::SupportLoadSheet {
+            network,
+            condition_index,
+            options,
+            sheet_options,
+            stabileo_origin_m,
+        } => {
+            let cond = match select_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(message) => return CommandResponse::Error { message, details: None },
+            };
+            let opts = options.unwrap_or_default();
+            match support_load_sheet(&network, &cond, &opts, &sheet_options) {
+                Ok(sheet) => match serde_json::to_value(&sheet) {
+                    Ok(Value::Object(mut map)) => {
+                        map.insert("stabileoFragment".into(), json!(stabileo_fragment(&sheet, stabileo_origin_m)));
+                        map.insert(
+                            "provenance".into(),
+                            serde_json::to_value(provenance_support_loads()).unwrap_or(Value::Null),
+                        );
+                        CommandResponse::Ok { data: Value::Object(map) }
+                    }
+                    Ok(other) => CommandResponse::Ok { data: other },
+                    Err(e) => CommandResponse::Error { message: e.to_string(), details: None },
+                },
+                Err(message) => CommandResponse::Error { message, details: None },
             }
         }
         Command::SolveHydrotest {

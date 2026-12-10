@@ -105,6 +105,10 @@ pub(crate) struct CompiledEdgeMeta {
 pub(crate) struct CompiledModel {
     pub sus_input: SolverInput3D,
     pub ope_input: SolverInput3D,
+    /// The weight part of `sus_input.loads`: the gravity load of pipe, contents, insulation and
+    /// rigid items, plus the spring hanger presets that carry part of it. The rest of the
+    /// sustained loads are external nodal forces and, with Bourdon, the pressure elongation.
+    pub dead_loads: Vec<SolverLoad3D>,
     pub gap_elements: Vec<GapElement>,
     pub use_nonlinear_contact: bool,
     /// Maps synthetic fixed ground node IDs back to the pipe `NodeId` they support.
@@ -695,6 +699,7 @@ pub(crate) fn compile_network(
     let mut solver_elements: HashMap<String, SolverElement3D> = HashMap::new();
     let mut sus_loads: Vec<SolverLoad3D> = Vec::new();
     let mut ope_loads: Vec<SolverLoad3D> = Vec::new();
+    let mut dead_loads: Vec<SolverLoad3D> = Vec::new();
     let mut compiled_elements: Vec<CompiledElementMeta> = Vec::new();
     let mut pipe_legs: Vec<PipeLeg> = Vec::new();
     let mut elem_fitting_pipe: HashMap<usize, FittingPipe> = HashMap::new();
@@ -787,6 +792,7 @@ pub(crate) fn compile_network(
                 b: None,
             });
             sus_loads.push(dload.clone());
+            dead_loads.push(dload.clone());
             ope_loads.push(dload);
         }
 
@@ -1206,6 +1212,7 @@ pub(crate) fn compile_network(
                         bw: None,
                     });
                     sus_loads.push(nload.clone());
+                    dead_loads.push(nload.clone());
                     if !ope_without_preset {
                         ope_loads.push(nload);
                     }
@@ -1671,6 +1678,7 @@ pub(crate) fn compile_network(
     Ok(CompiledModel {
         sus_input,
         ope_input,
+        dead_loads,
         gap_elements,
         use_nonlinear_contact,
         ground_to_pipe,

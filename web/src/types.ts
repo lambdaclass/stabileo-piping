@@ -1810,3 +1810,68 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
   },
   report: "# Static Preview\n\nBuild the Rust WASM module (`npm run build:wasm`) to generate live Markdown engineering calculation reports.",
 };
+
+/** One load case (column) of a support load sheet (`supportLoadSheet` command). */
+export interface SupportSheetCase {
+  /** `Do`, `De`, `Dt`, `So`, `Af`, `Ff`, `W1`, `E1`, `Occ1`, `OPE`, `SUS`. */
+  id: string;
+  category: string;
+  name: string;
+  /** How the case was computed. */
+  method: string;
+  /** Reference total (OPE, SUS), not a category to add. */
+  reference: boolean;
+  /** Stabileo ActionCategory of the exported case. */
+  actionCategory?: string;
+}
+
+export interface SupportSheetGapForces {
+  status: string;
+  /** Compression positive, kN. */
+  normalKn: number;
+  frictionKn: [number, number];
+  unsettled: boolean;
+}
+
+export interface SupportSheetGap {
+  gapId: number;
+  normal: Vec3;
+  frictionAxes?: Vec3[];
+  frictionCoefficient?: number;
+  operating: SupportSheetGapForces;
+  sustained: SupportSheetGapForces;
+}
+
+export interface SupportSheetRow {
+  nodeId: number;
+  tag: string;
+  supportType: string;
+  frictionCoefficient?: number;
+  positionM: Vec3;
+  /** [Fx, Fy, Fz, Mx, My, Mz] per case (kN, kN·m), exerted by the pipe on the support. */
+  loads: [number, number, number, number, number, number][];
+  operatingReactionFactor: number;
+  closureResidual: number;
+  gaps?: SupportSheetGap[];
+}
+
+/** Support loads by category for structural design (`piping-support-loads/1`). */
+export interface SupportLoadSheet {
+  schema: string;
+  networkName: string;
+  conditionId: string;
+  conditionName: string;
+  axes: { verticalAxis: string; up: Vec3; description: string };
+  units: Record<string, string>;
+  signConvention: string;
+  cases: SupportSheetCase[];
+  supports: SupportSheetRow[];
+  nonlinearSupports: boolean;
+  superposable: boolean;
+  converged: boolean;
+  testDensityKgM3: number;
+  notes: string[];
+  warnings: string[];
+  /** The loads as Stabileo model code (`stabileo-model 1`). */
+  stabileoFragment: string;
+}
