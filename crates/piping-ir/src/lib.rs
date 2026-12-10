@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod fluids;
 pub mod model;
 pub mod pressure_design;
 pub mod units;
