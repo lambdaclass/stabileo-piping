@@ -30,6 +30,8 @@ use crate::support_contact::{
 };
 use crate::StressOptions;
 
+pub use crate::stabileo_export::stabileo_fragment;
+
 /// Schema tag of the serialized sheet (the JSON exchange form).
 pub const SUPPORT_LOAD_SHEET_SCHEMA: &str = "piping-support-loads/1";
 
@@ -823,129 +825,4 @@ pub fn support_load_sheet(
         notes,
         warnings,
     })
-}
-
-/// Stabileo load case type written for a sheet case.
-fn stabileo_case_type(case: &SheetLoadCase) -> &'static str {
-    match case.category {
-        SheetCategory::OperatingDead | SheetCategory::EmptyDead => "D",
-        SheetCategory::TestDead => "Dt",
-        SheetCategory::OtherSustained => "So",
-        SheetCategory::ThermalAnchor => "T",
-        SheetCategory::Friction => "Ff",
-        SheetCategory::Wind => "W",
-        SheetCategory::Seismic => "E",
-        SheetCategory::OtherOccasional => "Occ",
-        SheetCategory::OperatingTotal | SheetCategory::SustainedTotal => "",
-    }
-}
-
-/// Smallest load component written to the Stabileo fragment (kN, kN·m).
-const STABILEO_ZERO: f64 = 1e-9;
-
-/// The sheet as a Stabileo model code fragment (`stabileo-model 1`), to paste into a Stabileo
-/// model: one node per support at its coordinates minus `origin_m`, one load case per category
-/// (not the reference totals) tagged with its `ActionCategory`, and one `nodal3d` load per
-/// support and case. Stabileo's default frame is Z up, the sheet's too, so no axis change.
-///
-/// Syntax as read by Stabileo's `codeToModel` (`web/src/lib/model/code/format.ts`): `node id x
-/// y z`, `case id type "name" field=json...`, `load nodal3d id nodeId=.. fx=.. ... caseId=..`;
-/// `#` starts a comment. `Do` and `De` share an `alternatives` key, which Stabileo reads as
-/// patterns of one action of which a combination takes one, not their sum.
-pub fn stabileo_fragment(sheet: &SupportLoadSheet, origin_m: Option<Vec3>) -> String {
-    let o = origin_m.unwrap_or([0.0; 3]);
-    // Shortest round-trip form; components below `STABILEO_ZERO` (solver noise) are written 0.
-    let num = |v: f64| -> String {
-        if v.abs() < STABILEO_ZERO {
-            "0".into()
-        } else {
-            format!("{v}")
-        }
-    };
-    let q = |s: &str| serde_json::to_string(s).unwrap_or_else(|_| "\"\"".into());
-    let mut out = vec![
-        "stabileo-model 1".to_string(),
-        format!("# Support loads from a piping stress analysis ({SUPPORT_LOAD_SHEET_SCHEMA})"),
-        format!(
-            "# Model {}, condition {}",
-            q(&sheet.network_name),
-            q(&sheet.condition_id)
-        ),
-        "# Global axes, Z up (Stabileo's default frame). Forces kN, moments kN*m.".into(),
-        "# Loads the pipe exerts on each support. A pasted node that lands on an existing node is welded to it.".into(),
-    ];
-    if o != [0.0; 3] {
-        out.push(format!(
-            "# Coordinates are plant coordinates minus the origin ({}, {}, {}) m.",
-            o[0], o[1], o[2]
-        ));
-    }
-    if !sheet.superposable {
-        out.push(
-            "# One-way or friction supports: the categories are not strictly superposable.".into(),
-        );
-    }
-    out.push(String::new());
-    out.push("# Nodes: id x y z".into());
-    for (i, s) in sheet.supports.iter().enumerate() {
-        out.push(format!(
-            "node {} {} {} {} # {} {}",
-            i + 1,
-            num(s.position_m[0] - o[0]),
-            num(s.position_m[1] - o[1]),
-            num(s.position_m[2] - o[2]),
-            s.tag.replace('#', ""),
-            s.support_type
-        ));
-    }
-    out.push(String::new());
-    out.push("# Load cases: id type name".into());
-    let exported: Vec<(usize, &SheetLoadCase)> = sheet
-        .cases
-        .iter()
-        .enumerate()
-        .filter(|(_, c)| !c.reference)
-        .collect();
-    for (n, (_, c)) in exported.iter().enumerate() {
-        let alternatives = if matches!(
-            c.category,
-            SheetCategory::OperatingDead | SheetCategory::EmptyDead
-        ) {
-            " alternatives=\"piping-dead-load\""
-        } else {
-            ""
-        };
-        out.push(format!(
-            "case {} {} {} category={}{}",
-            n + 1,
-            stabileo_case_type(c),
-            q(&format!("{}: {}", c.id, c.name)),
-            q(c.action_category.as_deref().unwrap_or("other")),
-            alternatives
-        ));
-    }
-    out.push(String::new());
-    out.push("# Loads: type id fields".into());
-    let mut load_id = 0;
-    for (n, (col, _)) in exported.iter().enumerate() {
-        for (i, s) in sheet.supports.iter().enumerate() {
-            let l = s.loads[*col];
-            if l.iter().all(|v| v.abs() < STABILEO_ZERO) {
-                continue;
-            }
-            load_id += 1;
-            out.push(format!(
-                "load nodal3d {load_id} nodeId={} fx={} fy={} fz={} mx={} my={} mz={} caseId={}",
-                i + 1,
-                num(l[0]),
-                num(l[1]),
-                num(l[2]),
-                num(l[3]),
-                num(l[4]),
-                num(l[5]),
-                n + 1
-            ));
-        }
-    }
-    out.join("\n") + "\n"
 }

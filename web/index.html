@@ -652,10 +652,22 @@
                       <span class="report-actions">
                         <button type="button" class="btn btn-xs" id="btn-report-csv" title="Download this report as CSV">CSV</button>
                         <button type="button" class="btn btn-xs" id="btn-report-csv-all" title="Download every report and case as one CSV">CSV (all)</button>
-                        <button type="button" class="btn btn-xs" id="btn-report-stabileo" title="Download the support loads as Stabileo model code (stabileo-model 1), one file per operating condition, to paste into a Stabileo model" hidden>Stabileo</button>
+                        <button type="button" class="btn btn-xs" id="btn-report-stabileo" title="Download the support loads as Stabileo model code (stabileo-model 1), one file per operating condition, to paste in place into a Stabileo model; with a structural model loaded, also the merged model (that model's code with the loads appended) to apply in Stabileo's code panel" hidden>Stabileo</button>
                         <button type="button" class="btn btn-xs" id="btn-report-sheet-json" title="Download the support load sheet as JSON (piping-support-loads/1)" hidden>JSON</button>
                         <button type="button" class="btn btn-xs btn-primary" id="btn-report-print" title="Printable report of every table (use the browser's Save as PDF)">Print / PDF</button>
                       </span>
+                    </div>
+                    <div class="report-toolbar stabileo-placement" id="stabileo-placement" hidden>
+                      <span class="field-inline" title="Where the piping model sits in the Stabileo model: p' = Rz(θ)·p + (dx, dy, dz); forces and moments are turned by Rz">Stabileo placement</span>
+                      <label class="field-inline"><span>dx (m)</span><input type="number" class="input-compact" id="stabileo-dx" step="0.1" value="0" /></label>
+                      <label class="field-inline"><span>dy (m)</span><input type="number" class="input-compact" id="stabileo-dy" step="0.1" value="0" /></label>
+                      <label class="field-inline"><span>dz (m)</span><input type="number" class="input-compact" id="stabileo-dz" step="0.1" value="0" /></label>
+                      <label class="field-inline" title="Rotation about the vertical (Z) axis, counter-clockwise seen from above, applied before the translation"><span>Rot Z (°)</span><input type="number" class="input-compact" id="stabileo-rot" step="90" value="0" /></label>
+                      <label class="field-inline" title="A support this close to a structural node loads that node; this close to a frame member axis, a point load on the member"><span>Tol (mm)</span><input type="number" class="input-compact" id="stabileo-tol" step="1" min="0" value="5" /></label>
+                      <button type="button" class="btn btn-xs" id="btn-stabileo-model" title="Load the Stabileo structural model as model code (stabileo-model 1, copied from its code panel) to attach each support to a node or a member">Structural model…</button>
+                      <input type="file" id="stabileo-model-file" accept=".txt,.stabileo,text/plain" hidden />
+                      <span class="field-inline" id="stabileo-model-name"></span>
+                      <button type="button" class="btn btn-xs" id="btn-stabileo-model-clear" title="Forget the structural model" hidden>Clear</button>
                     </div>
                     <div id="report-body" class="report-body"></div>
                   </section>

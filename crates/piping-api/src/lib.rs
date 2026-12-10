@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 47);
+        assert_eq!(tools.len(), 48);
 
         let names: Vec<&str> = tools
             .iter()
@@ -184,6 +184,7 @@ mod tests {
             "solveOccasional",
             "solveHydrotest",
             "supportLoadSheet",
+            "exportStabileoLoads",
             "checkFlangeLeakage",
             "checkFlangeDesign",
             "checkApi610",
@@ -223,6 +224,7 @@ mod tests {
             "solveCirsocResponseSpectrum",
             "solveHydrotest",
             "supportLoadSheet",
+            "exportStabileoLoads",
             "checkFlangeLeakage",
             "checkFlangeDesign",
             "checkApi610",
@@ -1042,6 +1044,64 @@ SUPPORT
         assert!(fragment.starts_with("stabileo-model 1\n"));
         assert!(fragment.contains("category=\"wind\"") && fragment.contains("category=\"seismic\""));
         assert!(data.pointer("/provenance/standard").is_some());
+    }
+
+    #[test]
+    fn stabileo_export_places_and_attaches_the_sheet_supports() {
+        let net = pump_to_vessel_example();
+        let base = json!({ "command": "supportLoadSheet", "network": net }).to_string();
+        let sheet = parse_ok_response(&execute_json(&base));
+        // No export options: the first form of the response, with no `stabileoExport`.
+        assert!(sheet.get("stabileoExport").is_none());
+        let supports = sheet["supports"].as_array().unwrap();
+        let p0: Vec<f64> = supports[0]["positionM"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_f64().unwrap())
+            .collect();
+        // A structural model with one node exactly where the first support lands after the
+        // placement (translation 10, 20, 0), and nothing else.
+        let model = format!(
+            "stabileo-model 1\nnode 5 {} {} {}\ncase 4 D \"Dead\"\n",
+            p0[0] + 10.0,
+            p0[1] + 20.0,
+            p0[2]
+        );
+        let options = json!({
+            "placement": { "translationM": [10.0, 20.0, 0.0] },
+            "structuralModel": model,
+        });
+        let cmd = json!({ "command": "exportStabileoLoads", "sheet": sheet, "options": options }).to_string();
+        let export = parse_ok_response(&execute_json(&cmd));
+        let targets = export["supports"].as_array().unwrap();
+        assert_eq!(targets.len(), supports.len());
+        assert_eq!(targets[0]["target"]["kind"], "node");
+        assert_eq!(targets[0]["target"]["modelNodeId"], 5);
+        if targets.len() > 1 {
+            assert_eq!(targets[1]["target"]["kind"], "unmatched");
+            assert!(!export["warnings"].as_array().unwrap().is_empty());
+        }
+        let merged = export["mergedModel"].as_str().unwrap();
+        assert!(merged.contains("\ncase 5 D \"Do: "), "{merged}");
+        assert!(merged.contains(" nodeId=5 "), "{merged}");
+        assert!(export["fragment"].as_str().unwrap().starts_with("stabileo-model 1\n"));
+
+        // The same through supportLoadSheet itself.
+        let cmd = json!({ "command": "supportLoadSheet", "network": net, "stabileoExport": options }).to_string();
+        let data = parse_ok_response(&execute_json(&cmd));
+        assert_eq!(data["stabileoExport"]["supports"][0]["target"]["modelNodeId"], 5);
+        assert_eq!(data["stabileoFragment"], data["stabileoExport"]["fragment"]);
+
+        // A model in another frame is refused with the reason.
+        let bad = json!({
+            "command": "exportStabileoLoads",
+            "sheet": sheet,
+            "options": { "structuralModel": "stabileo-model 1\nframe up=\"+Y\" right=\"+X\" hand=\"right\"\n" }
+        })
+        .to_string();
+        let reply: Value = serde_json::from_str(&execute_json(&bad)).unwrap();
+        assert!(reply.to_string().contains("another frame"), "{reply}");
     }
 
     #[test]

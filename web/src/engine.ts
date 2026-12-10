@@ -17,6 +17,8 @@ import {
   type RouteBuildRequest,
   type RouteResult,
   type SupportKind,
+  type StabileoExport,
+  type StabileoExportOptions,
   type SupportLoadSheet,
   type Vec3,
 } from "./types.ts";
@@ -662,6 +664,13 @@ export class PipingEngine {
     this.assertWasm("Support load sheet");
     const cmd = JSON.stringify({ command: "supportLoadSheet", network: toWasmNetwork(network), conditionIndex });
     return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
+  }
+
+  /** Stabileo model code of a computed sheet, placed and attached to a structural model. No solve. */
+  public async exportStabileoLoads(sheet: SupportLoadSheet, options: StabileoExportOptions): Promise<StabileoExport> {
+    this.assertWasm("Stabileo export");
+    const cmd = JSON.stringify({ command: "exportStabileoLoads", sheet, options });
+    return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as StabileoExport;
   }
 
   public async runNetworkCommand(network: PipingNetwork, request: CommandRequest): Promise<unknown> {

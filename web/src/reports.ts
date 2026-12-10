@@ -3,7 +3,7 @@
  * Every value comes from the engine result or the input network; units convert display only.
  */
 import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
-import type { PipingBundle, PipingNode, SupportKind, SupportLoadSheet } from "./types.ts";
+import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
 
 export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "displacements" | "hangers" | "input";
@@ -62,6 +62,9 @@ function pointLabel(bendPoint: string | undefined): string {
 export interface SupportSheets {
   sheets: SupportLoadSheet[];
   status?: string;
+  /** Stabileo export of each sheet (same order), when a placement or a structural model is set. */
+  exports?: StabileoExport[];
+  exportStatus?: string;
 }
 
 const SUPPORT_TYPE_LABEL: Record<string, string> = {
@@ -134,6 +137,44 @@ function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
     empty: "No one-way supports.",
   };
   return [loads, points, cases, gaps];
+}
+
+function stabileoTargetText(t: StabileoTarget): string {
+  switch (t.kind) {
+    case "free": return "own node (no structural model)";
+    case "node": return `node ${t.modelNodeId}`;
+    case "member": return `member ${t.memberId} (${t.nodeI}→${t.nodeJ}) at a = ${t.aM.toFixed(3)} m, ${(t.fraction * 100).toFixed(1)} %`;
+    case "unmatched": return "unmatched: loose node";
+  }
+}
+
+function stabileoTargetDistance(t: StabileoTarget): string {
+  switch (t.kind) {
+    case "node": case "member": return (t.distanceM * 1e3).toFixed(1);
+    case "unmatched": return t.nearestM === undefined ? "—" : `> tol (nearest ${(t.nearestM * 1e3).toFixed(0)})`;
+    default: return "—";
+  }
+}
+
+function stabileoExportTable(sheet: SupportLoadSheet, e: StabileoExport): ReportTable {
+  const p = e.placement;
+  const t = p.translationM ?? [0, 0, 0];
+  const placement = `Placement: rotation ${p.rotationZDeg ?? 0}° about Z, then translation (${t.join(", ")}) m.`;
+  return {
+    title: `Stabileo export — ${sheet.conditionName || sheet.conditionId}`,
+    caption: [placement, `Tolerance ${(e.toleranceM * 1e3).toFixed(1)} mm.`, ...e.notes, ...e.warnings.map((w) => `Warning: ${w}`)].join(" "),
+    columns: ["Support", "Type", "X' (m)", "Y' (m)", "Z' (m)", "Attached to", "Distance (mm)"],
+    numeric: [2, 3, 4],
+    rows: e.supports.map((s) => {
+      const tone = s.target.kind === "unmatched" ? { tone: "warn" as const } : {};
+      return [
+        c(s.tag === `N${s.nodeId}` ? String(s.nodeId) : `${s.nodeId} ${s.tag}`), c(SUPPORT_TYPE_LABEL[s.supportType] ?? s.supportType),
+        ...s.positionM.map((v) => c(v.toFixed(4))),
+        c(stabileoTargetText(s.target), tone), c(stabileoTargetDistance(s.target), tone),
+      ];
+    }),
+    empty: "No supports.",
+  };
 }
 
 export function buildReport(
@@ -231,7 +272,15 @@ export function buildReport(
           empty: supportSheets?.status ?? "Not computed yet: open this report to compute it.",
         }];
       }
-      return sheets.flatMap((sheet) => supportSheetTables(sheet, u));
+      return sheets.flatMap((sheet, i) => {
+        const tables = supportSheetTables(sheet, u);
+        const e = supportSheets?.exports?.[i];
+        if (e) tables.push(stabileoExportTable(sheet, e));
+        else if (supportSheets?.exportStatus) {
+          tables.push({ title: "Stabileo export", columns: ["Status"], numeric: [], rows: [], empty: supportSheets.exportStatus });
+        }
+        return tables;
+      });
     }
     case "displacements":
       return cases.map((lc) => ({

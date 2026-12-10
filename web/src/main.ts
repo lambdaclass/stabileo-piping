@@ -35,6 +35,7 @@ import {
   type PipingNode,
   type RouteBuildRequest,
   type SelectionTarget,
+  type StabileoExportOptions,
   type SupportKind,
   type ValveControl,
   type ValveEdgeResult,
@@ -316,6 +317,9 @@ class PipingWorkbenchApp {
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
   private supportSheets: { bundle: PipingBundle; state: SupportSheets } | null = null;
+  /** Structural model (Stabileo model code) the support loads are attached to. */
+  private stabileoModel: { name: string; text: string } | null = null;
+  private stabileoTimer: number | undefined;
   private showSupportLegend = false;
 
   private readonly viewer: PipingViewer3D;
@@ -1975,9 +1979,34 @@ class PipingWorkbenchApp {
     });
     byId<HTMLButtonElement>("btn-report-stabileo").addEventListener("click", () => {
       const slug = slugify(this.bundle.network.name);
-      for (const sheet of this.currentSupportSheets()?.sheets ?? []) {
-        downloadText(`${slug}-support-loads-${slugify(sheet.conditionId)}.stabileo.txt`, sheet.stabileoFragment, "text/plain;charset=utf-8");
-      }
+      const state = this.currentSupportSheets();
+      (state?.sheets ?? []).forEach((sheet, i) => {
+        const name = `${slug}-support-loads-${slugify(sheet.conditionId)}`;
+        const e = state?.exports?.[i];
+        downloadText(`${name}.stabileo.txt`, e?.fragment ?? sheet.stabileoFragment, "text/plain;charset=utf-8");
+        if (e?.mergedModel) downloadText(`${name}-merged.stabileo.txt`, e.mergedModel, "text/plain;charset=utf-8");
+      });
+    });
+    for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
+      byId<HTMLInputElement>(id).addEventListener("input", () => {
+        window.clearTimeout(this.stabileoTimer);
+        this.stabileoTimer = window.setTimeout(() => this.refreshStabileoExports(), 250);
+      });
+    }
+    const modelFile = byId<HTMLInputElement>("stabileo-model-file");
+    byId<HTMLButtonElement>("btn-stabileo-model").addEventListener("click", () => modelFile.click());
+    modelFile.addEventListener("change", async () => {
+      const file = modelFile.files?.[0];
+      modelFile.value = "";
+      if (!file) return;
+      this.stabileoModel = { name: file.name, text: await file.text() };
+      this.renderStabileoModelName();
+      this.refreshStabileoExports();
+    });
+    byId<HTMLButtonElement>("btn-stabileo-model-clear").addEventListener("click", () => {
+      this.stabileoModel = null;
+      this.renderStabileoModelName();
+      this.refreshStabileoExports();
     });
     byId<HTMLButtonElement>("btn-report-sheet-json").addEventListener("click", () => {
       const sheets = this.currentSupportSheets()?.sheets ?? [];
@@ -2159,6 +2188,53 @@ class PipingWorkbenchApp {
     return [this.reportCase];
   }
 
+  private renderStabileoModelName(): void {
+    byId("stabileo-model-name").textContent = this.stabileoModel ? this.stabileoModel.name : "";
+    byId<HTMLButtonElement>("btn-stabileo-model-clear").hidden = !this.stabileoModel;
+  }
+
+  /** Export options from the placement inputs; null when there is nothing beyond the plain fragment. */
+  private stabileoOptions(): StabileoExportOptions | null {
+    const value = (id: string) => {
+      const v = Number.parseFloat(byId<HTMLInputElement>(id).value);
+      return Number.isFinite(v) ? v : 0;
+    };
+    const translationM: [number, number, number] = [value("stabileo-dx"), value("stabileo-dy"), value("stabileo-dz")];
+    const rotationZDeg = value("stabileo-rot");
+    const tolMm = Number.parseFloat(byId<HTMLInputElement>("stabileo-tol").value);
+    if (!this.stabileoModel && rotationZDeg === 0 && translationM.every((v) => v === 0)) return null;
+    return {
+      placement: { translationM, rotationZDeg },
+      ...(this.stabileoModel ? { structuralModel: this.stabileoModel.text } : {}),
+      ...(Number.isFinite(tolMm) && tolMm >= 0 ? { toleranceM: tolMm / 1000 } : {}),
+    };
+  }
+
+  /** Re-exports the computed sheets with the current placement and structural model (no solve). */
+  private refreshStabileoExports(): void {
+    const state = this.currentSupportSheets();
+    if (!state || !state.sheets.length) return;
+    const options = this.stabileoOptions();
+    const sheets = state.sheets;
+    void (async () => {
+      if (!options) {
+        state.exports = undefined;
+        state.exportStatus = undefined;
+      } else {
+        try {
+          const exports = [];
+          for (const sheet of sheets) exports.push(await engine.exportStabileoLoads(sheet, options));
+          state.exports = exports;
+          state.exportStatus = undefined;
+        } catch (err) {
+          state.exports = undefined;
+          state.exportStatus = `Stabileo export not available: ${err instanceof Error ? err.message : String(err)}`;
+        }
+      }
+      if (this.currentSupportSheets() === state) this.renderReports();
+    })();
+  }
+
   private currentSupportSheets(): SupportSheets | undefined {
     return this.supportSheets?.bundle === this.bundle ? this.supportSheets.state : undefined;
   }
@@ -2176,6 +2252,7 @@ class PipingWorkbenchApp {
         for (let i = 0; i < count; i++) sheets.push(await engine.supportLoadSheet(bundle.network, i));
         state.sheets = sheets;
         state.status = undefined;
+        this.refreshStabileoExports();
       } catch (err) {
         state.status = `Support load sheet not available: ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -2191,6 +2268,7 @@ class PipingWorkbenchApp {
     const sheetReady = sheetReport && (this.currentSupportSheets()?.sheets.length ?? 0) > 0;
     byId<HTMLButtonElement>("btn-report-stabileo").hidden = !sheetReport;
     byId<HTMLButtonElement>("btn-report-sheet-json").hidden = !sheetReport;
+    byId("stabileo-placement").hidden = !sheetReport;
     byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady;
     byId<HTMLButtonElement>("btn-report-sheet-json").disabled = !sheetReady;
     if (this.resultGrid !== "reports") return;

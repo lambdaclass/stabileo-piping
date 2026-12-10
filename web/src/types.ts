@@ -1875,3 +1875,49 @@ export interface SupportLoadSheet {
   /** The loads as Stabileo model code (`stabileo-model 1`). */
   stabileoFragment: string;
 }
+
+/** Placement of the piping supports in the structural model: p' = Rz(θ)·(p − origin) + translation. */
+export interface StabileoPlacement {
+  originM?: Vec3;
+  /** Rotation about global Z (up), degrees, counter-clockwise seen from above. */
+  rotationZDeg?: number;
+  /** dx, dy, dz (m). */
+  translationM?: Vec3;
+}
+
+export interface StabileoExportOptions {
+  placement?: StabileoPlacement;
+  /** The structural model as Stabileo model code (`stabileo-model 1`). */
+  structuralModel?: string;
+  /** Attachment distance, m (default 0.005). */
+  toleranceM?: number;
+}
+
+/** What a support was attached to in the structural model. */
+export type StabileoTarget =
+  | { kind: "free" }
+  | { kind: "node"; modelNodeId: number; distanceM: number }
+  | { kind: "member"; memberId: number; nodeI: number; nodeJ: number; aM: number; lengthM: number; fraction: number; distanceM: number }
+  | { kind: "unmatched"; nearestM?: number };
+
+export interface StabileoSupportPlacement {
+  nodeId: number;
+  tag: string;
+  supportType: string;
+  plantPositionM: Vec3;
+  positionM: Vec3;
+  target: StabileoTarget;
+}
+
+/** Result of `exportStabileoLoads`. */
+export interface StabileoExport {
+  /** Model code to paste in place into the Stabileo model. */
+  fragment: string;
+  /** The structural model's code with the loads appended (only with a structural model). */
+  mergedModel?: string;
+  placement: StabileoPlacement;
+  toleranceM: number;
+  supports: StabileoSupportPlacement[];
+  notes: string[];
+  warnings: string[];
+}

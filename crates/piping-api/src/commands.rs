@@ -41,7 +41,8 @@ use piping_stress::springs::{
     choose_spring, constant_hanger, max_rate_for, size_spring, standard_spring_catalog,
     SpringSizing, MAX_VARIABILITY,
 };
-use piping_stress::support_loads::{stabileo_fragment, support_load_sheet, SupportLoadSheetOptions};
+use piping_stress::stabileo_export::{stabileo_export, StabileoExportOptions};
+use piping_stress::support_loads::{support_load_sheet, SupportLoadSheet, SupportLoadSheetOptions};
 use piping_stress::tees::{branch_factors, BranchSpec, PipeDims, TeeLimit};
 use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
 use piping_thermal::{solve_thermal, ThermalOptions};
@@ -234,9 +235,21 @@ pub enum Command {
         options: Option<StressOptions>,
         #[serde(default, rename = "sheetOptions", alias = "sheet_options")]
         sheet_options: SupportLoadSheetOptions,
-        /// Subtracted from the support coordinates written to the Stabileo fragment (m).
+        /// Subtracted from the support coordinates written to the Stabileo fragment (m): the
+        /// same as `stabileoExport.placement.originM`, kept for the first form of the command.
         #[serde(default, rename = "stabileoOriginM", alias = "stabileo_origin_m")]
         stabileo_origin_m: Option<Vec3>,
+        /// Placement of the supports in the structural model and, optionally, the structural
+        /// model to attach them to. With it the response carries `stabileoExport`.
+        #[serde(default, rename = "stabileoExport", alias = "stabileo_export")]
+        stabileo_export: Option<StabileoExportOptions>,
+    },
+    /// Stabileo model code of a support load sheet already computed (`supportLoadSheet`), placed
+    /// in the structural model and attached to its nodes and members. No solve.
+    ExportStabileoLoads {
+        sheet: Box<SupportLoadSheet>,
+        #[serde(default)]
+        options: StabileoExportOptions,
     },
     /// Check ASME B16.5 flange leakage using the Kellogg equivalent pressure method.
     CheckFlangeLeakage {
@@ -1082,6 +1095,24 @@ pub fn describe_tools() -> Value {
         "type": "object",
         "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive, coupleEdgePressures, coupleThermalProfile, enforceTouchTemperature, enforceApi610 [default true: a failing or unevaluable API 610 pump check makes the design infeasible], thermalOptions, stressOptions, hydraulicOptions). Coupled stress defaults to shared hydraulic pressures and a thermal profile per operating condition. In stressOptions, edgePressuresPaByCondition and edgeTemperaturesCByCondition are keyed by condition ID and then edge ID. They take precedence over edgePressuresPa and edgeTemperaturesC, which take precedence over the coupled values. The result's `issues` lists every finding with severity fail | warn | info; `feasible` is true when there is no fail."
     });
+    let stabileo_export_schema = json!({
+        "type": "object",
+        "description": "Stabileo export: placement of the piping supports in the structural model (p' = Rz(rotationZDeg)·(p − originM) + translationM; forces and moments turned by Rz) and, optionally, the structural model to attach them to.",
+        "properties": {
+            "placement": {
+                "type": "object",
+                "properties": {
+                    "originM": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Plant point (m), pivot of the rotation, subtracted first." },
+                    "rotationZDeg": { "type": "number", "description": "Rotation about global Z (up), degrees, counter-clockwise seen from above." },
+                    "translationM": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "dx, dy, dz (m), added last." }
+                },
+                "additionalProperties": false
+            },
+            "structuralModel": { "type": "string", "description": "The structural model as Stabileo model code (`stabileo-model 1`, default axes Z up). Each support within toleranceM of a node loads that node (nodal3d); else within toleranceM of a frame member axis, strictly between its ends, a point load on the member (pointOnElement3d, global components, moments included); else a loose node, with a warning. Returns `mergedModel`: the model's code with the cases and loads appended." },
+            "toleranceM": { "type": "number", "minimum": 0, "description": "Attachment distance, m (default 0.005)." }
+        },
+        "additionalProperties": false
+    });
     let stress_options_schema = json!({
         "type": "object",
         "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW, yCoeff, certifyLinear, useNonlinearContact). Per-edge edgePressuresPaByCondition and edgeTemperaturesCByCondition overrides are keyed by condition ID and then edge ID, with fallback to edgePressuresPa and edgeTemperaturesC."
@@ -1692,9 +1723,25 @@ pub fn describe_tools() -> Value {
                             },
                             "additionalProperties": false
                         },
-                        "stabileoOriginM": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Subtracted from the support coordinates written to the Stabileo fragment (m)." }
+                        "stabileoOriginM": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Subtracted from the support coordinates written to the Stabileo fragment (m); same as stabileoExport.placement.originM." },
+                        "stabileoExport": stabileo_export_schema
                     },
                     "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "exportStabileoLoads",
+                "description": "Stabileo model code of a support load sheet already computed by supportLoadSheet (pass its result as `sheet`; no solve). Places the supports in the structural model (translation and rotation about Z) and, with `options.structuralModel` (Stabileo model code), attaches each support to a node (nodal3d), to a point inside a frame member (pointOnElement3d with global force and moment), or reports it unmatched (loose node + warning). Returns `fragment` (to paste in place; a support inside a member stays a loose node there, since a paste does not split members), `mergedModel` (the structural model's code with the loads appended, to apply in Stabileo's code panel), per-support target and distance, notes and warnings.",
+                "provenance": provenance_support_loads(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "exportStabileoLoads" },
+                        "sheet": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/1)." },
+                        "options": stabileo_export_schema
+                    },
+                    "required": ["command", "sheet"],
                     "additionalProperties": false
                 }
             },
@@ -2532,7 +2579,18 @@ pub fn execute(cmd: Command) -> CommandResponse {
             options,
             sheet_options,
             stabileo_origin_m,
+            stabileo_export: export_options,
         } => {
+            let mut export_options = export_options.unwrap_or_default();
+            if let Some(origin) = stabileo_origin_m {
+                if export_options.placement.origin_m != [0.0; 3] && export_options.placement.origin_m != origin {
+                    return CommandResponse::Error {
+                        message: "give the origin once: stabileoOriginM or stabileoExport.placement.originM".into(),
+                        details: None,
+                    };
+                }
+                export_options.placement.origin_m = origin;
+            }
             let cond = match select_condition(&network, condition_index) {
                 Ok(c) => c,
                 Err(message) => return CommandResponse::Error { message, details: None },
@@ -2541,7 +2599,14 @@ pub fn execute(cmd: Command) -> CommandResponse {
             match support_load_sheet(&network, &cond, &opts, &sheet_options) {
                 Ok(sheet) => match serde_json::to_value(&sheet) {
                     Ok(Value::Object(mut map)) => {
-                        map.insert("stabileoFragment".into(), json!(stabileo_fragment(&sheet, stabileo_origin_m)));
+                        let export = match stabileo_export(&sheet, &export_options) {
+                            Ok(e) => e,
+                            Err(message) => return CommandResponse::Error { message, details: None },
+                        };
+                        map.insert("stabileoFragment".into(), json!(export.fragment));
+                        if export_options.structural_model.is_some() || !export_options.placement.is_identity() {
+                            map.insert("stabileoExport".into(), serde_json::to_value(&export).unwrap_or(Value::Null));
+                        }
                         map.insert(
                             "provenance".into(),
                             serde_json::to_value(provenance_support_loads()).unwrap_or(Value::Null),
@@ -2554,6 +2619,13 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 Err(message) => CommandResponse::Error { message, details: None },
             }
         }
+        Command::ExportStabileoLoads { sheet, options } => match stabileo_export(&sheet, &options) {
+            Ok(export) => match serde_json::to_value(&export) {
+                Ok(data) => CommandResponse::Ok { data },
+                Err(e) => CommandResponse::Error { message: e.to_string(), details: None },
+            },
+            Err(message) => CommandResponse::Error { message, details: None },
+        },
         Command::SolveHydrotest {
             network,
             test_pressure_pa,

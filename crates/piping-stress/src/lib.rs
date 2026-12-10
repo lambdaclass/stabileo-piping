@@ -17,6 +17,7 @@ pub mod occasional;
 pub mod pipeline_codes;
 pub mod springs;
 pub mod support_contact;
+pub mod stabileo_export;
 pub mod support_loads;
 pub mod tees;
 
