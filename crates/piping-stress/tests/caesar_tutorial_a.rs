@@ -138,6 +138,7 @@ fn node(id: usize, p: Vec3, support: SupportKind, imposed: Option<Vec3>) -> Pipi
 
 fn pipe(id: usize, from: usize, to: usize, dn: u32, bend_radius_in: Option<f64>) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,
@@ -177,6 +178,7 @@ fn valve(
     let (metal, ins) = metal_and_insulation_kg_m(dn);
     let l = length_in * IN;
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,
@@ -227,6 +229,8 @@ fn tutor_a() -> PipingNetwork {
         name: "CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A)".into(),
         install_temperature_c: f_to_c(T_INSTALL_F),
         fluid: Fluid {
+            property_model: None,
+            specific_heat_j_kg_k: None,
             name: "Bottoms, SG 0.8".into(),
             density_kg_m3: FLUID_DENSITY_LB_IN3 * LB_PER_IN3,
             dynamic_viscosity_pa_s: 1e-3,

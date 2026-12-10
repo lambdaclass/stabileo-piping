@@ -633,6 +633,7 @@ mod tests {
             ],
             edges: vec![
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 1,
                     name: Some("P1".into()),
                     from: 1,
@@ -649,6 +650,7 @@ mod tests {
                     material: "a106".into(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("P2".into()),
                     from: 2,

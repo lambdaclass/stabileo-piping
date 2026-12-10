@@ -3486,6 +3486,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                 }
             };
             PipingEdge {
+                hydraulic_data: Default::default(),
                 id: idx + 1,
                 name: Some(format!("E{}-{}", s.from, s.to)),
                 from: s.from,

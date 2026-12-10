@@ -1699,3 +1699,53 @@ button.status-units strong { color: #ffffff; padding: 0 5px; border-radius: 2px;
   .case-hud .select-compact { max-width: 150px; }
   .deform-controls input[type="range"] { width: 70px; }
 }
+
+.process-hydraulics-dialog {
+  padding: 0;
+  margin: auto;
+  width: min(620px, calc(100vw - 2rem));
+  color: var(--text);
+}
+
+.process-hydraulics-dialog::backdrop {
+  background: rgb(0 0 0 / 55%);
+}
+
+.process-hydraulics-dialog .modal-body {
+  max-height: 65vh;
+  overflow-y: auto;
+}
+
+.process-hydraulics-dialog [hidden],
+.process-hydraulics-error:empty {
+  display: none;
+}
+
+.process-hydraulics-error {
+  color: var(--fail);
+  margin: 0;
+  padding: 0 18px 12px;
+}
+
+.process-fitting-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+
+.process-fitting-list li {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 1rem;
+  padding: 5px 0;
+}
+
+.process-hydraulics-dialog:not([open]) {
+  display: none;
+}
+
+#hydraulics-pumps-table .text-fail {
+  color: var(--fail);
+  font-weight: 600;
+}

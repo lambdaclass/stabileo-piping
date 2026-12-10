@@ -1,3 +1,6 @@
+use piping_ir::fittings::fitting_catalog;
+use piping_ir::fluids::{fluid_catalog, FluidModel};
+use piping_ir::pumps::pump_catalog;
 use dedaliano_engine::types::{Displacement3D, ElementForces3D};
 use piping_hydraulics::{analyze_surge, solve_hydraulics, HydraulicOptions, SurgeEvent, SurgeOptions};
 use piping_interop::{
@@ -70,6 +73,16 @@ pub enum Command {
     LoadExample { name: String },
     /// Validate network topology, pipe catalog sizes, materials, fluid properties, and boundary conditions.
     Validate { network: PipingNetwork },
+    /// Browse fluid models, fittings and illustrative pump curves.
+    HydraulicCatalogs,
+    /// Evaluate a liquid model at the given temperature and absolute pressure.
+    EvaluateFluidProperties {
+        model: FluidModel,
+        #[serde(rename = "temperatureC")]
+        temperature_c: f64,
+        #[serde(rename = "pressureAbsPa")]
+        pressure_abs_pa: f64,
+    },
     /// Run steady-state hydraulic network analysis (heads, pressures, flows, velocities, pump NPSH).
     SolveHydraulics {
         network: PipingNetwork,
@@ -1034,11 +1047,11 @@ fn provenance_ejma() -> CodeProvenance {
 pub fn describe_tools() -> Value {
     let network_schema = json!({
         "type": "object",
-        "description": "PipingNetwork IR document (version, name, installTemperatureC, fluid, materials, conditions, nodes, edges, obstacles)."
+        "description": "PipingNetwork IR with legacy fluid constants and optional fluid.propertyModel. Edge hydraulicData can contain temperatureC, pressureAbsPa, fittings and pumpCurve. See hydraulicCatalogs for model and point formats. A tee fitting at a node is attached to the incident edge for the chosen path."
     });
     let constraints_schema = json!({
         "type": "object",
-        "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive, coupleEdgePressures, coupleThermalProfile, enforceTouchTemperature, enforceApi610 [default true: a failing or unevaluable API 610 pump check makes the design infeasible], thermalOptions, stressOptions). Coupled stress defaults to shared hydraulic pressures and a thermal profile per operating condition. In stressOptions, edgePressuresPaByCondition and edgeTemperaturesCByCondition are keyed by condition ID and then edge ID. They take precedence over edgePressuresPa and edgeTemperaturesC, which take precedence over the coupled values. The result's `issues` lists every finding with severity fail | warn | info; `feasible` is true when there is no fail."
+        "description": "Optional CoupledConstraints (maxStressRatio, maxVelocityMS, minPressurePa, minClearanceM, requireNpshPositive, coupleEdgePressures, coupleThermalProfile, enforceTouchTemperature, enforceApi610 [default true: a failing or unevaluable API 610 pump check makes the design infeasible], thermalOptions, stressOptions, hydraulicOptions). Coupled stress defaults to shared hydraulic pressures and a thermal profile per operating condition. In stressOptions, edgePressuresPaByCondition and edgeTemperaturesCByCondition are keyed by condition ID and then edge ID. They take precedence over edgePressuresPa and edgeTemperaturesC, which take precedence over the coupled values. The result's `issues` lists every finding with severity fail | warn | info; `feasible` is true when there is no fail."
     });
     let stress_options_schema = json!({
         "type": "object",
@@ -1166,6 +1179,34 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "hydraulicCatalogs",
+                "description": "List liquid fluid property models, Hooper fitting presets, and illustrative centrifugal pump curves (no vendor data). Includes ready-to-use model objects, fitting objects and pump points in SI units.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "command": { "type": "string", "const": "hydraulicCatalogs" } },
+                    "required": ["command"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "evaluateFluidProperties",
+                "description": "Evaluate liquid density, dynamic viscosity, saturation pressure and cp. Returns model validity warnings, including when a correlation boundary is used.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "evaluateFluidProperties" },
+                        "model": {
+                            "type": "object",
+                            "description": "Fluid model from hydraulicCatalogs, or {kind: table, points: [{temperatureC, densityKgM3, dynamicViscosityPaS, vaporPressurePa, specificHeatJKgK}]} or {kind: deadCrudeOil, apiGravity, vaporPressure: [{temperatureC, vaporPressurePa}]}."
+                        },
+                        "temperatureC": { "type": "number" },
+                        "pressureAbsPa": { "type": "number", "exclusiveMinimum": 0 }
+                    },
+                    "required": ["command", "model", "temperatureC", "pressureAbsPa"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "solveHydraulics",
                 "description": "Solve steady-state incompressible pipe network hydraulics (Todini-Pilati GGA, Darcy-Weisbach Colebrook-White friction, minor losses, pump curves, node heads/pressures, velocities, NPSH margins, and mass/energy certificate). Closed valves carry no flow; a pump never runs backwards (as in EPANET it shuts when the head rise exceeds its shutoff head). A node that reaches every Reservoir/Tank only through closed valves is an error. The certificate also requires zero flow through closed links (maxClosedLinkFlowM3S). A valve edge may carry control: {type: throttle | prv | psv | fcv | check, flowCoeff?: {cv} | {kv}, opening? (0-1, throttle), characteristic? (linear | equalPercentage | quickOpening), rangeability? (50), setpointPa? (PRV downstream / PSV upstream, gauge), setpointM3S? (FCV), fl?, ff? (0.96)}. Cv/Kv use the incompressible, non-choked liquid relation dp = SG (Q/Cv)^2 (choked flow is only flagged, when fl is given); PRV/PSV/FCV/check status (active | open | closed) follows the EPANET 2.2 rules, and each such edge returns valve {status, dpPa, controlResidualPa | controlResidualM3S, equivalentCv, choked}, checked in certificate.valves.",
                 "inputSchema": {
@@ -1175,7 +1216,7 @@ pub fn describe_tools() -> Value {
                         "network": network_schema,
                         "options": {
                             "type": "object",
-                            "description": "Optional HydraulicOptions (maxIterations, headToleranceM, flowToleranceM3S, minPressurePa)."
+                            "description": "Optional HydraulicOptions (maxIterations, headToleranceM, flowToleranceM3S, minPressurePa, useFluidProperties [default false], conditionId, temperatureC, pressureAbsPa, edgeTemperaturesC, includeLossDetails). Edge hydraulicData takes priority over the per-edge temperature map and condition. Point-based pumps return pump with the operating point, efficiency, BEP percent and NPSH quantities."
                         }
                     },
                     "required": ["command", "network"],
@@ -2160,6 +2201,11 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 details: serde_json::to_value(&errors).ok(),
             },
         },
+        Command::HydraulicCatalogs => CommandResponse::Ok {
+            data: json!({ "fluids": fluid_catalog(), "fittings": fitting_catalog(), "pumps": pump_catalog() }),
+        },
+        Command::EvaluateFluidProperties { model, temperature_c, pressure_abs_pa } =>
+            from_result(model.evaluate(temperature_c, pressure_abs_pa)),
         Command::SolveHydraulics { network, options } => {
             from_result(solve_hydraulics(&network, &options))
         }

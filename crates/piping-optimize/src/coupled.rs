@@ -32,6 +32,9 @@ pub struct CoupledConstraints {
     pub enforce_touch_temperature: bool,
     /// Fail feasibility when an API 610 pump nozzle check fails (otherwise it is only a warning).
     pub enforce_api610: bool,
+    /// Optional overrides for the steady hydraulic solve.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hydraulic_options: Option<HydraulicOptions>,
     /// Optional overrides for `piping-thermal` heat-transfer analysis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal_options: Option<ThermalOptions>,
@@ -52,6 +55,7 @@ impl Default for CoupledConstraints {
             couple_thermal_profile: true,
             enforce_touch_temperature: false,
             enforce_api610: true,
+            hydraulic_options: None,
             thermal_options: None,
             stress_options: None,
         }
@@ -118,9 +122,8 @@ pub fn evaluate_coupled(
 ) -> Result<CoupledEvaluation, String> {
     let hyd_opts = HydraulicOptions {
         min_pressure_pa: constraints.min_pressure_pa,
-        ..HydraulicOptions::default()
+        ..constraints.hydraulic_options.clone().unwrap_or_default()
     };
-    // Hydraulic boundary conditions and fluid properties are network-wide.
     let hydraulics = solve_hydraulics(net, &hyd_opts)?;
 
     let mut stress_opts = constraints.stress_options.clone().unwrap_or_default();
@@ -632,6 +635,7 @@ mod tests {
         materials.insert("a106".into(), MaterialSpec::a106_gr_b());
 
         let pipe = |id, from, to| PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{id}")),
             from,

@@ -5,6 +5,9 @@ import {
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   type CoupledConstraints,
   type EdgeKind,
+  type FluidEvaluation,
+  type FluidModel,
+  type HydraulicCatalogs,
   type HydraulicNodeKind,
   type HydrotestResult,
   type McpToolManifest,
@@ -347,7 +350,14 @@ export class PipingEngine {
     network: PipingNetwork,
     constraints?: Partial<CoupledConstraints>,
   ): Promise<TimedBundleResult> {
-    return this.evaluateWireNetwork(toWasmNetwork(network), constraints);
+    return this.evaluateWireNetwork(toWasmNetwork(network), {
+      ...constraints,
+      hydraulicOptions: {
+        useFluidProperties: network.fluid.propertyModel !== undefined,
+        includeLossDetails: true,
+        ...constraints?.hydraulicOptions,
+      },
+    });
   }
 
   public async evaluateWireNetwork(
@@ -380,7 +390,8 @@ export class PipingEngine {
     }
     const raw = unwrapEnvelope(wasmApi.import_text_and_solve_json(toImportWireText(content)));
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
-    const bundle = normalizeBundle(raw);
+    const initial = normalizeBundle(raw);
+    const bundle = initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
     const warnings = Array.isArray(rec.warnings)
       ? rec.warnings.filter((w): w is string => typeof w === "string")
       : [];
@@ -675,6 +686,14 @@ export class PipingEngine {
   private async runCommand(payload: object): Promise<unknown> {
     const result = await this.executeRawCommand(JSON.stringify(payload));
     return unwrapResponse(result.raw);
+  }
+
+  public async hydraulicCatalogs(): Promise<HydraulicCatalogs> {
+    return await this.runCommand({ command: "hydraulicCatalogs" }) as HydraulicCatalogs;
+  }
+
+  public async evaluateFluid(model: FluidModel, temperatureC: number, pressureAbsPa: number): Promise<FluidEvaluation> {
+    return await this.runCommand({ command: "evaluateFluidProperties", model, temperatureC, pressureAbsPa }) as FluidEvaluation;
   }
 
   public async describeTools(): Promise<McpToolManifest> {

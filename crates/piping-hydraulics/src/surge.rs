@@ -1119,6 +1119,12 @@ pub fn analyze_surge(
     opts: &SurgeOptions,
 ) -> Result<SurgeResult, String> {
     validate_options(opts)?;
+    if steady.edges.iter().any(|edge| edge.fluid_state.is_some())
+        || net.edges.iter().any(|edge| edge.hydraulic_data.pump_curve.is_some()
+            || !edge.hydraulic_data.fittings.is_empty())
+    {
+        return Err("Surge requires legacy pump curves, numeric minor-loss coefficients and a constant liquid state".into());
+    }
     let rho = net.fluid.density_kg_m3;
     let mut warnings = Vec::new();
     let mut assumptions = vec![
@@ -3029,6 +3035,7 @@ mod tests {
 
     fn pipe(id: EdgeId, from: NodeId, to: NodeId, roughness_m: f64) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: None,
             from,
@@ -3048,6 +3055,7 @@ mod tests {
 
     fn valve(id: EdgeId, from: NodeId, to: NodeId, k: f64) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: None,
             from,
@@ -3641,6 +3649,7 @@ mod tests {
             vec![
                 pipe(1, 1, 2, 4.5e-5),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: None,
                     from: 2,
@@ -4043,6 +4052,7 @@ mod tests {
             vec![
                 pipe(1, 1, 2, 4.5e-5),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: None,
                     from: 2,
@@ -4224,6 +4234,7 @@ mod tests {
             vec![
                 pipe(1, 1, 2, 4.5e-5),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: None,
                     from: 2,

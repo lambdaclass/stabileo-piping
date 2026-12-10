@@ -1945,6 +1945,7 @@ mod tests {
             ],
             edges: vec![
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 1,
                     name: Some("P-101A".to_string()),
                     from: 10,
@@ -1964,6 +1965,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: None,
                     from: 20,
@@ -1980,6 +1982,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 3,
                     name: None,
                     from: 30,
@@ -1996,6 +1999,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 4,
                     name: None,
                     from: 40,
@@ -2012,6 +2016,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 5,
                     name: Some("HV-204".to_string()),
                     from: 50,
@@ -2027,6 +2032,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 6,
                     name: None,
                     from: 60,

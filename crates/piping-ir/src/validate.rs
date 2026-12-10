@@ -18,6 +18,7 @@ pub enum ValidationError {
     InvalidFluidProperty { field: String },
     InvalidRoughness { edge_id: EdgeId },
     InvalidPumpCurve { edge_id: EdgeId },
+    InvalidEdgeHydraulicData { edge_id: EdgeId, message: String },
     NoFixedHeadNode,
     NoStructuralSupport,
     DisconnectedGraph { unreachable_nodes: Vec<NodeId> },
@@ -47,6 +48,15 @@ pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<Vali
     }
     if !(net.fluid.dynamic_viscosity_pa_s.is_finite() && net.fluid.dynamic_viscosity_pa_s > 0.0) {
         errors.push(ValidationError::InvalidFluidProperty { field: "dynamicViscosityPaS".into() });
+    }
+
+    if net.fluid.specific_heat_j_kg_k.is_some_and(|cp| !cp.is_finite() || cp <= 0.0) {
+        errors.push(ValidationError::InvalidFluidProperty { field: "specificHeatJKgK".into() });
+    }
+    if net.fluid.property_model.as_ref().is_some_and(|model|
+        model.evaluate(net.install_temperature_c, crate::units::ATM_PA).is_err())
+    {
+        errors.push(ValidationError::InvalidFluidProperty { field: "propertyModel".into() });
     }
 
     let mut node_map = HashMap::new();
@@ -99,6 +109,9 @@ pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<Vali
                 material: e.material.clone(),
             });
         }
+        if let Err(message) = e.hydraulic_data.validate(&e.kind) {
+            errors.push(ValidationError::InvalidEdgeHydraulicData { edge_id: e.id, message });
+        }
         match &e.kind {
             EdgeKind::Pipe { dn, schedule, roughness_m, .. } => {
                 if lookup_pipe(*dn, schedule).is_none() {
@@ -120,7 +133,7 @@ pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<Vali
                         schedule: schedule.clone(),
                     });
                 }
-                if !(curve.shutoff_head_m > curve.design_head_m
+                if e.hydraulic_data.pump_curve.is_none() && !(curve.shutoff_head_m > curve.design_head_m
                     && curve.design_head_m > 0.0
                     && curve.design_flow_m3_s > 0.0)
                 {

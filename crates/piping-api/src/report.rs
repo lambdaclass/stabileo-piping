@@ -414,12 +414,17 @@ fn write_hydraulic_section(
 
         for edge in pump_edges {
             let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
-            let npshr = match edge.kind {
-                EdgeKind::Pump { curve, .. } => curve.npsh_required_m,
-                _ => 0.0,
-            };
             if let Some(er) = edge_hyd_map.get(&edge.id) {
-                let head_gain_m = -er.head_loss_m;
+                let (head, npshr) = match &er.pump {
+                    Some(point) => (point.head_m, point.npsh_required_m),
+                    None => {
+                        let EdgeKind::Pump { curve, .. } = edge.kind else { continue };
+                        (Some(-er.head_loss_m), Some(curve.npsh_required_m))
+                    }
+                };
+                let meters = |v: Option<f64>| v.map_or_else(|| "—".into(), |v| format!("{v:.2}"));
+                let head_gain = meters(head);
+                let npshr = meters(npshr);
                 let npsha_str = er
                     .npsh_available_m
                     .map(|v| format!("{v:.2}"))
@@ -435,12 +440,19 @@ fn write_hydraulic_section(
                 };
                 let _ = writeln!(
                     out,
-                    "| {} | {} | {:.4} | {:.2} | {} | {:.2} | {} | {} |",
-                    edge.id, name, er.flow_m3_s, head_gain_m, npsha_str, npshr, margin_str, status
+                    "| {} | {} | {:.4} | {} | {} | {} | {} | {} |",
+                    edge.id, name, er.flow_m3_s, head_gain, npsha_str, npshr, margin_str, status
                 );
             }
         }
         let _ = writeln!(out);
+        for edge in &hyd.edges {
+            if let Some(pump) = &edge.pump {
+                if let (Some(eta), Some(bep)) = (pump.efficiency, pump.bep_percent) {
+                    let _ = writeln!(out, "- Pump edge {} efficiency {:.1}%, operating at {:.1}% of BEP flow.", edge.edge_id, 100.0 * eta, bep);
+                }
+            }
+        }
     }
 
     if !hyd.warnings.is_empty() {

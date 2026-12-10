@@ -639,6 +639,7 @@ mod tests {
 
     fn pipe_edge(id: usize, from: usize, to: usize, dn: u32, bend_radius_m: Option<f64>) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{id}")),
             from,
@@ -1195,6 +1196,7 @@ mod tests {
             edges: vec![
                 pipe_edge(1, 1, 2, 150, None),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("V1".into()),
                     from: 2,
@@ -1787,6 +1789,7 @@ mod tests {
             edges: vec![
                 pipe_edge(1, 1, 2, 150, None),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("P-101A".into()),
                     from: 2,
@@ -1866,6 +1869,7 @@ mod tests {
             edges: vec![
                 pipe_edge(1, 1, 2, 150, None),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("P-101A".into()),
                     from: 2,

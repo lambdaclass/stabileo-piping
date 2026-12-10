@@ -26,6 +26,7 @@ fn node(id: usize, pos: [f64; 3], support: SupportKind) -> PipingNode {
 
 fn pipe(id: usize, from: usize, to: usize, dn: u32) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: Some(format!("P{id}")),
         from,
@@ -45,6 +46,7 @@ fn pipe(id: usize, from: usize, to: usize, dn: u32) -> PipingEdge {
 
 fn pump(id: usize, from: usize, to: usize, dn: u32) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: Some("P-101".into()),
         from,

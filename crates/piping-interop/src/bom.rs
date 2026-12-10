@@ -941,6 +941,7 @@ mod tests {
             ],
             edges: vec![
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 1,
                     name: None,
                     from: 1,
@@ -957,6 +958,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: None,
                     from: 2,
@@ -973,6 +975,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 3,
                     name: None,
                     from: 3,
@@ -989,6 +992,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 4,
                     name: None,
                     from: 4,
@@ -1005,6 +1009,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 5,
                     name: None,
                     from: 2,
@@ -1021,6 +1026,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 6,
                     name: None,
                     from: 6,
@@ -1037,6 +1043,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 7,
                     name: Some("V-100".to_string()),
                     from: 7,
@@ -1052,6 +1059,7 @@ mod tests {
                     material: "a106".to_string(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 8,
                     name: Some("P-100".to_string()),
                     from: 8,

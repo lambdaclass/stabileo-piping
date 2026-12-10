@@ -44,6 +44,7 @@ fn junction(id: NodeId, z: f64, demand_m3_s: f64) -> PipingNode {
 
 fn valve(id: EdgeId, from: NodeId, to: NodeId, k: f64, control: Option<ValveControl>) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,
@@ -288,6 +289,8 @@ fn throttle_network(rho: f64, h1: f64, q: f64, control: ValveControl) -> PipingN
         vec![valve(1, 1, 2, 0.0, Some(control))],
     );
     net.fluid = Fluid {
+        property_model: None,
+        specific_heat_j_kg_k: None,
         name: "light oil".into(),
         density_kg_m3: rho,
         dynamic_viscosity_pa_s: 2e-3,

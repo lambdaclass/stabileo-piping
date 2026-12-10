@@ -2045,6 +2045,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             };
 
             PipingEdge {
+                hydraulic_data: Default::default(),
                 id: idx + 1,
                 name,
                 from: from_id,

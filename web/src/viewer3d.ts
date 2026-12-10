@@ -2713,7 +2713,9 @@ export class PipingViewer3D {
       if (pump) {
         rows.push([
           "Pump NPSH",
-          `${pump.npshAvailableM.toFixed(2)} / ${pump.npshRequiredM.toFixed(2)} m (margin ${pump.marginM.toFixed(2)} m)`,
+          pump.npshRequiredM === undefined
+            ? `${pump.npshAvailableM.toFixed(2)} m available`
+            : `${pump.npshAvailableM.toFixed(2)} / ${pump.npshRequiredM.toFixed(2)} m${pump.marginM === undefined ? "" : ` (margin ${pump.marginM.toFixed(2)} m)`}`,
         ]);
       }
       if (this.resultsAvailable && this.lookup.collidingEdgeIds.has(edge.id)) {

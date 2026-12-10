@@ -42,6 +42,7 @@ mod tests {
 
     fn pipe_edge(id: usize, from: usize, to: usize, dn: u32, insulation_m: f64) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{}", id)),
             from,

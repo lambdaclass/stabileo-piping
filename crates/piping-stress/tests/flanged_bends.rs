@@ -40,6 +40,7 @@ fn node(id: usize, p: [f64; 3], support: SupportKind) -> PipingNode {
 
 fn pipe(id: usize, from: usize, to: usize, bend: bool) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,
@@ -59,6 +60,7 @@ fn pipe(id: usize, from: usize, to: usize, bend: bool) -> PipingEdge {
 
 fn valve(id: usize, from: usize, to: usize) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,

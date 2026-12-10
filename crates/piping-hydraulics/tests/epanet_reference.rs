@@ -64,6 +64,7 @@ fn reservoir(id: NodeId, position: [f64; 3], total_head_m: f64) -> PipingNode {
 
 fn link(id: EdgeId, from: NodeId, to: NodeId, kind: EdgeKind) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,

@@ -534,12 +534,15 @@ fn insert_u_loop(
     }
 
     let base_k = *minor_loss_k / 5.0;
+    let mut subsegment_hydraulics = orig.hydraulic_data.clone();
+    subsegment_hydraulics.fittings.clear();
     let make_seg = |eid: EdgeId,
                     seg_idx: usize,
                     from: NodeId,
                     to: NodeId,
                     seg_k: f64,
                     seg_bend: Option<f64>| PipingEdge {
+        hydraulic_data: if seg_idx == 1 { orig.hydraulic_data.clone() } else { subsegment_hydraulics.clone() },
         id: eid,
         name: orig
             .name

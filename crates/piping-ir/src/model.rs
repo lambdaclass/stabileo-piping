@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 use crate::catalog::MaterialSpec;
+use crate::fluids::FluidModel;
+use crate::{fittings::Fitting, pumps::TabulatedPumpCurve};
 use crate::units::{GRAVITY, WATER_DENSITY_20C, WATER_VAPOR_PRESSURE_20C, WATER_VISCOSITY_20C};
 
 pub type Vec3 = [f64; 3];
@@ -15,6 +17,10 @@ pub struct Fluid {
     pub density_kg_m3: f64,
     pub dynamic_viscosity_pa_s: f64,
     pub vapor_pressure_pa: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specific_heat_j_kg_k: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub property_model: Option<FluidModel>,
 }
 
 impl Fluid {
@@ -24,6 +30,8 @@ impl Fluid {
             density_kg_m3: WATER_DENSITY_20C,
             dynamic_viscosity_pa_s: WATER_VISCOSITY_20C,
             vapor_pressure_pa: WATER_VAPOR_PRESSURE_20C,
+            specific_heat_j_kg_k: None,
+            property_model: None,
         }
     }
 
@@ -33,6 +41,8 @@ impl Fluid {
             density_kg_m3: 917.0,
             dynamic_viscosity_pa_s: 1.825e-4,
             vapor_pressure_pa: 475_800.0,
+            specific_heat_j_kg_k: None,
+            property_model: None,
         }
     }
 }
@@ -126,7 +136,7 @@ pub struct PipingNode {
 }
 
 /// Parabolic pump curve: H(Q) = shutoff_head_m - r * Q^2 (m, for Q >= 0).
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct PumpCurve {
     pub shutoff_head_m: f64,
@@ -413,6 +423,7 @@ pub enum EdgeKind {
         insulation_density_kg_m3: f64,
     },
     Pump {
+        #[serde(default)]
         curve: PumpCurve,
         /// Nominal DN used for mechanical/velocity reference.
         dn: u32,
@@ -455,6 +466,48 @@ pub struct PipingEdge {
     pub to: NodeId,
     pub kind: EdgeKind,
     pub material: String,
+    #[serde(default, skip_serializing_if = "EdgeHydraulicData::is_empty")]
+    pub hydraulic_data: EdgeHydraulicData,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct EdgeHydraulicData {
+    /// Edge bulk fluid temperature, e.g. the mean of thermal inlet and outlet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub temperature_c: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure_abs_pa: Option<f64>,
+    /// A fitting at a junction belongs to the incident edge taking its flow path.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fittings: Vec<Fitting>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pump_curve: Option<TabulatedPumpCurve>,
+}
+
+impl EdgeHydraulicData {
+    pub fn is_empty(&self) -> bool {
+        self.temperature_c.is_none() && self.pressure_abs_pa.is_none()
+            && self.fittings.is_empty() && self.pump_curve.is_none()
+    }
+
+    pub fn validate(&self, kind: &EdgeKind) -> Result<(), String> {
+        if self.temperature_c.is_some_and(|t| !t.is_finite())
+            || self.pressure_abs_pa.is_some_and(|p| !p.is_finite() || p <= 0.0)
+        {
+            return Err("Edge liquid state requires finite temperature and positive absolute pressure".into());
+        }
+        if let Some(curve) = &self.pump_curve {
+            if !matches!(kind, EdgeKind::Pump { .. }) {
+                return Err("A tabulated pump curve belongs on a pump edge".into());
+            }
+            curve.validate()?;
+        }
+        for fitting in &self.fittings {
+            fitting.validate()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -463,6 +516,7 @@ pub struct OperatingCondition {
     pub id: String,
     pub name: String,
     pub temperature_c: f64,
+    /// Operating gauge pressure. Fluid-property models receive absolute pressure.
     pub pressure_pa: f64,
     #[serde(default = "default_cycles")]
     pub cycles: u64,

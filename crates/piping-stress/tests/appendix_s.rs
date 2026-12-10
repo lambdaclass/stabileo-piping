@@ -45,6 +45,7 @@ fn make_pipe(
     insulation_density_kg_m3: f64,
 ) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: Some(format!("P{id}")),
         from,
@@ -215,6 +216,8 @@ fn appendix_s_material(name: &str, alpha_per_c: f64, sc_mpa: f64, sh_mpa: f64) -
 /// `Rest`).
 fn example_1_network() -> PipingNetwork {
     let fluid = Fluid {
+        property_model: None,
+        specific_heat_j_kg_k: None,
         name: "SG 1.0".into(),
         density_kg_m3: 1000.0,
         dynamic_viscosity_pa_s: 0.001,
@@ -566,6 +569,8 @@ fn appendix_s_example_1_disagreement_at_the_node_30_elbow() {
 /// operating one (Condition 3).
 fn example_2_network(support_50: SupportKind) -> PipingNetwork {
     let fluid = Fluid {
+        property_model: None,
+        specific_heat_j_kg_k: None,
         name: "SG 1.0".into(),
         density_kg_m3: 1000.0,
         dynamic_viscosity_pa_s: 0.001,
@@ -896,6 +901,8 @@ fn appendix_s_example_2_sustained_condition_2_keeps_the_centre_y_support() {
 /// are applied as nodal loads at their outer nodes 120/130 and 220/230.
 fn example_3_network(east_is_cold: bool) -> (PipingNetwork, StressOptions) {
     let fluid = Fluid {
+        property_model: None,
+        specific_heat_j_kg_k: None,
         name: "Gas".into(),
         density_kg_m3: 0.0,
         dynamic_viscosity_pa_s: 1.0e-5,
@@ -1366,6 +1373,8 @@ fn guided_cantilever_closed_form_flexibility_verification() {
     materials.insert("steel".into(), mat);
 
     let zero_fluid = Fluid {
+        property_model: None,
+        specific_heat_j_kg_k: None,
         name: "Empty".into(),
         density_kg_m3: 0.0,
         dynamic_viscosity_pa_s: 1e-3,
@@ -1466,6 +1475,8 @@ fn planar_l_bend_matches_independent_castigliano_force_method() {
     materials.insert("cs".into(), mat);
 
     let zero_fluid = Fluid {
+        property_model: None,
+        specific_heat_j_kg_k: None,
         name: "Empty".into(),
         density_kg_m3: 0.0,
         dynamic_viscosity_pa_s: 1e-3,

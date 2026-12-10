@@ -41,6 +41,7 @@ fn anchored_line(conditions: Vec<OperatingCondition>) -> PipingNetwork {
     let mut materials = BTreeMap::new();
     materials.insert("a106".into(), MaterialSpec::a106_gr_b());
     let pipe = |id, from, to| PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,

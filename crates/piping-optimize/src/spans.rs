@@ -351,7 +351,13 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
                 .as_ref()
                 .map(|base| format!("{}_{}", base, seg_idx + 1));
 
+            let mut hydraulic_data = edge.hydraulic_data.clone();
+            if seg_idx != 0 {
+                // The original fitting path is charged once. All subspans use the same local liquid.
+                hydraulic_data.fittings.clear();
+            }
             new_edges.push(PipingEdge {
+                hydraulic_data,
                 id: sub_edge_id,
                 name: sub_name,
                 from: prev_node_id,
@@ -401,6 +407,7 @@ mod tests {
 
     fn pipe(id: usize, from: usize, to: usize) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: None,
             from,

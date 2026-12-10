@@ -14,6 +14,7 @@
 
 use std::collections::HashMap;
 
+use piping_ir::fluids::FluidProperties;
 use piping_ir::units::GRAVITY;
 use piping_ir::{
     lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, ValveControl,
@@ -22,7 +23,8 @@ use piping_ir::{
 use serde::{Deserialize, Serialize};
 
 use crate::friction::darcy_friction_factor;
-use crate::gga::{EdgeHydraulicResult, NodeHydraulicResult, ValveStatus};
+use crate::gga::{status_heads, EdgeHydraulicResult, NodeHydraulicResult, ValveStatus};
+use crate::process::EdgeProcess;
 
 const MASS_CERT_TOL_M3_S: f64 = 1e-8;
 const ENERGY_CERT_TOL_M: f64 = 1e-6;
@@ -69,6 +71,7 @@ pub(crate) fn verify_hydraulics(
     net: &PipingNetwork,
     nodes: &[NodeHydraulicResult],
     edges: &[EdgeHydraulicResult],
+    reference_fluid: FluidProperties,
     converged: bool,
     solver_backend: String,
 ) -> HydraulicCertificate {
@@ -127,8 +130,7 @@ pub(crate) fn verify_hydraulics(
 
     // Independently evaluate energy residual |(H_from - H_to) - h_e(q_e)| on open edges,
     // and the flow carried by closed links (closed valves, pumps running backwards).
-    let rho = net.fluid.density_kg_m3;
-    let mu = net.fluid.dynamic_viscosity_pa_s;
+    let rho = reference_fluid.density_kg_m3;
     let mut max_energy_residual_m = 0.0_f64;
     let mut max_closed_link_flow_m3_s = 0.0_f64;
     let mut record_closed_flow = |flow: f64| {
@@ -146,34 +148,45 @@ pub(crate) fn verify_hydraulics(
         let h_from = node_heads.get(&edge.from).copied().unwrap_or(f64::NAN);
         let h_to = node_heads.get(&edge.to).copied().unwrap_or(f64::NAN);
         let q = edge_flows.get(&edge.id).copied().unwrap_or(f64::NAN);
+        let edge_result = edge_results.get(&edge.id).copied();
+        let (dn, schedule) = match &edge.kind {
+            EdgeKind::Pipe { dn, schedule, .. } | EdgeKind::Valve { dn, schedule, .. }
+                | EdgeKind::Pump { dn, schedule, .. } => (*dn, schedule.as_str()),
+        };
+        let Some(dims) = lookup_pipe(dn, schedule) else {
+            max_energy_residual_m = f64::NAN;
+            continue;
+        };
+        let z_from = node_elev[&edge.from];
+        let z_to = node_elev[&edge.to];
+        let Ok(process) = EdgeProcess::new(edge, edge_result.and_then(|r| r.fluid_state),
+            reference_fluid, dims.area_bore_m2, dims.id_m, z_to - z_from) else {
+            max_energy_residual_m = f64::NAN;
+            continue;
+        };
 
         if let EdgeKind::Valve {
-            dn,
-            schedule,
             minor_loss_k,
             open,
             control: Some(ctrl),
             ..
         } = &edge.kind
         {
-            let status = edge_results
-                .get(&edge.id)
-                .and_then(|e| e.valve.as_ref())
-                .map(|v| v.status);
-            let area = lookup_pipe(*dn, schedule).map(|d| d.area_bore_m2);
+            let status = edge_result.and_then(|e| e.valve.as_ref()).map(|v| v.status);
             let check = check_valve(
                 edge.id,
                 ctrl,
                 *open,
                 status,
-                area.and_then(|a| ctrl.open_resistance(*minor_loss_k, a)),
+                ctrl.open_resistance(*minor_loss_k, dims.area_bore_m2),
                 ValveState {
                     h_from,
                     h_to,
                     q,
-                    z_from: node_elev.get(&edge.from).copied().unwrap_or(f64::NAN),
-                    z_to: node_elev.get(&edge.to).copied().unwrap_or(f64::NAN),
+                    z_from,
+                    z_to,
                     rho,
+                    process,
                 },
             );
             match check.status {
@@ -196,19 +209,10 @@ pub(crate) fn verify_hydraulics(
 
         let h_e = match &edge.kind {
             EdgeKind::Pipe {
-                dn,
-                schedule,
                 roughness_m,
                 minor_loss_k,
                 ..
             } => {
-                let dims = match lookup_pipe(*dn, schedule) {
-                    Some(d) => d,
-                    None => {
-                        max_energy_residual_m = f64::NAN;
-                        continue;
-                    }
-                };
                 let length = match net.edge_length(edge) {
                     Some(l) if l.is_finite() && l > 0.0 => l,
                     _ => {
@@ -219,25 +223,16 @@ pub(crate) fn verify_hydraulics(
                 let d = dims.id_m;
                 let area = dims.area_bore_m2;
                 let velocity = q / area;
-                let re = (rho * velocity.abs() * d) / mu;
+                let re = (process.properties.density_kg_m3 * velocity.abs() * d) / process.properties.dynamic_viscosity_pa_s;
                 let f = darcy_friction_factor(re, *roughness_m / d);
                 let resistance = (f * (length / d) + *minor_loss_k) / (2.0 * GRAVITY * area * area);
                 resistance * q.abs() * q
             }
             EdgeKind::Valve {
-                dn,
-                schedule,
                 minor_loss_k,
                 open: true,
                 ..
             } => {
-                let dims = match lookup_pipe(*dn, schedule) {
-                    Some(d) => d,
-                    None => {
-                        max_energy_residual_m = f64::NAN;
-                        continue;
-                    }
-                };
                 let area = dims.area_bore_m2;
                 let resistance = *minor_loss_k / (2.0 * GRAVITY * area * area);
                 resistance * q.abs() * q
@@ -248,11 +243,22 @@ pub(crate) fn verify_hydraulics(
                 // closed link. Running (q > tol) it must sit on its curve; shut
                 // (|q| <= tol) the head rise across it must be at least its shutoff head.
                 record_closed_flow((-q).max(0.0));
-                if q > MASS_CERT_TOL_M3_S {
-                    let r = curve.resistance_coeff();
-                    r * q * q - curve.shutoff_head_m
+                let table = edge.hydraulic_data.pump_curve.as_ref();
+                let running = edge_result.and_then(|e| e.pump.as_ref())
+                    .map_or(q > MASS_CERT_TOL_M3_S, |p| !p.closed);
+                if running {
+                    if let Some(table) = table {
+                        -table.performance(q).head_m
+                    } else {
+                        let r = curve.resistance_coeff();
+                        r * q * q - curve.shutoff_head_m
+                    }
                 } else {
-                    let shut_res = (curve.shutoff_head_m - (h_to - h_from)).max(0.0);
+                    if table.is_some() {
+                        record_closed_flow(q.abs());
+                    }
+                    let shutoff = table.map_or(curve.shutoff_head_m, |t| t.shutoff_head_m());
+                    let shut_res = (-process.on_reference_basis(-shutoff) - (h_to - h_from)).max(0.0);
                     if shut_res.is_nan() || shut_res > max_energy_residual_m {
                         max_energy_residual_m = shut_res;
                     }
@@ -261,7 +267,7 @@ pub(crate) fn verify_hydraulics(
             }
         };
 
-        let res = ((h_from - h_to) - h_e).abs();
+        let res = ((h_from - h_to) - process.apply(q, h_e)).abs();
         if res.is_nan() || res > max_energy_residual_m {
             max_energy_residual_m = res;
         }
@@ -304,6 +310,7 @@ struct ValveState {
     z_from: f64,
     z_to: f64,
     rho: f64,
+    process: EdgeProcess,
 }
 
 /// Check one valve with `control` at its reported status. `r_open` is the open
@@ -322,12 +329,13 @@ fn check_valve(
         q,
         z_from,
         z_to,
-        rho,
+        rho, process,
     } = st;
+    let (h1, h2) = status_heads(ctrl.valve_type, process, h1, h2);
     let htol = ENERGY_CERT_TOL_M;
     let qtol = MASS_CERT_TOL_M3_S;
     let r = r_open.unwrap_or(f64::NAN);
-    let hml = r * q * q;
+    let hml = process.scale * (r * q * q + process.fitting_head(q).0.abs());
     let shut = !open
         || (ctrl.valve_type == ValveType::Throttle && ctrl.coeff_fraction() <= 0.0);
     let hset = match ctrl.valve_type {
@@ -358,7 +366,7 @@ fn check_valve(
             (q.abs(), "m3/s", consistent)
         }
         Some(ValveStatus::Open) => {
-            let energy = ((h1 - h2) - r * q.abs() * q).abs();
+            let energy = ((h1 - h2) - process.scale * (r * q.abs() * q + process.fitting_head(q).0)).abs();
             let consistent = !shut
                 && match ctrl.valve_type {
                     ValveType::Throttle => true,

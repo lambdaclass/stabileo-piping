@@ -41,6 +41,7 @@ fn line() -> PipingNetwork {
         .collect();
     let edges = (1..=SEGMENTS)
         .map(|id| PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: None,
             from: id,

@@ -8,6 +8,7 @@
 
 pub mod certificate;
 pub mod friction;
+mod process;
 pub mod gga;
 pub mod multiphase;
 pub mod surge;
@@ -19,8 +20,11 @@ pub use surge::{
 };
 pub use gga::{
     solve_hydraulics, EdgeHydraulicResult, HydraulicOptions, HydraulicResult, NodeHydraulicResult,
-    ValveEdgeResult, ValveStatus,
+    PumpOperatingPoint, ValveEdgeResult, ValveStatus,
 };
+pub use process::EdgeFluidState;
+
+
 
 #[cfg(test)]
 mod tests {
@@ -56,6 +60,7 @@ mod tests {
         minor_loss_k: f64,
     ) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{}", id)),
             from,
@@ -339,6 +344,7 @@ mod tests {
             vec![
                 make_pipe(1, 1, 2, 150, 4.5e-5, 0.5),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("PUMP1".into()),
                     from: 2,
@@ -410,6 +416,7 @@ mod tests {
             vec![
                 make_pipe(1, 1, 2, 150, 4.5e-5, 0.0),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("V_OPEN".into()),
                     from: 2,
@@ -426,6 +433,7 @@ mod tests {
                 },
                 make_pipe(3, 3, 5, 100, 4.5e-5, 0.0),
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 4,
                     name: Some("V_CLOSED".into()),
                     from: 2,
@@ -454,6 +462,7 @@ mod tests {
 
     fn make_valve(id: EdgeId, from: NodeId, to: NodeId, dn: u32, open: bool) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("V{}", id)),
             from,
@@ -472,6 +481,7 @@ mod tests {
 
     fn make_pump(id: EdgeId, from: NodeId, to: NodeId, curve: PumpCurve) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("PUMP{}", id)),
             from,
@@ -581,8 +591,12 @@ mod tests {
             npsh_available_m: None,
             npsh_margin_m: None,
             valve: None,
+            fluid_state: None,
+            minor_loss_head_m: None,
+            minor_loss_k: None,
+            pump: None,
         }];
-        let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, true, "test".into());
+        let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, net.fluid.constant_properties(), true, "test".into());
         assert!(!cert.certified, "flow through a closed valve must not certify");
         assert!((cert.max_closed_link_flow_m3_s - 0.01).abs() < 1e-15);
     }
@@ -616,13 +630,13 @@ mod tests {
         for wrong in [ValveStatus::Open, ValveStatus::Closed] {
             let mut edges = res.edges.clone();
             edges[1].valve.as_mut().unwrap().status = wrong;
-            let cert = crate::certificate::verify_hydraulics(&net, &res.nodes, &edges, true, "test".into());
+            let cert = crate::certificate::verify_hydraulics(&net, &res.nodes, &edges, net.fluid.constant_properties(), true, "test".into());
             assert!(!cert.certified, "{wrong:?} must not certify");
             assert!(!cert.valves[0].passed);
         }
         let mut edges = res.edges.clone();
         edges[1].valve = None;
-        let cert = crate::certificate::verify_hydraulics(&net, &res.nodes, &edges, true, "test".into());
+        let cert = crate::certificate::verify_hydraulics(&net, &res.nodes, &edges, net.fluid.constant_properties(), true, "test".into());
         assert!(!cert.certified, "a control valve without a reported status must not certify");
     }
 
@@ -804,8 +818,12 @@ mod tests {
             npsh_available_m: None,
             npsh_margin_m: None,
             valve: None,
+            fluid_state: None,
+            minor_loss_head_m: None,
+            minor_loss_k: None,
+            pump: None,
         }];
-        let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, true, "test".into());
+        let cert = crate::certificate::verify_hydraulics(&net, &nodes, &edges, net.fluid.constant_properties(), true, "test".into());
         assert!(!cert.certified, "reverse flow through a pump must not certify");
         assert!((cert.max_closed_link_flow_m3_s + q).abs() < 1e-12);
     }

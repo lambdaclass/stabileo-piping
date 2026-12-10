@@ -322,6 +322,7 @@ mod tests {
         materials.insert("a106".into(), MaterialSpec::a106_gr_b());
 
         let pipe = |id, from, to| PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{id}")),
             from,
@@ -500,6 +501,7 @@ mod preload_tests {
             .windows(2)
             .enumerate()
             .map(|(i, w)| PipingEdge {
+                hydraulic_data: Default::default(),
                 id: i + 1,
                 name: None,
                 from: w[0].id,

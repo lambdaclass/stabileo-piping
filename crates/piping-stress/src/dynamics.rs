@@ -870,6 +870,7 @@ mod tests {
 
         for i in 0..segments {
             edges.push(PipingEdge {
+                hydraulic_data: Default::default(),
                 id: i + 1,
                 name: Some(format!("P{}", i + 1)),
                 from: i + 1,
@@ -892,6 +893,8 @@ mod tests {
             name: "cantilever-modal".into(),
             install_temperature_c: 21.0,
             fluid: Fluid {
+                property_model: None,
+                specific_heat_j_kg_k: None,
                 name: "TestFluid".into(),
                 density_kg_m3: fluid_density,
                 dynamic_viscosity_pa_s: 1.0e-3,

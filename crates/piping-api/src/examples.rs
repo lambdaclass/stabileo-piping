@@ -206,6 +206,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
 
     let edges = vec![
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 1,
             name: Some("SUCT_VERTICAL".into()),
             from: 1,
@@ -214,6 +215,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 2,
             name: Some("SUCT_MAIN".into()),
             from: 2,
@@ -222,6 +224,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 3,
             name: Some("SUCT_BRANCH_A".into()),
             from: 3,
@@ -230,6 +233,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 4,
             name: Some("PUMP_A".into()),
             from: 4,
@@ -244,6 +248,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 5,
             name: Some("SUCT_BRANCH_B".into()),
             from: 3,
@@ -252,6 +257,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 6,
             name: Some("PUMP_B".into()),
             from: 6,
@@ -266,6 +272,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 7,
             name: Some("DIS_RISER_A".into()),
             from: 5,
@@ -274,6 +281,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 8,
             name: Some("DIS_HDR_A".into()),
             from: 8,
@@ -282,6 +290,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 9,
             name: Some("DIS_RISER_B".into()),
             from: 7,
@@ -290,6 +299,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 10,
             name: Some("DIS_HDR_B".into()),
             from: 9,
@@ -298,6 +308,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 11,
             name: Some("CONTROL_VALVE".into()),
             from: 10,
@@ -313,6 +324,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 12,
             name: Some("RACK_RUN_1".into()),
             from: 11,
@@ -321,6 +333,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 13,
             name: Some("RACK_RUN_2".into()),
             from: 12,
@@ -329,6 +342,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 14,
             name: Some("EXPANSION_LEG_1".into()),
             from: 13,
@@ -337,6 +351,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 15,
             name: Some("EXPANSION_LEG_2".into()),
             from: 14,
@@ -345,6 +360,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 16,
             name: Some("SEP_RISER".into()),
             from: 15,
@@ -353,6 +369,7 @@ pub fn pump_to_vessel_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 17,
             name: Some("SEP_APPROACH".into()),
             from: 16,
@@ -474,6 +491,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
 
     let edges = vec![
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 1,
             name: Some("SUPPLY_RISER".into()),
             from: 1,
@@ -482,6 +500,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 2,
             name: Some("LOOP1_NORTH".into()),
             from: 2,
@@ -490,6 +509,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 3,
             name: Some("LOOP2_NORTH".into()),
             from: 3,
@@ -498,6 +518,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 4,
             name: Some("LOOP1_WEST".into()),
             from: 2,
@@ -506,6 +527,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 5,
             name: Some("LOOP_BRIDGE".into()),
             from: 3,
@@ -514,6 +536,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 6,
             name: Some("LOOP2_EAST".into()),
             from: 4,
@@ -522,6 +545,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 7,
             name: Some("LOOP1_SOUTH".into()),
             from: 5,
@@ -530,6 +554,7 @@ pub fn epanet_loop_example() -> PipingNetwork {
             material: "a106".into(),
         },
         PipingEdge {
+            hydraulic_data: Default::default(),
             id: 8,
             name: Some("LOOP2_SOUTH".into()),
             from: 6,

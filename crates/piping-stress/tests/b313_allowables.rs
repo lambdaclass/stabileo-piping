@@ -37,6 +37,7 @@ fn anchored_line_of(
     let mut materials = BTreeMap::new();
     materials.insert("m".into(), mat);
     let pipe = |id, from, to| PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: None,
         from,

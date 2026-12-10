@@ -1451,6 +1451,7 @@ fn assemble_manifold_network(
         let to_id = tee_node_ids[idx + 1];
         let eid = edges.len() + 1;
         edges.push(PipingEdge {
+            hydraulic_data: Default::default(),
             id: eid,
             name: Some(format!("HDR_SEG_{}", idx + 1)),
             from: from_id,
@@ -1511,6 +1512,7 @@ fn assemble_manifold_network(
         if prev_id != to_id {
             let eid = edges.len() + 1;
             edges.push(PipingEdge {
+                hydraulic_data: Default::default(),
                 id: eid,
                 name: Some(format!("TRUNK_SEG_{}", seg_idx + 1)),
                 from: prev_id,
@@ -1566,6 +1568,7 @@ fn assemble_manifold_network(
             );
             let eid = edges.len() + 1;
             edges.push(PipingEdge {
+                hydraulic_data: Default::default(),
                 id: eid,
                 name: Some(format!("PUMP_{}", ps.id)),
                 from: curr_id,
@@ -1597,6 +1600,7 @@ fn assemble_manifold_network(
                 .unwrap_or(0.0);
             let eid = edges.len() + 1;
             edges.push(PipingEdge {
+                hydraulic_data: Default::default(),
                 id: eid,
                 name: Some(format!("ISO_VALVE_{}", ps.id)),
                 from: curr_id,
@@ -1640,6 +1644,7 @@ fn assemble_manifold_network(
             if curr_id != to_id {
                 let eid = edges.len() + 1;
                 edges.push(PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: eid,
                     name: Some(format!("BR_{}_SEG_{}", ps.id, seg_idx + 1)),
                     from: curr_id,

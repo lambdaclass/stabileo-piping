@@ -70,7 +70,7 @@ pub(super) fn liquid(temperature_k: f64, pressure_pa: f64) -> FluidProperties {
 /// IAPWS R7-97(2012), Region 4, Eq. (30), Table 34 (273.15–647.096 K).
 pub(super) fn saturation_pressure(t: f64) -> f64 {
     let theta = t - 0.238_555_575_678_49 / (t - 650.175_348_447_98);
-    let a = theta * theta + 1167.052_145_276_7 * theta - 724_213.167_032_06;
+    let a = theta * theta + 1_167.052_145_276_7 * theta - 724_213.167_032_06;
     let b = -17.073_846_940_092 * theta * theta + 12_020.824_702_47 * theta - 3_232_555.032_233_3;
     let c = 14.915_108_613_53 * theta * theta - 4_823.265_736_159_1 * theta + 405_113.405_420_57;
     1e6 * (2.0 * c / (-b + (b * b - 4.0 * a * c).sqrt())).powi(4)

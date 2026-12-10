@@ -94,6 +94,7 @@ fn cantilever() -> PipingNetwork {
             node(2, [6.0, 0.0, 10.0], SupportKind::Free),
         ],
         edges: vec![PipingEdge {
+            hydraulic_data: Default::default(),
             id: 1,
             name: None,
             from: 1,

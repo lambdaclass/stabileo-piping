@@ -1287,6 +1287,7 @@ mod tests {
         material: &str,
     ) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{id}")),
             from,
@@ -1756,6 +1757,10 @@ mod tests {
                     npsh_available_m: None,
                     npsh_margin_m: None,
                     valve: None,
+                    fluid_state: None,
+                    minor_loss_head_m: None,
+                    minor_loss_k: None,
+                    pump: None,
                 },
                 EdgeHydraulicResult {
                     edge_id: 2,
@@ -1767,6 +1772,10 @@ mod tests {
                     npsh_available_m: None,
                     npsh_margin_m: None,
                     valve: None,
+                    fluid_state: None,
+                    minor_loss_head_m: None,
+                    minor_loss_k: None,
+                    pump: None,
                 },
                 EdgeHydraulicResult {
                     edge_id: 3,
@@ -1778,6 +1787,10 @@ mod tests {
                     npsh_available_m: None,
                     npsh_margin_m: None,
                     valve: None,
+                    fluid_state: None,
+                    minor_loss_head_m: None,
+                    minor_loss_k: None,
+                    pump: None,
                 },
                 EdgeHydraulicResult {
                     edge_id: 4,
@@ -1789,6 +1802,10 @@ mod tests {
                     npsh_available_m: None,
                     npsh_margin_m: None,
                     valve: None,
+                    fluid_state: None,
+                    minor_loss_head_m: None,
+                    minor_loss_k: None,
+                    pump: None,
                 },
             ],
             certificate: HydraulicCertificate {

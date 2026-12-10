@@ -439,6 +439,7 @@ mod tests {
 
     fn pipe(id: usize, from: NodeId, to: NodeId) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: None,
             from,

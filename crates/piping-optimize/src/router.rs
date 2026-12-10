@@ -479,6 +479,7 @@ pub fn build_routed_network(
         let has_bend_at_to = to_id < n;
 
         edges.push(PipingEdge {
+            hydraulic_data: Default::default(),
             id: idx + 1,
             name: Some(format!("P_SEG_{}", idx + 1)),
             from: from_id,

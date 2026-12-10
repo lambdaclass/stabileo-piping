@@ -688,6 +688,7 @@ mod tests {
             .collect();
         let edges = (1..=n)
             .map(|i| PipingEdge {
+                hydraulic_data: Default::default(),
                 id: i,
                 name: None,
                 from: i,

@@ -6,11 +6,53 @@ export const STANDARD_DNS = [
 
 export const STANDARD_SCHEDULES = ["10S", "30", "40", "STD", "80", "XS", "160"] as const;
 
-export interface Fluid {
-  name: string;
+export interface FluidProperties {
   densityKgM3: number;
   dynamicViscosityPaS: number;
   vaporPressurePa: number;
+  specificHeatJKgK?: number;
+}
+
+export interface Fluid extends FluidProperties {
+  name: string;
+  propertyModel?: FluidModel;
+}
+
+export type FluidModel =
+  | { kind: "water" | "dodecane" | "dieselNo2" | "ethyleneGlycol50" }
+  | { kind: "seawater"; salinityGKg: number }
+  | { kind: "deadCrudeOil"; apiGravity: number; vaporPressure: { temperatureC: number; vaporPressurePa: number }[] }
+  | { kind: "table"; points: (FluidProperties & { temperatureC: number })[] };
+
+export type Fitting =
+  | { kind: "elbow90" | "elbow45"; radiusRatio: number }
+  | { kind: "transition"; fromDiameterM: number; toDiameterM: number; includedAngleDeg?: number }
+  | { kind: "teeRun" | "teeBranch" | "entranceSharp" | "entranceBorda" | "exit"
+      | "gateValve" | "gateValveReduced" | "globeValve" | "checkValveSwing" | "ballValve" | "butterflyValve" };
+
+export interface TabulatedPumpCurve {
+  points: { flowM3S: number; headM: number; efficiency: number; npshRequiredM: number }[];
+  speedRatio?: number;
+  impellerDiameterRatio?: number;
+  npshRequiredFactor?: number;
+}
+
+export interface EdgeHydraulicData {
+  temperatureC?: number;
+  pressureAbsPa?: number;
+  fittings?: Fitting[];
+  pumpCurve?: TabulatedPumpCurve;
+}
+
+export interface HydraulicCatalogs {
+  fluids: { id: string; name: string; model: FluidModel | null; temperatureC: number; pressureAbsPa: number }[];
+  fittings: { name: string; fitting: Fitting }[];
+  pumps: { id: string; name: string; illustrative: boolean; curve: TabulatedPumpCurve }[];
+}
+
+export interface FluidEvaluation {
+  properties: FluidProperties;
+  warnings: string[];
 }
 
 export type HydraulicNodeKind =
@@ -128,6 +170,7 @@ export interface PipingEdge {
   to: number;
   kind: EdgeKind;
   material: string;
+  hydraulicData?: EdgeHydraulicData;
 }
 
 export interface OperatingCondition {
@@ -177,6 +220,12 @@ export interface CoupledConstraints {
   minPressurePa: number;
   minClearanceM: number;
   requireNpshPositive: boolean;
+  hydraulicOptions?: {
+    useFluidProperties?: boolean;
+    conditionId?: string;
+    edgeTemperaturesC?: Record<number, number>;
+    includeLossDetails?: boolean;
+  };
 }
 
 export const DEFAULT_CONSTRAINTS: CoupledConstraints = {
@@ -203,19 +252,40 @@ export interface EdgeHydraulicResult {
   headLossM: number;
   reynolds?: number;
   frictionFactor?: number;
+  minorLossHeadM?: number;
+  minorLossK?: number;
+  fluidState?: { temperatureC: number; pressureAbsPa: number; properties: FluidProperties };
   npshAvailableM?: number;
   npshMarginM?: number;
   valve?: ValveEdgeResult;
+  pump?: PumpOperatingPoint;
+}
+
+export interface PumpOperatingPoint {
+  flowM3S: number;
+  headM?: number;
+  efficiency?: number;
+  bepFlowM3S: number;
+  bepPercent?: number;
+  npshAvailableM: number;
+  npshRequiredM?: number;
+  npshMarginM?: number;
+  closed: boolean;
+  outsideRatedFlow: boolean;
 }
 
 export interface PumpNpshResult {
   edgeId: number;
   name?: string;
-  headGainM: number;
+  headGainM?: number;
+  flowM3S?: number;
+  efficiency?: number;
+  bepPercent?: number;
   npshAvailableM: number;
-  npshRequiredM: number;
-  marginM: number;
+  npshRequiredM?: number;
+  marginM?: number;
   cavitating: boolean;
+  closed?: boolean;
 }
 
 export interface HydraulicCertificate {
@@ -740,6 +810,17 @@ function normalizeValveControl(raw: unknown): { control: ValveControl } | undefi
   return { control };
 }
 
+function normalizePumpPoint(raw: unknown): PumpOperatingPoint | undefined {
+  const p = asRec(raw);
+  if (typeof p.bepFlowM3S !== "number") return undefined;
+  return {
+    flowM3S: asNum(p.flowM3S), headM: asOptNum(p.headM), efficiency: asOptNum(p.efficiency),
+    bepFlowM3S: p.bepFlowM3S, bepPercent: asOptNum(p.bepPercent), closed: p.closed === true,
+    npshAvailableM: asNum(p.npshAvailableM), npshRequiredM: asOptNum(p.npshRequiredM),
+    npshMarginM: asOptNum(p.npshMarginM), outsideRatedFlow: p.outsideRatedFlow === true,
+  };
+}
+
 function normalizeValveResult(raw: unknown): ValveEdgeResult | undefined {
   if (raw === null || typeof raw !== "object") return undefined;
   const r = asRec(raw);
@@ -906,6 +987,9 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         1.002e-3,
       ),
       vaporPressurePa: pickNum(fluidRaw, ["vaporPressurePa", "vapor_pressure_pa"], 2338),
+      specificHeatJKgK: asOptNum(fluidRaw.specificHeatJKgK),
+      propertyModel: fluidRaw.propertyModel && typeof fluidRaw.propertyModel === "object"
+        ? fluidRaw.propertyModel as FluidModel : undefined,
     },
     materials: (asRec(netRaw.materials) as Record<string, MaterialSpec>) ?? {},
     conditions: condsRaw.map((c, idx) => {
@@ -943,6 +1027,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         to: pickNum(er, ["to"], 2),
         kind: normalizeEdgeKind(er.kind),
         material: asStr(er.material, "a106"),
+        hydraulicData: er.hydraulicData && typeof er.hydraulicData === "object"
+          ? er.hydraulicData as EdgeHydraulicData : undefined,
       };
     }),
     obstacles: obstaclesRaw.map((o, idx) => {
@@ -1009,57 +1095,60 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     maxMassResidual <= tolMass && maxEnergyResidual <= tolEnergy,
   );
 
-  // Build pump NPSH entries either from explicit `hydraulics.pumps` or from `hydraulics.edges`
-  const derivedPumps: PumpNpshResult[] = hydPumpsRaw.map((p) => {
+  const derivedPumps: PumpNpshResult[] = hydEdgesRaw.flatMap((rawEdge) => {
+    const er = asRec(rawEdge);
+    const point = normalizePumpPoint(er.pump);
+    if (!point) return [];
+    const edgeId = pickNum(er, ["edgeId", "edge_id", "id"]);
+    const edge = network.edges.find((e) => e.id === edgeId);
+    return [{
+      edgeId,
+      name: edge?.name ?? `Pump #${edgeId}`,
+      headGainM: point.headM,
+      flowM3S: point.flowM3S,
+      efficiency: point.efficiency,
+      bepPercent: point.bepPercent,
+      npshAvailableM: point.npshAvailableM,
+      npshRequiredM: point.npshRequiredM,
+      marginM: point.npshMarginM,
+      cavitating: (point.npshMarginM ?? 0) < 0,
+      closed: point.closed,
+    }];
+  });
+  const tabulatedIds = new Set(derivedPumps.map((p) => p.edgeId));
+  const explicitIds = new Set<number>();
+  for (const p of hydPumpsRaw) {
     const pr = asRec(p);
+    const edgeId = pickNum(pr, ["edgeId", "edge_id", "id"]);
+    if (tabulatedIds.has(edgeId)) continue;
+    explicitIds.add(edgeId);
     const npsha = pickNum(pr, ["npshAvailableM", "npsh_available_m", "npshaM", "npsha"]);
     const npshr = pickNum(pr, ["npshRequiredM", "npsh_required_m", "npshrM", "npshr"]);
-    const margin = pickNum(
-      pr,
-      ["marginM", "npshMarginM", "margin_m", "npsh_margin_m"],
-      npsha - npshr,
-    );
-    return {
-      edgeId: pickNum(pr, ["edgeId", "edge_id", "id"]),
-      name: typeof pr.name === "string" ? pr.name : undefined,
+    const margin = pickNum(pr, ["marginM", "npshMarginM", "margin_m", "npsh_margin_m"], npsha - npshr);
+    derivedPumps.push({
+      edgeId, name: asOptStr(pr.name),
       headGainM: pickNum(pr, ["headGainM", "head_gain_m", "headM"]),
-      npshAvailableM: npsha,
-      npshRequiredM: npshr,
-      marginM: margin,
+      flowM3S: pickOptNum(pr, ["flowM3S", "flow_m3_s"]),
+      npshAvailableM: npsha, npshRequiredM: npshr, marginM: margin,
       cavitating: pickBool(pr, ["cavitating"], margin < 0),
-    };
-  });
-
-  if (derivedPumps.length === 0) {
-    for (const rawEdge of hydEdgesRaw) {
-      const er = asRec(rawEdge);
-      const edgeId = pickNum(er, ["edgeId", "edge_id", "id"]);
-      const netEdge = network.edges.find((e) => e.id === edgeId);
-      const hasNpsh =
-        typeof er.npshMarginM === "number" ||
-        typeof er.npsh_margin_m === "number" ||
-        typeof er.npshAvailableM === "number" ||
-        netEdge?.kind.kind === "pump";
-      if (!hasNpsh) continue;
-      const npshr =
-        netEdge?.kind.kind === "pump"
-          ? netEdge.kind.curve.npshRequiredM
-          : pickNum(er, ["npshRequiredM", "npsh_required_m"], 0);
-      const npshaOpt = pickOptNum(er, ["npshAvailableM", "npsh_available_m"]);
-      const marginOpt = pickOptNum(er, ["npshMarginM", "npsh_margin_m", "marginM"]);
-      const margin = marginOpt ?? (npshaOpt !== undefined ? npshaOpt - npshr : 0);
-      const npsha = npshaOpt ?? npshr + margin;
-      const headLoss = pickNum(er, ["headLossM", "head_loss_m"], 0);
-      derivedPumps.push({
-        edgeId,
-        name: netEdge?.name ?? `Pump #${edgeId}`,
-        headGainM: pickNum(er, ["pumpHeadM", "headGainM"], headLoss < 0 ? -headLoss : 0),
-        npshAvailableM: npsha,
-        npshRequiredM: npshr,
-        marginM: margin,
-        cavitating: margin < 0,
-      });
-    }
+    });
+  }
+  for (const rawEdge of hydEdgesRaw) {
+    const er = asRec(rawEdge);
+    const edgeId = pickNum(er, ["edgeId", "edge_id", "id"]);
+    if (tabulatedIds.has(edgeId) || explicitIds.has(edgeId)) continue;
+    const edge = network.edges.find((e) => e.id === edgeId);
+    const npsha = pickOptNum(er, ["npshAvailableM", "npsh_available_m"]);
+    if (edge?.kind.kind !== "pump" && npsha === undefined) continue;
+    const npshr = edge?.kind.kind === "pump" ? edge.kind.curve.npshRequiredM : 0;
+    const margin = pickOptNum(er, ["npshMarginM", "npsh_margin_m"]) ?? (npsha ?? npshr) - npshr;
+    derivedPumps.push({
+      edgeId, name: edge?.name ?? `Pump #${edgeId}`,
+      headGainM: Math.max(0, -pickNum(er, ["headLossM", "head_loss_m"])),
+      flowM3S: pickOptNum(er, ["flowM3S", "flow_m3_s", "flow"]),
+      npshAvailableM: npsha ?? npshr + margin, npshRequiredM: npshr, marginM: margin,
+      cavitating: margin < 0,
+    });
   }
 
   const hydraulics: HydraulicsResult = {
@@ -1079,13 +1168,23 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     }),
     edges: hydEdgesRaw.map((e, idx) => {
       const er = asRec(e);
+      const edgeId = pickNum(er, ["edgeId", "edge_id", "id"], network.edges[idx]?.id ?? idx + 1);
+      const velocityMS = pickNum(er, ["velocityMS", "velocity_m_s", "velocity"]);
+      const kind = network.edges.find((edge) => edge.id === edgeId)?.kind;
+      const legacyK = kind && kind.kind !== "pump" ? kind.minorLossK : undefined;
       return {
-        edgeId: pickNum(er, ["edgeId", "edge_id", "id"], network.edges[idx]?.id ?? idx + 1),
+        edgeId,
         flowM3S: pickNum(er, ["flowM3S", "flow_m3_s", "flow"]),
-        velocityMS: pickNum(er, ["velocityMS", "velocity_m_s", "velocity"]),
+        velocityMS,
         headLossM: pickNum(er, ["headLossM", "head_loss_m", "headLoss"]),
         reynolds: asOptNum(er.reynolds),
         frictionFactor: pickOptNum(er, ["frictionFactor", "friction_factor"]),
+        minorLossHeadM: asOptNum(er.minorLossHeadM)
+          ?? (legacyK === undefined ? undefined : legacyK * velocityMS * Math.abs(velocityMS) / (2 * 9.80665)),
+        minorLossK: asOptNum(er.minorLossK),
+        fluidState: er.fluidState && typeof er.fluidState === "object"
+          ? er.fluidState as EdgeHydraulicResult["fluidState"] : undefined,
+        pump: normalizePumpPoint(er.pump),
         npshAvailableM: pickOptNum(er, ["npshAvailableM", "npsh_available_m"]),
         npshMarginM: pickOptNum(er, ["npshMarginM", "npsh_margin_m"]),
         valve: normalizeValveResult(er.valve),

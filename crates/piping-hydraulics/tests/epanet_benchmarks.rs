@@ -19,6 +19,7 @@ fn tight_options() -> HydraulicOptions {
         head_tolerance_m: 2e-13,
         flow_tolerance_m3_s: 1e-13,
         min_pressure_pa: 0.0,
+        ..HydraulicOptions::default()
     }
 }
 
@@ -43,6 +44,7 @@ fn make_pipe(
     minor_loss_k: f64,
 ) -> PipingEdge {
     PipingEdge {
+        hydraulic_data: Default::default(),
         id,
         name: Some(format!("P{id}")),
         from,
@@ -410,6 +412,7 @@ fn build_parallel_pump_manifold(fluid: Fluid, suction_head_m: f64, curve: PumpCu
             make_pipe(1, 1, 2, 250, eps, 0.5),  // Suction header
             make_pipe(2, 2, 3, 150, eps, 0.5),  // Pump A suction branch
             PipingEdge {
+                hydraulic_data: Default::default(),
                 id: 3,
                 name: Some("PUMP_A".into()),
                 from: 3,
@@ -426,6 +429,7 @@ fn build_parallel_pump_manifold(fluid: Fluid, suction_head_m: f64, curve: PumpCu
             make_pipe(4, 4, 7, 150, eps, 1.0),  // Pump A discharge branch
             make_pipe(5, 2, 5, 150, eps, 0.5),  // Pump B suction branch (mirror)
             PipingEdge {
+                hydraulic_data: Default::default(),
                 id: 6,
                 name: Some("PUMP_B".into()),
                 from: 5,

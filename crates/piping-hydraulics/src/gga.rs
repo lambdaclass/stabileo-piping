@@ -2,13 +2,14 @@
 //! hydraulics using sparse Cholesky factorization from `dedaliano_engine::linalg`
 //! with dense LU fallback.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::rc::Rc;
 
 use dedaliano_engine::linalg::{
     lu_solve, numeric_cholesky, sparse_cholesky_solve, symbolic_cholesky, CscMatrix,
     SymbolicCholesky,
 };
+use piping_ir::pumps::TabulatedPumpCurve;
 use piping_ir::units::{head_m_to_pa, ATM_PA, GRAVITY};
 use piping_ir::{
     lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, PumpCurve,
@@ -18,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::certificate::{verify_hydraulics, HydraulicCertificate};
 use crate::friction::darcy_friction_and_deriv;
+use crate::process::{EdgeFluidState, EdgeProcess, FluidField};
 
 const PIPE_DERIV_FLOOR: f64 = 1e-9;
 const PUMP_DERIV_FLOOR: f64 = 1e-6;
@@ -52,13 +54,27 @@ const STATUS_FLOW_TOL_FLOOR_M3_S: f64 = 1e-9;
 const BACKEND_SPARSE_CHOL: &str = "dedaliano_engine::linalg::sparse_cholesky";
 const BACKEND_DENSE_LU: &str = "dense_lu";
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct HydraulicOptions {
     pub max_iterations: usize,
     pub head_tolerance_m: f64,
     pub flow_tolerance_m3_s: f64,
     pub min_pressure_pa: f64,
+    /// Evaluate the fluid model with a fixed liquid state per edge.
+    pub use_fluid_properties: bool,
+    /// Operating condition ID. Defaults to the first condition when available.
+    pub condition_id: Option<String>,
+    /// Overrides the condition's temperature for edges without their own value.
+    pub temperature_c: Option<f64>,
+    /// Overrides the condition's gauge pressure plus atmosphere.
+    pub pressure_abs_pa: Option<f64>,
+    /// Bulk temperatures from a thermal solution, keyed by edge ID.
+    /// An explicit edge hydraulic temperature takes precedence.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub edge_temperatures_c: BTreeMap<EdgeId, f64>,
+    /// Return the minor-loss breakdown even for models using only a numeric K.
+    pub include_loss_details: bool,
 }
 
 impl Default for HydraulicOptions {
@@ -68,6 +84,12 @@ impl Default for HydraulicOptions {
             head_tolerance_m: 1e-8,
             flow_tolerance_m3_s: 1e-10,
             min_pressure_pa: 0.0,
+            use_fluid_properties: false,
+            condition_id: None,
+            temperature_c: None,
+            pressure_abs_pa: None,
+            edge_temperatures_c: BTreeMap::new(),
+            include_loss_details: false,
         }
     }
 }
@@ -98,6 +120,32 @@ pub struct EdgeHydraulicResult {
     /// pipes, pumps and plain open/closed valves.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub valve: Option<ValveEdgeResult>,
+    /// Signed losses in metres of the local liquid, including a legacy K if present.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minor_loss_head_m: Option<f64>,
+    /// Effective K on the edge velocity basis. Undefined at zero flow.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minor_loss_k: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fluid_state: Option<EdgeFluidState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pump: Option<PumpOperatingPoint>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PumpOperatingPoint {
+    pub flow_m3_s: f64,
+    /// Developed pump head (excludes fittings on the link).
+    pub head_m: Option<f64>,
+    pub efficiency: Option<f64>,
+    pub bep_flow_m3_s: f64,
+    pub bep_percent: Option<f64>,
+    pub npsh_required_m: Option<f64>,
+    pub npsh_available_m: f64,
+    pub npsh_margin_m: Option<f64>,
+    pub closed: bool,
+    pub outside_rated_flow: bool,
 }
 
 /// Status of a valve with control, as in EPANET: ACTIVE means the valve is throttling
@@ -171,6 +219,8 @@ enum CompiledEdgeKind {
     },
     Pump {
         curve: PumpCurve,
+        table: Option<TabulatedPumpCurve>,
+        suction_area_m2: f64,
         /// Shut because the head across it exceeds its shutoff head: like EPANET
         /// (`XHEAD`), a pump never runs backwards, its check valve holds instead.
         closed: bool,
@@ -204,6 +254,7 @@ struct CompiledEdge {
     to_idx: usize,
     id_m: f64,
     area_bore_m2: f64,
+    process: EdgeProcess,
     kind: CompiledEdgeKind,
 }
 
@@ -215,7 +266,22 @@ struct EdgeEval {
     friction_factor: f64,
 }
 
-fn eval_edge(edge: &CompiledEdge, q: f64, rho: f64, mu: f64) -> EdgeEval {
+fn eval_edge(edge: &CompiledEdge, q: f64) -> EdgeEval {
+    let mut ev = eval_base_edge(edge, q);
+    if !is_closed_link(&edge.kind) && active_valve(&edge.kind).is_none() {
+        ev.head_loss_m = edge.process.apply(q, ev.head_loss_m);
+        let (_, fitting_slope) = edge.process.fitting_head(q);
+        if fitting_slope != 0.0 {
+            ev.dh_dq += fitting_slope;
+        }
+        ev.dh_dq *= edge.process.scale;
+    }
+    ev
+}
+
+fn eval_base_edge(edge: &CompiledEdge, q: f64) -> EdgeEval {
+    let rho = edge.process.properties.density_kg_m3;
+    let mu = edge.process.properties.dynamic_viscosity_pa_s;
     let area = edge.area_bore_m2;
     let d = edge.id_m;
     let velocity_m_s = q / area;
@@ -289,8 +355,19 @@ fn eval_edge(edge: &CompiledEdge, q: f64, rho: f64, mu: f64) -> EdgeEval {
         },
         CompiledEdgeKind::Pump { closed: true, .. } => closed_link_eval(q, velocity_m_s, reynolds),
         CompiledEdgeKind::Pump {
-            curve,
-            closed: false,
+            table: Some(ref table),
+            closed: false, ..
+        } => {
+            let p = table.performance(q);
+            let head_loss_m = if q >= 0.0 {
+                -p.head_m
+            } else {
+                p.head_m - 2.0 * table.shutoff_head_m()
+            };
+            EdgeEval { head_loss_m, dh_dq: -p.head_slope, velocity_m_s, reynolds, friction_factor: 0.0 }
+        }
+        CompiledEdgeKind::Pump {
+            curve, closed: false, ..
         } => {
             let r = curve.resistance_coeff();
             // Head gain H_p(Q) = H0 - r Q^2 for Q >= 0; smooth odd extension for Q < 0
@@ -356,11 +433,12 @@ fn edge_residual(edge: &CompiledEdge, ev: &EdgeEval, heads: &[f64]) -> f64 {
 /// One deliberate difference: an ACTIVE FCV also goes OPEN when the available head
 /// is below the open-valve loss at the setpoint (it cannot pass the setpoint fully
 /// open), as an ACTIVE PRV does in EPANET; EPANET's FCV only checks h1 < h2.
-fn next_valve_status(cv: &ControlValveState, h1: f64, h2: f64, q: f64, htol: f64, qtol: f64) -> ValveStatus {
+fn next_valve_status(cv: &ControlValveState, process: EdgeProcess, h1: f64, h2: f64, q: f64, htol: f64, qtol: f64) -> ValveStatus {
     use ValveStatus::{Active, Closed, Open};
     let s = cv.status;
     let hset = cv.head_setpoint_m;
-    let hml = cv.r_open * q * q;
+    let hml = process.scale * (cv.r_open * q * q + process.fitting_head(q).0.abs());
+    let (h1, h2) = status_heads(cv.control.valve_type, process, h1, h2);
     match cv.control.valve_type {
         ValveType::Throttle => s,
         ValveType::Prv => match s {
@@ -387,7 +465,7 @@ fn next_valve_status(cv: &ControlValveState, h1: f64, h2: f64, q: f64, htol: f64
                 Open
             } else {
                 match s {
-                    Active if h1 - h2 < cv.r_open * qset * qset - htol => Open,
+                    Active if h1 - h2 < process.scale * (cv.r_open * qset * qset + process.fitting_head(qset).0) - htol => Open,
                     Open if q >= qset + qtol => Active,
                     _ => s,
                 }
@@ -407,6 +485,16 @@ fn next_valve_status(cv: &ControlValveState, h1: f64, h2: f64, q: f64, htol: f64
                 s
             }
         }
+    }
+}
+
+pub(crate) fn status_heads(kind: ValveType, process: EdgeProcess, h1: f64, h2: f64) -> (f64, f64) {
+    if process.scale == 1.0 {
+        (h1, h2)
+    } else if kind == ValveType::Psv {
+        (h1, h2 + process.elevation_head_m)
+    } else {
+        (h1 - process.elevation_head_m, h2)
     }
 }
 
@@ -430,7 +518,7 @@ fn update_valve_status(
             continue;
         }
         let (h1, h2) = (heads[edge.from_idx], heads[edge.to_idx]);
-        let new = next_valve_status(cv, h1, h2, flows[e_idx], htol, qtol);
+        let new = next_valve_status(cv, edge.process, h1, h2, flows[e_idx], htol, qtol);
         if new == cv.status {
             continue;
         }
@@ -439,8 +527,8 @@ fn update_valve_status(
         // Newton step an enormous conductance); an FCV going ACTIVE takes its setpoint.
         match (cv.status, new) {
             (ValveStatus::Closed, ValveStatus::Open) if cv.r_open > 0.0 => {
-                let dh = h1 - h2;
-                flows[e_idx] = dh.signum() * (dh.abs() / cv.r_open).sqrt();
+                let dh = h1 - h2 - edge.process.elevation_head_m;
+                flows[e_idx] = dh.signum() * (dh.abs() / (edge.process.scale * cv.r_open)).sqrt();
             }
             (ValveStatus::Closed, ValveStatus::Open) => flows[e_idx] = 0.1 * edge.area_bore_m2,
             (_, ValveStatus::Active) if cv.control.valve_type == ValveType::Fcv => {
@@ -461,12 +549,14 @@ fn update_valve_status(
 fn update_pump_status(edges: &mut [CompiledEdge], heads: &[f64], head_tol_m: f64) -> bool {
     let mut changed = false;
     for edge in edges.iter_mut() {
-        if let CompiledEdgeKind::Pump { curve, closed } = &mut edge.kind {
+        if let CompiledEdgeKind::Pump { curve, table, closed, .. } = &mut edge.kind {
+            let shutoff = table.as_ref().map_or(curve.shutoff_head_m, TabulatedPumpCurve::shutoff_head_m);
+            let shutoff = -edge.process.on_reference_basis(-shutoff);
             let head_rise = heads[edge.to_idx] - heads[edge.from_idx];
             let should_close = if *closed {
-                head_rise >= curve.shutoff_head_m - head_tol_m
+                head_rise >= shutoff - head_tol_m
             } else {
-                head_rise > curve.shutoff_head_m + head_tol_m
+                head_rise > shutoff + head_tol_m
             };
             if should_close != *closed {
                 *closed = should_close;
@@ -483,9 +573,7 @@ fn eval_residuals(
     demands_u: &[f64],
     heads: &[f64],
     flows: &[f64],
-    rho: f64,
-    mu: f64,
-) -> (f64, f64, f64) {
+ ) -> (f64, f64, f64) {
     let mut net_outflow_u = vec![0.0_f64; demands_u.len()];
     let mut energy_norm2_sq = 0.0_f64;
     let mut max_open_energy_res = 0.0_f64;
@@ -498,7 +586,7 @@ fn eval_residuals(
         if let Some(iv) = node_to_u[edge.to_idx] {
             net_outflow_u[iv] += q;
         }
-        let ev = eval_edge(edge, q, rho, mu);
+        let ev = eval_edge(edge, q);
         let f1 = edge_residual(edge, &ev, heads);
         energy_norm2_sq += f1 * f1;
         if !is_closed_link(&edge.kind) {
@@ -595,10 +683,15 @@ fn valve_edge_result(
     from: &NodeHydraulicResult,
     to: &NodeHydraulicResult,
     rho: f64,
-    vapor_pressure_pa: f64,
+    process: EdgeProcess,
 ) -> ValveEdgeResult {
     let ctrl = &cv.control;
-    let dp_pa = rho * GRAVITY * head_drop_m;
+    let loss_on_reference_basis = if process.scale == 1.0 {
+        head_drop_m
+    } else {
+        head_drop_m - process.elevation_head_m
+    };
+    let dp_pa = rho * GRAVITY * loss_on_reference_basis;
     let controlled_pressure_pa = match ctrl.valve_type {
         ValveType::Prv => Some(to.pressure_pa),
         ValveType::Psv => Some(from.pressure_pa),
@@ -612,12 +705,12 @@ fn valve_edge_result(
     // Drop in the flow direction, for the Cv equivalence and the choking check.
     let drop_along_flow = dp_pa * q.signum();
     let equivalent_cv = (passing && q.abs() > 0.0 && drop_along_flow > 0.0).then(|| {
-        ValveFlowCoeff::cv_from_flow(q.abs(), drop_along_flow, rho / VALVE_SG_REFERENCE_DENSITY_KG_M3)
+        ValveFlowCoeff::cv_from_flow(q.abs(), drop_along_flow, process.properties.density_kg_m3 / VALVE_SG_REFERENCE_DENSITY_KG_M3)
     });
     let choked_dp_limit_pa = ctrl.fl.map(|fl| {
         let upstream = if q >= 0.0 { from } else { to };
         let p1_abs = upstream.pressure_pa + ATM_PA;
-        fl * fl * (p1_abs - ctrl.ff.unwrap_or(DEFAULT_LIQUID_FF) * vapor_pressure_pa)
+        fl * fl * (p1_abs - ctrl.ff.unwrap_or(DEFAULT_LIQUID_FF) * process.properties.vapor_pressure_pa)
     });
     ValveEdgeResult {
         valve_type: ctrl.valve_type,
@@ -772,15 +865,17 @@ pub fn solve_hydraulics(
         return Err("Network must contain at least one node and one edge".into());
     }
 
-    let rho = net.fluid.density_kg_m3;
-    let mu = net.fluid.dynamic_viscosity_pa_s;
+    let mut warnings = Vec::new();
+    let fluid = FluidField::new(net, opts, &mut warnings)?;
+    let rho = fluid.reference.density_kg_m3;
+    let mu = fluid.reference.dynamic_viscosity_pa_s;
     if !(rho.is_finite() && rho > 0.0) {
         return Err("Fluid density_kg_m3 must be positive and finite".into());
     }
     if !(mu.is_finite() && mu > 0.0) {
         return Err("Fluid dynamic_viscosity_pa_s must be positive and finite".into());
     }
-    if !net.fluid.vapor_pressure_pa.is_finite() {
+    if !fluid.reference.vapor_pressure_pa.is_finite() {
         return Err("Fluid vapor_pressure_pa must be finite".into());
     }
 
@@ -848,6 +943,7 @@ pub fn solve_hydraulics(
     let mut compiled_edges: Vec<CompiledEdge> = Vec::with_capacity(net.edges.len());
 
     for edge in &net.edges {
+        edge.hydraulic_data.validate(&edge.kind).map_err(|e| format!("Edge {}: {e}", edge.id))?;
         if edge_ids_seen.insert(edge.id, ()).is_some() {
             return Err(format!("Duplicate edge id {}", edge.id));
         }
@@ -899,12 +995,10 @@ pub fn solve_hydraulics(
                 )
             }
             EdgeKind::Pump {
-                curve,
-                dn,
-                schedule,
-                ..
+                curve, dn, schedule, suction_dn, ..
             } => {
-                if !(curve.shutoff_head_m.is_finite()
+                let table = edge.hydraulic_data.pump_curve.clone();
+                if table.is_none() && !(curve.shutoff_head_m.is_finite()
                     && curve.design_head_m.is_finite()
                     && curve.design_flow_m3_s.is_finite()
                     && curve.npsh_required_m.is_finite()
@@ -914,14 +1008,15 @@ pub fn solve_hydraulics(
                 {
                     return Err(format!("Invalid pump curve on edge {}", edge.id));
                 }
-                (
-                    *dn,
-                    schedule.as_str(),
-                    CompiledEdgeKind::Pump {
-                        curve: *curve,
-                        closed: false,
-                    },
-                )
+                let suction_area_m2 = if table.is_some() || opts.use_fluid_properties {
+                    let suction_dn = suction_dn.unwrap_or(*dn);
+                    lookup_pipe(suction_dn, schedule)
+                        .ok_or_else(|| format!("Unknown suction nozzle DN{suction_dn} schedule '{schedule}' on pump edge {}", edge.id))?
+                        .area_bore_m2
+                } else {
+                    0.0
+                };
+                (*dn, schedule.as_str(), CompiledEdgeKind::Pump { curve: *curve, table, closed: false, suction_area_m2 })
             }
             EdgeKind::Valve {
                 dn,
@@ -992,12 +1087,15 @@ pub fn solve_hydraulics(
             }
         }
 
+        let process = EdgeProcess::new(edge, fluid.at_edge(edge, opts.edge_temperatures_c.get(&edge.id).copied(), &mut warnings)?, fluid.reference,
+            dims.area_bore_m2, dims.id_m, net.nodes[to_idx].position[2] - net.nodes[from_idx].position[2])?;
         compiled_edges.push(CompiledEdge {
             id: edge.id,
             from_idx,
             to_idx,
             id_m: dims.id_m,
             area_bore_m2: dims.area_bore_m2,
+            process,
             kind,
         });
     }
@@ -1064,7 +1162,8 @@ pub fn solve_hydraulics(
     let mut flows: Vec<f64> = compiled_edges
         .iter()
         .map(|e| match &e.kind {
-            CompiledEdgeKind::Pump { curve, .. } => 0.5 * curve.design_flow_m3_s,
+            CompiledEdgeKind::Pump { curve, table, .. } =>
+                0.5 * table.as_ref().map_or(curve.design_flow_m3_s, TabulatedPumpCurve::bep_flow_m3_s),
             CompiledEdgeKind::Valve { open: false, .. } => 0.0,
             CompiledEdgeKind::Pipe { .. } | CompiledEdgeKind::Valve { open: true, .. } => {
                 0.1 * e.area_bore_m2
@@ -1121,7 +1220,7 @@ pub fn solve_hydraulics(
         // Assemble Schur complement M = B_u D^(-1) B_u^T and RHS r = B_u (q - D^(-1) f1) - d.
         for (e_idx, edge) in compiled_edges.iter().enumerate() {
             let q = flows[e_idx];
-            let ev = eval_edge(edge, q, rho, mu);
+            let ev = eval_edge(edge, q);
             let f1 = edge_residual(edge, &ev, &heads);
             let d_e = ev.dh_dq;
             let w = 1.0 / d_e;
@@ -1274,8 +1373,6 @@ pub fn solve_hydraulics(
                 &demands_u,
                 &trial_heads,
                 &trial_flows,
-                rho,
-                mu,
             );
 
             if energy_norm2.is_finite() && energy_norm2 < best_energy_norm2 {
@@ -1376,7 +1473,6 @@ pub fn solve_hydraulics(
         nodal_outflow[edge.to_idx] += q;
     }
 
-    let mut warnings: Vec<String> = Vec::new();
     // A valve whose status was frozen after too many changes and whose rule still
     // wants another one: the solution does not satisfy its control logic.
     for (e_idx, edge) in compiled_edges.iter().enumerate() {
@@ -1386,6 +1482,7 @@ pub fn solve_hydraulics(
             }
             let wanted = next_valve_status(
                 cv,
+                edge.process,
                 heads[edge.from_idx],
                 heads[edge.to_idx],
                 flows[e_idx],
@@ -1433,46 +1530,28 @@ pub fn solve_hydraulics(
     let mut edge_results: Vec<EdgeHydraulicResult> = Vec::with_capacity(n_edges);
     for (e_idx, edge) in compiled_edges.iter().enumerate() {
         let q = flows[e_idx];
-        let ev = eval_edge(edge, q, rho, mu);
+        let ev = eval_edge(edge, q);
 
-        let (npsh_available_m, npsh_margin_m) = match edge.kind {
-            CompiledEdgeKind::Pump { curve, closed } => {
-                // The suction is the from node: the edge orientation is the pump's
-                // delivery direction, and a pump never runs backwards (it shuts).
-                let suction_pressure_pa = node_results[edge.from_idx].pressure_pa;
-                let npsh_avail =
-                    (suction_pressure_pa + ATM_PA - net.fluid.vapor_pressure_pa) / (rho * GRAVITY);
-                let npsh_margin = npsh_avail - curve.npsh_required_m;
-                if npsh_margin < 0.0 {
-                    warnings.push(format!(
-                        "Pump edge {} cavitation risk: NPSHa ({:.2} m) < NPSHr ({:.2} m)",
-                        edge.id, npsh_avail, curve.npsh_required_m
-                    ));
-                }
-                if closed {
-                    warnings.push(format!(
-                        "Pump edge {} is shut: the head rise across it ({:.2} m) exceeds its shutoff head ({:.2} m), so it delivers no flow (check valve closed)",
-                        edge.id,
-                        heads[edge.to_idx] - heads[edge.from_idx],
-                        curve.shutoff_head_m
-                    ));
-                } else if q < 0.0 {
-                    warnings.push(format!(
-                        "Pump edge {} operating in reverse flow ({:.6} m3/s)",
-                        edge.id, q
-                    ));
-                } else if ev.head_loss_m > 0.0 {
-                    warnings.push(format!(
-                        "Pump edge {} operating beyond runout (head gain {:.2} m < 0)",
-                        edge.id, -ev.head_loss_m
-                    ));
-                }
-                (Some(npsh_avail), Some(npsh_margin))
-            }
-            CompiledEdgeKind::Pipe { .. }
-            | CompiledEdgeKind::Valve { .. }
-            | CompiledEdgeKind::ControlValve(_) => (None, None),
+        let raw = &net.edges[e_idx];
+        let (npsh_available_m, npsh_margin_m, pump) = pump_result(
+            edge, q, node_results[edge.from_idx].pressure_pa,
+            heads[edge.to_idx] - heads[edge.from_idx], ev.head_loss_m, &mut warnings,
+        );
+        if raw.hydraulic_data.fittings.iter().any(|f| f.transition_inlet_re(ev.reynolds, edge.id_m, q < 0.0)
+            .is_some_and(|re| re > 0.0 && re < 4000.0)) {
+            warnings.push(format!("Edge {}: reducer/expander uses a turbulent K below inlet Re = 4000", edge.id));
+        }
+        let show_minor = opts.include_loss_details || !raw.hydraulic_data.fittings.is_empty() || edge.process.fluid_state.is_some();
+        let manual_k = match &raw.kind {
+            EdgeKind::Pipe { minor_loss_k, .. } | EdgeKind::Valve { minor_loss_k, .. } => *minor_loss_k,
+            EdgeKind::Pump { .. } => 0.0,
         };
+        let velocity_head = ev.velocity_m_s.abs() * ev.velocity_m_s / (2.0 * GRAVITY);
+        let minor_loss_head_m = show_minor.then(|| {
+            if is_closed_link(&edge.kind) { 0.0 } else { manual_k * velocity_head + edge.process.fitting_head(q).0 }
+        });
+        let minor_loss_k = minor_loss_head_m.filter(|_| velocity_head != 0.0 && !is_closed_link(&edge.kind))
+            .map(|h| h / velocity_head);
 
         let (head_loss_m, valve) = match &edge.kind {
             CompiledEdgeKind::ControlValve(cv) => {
@@ -1488,7 +1567,7 @@ pub fn solve_hydraulics(
                     &node_results[edge.from_idx],
                     &node_results[edge.to_idx],
                     rho,
-                    net.fluid.vapor_pressure_pa,
+                    edge.process,
                 );
                 valve_warnings(edge.id, cv, &vr, &mut warnings);
                 (head_loss_m, Some(vr))
@@ -1506,11 +1585,15 @@ pub fn solve_hydraulics(
             npsh_available_m,
             npsh_margin_m,
             valve,
+            minor_loss_head_m,
+            minor_loss_k,
+            fluid_state: edge.process.fluid_state,
+            pump,
         });
     }
 
     let certificate =
-        verify_hydraulics(net, &node_results, &edge_results, converged, solver_backend);
+        verify_hydraulics(net, &node_results, &edge_results, fluid.reference, converged, solver_backend);
 
     Ok(HydraulicResult {
         converged,
@@ -1520,4 +1603,73 @@ pub fn solve_hydraulics(
         certificate,
         warnings,
     })
+}
+
+fn pump_result(
+    edge: &CompiledEdge, q: f64, suction_pressure_pa: f64, head_rise_m: f64,
+    solved_loss_m: f64, warnings: &mut Vec<String>,
+) -> (Option<f64>, Option<f64>, Option<PumpOperatingPoint>) {
+    let CompiledEdgeKind::Pump { curve, table, closed, suction_area_m2 } = &edge.kind else {
+        return (None, None, None);
+    };
+    let liquid = edge.process.properties;
+    let mut available = (suction_pressure_pa + ATM_PA - liquid.vapor_pressure_pa)
+        / (liquid.density_kg_m3 * GRAVITY);
+    if *suction_area_m2 > 0.0 && !closed {
+        available += (q / suction_area_m2).powi(2) / (2.0 * GRAVITY);
+    }
+    let point = table.as_ref().map(|curve| curve.performance(q));
+    let required = match point {
+        None => Some(curve.npsh_required_m),
+        Some(p) if !closed => p.npsh_required_m,
+        _ => None,
+    };
+    let margin = required.map(|r| available - r);
+    if let Some(r) = required.filter(|_| margin.is_some_and(|m| m < 0.0)) {
+        warnings.push(format!("Pump edge {} cavitation risk: NPSHa ({available:.2} m) < NPSHr ({r:.2} m)", edge.id));
+    }
+    let shutoff = table.as_ref().map_or(curve.shutoff_head_m, TabulatedPumpCurve::shutoff_head_m);
+    if *closed {
+        warnings.push(format!(
+            "Pump edge {} is shut: the head rise across it ({:.2} m) exceeds its shutoff head ({:.2} m), so it delivers no flow (check valve closed)",
+            edge.id, (head_rise_m + edge.process.elevation_head_m) / edge.process.scale, shutoff
+        ));
+    } else if q < 0.0 {
+        warnings.push(format!("Pump edge {} operating in reverse flow ({q:.6} m3/s)", edge.id));
+    } else {
+        let gain = point.map_or_else(
+            || {
+                if edge.process.scale == 1.0 && edge.process.fitting_head(q).0 == 0.0 {
+                    -solved_loss_m
+                } else {
+                    curve.head_gain_m(q)
+                }
+            },
+            |p| p.head_m,
+        );
+        if gain < 0.0 {
+            warnings.push(format!("Pump edge {} operating beyond runout (head gain {gain:.2} m < 0)", edge.id));
+        }
+    }
+    let operating = table.as_ref().zip(point).map(|(table, p)| {
+        if !closed && p.outside_rated_flow {
+            warnings.push(format!("Pump edge {} is outside its tabulated flow range; pump head is extrapolated and efficiency and NPSHr are unavailable", edge.id));
+        } else if !closed && required.is_none() {
+            warnings.push(format!("Pump edge {} needs NPSHr data at the scaled speed/diameter to calculate cavitation margin", edge.id));
+        }
+        let bep = table.bep_flow_m3_s();
+        PumpOperatingPoint {
+            flow_m3_s: if *closed { 0.0 } else { q },
+            head_m: (!closed).then_some(p.head_m),
+            efficiency: if *closed { None } else { p.efficiency },
+            bep_flow_m3_s: bep,
+            bep_percent: (!closed).then_some(100.0 * q / bep),
+            npsh_required_m: required,
+            npsh_available_m: available,
+            npsh_margin_m: margin,
+            closed: *closed,
+            outside_rated_flow: !closed && p.outside_rated_flow,
+        }
+    });
+    (Some(available), margin, operating)
 }

@@ -290,6 +290,7 @@ fn flange_checks_use_local_cut_forces_in_each_condition() {
             ),
         ],
         edges: vec![PipingEdge {
+            hydraulic_data: Default::default(),
             id: 7,
             name: None,
             from: 1,

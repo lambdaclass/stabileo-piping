@@ -82,6 +82,7 @@ fn network(name: &str, points: Vec<[f64; 3]>, anchor_b: bool) -> PipingNetwork {
         .collect();
     let edges = (1..points.len())
         .map(|id| PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: None,
             from: id,

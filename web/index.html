@@ -543,7 +543,11 @@
                   <p class="basic-loads" id="basic-loads"></p>
                 </section>
                 <section class="card">
-                  <div class="card-head"><h2>Primary condition settings</h2></div>
+                  <div class="card-head">
+                    <h2>Primary condition settings</h2>
+                    <button type="button" class="btn btn-xs" id="btn-hydraulic-fluid">Hydraulic fluid</button>
+                  </div>
+                  <p class="basic-loads" id="hydraulic-fluid-name"></p>
                   <div class="op-grid">
                     <label class="field">
                       <span>T (°C)</span>
@@ -664,6 +668,9 @@
                               <th class="num">DN</th>
                               <th class="num">Q (m³/h)</th>
                               <th class="num">v (m/s)</th>
+                              <th class="num">Re</th>
+                              <th class="num">Darcy f</th>
+                              <th class="num">Minor Δh (m)</th>
                               <th class="num">Δh (m)</th>
                               <th>Valve</th>
                             </tr>
@@ -677,9 +684,12 @@
                           <thead>
                             <tr>
                               <th>Pump</th>
+                              <th class="num">Q (m³/h)</th>
                               <th class="num">Head (m)</th>
-                              <th class="num">NPSHa</th>
-                              <th class="num">NPSHr</th>
+                              <th class="num">Efficiency</th>
+                              <th class="num">Q / BEP</th>
+                              <th class="num">NPSHa (m)</th>
+                              <th class="num">NPSHr (m)</th>
                               <th class="num">Margin</th>
                             </tr>
                           </thead>
@@ -922,6 +932,18 @@
       </footer>
 
       <!-- MCP / AI Console Modal -->
+      <dialog class="modal-card process-hydraulics-dialog" id="process-hydraulics-dialog" aria-labelledby="process-hydraulics-title">
+        <form id="process-hydraulics-form">
+          <div class="modal-head"><h2 id="process-hydraulics-title"></h2></div>
+          <div class="modal-body" id="process-hydraulics-body"></div>
+          <p class="process-hydraulics-error" id="process-hydraulics-error" role="alert"></p>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="process-hydraulics-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit" id="process-hydraulics-save">Apply</button>
+          </div>
+        </form>
+      </dialog>
+
       <div id="mcp-modal" class="modal-backdrop" hidden>
         <div class="modal-card wide" role="dialog" aria-modal="true" aria-labelledby="mcp-modal-title">
           <div class="modal-head">

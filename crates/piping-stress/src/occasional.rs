@@ -1886,6 +1886,7 @@ mod tests {
 
     fn pipe_edge(id: usize, from: usize, to: usize, dn: u32, schedule: &str) -> PipingEdge {
         PipingEdge {
+            hydraulic_data: Default::default(),
             id,
             name: Some(format!("P{id}")),
             from,
@@ -2055,6 +2056,8 @@ mod tests {
     #[test]
     fn hydrotest_water_weight_pressure_thrust_and_hoop_check_match_b313() {
         let gas = Fluid {
+            property_model: None,
+            specific_heat_j_kg_k: None,
             name: "Natural Gas".into(),
             density_kg_m3: 1.2,
             dynamic_viscosity_pa_s: 1.1e-5,
@@ -2343,6 +2346,7 @@ mod tests {
             ],
             edges: vec![
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 1,
                     name: Some("P1".into()),
                     from: 1,
@@ -2359,6 +2363,7 @@ mod tests {
                     material: "a106".into(),
                 },
                 PipingEdge {
+                    hydraulic_data: Default::default(),
                     id: 2,
                     name: Some("P2".into()),
                     from: 2,

@@ -1,4 +1,6 @@
 pub mod catalog;
+pub mod fittings;
+pub mod pumps;
 pub mod fluids;
 pub mod model;
 pub mod pressure_design;
@@ -184,6 +186,7 @@ mod tests {
                 },
             ],
             edges: vec![PipingEdge {
+                hydraulic_data: Default::default(),
                 id: 1,
                 name: Some("P1".into()),
                 from: 1,

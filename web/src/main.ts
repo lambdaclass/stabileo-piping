@@ -1,3 +1,4 @@
+import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import "./styles.css";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
@@ -460,6 +461,7 @@ class PipingWorkbenchApp {
     });
     byId("btn-show-results").addEventListener("click", () => this.showResults("stress"));
     byId("btn-show-hydraulics").addEventListener("click", () => this.showResults("hydraulics"));
+    byId("btn-hydraulic-fluid").addEventListener("click", () => void this.editHydraulicFluid());
     document.querySelectorAll<HTMLButtonElement>("[data-close-tool]").forEach((button) => {
       button.addEventListener("click", () => this.closeDockTool());
     });
@@ -905,6 +907,29 @@ class PipingWorkbenchApp {
       );
     } catch (err) {
       this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private async editHydraulicFluid(): Promise<void> {
+    const net = this.bundle.network;
+    const condition = net.conditions[0];
+    try {
+      const edit = await editFluid(net.fluid, condition?.temperatureC ?? net.installTemperatureC,
+        (condition?.pressurePa ?? 0) / 1e5);
+      if (!edit || this.bundle.network !== net) return;
+      net.fluid = edit.fluid;
+      if (condition) {
+        condition.temperatureC = edit.temperatureC;
+        condition.pressurePa = edit.pressureBarGauge * 1e5;
+      } else if (edit.fluid.propertyModel) {
+        net.conditions.push({ id: "OPE1", name: "Operating", temperatureC: edit.temperatureC,
+          pressurePa: edit.pressureBarGauge * 1e5, cycles: 7000 });
+      }
+      byId("hydraulic-fluid-name").textContent = net.fluid.name;
+      this.scheduleLiveResolve();
+      if (edit.warnings.length) this.toast("warn", "Fluid validity", edit.warnings[0]);
+    } catch (err) {
+      this.toast("fail", "Hydraulic fluid", err instanceof Error ? err.message : String(err));
     }
   }
 
@@ -2304,6 +2329,9 @@ class PipingWorkbenchApp {
   private renderHydraulicsTables(): void {
     const { network, evaluation } = this.bundle;
     const hyd = evaluation.hydraulics;
+    byId("hydraulic-fluid-name").textContent = network.fluid.name;
+    const number = (value: number | undefined, digits: number, suffix = "") =>
+      value === undefined ? "—" : value.toFixed(digits) + suffix;
     const nodeMap = new Map(network.nodes.map((n) => [n.id, n]));
     const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
 
@@ -2340,6 +2368,9 @@ class PipingWorkbenchApp {
             <td class="num">${dn || "—"}</td>
             <td class="num">${(eh.flowM3S * 3600).toFixed(1)}</td>
             <td class="num">${eh.velocityMS.toFixed(2)}</td>
+            <td class="num">${eh.reynolds === undefined ? "—" : eh.reynolds.toExponential(2)}</td>
+            <td class="num">${number(eh.frictionFactor, 4)}</td>
+            <td class="num">${number(eh.minorLossHeadM, 3)}</td>
             <td class="num">${eh.headLossM.toFixed(2)}</td>
             <td>${valveStatusCell(eh.valve)}</td>
           </tr>`;
@@ -2349,18 +2380,19 @@ class PipingWorkbenchApp {
     const pumpsBody = byId<HTMLTableElement>("hydraulics-pumps-table").tBodies[0];
     pumpsBody.innerHTML =
       hyd.pumps.length === 0
-        ? `<tr><td colspan="5" class="empty-hint">No pumps in this network.</td></tr>`
+        ? `<tr><td colspan="8" class="empty-hint">No pumps in this network.</td></tr>`
         : hyd.pumps
             .map(
               (p) => `
                 <tr class="clickable" data-select-edge="${p.edgeId}">
                   <td>${this.rowButton(`E${p.edgeId}`, p.name ?? "Pump")}</td>
-                  <td class="num">${p.headGainM.toFixed(2)}</td>
+                  <td class="num">${number(p.flowM3S === undefined ? undefined : p.flowM3S * 3600, 2)}</td>
+                  <td class="num">${p.closed ? "Shut" : number(p.headGainM, 2)}</td>
+                  <td class="num">${number(p.efficiency === undefined ? undefined : p.efficiency * 100, 1, "%")}</td>
+                  <td class="num">${number(p.bepPercent, 1, "%")}</td>
                   <td class="num">${p.npshAvailableM.toFixed(2)}</td>
-                  <td class="num">${p.npshRequiredM.toFixed(2)}</td>
-                  <td class="num" style="color:${p.cavitating ? "var(--fail)" : "var(--ok)"};font-weight:600">
-                    ${p.marginM >= 0 ? "+" : ""}${p.marginM.toFixed(2)} m
-                  </td>
+                  <td class="num">${number(p.npshRequiredM, 2)}</td>
+                  <td class="num ${p.cavitating ? "text-fail" : ""}">${number(p.marginM, 2, " m")}</td>
                 </tr>`,
             )
             .join("");
@@ -2507,6 +2539,7 @@ class PipingWorkbenchApp {
       </div>
       ${specificHtml}
       <div class="row-actions">
+        <button type="button" class="btn btn-xs" id="btn-ed-hydraulics">Hydraulic properties</button>
         <button type="button" class="btn btn-xs btn-danger" id="btn-ed-del-edge" ${net.edges.length <= 1 ? "disabled" : ""}>Delete run</button>
       </div>
     `;
@@ -2563,6 +2596,18 @@ class PipingWorkbenchApp {
         void this.runAddExpansionLoop(edge.id, side);
       });
     }
+
+    byId<HTMLButtonElement>("btn-ed-hydraulics").addEventListener("click", async () => {
+      try {
+        const data = await editEdgeHydraulics(edge);
+        const current = this.bundle.network.edges.find((item) => item.id === edgeId);
+        if (!data || !current || this.bundle.network !== net) return;
+        current.hydraulicData = data;
+        this.scheduleLiveResolve();
+      } catch (err) {
+        this.toast("fail", "Edge hydraulics", err instanceof Error ? err.message : String(err));
+      }
+    });
 
     byId<HTMLButtonElement>("btn-ed-del-edge").addEventListener("click", () => {
       const current = this.bundle.network;

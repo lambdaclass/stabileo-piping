@@ -156,17 +156,20 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 44);
+        assert_eq!(tools.len(), 46);
 
         let names: Vec<&str> = tools
             .iter()
             .filter_map(|t| t.get("name").and_then(Value::as_str))
             .collect();
+        assert_eq!(names.iter().collect::<std::collections::HashSet<_>>().len(), tools.len());
         for expected in [
             "describeTools",
             "loadExample",
             "validate",
             "solveHydraulics",
+            "hydraulicCatalogs",
+            "evaluateFluidProperties",
             "analyzeMultiphase",
             "solveStress",
             "solveCoupled",
@@ -243,6 +246,26 @@ mod tests {
     /// Valve control round-trips through the model JSON and solveHydraulics reports
     /// the valve status and its certificate check; without control the output keeps
     /// its old shape (no `valve` per edge, no `valves` in the certificate).
+    #[test]
+    fn hydraulic_catalog_models_round_trip_through_api() {
+        let catalog = parse_ok_response(&execute_json(r#"{"command":"hydraulicCatalogs"}"#));
+        assert_eq!(catalog["pumps"].as_array().unwrap().len(), 3);
+        let water = &catalog["fluids"][0];
+        let result = parse_ok_response(&execute_json(&serde_json::json!({
+            "command": "evaluateFluidProperties",
+            "model": water["model"],
+            "temperatureC": 200.0,
+            "pressureAbsPa": 3e6,
+        }).to_string()));
+        assert!(result["warnings"].as_array().unwrap().is_empty());
+        assert!(result["properties"]["specificHeatJKgK"].as_f64().unwrap() > 4000.0);
+        let table = parse_ok_response(&execute_json(r#"{"command":"evaluateFluidProperties",
+            "temperatureC":20,"pressureAbsPa":101325,"model":{"kind":"table","points":[{
+            "temperatureC":20,"densityKgM3":900,"dynamicViscosityPaS":0.1,
+            "vaporPressurePa":1234,"specificHeatJKgK":2400}]}}"#));
+        assert_eq!(table["properties"]["vaporPressurePa"], 1234.0);
+    }
+
     #[test]
     fn solve_hydraulics_reports_valve_control() {
         let mut net = parse_ok_response(&execute_json(
