@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `7c92599cc69f25628c7b4e6b95a7a5480ae535cb` |
+| Source revision | `56282b30dd5bde19768d8090339912358ad97572` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -783,23 +783,23 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| value checked at cirsoc.rs:121 | 0.370000 | 0.370000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:122 | 0.612000 | 0.612000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:123 | 0.132324 | 0.132324 | 3.24324e-13 | 2.5e-12 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:124 | 0.661622 | 0.661622 | -3.78475e-13 | 5.7e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:125 | 13.0000 | 13.0000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:128 | 0.308333 | 0.308333 | 3.33344e-13 | 1.1e-12 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:132 | 0.277500 | 0.277500 | -5.55112e-17 | 2.0e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:133 | 0.462500 | 0.462500 | 5.55112e-17 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:140 | 1.50000 | 1.50000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:141 | 2.22000 | 2.22000 | -4.44089e-16 | 2.0e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:148 | 0.220000 | 0.220000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:149 | 0.320000 | 0.320000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:150 | 5.00000 | 5.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:158 | 1.50000 | 1.50000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:158 | 1.30000 | 1.30000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:158 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:158 | 0.800000 | 0.800000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:122 | 0.370000 | 0.370000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:123 | 0.612000 | 0.612000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:124 | 0.132324 | 0.132324 | 3.24324e-13 | 2.5e-12 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:125 | 0.661622 | 0.661622 | -3.78475e-13 | 5.7e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:126 | 13.0000 | 13.0000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:129 | 0.308333 | 0.308333 | 3.33344e-13 | 1.1e-12 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:133 | 0.277500 | 0.277500 | -5.55112e-17 | 2.0e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:134 | 0.462500 | 0.462500 | 5.55112e-17 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:141 | 1.50000 | 1.50000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:142 | 2.22000 | 2.22000 | -4.44089e-16 | 2.0e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:149 | 0.220000 | 0.220000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:150 | 0.320000 | 0.320000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:151 | 5.00000 | 5.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:159 | 1.50000 | 1.50000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:159 | 1.30000 | 1.30000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:159 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:159 | 0.800000 | 0.800000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 
 </details>
 
@@ -807,26 +807,26 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| value checked at cirsoc.rs:215 | 0.370000 | 0.370000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.647500 | 0.647500 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.306000 | 0.306000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.0470769 | 0.0470769 | 7.63278e-17 | 1.6e-15 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.0117692 | 0.0117692 | -2.32453e-16 | 2.0e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:215 | 0.00294231 | 0.00294231 | -3.07913e-16 | 1.0e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:220 | 0.370000 | 0.370000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:224 | 1.22366 | 1.22366 | 3.73257e-13 | 3.1e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:248 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:248 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:248 | 0.465380 | 0.465380 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:248 | 0.465380 | 0.465380 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:248 | 0.408441 | 0.408441 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:248 | 0.393840 | 0.393840 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:258 | 0.400000 | 0.400000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:259 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:260 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:261 | 0.0187500 | 0.0187500 | 3.46945e-18 | 1.9e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.370000 | 0.370000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.647500 | 0.647500 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.306000 | 0.306000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.0470769 | 0.0470769 | 7.63278e-17 | 1.6e-15 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.0117692 | 0.0117692 | -2.32453e-16 | 2.0e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:216 | 0.00294231 | 0.00294231 | -3.07913e-16 | 1.0e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:221 | 0.370000 | 0.370000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:225 | 1.22366 | 1.22366 | 3.73257e-13 | 3.1e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.465380 | 0.465380 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.465380 | 0.465380 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.408441 | 0.408441 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.393840 | 0.393840 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:259 | 0.400000 | 0.400000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:260 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:261 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:262 | 0.0187500 | 0.0187500 | 3.46945e-18 | 1.9e-16 | 1e-8·max(\|D\|, 1) | yes |
 
 </details>
 
@@ -834,40 +834,40 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| value checked at cirsoc.rs:267 | 82.7000 | 82.7000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:268 | 77.1000 | 77.1000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:275 | 88.7000 | 88.7000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:275 | 88.7000 | 88.7000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:277 | 73.5000 | 73.5000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:284 | 0.998508 | 0.998508 | 2.36811e-13 | 2.4e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:285 | 4186.23 | 4186.23 | -1.37334e-10 | 3.3e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:290 | 0.586690 | 0.586690 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:294 | 2.41000 | 2.41000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:290 | 0.866796 | 0.866796 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:294 | 2.41000 | 2.41000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:290 | 1.05121 | 1.05121 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:294 | 2.41000 | 2.41000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:298 | 0.866927 | 0.866927 | -4.94826e-13 | 5.7e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:300 | 1.44000 | 1.44000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:301 | 5225.99 | 5225.99 | -3.15413e-9 | 6.0e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:268 | 82.7000 | 82.7000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:269 | 77.1000 | 77.1000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:276 | 88.7000 | 88.7000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:276 | 88.7000 | 88.7000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:278 | 73.5000 | 73.5000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:285 | 0.998508 | 0.998508 | 2.36811e-13 | 2.4e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:286 | 4186.23 | 4186.23 | -1.37334e-10 | 3.3e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:291 | 0.586690 | 0.586690 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:295 | 2.41000 | 2.41000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:291 | 0.866796 | 0.866796 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:295 | 2.41000 | 2.41000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:291 | 1.05121 | 1.05121 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:295 | 2.41000 | 2.41000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:299 | 0.866927 | 0.866927 | -4.94826e-13 | 5.7e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:301 | 1.44000 | 1.44000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:302 | 5225.99 | 5225.99 | -3.15413e-9 | 6.0e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 0.750000 | 0.750000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 0.900000 | 0.900000 | -1.11022e-16 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 0.850000 | 0.850000 | 1.11022e-16 | 1.3e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 0.600000 | 0.600000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 0.950000 | 0.950000 | 1.11022e-16 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 0.600000 | 0.600000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 0.990000 | 0.990000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 0.900000 | 0.900000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:321 | 0.500000 | 0.500000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 | value checked at cirsoc.rs:321 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 0.750000 | 0.750000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 0.900000 | 0.900000 | -1.11022e-16 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 0.850000 | 0.850000 | 1.11022e-16 | 1.3e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 0.600000 | 0.600000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 0.950000 | 0.950000 | 1.11022e-16 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 0.600000 | 0.600000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 0.990000 | 0.990000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 0.900000 | 0.900000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 1.20000 | 1.20000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 0.500000 | 0.500000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:320 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:321 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:322 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 
 </details>
 
@@ -875,22 +875,22 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| value checked at cirsoc.rs:336 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:341 | 0.463163 | 0.463163 | 3.45834e-14 | 7.5e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:345 | 63.5062 | 63.5062 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:349 | 1.33000 | 1.33000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:375 | -0.813940 | -0.813940 | -4.41536e-13 | 5.4e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:379 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:375 | -1.62788 | -1.62788 | 1.16795e-13 | 7.2e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:379 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:375 | 2.11624 | 2.11624 | 3.48166e-13 | 1.6e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:379 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:387 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:389 | 413.350 | 413.350 | -2.73360e-10 | 6.6e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:390 | -2.48010 | -2.48010 | -3.60600e-13 | 1.5e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:391 | 7.44030 | 7.44030 | 8.52651e-14 | 1.1e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:399 | -1.53989 | -1.53989 | -1.06359e-13 | 6.9e-14 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:410 | -3.11825 | -3.11825 | -1.77636e-15 | 5.7e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:337 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:342 | 0.463163 | 0.463163 | 3.45834e-14 | 7.5e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:346 | 63.5062 | 63.5062 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:350 | 1.33000 | 1.33000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:376 | -0.813940 | -0.813940 | -4.41536e-13 | 5.4e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:380 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:376 | -1.62788 | -1.62788 | 1.16795e-13 | 7.2e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:380 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:376 | 2.11624 | 2.11624 | 3.48166e-13 | 1.6e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:380 | -1.35657 | -1.35657 | -6.97220e-14 | 5.1e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:388 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:390 | 413.350 | 413.350 | -2.73360e-10 | 6.6e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:391 | -2.48010 | -2.48010 | -3.60600e-13 | 1.5e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:392 | 7.44030 | 7.44030 | 8.52651e-14 | 1.1e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:400 | -1.53989 | -1.53989 | -1.06359e-13 | 6.9e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:411 | -3.11825 | -3.11825 | -1.77636e-15 | 5.7e-16 | 1e-8·max(\|D\|, 1) | yes |
 
 </details>
 
@@ -898,12 +898,12 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| value checked at cirsoc.rs:466 | 0.239100 | 0.239100 | -2.77556e-17 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:467 | 95.2665 | 95.2665 | 3.55271e-13 | 3.7e-15 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:468 | 5555.11 | 5555.11 | 2.91038e-11 | 5.2e-15 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:469 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:470 | 790.294 | 790.294 | -3.00702e-10 | 3.8e-13 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:471 | -4.74177 | -4.74177 | -1.96287e-13 | 4.1e-14 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:467 | 0.239100 | 0.239100 | -2.77556e-17 | 1.2e-16 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:468 | 95.2665 | 95.2665 | 3.55271e-13 | 3.7e-15 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:469 | 5555.11 | 5555.11 | 2.91038e-11 | 5.2e-15 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:470 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:471 | 790.294 | 790.294 | -3.00702e-10 | 3.8e-13 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:472 | -4.74177 | -4.74177 | -1.96287e-13 | 4.1e-14 | 1e-8·max(\|D\|, 1) | yes |
 
 </details>
 
@@ -1828,7 +1828,7 @@ Reproduced from `docs/KNOWN_ISSUES.md` at the source revision above. Results are
 
 ### Known issues
 
-Last updated 2026-12-09 after the CAESAR II XML export comparison (held sustained friction, signed sustained axial force, vertical guides, entered bend k), the ASME B31.3-2022 audits (§302.3, Table A-1M, §304, §319), the ASME B31J-2017 factor audit, the ASME B31.4-2012 and B31.8-2014 pipeline audit, the CAESAR II Tutorial A fixes (sustained support states, Custom S_c, welding tee run SIF check, B31J Note (2) flanged bends), and the installed-state sustained reactions with the S_E envelope over both sustained states.
+Last updated 2026-12-10 after the CAESAR II XML comparison on three larger models (per-case friction multiplier, Bourdon elongation, XML reducers, connecting-node hinges, bilinear restraints, XML displacements) and the earlier XML export comparison (held sustained friction, signed sustained axial force, vertical guides, entered bend k), the ASME B31.3-2022 audits (§302.3, Table A-1M, §304, §319), the ASME B31J-2017 factor audit, the ASME B31.4-2012 and B31.8-2014 pipeline audit, the CAESAR II Tutorial A fixes (sustained support states, Custom S_c, welding tee run SIF check, B31J Note (2) flanged bends), and the installed-state sustained reactions with the S_E envelope over both sustained states.
 
 This file records reproduced defects and limits identified by the audits. Treat pass and certification results as valid only within the checks and assumptions used to produce them.
 
@@ -1924,18 +1924,20 @@ Modelling limits found while building the benchmark: a node cannot sit on an elb
 - The importer synthesizes operating cases from same-index T/P/D/F fields. Source analysis combinations, blank versus explicit zero loads and temperatures, the temperature-versus-strain cutoff, DISPLMNT unit conventions, and the P1 fallback need confirmation for other exporters. Only operating cases receive imported nodal forces and moments. Imported pressure and temperature do not change source-code provenance. The solver reports B31.3-2022 checks and B31J-2017 fitting factors.
 - ALLOWBLS is readable for inspection, but allowable stress, material identity, thermal curves and entered hot/cold elastic properties do not override the A106 Gr B stress material model. The importer warns about source corrosion allowance. The CII value is not passed to the solver's corrosion option. Mill tolerance, cladding, refractory and thermal bowing are not transferred.
 - Expansion joints, uniform loads, wind/wave data, offsets, nozzle and equipment flexibility, flange and equipment auxiliaries, and source node names are not modeled. Reducers are split into two straight, uniform sections. RIGID subtype is reported but not modeled. BEND miter cuts, special fitting wall and weld data are ignored. The bend flexibility factor entered on a bend (KFACTOR) replaces the B31J k when it comes from an XML input export, which names the field; the neutral file's field position for it is not confirmed, so a `.cii` bend still reports it among the ignored data. The automatic bend-station marker is assumed to denote the midpoint. Bends with ambiguous adjacency or insufficient tangents can remain straight.
-- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, snubbers, spring and bilinear types) are unsupported. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. Some connecting nodes are treated as ground, and off-pipe equipment displacements can be approximated at the element endpoint. Unsized hangers need further input.
+- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, snubbers, spring types) are unsupported. A double-acting bilinear restraint (X2 … RZ2) is held with its first stiffness K1 throughout (`ciiBilinear`); its yield load Fy and the stiffness K2 beyond it are not modeled, so where CAESAR II's load reaches Fy the two differ. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. A rigid, gapless X, Y, Z, RX, RY or RZ restraint whose connecting node is another, coincident pipe node becomes a link between the two nodes in that DOF (`StressModelData::node_links`, a zero-length connector; `ciiNodeLink`), which models a hinge or swivel; a piping segment reached only through such a connecting node is placed on its partner node (a connecting-node restraint couples the two nodes wherever they are, so the placement changes no result). Other connecting nodes are treated as ground. A displacement given on the off-pipe connecting node of a rigid anchor moves the anchored pipe node (`ciiDisplacementVia`); other off-pipe equipment displacements can be approximated at the element endpoint. A branch connection SIF type (codes 1–6) at a node where fewer than three pipes meet is reported (`ciiBranchWithoutBranch`) and not applied: every B31J Table 1-1 run SIF depends on the branch size d/D. Unsized hangers need further input.
 - The ignored corpus harness runs with `CII_REAL_DIR=/path/to/files cargo test -p piping-stress --release real_cii_import_and_solve -- --ignored --nocapture`. It checks force balance of the sustained solution against the assembled model gravity. This check does not validate source weight, convergence or CAESAR parity. Some real models fail the contact convergence or stiffness conditioning checks. BM_CII comparison uses the two local reports via `pdftotext` when they are next to the source file.
 
 #### CAESAR II XML exports
 
-`piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. On three of the four models tried, after the fixes below, displacements, restraint loads and code stresses agree within about 5%, most cases within 1–3%.
+`piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. On three of the four models tried, after the fixes below, displacements, restraint loads and code stresses agree within about 5%, most cases within 1–3%. Three larger models (model D, 96 elements; models E and F, 287 and 244 elements with swivel joints modeled as connecting-node restraints and bilinear rotational restraints) were added on 2026-12-10; their results are below. Several jobs exported to one folder are paired by name (`<job>_INPUT.XML`, `<job>_OUTPUT.XML`).
 
 Where the Code leaves a choice, `StressOptions` offers CAESAR II's and the harness reads which one a run made from its output:
 
 - `bend_sustained_index_is_sif`: the sustained index of a bend is i itself (B31J-2017 Table 1-1 General Note (d), "can be taken as the component stress intensification factor" for Sketch 1.1, which B31.3-2022 footnote 9 points to) instead of §320.2's "greater of 0.75ii or 1.00". Default off. The B31.3-2022 run took it; the B31.3-2018 runs did not.
 - `bend_k_90deg_note3`: a 90° bend takes k from 1.3/h (B31J Table 1-1 Note (3): "may be found from 1.3/h" when the bend is 90° and as thick as the pipe) instead of 1.65/h. Default off. The k backed out of the B31.3-2022 run's moments and rotations is 4.2, against 1.3/h = 4.16 and 1.65/h = 5.28.
 - `allowable_range_equation`: S_A by eq. (1a), f(1.25 S_c + 0.25 S_h), or eq. (1b), which adds S_h − S_L. Default eq. (1b). Every run with an EXP case used eq. (1a).
+- `StressCase::friction_multiplier`: CAESAR II's per-load-case "Friction Mult." (0 or 1), which scales every support friction coefficient in that condition's states. Default none (1). The XML output does not carry it; the harness solves a case frictionless when CAESAR II's own results show no friction force at any loaded one-way vertical support with friction (model D's alternate pair of cases).
+- `StressOptions::enable_bourdon`: the axial pressure elongation is the closed thick-walled cylinder strain (Lamé), ε = (1 − 2ν) P d² / ((D² − d²) E), and it acts in the sustained states as well as the operating one: B31.3 §319.2.3(a) groups internal pressure with the sustained loads, §319.2.1(d) lists only thermal, reaction and externally imposed displacements as displacement strains, so it stays out of the range. The harness turns it on when CAESAR II's sustained straight runs stretch by that strain (model D: 0.99 times it, against 0.86 for the thin-wall form). CAESAR II's Bourdon option 2 also opens bends under pressure (model D's sustained bend rotations give Δθ/θ ≈ −0.59 P r/(t E)); no code formula for it was found and it is not modeled: it is most of model D's remaining sustained displacement difference (1–1.7 mm of 3.2 mm).
 - `StressCase::without_hanger_preset`: the operating state of a condition solved with the springs' stiffness only. CAESAR II's `H` is "the sized hanger preload" (Applications Guide 15.1, tutorial A), and in a case without it the designed springs carry under 0.1 kN against a 6.3 kN preset.
 
 Differences that remain:
@@ -1943,8 +1945,13 @@ Differences that remain:
 - CAESAR II uses i = 2.3 itself as the sustained index of a threaded joint (B31J item 5.1), where §320.2 gives max(0.75 i, 1) = 1.725 and B31J General Note (d) does not list item 5.1. The solver follows §320.2.
 - CAESAR II prints bend stresses at its nodes; where a bend has no station at its near tangent, the harness rebuilds CAESAR II's stress there by statics from its element end forces (GLOBAL_FORCE_REPORT) and compares that.
 - One model with sub-millimetre elements still differs by 7–110% in places, notably in its two sustained cases; not yet diagnosed.
+- The XML input export carries no reducer records. An element is read as an ASME B16.9 reducer (`ciiXmlReducerInferred`) when it is straight pipe followed by a single pipe of another listed size, its length along that pipe is the Table 11 end-to-end length H (±1 mm) and its offset across it is nil or (D1 − D2)/2. Model D's four reducers are found that way and its 10 × 6 reducer then carries CAESAR II's B31J item 3.1 SIF (1.674). The reducer's own entries are not exported either: model D's 6 × 3 reducers had α = 24.45° entered (Note (11)'s default gives 53.6°, so SIF 1.872 against CAESAR II's 1.463, S_E +28% at one expander) and its 10 × 8 a small-end wall of 12.7 mm against the 15.09 mm pipe (SIF 1.534 against 1.452). The XML cannot tell such a reducer from one modeled as plain pipe: the first of the four earlier models has a 12 × 10 eccentric reducer left as pipe in CAESAR II, which and now takes SIF 1.466 here (S_E +18.7% at that element).
+- CAESAR II applies a weldolet's run SIF at a node with no branch pipe, taking d = D (model D: 2.333 at three such nodes). B31J gives no run SIF without the branch size; those nodes are reported and get 1.0.
+- An equal tee whose branch is the rounded metric OD of the run (168.3 against 168.275 mm) was a branch over its run and got no SIF; within ASME B36.10M's rounding of metric ODs (0.1 mm up to 16 in., 1 mm above) the branch is now the run size (model D, SIF 1.953 as in CAESAR II).
+- Model E's operating case with a 2.2 m imposed lift of two anchors and models E and F at the bilinear restraints: CAESAR II's swivels yield at Fy (one of model F's sits at its Fy of 1.535 kN·m in every case) and turn up to 73°, where ours are held with K1, so that case is not comparable (74% translation, forces several times CAESAR II's) and the moments at the swivels differ in every case.
+- Model F's cold operating case (5 °C) does not converge in the support contact (180 iterations; a node moves 970 mm against CAESAR II's 0.8 mm), along horizontal runs carried by one-way rests with μ = 0.6 and no guides. Its other operating cases agree within 5.6–6.5% of CAESAR II's largest displacement.
 
-Fixed while building the comparison: the sustained case held the operating friction (sliding direction and stick reference) along with the support contact, carrying thermal friction loads into S_L and the sustained reactions; Appendix S, para. S302.6.3, says every sustained condition excludes thermal effects. S_a added |F| to the pressure thrust; §320.2 defines F_a as including the pressure force, so the two now add with their signs. A rest plus guide on a vertical pipe lost the rest, and a guide with direction cosines restrained both horizontal axes. An imported rigid element was the pipe's OD with a wall capped at the solid section, only 2–3 times as stiff as the pipe; CAESAR II's rigid keeps the bore and takes ten times the wall, which its printed rotations and moments across a rigid reproduce (rotation about Y within 0.00432°, J backed out at 1.188e8 against 1.1877e8 mm⁴). One-way translations of a general restraint (`+Y`, `+Z`) were held both ways; they are now contact gaps that lift off (`StressModelData::one_way_dofs`). Straight elements and leftover bend tangents shorter than 1% of the pipe OD are joined into their neighbours on import (`ciiShortElement`): at 0.2–1 mm they took the stiffness matrix to a scaled condition number of 1.3e14, and they add no flexibility. Threaded joints, double-welded slip-on and lap-joint flanges (SIF&TEES types 11–13) now carry their B31J Table 1-1 SIF (items 5.1, 4.7, 4.8: 2.3, 1.2, 1.6) on the pipe ends at their node (`StressModelData::joints`).
+Fixed while building the comparison: the sustained case held the operating friction (sliding direction and stick reference) along with the support contact, carrying thermal friction loads into S_L and the sustained reactions; Appendix S, para. S302.6.3, says every sustained condition excludes thermal effects. S_a added |F| to the pressure thrust; §320.2 defines F_a as including the pressure force, so the two now add with their signs. A rest plus guide on a vertical pipe lost the rest, and a guide with direction cosines restrained both horizontal axes. An imported rigid element was the pipe's OD with a wall capped at the solid section, only 2–3 times as stiff as the pipe; CAESAR II's rigid keeps the bore and takes ten times the wall, which its printed rotations and moments across a rigid reproduce (rotation about Y within 0.00432°, J backed out at 1.188e8 against 1.1877e8 mm⁴). One-way translations of a general restraint (`+Y`, `+Z`) were held both ways; they are now contact gaps that lift off (`StressModelData::one_way_dofs`). Straight elements and leftover bend tangents shorter than 1% of the pipe OD are joined into their neighbours on import (`ciiShortElement`): at 0.2–1 mm they took the stiffness matrix to a scaled condition number of 1.3e14, and they add no flexibility. Threaded joints, double-welded slip-on and lap-joint flanges (SIF&TEES types 11–13) now carry their B31J Table 1-1 SIF (items 5.1, 4.7, 4.8: 2.3, 1.2, 1.6) on the pipe ends at their node (`StressModelData::joints`). On 2026-12-10: the Bourdon strain used the thin-wall form and acted in the operating state only; the XML restraint `TYPE`s 9 and 12 (guide and limit stop with placeholder cosines) and 31–33 (RX2–RZ2) were skipped, which left models E and F as mechanisms with their swivels grounded; XML `DISPLACEMENTS` were not read; and the harness let a case without `D` inherit the first nonzero displacement.
 
 #### Not defects
 
@@ -1953,7 +1960,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 7c92599cc69f25628c7b4e6b95a7a5480ae535cb
+git checkout 56282b30dd5bde19768d8090339912358ad97572
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
