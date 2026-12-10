@@ -37,13 +37,16 @@
 //!
 //! A model whose B31J tee fittings push it past the solver's conditioning limit is solved
 //! again with plain tee junctions (noted); `CAESAR_XML_NO_TEE_FITTINGS` does that up front.
+//! `CAESAR_XML_INFER_REDUCERS` takes elements that match an ASME B16.9 Table 11 reducer as
+//! reducers (the XML export has no reducer records; off by default, as in the importer).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use piping_interop::caesar_xml::{
-    parse_caesar_input_xml, parse_caesar_output_xml, CaesarCase, CaesarOutput,
+    parse_caesar_input_xml_with, parse_caesar_output_xml, CaesarCase, CaesarOutput,
+    CaesarXmlOptions,
 };
 use piping_interop::cii::{import_cii_raw, CiiRaw};
 use piping_ir::{OperatingCondition, PipingNetwork, StressCase};
@@ -1003,7 +1006,13 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     };
     let output_text = read(&model.output)?;
     let out = parse_caesar_output_xml(&output_text)?;
-    let mut raw = parse_caesar_input_xml(&read(&model.input)?)?;
+    // `CAESAR_XML_INFER_REDUCERS` takes B16.9 Table 11 matches as reducers (off by default, as
+    // in the importer): it closes BM4's reducers and opens a gap in BM1, whose modeller left a
+    // reducer-length run as plain pipe.
+    let options = CaesarXmlOptions {
+        infer_b169_reducers: std::env::var_os("CAESAR_XML_INFER_REDUCERS").is_some(),
+    };
+    let mut raw = parse_caesar_input_xml_with(&read(&model.input)?, options)?;
     let mut notes = Vec::new();
     if !out.repeated_cases.is_empty() {
         notes.push(format!(

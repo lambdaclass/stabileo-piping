@@ -408,8 +408,27 @@ fn units_from_xml(
     Ok((factors, labels))
 }
 
-/// Map a CAESAR II XML input export onto the neutral-file structure.
+/// Options for reading a CAESAR II XML input export.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CaesarXmlOptions {
+    /// Take elements whose length and size pair match ASME B16.9 Table 11 as reducers. The XML
+    /// export drops reducer records, so this recovers them, but it also turns a run the modeller
+    /// left as plain pipe into a reducer. Off by default: the model is read as entered, and the
+    /// candidates are listed in a warning.
+    pub infer_b169_reducers: bool,
+}
+
+/// Map a CAESAR II XML input export onto the neutral-file structure, with the default
+/// [`CaesarXmlOptions`].
 pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
+    parse_caesar_input_xml_with(text, CaesarXmlOptions::default())
+}
+
+/// Map a CAESAR II XML input export onto the neutral-file structure.
+pub fn parse_caesar_input_xml_with(
+    text: &str,
+    options: CaesarXmlOptions,
+) -> Result<CiiRaw, String> {
     let root = parse_xml(text)?;
     if root.name != "CAESARII" || root.attr("XML_TYPE") != Some("Input") {
         return Err("Not a CAESAR II XML input export".into());
@@ -762,7 +781,24 @@ pub fn parse_caesar_input_xml(text: &str) -> Result<CiiRaw, String> {
             None,
         ));
     }
-    let reducers = infer_b169_reducers(&mut raw, &factors);
+    if !options.infer_b169_reducers {
+        let candidates = infer_b169_reducers(&mut raw.clone(), &factors);
+        if !candidates.is_empty() {
+            raw.format_warnings.push(ImportWarning::new(
+                "ciiXmlReducerCandidates",
+                format!(
+                    "The XML export has no reducer records; these elements match an ASME B16.9 Table 11 reducer and were kept as plain pipe (enable B16.9 reducer inference to take them as reducers): {}",
+                    candidates.join(", ")
+                ),
+                None,
+            ));
+        }
+    }
+    let reducers = if options.infer_b169_reducers {
+        infer_b169_reducers(&mut raw, &factors)
+    } else {
+        Vec::new()
+    };
     if !reducers.is_empty() {
         raw.format_warnings.push(ImportWarning::new(
             "ciiXmlReducerInferred",
@@ -895,6 +931,14 @@ fn infer_b169_reducers(raw: &mut CiiRaw, factors: &[f64; 22]) -> Vec<String> {
 /// Import a CAESAR II XML input export into a [`piping_ir::PipingNetwork`].
 pub fn import_caesar_input_xml(text: &str) -> Result<ImportResult, String> {
     import_cii_raw(parse_caesar_input_xml(text)?)
+}
+
+/// Import a CAESAR II XML input export with explicit [`CaesarXmlOptions`].
+pub fn import_caesar_input_xml_with(
+    text: &str,
+    options: CaesarXmlOptions,
+) -> Result<ImportResult, String> {
+    import_cii_raw(parse_caesar_input_xml_with(text, options)?)
 }
 
 // ---------------------------------------------------------------------------
@@ -1351,7 +1395,7 @@ mod tests {
     #[test]
     fn xml_reducers_are_inferred_from_b169_lengths() {
         let half = (273.05 - 219.08) / 2.0;
-        let raw = parse_caesar_input_xml(&run_xml(&[
+        let xml = run_xml(&[
             (10, 20, 1000.0, 0.0, 273.05, 9.27),
             (20, 30, 178.0, -half, 273.05, 9.27),
             (30, 40, 1000.0, 0.0, 219.08, 8.18),
@@ -1361,8 +1405,33 @@ mod tests {
             (70, 80, 1000.0, 0.0, 88.9, 5.49),
             (80, 90, 140.0, 0.0, 88.9, 5.49),
             (90, 100, 1000.0, 0.0, 168.275, 7.11),
-        ]))
+        ]);
+        // Off by default: every element stays pipe and the candidates are listed.
+        let plain = parse_caesar_input_xml(&xml).unwrap();
+        assert!(plain.elements.iter().all(|e| e.aux.reducer == 0));
+        assert!(plain.reducers.is_empty());
+        let listed = plain
+            .format_warnings
+            .iter()
+            .find(|w| w.code == "ciiXmlReducerCandidates")
+            .unwrap();
+        assert!(listed.message.contains("20-30"), "{}", listed.message);
+        assert!(!plain
+            .format_warnings
+            .iter()
+            .any(|w| w.code == "ciiXmlReducerInferred"));
+
+        let raw = parse_caesar_input_xml_with(
+            &xml,
+            CaesarXmlOptions {
+                infer_b169_reducers: true,
+            },
+        )
         .unwrap();
+        assert!(!raw
+            .format_warnings
+            .iter()
+            .any(|w| w.code == "ciiXmlReducerCandidates"));
         let reducer_of = |from| {
             raw.elements
                 .iter()
