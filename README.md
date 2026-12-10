@@ -1,169 +1,122 @@
-# Stabileo Piping v2
+# Stabileo Piping
 
-A clean-slate, **pure-piping** coupled engineering platform combining:
+<p align="center">
+  <strong>Pipe stress and process hydraulics on the Stabileo engine.</strong><br>
+  Open-source software for piping analysis that runs in the browser, built on the same finite
+  element engine as <a href="https://github.com/lambdaclass/stabileo">Stabileo</a>.
+</p>
 
-1. **Steady-state pipe-network hydraulics** (Kirchhoff mass continuity + Darcy–Weisbach / Colebrook–White energy balance + pump curves & NPSH cavitation margins),
-2. **ASME B31.3 structural pipe stress analysis** on Stabileo's 3D FEM kernel **`dedaliano-engine`** (upstream [`lambdaclass/stabileo`](https://github.com/lambdaclass/stabileo), pinned by git revision; the piping-specific pieces — support contact with friction, B31J flexibility, API 610 — live in this repo),
-3. **Coupled optimization & routing checks** (3D obstacle & pipe-to-pipe capsule clearance, ASME B31.1 support-span placement, automatic DN upsizing, and thermal expansion-loop sizing),
-4. **Formal Lean 4 specifications (`verify/`)** for hydraulic certificates, incidence conservation laws, and linear error bounds (no `sorry` in the sources, but **not machine-checked yet**: `lake build` has not been run in CI), and
-5. **A lightweight, pure-piping isometric web viewer (`web/`)** built with Vite 6 + TypeScript — zero building-editor baggage.
+> [!WARNING]
+> **Work in progress.** This is an early version under active development. It has not been
+> certified, its results have not been checked against a licensed CAESAR II run beyond the public
+> examples listed below, and [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) lists verdicts that can
+> report a pass that is not there. Do not use it for design decisions.
 
----
-
-> **Known issues:** some verdict paths can report a pass that is not there. See [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md) before relying on a `PASS`.
-
-> **Verification and validation:** [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md) collects every benchmark (closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, the NRC problems, EPANET 2.2, ...) with its reference, computed value, error and tolerance, following ASME V&V 10 / V&V 20. It is generated from the tests: `cargo run --release -p piping-vv --bin vv-manual`. It is not a certification.
-
-## Architecture Overview
-
-```text
-                    ┌────────────────────────────────────────┐
-                    │   JSON Network IR  (piping-ir)         │
-                    │   Nodes · Pipes · Pumps · Valves ·     │
-                    │   Supports · Conditions · Obstacles    │
-                    └──────────┬──────────────────┬──────────┘
-                               │                  │
-              ┌────────────────▼───────┐  ┌───────▼────────────────────────┐
-              │   piping-hydraulics    │  │   piping-stress                │
-              │   Mass & Energy Solver │  │   ASME B31.3 (SL, SE, SA)      │
-              │   Pump Curves & NPSH   │  │   + dedaliano-engine (3D FEM   │
-              │   HydraulicCertificate │  │     & Interval Certification)  │
-              └────────────────┬───────┘  └───────┬────────────────────────┘
-                               │                  │
-                               └────────┬─────────┘
-                                        ▼
-                    ┌────────────────────────────────────────┐
-                    │   piping-optimize (Coupled Evaluator)  │
-                    │   Clearance · Spans · DN Sizing ·      │
-                    │   Thermal Expansion Loops              │
-                    └───────────────────┬────────────────────┘
-                                        │
-                  ┌─────────────────────┼─────────────────────┐
-                  ▼                     ▼                     ▼
-     ┌─────────────────────┐ ┌─────────────────────┐ ┌────────────────────┐
-     │ piping-api / CLI    │ │ verify/ (Lean 4)    │ │ web/ (Vite 6 + TS) │
-     │ JSON / AI-Agent I/O │ │ PipingVerify proofs │ │ Isometric 3D SVG   │
-     └─────────────────────┘ └─────────────────────┘ └────────────────────┘
-```
-
-### Using upstream `dedaliano-engine` without forking it
-
-`Cargo.toml` pins Stabileo's structural FEM and interval-certification engine by revision:
-
-```toml
-dedaliano-engine = { git = "https://github.com/lambdaclass/stabileo", rev = "a0907d2684642a7da5ea5bd40df24c2465477d1c", default-features = false }
-```
-
-Stiffness assembly, sparse/dense solvers, modal analysis and the a posteriori interval error
-bounds (`certify_linear_3d`, `force_bounds_3d`) come from upstream unchanged. What is specific to
-piping is built here on the engine's public API, in `crates/piping-stress`:
-
-- **Support contact** (`support_contact.rs`): one-way rest/guide/line-stop gaps with Coulomb
-  friction in one or two directions, solved by a semi-smooth Newton method on the model condensed
-  onto the gap nodes (exact Coulomb return mapping, exact tangent, line search that stops at the
-  kinks of the contact law; load increments as a fallback). The sustained case is solved holding
-  the operating support state (vertical supports held, horizontal ones settle), and contradictions
-  are reported as `Held state: ...` diagnostics. The reported results come from a full `solve_3d`
-  of the final support state, and the solve is converged only if that solution satisfies the
-  contact conditions (no penetration of an open gap, no tension in a closed one, stick within
-  μN, slip at μN against the slip).
-- **B31J flexibility factors**: bends and branch connections get per-element sections with
-  `Iy/k`, `Iz/k`.
-- **Held vertical restraint** of skewed guides and line stops in the linear path (stiff `kz`).
-
-To move to a newer engine, bump `rev` and re-run the test suite.
+<table>
+  <tr>
+    <td width="50%"><img src="docs/media/viewer-stress.webp" alt="A pump-to-separator line in the 3D viewer, coloured by ASME B31.3 stress ratio" /></td>
+    <td width="50%"><img src="docs/media/viewer-pump.webp" alt="Close view of a centrifugal pump with flanged nozzles, an anchor and pipe supports" /></td>
+  </tr>
+  <tr>
+    <td><sub>The built-in pump-to-separator example, coloured by ASME B31.3 stress ratio.</sub></td>
+    <td><sub>Components drawn from the model: pump, weld-neck flanges, anchors and supports.</sub></td>
+  </tr>
+</table>
 
 ---
 
-## Crate Map
+## What it is
 
-| Crate / Directory | Role |
-|---|---|
-| `crates/piping-ir` | Canonical versioned JSON IR (`PipingNetwork`, `PipingNode`, `PipingEdge`, `Fluid`, `SupportKind`, `ObstacleBox`), ASME B36.10M/B36.19M pipe dimensions (`lookup_pipe`), ASME B31.3 material tables (`A106GrB`, `A53GrB`, `A312Tp304`, `A312Tp316`), and topology validation. |
-| `crates/piping-hydraulics` | Directed pipe-network hydraulic solver (head/flow equilibrium, friction & minor losses, parabolic pump curves, NPSHa vs. NPSHr margin checks) emitting a checkable `HydraulicCertificate`, validated against EPANET 2.2 (`tests/epanet_reference.rs`). Steady two-phase gas–liquid pressure drop along a path (`multiphase.rs`, command `analyzeMultiphase`: Beggs & Brill with Payne corrections, or homogeneous), checked against Brill & Mukherjee Example 4.7. Water hammer by the method of characteristics (`surge.rs`, command `analyzeSurge`): thick-wall Korteweg wave speed, valve closure and pump trip (zero inertia, or a run-down on the rotating inertia with first-quadrant homologous laws, checked against the rigid-column ODE), pressure envelopes, Joukowsky reference and critical time, column separation with the discrete vapour cavity model (DVCM), surge protection at junctions (open or throttled surge tanks, polytropic air vessels, free air inlet valves, and air valves with finite inflow/outflow orifices after Wylie & Streeter §3.6, which show how a small outflow orifice cushions the air-pocket slam), and the ASME B31.3 §302.2.4 check against 1.33 × the eq. (3a) rating. It also reports each straight leg's peak unbalanced force A·(Δp_end − Δp_start); with `stress: { dynamicLoadFactor }` those forces run as a B31.3 occasional load case (SUS + OCC ≤ 1.33·Sh). With `computeDlf` each leg gets its own factor: the peak response of a damped one-degree-of-freedom oscillator to that leg's force history at each of the piping's natural frequencies (exact piecewise-linear recurrence, checked against the step, ramp and rectangular pulse closed forms). Validated against the Joukowsky jump (exact), rigid-column theory (2 % on the rise; 0.1 % on surge tank upsurges with friction and orifice loss; 0.04 % on an air vessel's peak gas pressure), time-step convergence and a DVCM valve-closure benchmark. |
-| `crates/piping-thermal` | Steady-state 1D heat transfer along each edge (insulation, outer-surface touch temperature), feeding per-edge mean temperatures into the stress check. |
-| `crates/piping-stress` | Translates `PipingNetwork` into `dedaliano-engine` 3D frame models (sustained + operating cases), support contact and friction, B31J flexibility and SIFs, ASME B31.3 `SL`, `SE`, `SA`, minimum pressure wall thickness, pipeline code checks on the same FEA (`pipeline_codes.rs`, command `checkPipelineCode`: ASME B31.4-2002 liquids and ASME B31.8-2003 gas with location class F and temperature derating T, restrained or unrestrained, with occasional cases (B31.4 §402.3.3(a), B31.8 §833.4(c) k = 1.0); editions chosen because their text is public, verify against the edition in force), API 610 pump nozzle checks, spring hanger design, occasional / modal / response-spectrum cases, vessel nozzle shell models, the sign-off audit (`audit_stress_result`), and certified bounds: displacement error and an upper bound on the stress ratio (solver error plus the rounding of the force recovery), for linear solves and for contact solves whose final support state is confirmed within the error bound and that have no sliding supports (the frozen sliding loads are not covered by the force bounds). |
-| `crates/piping-optimize` | Coupled evaluator (`evaluate_coupled`) with a structured verdict (`issues`: `fail` / `warn` / `info`; `feasible` = no `fail`), 3D AABB + insulated pipe-to-pipe capsule clearance (`check_clearance`), support spans measured between supports (through free intermediate nodes) and their placement, support layout optimization by local search on the exact coupled evaluation (`optimize_supports`: repair, then prune supports that cost money, from the given layout and from the span-minimal rest layout so supports can move; a local optimum, not a MILP), support placement against API 610 pump nozzle loads (`relieve_pump_nozzle_loads`, also run by the manifold router), discrete DN optimization (`optimize_diameters`), U-loop thermal sizing, 3D routing and multi-source manifold routing. |
-| `crates/piping-interop` | PCF import/export, isometric SVG and bill of materials. |
-| `crates/piping-api` | Binary `piping-cli`, the typed JSON command API (38 commands) and an MCP JSON-RPC 2.0 server for AI agents (deterministic JSON bundles `{ network, evaluation }`). |
-| `crates/piping-wasm` | The same API compiled to `wasm32-unknown-unknown` for the browser workbench. |
-| `crates/piping-vv` | Records of the benchmark comparisons (JSON lines, written by the tests when `PIPING_VV_OUT` is set) and the `vv-manual` generator of `docs/VV_MANUAL.md`. |
-| `verify/` | Formal Lean 4 (`v4.34.1` + `mathlib4`) library `PipingVerify` certifying graph conservation laws, hydraulic certificates, and linear error bounds. |
-| `web/` | Zero-bloat Vite 6 + TypeScript interactive isometric SVG 3D viewer for `{ network, evaluation }` JSON bundles. |
+Stabileo Piping analyses process piping: flexibility and code stresses under weight, pressure and
+temperature, steady and transient hydraulics, and the loads the pipe puts on equipment and
+supports. The solver is written in Rust and compiled to WebAssembly, so the browser workbench
+runs it on your own computer. The same commands are available from a CLI and from an MCP server
+for AI agents.
 
----
+The stress model is a 3D frame solved by **`dedaliano-engine`**, Stabileo's structural engine,
+pinned by git revision. A pipe and a steel beam are the same kind of element for that engine,
+which is what makes it possible to pass pipe support loads to a Stabileo structure (see below).
 
-## Lean 4 Formal Verification Map (`verify/`)
+## What works today
 
-Toolchain: `leanprover/lean4:v4.34.1` with `mathlib4` (`v4.34.1`), `autoImplicit = false`. The sources contain no `sorry`, but they have **not been built with `lake` yet**, so nothing here is machine-checked until that runs.
+| Area | Status | What it does |
+|------|--------|--------------|
+| **Pipe stress, ASME B31.3** | Available, under audit | Sustained, expansion and occasional stresses (S_L, S_E, S_A), B31J flexibility and SIFs, one-way supports with friction, spring hangers, multiple operating conditions, modal and response-spectrum cases. |
+| **Pipelines, B31.4 / B31.8** | Partial | Restrained and unrestrained checks on the same model, using the public 2002/2003 editions. |
+| **Equipment and components** | Available | API 610 pump nozzle loads, vessel nozzle loads on a shell model with ASME VIII-2 stress limits, flange design (ASME VIII-1 Appendix 2, PCC-1 bolt assembly). |
+| **Hydraulics** | Available | Pipe networks with pumps, control and relief valves and NPSH (checked against EPANET 2.2), a fluid library (IAPWS water, seawater, glycols, hydrocarbons), two-K fittings, two-phase pressure drop and water hammer by the method of characteristics. |
+| **CAESAR II interoperability** | Available | Import of `.cii` neutral files and CAESAR II XML input exports, and export of `.cii` (v14). Exported files have not been opened in CAESAR II. |
+| **Support loads to Stabileo** | Experimental | A support load sheet by category (operating, empty and test weight, anchor, friction, wind, seismic) and an export that Stabileo can paste or merge as load cases. The export has not yet been tried in a running Stabileo. |
+| **Web workbench** | In development | 3D viewer with components to scale, load cases, deformed shape, stress and hydraulic colouring, reports and exports. |
 
-| Module | Definitions & Proved Theorems | Engineering Guarantee |
-|---|---|---|
-| `verify/PipingVerify/Incidence.lean` | `PipeGraph n m`, signed incidence matrix `incidence : PipeGraph n m → Matrix (Fin n) (Fin m) ℚ`, `incidence_col_sum_zero`, `nodal_mass_conservation_implies_global_balance`, `nodal_residual_bound` | Every pipe column sums to `0`; exact nodal continuity `A q = d` enforces global balance `∑ d = 0`; per-node residuals `≤ ε` bound global imbalance by `n · ε`. |
-| `verify/PipingVerify/HydraulicsCert.lean` | `HydraulicCert`, `HydraulicCert.accepted`, `OrientedEdge`, `ClosedCycle`, `cycle_head_sum_zero`, `cert_sound_mass_and_energy`, `linear_error_bound_scalar`, `linear_error_bound` | An accepted `HydraulicCert` guarantees nodal mass residual `≤ tolMass` at every junction, global imbalance `≤ n · tolMass`, and loop energy closure error `≤ |C| · tolEnergy` around every closed cycle `C`. Also proves the Roadmap §4 linear error-bound lemma: `‖r‖ ≤ ε` and `α · ‖e‖ ≤ ‖r‖` (`α > 0`) `⇒ ‖e‖ ≤ ε / α`, bridging directly to `dedaliano-engine`'s `Certify.certified_error_bound`. |
+<table>
+  <tr>
+    <td><img src="docs/media/support-load-sheet.webp" alt="Support load sheet with loads by category for each support, and download buttons for CSV, Stabileo and JSON" /></td>
+  </tr>
+  <tr>
+    <td><sub>The support load sheet: the loads each support puts on the structure, by category, ready to send to Stabileo.</sub></td>
+  </tr>
+</table>
 
-To typecheck the Lean 4 proofs when `lake` / `elan` is installed:
+## Checked, in numbers
+
+- **517** tests pass. **10** more are kept but ignored: 6 are known disagreements with a published
+  reference (ASME B31.3 Appendix S, CAESAR II Tutorial A, one NRC problem), with the reason
+  written in each test and their numbers printed in the V&V manual; 4 need local files.
+- **993** benchmark comparisons in [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md), from 14 suites:
+  closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, the NRC piping benchmark
+  problems, EPANET 2.2 and others. Each one lists its reference, computed value, error and
+  tolerance. The manual is generated from the tests and is not a certification.
+- Public CAESAR II XML exports with full results: on the three smaller models, displacements,
+  forces and stresses agree within about 5 %. The larger ones and the open differences are tracked in
+  [`docs/KNOWN_ISSUES.md`](docs/KNOWN_ISSUES.md).
+
+## Getting started
+
+Requirements: Rust (stable) and Node.js. For the browser build, also the
+`wasm32-unknown-unknown` target and `wasm-bindgen-cli`.
 
 ```bash
-cd verify
-lake build PipingVerify
-```
+# Run the test suite
+cargo test --workspace --release
 
----
-
-## CLI & AI-Agent Usage
-
-### Run a Built-In Example and Emit a JSON Bundle
-
-```bash
-# Run the coupled pump-to-vessel example and save a JSON bundle for the web viewer
-cargo run -p piping-api --bin piping-cli -- --example pump-to-vessel > pump-to-vessel.json
-# The calculation report, with the per-element ASME B31.3 clause table, as printable HTML
+# Solve a built-in example and write the calculation report as HTML
 cargo run -p piping-api --bin piping-cli -- --example pump-to-vessel --report-html > report.html
+
+# Build the engine for the browser and start the workbench
+cargo build --release --target wasm32-unknown-unknown -p piping-wasm
+wasm-bindgen --target web --out-dir web/src/wasm target/wasm32-unknown-unknown/release/piping_wasm.wasm
+cd web && npm install && npm run dev
 ```
 
-The `generateReport` command returns the same report as Markdown and HTML, plus the rows of
-the per-element code compliance table (`elementChecks`); given `occasional` load cases and a
-`hydrotestPressurePa`, it adds those checks to the table.
+The built-in examples are `pump-to-vessel` and `loop-network`. `pump-to-vessel` fails its API 610
+pump nozzle check on purpose, to show how a failing design is reported.
 
-`pump-to-vessel` passes ASME B31.3 but **fails API 610**: its 5 m suction header runs straight
-between two pumps whose discharges are anchored, so at 150 °C its thermal growth loads both
-pump nozzles about 200× over the allowables. It also leaves two runs longer than the ASME B31.1
-suggested span between supports (RACK_MID → free corner → EXP_MID, 7.0 m, and EXP_MID → free
-riser → SEP_INLET, 6.5 m, against 5.2 m for DN150 water). The evaluation reports it as
-infeasible on purpose; fixing it means rerouting the suction with offsets or loops and adding
-two rests. `loop-network` is feasible.
+## Repository layout
 
-### AI-Agent Closed-Loop Design Workflow
+| Path | Contents |
+|------|----------|
+| `crates/piping-ir` | The JSON model: nodes, pipes, pumps, valves, supports, operating conditions; pipe dimensions and materials. |
+| `crates/piping-stress` | Stress analysis on `dedaliano-engine`: compiler to a 3D frame, support contact, B31.3, B31.4/B31.8, equipment checks, support load sheet. |
+| `crates/piping-hydraulics` | Network hydraulics, fluids and fittings, two-phase flow, water hammer. |
+| `crates/piping-thermal` | Heat transfer along each pipe, feeding metal temperatures to the stress check. |
+| `crates/piping-optimize` | Coupled evaluation, clearance, support spans and placement, diameter sizing, routing. |
+| `crates/piping-interop` | CAESAR II `.cii` and XML, PCF, isometric drawings, bill of materials. |
+| `crates/piping-api` | The JSON command API, the `piping-cli` binary and the MCP server. |
+| `crates/piping-wasm` | The API compiled to WebAssembly for the browser. |
+| `crates/piping-vv` | Benchmark records and the generator of the V&V manual. |
+| `web/` | The browser workbench (TypeScript, Vite, Three.js). |
+| `docs/` | V&V manual and known issues. |
 
-Because `piping-ir` and `CoupledEvaluation` serialize deterministically to camelCase JSON, an AI engineering agent can iterate in a tight evaluate → optimize → verify loop:
+To move to a newer engine, bump the `dedaliano-engine` revision in `Cargo.toml` and re-run the
+tests.
 
-1. **Generate or edit** a `PipingNetwork` JSON document (nodes, DN/schedules, supports, obstacles, operating conditions).
-2. **Evaluate coupled physics** via `piping-cli` — receiving exact hydraulics (`head`, `pressure`, `velocity`, `npshMarginM`), ASME B31.3 stresses (`SL`, `SE`, `SA`, `maxRatio`), 3D obstacle clearance, support span violations, and both verification certificates (`Hydraulics Certified`, `Linear FEM Certified`).
-3. **Repair violations automatically** using `piping-optimize` routines (`place_supports_for_spans`, `optimize_diameters`, `size_expansion_loop`) until `evaluation.feasible == true` and both certificates pass. `evaluation.issues` lists every finding with its severity (`fail` blocks feasibility: code-check failures, API 610 nozzle loads, clearance, spans; `warn` needs engineering review: contact held-state contradictions, undeclared tees, touch temperature).
-4. **Inspect visually** by dropping the resulting `{ network, evaluation }` JSON bundle into the web viewer.
+## Contributing
 
----
-
-## Pure-Piping Web Viewer (`web/`)
-
-The web frontend is an ultra-lightweight Vite 6 + TypeScript isometric viewer with an embedded `pump-to-vessel` dataset so it works immediately out-of-the-box:
-
-```bash
-cd web
-npm install
-npm run dev
-```
-
-Features:
-- **Interactive 3D Isometric SVG Projection**: drag to orbit, Shift+drag to pan, scroll to zoom, live X/Y/Z triad gizmo.
-- **Color Modes**: toggle between **ASME B31.3 stress ratio** (6 piping bands), **hydraulic velocity (m/s)**, and **total hydraulic head (m)**.
-- **Engineering Symbols**: reservoirs/tanks, centrifugal pumps, valves, flow direction chevrons, supports (Anchor, Guide, Rest, LineStop, Spring, Flexible), and semi-transparent 3D obstacle boxes.
-- **Inspector & Certificates**: live Verification Certificate badges (`Hydraulics Certified` + `Linear FEM Certified` with Lean 4 theorem references), ASME B31.3 stress table (`SL`, `SE`, `SA`, governing ratio), and Hydraulics / NPSH tables.
-- **Instant Bundle Loading**: click **Load JSON Bundle** or drag-and-drop any `piping-cli` JSON output directly onto the browser window.
-
----
+This is early-stage work, so the code and its interfaces still change often. If you find a wrong
+result, an issue with the model, the reference and the value you expected is the most useful
+report.
 
 ## License
 
-This project is licensed under the **GNU Affero General Public License v3.0 only (`AGPL-3.0-only`)**, matching its structural FEM solver dependency `dedaliano-engine`. See [`LICENSE`](LICENSE) for details.
+[AGPL-3.0-only](LICENSE), the same licence as `dedaliano-engine`.
