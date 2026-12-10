@@ -201,6 +201,38 @@ export interface MaterialSpec {
   syMpa: number;
 }
 
+/** As-entered section of an edge (mirrors piping_ir::StressSection; imported models only). */
+export interface StressSectionData {
+  odM: number;
+  wallM: number;
+  fluidDensityKgM3?: number;
+  /** Present on a CAESAR II rigid element; 0 is a weightless construction element. */
+  rigidMassKg?: number;
+  insulationThicknessM?: number;
+  insulationDensityKgM3?: number;
+  bendArc?: { radiusM: number; normal: Vec3; angleRad?: number };
+  bendFlangedEnds?: number;
+  bendFlexibilityFactor?: number;
+}
+
+/** ASME B31J-2017 Table 1-1 branch connection (mirrors piping_ir::BranchType). */
+export type BranchType =
+  | "weldingTee" | "reinforcedTee" | "fabricatedTee" | "extrudedOutlet" | "contourInsert" | "weldedOnFitting";
+/** Constant-SIF joint at a node (mirrors piping_ir::PipeJoint). */
+export type PipeJointType = "doubleWeldedSlipOnFlange" | "lapJointFlange" | "threaded";
+
+/**
+ * Optional structural data of an imported model (mirrors piping_ir::StressModelData). The web app
+ * reads it for drawing only; the keys are edge or node ids as strings.
+ */
+export interface StressModelData {
+  sections?: Record<string, StressSectionData>;
+  branches?: Record<string, BranchType>;
+  joints?: Record<string, PipeJointType>;
+  cases?: Record<string, { loads?: Record<string, number[]> }>;
+  [key: string]: unknown;
+}
+
 export interface PipingNetwork {
   version: number;
   name: string;
@@ -211,7 +243,9 @@ export interface PipingNetwork {
   nodes: PipingNode[];
   edges: PipingEdge[];
   obstacles: ObstacleBox[];
-  stressData?: Record<string, unknown>;
+  /** Stress-model data (sections, branches, joints, cases), drawn by the 3D view and sent
+   *  back to the solver unchanged. */
+  stressData?: StressModelData;
 }
 
 export interface CoupledConstraints {
@@ -971,10 +1005,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const edgesRaw = Array.isArray(netRaw.edges) ? netRaw.edges : [];
   const obstaclesRaw = Array.isArray(netRaw.obstacles) ? netRaw.obstacles : [];
   const condsRaw = Array.isArray(netRaw.conditions) ? netRaw.conditions : [];
-  const stressData = asRec(netRaw.stressData);
 
   const network: PipingNetwork = {
-    ...(Object.keys(stressData).length ? { stressData } : {}),
     version: pickNum(netRaw, ["version"], 1),
     name: asStr(netRaw.name, "Piping Network"),
     installTemperatureC: pickNum(netRaw, ["installTemperatureC", "install_temperature_c"], 21),
@@ -1042,6 +1074,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       };
     }),
   };
+  const stressDataRaw = netRaw.stressData ?? netRaw.stress_data;
+  if (stressDataRaw && typeof stressDataRaw === "object" && !Array.isArray(stressDataRaw)) {
+    network.stressData = stressDataRaw as StressModelData;
+  }
 
   if (network.nodes.length === 0) {
     throw new Error("Invalid bundle: network.nodes is empty or missing.");

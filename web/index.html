@@ -242,7 +242,8 @@
             <div class="hud-pill camera-rail" role="group" aria-label="Camera presets">
               <button type="button" class="cam-btn" data-preset="iso" title="Isometric view">Iso</button>
               <button type="button" class="cam-btn" data-preset="top" title="Top plan view">Top</button>
-              <button type="button" class="cam-btn" data-preset="front" title="Front elevation">Front</button>
+              <button type="button" class="cam-btn" data-preset="front" title="Front elevation (looking +Y)">Front</button>
+              <button type="button" class="cam-btn" data-preset="right" title="Side elevation (looking −X)">Side</button>
               <button
                 type="button"
                 class="cam-btn"
@@ -252,16 +253,40 @@
               >
                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-fit" /></svg>
               </button>
+              <button
+                type="button"
+                class="cam-btn"
+                id="btn-zoom-selection"
+                title="Zoom to selection (F)"
+                disabled
+              >
+                Zoom sel.
+              </button>
+              <span class="cam-divider" aria-hidden="true"></span>
+              <button type="button" class="cam-btn active" data-render-style="solid" aria-pressed="true" title="Solid (volume) rendering">Solid</button>
+              <button type="button" class="cam-btn" data-render-style="centerline" aria-pressed="false" title="Single-line (centreline) rendering">Line</button>
               <span class="cam-divider" aria-hidden="true"></span>
               <button
                 type="button"
                 class="cam-btn active"
                 id="btn-toggle-labels"
                 aria-pressed="true"
-                title="Toggle 3D callout labels"
+                title="Node numbers"
               >
-                Labels
+                Nodes
               </button>
+              <details class="display-menu" id="display-menu">
+                <summary class="cam-btn" title="What the viewport shows">Display</summary>
+                <div class="display-menu-panel hud-pill" role="group" aria-label="Display options">
+                  <label><input type="checkbox" data-display="nodeNumbers" checked /> Node numbers</label>
+                  <label><input type="checkbox" data-display="elementNumbers" /> Element numbers</label>
+                  <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
+                  <label><input type="checkbox" data-display="lineLabels" /> Line labels (OD × wall, material)</label>
+                  <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
+                  <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
+                  <label><input type="checkbox" data-display="shadows" checked /> Shadows</label>
+                </div>
+              </details>
               <button
                 type="button"
                 class="cam-btn"
@@ -286,7 +311,7 @@
           <details class="viewport-help">
             <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
             <div class="hud-pill viewport-help-text">
-              Drag to orbit · Right-drag to pan · Scroll to zoom · Drop a model file to import
+              Drag to orbit · Right-drag to pan · Scroll to zoom · Click an axis of the triad to look along it · F zooms to the selection · Drop a model file to import
             </div>
           </details>
           <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>

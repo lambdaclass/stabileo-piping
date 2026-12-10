@@ -1,0 +1,628 @@
+/**
+ * Piping components for the 3D viewer, built from the element's outside diameter and the model
+ * data: valves by control type, flange joints, tees by B31J branch type, reducers, rigid elements,
+ * pumps, vessels and support symbols. Every builder writes into a `PartSink` (batched meshes).
+ */
+import * as THREE from "three";
+import type { BranchType, SupportKind, ValveType } from "./types.ts";
+import {
+  box,
+  cylX,
+  cylY,
+  cylZ,
+  ellipsoid,
+  flangeDims,
+  flangeJoint,
+  headZ,
+  makeFrame,
+  reducerLength,
+  ringX,
+  ringZ,
+  teeCentreToEnd,
+  valveFaceToFace,
+  weldBead,
+  type PartColor,
+} from "./viewer-parts.ts";
+
+export type Finish = "metal" | "paint" | "insulation" | "support" | "glyph" | "annotation";
+
+export interface PartSink {
+  add(finish: Finish, geo: THREE.BufferGeometry, frame: THREE.Matrix4 | null, color: PartColor, key: string | null): void;
+}
+
+// Model-mode palette (sRGB).
+export const HEX = {
+  pipe: 0x87919b,
+  weld: 0x56606b,
+  flange: 0x7c8690,
+  bolt: 0x30353b,
+  gasket: 0x1d242c,
+  valveBody: 0x35628f,
+  reliefBody: 0xb0372f,
+  rigid: 0x8a6c42,
+  rigidWeightless: 0xb8a882,
+  handwheel: 0xc23b2c,
+  actuator: 0xa9bbcc,
+  spring: 0x6f7d8b,
+  pumpCasing: 0x2c7a6c,
+  motor: 0x3b4855,
+  couplingGuard: 0xd9a21b,
+  baseplate: 0x5d6873,
+  vessel: 0xc8d0d8,
+  vesselSkirt: 0x7f8a95,
+  insulation: 0xe7e1cf,
+  post: 0x8b949d,
+  supportPlate: 0x48525d,
+  flowArrow: 0xf3f6f9,
+  closedMarker: 0xd7261e,
+} as const;
+
+export function fixed(hex: number): PartColor {
+  return { kind: "fixed", hex };
+}
+
+export function edgeColor(edgeId: number, role: "pipe" | "body", modelHex: number): PartColor {
+  return { kind: "edge", edgeId, role, modelHex };
+}
+
+/** Drawing style of a valve edge, from its control data (or a rigid of an imported model). */
+export type ValveStyle = "gate" | "globe" | "check" | "control" | "regulator" | "relief" | "rigid";
+
+export function valveStyleOf(control: ValveType | undefined, isRigid: boolean): ValveStyle {
+  if (isRigid) return "rigid";
+  switch (control) {
+    case "check":
+      return "check";
+    case "fcv":
+      return "control";
+    case "prv":
+      return "regulator";
+    case "psv":
+      return "relief";
+    case "throttle":
+      return "globe";
+    default:
+      return "gate";
+  }
+}
+
+export const VALVE_STYLE_LABEL: Record<ValveStyle, string> = {
+  gate: "Isolation valve (gate)",
+  globe: "Throttle valve (globe)",
+  check: "Check valve",
+  control: "Flow control valve",
+  regulator: "Pressure reducing valve",
+  relief: "Pressure safety valve",
+  rigid: "Rigid element",
+};
+
+/** Flange joint at local x of `frame`; flanges/bolts are fixed metal, keyed to `key`. */
+export function addFlangeJoint(sink: PartSink, frame: THREE.Matrix4, od: number, x: number, hubLeft: boolean, hubRight: boolean, key: string | null, seg: number): number {
+  const j = flangeJoint(od, x, hubLeft, hubRight, seg);
+  for (const g of j.metal) sink.add("metal", g, frame, fixed(HEX.flange), key);
+  for (const g of j.bolts) sink.add("metal", g, frame, fixed(HEX.bolt), key);
+  for (const g of j.gasket) sink.add("paint", g, frame, fixed(HEX.gasket), key);
+  return j.halfWidth;
+}
+
+/** Handwheel (rim, hub and 3 spokes) in the local XY plane at height z. */
+function handwheel(sink: PartSink, frame: THREE.Matrix4, radius: number, z: number, key: string | null, hex: number = HEX.handwheel): void {
+  const tube = Math.max(radius * 0.08, 0.004);
+  sink.add("paint", ringZ(radius, tube, z, 32), frame, fixed(hex), key);
+  sink.add("paint", cylZ(tube * 2.2, tube * 2.2, z - tube * 1.6, z + tube * 1.6, 12), frame, fixed(hex), key);
+  for (let i = 0; i < 3; i++) {
+    const spoke = box(radius * 2, tube * 1.3, tube * 1.3, 0, 0, z);
+    spoke.rotateZ((i * Math.PI) / 3);
+    // rotateZ spins about the origin; the spoke is centred on the axis so this keeps it in place.
+    sink.add("paint", spoke, frame, fixed(hex), key);
+  }
+}
+
+export interface ValveBuild {
+  /** Length of the valve body (flange face to flange face) actually drawn. */
+  faceToFace: number;
+  /** Half extents for pick and label placement (local Y/Z). */
+  height: number;
+  width: number;
+}
+
+/**
+ * A valve or rigid on edge `edgeId`, centred at the frame origin, spanning local x ∈ [−len/2, len/2].
+ * Pipe stubs fill the edge beyond the valve body.
+ */
+export function buildValve(
+  sink: PartSink,
+  frame: THREE.Matrix4,
+  style: ValveStyle,
+  edgeId: number,
+  len: number,
+  od: number,
+  opts: { closed: boolean; rigidMassKg?: number; seg: number },
+): ValveBuild {
+  const key = `edge:${edgeId}`;
+  const r = od / 2;
+  const seg = opts.seg;
+  const fd = flangeDims(od);
+  const pipe = edgeColor(edgeId, "pipe", HEX.pipe);
+
+  if (style === "rigid") {
+    const weightless = opts.rigidMassKg === 0;
+    const body = edgeColor(edgeId, "body", weightless ? HEX.rigidWeightless : HEX.rigid);
+    const joint = 2 * fd.thickness + Math.max(0.003, 0.01 * od);
+    const h = len / 2;
+    if (len <= 1.6 * joint + 2 * fd.hubLength) {
+      // Too short for a body between flanges: a flange set, drawn as one joint.
+      sink.add("metal", cylX(r * 1.0, r * 1.0, -h, h, seg), frame, body, key);
+      addFlangeJoint(sink, frame, od, 0, true, true, key, seg);
+      return { faceToFace: len, height: fd.od / 2, width: fd.od / 2 };
+    }
+    const rb = r * 1.22;
+    const bevel = Math.min(r * 0.5, len * 0.12);
+    sink.add("metal", cylX(rb, rb, -h + joint / 2 + bevel, h - joint / 2 - bevel, seg), frame, body, key);
+    sink.add("metal", cylX(r * 1.02, rb, -h + joint / 2, -h + joint / 2 + bevel, seg), frame, body, key);
+    sink.add("metal", cylX(rb, r * 1.02, h - joint / 2 - bevel, h - joint / 2, seg), frame, body, key);
+    // Hatch rings mark a rigid (as CAESAR II draws rigids distinct from pipe).
+    const rings = Math.max(1, Math.min(6, Math.floor((len - joint) / (od * 0.9))));
+    for (let i = 1; i <= rings; i++) {
+      const x = -h + joint / 2 + bevel + ((len - joint - 2 * bevel) * i) / (rings + 1);
+      sink.add("metal", ringX(rb * 1.005, Math.max(rb * 0.05, 0.002), x, 24), frame, fixed(HEX.weld), key);
+    }
+    addFlangeJoint(sink, frame, od, -h + joint / 2, true, false, key, seg);
+    addFlangeJoint(sink, frame, od, h - joint / 2, false, true, key, seg);
+    return { faceToFace: len, height: fd.od / 2, width: fd.od / 2 };
+  }
+
+  const nominal = valveFaceToFace(od, style === "gate" ? "gate" : style === "check" ? "check" : style === "control" ? "control" : style === "relief" ? "relief" : "globe");
+  const F = Math.min(nominal, len);
+  const h = F / 2;
+  // Line pipe stubs from the nodes to the valve flanges.
+  if (len - F > 1e-3) {
+    sink.add("metal", cylX(r, r, -len / 2, -h, seg), frame, pipe, key);
+    sink.add("metal", cylX(r, r, h, len / 2, seg), frame, pipe, key);
+  }
+  const bodyHex = style === "relief" ? HEX.reliefBody : HEX.valveBody;
+  const body = edgeColor(edgeId, "body", bodyHex);
+  addFlangeJoint(sink, frame, od, -h, true, false, key, seg);
+  addFlangeJoint(sink, frame, od, h, false, true, key, seg);
+  const inner = h - fd.thickness;
+  sink.add("metal", cylX(r * 1.14, r * 1.14, -inner, inner, seg), frame, body, key);
+
+  let top = 0;
+  const wheelR = 0.8 * od + 0.05;
+  if (style === "gate") {
+    const rB = r * 1.3 + 0.01;
+    sink.add("metal", ellipsoid(Math.max(inner * 0.55, r * 0.9), rB * 0.85, rB * 1.2, 0, 0, 0, seg), frame, body, key);
+    const zb = rB * 1.05;
+    sink.add("metal", cylZ(rB * 0.92, rB * 0.92, zb, zb + fd.thickness * 0.8, seg), frame, body, key);
+    const zBon = zb + fd.thickness * 0.8;
+    const zBonTop = zBon + 1.5 * r + 0.03;
+    sink.add("metal", cylZ(rB * 0.72, rB * 0.48, zBon, zBonTop, seg), frame, body, key);
+    const zYoke = zBonTop + 1.3 * r + 0.05;
+    for (const sy of [-1, 1]) sink.add("metal", box(rB * 0.18, rB * 0.14, zYoke - zBonTop, 0, sy * rB * 0.42, (zBonTop + zYoke) / 2), frame, body, key);
+    sink.add("metal", box(rB * 0.3, rB * 1.05, rB * 0.16, 0, 0, zYoke), frame, body, key);
+    const zWheel = zYoke + rB * 0.12;
+    const stemR = Math.max(0.006, 0.05 * r);
+    sink.add("metal", cylZ(stemR, stemR, zBonTop, zWheel + 0.6 * r + 0.03, 10), frame, fixed(HEX.flange), key);
+    handwheel(sink, frame, wheelR, zWheel, key, opts.closed ? HEX.closedMarker : HEX.handwheel);
+    top = zWheel + 0.6 * r + 0.03;
+  } else if (style === "globe" || style === "control" || style === "regulator") {
+    const rG = r * 1.5 + 0.012;
+    sink.add("metal", ellipsoid(Math.max(inner * 0.62, r * 1.05), rG, rG, 0, 0, 0, seg), frame, body, key);
+    const zb = rG * 0.9;
+    sink.add("metal", cylZ(rG * 0.62, rG * 0.62, zb, zb + fd.thickness, seg), frame, body, key);
+    const zBon = zb + fd.thickness;
+    if (style === "globe") {
+      const zBonTop = zBon + 1.0 * r + 0.03;
+      sink.add("metal", cylZ(rG * 0.5, rG * 0.34, zBon, zBonTop, seg), frame, body, key);
+      const zWheel = zBonTop + 0.8 * r + 0.04;
+      const stemR = Math.max(0.006, 0.05 * r);
+      sink.add("metal", cylZ(stemR, stemR, zBonTop, zWheel + 0.3 * r, 10), frame, fixed(HEX.flange), key);
+      handwheel(sink, frame, wheelR * 0.9, zWheel, key, opts.closed ? HEX.closedMarker : HEX.handwheel);
+      top = zWheel + 0.3 * r;
+    } else if (style === "control") {
+      // Yoke and spring-diaphragm actuator dome.
+      const zYoke = zBon + 1.6 * r + 0.06;
+      for (const sy of [-1, 1]) sink.add("metal", box(rG * 0.16, rG * 0.14, zYoke - zBon, 0, sy * rG * 0.38, (zBon + zYoke) / 2), frame, body, key);
+      const rA = 0.9 * od + 0.08;
+      const hA = rA * 0.62;
+      const act = fixed(HEX.actuator);
+      sink.add("paint", cylZ(rA * 0.28, rA, zYoke, zYoke + hA * 0.42, seg + 8), frame, act, key);
+      sink.add("paint", ringZ(rA * 1.0, Math.max(rA * 0.035, 0.004), zYoke + hA * 0.42, seg + 8), frame, fixed(HEX.spring), key);
+      sink.add("paint", headZ(rA, hA * 0.5, zYoke + hA * 0.42, true, seg + 8), frame, act, key);
+      // Positioner on the yoke.
+      sink.add("paint", box(rG * 0.5, rG * 0.35, rG * 0.55, 0, rG * 0.75, (zBon + zYoke) / 2), frame, act, key);
+      top = zYoke + hA * 0.92;
+    } else {
+      // Self-acting pressure reducing valve: diaphragm case and spring bonnet with adjusting screw.
+      const rD = 0.6 * od + 0.06;
+      const zD = zBon + 0.5 * r + 0.03;
+      sink.add("metal", cylZ(rG * 0.3, rG * 0.3, zBon, zD, 12), frame, body, key);
+      sink.add("paint", cylZ(rD * 0.35, rD, zD, zD + rD * 0.25, seg + 8), frame, fixed(HEX.actuator), key);
+      sink.add("paint", cylZ(rD, rD * 0.45, zD + rD * 0.25, zD + rD * 0.5, seg + 8), frame, fixed(HEX.actuator), key);
+      const zS = zD + rD * 0.5;
+      const zSTop = zS + 2.2 * r + 0.08;
+      sink.add("paint", cylZ(rD * 0.42, rD * 0.3, zS, zSTop, seg), frame, fixed(HEX.spring), key);
+      sink.add("metal", cylZ(rD * 0.12, rD * 0.12, zSTop, zSTop + 0.4 * r + 0.02, 10), frame, fixed(HEX.bolt), key);
+      top = zSTop + 0.4 * r + 0.02;
+    }
+  } else if (style === "check") {
+    const rC = r * 1.35 + 0.01;
+    sink.add("metal", ellipsoid(Math.max(inner * 0.7, r), rC, rC * 1.05, 0, 0, rC * 0.08, seg), frame, body, key);
+    const zc = rC * 1.0;
+    const coverR = rC * 0.78;
+    sink.add("metal", cylZ(coverR, coverR, zc, zc + fd.thickness, seg), frame, body, key);
+    const nb = 6;
+    for (let i = 0; i < nb; i++) {
+      const a = (i / nb) * Math.PI * 2;
+      sink.add("metal", cylZ(fd.boltR, fd.boltR, zc, zc + fd.thickness + fd.boltR * 2.2, 6, Math.cos(a) * coverR * 0.82, Math.sin(a) * coverR * 0.82), frame, fixed(HEX.bolt), key);
+    }
+    // Cast flow arrow on both body sides (flow runs from the edge's start node to its end node).
+    for (const sy of [-1, 1]) {
+      const y = sy * rC * 1.02;
+      const L = Math.max(inner * 1.1, r * 1.6);
+      const t = Math.max(r * 0.12, 0.006);
+      sink.add("paint", box(L * 0.62, t, t * 1.4, -L * 0.12, y, rC * 0.08), frame, fixed(HEX.flowArrow), key);
+      const head = cylX(t * 2.4, 0, L * 0.18, L * 0.5, 4);
+      head.translate(0, y, rC * 0.08);
+      sink.add("paint", head, frame, fixed(HEX.flowArrow), key);
+    }
+    top = zc + fd.thickness;
+  } else {
+    // Pressure safety valve: angle body, spring bonnet, cap and lifting lever.
+    const rB = r * 1.4 + 0.012;
+    sink.add("metal", cylZ(rB, rB, -rB * 0.75, rB * 0.85, seg), frame, body, key);
+    sink.add("metal", headZ(rB, rB * 0.4, -rB * 0.75, false, seg), frame, body, key);
+    sink.add("metal", cylZ(rB * 0.82, rB * 0.82, rB * 0.85, rB * 0.85 + fd.thickness, seg), frame, body, key);
+    const z0 = rB * 0.85 + fd.thickness;
+    const zTop = z0 + 2.6 * r + 0.12;
+    sink.add("metal", cylZ(rB * 0.66, rB * 0.4, z0, zTop, seg), frame, body, key);
+    // Open-yoke coil hint.
+    for (let i = 1; i <= 4; i++) {
+      const z = z0 + ((zTop - z0) * i) / 5;
+      const rr = rB * (0.66 - (0.26 * i) / 5) * 1.03;
+      sink.add("metal", ringZ(rr, Math.max(rr * 0.07, 0.002), z, 20), frame, fixed(HEX.spring), key);
+    }
+    sink.add("metal", cylZ(rB * 0.3, rB * 0.22, zTop, zTop + 0.5 * r + 0.03, 14), frame, body, key);
+    const lever = box(rB * 1.4, rB * 0.12, rB * 0.1, rB * 0.55, 0, zTop + 0.15 * r);
+    sink.add("paint", lever, frame, fixed(HEX.bolt), key);
+    top = zTop + 0.5 * r + 0.03;
+  }
+  if (opts.closed && style !== "gate" && style !== "globe") {
+    sink.add("paint", ellipsoid(r * 0.35, r * 0.35, r * 0.35, 0, 0, top + r * 0.4, 12), frame, fixed(HEX.closedMarker), key);
+  }
+  return { faceToFace: F, height: Math.max(top, fd.od / 2), width: Math.max(fd.od / 2, wheelR) };
+}
+
+/**
+ * Centrifugal pump on edge `edgeId` between suction (local −X) and discharge (local +X) nozzles,
+ * with flanged nozzles, concentric reducers to line size, bearing frame, coupling guard, motor and
+ * baseplate. Returns the height of the assembly above the axis.
+ */
+export function buildPump(
+  sink: PartSink,
+  frame: THREE.Matrix4,
+  edgeId: number,
+  len: number,
+  lineOd: number,
+  suctionOd: number,
+  dischargeOd: number,
+  seg: number,
+): { span: number; height: number } {
+  const key = `edge:${edgeId}`;
+  const pipe = edgeColor(edgeId, "pipe", HEX.pipe);
+  const casing = edgeColor(edgeId, "body", HEX.pumpCasing);
+  const nozzleMax = Math.max(suctionOd, dischargeOd);
+  let Rc = 1.15 * nozzleMax + 0.06;
+  const fdS = flangeDims(suctionOd);
+  const fdD = flangeDims(dischargeOd);
+  const jS = 2 * fdS.thickness + 0.004;
+  const jD = 2 * fdD.thickness + 0.004;
+  let nozzleS = 0.5 * suctionOd + 0.05;
+  let nozzleD = 0.5 * dischargeOd + 0.05;
+  const redS = Math.abs(suctionOd - lineOd) > 1e-4 ? reducerLength(Math.max(suctionOd, lineOd), Math.min(suctionOd, lineOd)) : 0;
+  const redD = Math.abs(dischargeOd - lineOd) > 1e-4 ? reducerLength(Math.max(dischargeOd, lineOd), Math.min(dischargeOd, lineOd)) : 0;
+  let need = 2 * Rc * 0.85 + nozzleS + nozzleD + jS + jD + redS + redD;
+  if (need > len * 0.96) {
+    const f = (len * 0.96) / need;
+    Rc *= f;
+    nozzleS *= f;
+    nozzleD *= f;
+    need *= f;
+  }
+  const xS = -(Rc * 0.85 + nozzleS); // suction flange face
+  const xD = Rc * 0.85 + nozzleD; // discharge flange face
+  const rs = suctionOd / 2;
+  const rd = dischargeOd / 2;
+  const rl = lineOd / 2;
+  // Nozzles (casing colour) and flanges.
+  sink.add("metal", cylX(rs * 1.08, rs * 1.15, xS, -Rc * 0.55, seg), frame, casing, key);
+  sink.add("metal", cylX(rd * 1.15, rd * 1.08, Rc * 0.55, xD, seg), frame, casing, key);
+  addFlangeJoint(sink, frame, suctionOd, xS - jS / 2, true, false, key, seg);
+  addFlangeJoint(sink, frame, dischargeOd, xD + jD / 2, false, true, key, seg);
+  // Reducers to line size and line stubs to the nodes.
+  let xa = xS - jS - fdS.hubLength;
+  if (redS > 0) {
+    sink.add("metal", cylX(rl, rs, xa - redS, xa, seg), frame, pipe, key);
+    xa -= redS;
+  }
+  if (xa > -len / 2) sink.add("metal", cylX(rl, rl, -len / 2, xa, seg), frame, pipe, key);
+  let xb = xD + jD + fdD.hubLength;
+  if (redD > 0) {
+    sink.add("metal", cylX(rd, rl, xb, xb + redD, seg), frame, pipe, key);
+    xb += redD;
+  }
+  if (xb < len / 2) sink.add("metal", cylX(rl, rl, xb, len / 2, seg), frame, pipe, key);
+
+  // Volute casing: shaft along local +Y, scroll suggested by an eccentric second shell.
+  const Wc = Rc * 0.85;
+  sink.add("metal", cylY(Rc, Rc, -Wc / 2, Wc / 2, seg + 8), frame, casing, key);
+  sink.add("metal", cylY(Rc * 0.86, Rc * 0.86, -Wc * 0.42, Wc * 0.42, seg + 8, Rc * 0.18, Rc * 0.16), frame, casing, key);
+  sink.add("metal", cylY(Rc * 0.55, Rc * 0.55, -Wc / 2 - Rc * 0.12, -Wc / 2, seg), frame, casing, key);
+  // Bearing frame, coupling guard, motor.
+  const yB0 = Wc / 2;
+  const yB1 = yB0 + Rc * 1.05;
+  sink.add("metal", cylY(Rc * 0.42, Rc * 0.34, yB0, yB1, seg), frame, casing, key);
+  const yG1 = yB1 + Rc * 0.6;
+  sink.add("paint", box(Rc * 0.62, yG1 - yB1, Rc * 0.62, 0, (yB1 + yG1) / 2, 0), frame, fixed(HEX.couplingGuard), key);
+  const Rm = Rc * 0.78;
+  const yM1 = yG1 + Rc * 2.2;
+  sink.add("paint", cylY(Rm, Rm, yG1, yM1, seg + 4), frame, fixed(HEX.motor), key);
+  for (let i = 1; i <= 5; i++) {
+    const y = yG1 + ((yM1 - yG1) * i) / 6;
+    const fin = new THREE.TorusGeometry(Rm * 1.0, Rm * 0.05, 6, seg + 4);
+    fin.rotateX(Math.PI / 2);
+    fin.translate(0, y, 0);
+    sink.add("paint", fin, frame, fixed(HEX.motor), key);
+  }
+  sink.add("paint", ellipsoid(Rm * 0.92, Rm * 0.35, Rm * 0.92, 0, yM1, 0, seg), frame, fixed(HEX.motor), key);
+  sink.add("paint", box(Rm * 0.7, Rm * 0.8, Rm * 0.45, 0, (yG1 + yM1) / 2, Rm + Rm * 0.2), frame, fixed(HEX.motor), key);
+  // Feet and baseplate.
+  const zBase = -Rc - Rc * 0.28;
+  const yBase0 = -Wc / 2 - Rc * 0.35;
+  const yBase1 = yM1 + Rc * 0.4;
+  const pedTop = -Rc * 0.55;
+  const pedH = pedTop - zBase;
+  sink.add("paint", box(Rc * 1.1, Wc * 0.8, pedH, 0, 0, zBase + pedH / 2), frame, casing, key);
+  const footH = -Rm * 0.8 - zBase;
+  sink.add("paint", box(Rm * 1.5, (yM1 - yG1) * 0.7, footH, 0, (yG1 + yM1) / 2, zBase + footH / 2), frame, fixed(HEX.motor), key);
+  sink.add("paint", box(Math.max(Rc * 2.3, need * 0.6), yBase1 - yBase0, Rc * 0.18, 0, (yBase0 + yBase1) / 2, zBase - Rc * 0.09), frame, fixed(HEX.baseplate), key);
+  return { span: need, height: Rc + Rm * 0.6 };
+}
+
+/** Tee (or branch connection) at a node. `frame`: +X along the header, +Z toward the branch. */
+export function buildTee(
+  sink: PartSink,
+  frame: THREE.Matrix4,
+  type: BranchType | undefined,
+  headerOd: number,
+  branchOd: number,
+  key: string,
+  headerColor: PartColor,
+  branchColor: PartColor,
+  seg: number,
+): { headerTrim: number; branchTrim: number } {
+  const rh = headerOd / 2;
+  const rb = Math.min(branchOd / 2, rh);
+  const bead = fixed(HEX.weld);
+  if (type === "weldingTee" || type === "extrudedOutlet" || type === "contourInsert") {
+    const C = teeCentreToEnd(headerOd);
+    const M = branchOd >= headerOd * 0.98 ? C : C * 0.92;
+    if (type === "weldingTee") {
+      sink.add("metal", cylX(rh * 1.03, rh * 1.03, -C, C, seg), frame, headerColor, key);
+      sink.add("metal", weldBead(rh * 1.03, -C), frame, bead, key);
+      sink.add("metal", weldBead(rh * 1.03, C), frame, bead, key);
+    }
+    // Branch outlet with a flared crotch.
+    sink.add("metal", cylZ(Math.min(rh * 0.98, rb * 1.4), rb * 1.03, rh * 0.45, rh + 0.35 * rb, seg), frame, branchColor, key);
+    sink.add("metal", cylZ(rb * 1.03, rb * 1.03, rh + 0.35 * rb, M, seg), frame, branchColor, key);
+    sink.add("metal", weldBead(rb * 1.03, 0).rotateY(-Math.PI / 2).translate(0, 0, M), frame, bead, key);
+    return { headerTrim: type === "weldingTee" ? C : 0, branchTrim: M };
+  }
+  if (type === "weldedOnFitting") {
+    // Weldolet boss on the header.
+    const top = rh + 0.55 * rb + 0.02;
+    const rBase = Math.min(rb * 1.6, rh * 0.95);
+    sink.add("metal", cylZ(rBase, rb * 1.12, Math.sqrt(Math.max(rh * rh - rBase * rBase, 0)) * 0.9, top, seg), frame, branchColor, key);
+    sink.add("metal", weldBead(rb * 1.12, 0).rotateY(-Math.PI / 2).translate(0, 0, top), frame, bead, key);
+    return { headerTrim: 0, branchTrim: top };
+  }
+  if (type === "reinforcedTee") {
+    // Stub-in with a saddle reinforcing pad wrapped on the header.
+    const padHalf = Math.min(rb * 1.9, rh * 2.2);
+    const tp = Math.max(rh * 0.08, 0.004);
+    const pad = new THREE.CylinderGeometry(rh + tp, rh + tp, padHalf * 2, seg, 1, false, -Math.PI / 2 * 0.62, Math.PI * 0.62);
+    pad.rotateZ(-Math.PI / 2);
+    sink.add("metal", pad, frame, fixed(HEX.flange), key);
+    return { headerTrim: 0, branchTrim: Math.sqrt(Math.max(rh * rh - rb * rb, 0)) };
+  }
+  // Fabricated (stub-in) or undeclared: the branch pipe meets the header surface.
+  return { headerTrim: 0, branchTrim: Math.sqrt(Math.max(rh * rh - rb * rb, 0)) };
+}
+
+/** Concentric reducer centred at the frame origin from the large end (−X) to the small end (+X). */
+export function buildReducer(sink: PartSink, frame: THREE.Matrix4, largeOd: number, smallOd: number, key: string, color: PartColor, seg: number): number {
+  const L = reducerLength(largeOd, smallOd);
+  const rl = largeOd / 2;
+  const rs = smallOd / 2;
+  const straight = L * 0.12;
+  sink.add("metal", cylX(rl, rl, -L / 2, -L / 2 + straight, seg), frame, color, key);
+  sink.add("metal", cylX(rl, rs, -L / 2 + straight, L / 2 - straight, seg), frame, color, key);
+  sink.add("metal", cylX(rs, rs, L / 2 - straight, L / 2, seg), frame, color, key);
+  sink.add("metal", weldBead(rl, -L / 2), frame, fixed(HEX.weld), key);
+  sink.add("metal", weldBead(rs, L / 2), frame, fixed(HEX.weld), key);
+  return L / 2;
+}
+
+/** Threaded coupling at a node (B31J item 5.1 joint). */
+export function buildThreadedJoint(sink: PartSink, frame: THREE.Matrix4, od: number, key: string, seg: number): void {
+  const r = od / 2;
+  const L = 0.9 * od + 0.02;
+  sink.add("metal", cylX(r * 1.08, r * 1.2, -L / 2, -L / 2 + L * 0.12, seg), frame, fixed(HEX.flange), key);
+  sink.add("metal", cylX(r * 1.2, r * 1.2, -L / 2 + L * 0.12, L / 2 - L * 0.12, 8), frame, fixed(HEX.flange), key);
+  sink.add("metal", cylX(r * 1.2, r * 1.08, L / 2 - L * 0.12, L / 2, seg), frame, fixed(HEX.flange), key);
+}
+
+/**
+ * Vertical pressure vessel (cylindrical shell, 2:1 ellipsoidal heads, skirt or legs to grade)
+ * whose nozzle of length `nozzleLen` ends at `nozzleEnd` pointing along `outward` (toward the pipe).
+ */
+export function buildVessel(
+  sink: PartSink,
+  nozzleEnd: THREE.Vector3,
+  outward: THREE.Vector3,
+  opts: { radius: number; height: number; axis: THREE.Vector3; nozzleOd: number; nozzleLen: number; groundZ: number; key: string; seg: number },
+): THREE.Box3 {
+  const { radius: R, height: H, key, seg } = opts;
+  const axis = opts.axis.clone().normalize();
+  const out = outward.clone().normalize();
+  // Nozzle direction relative to the shell axis: radial (side nozzle) or axial (head nozzle).
+  const axial = Math.abs(out.dot(axis)) > 0.7;
+  const headDepth = R / 2;
+  let centre: THREE.Vector3;
+  if (axial) {
+    centre = nozzleEnd.clone().addScaledVector(out, -(opts.nozzleLen + headDepth * 0.85 + H / 2));
+  } else {
+    const radial = out.clone().addScaledVector(axis, -out.dot(axis)).normalize();
+    centre = nozzleEnd.clone().addScaledVector(radial, -(opts.nozzleLen + R * 0.98));
+    // Put the nozzle in the lower third of the shell.
+    centre.addScaledVector(axis, H * 0.18);
+  }
+  // Shell frame: local +Z along the vessel axis.
+  const helper = Math.abs(axis.x) < 0.9 ? new THREE.Vector3(1, 0, 0) : new THREE.Vector3(0, 1, 0);
+  const fx = helper.addScaledVector(axis, -helper.dot(axis)).normalize();
+  const frame = new THREE.Matrix4().makeBasis(fx, axis.clone().cross(fx), axis).setPosition(centre);
+  const shell = fixed(HEX.vessel);
+  sink.add("metal", cylZ(R, R, -H / 2, H / 2, seg + 16), frame, shell, key);
+  sink.add("metal", headZ(R, headDepth, H / 2, true, seg + 16), frame, shell, key);
+  sink.add("metal", headZ(R, headDepth, -H / 2, false, seg + 16), frame, shell, key);
+  // Circumferential seams.
+  for (const z of [-H / 2, H / 2]) sink.add("metal", ringZ(R * 1.002, Math.max(R * 0.006, 0.003), z, seg + 16), frame, fixed(HEX.weld), key);
+  // Skirt to grade when the vessel axis is vertical and the bottom is above grade.
+  const bottomZ = centre.z - (H / 2 + headDepth) * Math.abs(axis.z);
+  if (Math.abs(axis.z) > 0.95 && bottomZ - opts.groundZ > 0.05) {
+    const skirtH = Math.min(bottomZ - opts.groundZ + headDepth * 0.6, 12);
+    sink.add("paint", cylZ(R * 0.98, R * 0.98, -H / 2 - skirtH + headDepth * 0.6, -H / 2, seg + 8, 0, 0, true), frame, fixed(HEX.vesselSkirt), key);
+    sink.add("paint", cylZ(R * 1.12, R * 1.12, -H / 2 - skirtH + headDepth * 0.6, -H / 2 - skirtH + headDepth * 0.6 + Math.max(0.02, R * 0.05), seg + 8), frame, fixed(HEX.supportPlate), key);
+  }
+  // Nozzle neck from the shell to the pipe end, with a weld bead at the pipe end.
+  const nFrame = makeFrame(nozzleEnd, out);
+  const rn = opts.nozzleOd / 2;
+  const back = axial ? opts.nozzleLen + headDepth * 0.6 : opts.nozzleLen + R * 0.15;
+  sink.add("metal", cylX(rn * 1.05, rn * 1.05, -back, 0, seg), nFrame, shell, key);
+  sink.add("metal", ringX(rn * 1.6, rn * 0.12, -opts.nozzleLen * 0.98, seg), nFrame, shell, key);
+  sink.add("metal", weldBead(rn * 1.05, 0), nFrame, fixed(HEX.weld), key);
+  const bounds = new THREE.Box3().setFromCenterAndSize(centre, new THREE.Vector3(1, 1, 1).multiplyScalar(2 * R));
+  bounds.expandByPoint(centre.clone().addScaledVector(axis, H / 2 + headDepth));
+  bounds.expandByPoint(centre.clone().addScaledVector(axis, -H / 2 - headDepth));
+  bounds.expandByPoint(nozzleEnd);
+  return bounds;
+}
+
+/**
+ * Hydraulic boundary (a reservoir: fixed total head, no vessel geometry in the model): a nozzle
+ * neck ending on a plate that stands for the equipment wall.
+ */
+export function buildBoundary(sink: PartSink, nozzleEnd: THREE.Vector3, outward: THREE.Vector3, od: number, key: string, seg: number): void {
+  const frame = makeFrame(nozzleEnd, outward);
+  const r = od / 2;
+  const L = 1.2 * od + 0.05;
+  sink.add("metal", cylX(r * 1.05, r * 1.05, -L, 0, seg), frame, fixed(HEX.vessel), key);
+  sink.add("metal", weldBead(r * 1.05, 0), frame, fixed(HEX.weld), key);
+  sink.add("metal", ringX(r * 1.6, r * 0.12, -L * 0.85, seg), frame, fixed(HEX.vessel), key);
+  sink.add("metal", box(Math.max(r * 0.3, 0.02), 3.2 * od, 3.2 * od, -L - Math.max(r * 0.15, 0.01), 0, 0), frame, fixed(HEX.vessel), key);
+}
+
+export const SUPPORT_POST_HEX = HEX.post;
+
+/**
+ * Support symbol at `anchor`; local +X follows the pipe's horizontal heading, +Z is up.
+ * `colorHex` is the support kind colour. Returns the symbol's height below and above the axis.
+ */
+export function buildSupport(
+  sink: PartSink,
+  kind: Exclude<SupportKind["kind"], "free">,
+  anchor: THREE.Vector3,
+  tangent: THREE.Vector3,
+  r: number,
+  groundZ: number,
+  maxPost: number,
+  colorHex: number,
+  key: string,
+): void {
+  const horiz = new THREE.Vector3(tangent.x, tangent.y, 0);
+  const frame = horiz.lengthSq() > 1e-5 ? makeFrame(anchor, horiz) : makeFrame(anchor, new THREE.Vector3(1, 0, 0));
+  const sym = fixed(colorHex);
+  const post = fixed(HEX.post);
+  const plateC = fixed(HEX.supportPlate);
+  const add = (geo: THREE.BufferGeometry, color: PartColor = sym) => sink.add("support", geo, frame, color, key);
+  const arrow = (tip: THREE.Vector3, dir: THREE.Vector3, len = r * 1.4) => {
+    const d = dir.clone().normalize();
+    const g = new THREE.ConeGeometry(len * 0.38, len, 14);
+    g.translate(0, -len / 2, 0); // tip at origin
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d));
+    g.translate(tip.x, tip.y, tip.z);
+    add(g);
+  };
+  const stanchion = (top: number) => {
+    const above = anchor.z - groundZ + top;
+    const postH = THREE.MathUtils.clamp(above, r * 2.0, maxPost);
+    add(cylZ(r * 0.32, r * 0.36, top - postH, top, 12), post);
+    add(box(r * 2.4, r * 2.4, r * 0.25, 0, 0, top - postH + r * 0.125), plateC);
+  };
+  const coil = (axis: "x" | "y" | "z", at: THREE.Vector3, radius: number, turns: number, pitch: number) => {
+    for (let i = 0; i < turns; i++) {
+      const g = new THREE.TorusGeometry(radius, radius * 0.13, 8, 18);
+      const off = (i - (turns - 1) / 2) * pitch;
+      if (axis === "x") g.rotateY(Math.PI / 2);
+      if (axis === "y") g.rotateX(Math.PI / 2);
+      g.translate(at.x + (axis === "x" ? off : 0), at.y + (axis === "y" ? off : 0), at.z + (axis === "z" ? off : 0));
+      add(g);
+    }
+  };
+
+  if (kind === "anchor") {
+    add(box(r * 1.9, r * 2.4, r * 2.4));
+    for (const sy of [-1, 1]) add(box(r * 0.3, r * 0.3, r * 1.4, 0, sy * r * 1.05, -r * 1.6));
+    add(box(r * 3.2, r * 3.2, r * 0.3, 0, 0, -r * 2.35), plateC);
+    // Hatch on the plate.
+    for (const a of [Math.PI / 4, -Math.PI / 4]) {
+      const bar = box(r * 4.2, r * 0.16, r * 0.12, 0, 0, -r * 2.15);
+      bar.rotateZ(a);
+      bar.translate(0, 0, 0);
+      add(bar);
+    }
+  } else if (kind === "rest") {
+    add(box(r * 2.0, r * 1.5, r * 0.4, 0, 0, -r * 1.2));
+    stanchion(-r * 1.4);
+    arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
+  } else if (kind === "guide") {
+    add(box(r * 2.0, r * 3.2, r * 0.4, 0, 0, -r * 1.2));
+    for (const sy of [-1, 1]) {
+      add(box(r * 1.6, r * 0.3, r * 2.0, 0, sy * r * 1.45, -r * 0.2));
+      arrow(new THREE.Vector3(0, sy * r * 1.7, r * 1.4), new THREE.Vector3(0, -sy, 0), r * 1.1);
+    }
+    stanchion(-r * 1.4);
+  } else if (kind === "lineStop") {
+    add(cylX(r * 1.25, r * 1.25, -r * 0.4, r * 0.4, 20));
+    for (const sx of [-1, 1]) {
+      add(box(r * 0.36, r * 2.3, r * 1.2, sx * r * 0.85, 0, -r * 1.0));
+      arrow(new THREE.Vector3(sx * r * 1.1, 0, r * 1.6), new THREE.Vector3(-sx, 0, 0), r * 1.1);
+    }
+    stanchion(-r * 1.6);
+  } else if (kind === "spring") {
+    add(cylX(r * 1.18, r * 1.18, -r * 0.35, r * 0.35, 20));
+    add(cylZ(r * 0.13, r * 0.13, r * 1.1, r * 3.4, 10), post);
+    const canZ = r * 3.4;
+    const canH = r * 2.4;
+    add(cylZ(r * 0.85, r * 0.85, canZ, canZ + canH, 18));
+    // Load scale slot on the can.
+    add(box(r * 0.22, r * 0.08, canH * 0.7, 0, -r * 0.86, canZ + canH / 2), plateC);
+    add(box(r * 2.8, r * 1.3, r * 0.26, 0, 0, canZ + canH + r * 0.13), plateC);
+  } else {
+    add(box(r * 1.8, r * 1.8, r * 0.4, 0, 0, -r * 1.2));
+    coil("z", new THREE.Vector3(0, 0, -r * 2.25), r * 0.5, 4, r * 0.36);
+    coil("x", new THREE.Vector3(-r * 1.9, 0, -r * 1.2), r * 0.4, 3, r * 0.32);
+    coil("y", new THREE.Vector3(0, -r * 1.9, -r * 1.2), r * 0.4, 3, r * 0.32);
+    add(box(r * 2.6, r * 2.6, r * 0.25, 0, 0, -r * 3.2), plateC);
+  }
+}

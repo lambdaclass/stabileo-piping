@@ -48,6 +48,7 @@ import {
   stressRatioColor,
   type CameraPreset,
   type ViewColorMode,
+  type ViewerDisplayOptions,
 } from "./viewer3d.ts";
 
 const DOCK_TABS = ["line", "supports", "cases", "results", "issues", "tool"] as const;
@@ -323,6 +324,10 @@ class PipingWorkbenchApp {
     this.viewer = new PipingViewer3D(stageEl, gizmoCanvas, tooltipEl, {
       onSelect: (target) => this.handleSelect(target, true),
     });
+    // Dev-only handle for browser automation (screenshots, FPS); Vite strips it from builds.
+    if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
+      (window as unknown as { __pipingViewer?: PipingViewer3D }).__pipingViewer = this.viewer;
+    }
 
     populateSelects(["add-dn", "rt-dn"], STANDARD_DNS, 150);
     populateSelects(["add-schedule", "rt-sched"], STANDARD_SCHEDULES, "40");
@@ -331,6 +336,8 @@ class PipingWorkbenchApp {
     this.bindEvents();
     this.setSolveState("loading");
     this.viewer.setShowLabels(this.showLabels);
+    this.applyViewerUnits();
+    this.syncDisplayControls();
     void this.bootstrap();
   }
 
@@ -383,14 +390,35 @@ class PipingWorkbenchApp {
       });
     });
 
-    // Labels toggle
-    byId<HTMLButtonElement>("btn-toggle-labels").addEventListener("click", (e) => {
+    // Node-number toggle (mirrors the "Node numbers" entry of the display menu)
+    byId<HTMLButtonElement>("btn-toggle-labels").addEventListener("click", () => {
       this.showLabels = !this.showLabels;
-      const btn = e.currentTarget as HTMLButtonElement;
-      btn.classList.toggle("active", this.showLabels);
-      btn.setAttribute("aria-pressed", String(this.showLabels));
       this.viewer.setShowLabels(this.showLabels);
+      this.syncDisplayControls();
     });
+
+    // Solid / single-line rendering and the display menu
+    document.querySelectorAll<HTMLButtonElement>("[data-render-style]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const style = btn.dataset.renderStyle === "centerline" ? "centerline" : "solid";
+        this.viewer.setDisplayOptions({ style });
+        this.syncDisplayControls();
+      });
+    });
+    document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
+      input.addEventListener("change", () => {
+        const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
+        if (!key || key === "style") return;
+        this.viewer.setDisplayOptions({ [key]: input.checked });
+        if (key === "nodeNumbers") this.showLabels = input.checked;
+        this.syncDisplayControls();
+      });
+    });
+    document.addEventListener("click", (e) => {
+      const menu = byId<HTMLDetailsElement>("display-menu");
+      if (menu.open && e.target instanceof Node && !menu.contains(e.target)) menu.open = false;
+    });
+    byId<HTMLButtonElement>("btn-zoom-selection").addEventListener("click", () => this.viewer.zoomToSelection());
 
     this.bindLoadCaseControls();
 
@@ -590,6 +618,14 @@ class PipingWorkbenchApp {
         !(e.target instanceof HTMLSelectElement)
       ) {
         this.viewer.resetView();
+      } else if (
+        (e.key === "f" || e.key === "F") &&
+        !e.metaKey && !e.ctrlKey && !e.altKey &&
+        !(e.target instanceof HTMLInputElement) &&
+        !(e.target instanceof HTMLTextAreaElement) &&
+        !(e.target instanceof HTMLSelectElement)
+      ) {
+        this.viewer.zoomToSelection();
       }
     });
 
@@ -1256,7 +1292,10 @@ class PipingWorkbenchApp {
       runButton.disabled = true;
       results.textContent = "Running solver…";
       try {
-        const data = await engine.runNetworkCommand(network, readRequest());
+        const request = readRequest();
+        // Declared vessel nozzles have no place in the model; the viewer draws them while this model is open.
+        if (request.command === "checkVesselNozzles") this.viewer.setVesselNozzles(request.nozzles);
+        const data = await engine.runNetworkCommand(network, request);
         if (results.parentElement !== out) return;
         this.recordOccasional(command, data);
         const { download, updatedNetwork } = renderCommandResult(command, data, results);
@@ -1678,7 +1717,9 @@ class PipingWorkbenchApp {
     this.syncOperatingInputs();
 
     this.viewer.setSelection(this.selection);
+    if (!preserveCamera) this.viewer.setVesselNozzles([]);
     this.viewer.setBundle(bundle, preserveCamera);
+    byId<HTMLButtonElement>("btn-zoom-selection").disabled = !this.selection;
 
     this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
     this.renderCertificates();
@@ -1905,6 +1946,7 @@ class PipingWorkbenchApp {
         // Display preference only.
       }
       this.renderUnitsStatus();
+      this.applyViewerUnits();
       this.renderCaseTables();
       this.renderReports();
     });
@@ -2842,9 +2884,36 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("report-preview").innerHTML = renderMarkdownLite(md);
   }
 
+  /** Lengths and diameters in the 3D callouts and selection card follow the unit system. */
+  private applyViewerUnits(): void {
+    const u = this.units;
+    this.viewer.setFormatters(
+      (m) => `${u.fmt("length", m)} ${u.label("length")}`,
+      (m) => u.fmt("diameter", m),
+      u.label("diameter"),
+    );
+  }
+
+  private syncDisplayControls(): void {
+    const d = this.viewer.getDisplayOptions();
+    document.querySelectorAll<HTMLButtonElement>("[data-render-style]").forEach((btn) => {
+      const on = btn.dataset.renderStyle === d.style;
+      btn.classList.toggle("active", on);
+      btn.setAttribute("aria-pressed", String(on));
+    });
+    document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
+      const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
+      if (key && key !== "style") input.checked = d[key];
+    });
+    const labels = byId<HTMLButtonElement>("btn-toggle-labels");
+    labels.classList.toggle("active", d.nodeNumbers);
+    labels.setAttribute("aria-pressed", String(d.nodeNumbers));
+  }
+
   private handleSelect(target: SelectionTarget, reveal = false): void {
     this.selection = target;
     this.viewer.setSelection(target);
+    byId<HTMLButtonElement>("btn-zoom-selection").disabled = !target;
     byId<HTMLSelectElement>("quick-select").value = target ? `${target.kind}:${target.id}` : "";
     this.renderSelectedEditor(false);
     this.syncTableSelection();
