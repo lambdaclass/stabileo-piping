@@ -168,6 +168,7 @@ export interface PipingNetwork {
   nodes: PipingNode[];
   edges: PipingEdge[];
   obstacles: ObstacleBox[];
+  stressData?: Record<string, unknown>;
 }
 
 export interface CoupledConstraints {
@@ -889,8 +890,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const edgesRaw = Array.isArray(netRaw.edges) ? netRaw.edges : [];
   const obstaclesRaw = Array.isArray(netRaw.obstacles) ? netRaw.obstacles : [];
   const condsRaw = Array.isArray(netRaw.conditions) ? netRaw.conditions : [];
+  const stressData = asRec(netRaw.stressData);
 
   const network: PipingNetwork = {
+    ...(Object.keys(stressData).length ? { stressData } : {}),
     version: pickNum(netRaw, ["version"], 1),
     name: asStr(netRaw.name, "Piping Network"),
     installTemperatureC: pickNum(netRaw, ["installTemperatureC", "install_temperature_c"], 21),

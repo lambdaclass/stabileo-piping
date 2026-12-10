@@ -1526,6 +1526,7 @@ mod tests {
         let section = |k| piping_ir::StressSection {
             od_m: 0.1683,
             wall_m: 0.00711,
+            corrosion_allowance_m: None,
             fluid_density_kg_m3: 0.0,
             rigid_mass_kg: None,
             insulation_thickness_m: 0.0,
@@ -1830,6 +1831,7 @@ mod tests {
             piping_ir::StressSection {
                 od_m: od,
                 wall_m: wall,
+                corrosion_allowance_m: None,
                 fluid_density_kg_m3: 0.0,
                 rigid_mass_kg: Some(0.0),
                 insulation_thickness_m: 0.0,

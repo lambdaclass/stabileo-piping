@@ -8,6 +8,7 @@
 pub mod bom;
 pub mod caesar_xml;
 pub mod cii;
+pub mod cii_export;
 pub mod isometric;
 pub mod pcf;
 pub mod pcf_export;
@@ -15,6 +16,7 @@ pub mod pcf_export;
 pub use bom::{generate_bom, render_bom_csv, render_bom_markdown, BomReport};
 pub use caesar_xml::{import_caesar_input_xml, parse_caesar_output_xml};
 pub use cii::import_cii;
+pub use cii_export::{export_cii, CiiExport, CiiExportOptions};
 pub use isometric::{render_isometric_svg, IsometricSheetOptions};
 pub use pcf::import_pcf;
 pub use pcf_export::export_pcf;

@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 43);
+        assert_eq!(tools.len(), 44);
 
         let names: Vec<&str> = tools
             .iter()
@@ -188,6 +188,7 @@ mod tests {
             "routePipe3d",
             "solveThermal",
             "exportPcf",
+            "exportCii",
             "renderIsometricSvg",
             "generateBom",
             "routeManifold3d",
@@ -205,8 +206,8 @@ mod tests {
             "checkVesselNozzles",
         ] {
             assert!(
-                names.contains(&expected),
-                "missing tool definition for {expected}"
+                names.iter().filter(|&&name| name == expected).count() == 1,
+                "expected exactly one tool definition for {expected}"
             );
         }
 
@@ -1343,6 +1344,7 @@ SUPPORT
         let tools = list_val["result"]["tools"].as_array().expect("tools array");
         let manifest = describe_tools();
         assert_eq!(tools.len(), manifest["tools"].as_array().unwrap().len());
+        assert_eq!(tools.iter().filter(|tool| tool["name"] == "exportCii").count(), 1);
         for tool in tools {
             let props = tool["inputSchema"]["properties"].as_object().unwrap();
             assert!(

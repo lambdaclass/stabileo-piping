@@ -1,9 +1,10 @@
 use dedaliano_engine::types::{Displacement3D, ElementForces3D};
 use piping_hydraulics::{analyze_surge, solve_hydraulics, HydraulicOptions, SurgeEvent, SurgeOptions};
 use piping_interop::{
-    export_pcf, generate_bom, import_cii, import_pcf, render_bom_csv, render_bom_markdown,
+    export_cii, export_pcf, generate_bom, import_cii, import_pcf, render_bom_csv, render_bom_markdown,
     render_isometric_svg, IsometricSheetOptions,
 };
+use piping_interop::CiiExportOptions;
 use piping_ir::{validate_network, EdgeId, NodeId, OperatingCondition, PipingNetwork, Vec3};
 use piping_optimize::{
     evaluate_coupled, optimize_diameters, optimize_supports, optimize_supports_exact, ExactSupportOptions, place_supports_for_spans,
@@ -281,6 +282,12 @@ pub enum Command {
     },
     /// Export a `PipingNetwork` to standard ISOGEN metric PCF text.
     ExportPcf { network: PipingNetwork },
+    /// Export a structural model to CAESAR II neutral text.
+    ExportCii {
+        network: PipingNetwork,
+        #[serde(default)]
+        options: CiiExportOptions,
+    },
     /// Render an ISO A3 annotated engineering isometric drawing in SVG with optional B31.3 stress colors.
     RenderIsometricSvg {
         network: PipingNetwork,
@@ -1770,6 +1777,30 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "exportCii",
+                "description": "Export a PipingNetwork to CAESAR II v14 neutral file text with structural model inputs and exchange warnings.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "exportCii" },
+                        "network": network_schema,
+                        "options": {
+                            "type": "object",
+                            "properties": {
+                                "corrosionAllowanceM": { "type": "number", "minimum": 0 },
+                                "materialIds": {
+                                    "type": "object",
+                                    "additionalProperties": { "type": "integer", "minimum": 1, "maximum": 699 }
+                                }
+                            },
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "renderIsometricSvg",
                 "description": "Render an annotated ISO A3 (1189x841 mm) engineering isometric drawing in SVG with 30-degree projection, collision-avoiding labels, dimensions, elevations, support symbols, North arrow, title block, and optional ASME B31.3 6-band stress ratio color coding.",
                 "inputSchema": {
@@ -2777,6 +2808,7 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 details: None,
             },
         },
+        Command::ExportCii { network, options } => from_result(export_cii(&network, &options)),
         Command::RenderIsometricSvg {
             network,
             mut options,

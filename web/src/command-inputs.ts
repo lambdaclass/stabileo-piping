@@ -90,6 +90,7 @@ export function commandInputs(
   switch (command) {
     case "generateBom":
     case "exportPcf":
+    case "exportCii":
     case "auditStress":
       return () => ({ command });
     case "renderIsometricSvg": {

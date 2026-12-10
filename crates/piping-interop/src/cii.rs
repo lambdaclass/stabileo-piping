@@ -12,6 +12,7 @@ use piping_ir::{
     OperatingCondition, PipingEdge, PipingNetwork, PipingNode, StressBendArc, StressEdgeCase,
     StressModelData, StressSection, SupportKind, Vec3,
 };
+use piping_ir::model::CiiBendGeometry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -187,9 +188,7 @@ pub struct CiiBend {
     pub bend_type: f64,
     #[serde(default)]
     pub auxiliary_parameters: bool,
-    /// Flexibility factor k entered on the bend (CAESAR II's KFACTOR). Read from the XML
-    /// export, which names it; the neutral file's field order for it is not confirmed, so
-    /// there it stays among the auxiliary parameters.
+    /// Flexibility factor k entered on the bend (CAESAR II's KFACTOR).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flexibility_factor: Option<f64>,
     pub nodes: Vec<CiiBendNode>,
@@ -731,11 +730,14 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
                 nodes.push(CiiBendNode { angle, node });
             }
         }
+        let read_k = version.is_some_and(|v| v >= 14.0);
         bends.push(CiiBend {
             radius: v.first().copied().unwrap_or(0.0),
             bend_type: v.get(1).copied().unwrap_or(0.0),
-            auxiliary_parameters: v.iter().skip(8).any(|&v| v != 0.0 && v != 1.0),
-            flexibility_factor: None,
+            auxiliary_parameters: v.iter().enumerate().skip(8)
+                .any(|(i, &v)| !(read_k && i == 11) && v != 0.0 && v != 1.0),
+            flexibility_factor: read_k.then(|| v.get(11).copied()).flatten()
+                .filter(|&k| k > 0.0),
             nodes,
         });
         i += bend_lines_per_block;
@@ -1513,23 +1515,19 @@ fn expand_bend(
     station_ids: &mut HashMap<usize, NodeId>,
     allocate: &mut impl FnMut() -> NodeId,
     warnings: &mut Vec<ImportWarning>,
-) -> bool {
+) -> Option<CiiBendGeometry> {
     let before = segments[incoming].clone();
     let corner = before.to;
     let mut adjacent = segments
         .iter()
         .enumerate()
         .filter(|(i, s)| *i != incoming && s.from != s.to && (s.from == corner || s.to == corner));
-    let Some((next, after)) = adjacent.next() else {
-        return false;
-    };
+    let (next, after) = adjacent.next()?;
     if adjacent.next().is_some() || before.rigid_mass_kg.is_some() || after.rigid_mass_kg.is_some()
     {
-        return false;
+        return None;
     }
-    let Some(radius) = before.bend_radius_m else {
-        return false;
-    };
+    let radius = before.bend_radius_m?;
     let forward = after.from == corner;
     let out_delta = if forward {
         after.delta
@@ -1549,12 +1547,12 @@ fn expand_bend(
         && angle < std::f64::consts::PI - 1e-3
         && tangent <= len_in.min(len_out) + tangent_tol_m)
     {
-        return false;
+        return None;
     }
     let starts_at_from = len_in - tangent <= tangent_tol_m;
     let ends_at_next = len_out - tangent <= tangent_tol_m;
     if !attachment && !starts_at_from && !ends_at_next {
-        return false;
+        return None;
     }
     let next_node = if forward { after.to } else { after.from };
 
@@ -1624,6 +1622,7 @@ fn expand_bend(
     }
 
     let mut stations = vec![(0.0, near), (angle, corner)];
+    let mut explicit_stations = BTreeMap::new();
     for station in &bend.nodes {
         // This sentinel accompanies the automatically generated first station.
         // Its angle is inferred from the default midpoint used by CAESAR.
@@ -1662,6 +1661,7 @@ fn expand_bend(
             id
         };
         station_ids.insert(station.node, id);
+        explicit_stations.insert(id, a.to_degrees());
     }
     for k in 1..8 {
         let a = angle * k as f64 / 8.0;
@@ -1672,6 +1672,7 @@ fn expand_bend(
         }
     }
     stations.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let first_chord = segments.len() + 1;
     for pair in stations.windows(2) {
         let from = pair[0].1;
         let to = pair[1].1;
@@ -1693,7 +1694,12 @@ fn expand_bend(
         format!("Modeled physical bend stations at node {corner}"),
         None,
     ));
-    true
+    Some(CiiBendGeometry {
+        chords: (first_chord..=segments.len()).collect(),
+        vertex_offset_m: sub3(vertex, far_position),
+        absorbed_tangents: [starts_at_from, ends_at_next],
+        stations: explicit_stations,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -2302,7 +2308,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             insulation_thickness_m: ins_thk,
             insulation_density_kg_m3: ins_rho,
             bend_radius_m,
-            bend_flanged_ends: raw.bends.get(e.aux.bend.wrapping_sub(1)).map_or(0, |bend| {
+            bend_flanged_ends: raw.bends.get(e.aux.bend.wrapping_sub(1)).filter(|bend| bend.radius > 0.0).map_or(0, |bend| {
                 match bend.bend_type {
                     0.0 => 0,
                     1.0 => 1,
@@ -2317,6 +2323,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             bend_flexibility_factor: raw
                 .bends
                 .get(e.aux.bend.wrapping_sub(1))
+                .filter(|bend| bend.radius > 0.0)
                 .and_then(|bend| bend.flexibility_factor),
             bend_arc: None,
             rigid_mass_kg,
@@ -2487,7 +2494,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         }
         let half = norm3(segments[idx].delta) * 0.5;
         let prev_len = segments.len();
-        split_segment(
+        let midpoint = split_segment(
             idx,
             half,
             &mut segments,
@@ -2496,6 +2503,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             &mut alloc_node_id,
         );
         if segments.len() > prev_len {
+            stress_data.cii_reducer_midpoints.push(midpoint);
             extra_splits += 1;
             reducer_count += 1;
             segments[idx + 1].dn = far_dn;
@@ -2554,7 +2562,9 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             &mut alloc_node_id,
             &mut warnings,
         );
-        if !placed && attachment {
+        if let Some(bend) = placed {
+            stress_data.cii_bends.push(bend);
+        } else if attachment {
             warnings.push(ImportWarning::new("ciiBendNode",
                 format!("Bend at node {corner_node} has an ambiguous or short tangent; using the virtual corner where possible"),
                 None));
@@ -3336,6 +3346,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             StressSection {
                 od_m: s.od_m,
                 wall_m: s.wall_m,
+                corrosion_allowance_m: (e.corrosion > 0.0).then(|| length_m(e.corrosion)),
                 fluid_density_kg_m3: density_kg_m3(e.fluid_density, U_FLUID_DENSITY).max(0.0),
                 rigid_mass_kg: s.rigid_mass_kg,
                 insulation_thickness_m: s.insulation_thickness_m,

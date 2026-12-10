@@ -532,6 +532,12 @@ pub struct StressModelData {
     /// Pipe joints at nodes, whose SIF applies to the pipe ends meeting there.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub joints: BTreeMap<NodeId, PipeJoint>,
+    /// Midpoints introduced when importing neutral-file reducer elements.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cii_reducer_midpoints: Vec<NodeId>,
+    /// Information needed to write physical bend chords as CAESAR II virtual corners.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub cii_bends: Vec<CiiBendGeometry>,
 }
 
 impl StressModelData {
@@ -543,7 +549,24 @@ impl StressModelData {
             && self.fixed_dofs.is_empty()
             && self.one_way_dofs.is_empty()
             && self.joints.is_empty()
+            && self.cii_reducer_midpoints.is_empty()
+            && self.cii_bends.is_empty()
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct CiiBendGeometry {
+    /// Chords in order from the near to the far tangent.
+    pub chords: Vec<EdgeId>,
+    /// Offset from the far tangent to the virtual corner.
+    pub vertex_offset_m: Vec3,
+    /// Whether the two tangent elements were absorbed during import.
+    #[serde(default)]
+    pub absorbed_tangents: [bool; 2],
+    /// Explicit station node numbers and angles (degrees).
+    #[serde(deserialize_with = "deserialize_id_map")]
+    pub stations: BTreeMap<NodeId, f64>,
 }
 
 /// As-entered pipe dimensions and content density. A rigid mass takes the place of
@@ -555,6 +578,9 @@ pub struct StressSection {
     pub od_m: f64,
     /// As-entered wall thickness (m).
     pub wall_m: f64,
+    /// As-entered corrosion allowance for neutral-file exchange.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub corrosion_allowance_m: Option<f64>,
     /// Density of the contents of this edge (kg/m³), including zero for empty pipe.
     pub fluid_density_kg_m3: f64,
     /// Entered rigid component mass (kg), replacing the pipe metal weight.

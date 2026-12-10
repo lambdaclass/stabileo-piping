@@ -243,7 +243,7 @@ export interface VesselNozzleInput {
 }
 
 export type CommandRequest =
-  | { command: "generateBom" | "exportPcf" | "auditStress" }
+  | { command: "generateBom" | "exportPcf" | "exportCii" | "auditStress" }
   | { command: "renderIsometricSvg"; includeStressRatios: boolean }
   | { command: "solveModal"; options: { numModes: number } }
   | { command: "solveWindAsce7"; spec: { speedMS: number; exposure: string; direction: string } }

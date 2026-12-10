@@ -442,6 +442,27 @@ pub fn export_pcf_json(network_json: &str) -> String {
     }
 }
 
+/// Export a network to CAESAR II neutral text, with optional export options.
+#[wasm_bindgen]
+pub fn export_cii_json(network_json: &str, options_json: &str) -> String {
+    let network = match serde_json::from_str(network_json) {
+        Ok(network) => network,
+        Err(err) => return err_response(format!("Invalid network JSON: {err}"), None),
+    };
+    let options = if options_json.trim().is_empty() {
+        Default::default()
+    } else {
+        match serde_json::from_str(options_json) {
+            Ok(options) => options,
+            Err(err) => return err_response(format!("Invalid CII export options JSON: {err}"), None),
+        }
+    };
+    match piping_interop::export_cii(&network, &options) {
+        Ok(export) => ok_response(json!(export)),
+        Err(msg) => err_response(msg, None),
+    }
+}
+
 /// Render an annotated ISO A3 isometric engineering drawing SVG for a `PipingNetwork`.
 #[wasm_bindgen]
 pub fn render_isometric_svg_json(network_json: &str, options_json: &str) -> String {
@@ -822,7 +843,7 @@ SUPPORT
     }
 
     #[test]
-    fn wasm_exports_thermal_pcf_isometric_bom_modal_and_manifold() {
+    fn wasm_exports_thermal_pcf_cii_isometric_bom_modal_and_manifold() {
         let net = piping_api::pump_to_vessel_example();
         let net_json = serde_json::to_string(&net).unwrap();
 
@@ -831,6 +852,11 @@ SUPPORT
 
         let pcf = parse_ok(&export_pcf_json(&net_json));
         assert!(pcf["pcf"].as_str().unwrap().contains("UNITS-BORE MM"));
+
+        let cii = parse_ok(&export_cii_json(&net_json, r#"{"corrosionAllowanceM":0.001}"#));
+        let raw = piping_interop::cii::parse_cii_raw(cii["cii"].as_str().unwrap());
+        assert_eq!(raw.version, Some(14.0));
+        assert_eq!(raw.elements[0].corrosion, 1.0);
 
         let iso = parse_ok(&render_isometric_svg_json(&net_json, "{}"));
         assert!(iso["svg"].as_str().unwrap().contains("viewBox=\"0 0 1189 841\""));

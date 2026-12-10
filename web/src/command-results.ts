@@ -4,6 +4,7 @@ export const COMMAND_TITLES: Record<NetworkCommand, string> = {
   renderIsometricSvg: "Isometric SVG",
   generateBom: "Bill of Materials",
   exportPcf: "Export PCF",
+  exportCii: "Export CAESAR II (.cii)",
   solveModal: "Modal Analysis",
   solveResponseSpectrum: "Response Spectrum",
   solveSeismicAsce7: "ASCE 7 Seismic",
@@ -926,6 +927,10 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
     case "exportPcf":
       labeledValues(out, [["Lines", cell(field(data, "lineCount"), 0)], ["Size (bytes)", cell(field(data, "byteLength"), 0)]]);
       return { download: { label: "Download PCF", extension: "pcf", mime: "text/plain;charset=utf-8", text: contentText(payload, "pcf") } };
+    case "exportCii":
+      labeledValues(out, [["Lines", cell(field(data, "lineCount"), 0)], ["Size (bytes)", cell(field(data, "byteLength"), 0)]]);
+      renderWarnings(out, data.warnings);
+      return { download: { label: "Download CII", extension: "cii", mime: "text/plain;charset=us-ascii", text: contentText(payload, "cii") } };
     case "solveModal":
       renderModalAnalysis(out, data);
       break;
