@@ -9,8 +9,8 @@ This project (stabileo-piping-v2) is licensed under the GNU Affero General
 Public License, Version 3 only (SPDX-License-Identifier: AGPL-3.0-only),
 matching its upstream structural FEM solver dependency `dedaliano-engine`.
 
-    stabileo-piping-v2 — Coupled hydraulic + structural piping solver,
-    formal Lean 4 verification layer, and lightweight isometric viewer.
+    stabileo-piping-v2 — Pipe stress and process hydraulics on the
+    Stabileo engine, with a browser workbench.
 
     This program is free software: you can redistribute it and/or modify
     it under the terms of the GNU Affero General Public License as published by
