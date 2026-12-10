@@ -1007,7 +1007,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     let output_text = read(&model.output)?;
     let out = parse_caesar_output_xml(&output_text)?;
     // `CAESAR_XML_INFER_REDUCERS` takes B16.9 Table 11 matches as reducers (off by default, as
-    // in the importer): it closes BM4's reducers and opens a gap in BM1, whose modeller left a
+    // in the importer): it closes Model D's reducers and opens a gap in Model A, whose modeller left a
     // reducer-length run as plain pipe.
     let options = CaesarXmlOptions {
         infer_b169_reducers: std::env::var_os("CAESAR_XML_INFER_REDUCERS").is_some(),
