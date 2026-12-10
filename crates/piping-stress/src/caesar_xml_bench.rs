@@ -210,9 +210,10 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         .nodes
         .iter()
         .any(|n| matches!(n.support, piping_ir::SupportKind::Spring { .. }));
-    type TermsKey = (Option<usize>, Option<usize>, Vec<usize>, Vec<usize>, bool);
+    type TermsKey = (Option<usize>, Option<usize>, Vec<usize>, Vec<usize>, bool, bool);
     let mut by_terms: BTreeMap<TermsKey, String> = BTreeMap::new();
-    let mut sustained: Vec<(u32, Option<usize>)> = Vec::new();
+    let mut sustained: Vec<(u32, Option<usize>, bool)> = Vec::new();
+    let vertical = vertical_axis_from_output(out);
     for case in &out.cases {
         let Some(number) = case.number else { continue };
         if parse_difference(&case.definition).is_some() {
@@ -224,6 +225,15 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                 .insert(number, format!("terms not modeled: {}", case.definition));
             continue;
         }
+        // Cases with the same terms can differ in CAESAR II's per-case friction multiplier;
+        // one solved without friction is a condition of its own (see `frictionless_case`).
+        let frictionless = vertical.is_some_and(|v| frictionless_case(case, net, v));
+        if frictionless {
+            plan.notes.push(format!(
+                "{}: no friction force at any loaded one-way vertical support with friction: solved with friction multiplier 0",
+                case.label
+            ));
+        }
         // Without `H` CAESAR II solves its spring hangers with their stiffness only, no
         // preset (CAESAR II Applications Guide 15.1, tutorial A: `H` is "the sized hanger
         // preload"; BM3's `W+P1` case prints spring loads of under 0.1 kN against a 6.3 kN
@@ -234,7 +244,7 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
             && terms.forces.is_empty()
             && terms.displacements.is_empty()
         {
-            sustained.push((number, terms.pressure));
+            sustained.push((number, terms.pressure, frictionless));
             continue;
         }
         let key = (
@@ -243,6 +253,7 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
             terms.forces.clone(),
             terms.displacements.clone(),
             without_preset,
+            frictionless,
         );
         let id = by_terms
             .entry(key)
@@ -251,6 +262,7 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                 let slot_case = |slot: usize| imported.get(&format!("OPE{slot}"));
                 let mut stress_case = StressCase {
                     without_hanger_preset: without_preset,
+                    friction_multiplier: frictionless.then_some(0.0),
                     ..StressCase::default()
                 };
                 let edge_ids: BTreeSet<_> = imported
@@ -333,13 +345,15 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
             cycles: CAESAR_DEFAULT_CYCLES,
         });
     }
-    for (number, pressure) in sustained {
+    for (number, pressure, frictionless) in sustained {
         let owner = plan
             .conditions
             .iter()
             .find(|c| {
+                let case = plan.cases.get(&c.id);
                 pressure_of(&c.id) == pressure
-                    && !plan.cases.get(&c.id).is_some_and(|k| k.without_hanger_preset)
+                    && !case.is_some_and(|k| k.without_hanger_preset)
+                    && case.is_some_and(|k| k.friction_multiplier == Some(0.0)) == frictionless
             })
             .map(|c| c.id.clone());
         match owner {
@@ -370,6 +384,44 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         }
     }
     plan
+}
+
+/// Whether CAESAR II solved `case` without friction (its per-load-case "Friction Mult." of 0;
+/// the case options are not in the XML export). At a node whose only support is a one-way
+/// vertical one with friction in our model (a `Rest`), the horizontal load CAESAR II reports
+/// is the friction force: a case where such supports carry weight and none of them carries
+/// any horizontal load was solved frictionless. A case with friction where no support tends
+/// to slide reads the same, and then the two solutions coincide.
+fn frictionless_case(case: &CaesarCase, net: &PipingNetwork, vertical: usize) -> bool {
+    let label = format!("Rigid +{}", ["X", "Y", "Z"][vertical]);
+    let mut rows: BTreeMap<usize, Vec<&piping_interop::caesar_xml::CaesarRestraintLoad>> =
+        BTreeMap::new();
+    for r in &case.restraints {
+        rows.entry(r.node).or_default().push(r);
+    }
+    let mut loaded = 0;
+    for (node, rows) in rows {
+        let [row] = rows.as_slice() else { continue };
+        let with_friction = net.nodes.iter().any(|n| {
+            n.id == node && matches!(n.support, piping_ir::SupportKind::Rest { friction } if friction > 0.0)
+        });
+        if row.restraint_type != label || !with_friction {
+            continue;
+        }
+        let fv = row.force_n[vertical].abs();
+        if fv < 1.0 {
+            continue;
+        }
+        let fh = (0..3)
+            .filter(|&i| i != vertical)
+            .map(|i| row.force_n[i].abs())
+            .fold(0.0, f64::max);
+        if fh > 1e-6 * fv {
+            return false;
+        }
+        loaded += 1;
+    }
+    loaded > 0
 }
 
 // ---------------------------------------------------------------------------
@@ -794,6 +846,71 @@ struct Stations {
     unreported_near: HashMap<usize, NearTangent>,
 }
 
+/// How much CAESAR II's straight pipe stretches in its cases of weight and pressure alone
+/// (sustained, or operating without `T`), in units of the
+/// closed-cylinder pressure strain `(1 − 2ν)·P·d²/((D² − d²)·E)`
+/// ([`crate::compiler::bourdon_axial_strain`]): the median over pressurized straight elements
+/// (no bend, rigid, reducer or expansion joint) of their axial elongation over length. About
+/// 1 when CAESAR II ran with Bourdon pressure elongation, about 0 without (such a case has no
+/// thermal strain, and its axial forces stretch a pipe far less than its pressure). `None`
+/// without such a case.
+fn bourdon_stretch_ratio(raw: &CiiRaw, out: &CaesarOutput) -> Option<f64> {
+    let units = raw.units?;
+    let metre = 0.0254 / units[0];
+    let mut ratios = Vec::new();
+    for case in &out.cases {
+        if parse_difference(&case.definition).is_some() {
+            continue;
+        }
+        let terms = parse_terms(&case.definition);
+        let Some(slot) = terms.pressure else { continue };
+        if terms.temperature.is_some()
+            || !terms.displacements.is_empty()
+            || !terms.forces.is_empty()
+            || !terms.other.is_empty()
+        {
+            continue;
+        }
+        for e in &raw.elements {
+            let aux = &e.aux;
+            if aux.bend != 0 || aux.rigid != 0 || aux.reducer != 0 || aux.expansion_joint != 0 {
+                continue;
+            }
+            let (Some(a), Some(b)) = (case.displacements.get(&e.from), case.displacements.get(&e.to))
+            else {
+                continue;
+            };
+            let length = dot(e.delta, e.delta).sqrt() * metre;
+            let Some(along) = unit(e.delta) else { continue };
+            // English units (psi) for P and E; D and t in inches.
+            let pressure_psi = e.pressures[slot - 1] / units[8];
+            let modulus_psi = e.modulus / units[9];
+            let (od, wall) = (e.od / units[20], e.wall / units[21]);
+            if !(length > 10.0 * od * 0.0254 && pressure_psi > 0.0 && modulus_psi > 0.0) {
+                continue;
+            }
+            // The function takes Pa and MPa; only the ratio P/E matters.
+            let strain = crate::compiler::bourdon_axial_strain(
+                pressure_psi,
+                od,
+                wall,
+                modulus_psi * 1e-6,
+                e.poisson,
+            );
+            if strain <= 0.0 {
+                continue;
+            }
+            let stretch: [f64; 3] = std::array::from_fn(|i| b.translation_m[i] - a.translation_m[i]);
+            ratios.push(dot(stretch, along) / length / strain);
+        }
+    }
+    if ratios.is_empty() {
+        return None;
+    }
+    ratios.sort_by(f64::total_cmp);
+    Some(ratios[ratios.len() / 2])
+}
+
 fn vertical_axis_from_output(out: &CaesarOutput) -> Option<usize> {
     let case = out.cases.iter().find(|c| c.kind == "SUS")?;
     let mut sum = [0.0f64; 3];
@@ -854,6 +971,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     install_caesar_hangers(&mut raw, &out, &mut notes);
     let corrosion_mm: f64 = raw.elements.iter().map(|e| e.corrosion).fold(0.0, f64::max)
         * (0.0254 / raw.units.map_or(1.0, |u| u[0]));
+    let bourdon_from_output = bourdon_stretch_ratio(&raw, &out);
     let points = displacement_points(&raw);
     let unreported_near = bends_without_near_station(&raw);
     let imported = import_cii_raw(raw)?;
@@ -896,6 +1014,14 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     } else {
         crate::AllowableRangeEquation::Eq1a
     };
+    // CAESAR II's Bourdon setting is not in the XML export; its sustained cases show it.
+    if let Some(ratio) = bourdon_from_output {
+        opts.enable_bourdon = ratio > 0.5;
+        notes.push(format!(
+            "Bourdon pressure elongation {}: CAESAR II's straight runs stretch {ratio:.2} times the closed-cylinder pressure strain in its weight and pressure cases",
+            if opts.enable_bourdon { "on" } else { "off" }
+        ));
+    }
     let edition_2022 = output_text.contains("CODE=\"B31.3 -2022");
     opts.bend_k_90deg_note3 = edition_2022;
     opts.bend_sustained_index_is_sif = edition_2022;

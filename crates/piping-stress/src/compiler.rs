@@ -33,8 +33,11 @@ pub const RIGID_STIFFNESS_FACTOR: f64 = 100.0;
 /// Zero-length connector translational rigidity (kN/m) for B31J branch rotational springs.
 const FITTING_RIGID_TRANS_STIFFNESS: f64 = 1.0e12;
 
-/// Closed-end internal pressure (Bourdon) axial strain for a thin-walled cylinder:
-/// `eps_bourdon = (P_mpa * (OD - t)) / (4 * t * E_mpa) * (1 - 2 * nu)`.
+/// Closed-end internal pressure (Bourdon) axial strain of a pipe, from the elastic (Lamé)
+/// solution of a closed thick-walled cylinder: the axial stress `σ_z = P·d²/(D² − d²)` (end
+/// thrust over the metal area) and `σ_r + σ_θ = 2·σ_z` are the same through the wall, so
+/// `eps = (σ_z − ν(σ_r + σ_θ))/E = (1 − 2ν)·P·d²/((D² − d²)·E)` exactly, with `d = D − 2t`.
+/// The thin-wall form `P·(D − t)/(4t)` overstates `σ_z` by `(D − t)²/d²` (16 % at D/t = 15).
 pub fn bourdon_axial_strain(pressure_pa: f64, od_m: f64, wall_m: f64, e_mpa: f64, nu: f64) -> f64 {
     let p_mpa = pressure_pa.max(0.0) * 1.0e-6;
     if !(p_mpa > 0.0
@@ -49,7 +52,9 @@ pub fn bourdon_axial_strain(pressure_pa: f64, od_m: f64, wall_m: f64, e_mpa: f64
     {
         return 0.0;
     }
-    (p_mpa * (od_m - wall_m)) / (4.0 * wall_m * e_mpa) * (1.0 - 2.0 * nu)
+    let bore = od_m - 2.0 * wall_m;
+    let axial_mpa = p_mpa * bore * bore / (od_m * od_m - bore * bore);
+    axial_mpa / e_mpa * (1.0 - 2.0 * nu)
 }
 
 /// Metadata linking each generated FEA frame element back to its `PipingEdge`
@@ -791,13 +796,30 @@ pub(crate) fn compile_network(
             .mat
             .thermal_strain(net.install_temperature_c, re.temperature_c));
         if opts.enable_bourdon {
-            eps_total += bourdon_axial_strain(
+            let eps_pressure = bourdon_axial_strain(
                 re.pressure_pa,
                 re.dims.od_m,
                 re.dims.wall_m,
                 re.mat.e_ambient(),
                 re.mat.nu,
             );
+            eps_total += eps_pressure;
+            // The sustained state carries the same pressure, so it stretches the same way:
+            // pressure is a sustained load (ASME B31.3 §319.2.3(a)), not one of the
+            // displacement strains of §319.2.1(d) (thermal, reaction and imposed
+            // displacements), and its elongation must cancel out of the range OPE − SUS.
+            if eps_pressure.abs() > 1e-15 {
+                let (alpha_ref, dt_uniform) = thermal_alpha_dt(eps_pressure, 0.0);
+                sus_loads.push(SolverLoad3D::Thermal(SolverThermalLoad3D {
+                    element_id: elem_id,
+                    dt_uniform,
+                    dt_gradient_y: 0.0,
+                    dt_gradient_z: 0.0,
+                    alpha: Some(alpha_ref),
+                    depth_y: None,
+                    depth_z: None,
+                }));
+            }
         }
         if eps_total.abs() > 1e-15 {
             let (alpha_ref, dt_uniform) = thermal_alpha_dt(
@@ -1596,6 +1618,28 @@ pub(crate) fn compile_network(
             }
         })
         .collect();
+
+    // A condition solved with a friction multiplier (CAESAR II's per-case "Friction Mult.")
+    // scales every support's coefficient in all its states; 0 leaves the supports
+    // frictionless, as the friction envelope's companion solve does.
+    if let Some(scale) = stress_case.and_then(|c| c.friction_multiplier) {
+        if !(scale.is_finite() && scale >= 0.0) {
+            return Err(format!(
+                "Condition {}: friction multiplier {scale} must be finite and not negative",
+                cond.id
+            ));
+        }
+        for g in &mut gap_elements {
+            let mu = g.friction.or(g.friction_coefficient).map(|mu| mu * scale);
+            if mu.is_some_and(|mu| mu > 0.0) {
+                g.friction = None;
+                g.friction_coefficient = mu;
+            } else {
+                g.friction = None;
+                g.friction_coefficient = None;
+            }
+        }
+    }
 
     Ok(CompiledModel {
         sus_input,

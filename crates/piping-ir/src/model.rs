@@ -633,6 +633,11 @@ pub struct StressCase {
     /// The installed sustained state keeps the preset.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub without_hanger_preset: bool,
+    /// Multiplier on every support friction coefficient in this condition's states, as
+    /// CAESAR II's per-load-case "Friction Mult." (0 solves the condition frictionless, the
+    /// usual companion of a case with friction). None is 1: the coefficients as given.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub friction_multiplier: Option<f64>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

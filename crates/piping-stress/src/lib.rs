@@ -1297,14 +1297,79 @@ mod tests {
             mat.e_ambient(),
             mat.nu,
         );
-        let em = mat.modulus_mpa(ope_t);
-        let expected_delta_fx_kn = em * 1000.0 * dims.area_metal_m2 * eps_bourdon;
+        // The pressure elongation is in the sustained state too, so it is not part of the
+        // displacement range that ASME B31.3 §319.5.1 scales by Em/Ea ("R = range of reaction
+        // forces ... corresponding to the full displacement stress range and based on Ea"):
+        // the restrained elongation reacts with the ambient modulus.
+        let expected_delta_fx_kn = mat.e_ambient() * 1000.0 * dims.area_metal_m2 * eps_bourdon;
 
         assert!(expected_delta_fx_kn > 10.0);
         assert!(
             (delta_fx - expected_delta_fx_kn).abs() / expected_delta_fx_kn < 1e-6,
             "Bourdon axial reaction delta {delta_fx:.6} kN vs analytical {expected_delta_fx_kn:.6} kN"
         );
+    }
+
+    /// Bourdon strain is the exact closed-cylinder (Lamé) axial strain, not the thin-wall
+    /// approximation: at D/t = 15 the two differ by `(D − t)²/d²` ≈ 16 %.
+    #[test]
+    fn bourdon_strain_is_the_thick_wall_closed_cylinder_strain() {
+        let (p, od, t, e, nu) = (11.6e6, 0.273, 0.01826, 203_395.0, 0.292);
+        let (ro, ri) = (od / 2.0, od / 2.0 - t);
+        // Lamé: σ_z = P r_i²/(r_o² − r_i²); σ_r + σ_θ = 2 σ_z at every radius.
+        let sz = 11.6 * ri * ri / (ro * ro - ri * ri);
+        let lame = (sz - nu * 2.0 * sz) / e;
+        let eps = compiler::bourdon_axial_strain(p, od, t, e, nu);
+        assert!((eps - lame).abs() < 1e-12 * lame, "{eps} vs {lame}");
+        let thin = 11.6 * (od - t) / (4.0 * t * e) * (1.0 - 2.0 * nu);
+        assert!((eps / thin - (ri / (ro - t / 2.0)).powi(2)).abs() < 1e-9);
+    }
+
+    /// With Bourdon elongation on, the sustained state (same pressure) stretches too, so the
+    /// pressure elongation stays out of the range OPE − SUS: pressure is a sustained load
+    /// (ASME B31.3 §319.2.3(a)), not one of the displacement strains of §319.2.1(d).
+    #[test]
+    fn bourdon_elongation_is_in_the_sustained_state_and_out_of_the_range() {
+        let mat = MaterialSpec::a106_gr_b();
+        let dims = lookup_pipe(150, "40").expect("DN150 Sch 40");
+        let pressure_pa = 10_000_000.0;
+        let net = PipingNetwork {
+            version: 1,
+            name: "bourdon-cantilever".into(),
+            install_temperature_c: 21.0,
+            fluid: Fluid::water_20c(),
+            materials: a106_materials(),
+            conditions: vec![OperatingCondition {
+                id: "OPE1".into(),
+                name: "10 MPa / 200 C".into(),
+                temperature_c: 200.0,
+                pressure_pa,
+                cycles: 7_000,
+            }],
+            nodes: vec![
+                make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                make_node(2, [10.0, 0.0, 0.0], SupportKind::Free),
+            ],
+            edges: vec![pipe_edge(1, 1, 2, 150, None)],
+            stress_data: Default::default(),
+            obstacles: vec![],
+        };
+        let tip = |bourdon: bool| {
+            let opts = StressOptions { enable_bourdon: bourdon, ..StressOptions::default() };
+            let r = solve_stress(&net, &opts).expect("solve");
+            let d = r.displacements.iter().find(|d| d.node_id == 2 && d.bend_point.is_none()).unwrap();
+            (d.sus.translation_m[0], d.ope.translation_m[0])
+        };
+        let (sus_plain, ope_plain) = tip(false);
+        let (sus_b, ope_b) = tip(true);
+        let stretch = 10.0
+            * compiler::bourdon_axial_strain(pressure_pa, dims.od_m, dims.wall_m, mat.e_ambient(), mat.nu);
+        assert!(stretch > 1e-4, "{stretch}");
+        assert!(sus_plain.abs() < 1e-9);
+        assert!((sus_b - stretch).abs() < 1e-6 * stretch, "sustained tip {sus_b} vs {stretch}");
+        assert!((ope_b - ope_plain - stretch).abs() < 1e-6 * stretch);
+        let range = (ope_b - sus_b) - (ope_plain - sus_plain);
+        assert!(range.abs() < 1e-6 * stretch, "pressure elongation left in the range: {range}");
     }
 
     #[test]
@@ -1495,6 +1560,56 @@ mod tests {
         for (e, f) in res.edges.iter().zip(&free.edges) {
             assert!((e.sl_mpa - f.sl_mpa).abs() < 1e-3 * f.sl_mpa, "edge {}: S_L {} vs {}", e.edge_id, e.sl_mpa, f.sl_mpa);
         }
+    }
+
+    /// A condition's friction multiplier (CAESAR II's per-case "Friction Mult.") scales every
+    /// support coefficient in its states: 0 is the frictionless model, 2 doubles μ, and None
+    /// leaves the model as given.
+    #[test]
+    fn condition_friction_multiplier_scales_support_friction() {
+        let line = |mu: f64, multiplier: Option<f64>| {
+            let mut net = PipingNetwork {
+                version: 1,
+                name: "sliding-line".into(),
+                install_temperature_c: 21.0,
+                fluid: Fluid::water_20c(),
+                materials: a106_materials(),
+                conditions: vec![OperatingCondition {
+                    id: "OPE1".into(),
+                    name: "Hot 200C".into(),
+                    temperature_c: 200.0,
+                    pressure_pa: 0.0,
+                    cycles: 7_000,
+                }],
+                nodes: vec![
+                    make_node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                    make_node(2, [5.0, 0.0, 0.0], SupportKind::Rest { friction: mu }),
+                    make_node(3, [10.0, 0.0, 0.0], SupportKind::Rest { friction: mu }),
+                ],
+                edges: vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 2, 3, 150, None)],
+                stress_data: Default::default(),
+                obstacles: vec![],
+            };
+            if multiplier.is_some() {
+                net.stress_data.cases.insert(
+                    "OPE1".into(),
+                    piping_ir::StressCase { friction_multiplier: multiplier, ..Default::default() },
+                );
+            }
+            let r = solve_stress(&net, &StressOptions::default()).expect("solve");
+            let anchor = r.reactions.iter().find(|x| x.node_id == 1).unwrap().ope_force_kn[0];
+            let tip = r.displacements.iter().find(|d| d.node_id == 3 && d.bend_point.is_none()).unwrap();
+            (anchor, tip.ope.translation_m[0])
+        };
+        let close = |a: (f64, f64), b: (f64, f64)| {
+            (a.0 - b.0).abs() <= 1e-6 * (1.0 + b.0.abs()) && (a.1 - b.1).abs() <= 1e-9 + 1e-6 * b.1.abs()
+        };
+        let given = line(0.3, None);
+        let frictionless = line(0.0, None);
+        assert!(given.0.abs() > 0.1, "the rests drag the anchor: {given:?}");
+        assert!(close(line(0.3, Some(0.0)), frictionless), "{:?} vs {frictionless:?}", line(0.3, Some(0.0)));
+        assert!(close(line(0.3, Some(1.0)), given));
+        assert!(close(line(0.15, Some(2.0)), given), "{:?} vs {given:?}", line(0.15, Some(2.0)));
     }
 
     /// A flexibility factor entered on a bend's section replaces the B31J one: k = 1 makes the
