@@ -90,6 +90,14 @@ fn assert_sa(net: &PipingNetwork, f: f64, sc: f64, sh: f64) {
         assert!(e.sl_mpa < sh, "the test assumes S_L < S_h, got {}", e.sl_mpa);
         let lo = f * (base - e.sl_mpa) * (1.0 - 1e-9);
         let hi = f * base * (1.0 + 1e-9);
+        piping_vv::record_with(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} S_A vs f·1.25·(Sc + Sh), f = {f:.4}, MPa", e.edge_id),
+            f * base,
+            e.sa_mpa,
+            "within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9",
+            e.sa_mpa >= lo && e.sa_mpa <= hi,
+        );
         assert!(
             e.sa_mpa >= lo && e.sa_mpa <= hi,
             "edge {}: S_A {:.2} MPa not in [{lo:.2}, {hi:.2}] for f = {f:.4}, Sc = {sc}, Sh = {sh}",
@@ -162,6 +170,22 @@ fn occasional_check_uses_each_edge_temperature_and_pressure() {
     assert_eq!(sh, 95.1);
     for (o, s) in occ.edges.iter().zip(&sus.edges) {
         assert_eq!(o.edge_id, s.edge_id);
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} occasional allowable vs 1.33·S_h(400 °C), MPa", o.edge_id),
+            1.33 * sh,
+            o.allowable_mpa,
+            piping_vv::Tol::Abs(1e-9),
+            (o.allowable_mpa - 1.33 * sh).abs() < 1e-9,
+        );
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} occasional S_L vs sustained-check S_L, MPa", o.edge_id),
+            s.sl_mpa,
+            o.sl_mpa,
+            piping_vv::Tol::Rel(1e-9),
+            (o.sl_mpa - s.sl_mpa).abs() < 1e-9 * s.sl_mpa,
+        );
         assert!(
             (o.allowable_mpa - 1.33 * sh).abs() < 1e-9,
             "edge {}: occasional allowable {:.2} MPa, expected 1.33·S_h(400 °C) = {:.2}",

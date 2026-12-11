@@ -13,6 +13,19 @@ use piping_ir::{
     PipingNetwork, PipingNode, PumpCurve, SupportKind,
 };
 
+/// Records `computed` against `reference` with the absolute band `|computed − reference| < tol`
+/// that the assert next to each call checks.
+fn record_abs(quantity: &str, reference: f64, computed: f64, tol: f64) {
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        quantity,
+        reference,
+        computed,
+        piping_vv::Tol::Abs(tol),
+        (computed - reference).abs() < tol,
+    );
+}
+
 fn tight_options() -> HydraulicOptions {
     HydraulicOptions {
         max_iterations: 100,
@@ -162,10 +175,18 @@ fn todini_pilati_alperovits_shamir_two_loop_gravity_network() {
         *net_inflow.get_mut(&edge.to).unwrap() += q;
     }
     let total_demand = 1120.0 / 3600.0;
+    record_abs("2-loop reservoir supply vs total demand 1120 m³/h, m³/s", total_demand, -net_inflow[&1], 1e-12);
+    record_abs("2-loop P1 flow vs total demand 1120 m³/h, m³/s", total_demand, edge_res[&1].flow_m3_s, 1e-12);
     assert!((-net_inflow[&1] - total_demand).abs() < 1e-12);
     assert!((edge_res[&1].flow_m3_s - total_demand).abs() < 1e-12);
     for node in &net_base.nodes {
         if let HydraulicNodeKind::Junction { demand_m3_s } = node.hydraulic {
+            record_abs(
+                &format!("2-loop node {} net inflow vs demand, m³/s", node.id),
+                demand_m3_s,
+                net_inflow[&node.id],
+                1e-12,
+            );
             assert!(
                 (net_inflow[&node.id] - demand_m3_s).abs() < 1e-12,
                 "Mass imbalance at node {}: {} vs {}",
@@ -181,6 +202,9 @@ fn todini_pilati_alperovits_shamir_two_loop_gravity_network() {
     let loop1_sum = hf(2) + hf(7) - hf(4) - hf(3);
     let loop2_sum = hf(4) + hf(8) - hf(6) - hf(5);
     let outer_sum = hf(2) + hf(7) + hf(8) - hf(6) - hf(5) - hf(3);
+    record_abs("2-loop Loop 1 head-loss sum vs 0 (Kirchhoff), m", 0.0, loop1_sum, 1e-12);
+    record_abs("2-loop Loop 2 head-loss sum vs 0 (Kirchhoff), m", 0.0, loop2_sum, 1e-12);
+    record_abs("2-loop outer loop head-loss sum vs 0 (Kirchhoff), m", 0.0, outer_sum, 1e-12);
     assert!(loop1_sum.abs() < 1e-12, "Loop 1 Kirchhoff residual: {loop1_sum:.3e} m");
     assert!(loop2_sum.abs() < 1e-12, "Loop 2 Kirchhoff residual: {loop2_sum:.3e} m");
     assert!(outer_sum.abs() < 1e-12, "Outer loop Kirchhoff residual: {outer_sum:.3e} m");
@@ -209,10 +233,14 @@ fn todini_pilati_alperovits_shamir_two_loop_gravity_network() {
             minor_loss_k,
             &net_base.fluid,
         );
+        let dh = head_of[&edge.from] - head_of[&edge.to];
+        record_abs(&format!("2-loop P{} Reynolds number vs independent Darcy–Weisbach, -", edge.id), re_indep, er.reynolds, 1e-7);
+        record_abs(&format!("2-loop P{} friction factor vs independent Colebrook–White, -", edge.id), f_indep, er.friction_factor, 1e-12);
+        record_abs(&format!("2-loop P{} head loss vs independent Darcy–Weisbach, m", edge.id), hf_indep, er.head_loss_m, 1e-12);
+        record_abs(&format!("2-loop P{} nodal head drop vs independent Darcy–Weisbach, m", edge.id), hf_indep, dh, 1e-12);
         assert!((er.reynolds - re_indep).abs() < 1e-7);
         assert!((er.friction_factor - f_indep).abs() < 1e-12);
         assert!((er.head_loss_m - hf_indep).abs() < 1e-12);
-        let dh = head_of[&edge.from] - head_of[&edge.to];
         assert!(
             (dh - hf_indep).abs() < 1e-12,
             "Pipe {} energy mismatch: dH={} vs hf={}",
@@ -225,6 +253,7 @@ fn todini_pilati_alperovits_shamir_two_loop_gravity_network() {
             let cw_res = (1.0 / er.friction_factor.sqrt()
                 + 2.0 * (eps_d / 3.7 + 2.51 / (er.reynolds * er.friction_factor.sqrt())).log10())
             .abs();
+            record_abs(&format!("2-loop P{} Colebrook–White residual vs 0, -", edge.id), 0.0, cw_res, 1e-12);
             assert!(cw_res < 1e-12, "Colebrook-White residual on P{}: {cw_res:.3e}", edge.id);
         }
     }
@@ -266,6 +295,7 @@ fn todini_pilati_alperovits_shamir_two_loop_gravity_network() {
     let loop1_up = edge_up[&2].head_loss_m + edge_up[&7].head_loss_m
         - edge_up[&4].head_loss_m
         - edge_up[&3].head_loss_m;
+    record_abs("2-loop (P2 upsized) Loop 1 head-loss sum vs 0 (Kirchhoff), m", 0.0, loop1_up, 1e-12);
     assert!(loop1_up.abs() < 1e-12);
 }
 
@@ -365,6 +395,16 @@ fn epanet_three_reservoir_junction_both_flow_regimes_machine_precision() {
             assert!(q2_solved < 0.0 && hj_solved > h_b);
         }
 
+        record_abs(&format!("3-reservoir H_B = {h_b} m: junction head vs scalar root, m"), hj_exact, hj_solved, 1e-11);
+        record_abs(&format!("3-reservoir H_B = {h_b} m: Q1 vs scalar root, m³/s"), q1_exact, q1_solved, 1e-12);
+        record_abs(&format!("3-reservoir H_B = {h_b} m: Q2 vs scalar root, m³/s"), q2_exact, q2_solved, 1e-12);
+        record_abs(&format!("3-reservoir H_B = {h_b} m: Q3 vs scalar root, m³/s"), q3_exact, q3_solved, 1e-12);
+        record_abs(
+            &format!("3-reservoir H_B = {h_b} m: junction continuity Q1 + Q2 − Q3 vs 0, m³/s"),
+            0.0,
+            q1_solved + q2_solved - q3_solved,
+            1e-13,
+        );
         assert!(
             (hj_solved - hj_exact).abs() < 1e-11,
             "H_B={h_b}: H_J solved {hj_solved} vs exact {hj_exact}"
@@ -497,6 +537,9 @@ fn parallel_identical_pumps_branched_manifold_symmetry_curve_and_npsh() {
         let hp_curve = curve.head_gain_m(pump_edge.flow_m3_s);
         let hp_edge = -pump_edge.head_loss_m;
         let hp_nodes = node_by[&disch_id].total_head_m - node_by[&suct_id].total_head_m;
+        let pump = if suct_id == 3 { "A" } else { "B" };
+        record_abs(&format!("pump {pump} edge head gain vs curve at its flow, m"), hp_curve, hp_edge, 1e-12);
+        record_abs(&format!("pump {pump} nodal head rise vs curve at its flow, m"), hp_curve, hp_nodes, 1e-11);
         assert!((hp_edge - hp_curve).abs() < 1e-12);
         assert!((hp_nodes - hp_curve).abs() < 1e-11);
 
@@ -505,6 +548,18 @@ fn parallel_identical_pumps_branched_manifold_symmetry_curve_and_npsh() {
         let expected_npsha =
             (p_suction_pa + ATM_PA - fluid.vapor_pressure_pa) / (fluid.density_kg_m3 * GRAVITY);
         let expected_margin = expected_npsha - curve.npsh_required_m;
+        record_abs(
+            &format!("pump {pump} NPSHa vs (p_s + p_atm − p_v)/(ρg), m"),
+            expected_npsha,
+            pump_edge.npsh_available_m.unwrap(),
+            1e-12,
+        );
+        record_abs(
+            &format!("pump {pump} NPSH margin vs NPSHa − NPSHr, m"),
+            expected_margin,
+            pump_edge.npsh_margin_m.unwrap(),
+            1e-12,
+        );
         assert!((pump_edge.npsh_available_m.unwrap() - expected_npsha).abs() < 1e-12);
         assert!((pump_edge.npsh_margin_m.unwrap() - expected_margin).abs() < 1e-12);
         assert!(expected_margin > 10.0, "Flooded cold-water suction must have healthy NPSH margin");
@@ -537,8 +592,10 @@ fn parallel_identical_pumps_branched_manifold_symmetry_curve_and_npsh() {
                 minor_loss_k,
                 &fluid,
             );
-            assert!((er.head_loss_m - hf_expected).abs() < 1e-11);
             let dh = node_by[&edge.from].total_head_m - node_by[&edge.to].total_head_m;
+            record_abs(&format!("manifold P{} head loss vs independent Darcy–Weisbach + K, m", edge.id), hf_expected, er.head_loss_m, 1e-11);
+            record_abs(&format!("manifold P{} nodal head drop vs independent Darcy–Weisbach + K, m", edge.id), hf_expected, dh, 1e-11);
+            assert!((er.head_loss_m - hf_expected).abs() < 1e-11);
             assert!((dh - hf_expected).abs() < 1e-11);
         }
     }

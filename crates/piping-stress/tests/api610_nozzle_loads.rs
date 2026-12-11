@@ -132,6 +132,40 @@ fn nozzle_loads_exclude_pump_side_weight() {
     let m_ref_nm = norm(r.ope_moment_knm) * 1000.0;
     assert!(f_ref_n > 100.0, "test premise: the cantilever has weight ({f_ref_n} N)");
 
+    // The suction carries no piping: reference zero, band 1e-6 of the discharge reference.
+    piping_vv::record_with(
+        env!("CARGO_CRATE_NAME"),
+        "suction nozzle resultant force, no piping attached, N",
+        0.0,
+        suction.applied.fr,
+        "abs 1e-6·F_ref (discharge reference)",
+        suction.applied.fr < 1e-6 * f_ref_n,
+    );
+    piping_vv::record_with(
+        env!("CARGO_CRATE_NAME"),
+        "suction nozzle resultant moment, no piping attached, N·m",
+        0.0,
+        suction.applied.mr,
+        "abs 1e-6·M_ref (discharge reference)",
+        suction.applied.mr < 1e-6 * m_ref_nm,
+    );
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "discharge nozzle resultant force vs anchored-cantilever reaction, N",
+        f_ref_n,
+        discharge.applied.fr,
+        piping_vv::Tol::Rel(1e-6),
+        (discharge.applied.fr - f_ref_n).abs() < 1e-6 * f_ref_n,
+    );
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "discharge nozzle resultant moment vs anchored-cantilever reaction, N·m",
+        m_ref_nm,
+        discharge.applied.mr,
+        piping_vv::Tol::Rel(1e-6),
+        (discharge.applied.mr - m_ref_nm).abs() < 1e-6 * m_ref_nm,
+    );
+
     assert!(
         suction.applied.fr < 1e-6 * f_ref_n && suction.applied.mr < 1e-6 * m_ref_nm,
         "suction carries no piping but reports F = {} N, M = {} N·m",

@@ -100,6 +100,13 @@ const SUITES: &[Suite] = &[
         referent: "Closed-form values on a straight anchored line: hoop P·D/(2t), B31.8 §841.1.1(a) design pressure, restrained thermal stress E·α·ΔT, fixed–fixed end moment w·L²/12, and the clause formulas of B31.4 §402–403 and B31.8 §833.",
     },
     Suite {
+        id: "vessel_nozzles",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Vessel nozzle shell model",
+        referent: "Kirchhoff plate theory for an annular plate clamped at the outer edge with a rigid central boss (axial stiffness and surface bending stress at the boss, solved in closed form in the test); unpierced thin cylinder under internal pressure, hoop P·D/(2t) on the mean diameter, axial half of it.",
+    },
+    Suite {
         id: "b313_allowables",
         package: "piping-stress",
         class: Class::CodeFormula,
@@ -140,6 +147,13 @@ const SUITES: &[Suite] = &[
         class: Class::PublishedExample,
         title: "ASME B31.3 Appendix S worked examples",
         referent: "ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).",
+    },
+    Suite {
+        id: "flange_design",
+        package: "piping-stress",
+        class: Class::PublishedExample,
+        title: "Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1)",
+        referent: "ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).",
     },
     Suite {
         id: "caesar_tutorial_a",
