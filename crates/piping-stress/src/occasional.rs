@@ -1347,7 +1347,13 @@ pub fn solve_hydrotest(
         ));
     }
 
-    let mut hydro_net = net.clone();
+    // Spring hangers are locked at their installed position for the test (travel stops in),
+    // as the support load sheet's `Dt` does.
+    let has_springs = net
+        .nodes
+        .iter()
+        .any(|n| matches!(n.support, piping_ir::SupportKind::Spring { .. }));
+    let mut hydro_net = crate::springs::with_springs_locked(net.clone());
     hydro_net.fluid = Fluid::water_20c();
 
     let hydro_cond = OperatingCondition {
@@ -1364,7 +1370,10 @@ pub fn solve_hydrotest(
         ..opts.clone()
     };
     let compiled = compile_network(&hydro_net, &hydro_cond, &linear_opts)?;
-    let warnings = compiled.warnings.clone();
+    let mut warnings = compiled.warnings.clone();
+    if has_springs {
+        warnings.push("Spring hangers are locked at their installed position for the hydrotest (rigid vertically, no preset).".into());
+    }
 
     let hydro_results = solve_3d(&compiled.sus_input)?;
 

@@ -8,6 +8,7 @@
 //! Units: loads in kN (positive downward on the hanger), travel in m (positive upward),
 //! spring rates in kN/m.
 
+use piping_ir::{PipingNetwork, SupportKind};
 use serde::{Deserialize, Serialize};
 
 /// Default maximum permitted load variability between hot and cold conditions (25%, MSS SP-58).
@@ -682,4 +683,23 @@ mod tests {
         // Huge travel exceeds even Fig. 98 -> returns None (use constant hanger)
         assert_eq!(choose_spring(&std_cat, 15.0, 0.15, MAX_VARIABILITY), None);
     }
+}
+
+/// Vertical stiffness of a spring hanger locked for the hydrotest, kN/m: rigid, as the
+/// zero-length connectors of fittings and node links.
+pub const LOCKED_SPRING_KN_M: f64 = 1.0e12;
+
+/// The network with each spring hanger locked at its installed position, as its travel stops
+/// hold it for a hydrotest: rigid vertically and with no preset, so its reaction is the whole
+/// vertical force it takes. Other supports are untouched.
+pub fn with_springs_locked(mut net: PipingNetwork) -> PipingNetwork {
+    for n in &mut net.nodes {
+        if let SupportKind::Spring { .. } = n.support {
+            n.support = SupportKind::Spring {
+                rate_kn_m: LOCKED_SPRING_KN_M,
+                cold_load_kn: None,
+            };
+        }
+    }
+    net
 }
