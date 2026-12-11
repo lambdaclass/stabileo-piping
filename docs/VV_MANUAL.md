@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `69815d606b5ac8db1394d589a48f8589f5e5ab1e` |
+| Source revision | `d447b79f5d399deb128a858b3864b9f5801093d9` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -59,11 +59,11 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | Suite | Class | Tests passed | Known disagreements | Quantities compared | Inside tolerance |
 |---|---|---:|---:|---:|---:|
 | [analytical_benchmarks](#analytical-benchmarks) | analytical | 15 / 15 | 0 | 358 | 358 |
-| [multi_condition](#multi-condition) | analytical | 4 / 4 | 0 | 3 | 3 |
+| [multi_condition](#multi-condition) | analytical | 5 / 5 | 0 | 7 | 7 |
 | [pipeline_codes](#pipeline-codes) | analytical | 23 / 23 | 0 | 31 | 31 |
 | [vessel_nozzles](#vessel-nozzles) | analytical | 2 / 2 | 0 | 5 | 5 |
-| [b313_allowables](#b313-allowables) | code formula | 5 / 5 | 0 | 14 | 14 |
-| [sustained_support_conditions](#sustained-support-conditions) | code formula | 9 / 9 | 0 | 26 | 26 |
+| [b313_allowables](#b313-allowables) | code formula | 9 / 9 | 0 | 21 | 21 |
+| [sustained_support_conditions](#sustained-support-conditions) | code formula | 10 / 10 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [cirsoc](#cirsoc) | code formula | 7 / 7 | 0 | 93 | 93 |
 | [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 2 / 2 | 0 | 4 | 4 |
@@ -74,9 +74,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **125 / 125** | **6** | **1186** | **1171** |
+| **Total** | | **131 / 131** | **6** | **1198** | **1183** |
 
-All 125 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 131 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -552,6 +552,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `reactions_of_every_condition_are_kept` | The reactions of a condition that does not govern the stress are kept: the anchors push the line one way when hot and the other way when cold. | pass |
 | `operating_range_under_friction_envelope` | Under the friction envelope each condition is solved twice; the range between conditions is taken case by case and still covers each condition against the installed state. | pass |
 | `per_condition_stresses_and_ranges_are_kept` | Each condition's own edge stresses and the range between the two conditions are kept next to the envelope: the per-condition ones equal solving that condition alone, and the range between them is the closed form Ea·\|ε_hot − ε_cold\|. | pass |
+| `greatest_range_takes_f_from_the_equivalent_cycles_of_eq_1d` | ASME B31.3 §302.3.5(d), eq. (1d): when the range varies, S_E is the greatest range (here HOT–COLD) and its allowable takes f from N = N_E + Σ (S_i/S_E)³·N_i over the smaller ranges (HOT and COLD against the installed state). On the line between anchors every range is Ea·\|Δε\|, so r_i is the ratio of the thermal strains. | pass |
 
 <details><summary><code>expansion_range_between_hot_and_cold_operating_conditions_governs</code>: 3 quantities, 3 inside tolerance</summary>
 
@@ -560,6 +561,17 @@ Suites whose tests compare through assertions without the recording helpers appe
 | S_E HOT vs installed = Ea·\|ε(HOT)\|, MPa | 462.547 | 462.547 | 0 | 0 | rel 1e-5 | yes |
 | edge 1 S_E HOT–COLD = Ea·\|ε(HOT) − ε(COLD)\|, MPa | 557.715 | 557.715 | -1.13687e-13 | 2.0e-16 | rel 1e-5 | yes |
 | edge 2 S_E HOT–COLD = Ea·\|ε(HOT) − ε(COLD)\|, MPa | 557.715 | 557.715 | -1.13687e-13 | 2.0e-16 | rel 1e-5 | yes |
+
+</details>
+
+<details><summary><code>greatest_range_takes_f_from_the_equivalent_cycles_of_eq_1d</code>: 4 quantities, 4 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 N eq. (1d) = N_E + Σ r_i³·N_i, cycles | 11028.1 | 11029.0 | 0.948419 | 8.6e-5 | abs 1 | yes |
+| edge 1 S_A HOT–COLD with f(N eq. (1d)), MPa | 281.480 | 281.480 | 0 | 0 | rel 1e-9 | yes |
+| edge 2 N eq. (1d) = N_E + Σ r_i³·N_i, cycles | 11028.1 | 11029.0 | 0.948419 | 8.6e-5 | abs 1 | yes |
+| edge 2 S_A HOT–COLD with f(N eq. (1d)), MPa | 281.480 | 281.480 | 0 | 0 | rel 1e-9 | yes |
 
 </details>
 
@@ -684,6 +696,10 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `sc_and_sh_are_limited_to_138_mpa_in_the_allowable_range` | §302.3.5(d): S_c and S_h in eqs. (1a) and (1b) are limited to 138 MPa. A335 P91 has S = 195 MPa up to 225 °C, so without the limit S_A would be 1.25·(195 + 195) − S_L. Its SMTS of 586 MPa puts f_m at 1.0, which eq. (1c) reaches at 7 000 cycles. | pass |
 | `occasional_check_uses_each_edge_temperature_and_pressure` | §302.3.6(a): the occasional limit is k·S_h at the metal temperature of the condition, and S_L is computed with the equations of §320.2. With per-edge temperatures and pressures (`edge_temperatures_c`, `edge_pressures_pa`, as the coupled evaluation passes them), both must be those of the edge, as in the sustained check, not those of the condition. | pass |
 | `minimum_temperature_of_curve_b_grades_follows_the_wall_thickness` | Table A-1M gives "B" as the minimum temperature of A106 B: curve B of Figure 323.2.2A (Table 323.2.2A), −29 °C up to 12.7 mm of nominal thickness and warmer beyond. A DN 300 Sch 80 line (17.48 mm) reaches −13 °C, so −20 °C is below its minimum; a DN 150 Sch 40 line (7.11 mm) is not. | pass |
+| `welded_crmo_pipe_takes_w_from_table_302_3_5_in_the_pressure_design` | §302.3.5(e): in the pressure design of §304, S·E is multiplied by the weld joint strength reduction factor W of Table 302.3.5 for longitudinally or spirally welded pipe. A335 P22 (CrMo) at 538 °C: W = 0.82. Seamless pipe keeps W = 1. Eq. (3a), t = P·D/(2(S·E·W + P·Y)), so the required wall grows by (S·E + P·Y)/(S·E·W + P·Y). | pass |
+| `tp321_over_10_mm_takes_the_table_a1m_line_of_its_product_form` | Table A-1M lists A312 TP321 seamless pipe over 10 mm on line 1 (115 MPa at 100 °C) and welded pipe on line 31 (138 MPa). Without a product form the lower line is used, with a warning; under 10 mm both forms are on lines 30/31. | pass |
+| `occasional_allowable_is_limited_to_two_thirds_of_yield_for_stainless` | §302.3.6(a)(3)(-a) with §302.3.2(e)(2): where the Table A-1M value exceeds two-thirds of the yield strength at temperature, the occasional allowable starts from 2/3·S_y of BPVC II-D Table Y-1. A312 TP316 at 300 °C: S = 119 MPa (A-1M), S_y = 132 MPa (Y-1 row 18), so the limit is 1.33 · 88.0 MPa instead of 1.33 · 119 MPa. | pass |
+| `operating_moduli_solve_each_segment_at_its_modulus_and_rescale_to_ea` | §319.2.2(b)(4) with `operating_moduli`: two 5 m segments in series between anchors, one at 300 °C and one at the installation temperature. Solved at each segment's modulus E_i the axial stress is ε₁/(1/E₁ + 1/E₂), and each segment's S_E is that times E_a/E_i. At the reference modulus alone (the default) both segments carry E_a·ε₁/2. | pass |
 
 <details><summary><code>stress_range_factor_follows_eq_1c_at_high_cycles</code>: 2 quantities, 2 inside tolerance</summary>
 
@@ -727,6 +743,41 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<details><summary><code>welded_crmo_pipe_takes_w_from_table_302_3_5_in_the_pressure_design</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| A335 P22 at 538 °C, welded/seamless pressure wall t, eq. (3a) with W = 0.82 | 1.21616 | 1.21616 | 2.22045e-16 | 1.8e-16 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>tp321_over_10_mm_takes_the_table_a1m_line_of_its_product_form</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| A312 TP321 S_h at 100 °C, Table A-1M line 1, seamless > 10 mm, MPa | 115.000 | 115.000 | 0 | 0 | abs 1.0e-9 | yes |
+| A312 TP321 S_h at 100 °C, Table A-1M line 31, welded, MPa | 138.000 | 138.000 | 0 | 0 | abs 1.0e-9 | yes |
+
+</details>
+
+<details><summary><code>occasional_allowable_is_limited_to_two_thirds_of_yield_for_stainless</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 TP316 at 300 °C occasional allowable 1.33·(2/3·S_y), MPa | 117.040 | 117.040 | 0 | 0 | rel 1e-9 | yes |
+| edge 2 TP316 at 300 °C occasional allowable 1.33·(2/3·S_y), MPa | 117.040 | 117.040 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>operating_moduli_solve_each_segment_at_its_modulus_and_rescale_to_ea</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 S_E with segment moduli, ε₁/(1/E₁ + 1/E₂)·E_a/E_i, MPa | 389.506 | 389.506 | -5.68434e-14 | 1.5e-16 | rel 1e-5 | yes |
+| edge 2 S_E with segment moduli, ε₁/(1/E₁ + 1/E₂)·E_a/E_i, MPa | 356.232 | 356.232 | 0 | 0 | rel 1e-5 | yes |
+
+</details>
+
 <a id="sustained-support-conditions"></a>
 
 #### 5.6 S_L over all support conditions (`sustained_support_conditions`)
@@ -746,6 +797,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `governing_range_reference_is_reported` | Every edge names the sustained state of its governing range, and where the range against the installed state governs it is the larger: at the riser anchor (edge 14). | pass |
 | `ranges_between_conditions_consider_both_sustained_references` | Between two operating conditions the range is taken with both sides held and with both installed, and the larger kept: it is never below either matched pair, and with a support changing state the envelope names the reference that governs. | pass |
 | `displacements_of_both_sustained_states_are_reported` | Nodal displacements of both sustained states: the installed one (rest seated) in `sus`, the held operating one (rest inactive) in `sus_held`, with the range from each. | pass |
+| `occasional_check_takes_sustained_stress_over_both_support_states` | §302.3.6(a) adds S_L to the occasional stress, and §302.3.5(d) defines S_L as the maximum over all support conditions. The occasional check takes it the same way: with a zero occasional load its S_L equals the sustained check's on every edge, held operating state included (edge 1, at the anchor), while a linear-only run keeps the installed state. | pass |
 
 <details><summary><code>sustained_stress_is_the_maximum_over_installed_and_operating_support_states</code>: 1 quantities, 1 inside tolerance</summary>
 
@@ -805,6 +857,14 @@ Suites whose tests compare through assertions without the recording helpers appe
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
 | rest node sustained u_z vs installed-state linear solve, m | 0 | -1.70033e-5 | -1.70033e-5 | — | abs 1.0e-4 | yes |
+
+</details>
+
+<details><summary><code>occasional_check_takes_sustained_stress_over_both_support_states</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 occasional S_L (zero load) vs B31.3 sustained S_L over both support states, MPa | 49.3544 | 49.3544 | 0 | 0 | rel 1% | yes |
 
 </details>
 
@@ -2193,7 +2253,7 @@ This file records reproduced defects and limits identified by the audits. Treat 
 
 - B31.3 §319.3.6 and §319.4.4. Branch or reducer geometry beyond the B31J correlation limits triggers a warning and leaves the affected SIFs at unity. B31J-2017 gives no fallback there: Table 1-1 Notes (7) and (11) say the factors apply only inside the limits, and §319.3.6 leaves the factor to the designer (test or verified analysis per B31J Nonmandatory Appendices A and B). A passing stress result needs a verified SIF for that fitting.
 - B31J-2017 Table 1-1 Note (7) also requires the branch axis normal to within 5° of the run surface, the run T and D kept for two run diameters each side of the branch, and T_c/T > 1.1 for sketches 2.1, 2.4 and 2.5. None is checked: the detector accepts branches within 5° of normal to the run axis and does not know T_c.
-- B31.3 §319.4.4(a) and §319.2.2(b)(4). The flexibility solver uses each material's reference modulus at 21 °C. When differences in operating moduli significantly redistribute stresses, the Code calls for a solve with segment operating moduli and per-segment rescaling to the reference modulus. The solver has no such mode.
+- B31.3 §319.4.4(a) and §319.2.2(b)(4). By default every case is solved at each material's reference modulus at 21 °C. `StressOptions::operating_moduli` solves instead at each segment's modulus at its operating temperature (one solver material per material and temperature) and multiplies each segment's displacement member forces by E_a/E_m before S_E, side by side in the ranges between conditions; the reactions then come from that solve, without the E_m/E_a factor of §319.5.1. It is off by default, and the choice of when the moduli "significantly affect the stress distribution" is the designer's: the solver does not detect it. In that mode the sustained case also runs at the operating moduli, which can shift S_L between segments of different stiffness. The pipeline codes ignore it (they rescale by their own segment modulus).
 - B31.3 §319.2.3(b). The text bases the range on "the algebraic difference between the calculated positions of the pipe that define the range", each including "the sustained loads present in the condition under evaluation". A range between two operating conditions subtracts each condition's sustained solution, `(OPE_a − SUS_a) − (OPE_b − SUS_b)`, taken twice when a support changes state (both held, and both installed) with the larger kept. With equal sustained loads in both conditions the installed pair is `OPE_a − OPE_b`, the text's range. When the sustained loads differ (a pressure change between conditions), neither pair is `OPE_a − OPE_b`: the sustained difference is taken out of the range.
 
 #### B31.3 design checks that require separate input or analysis
@@ -2212,7 +2272,6 @@ This file records reproduced defects and limits identified by the audits. Treat 
 
 #### Results that are wrong but not reported as a pass
 
-- Multiple operating conditions, still open in `solve_stress`: the allowable S_A of a range between two conditions uses f at the larger of their two cycle counts; the equivalent-cycle combination of B31.3 §302.3.5(d), eq. (1d) (N = N_E + Σ r_i³·N_i in the 2022 edition), is not implemented.
 - ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
 - API 610: Annex F takes the flange midpoint as the pump centre.
 - Response spectrum returns displacements and base shear only (no member forces, stresses or missing mass).
@@ -2228,14 +2287,15 @@ the model does not carry or a document that was not available.
 
 Can give a result less conservative than the code:
 
-- §302.3.6(a)(3)(-a): where the basic allowable exceeds two-thirds of the yield strength at temperature (austenitic stainless above about 100 °C), the occasional limit must start from 2/3·S_y(T) of BPVC II-D Table Y-1 (§302.3.2(e)(2)); `solve_occasional` uses k·S_h. The catalog's S_y(T) tables are labelled as Y-1 but were not checked against it.
-- §302.3.5(e), Table 302.3.5: the weld joint strength reduction factor W is the constant `StressOptions::weld_factor_w` (default 1.0). For longitudinally welded CrMo above 427 °C or austenitic stainless above 510 °C the table gives W < 1; the model does not record whether a pipe is seamless or welded, so W is not derived.
-- Table A-1M, A312 TP321: the catalog uses lines 30/31 (seamless ≤ 10 mm, or welded; 138 MPa). Seamless pipe over 10 mm is line 1 (115 MPa at 40 °C). Product form is not in the model.
+- §302.3.6(a)(3)(-a), §302.3.2(e)(2): the B31.3 occasional checks start from 2/3·S_y(T) where S_h exceeds it (austenitic stainless from about 65 °C, by 10–25 %; carbon and CrMo steels only by Y-1/A-1M rounding, under 1 MPa), with a warning. S_y(T) is BPVC II-D Table Y-1 of the 2015 edition, copied row by row from the text (the catalog values before this were 2–33 MPa off); the edition current with B31.3-2022 was not available. Y-1 has no column above 525 °C, so above it, for `Custom` grades and for API 5L X52 (not in Y-1) the reduction is not evaluated, with a warning; `MaterialSpec::yield_strength_mpa` keeps the last value past 525 °C. The pipeline-code occasional path and the hydrotest do not use it.
+- §302.3.5(e), Table 302.3.5: `MaterialSpec::product_form` (optional: `seamless` or `welded`) records the product form. Welded pipe takes W from the table at the edge's metal temperature in the §304 pressure design (CrMo, CSEF and austenitic rows, interpolated per General Note (e), 1.0 below the tabulated range); seamless pipe takes W = 1. Without a product form, and where the table leaves W to the designer (above a group's range, `Custom` grades: Note (9) needs T_cr from BPVC II-D), the constant `StressOptions::weld_factor_w` (default 1.0) still applies, with a warning for welded pipe; a model that records no product form is therefore unchanged and can still be less conservative than the code. A335 P91 takes the subcritical-PWHT row (W = 0.5 from 510 °C), the lower one: the model does not record the post-weld heat treatment, and with N + T the table gives more. The autogenous-weld row is not offered. Circumferential welds are the designer's (§302.3.5(e)); W is not applied to them. The surge rating still takes W = 1.
+- Table A-1M, A312 TP321 over 10 mm wall: seamless pipe is on line 1 (115 MPa at 40 °C) and welded pipe on line 31 (138 MPa). The checks take the line from `MaterialSpec::product_form` and each element's nominal wall; without a product form they take line 1, the lower one, with a warning. Only the allowable stress follows the line: S_u and S_y stay at the line 30/31 values (515 and 205 MPa against 485 and 170), which only enter f_m (both ≤ 517 MPa, same f_m) and the Table Y-1 lookup. Other grades with a line per product form are not in the catalog.
 - Table A-1M Notes (18), (28), (30): the A335 P22 values above 510 °C assume normalized and tempered material, and the austenitic values above 538 °C assume carbon ≥ 0.04 % (and for TP321 the heat treatment of Note (30)). Not checked.
-- §302.3.5(d) S_L definition ("the maximum value of sustained stress, considering all support conditions, shall be used") and §320.1. When a one-way support changes state between the installed and the operating case, the B31.3 check now solves two sustained cases per condition: the operating support state held (Appendix S Table S302.6.2, Sustained Condition 3) and the installed state, every support settling from the seated state under the same sustained loads (Condition 2). S_L, and the S_L in eq. (1b), is the larger of the two at each element end; `EdgeStressResult::sl_support_state` names the governing one. The condition envelope, the ranges between conditions and the friction envelope take the same maximum. The sustained reactions (`sus_force_kn` / `sus_moment_knm`) are those of the installed state, as CAESAR II's sustained case; the held ones are in `SupportReactionResult::sus_held_force_kn` / `sus_held_moment_knm`, only at nodes where they differ. The operating and cold reactions scale the range from the held state by (1 − 2C/3)·E_m/E_a (§319.5.1), so the scaled part holds no change of support state; with E_m/E_a = 1 and C = 0 they are the raw operating reactions either way. S_E (§319.2.3(b)) is the larger of the ranges from the installed SUS (the text's range: the installed and the operating positions, each with its sustained loads; CAESAR II's EXP = OPE − SUS) and from the held SUS (the range within the operating support configuration, kept as a conservative addition), per element end; `EdgeStressResult::se_support_state` names the reference that governs. The API 610 operating nozzle loads are taken with the range scaled from either sustained state and each pump keeps the worse; they differ only when E_m/E_a or C scales the range. Still open: Condition 1 (empty pipe, no pressure: lighter loads, but a spring preset can then lift a rest) is not solved; `solve_occasional` and the pipeline-code occasional path build S_L from the linear installed state only, so §302.3.6 does not include the held operating state (the pipeline path marks lift-off unverified, `solve_occasional` does not); the B31.4/B31.8 sustained and expansion checks keep the held state only (their texts were not checked for an equivalent clause); API 610 checks the operating nozzle loads only, not the installed (sustained) loads on their own. In Appendix S Example 2 the installed state governs at the anchors 10 and 110 (85.2 MPa against the 77.5 MPa published for Condition 3); the published table covers Condition 3 only. The range from the installed state raises Example 2's S_E (edges 4 and 8, across the node 40/140 elbows: 92.1 to 157.0 MPa; edges 5–7 at node 50: 36.7 to 57.9 and 43.4 MPa; edges 3 and 9: 123.8 to 132.2 MPa); S302.7 does not publish Example 2's displacement ranges ("not the subject of this example"). Examples 1 and 3 have no support changing state and do not move.
+- §302.3.5(d) S_L definition ("the maximum value of sustained stress, considering all support conditions, shall be used") and §320.1. When a one-way support changes state between the installed and the operating case, the B31.3 check now solves two sustained cases per condition: the operating support state held (Appendix S Table S302.6.2, Sustained Condition 3) and the installed state, every support settling from the seated state under the same sustained loads (Condition 2). S_L, and the S_L in eq. (1b), is the larger of the two at each element end; `EdgeStressResult::sl_support_state` names the governing one. The condition envelope, the ranges between conditions and the friction envelope take the same maximum. The sustained reactions (`sus_force_kn` / `sus_moment_knm`) are those of the installed state, as CAESAR II's sustained case; the held ones are in `SupportReactionResult::sus_held_force_kn` / `sus_held_moment_knm`, only at nodes where they differ. The operating and cold reactions scale the range from the held state by (1 − 2C/3)·E_m/E_a (§319.5.1), so the scaled part holds no change of support state; with E_m/E_a = 1 and C = 0 they are the raw operating reactions either way. S_E (§319.2.3(b)) is the larger of the ranges from the installed SUS (the text's range: the installed and the operating positions, each with its sustained loads; CAESAR II's EXP = OPE − SUS) and from the held SUS (the range within the operating support configuration, kept as a conservative addition), per element end; `EdgeStressResult::se_support_state` names the reference that governs. The API 610 operating nozzle loads are taken with the range scaled from either sustained state and each pump keeps the worse; they differ only when E_m/E_a or C scales the range. Still open: Condition 1 (empty pipe, no pressure: lighter loads, but a spring preset can then lift a rest) is not solved; the B31.3 occasional checks (`solve_occasional`, ASCE 7 and CIRSOC seismic and wind, liquid slug) take S_L, element end by element end, as the largest of their linear sustained case and the installed and held sustained cases of the contact solve, but the occasional load itself is still solved on the linear model with the supports bilateral; the pipeline-code occasional path builds S_L from the linear installed state only (it marks lift-off unverified); the B31.4/B31.8 sustained and expansion checks keep the held state only (their texts were not checked for an equivalent clause); API 610 checks the operating nozzle loads only, not the installed (sustained) loads on their own. In Appendix S Example 2 the installed state governs at the anchors 10 and 110 (85.2 MPa against the 77.5 MPa published for Condition 3); the published table covers Condition 3 only. The range from the installed state raises Example 2's S_E (edges 4 and 8, across the node 40/140 elbows: 92.1 to 157.0 MPa; edges 5–7 at node 50: 36.7 to 57.9 and 43.4 MPa; edges 3 and 9: 123.8 to 132.2 MPa); S302.7 does not publish Example 2's displacement ranges ("not the subject of this example"). Examples 1 and 3 have no support changing state and do not move.
 
 Conservative simplifications:
 
+- §302.3.5(d), eq. (1d), with several operating conditions: per edge, the greatest computed range S_E takes f from N = N_E + Σ (S_i/S_E)³·N_i over every other evaluated range; `EdgeStressResult::se_equivalent_cycles` reports N when it lowers f. The sum is conservative in two ways: each range enters with its largest S_E on the edge, not end by end, and every evaluated range enters it, the ranges between two conditions (taken with the larger of their two cycle counts, since the cycle history between conditions is not part of the input) as well as each condition against the installed state, so one excursion can be counted more than once. The smaller ranges keep the check with their own cycle count. `condition_ranges` keeps each range's own S_A, before eq. (1d).
 - Eq. (23b) takes I_i and I_o separately; the checks use the larger of the two for both moments (bend I_i = 0.75·0.9/h^⅔ against I_o = 0.75·0.75/h^⅔), because elements carry no in-plane / out-of-plane axes.
 - Eq. (23c) takes I_t = 1.00 in the absence of more applicable data; the checks use max(0.75·i_t, 1). Footnote 9 cites B31J Table 1-1 General Note (d) as such data. In B31J-2017 that note lets the directional sustained factor be taken as the component SIF for sketches 1.1, 1.3, 2.1 and 2.2, and for closely spaced miters (1.2) as the smaller of 0.75·i and √i (times t/T when t/T > 1), never below 1. The note is optional ("can be taken", and footnote 9 says "may"); the checks keep the B31.3 defaults for I_i and I_o, and max(0.75·i_t, 1) is never below the B31.3 I_t = 1.00. Taking I = i under General Note (d) would raise the sustained stresses of bends and tees.
 - Eq. (23d): S_a is taken from |N| + P·A_f instead of |N + P·A_f|. For a line with an expansion joint that does not carry the pressure thrust, F_a is the designer's (§320.2); the checks always add P·A_f.
@@ -2317,7 +2377,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 69815d606b5ac8db1394d589a48f8589f5e5ab1e
+git checkout d447b79f5d399deb128a858b3864b9f5801093d9
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
