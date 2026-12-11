@@ -661,3 +661,63 @@ fn local_real_corpus_round_trip() {
     );
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
+
+#[test]
+fn node_links_survive_the_round_trip() {
+    // Two runs meeting at coincident nodes 2 and 3, joined by a hinge free in RY only.
+    let mut net = load_example("loop-network").unwrap();
+    net.edges.truncate(1);
+    let prototype = net.edges[0].clone();
+    let node = net.nodes[0].clone();
+    let positions = [[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [2.0, 0.0, 1.0], [2.0, 3.0, 1.0]];
+    net.nodes = positions
+        .into_iter()
+        .enumerate()
+        .map(|(i, position)| piping_ir::PipingNode {
+            id: i + 1,
+            position,
+            support: if i == 0 || i == 3 {
+                SupportKind::Anchor
+            } else {
+                SupportKind::Free
+            },
+            ..node.clone()
+        })
+        .collect();
+    net.edges = [(1, 1, 2), (2, 3, 4)]
+        .into_iter()
+        .map(|(id, from, to)| piping_ir::PipingEdge {
+            id,
+            from,
+            to,
+            ..prototype.clone()
+        })
+        .collect();
+    let dofs = [true, true, true, true, false, true];
+    net.stress_data
+        .node_links
+        .push(piping_ir::NodeLink { a: 2, b: 3, dofs });
+
+    let cii = export(&net);
+    let raw = parse_cii_raw(&cii);
+    let linked: Vec<_> = raw
+        .restraints
+        .iter()
+        .flatten()
+        .filter(|r| r.connecting_node > 0)
+        .map(|r| (r.node, r.restraint_type, r.connecting_node))
+        .collect();
+    assert_eq!(
+        linked,
+        [(2, 2, 3), (2, 3, 3), (2, 4, 3), (2, 5, 3), (2, 7, 3)]
+    );
+
+    let back = import_cii(&cii).unwrap().network;
+    assert_eq!(back.stress_data.node_links.len(), 1);
+    let link = back.stress_data.node_links[0];
+    let pos = |id| back.node(id).unwrap().position;
+    assert!(point_distance(pos(link.a), [2.0, 0.0, 1.0]) < 1e-6);
+    assert!(point_distance(pos(link.b), [2.0, 0.0, 1.0]) < 1e-6);
+    assert_eq!(link.dofs, dofs);
+    assert_eq!(round_trip(&cii).unwrap(), SolveComparison::MatchingResults);
+}
