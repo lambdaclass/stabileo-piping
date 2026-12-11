@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `d447b79f5d399deb128a858b3864b9f5801093d9` |
+| Source revision | `7d9eab8d7fd047eb81106b5452d1fa9cb3bcd1ae` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -63,10 +63,11 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [pipeline_codes](#pipeline-codes) | analytical | 23 / 23 | 0 | 31 | 31 |
 | [vessel_nozzles](#vessel-nozzles) | analytical | 2 / 2 | 0 | 5 | 5 |
 | [b313_allowables](#b313-allowables) | code formula | 9 / 9 | 0 | 21 | 21 |
+| [external_pressure](#external-pressure) | published example | 4 / 4 | 0 | 3 | 3 |
 | [sustained_support_conditions](#sustained-support-conditions) | code formula | 10 / 10 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [cirsoc](#cirsoc) | code formula | 7 / 7 | 0 | 93 | 93 |
-| [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 2 / 2 | 0 | 4 | 4 |
+| [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 3 / 3 | 0 | 5 | 5 |
 | [appendix_s](#appendix-s) | published example | 13 / 13 | 3 | 59 | 56 |
 | [flange_design](#flange-design) | published example | 4 / 4 | 0 | 42 | 42 |
 | [caesar_tutorial_a](#caesar-tutorial-a) | code-to-code | 11 / 11 | 2 | 207 | 196 |
@@ -74,9 +75,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **131 / 131** | **6** | **1198** | **1183** |
+| **Total** | | **136 / 136** | **6** | **1202** | **1187** |
 
-All 131 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 136 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -100,7 +101,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `cantilever_weight_and_tip_load` | — | pass |
 | `network_pressure_check_uses_material_temperature_and_respects_an_override` | — | pass |
 | `network_pressure_check_uses_the_bend_intrados` | — | pass |
-| `network_pressure_check_does_not_pass_external_or_thick_wall_pressure` | — | pass |
+| `network_pressure_check_takes_external_pressure_to_ug28_and_rejects_thick_wall_pressure` | — | pass |
 | `bend_displacement_stress_uses_out_of_plane_sif_on_the_nominal_wall` | — | pass |
 | `tee_branch_displacement_stress_uses_directional_bending_and_axial_sifs` | — | pass |
 | `fixed_sharp_l_uniform_heating` | — | pass |
@@ -1106,9 +1107,34 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 ### Code verification: published worked examples
 
+<a id="external-pressure"></a>
+
+#### 5.9 External pressure, UG-28(c) (`external_pressure`)
+
+- **Source:** `crates/piping-stress/tests/external_pressure.rs`
+- **Referent:** ASME PTB-4-2013 Example E4.4.1 (VIII-1 solution): cylinder under external pressure by UG-28(c) with Section II Part D Figure G and chart CS-2; values read off the charts by the example.
+- **Reproduce:** `cargo test --release -p piping-stress --test external_pressure -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `ptb4_example_e4_4_1_cylinder_under_external_pressure` | PTB-4-2013 Example E4.4.1 (VIII-1 solution): D_o = 92.25 in, t = 1.0 in after corrosion, L = 636 in, CS-2 chart at 300 °F. The example reads A = 0.00019, B = 2700 psi and gives P_a = 39.0 psi; the readings come off the charts, so agreement is to chart precision. | pass |
+| `factors_a_and_b_follow_tables_g_and_cs2` | Points that lie on the tables come back exactly; between them A follows the log-log line of Figure G and B the linear interpolation of UG-28(c) Step 4. | pass |
+| `thick_pipe_takes_the_smaller_of_pa1_and_pa2` | D_o/t < 10: P_a is the smaller of P_a1 = (2.167/(D_o/t) − 0.0833)·B and P_a2 = 2S/(D_o/t)·(1 − 1/(D_o/t)), S = min(1.5·S, 0.9·S_y) per B31.3 §304.1.3. | pass |
+| `vacuum_line_is_checked_by_ug28` | A full-vacuum DN600 Sch 10 line in A106 B is checked by UG-28 instead of failing the pressure check; an unassigned material keeps the edge unverified with a warning. | pass |
+
+<details><summary><code>ptb4_example_e4_4_1_cylinder_under_external_pressure</code>: 3 quantities, 3 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| PTB-4 E4.4.1 factor A | 1.90000e-4 | 1.88387e-4 | -1.61308e-6 | 0.849% | rel 5% | yes |
+| PTB-4 E4.4.1 factor B, psi | 2700.00 | 2714.87 | 14.8693 | 0.551% | rel 3% | yes |
+| PTB-4 E4.4.1 P_a, psi | 39.0000 | 39.2393 | 0.239303 | 0.614% | rel 3% | yes |
+
+</details>
+
 <a id="appendix-s"></a>
 
-#### 5.9 ASME B31.3 Appendix S worked examples (`appendix_s`)
+#### 5.10 ASME B31.3 Appendix S worked examples (`appendix_s`)
 
 - **Source:** `crates/piping-stress/tests/appendix_s.rs`
 - **Referent:** ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).
@@ -1271,7 +1297,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="flange-design"></a>
 
-#### 5.10 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
+#### 5.11 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
 
 - **Source:** `crates/piping-stress/tests/flange_design.rs`
 - **Referent:** ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).
@@ -1349,7 +1375,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="multiphase-reference"></a>
 
-#### 5.11 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
+#### 5.12 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/multiphase_reference.rs`
 - **Referent:** Brill & Mukherjee, Multiphase Flow in Wells, Example 4.7 (vertical pressure gradient), single-phase limits against Darcy–Weisbach, flow-map boundaries and mass conservation along a path.
@@ -1450,7 +1476,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="caesar-tutorial-a"></a>
 
-#### 5.12 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
+#### 5.13 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
 
 - **Source:** `crates/piping-stress/tests/caesar_tutorial_a.rs`
 - **Referent:** CAESAR II output listings of Tutorial A (Hexagon, Applications Guide 15.1): hanger table, CASE 3 (OPE) and CASE 4 (SUS) displacements, restraint summary, CASE 4 (SUS) stresses, CASE 5 (EXP) stress summary. The model is rebuilt from the published input; the module documentation of the test lists every modelling difference.
@@ -1772,7 +1798,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="nrc-benchmarks"></a>
 
-#### 5.13 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
+#### 5.14 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
 
 - **Source:** `crates/piping-stress/tests/nrc_benchmarks.rs`
 - **Referent:** Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.
@@ -1975,7 +2001,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-reference"></a>
 
-#### 5.14 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.15 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -2082,7 +2108,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.15 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.16 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2092,6 +2118,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 |---|---|---|
 | `nozzle_loads_exclude_pump_side_weight` | Pump between two anchored nozzles; the discharge carries a 3 m horizontal cantilever and the suction carries nothing. The pump body's own weight is carried by its anchors and must not appear in either nozzle load: the suction load is zero and the discharge load equals the anchor reaction of the same cantilever without the pump. | pass |
 | `each_nozzle_is_checked_at_its_own_dn` | Suction and discharge can be different sizes and Table 5 depends on size: each nozzle is checked at its own DN. A model that omits the nozzle sizes keeps the pump's `dn` for both. | pass |
+| `pump_centre_and_shaft_follow_annex_f_example_1a` | API 610 12th ed. Annex F Example 1A geometry (Table F.1): an OH2 pump with a DN 250 end suction at x = +267 mm and a DN 200 top discharge at (0, −311, +381) mm from the pump centre C. Without `stressData.pumps` the check infers the shaft from the horizontal suction pipe and C on its centreline below the discharge, which reproduces Table F.1 and the faces of F.4.1.2.1 (end suction, top discharge), with a warning. With the pump geometry given, the flange positions are measured from the given centre. | pass |
 
 <details><summary><code>nozzle_loads_exclude_pump_side_weight</code>: 4 quantities, 4 inside tolerance</summary>
 
@@ -2104,9 +2131,17 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<details><summary><code>pump_centre_and_shaft_follow_annex_f_example_1a</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| inferred pump centre: flange positions vs API 610 Table F.1 (Example 1A), m | 0.381000 | 0.381000 | 0 | 0 | suction (0.267, 0, 0) and discharge (0, −0.311, 0.381) within 1e-9 m | yes |
+
+</details>
+
 <a id="epanet-benchmarks"></a>
 
-#### 5.16 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.17 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2252,7 +2287,7 @@ This file records reproduced defects and limits identified by the audits. Treat 
 #### Verdicts that can claim a pass that is not there
 
 - B31.3 §319.3.6 and §319.4.4. Branch or reducer geometry beyond the B31J correlation limits triggers a warning and leaves the affected SIFs at unity. B31J-2017 gives no fallback there: Table 1-1 Notes (7) and (11) say the factors apply only inside the limits, and §319.3.6 leaves the factor to the designer (test or verified analysis per B31J Nonmandatory Appendices A and B). A passing stress result needs a verified SIF for that fitting.
-- B31J-2017 Table 1-1 Note (7) also requires the branch axis normal to within 5° of the run surface, the run T and D kept for two run diameters each side of the branch, and T_c/T > 1.1 for sketches 2.1, 2.4 and 2.5. None is checked: the detector accepts branches within 5° of normal to the run axis and does not know T_c.
+- B31J-2017 Table 1-1 Note (7): the detector accepts a branch only with a collinear run (within 1°) and the branch within 5° of normal to the run axis, which covers item (a). Three or more pipes meeting at a node that is not such a branch (a lateral, a cross, a pipe meeting a branch with a rigid component on it) get a warning and no branch SIF; the designer supplies one per B31.3 §319.3.6. Item (e) is checked by walking each run leg for two run diameters: a pipe of another diameter or wall inside that length warns and keeps the factors. A flange, valve, line end or another junction ends the walk as satisfied, and a reducer modelled as a single pipe element of the larger size counts as run pipe up to its far end. Items (b)–(d) are the formula limits of the previous bullet. Item (f) (t/T ≤ 1.2 and T_c/T > 1.1 for sketches 2.1, 2.4 and 2.5) is not checked: the IR has no crotch thickness T_c. On the local CAESAR II models the checks flag 0–7 nodes per model, all genuine (reducers within 2D of the branch, 65° laterals). Unit test: `tees::tests::note7_flags_a_run_change_within_two_diameters_and_a_lateral`.
 - B31.3 §319.4.4(a) and §319.2.2(b)(4). By default every case is solved at each material's reference modulus at 21 °C. `StressOptions::operating_moduli` solves instead at each segment's modulus at its operating temperature (one solver material per material and temperature) and multiplies each segment's displacement member forces by E_a/E_m before S_E, side by side in the ranges between conditions; the reactions then come from that solve, without the E_m/E_a factor of §319.5.1. It is off by default, and the choice of when the moduli "significantly affect the stress distribution" is the designer's: the solver does not detect it. In that mode the sustained case also runs at the operating moduli, which can shift S_L between segments of different stiffness. The pipeline codes ignore it (they rescale by their own segment modulus).
 - B31.3 §319.2.3(b). The text bases the range on "the algebraic difference between the calculated positions of the pipe that define the range", each including "the sustained loads present in the condition under evaluation". A range between two operating conditions subtracts each condition's sustained solution, `(OPE_a − SUS_a) − (OPE_b − SUS_b)`, taken twice when a support changes state (both held, and both installed) with the larger kept. With equal sustained loads in both conditions the installed pair is `OPE_a − OPE_b`, the text's range. When the sustained loads differ (a pressure change between conditions), neither pair is `OPE_a − OPE_b`: the sustained difference is taken out of the range.
 
@@ -2260,7 +2295,7 @@ This file records reproduced defects and limits identified by the audits. Treat 
 
 - §304.1.1–§304.1.2. Pressure design takes the aggregate allowance `c` and the purchase specification's mill under-tolerance as inputs. Include thread or groove depth, erosion, corrosion, and the 0.5 mm allowance where the machined cut tolerance is unspecified. The straight-pipe check uses the OD method in eq. (3a). Eq. (3b) would require the maximum permitted bore. Thick-wall `Y` and the special analysis at `t ≥ D/6` or `P/(SE) > 0.385` are outside the thin-wall check. The stress solver defaults to `Y = 0.4` for custom materials and accepts an explicit override. Surge ratings for custom materials assume the ferritic row.
 - §304.1.2. The network wall check uses each condition's pressure and metal temperature or the supplied per-edge overrides. The caller must include the design pressure and temperature combinations in those inputs.
-- §304.1.3 and §304.2.4. External-pressure wall and stiffening checks require ASME BPVC VIII-1 UG-28 through UG-30, including the B31.3 stress exception for `D/t < 10`. Negative gauge pressure leaves the internal wall check unverified. External pressure above atmosphere needs separate input and analysis.
+- §304.1.3 and §304.2.4. Negative gauge pressure is checked by ASME BPVC VIII-1 (2015) UG-28(c) with the Section II Part D (2015, metric) Table G and the Table 1A chart of the grade (CS-2 for A106 B/C, A53 B, A333-6 and P5/P9/P11/P22; CS-3 for P91 up to 150 °C and CS-2 above, per Figure CS-3 Note (e); HA-1 TP304, HA-2 TP316/TP321/TP347, HA-3 TP304L, HA-4 TP316L), with the B31.3 S = min(1.5S, 0.9S_y) for D_o/t < 10. The tables were transcribed from the PDF by coordinates and checked for monotonic curves and for B = A·E/2 on each elastic segment; PTB-4-2013 Example E4.4.1 is reproduced within chart-reading precision (A 0.000188 vs 0.00019, P_a 39.2 vs 39.0 psi). Limits: (1) the model does not know where UG-29 stiffeners or other lines of support are, so L/D_o is entered at 50, the unstiffened case; A falls as L grows, so this is conservative, and a line that only passes with stiffeners needs that L entered by hand; (2) API 5L and Custom materials have no Table 1A chart and stay unverified with a warning; (3) temperatures above the chart's highest line (CS-2 480 °C, HA-3/HA-4 425 °C) give no B, and the charts' General Note (a) leaves creep buckling to the designer; (4) D_o/t outside 4–1000 at the entered L/D_o is not extrapolated (Step 3); (5) UG-29/UG-30 stiffening-ring design is not done; (6) external pressure above atmosphere is just a more negative gauge pressure in the condition, and nothing limits it to −101.3 kPa. Regression tests: `tests/external_pressure.rs`.
 - §304.2.1–§304.2.3. The stress model checks a single uniform wall at the governing bend intrados. It has no finished-wall measurements by station, bend thinning profile, manufactured elbow qualification, or miter pressure design per eqs. (4a)–(5). The surge rating applies the straight-pipe equation with a configurable quality factor `E` and assumes `W = 1`.
 - §319.3.1–§319.3.2. Table C-1M has no exact expansion row for A335 P5 (5Cr–½Mo) or P91 (9Cr–1Mo–V). The catalog uses the 5Cr–1Mo and 9Cr–1Mo rows respectively. Table C-6M divides carbon steels at 0.30% carbon and the catalog assumes the higher-carbon row for A106 Gr C. Check these selections against authoritative material or heat data. Expansion outside the C-1M grid uses the nearest endpoint's mean coefficient, and the permissive modulus lookup clamps outside C-6M. Custom grades rely on user-supplied constant properties.
 - §319.3.6 and §319.4.4, checked against B31J-2017 Table 1-1. The bend factors (item 1.1: k = 1.65/h, i_i = 0.9/h^⅔, i_o = 0.75/h^⅔, i_t = 1) and the Note (4) pressure division agree with the 2017 text; the unit torsional SIF is the item 1.1 value, not a gap. The table prints i_i as "0.9h^2/3" without the division; Figure 1-4 and every other row read 0.9/h^⅔, which the code uses. Note (4) does not say at which temperature E is taken; the code uses the 21 °C modulus. Where a range spans two pressures the code uses the larger factor in each direction; B31J gives no rule for that and the larger factor is the conservative one. Factors were not checked against B31J-2023, which was not available.
@@ -2273,7 +2308,7 @@ This file records reproduced defects and limits identified by the audits. Treat 
 #### Results that are wrong but not reported as a pass
 
 - ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
-- API 610: Annex F takes the flange midpoint as the pump centre.
+- API 610 (12th ed., checked against the text): the Table 5 limits depend on the pump axes of Figures 21–25 (X along the shaft, Z vertical) and Annex F.1.2(c) on the pump centre C of F.3 (shaft centreline in the vertical plane through the pedestals). `stressData.pumps` (`centerM`, `shaftAxis`) gives them. Without them the check infers both, with a warning: for an end-suction, top-discharge layout (one nozzle pipe horizontal, the other vertical) the shaft along the horizontal nozzle and C on its centreline below the vertical nozzle, which is Annex F Example 1A's geometry; otherwise the horizontal flange-to-flange direction and the flange midpoint, which for most layouts is not the pump's. Not implemented: Annex F.2 (vertical in-line pumps supported by the piping, 41 MPa principal stress in Schedule 40 nozzles), §6.5's doubled side-nozzle allowables for vertical in-line pumps not anchored to the foundation, and vendor allowables for non-steel casings or nozzles above DN 400 (reported as outside Table 5).
 - Response spectrum returns displacements and base shear only (no member forces, stresses or missing mass).
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional, hydrotest and pipeline-code results do not carry nodal displacements; the web viewer has a displacement table but no deformed-shape view.
 - ASME B31.3-2022 Appendix S, Example 1: the sustained stress at the node 30 elbow is 56.4 MPa against the published "30 far" station of 73.3 MPa (−23%; 60.5 MPa before S_a took the member force and the pressure force with their signs, §320.2). Our station is the bend tangent point, not the ASME "30 far" node, and the other elbow (node 40) lands 11% above its published stations instead, so the chorded elbow redistributes the moment along the arc differently. Regression test: `appendix_s_example_1_disagreement_at_the_node_30_elbow` (ignored).
@@ -2377,7 +2412,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout d447b79f5d399deb128a858b3864b9f5801093d9
+git checkout 7d9eab8d7fd047eb81106b5452d1fa9cb3bcd1ae
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
