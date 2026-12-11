@@ -88,6 +88,13 @@ const WALL_OUT_OF_RANGE: CodeRef = CodeRef {
     citation: "ASME B31.3-2022 §304.1.2(b): for t ≥ D/6 or P/SE > 0.385 the pressure design thickness requires special consideration (theory of failure, fatigue, thermal stress).",
     verified: true,
 };
+const WALL_EXTERNAL: CodeRef = CodeRef {
+    equation: "UG-28(c)",
+    formula: "D_o/t ≥ 10: P_a = 4B/[3(D_o/t)], or 2AE/[3(D_o/t)] left of the material line; D_o/t < 10: P_a = min{[2.167/(D_o/t) − 0.0833]B, 2S/(D_o/t)·[1 − 1/(D_o/t)]}, S = min(1.5S, 0.9S_y); A from II-D Fig. G at L/D_o = 50 (no stiffeners modelled), B from the Table 1A chart; P ≤ P_a",
+    clause: "§304.1.3, §304.2.4; BPVC VIII-1 UG-28(c)",
+    citation: "ASME B31.3-2022 §304.1.3: wall thickness of straight pipe under external pressure by ASME BPVC Section VIII Division 1 UG-28 through UG-30, with L the centreline length between sections stiffened per UG-29 and, for D_o/t < 10, S the lesser of 1.5 times the Table A-1M stress and 0.9 times the Table Y-1 yield strength; §304.2.4: bends as for straight pipe. VIII-1 (2015) UG-28(c) and II-D (2015) Subpart 3 Table G and charts CS-2, CS-3, HA-1 to HA-4.",
+    verified: true,
+};
 const SUSTAINED: CodeRef = CodeRef {
     equation: "eqs. (23a)–(23d)",
     formula: "S_L = √[(abs(S_a) + S_b)² + (2S_t)²] (23a), S_b = √[(I_i M_i)² + (I_o M_o)²]/Z (23b), I = max(0.75i, 1.0), on nominal dimensions less allowances; S_L ≤ S_h",
@@ -256,6 +263,23 @@ pub fn element_checks(
             pass: None,
         };
 
+        // Wall thickness under external pressure.
+        if let Some(x) = &es.external_pressure {
+            let mut ext = row(CheckKind::WallThickness, WALL_EXTERNAL);
+            ext.unit = "kPa".into();
+            ext.load_case = format!(
+                "external pressure, chart {}, A = {:.3e}, B = {:.1} MPa",
+                x.chart.label(),
+                x.factor_a,
+                x.factor_b_mpa
+            );
+            ext.computed = Some(x.external_kpa);
+            ext.allowable = Some(x.allowable_kpa);
+            ext.ratio = (x.allowable_kpa > 0.0).then(|| x.external_kpa / x.allowable_kpa);
+            ext.pass = Some(x.pass);
+            rows.push(ext);
+        }
+
         // Wall thickness.
         let mut wall = match &es.pressure_design {
             Some(d) if d.intrados_i > 1.0 => row(CheckKind::WallThickness, WALL_BEND),
@@ -270,7 +294,10 @@ pub fn element_checks(
             wall.ratio = (d.available_m > 0.0).then(|| d.tm_m / d.available_m);
             wall.pass = d.pass;
         }
-        rows.push(wall);
+        // A line only under external pressure has no internal pressure design row.
+        if es.pressure_design.is_some() || es.external_pressure.is_none() {
+            rows.push(wall);
+        }
 
         let sif = Some([es.sif_in_plane, es.sif_out_plane]);
         let sif_source = Some(sif_source_text(&es.sif_source));

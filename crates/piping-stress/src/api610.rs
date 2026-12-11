@@ -1,4 +1,5 @@
-//! API 610 centrifugal pump nozzle load evaluation (11th ed. Table 5 / 12th ed. Table 4 & Annex F).
+//! API 610 centrifugal pump nozzle load evaluation (12th ed., January 2021: §6.5, Table 5 and
+//! Annex F, checked against the text; Table 5 is unchanged from the 11th edition).
 //!
 //! Each nozzle's six load components are transformed into the pump's coordinate system
 //! (`X` along the shaft, `Z` vertical up, `Y = Z × X` across) and screened against Table 5.

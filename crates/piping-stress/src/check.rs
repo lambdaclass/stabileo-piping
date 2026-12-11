@@ -21,6 +21,7 @@ use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load
 use crate::b31j::{
     cycle_factor_f, max_stress_range_factor,
 };
+use crate::external_pressure::{self, ExternalPressureCheck, ExternalPressureInput};
 use crate::flanges::{pressure_design, PressureDesign, PressureDesignInput};
 use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
@@ -193,6 +194,47 @@ fn thinner_margin(a: Option<PressureDesign>, b: Option<PressureDesign>) -> Optio
         (Some(x), Some(y)) => Some(if y.available_m - y.tm_m < x.available_m - x.tm_m { y } else { x }),
         (x, y) => x.or(y),
     }
+}
+
+fn lower_external_margin(
+    a: Option<ExternalPressureCheck>,
+    b: Option<ExternalPressureCheck>,
+) -> Option<ExternalPressureCheck> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(
+            if y.allowable_kpa / y.external_kpa < x.allowable_kpa / x.external_kpa { y } else { x },
+        ),
+        (x, y) => x.or(y),
+    }
+}
+
+/// ASME B31.3 §304.1.3 / §304.2.4 check of a pipe or bend under negative gauge pressure.
+/// The design length is not modelled, so L/D_o is entered at 50, the longest Figure G
+/// covers; A falls as L grows, so this is the unstiffened (conservative) case.
+fn external_pressure_check(
+    opts: &StressOptions,
+    edge_meta: &crate::compiler::CompiledEdgeMeta,
+    mat: &piping_ir::MaterialSpec,
+    sh_mpa: f64,
+) -> Result<ExternalPressureCheck, String> {
+    let t = edge_meta.temperature_c;
+    let chart = external_pressure::chart_for(mat.grade, t).ok_or_else(|| {
+        format!(
+            "material '{}' has no external pressure chart in ASME BPVC II-D Table 1A",
+            edge_meta.material_key
+        )
+    })?;
+    let wall = edge_meta.dims.wall_m;
+    external_pressure::check(&ExternalPressureInput {
+        od_m: edge_meta.dims.od_m,
+        t_m: wall * (1.0 - opts.mill_tolerance) - opts.corrosion_allowance_m,
+        length_m: 50.0 * edge_meta.dims.od_m,
+        external_kpa: -edge_meta.pressure_pa / 1000.0,
+        chart,
+        temp_c: t,
+        s_mpa: sh_mpa,
+        sy_mpa: mat.try_yield_strength_mpa(t, wall),
+    })
 }
 
 struct ExpansionSifs {
@@ -450,15 +492,32 @@ fn evaluate_compiled_results(
             allowance_m: opts.corrosion_allowance_m,
             mill_tolerance: opts.mill_tolerance,
         });
-        let pressure_pass = design.and_then(|d| d.pass);
-        if pressure_pass.is_none() {
-            let reason = if edge_meta.pressure_pa < 0.0 {
-                "negative gauge pressure requires a separate external-pressure check (§304.1.3/§304.2.4)"
-            } else {
-                "input or geometry outside the thin-wall pressure design check (§304.1.2/§304.2.1)"
-            };
-            warnings.push(format!("Edge {}: {reason}.", edge_meta.edge_id));
-        }
+        let external_pressure = if edge_meta.pressure_pa < 0.0 {
+            match external_pressure_check(opts, edge_meta, mat, sh) {
+                Ok(check) => Some(check),
+                Err(reason) => {
+                    warnings.push(format!(
+                        "Edge {}: negative gauge pressure and no ASME B31.3 §304.1.3 external-pressure check: {reason}.",
+                        edge_meta.edge_id
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let pressure_pass = if edge_meta.pressure_pa < 0.0 {
+            external_pressure.map(|x| x.pass)
+        } else {
+            let pass = design.and_then(|d| d.pass);
+            if pass.is_none() {
+                warnings.push(format!(
+                    "Edge {}: input or geometry outside the thin-wall pressure design check (§304.1.2/§304.2.1).",
+                    edge_meta.edge_id
+                ));
+            }
+            pass
+        };
         let pressure_thickness_ok = pressure_pass == Some(true);
 
         let mut best_sl = 0.0_f64;
@@ -630,6 +689,7 @@ fn evaluate_compiled_results(
             sif_out_plane: edge_meta.sif_out_plane,
             sif_source: edge_meta.sif_source,
             pressure_design: design.filter(|d| d.pass.is_some()),
+            external_pressure,
             governing_ratio,
             temperature_within_limits,
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
@@ -983,6 +1043,54 @@ fn evaluate_pump_api610_checks(
                 shaft
             }
         };
+
+        // API 610 axes (Figures 21–25, Annex F.3): X along the shaft, Z vertical, and the
+        // pump centre C on the shaft centreline in the vertical plane through the pedestals.
+        // `stress_data.pumps` gives them; otherwise they are inferred. With one nozzle pipe
+        // horizontal and the other vertical (end suction, top discharge: OH2) the shaft runs
+        // along the horizontal nozzle and C is taken on its centreline below the vertical
+        // nozzle, as in Annex F Example 1A; otherwise the shaft is the horizontal flange to
+        // flange direction and C the flange midpoint.
+        let geometry = net.stress_data.pumps.get(&edge.id).copied().unwrap_or_default();
+        let given_shaft = geometry.shaft_axis.filter(|a| a.iter().all(|v| v.is_finite()) && a[0].hypot(a[1]) > 1e-9);
+        let (a_from, a_to) = (adjacent_pipe_axis(n_from.id, pf), adjacent_pipe_axis(n_to.id, pt));
+        let horizontal = |a: Vec3| a[2].abs() < 0.1;
+        let vertical = |a: Vec3| a[2].abs() > 0.99;
+        let end_nozzle = if horizontal(a_from) && vertical(a_to) {
+            Some((pf, a_from, pt))
+        } else if horizontal(a_to) && vertical(a_from) {
+            Some((pt, a_to, pf))
+        } else {
+            None
+        };
+        let inferred_shaft = end_nozzle.map_or(shaft, |(_, a, _)| [a[0], a[1], 0.0]);
+        let shaft_used = given_shaft.unwrap_or(inferred_shaft);
+        let centre_used = geometry.center_m.unwrap_or_else(|| match (given_shaft, end_nozzle) {
+            (None, Some((p_end, a, p_other))) => {
+                let len = a[0].hypot(a[1]);
+                let u = [a[0] / len, a[1] / len, 0.0];
+                let s = (p_other[0] - p_end[0]) * u[0] + (p_other[1] - p_end[1]) * u[1];
+                [p_end[0] + s * u[0], p_end[1] + s * u[1], p_end[2]]
+            }
+            _ => centre,
+        });
+        if given_shaft.is_none() || geometry.center_m.is_none() {
+            let what = match (given_shaft.is_none(), geometry.center_m.is_none()) {
+                (true, true) => "shaft axis and centre are",
+                (true, false) => "shaft axis is",
+                _ => "centre is",
+            };
+            let how = if end_nozzle.is_some() && given_shaft.is_none() {
+                "from the horizontal (end) nozzle, with the centre on its centreline below the vertical nozzle"
+            } else {
+                "from the flange positions (horizontal flange-to-flange direction, flange midpoint)"
+            };
+            warnings.push(format!(
+                "Pump edge {}: the API 610 {what} not given (stressData.pumps) and taken {how}. The Table 5 component limits and the Annex F pump-centre loads depend on them; enter the pump centre and shaft for a verified check.",
+                edge.id
+            ));
+        }
+        let (centre, shaft) = (centre_used, shaft_used);
 
         // Table 5 allowables depend on the nozzle size, and suction and discharge are
         // often different sizes: each nozzle is checked at its own DN, falling back to
@@ -1517,6 +1625,7 @@ pub(crate) fn envelope_conditions(
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
             edge.pressure_design = thinner_margin(edge.pressure_design, e.pressure_design);
+            edge.external_pressure = lower_external_margin(edge.external_pressure, e.external_pressure);
             edge.temperature_within_limits &= e.temperature_within_limits;
             edge.flexibility_factor_k = edge.flexibility_factor_k.max(e.flexibility_factor_k);
             if e.sif_in_plane.max(e.sif_out_plane) > edge.sif_in_plane.max(edge.sif_out_plane) {
@@ -1745,6 +1854,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     ea.sif_source
                 },
                 pressure_design: thinner_margin(ea.pressure_design, eb.pressure_design),
+                external_pressure: lower_external_margin(ea.external_pressure, eb.external_pressure),
                 governing_ratio: sl_ratio.max(se_ratio),
                 temperature_within_limits: ea.temperature_within_limits
                     && eb.temperature_within_limits,

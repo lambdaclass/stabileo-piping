@@ -250,3 +250,66 @@ fn each_nozzle_is_checked_at_its_own_dn() {
         res.warnings
     );
 }
+
+/// API 610 12th ed. Annex F Example 1A geometry (Table F.1): an OH2 pump with a DN 250 end
+/// suction at x = +267 mm and a DN 200 top discharge at (0, −311, +381) mm from the pump
+/// centre C. Without `stressData.pumps` the check infers the shaft from the horizontal
+/// suction pipe and C on its centreline below the discharge, which reproduces Table F.1 and
+/// the faces of F.4.1.2.1 (end suction, top discharge), with a warning. With the pump
+/// geometry given, the flange positions are measured from the given centre.
+#[test]
+fn pump_centre_and_shaft_follow_annex_f_example_1a() {
+    use piping_ir::PumpGeometry;
+    use piping_stress::api610::Api610Face;
+    // Plant coordinates: C at (5, 2, 1), shaft along +X.
+    let c = [5.0, 2.0, 1.0];
+    let at = |d: [f64; 3]| [c[0] + d[0], c[1] + d[1], c[2] + d[2]];
+    let suction = at([0.267, 0.0, 0.0]);
+    let discharge = at([0.0, -0.311, 0.381]);
+    let mut pump_edge = pump(1, 1, 2, 250);
+    if let EdgeKind::Pump { suction_dn, discharge_dn, .. } = &mut pump_edge.kind {
+        *suction_dn = Some(250);
+        *discharge_dn = Some(200);
+    }
+    let build = || {
+        network(
+            vec![
+                node(1, suction, SupportKind::Anchor),
+                node(2, discharge, SupportKind::Anchor),
+                node(3, [suction[0] + 2.0, suction[1], suction[2]], SupportKind::Anchor),
+                node(4, [discharge[0], discharge[1], discharge[2] + 2.0], SupportKind::Anchor),
+            ],
+            vec![pump_edge.clone(), pipe(2, 1, 3, 250), pipe(3, 2, 4, 200)],
+        )
+    };
+
+    let close = |a: [f64; 3], b: [f64; 3]| (0..3).all(|k| (a[k] - b[k]).abs() < 1e-9);
+    let res = solve_stress(&build(), &StressOptions::default()).expect("pump solve");
+    let check = &res.pump_checks[0];
+    assert_eq!(check.nozzles[0].face, Api610Face::End);
+    assert_eq!(check.nozzles[1].face, Api610Face::Top);
+    let (ps, pd) = (check.nozzles[0].position, check.nozzles[1].position);
+    let ok = close(ps, [0.267, 0.0, 0.0]) && close(pd, [0.0, -0.311, 0.381]);
+    piping_vv::record_with(
+        env!("CARGO_CRATE_NAME"),
+        "inferred pump centre: flange positions vs API 610 Table F.1 (Example 1A), m",
+        0.381,
+        pd[2],
+        "suction (0.267, 0, 0) and discharge (0, −0.311, 0.381) within 1e-9 m",
+        ok,
+    );
+    assert!(ok, "suction {ps:?}, discharge {pd:?}");
+    assert!(res.warnings.iter().any(|w| w.contains("shaft axis and centre are not given")), "{:?}", res.warnings);
+
+    // Given geometry: C moved 0.1 m along the shaft, no inference warning.
+    let mut net = build();
+    net.stress_data.pumps.insert(
+        1,
+        PumpGeometry { center_m: Some([c[0] + 0.1, c[1], c[2]]), shaft_axis: Some([1.0, 0.0, 0.0]) },
+    );
+    let res = solve_stress(&net, &StressOptions::default()).expect("pump solve");
+    let check = &res.pump_checks[0];
+    assert!(close(check.nozzles[0].position, [0.167, 0.0, 0.0]), "{:?}", check.nozzles[0].position);
+    assert!(close(check.nozzles[1].position, [-0.1, -0.311, 0.381]), "{:?}", check.nozzles[1].position);
+    assert!(!res.warnings.iter().any(|w| w.contains("are not given") || w.contains("is not given")));
+}

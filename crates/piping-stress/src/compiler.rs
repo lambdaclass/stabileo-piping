@@ -19,6 +19,7 @@ use piping_ir::{
 };
 
 use crate::tees::{
+    note7_issues, Note7Issue,
     bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
     tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
@@ -939,6 +940,17 @@ pub(crate) fn compile_network(
             .iter()
             .filter(|j| matches!(j, Junction::Tee { .. }))
             .count();
+
+        for (node_id, issue) in note7_issues(&pipe_legs, &node_coords_btree, &junctions) {
+            warnings.push(match issue {
+                Note7Issue::RunNotMaintained => format!(
+                    "Node {node_id}: the run pipe changes diameter or wall within two run diameters of the branch, outside ASME B31J-2017 Table 1-1 Note (7)(e); the branch factors are applied but are not validated for this geometry."
+                ),
+                Note7Issue::NotABranchConnection => format!(
+                    "Node {node_id}: three or more pipes meet but not as a branch connection covered by ASME B31J-2017 Table 1-1 (run collinear, branch within 5 deg of normal, Note (7)(a)); no branch SIF is applied. A lateral or other intersection needs a SIF from the designer (B31.3 §319.3.6)."
+                ),
+            });
+        }
 
         if !junctions.is_empty() {
             let sif_summary = junction_sifs(&pipe_legs, &junctions, Some(&node_coords_btree));

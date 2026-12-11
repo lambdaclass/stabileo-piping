@@ -951,8 +951,8 @@ fn multiphase_segments(
 fn provenance_api610() -> CodeProvenance {
     CodeProvenance {
         standard: "API 610 / ISO 13709".into(),
-        edition: "11th ed. (Table 5) / 12th ed. (Table 4 & Annex F)".into(),
-        clause: "Table 5 nozzle load screening and Annex F.1.2 (a)–(c) eqs. (F.1)–(F.5)".into(),
+        edition: "12th ed. (January 2021)".into(),
+        clause: "§6.5, Table 5 nozzle loads (Figures 21–25 axes) and Annex F.1.2 (a)–(c) eqs. (F.1)–(F.5)".into(),
         scope: "Horizontal centrifugal pump suction/discharge nozzle screening in right-handed pump shaft coordinates (DN <= 400), with automatic Annex F interaction and pump-center load transfer when Table 5 is exceeded and two nozzles are supplied.".into(),
         exclusions: vec![
             "Nozzles larger than DN 400 require vendor-specified allowables.".into(),

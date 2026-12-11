@@ -597,6 +597,25 @@ pub struct StressModelData {
     /// node). The nodes move together in the held DOFs and independently in the others.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub node_links: Vec<NodeLink>,
+    /// Pump geometry for the API 610 nozzle-load check, keyed by pump edge ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub pumps: BTreeMap<EdgeId, PumpGeometry>,
+}
+
+/// Where a pump's centre and shaft are (API 610 12th ed. Annex F.3 and Figures 21–25): the
+/// centre C is the intersection of the shaft centreline with the vertical plane through the
+/// centre of the support pedestals. Without it the API 610 check infers both from the nozzle
+/// flanges and the pipe directions, and says so.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct PumpGeometry {
+    /// Pump centre C in plant coordinates (m).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub center_m: Option<[f64; 3]>,
+    /// Direction of the shaft (any length, horizontal for a horizontal pump); the API 610 X
+    /// axis. Its sign does not change the check's verdict.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub shaft_axis: Option<[f64; 3]>,
 }
 
 /// A rigid connection between nodes `a` and `b` in the DOFs `dofs` holds, in global order
@@ -621,6 +640,7 @@ impl StressModelData {
             && self.cii_reducer_midpoints.is_empty()
             && self.cii_bends.is_empty()
             && self.node_links.is_empty()
+            && self.pumps.is_empty()
     }
 }
 

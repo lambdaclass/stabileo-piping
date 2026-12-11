@@ -516,10 +516,13 @@ fn network_pressure_check_uses_the_bend_intrados() {
 }
 
 #[test]
-fn network_pressure_check_does_not_pass_external_or_thick_wall_pressure() {
+fn network_pressure_check_takes_external_pressure_to_ug28_and_rejects_thick_wall_pressure() {
     let mut net = network("pressure domain", straight_points(3.0, 1), true);
     net.conditions[0].pressure_pa = -50_000.0;
-    assert!(!solve(&net).edges[0].pressure_thickness_ok);
+    let edge = &solve(&net).edges[0];
+    let external = edge.external_pressure.expect("B31.3 §304.1.3 check under vacuum");
+    assert!(edge.pressure_design.is_none());
+    assert_eq!(edge.pressure_thickness_ok, external.pass);
 
     net.edges[0].kind = EdgeKind::Pipe {
         dn: 15,

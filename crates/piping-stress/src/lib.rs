@@ -7,6 +7,7 @@ mod check;
 mod compiler;
 pub mod diagnostics;
 pub mod dynamics;
+pub mod external_pressure;
 pub mod flange_design;
 pub mod flanges;
 pub mod hanger_design;
@@ -272,6 +273,10 @@ pub struct EdgeStressResult {
     /// condition (`None` when the input lies outside the thin-wall equations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_design: Option<flanges::PressureDesign>,
+    /// ASME B31.3 §304.1.3 / BPVC VIII-1 UG-28(c) check under negative gauge pressure, for
+    /// the condition with the smallest margin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_pressure: Option<external_pressure::ExternalPressureCheck>,
     pub governing_ratio: f64,
     /// Whether the operating and installation metal temperatures lie within the material's
     /// ASME B31.3 Table A-1M limits. Outside them the tabulated allowables do not apply.
