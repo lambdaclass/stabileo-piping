@@ -1128,7 +1128,7 @@ pub fn describe_tools() -> Value {
     });
     let stress_options_schema = json!({
         "type": "object",
-        "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW, yCoeff, certifyLinear, useNonlinearContact). Per-edge edgePressuresPaByCondition and edgeTemperaturesCByCondition overrides are keyed by condition ID and then edge ID, with fallback to edgePressuresPa and edgeTemperaturesC."
+        "description": "Optional StressOptions (corrosionAllowanceM, millTolerance, qualityFactorE, weldFactorW (used when a material records no productForm), yCoeff, certifyLinear, useNonlinearContact, operatingModuli: B31.3 §319.2.2(b)(4) segment operating moduli with stresses rescaled to E_a). Per-edge edgePressuresPaByCondition and edgeTemperaturesCByCondition overrides are keyed by condition ID and then edge ID, with fallback to edgePressuresPa and edgeTemperaturesC."
     });
     let vec3_schema = json!({
         "type": "array",

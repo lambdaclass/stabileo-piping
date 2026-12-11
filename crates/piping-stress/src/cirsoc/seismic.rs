@@ -14,7 +14,7 @@ use crate::dynamics::{
     ResponseSpectrumSpec,
 };
 use crate::occasional::{
-    element_midpoint_z, evaluate_occasional_with_sus, global_element_distributed_load,
+    element_midpoint_z, contact_sustained_cases, evaluate_occasional_with_sus, global_element_distributed_load,
     OccasionalStressResult, DEFAULT_OCCASIONAL_K_FACTOR,
 };
 use crate::StressOptions;
@@ -397,9 +397,11 @@ pub fn solve_cirsoc_seismic(
         warnings.push("Zone 0 seismic exemption used under INPRES-CIRSOC 103-I §2.5.2(b) (H ≤ 12 m, outside Group Ao).".into());
     }
     let sus = solve_3d(&compiled.sus_input)?;
+    let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
     let stress = evaluate_occasional_with_sus(
         &compiled,
         &sus,
+        &contact_sus,
         net,
         opts,
         format!(

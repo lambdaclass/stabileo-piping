@@ -9,7 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::{linear_options, positive, tables::city_speeds};
 use crate::compiler::compile_network;
 use crate::occasional::{
-    evaluate_occasional_with_sus, transverse_wind_load, OccasionalStressResult, WindDirection,
+    contact_sustained_cases, evaluate_occasional_with_sus, transverse_wind_load, OccasionalStressResult, WindDirection,
     WindExposure, DEFAULT_OCCASIONAL_K_FACTOR,
 };
 use crate::StressOptions;
@@ -359,9 +359,12 @@ pub fn solve_cirsoc_wind(
         })
         .collect();
     let sus = solve_3d(&compiled.sus_input)?;
+    let mut warnings = compiled.warnings.clone();
+    let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
     let stress = evaluate_occasional_with_sus(
         &compiled,
         &sus,
+        &contact_sus,
         net,
         opts,
         format!(
@@ -371,7 +374,7 @@ pub fn solve_cirsoc_wind(
         ),
         k_factor,
         loads,
-        compiled.warnings.clone(),
+        warnings,
     )?;
     Ok(CirsocWindResult {
         stress,

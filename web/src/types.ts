@@ -199,6 +199,8 @@ export interface MaterialSpec {
   scMpa: number;
   shMpa: number;
   syMpa: number;
+  /** Seamless or welded pipe (Table A-1M line and Table 302.3.5 W); absent when not recorded. */
+  productForm?: "seamless" | "welded";
 }
 
 /** As-entered section of an edge (mirrors piping_ir::StressSection; imported models only). */
@@ -368,6 +370,8 @@ export interface ElementStressResult {
   slSupportState?: SustainedSupportState;
   /** Sustained state subtracted in the range that gives `seMpa`, when a support changes state. */
   seSupportState?: SustainedSupportState;
+  /** With several conditions: equivalent cycles N of B31.3 eq. (1d) behind `saMpa`, when the smaller ranges raise it. */
+  seEquivalentCycles?: number;
 }
 
 /** Support scenario of a sustained case (B31.3 Appendix S, Table S302.6.2). */
@@ -970,6 +974,7 @@ function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStr
       : {}),
     slSupportState: asSupportState(r.slSupportState ?? r.sl_support_state),
     seSupportState: asSupportState(r.seSupportState ?? r.se_support_state),
+    seEquivalentCycles: asOptNum(r.seEquivalentCycles ?? r.se_equivalent_cycles),
   };
 }
 

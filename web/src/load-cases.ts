@@ -152,8 +152,16 @@ function expansion(edges: ElementStressResult[]): CaseEdgeStress[] {
     ratio: e.expansionRatio,
     sifIn: e.sifInPlane,
     sifOut: e.sifOutPlane,
-    note: e.seSupportState === "operating" ? "range from held SUS" : e.seSupportState === "installed" ? "range from installed SUS" : undefined,
+    note: joinNotes(
+      e.seSupportState === "operating" ? "range from held SUS" : e.seSupportState === "installed" ? "range from installed SUS" : undefined,
+      e.seEquivalentCycles !== undefined ? `f from N = ${e.seEquivalentCycles} (eq. 1d)` : undefined,
+    ),
   }));
+}
+
+function joinNotes(...notes: (string | undefined)[]): string | undefined {
+  const kept = notes.filter((n): n is string => n !== undefined);
+  return kept.length > 0 ? kept.join("; ") : undefined;
 }
 
 /** Builds the load cases the engine evaluated for `bundle`, plus occasional / hydrotest runs. */

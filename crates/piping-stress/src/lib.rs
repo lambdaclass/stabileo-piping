@@ -47,6 +47,11 @@ pub struct StressOptions {
     pub quality_factor_e: f64,
     /// Weld joint strength reduction factor `W` per ASME B31.3 para. 302.3.5.
     pub weld_factor_w: f64,
+    /// ASME B31.3 §319.2.2(b)(4): when differences in elastic modulus within the system
+    /// significantly affect the stress distribution, solve with each segment's modulus at its
+    /// operating temperature and multiply the displacement stresses by E_a/E_m of the segment.
+    /// Off (the default): every case at the reference modulus E_a (§319.4.4(a)).
+    pub operating_moduli: bool,
     /// Override of the Table 304.1.1 `Y` coefficient. `-1.0` selects the material's
     /// value at the edge metal temperature. Custom grades default to `0.4`.
     pub y_coeff: f64,
@@ -128,6 +133,12 @@ pub enum AllowableRangeEquation {
 }
 
 impl StressOptions {
+    /// Whether the B31.3 checks solve at the segment operating moduli (`operating_moduli`).
+    /// The pipeline codes rescale by their own segment modulus and always solve at E_a.
+    pub fn uses_operating_moduli(&self) -> bool {
+        self.operating_moduli && self.pipeline_code.is_none()
+    }
+
     /// Allowable displacement stress range S_A (MPa) with the selected equation.
     pub(crate) fn allowable_range(&self, f: f64, sc_mpa: f64, sh_mpa: f64, sl_mpa: f64) -> f64 {
         match self.allowable_range_equation {
@@ -172,6 +183,7 @@ impl Default for StressOptions {
             mill_tolerance: 0.125,
             quality_factor_e: 1.0,
             weld_factor_w: 1.0,
+            operating_moduli: false,
             y_coeff: -1.0,
             certify_linear: true,
             use_nonlinear_contact: true,
@@ -288,6 +300,11 @@ pub struct EdgeStressResult {
     /// every support has the same state in both.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub se_support_state: Option<SustainedSupportState>,
+    /// With several operating conditions: the equivalent number of full displacement cycles
+    /// N of ASME B31.3 eq. (1d) that gives the stress range factor f of `sa_mpa`, when the
+    /// smaller ranges raise it above the cycles of the greatest range S_E. `None` otherwise.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_equivalent_cycles: Option<u64>,
 }
 
 /// Support scenario of a sustained case (ASME B31.3 Appendix S, Example 2, Table S302.6.2).

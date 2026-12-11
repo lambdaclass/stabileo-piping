@@ -306,6 +306,9 @@ pub fn element_checks(
             ),
             None => format!("EXP = OPE − SUS, condition {governing}"),
         };
+        if let Some(n) = es.se_equivalent_cycles {
+            se.load_case.push_str(&format!("; f from N = {n} equivalent cycles, eq. (1d)"));
+        }
         se.support_state = state_label(es.se_support_state).map(|s| format!("SUS {s}"));
         se.sif = sif;
         se.sif_source = sif_source;

@@ -91,6 +91,9 @@ pub(crate) struct CompiledEdgeMeta {
     pub material_key: String,
     pub pressure_pa: f64,
     pub temperature_c: f64,
+    /// Factor on this edge's displacement member forces before S_E: E_a/E_m under
+    /// `StressOptions::operating_moduli` (§319.2.2(b)(4)), 1 otherwise.
+    pub displacement_scale: f64,
     /// Radius of a bend actually generated on this edge, if any.
     pub bend_radius_m: Option<f64>,
     pub flexibility_factor_k: f64,
@@ -144,6 +147,8 @@ struct EdgeResolved<'a> {
     dims: PipeDimensions,
     mat: &'a MaterialSpec,
     mat_id: usize,
+    /// Modulus the solver uses for this edge (MPa): E_a, or E_m under `operating_moduli`.
+    e_mpa: f64,
     sec_id: usize,
     weight_kn_m: f64,
     permanent_weight_kn_m: f64,
@@ -253,21 +258,6 @@ pub(crate) fn compile_network(
                 edge.id, edge.material
             )
         })?;
-        let mat_id = if let Some(&id) = mat_ids.get(&edge.material) {
-            id
-        } else {
-            let id = mat_ids.len() + 1;
-            mat_ids.insert(edge.material.clone(), id);
-            solver_materials.insert(
-                id.to_string(),
-                SolverMaterial {
-                    id,
-                    e: mat.e_ambient(), // ASME B31.3 §319.3.2: analyze at ambient modulus Ea
-                    nu: mat.nu,
-                },
-            );
-            id
-        };
 
         let (dn, schedule, ins_thick, ins_dens, bend_radius_m, valve_mass_kg, is_pipe) =
             match &edge.kind {
@@ -411,11 +401,32 @@ pub(crate) fn compile_network(
             .and_then(|data| data.thermal_strain)
             .filter(|_| temperature_override.is_none());
 
+        // ASME B31.3 §319.3.2 / §319.4.4(a): analyze at the reference modulus E_a, or, under
+        // §319.2.2(b)(4) (`StressOptions::operating_moduli`), at each segment's modulus at its
+        // operating temperature, one solver material per material and temperature.
+        let (mat_key, e_mpa) = if opts.uses_operating_moduli() {
+            (
+                format!("{}@{:016x}", edge.material, temperature_c.to_bits()),
+                mat.modulus_mpa(temperature_c),
+            )
+        } else {
+            (edge.material.clone(), mat.e_ambient())
+        };
+        let mat_id = if let Some(&id) = mat_ids.get(&mat_key) {
+            id
+        } else {
+            let id = mat_ids.len() + 1;
+            mat_ids.insert(mat_key, id);
+            solver_materials.insert(id.to_string(), SolverMaterial { id, e: e_mpa, nu: mat.nu });
+            id
+        };
+
         resolved_edges.push(EdgeResolved {
             edge,
             dims,
             mat,
             mat_id,
+            e_mpa,
             sec_id,
             weight_kn_m,
             permanent_weight_kn_m,
@@ -764,7 +775,7 @@ pub(crate) fn compile_network(
         elem_fitting_pipe.insert(
             elem_id,
             FittingPipe {
-                e_mpa: re.mat.e_ambient(),
+                e_mpa: re.e_mpa,
                 i_m4: re.dims.moment_of_inertia_m4,
                 d_mean_m: re.dims.od_m - re.dims.wall_m,
             },
@@ -1122,7 +1133,8 @@ pub(crate) fn compile_network(
                 let re = &resolved_edges[idx];
                 let ea = re.mat.e_ambient();
                 let em = re.mat.modulus_mpa(re.temperature_c);
-                if ea > 0.0 { em / ea } else { 1.0 }
+                // Under `operating_moduli` the solve already runs at E_m.
+                if ea > 0.0 && !opts.uses_operating_moduli() { em / ea } else { 1.0 }
             })
             .unwrap_or(1.0);
         node_modulus_ratio.insert(nid, ratio);
@@ -1644,6 +1656,11 @@ pub(crate) fn compile_network(
                 material_key: re.edge.material.clone(),
                 pressure_pa: re.pressure_pa,
                 temperature_c: re.temperature_c,
+                displacement_scale: if opts.uses_operating_moduli() && re.e_mpa > 0.0 {
+                    re.mat.e_ambient() / re.e_mpa
+                } else {
+                    1.0
+                },
                 bend_radius_m: accepted_bend_radii[idx],
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,

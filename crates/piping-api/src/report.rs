@@ -280,19 +280,50 @@ fn write_network_summary(out: &mut String, net: &PipingNetwork, eval: &CoupledEv
             .first()
             .map(|c| c.temperature_c)
             .unwrap_or(net.install_temperature_c);
+        let mut by_form = Vec::new();
         for (key, mat) in &net.materials {
+            // The thickest wall of the material decides whether Table A-1M has a line per
+            // product form (A312 TP321 over 10 mm); the check takes it edge by edge.
+            let wall = net
+                .edges
+                .iter()
+                .filter(|e| e.material == *key)
+                .filter_map(|e| match &e.kind {
+                    piping_ir::EdgeKind::Pipe { dn, schedule, .. } => {
+                        piping_ir::lookup_pipe(*dn, schedule).map(|d| d.wall_m)
+                    }
+                    _ => None,
+                })
+                .fold(0.0_f64, f64::max);
+            if mat.allowable_depends_on_product_form(wall) {
+                by_form.push(key.as_str());
+            }
+            let form = match mat.product_form {
+                Some(piping_ir::ProductForm::Seamless) => " (seamless)",
+                Some(piping_ir::ProductForm::Welded) => " (welded)",
+                None => "",
+            };
             let _ = writeln!(
                 out,
-                "| {} | {} | {:.0} | {:.1} | {:.1} | {:.0} |",
+                "| {} | {}{} | {:.0} | {:.1} | {:.1} | {:.0} |",
                 key,
                 mat.name,
+                form,
                 mat.e_ambient(),
-                mat.allowable_mpa(net.install_temperature_c),
-                mat.allowable_mpa(ope_temp),
+                mat.allowable_mpa_for_wall(net.install_temperature_c, wall),
+                mat.allowable_mpa_for_wall(ope_temp, wall),
                 mat.density_kg_m3
             );
         }
         let _ = writeln!(out);
+        if !by_form.is_empty() {
+            let _ = writeln!(
+                out,
+                "Table A-1M lists {} on a line per product form; Sc and Sh above are those of the thickest wall (seamless when the form is not recorded), and the check takes the line of each element's wall.",
+                by_form.join(", ")
+            );
+            let _ = writeln!(out);
+        }
     }
 }
 

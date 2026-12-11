@@ -399,7 +399,7 @@ export function buildReport(
           u.head("Sh", "stress"), u.head("Sy", "stress"), "Density (kg/m³)"],
         numeric: [2, 3, 4, 5, 6, 7, 8],
         rows: Object.entries(network.materials).map(([key, m]) => [
-          c(key), c(m.name ?? m.grade ?? key), c(u.fmt("stress", m.eAmbientMpa, 0)), c(m.nu?.toFixed(2) ?? "—"),
+          c(key), c(`${m.name ?? m.grade ?? key}${m.productForm ? ` (${m.productForm})` : ""}`), c(u.fmt("stress", m.eAmbientMpa, 0)), c(m.nu?.toFixed(2) ?? "—"),
           c(m.alphaPerC !== undefined ? m.alphaPerC.toExponential(3) : "—"),
           c(u.fmt("stress", m.scMpa)), c(u.fmt("stress", m.shMpa)), c(u.fmt("stress", m.syMpa)),
           c(m.densityKgM3?.toFixed(0) ?? "—"),

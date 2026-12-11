@@ -414,3 +414,43 @@ fn displacements_of_both_sustained_states_are_reported() {
     let anchor = at(&res, 1);
     assert_eq!(anchor.ope.translation_m, [0.0; 3]);
 }
+
+/// §302.3.6(a) adds S_L to the occasional stress, and §302.3.5(d) defines S_L as the maximum
+/// over all support conditions. The occasional check takes it the same way: with a zero
+/// occasional load its S_L equals the sustained check's on every edge, held operating state
+/// included (edge 1, at the anchor), while a linear-only run keeps the installed state.
+#[test]
+fn occasional_check_takes_sustained_stress_over_both_support_states() {
+    use piping_stress::occasional::{solve_occasional, OccasionalLoadCase, OccasionalStressResult};
+    let net = riser_line(SupportKind::Rest { friction: 0.0 });
+    let cond = net.conditions[0].clone();
+    let zero = OccasionalLoadCase::seismic("zero", [0.0; 3]);
+    let res = solve_stress(&net, &contact()).unwrap();
+    let occ = solve_occasional(&net, &cond, &zero, &contact()).unwrap();
+    for e in &res.edges {
+        let o = occ.edges.iter().find(|o| o.edge_id == e.edge_id).unwrap();
+        assert!(o.s_occ_mpa.abs() < 1e-9, "edge {}: S_occ {}", e.edge_id, o.s_occ_mpa);
+        let ok = (o.sl_mpa - e.sl_mpa).abs() <= TOL * e.sl_mpa;
+        if e.edge_id == 1 {
+            piping_vv::record(
+                env!("CARGO_CRATE_NAME"),
+                "edge 1 occasional S_L (zero load) vs B31.3 sustained S_L over both support states, MPa",
+                e.sl_mpa,
+                o.sl_mpa,
+                piping_vv::Tol::Rel(TOL),
+                ok,
+            );
+        }
+        assert!(ok, "edge {}: occasional S_L {:.3} vs sustained {:.3}", e.edge_id, o.sl_mpa, e.sl_mpa);
+    }
+
+    let linear = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+    let occ_lin = solve_occasional(&net, &cond, &zero, &linear).unwrap();
+    let installed = installed_reference();
+    let sl = |r: &OccasionalStressResult, id: usize| {
+        r.edges.iter().find(|o| o.edge_id == id).unwrap().sl_mpa
+    };
+    let inst1 = installed.edges.iter().find(|e| e.edge_id == 1).unwrap().sl_mpa;
+    assert!((sl(&occ_lin, 1) - inst1).abs() < 1e-9 * inst1);
+    assert!(sl(&occ, 1) > 1.5 * sl(&occ_lin, 1), "held state at the anchor");
+}

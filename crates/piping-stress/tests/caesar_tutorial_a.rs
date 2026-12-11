@@ -219,6 +219,7 @@ fn tutor_a() -> PipingNetwork {
             sc_mpa: 20_000.0 * PSI,
             sh_mpa: 17_300.0 * PSI,
             sy_mpa: 30_000.0 * PSI,
+            product_form: None,
         },
     );
     let free = || SupportKind::Free;

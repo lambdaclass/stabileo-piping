@@ -200,6 +200,7 @@ fn appendix_s_material(name: &str, alpha_per_c: f64, sc_mpa: f64, sh_mpa: f64) -
         sc_mpa,
         sh_mpa,
         sy_mpa: 241.0,
+        product_form: None,
     }
 }
 
@@ -1368,6 +1369,7 @@ fn guided_cantilever_closed_form_flexibility_verification() {
         sc_mpa: 138.0,
         sh_mpa: 138.0,
         sy_mpa: 241.0,
+        product_form: None,
     };
     let mut materials = BTreeMap::new();
     materials.insert("steel".into(), mat);
@@ -1470,6 +1472,7 @@ fn planar_l_bend_matches_independent_castigliano_force_method() {
         sc_mpa: 138.0,
         sh_mpa: 138.0,
         sy_mpa: 241.0,
+        product_form: None,
     };
     let mut materials = BTreeMap::new();
     materials.insert("cs".into(), mat);
