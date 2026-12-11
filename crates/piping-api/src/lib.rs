@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 48);
+        assert_eq!(tools.len(), 50);
 
         let names: Vec<&str> = tools
             .iter()
@@ -181,10 +181,12 @@ mod tests {
             "generateReport",
             "importPcf",
             "importCii",
+            "importCaesarXml",
             "solveOccasional",
             "solveHydrotest",
             "supportLoadSheet",
             "exportStabileoLoads",
+            "supportLoadEnvelope",
             "checkFlangeLeakage",
             "checkFlangeDesign",
             "checkApi610",
@@ -225,6 +227,7 @@ mod tests {
             "solveHydrotest",
             "supportLoadSheet",
             "exportStabileoLoads",
+            "supportLoadEnvelope",
             "checkFlangeLeakage",
             "checkFlangeDesign",
             "checkApi610",

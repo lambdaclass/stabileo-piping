@@ -1876,6 +1876,27 @@ export interface SupportLoadSheet {
   stabileoFragment: string;
 }
 
+/** Support loads enveloped over the sheets of several operating conditions (`supportLoadEnvelope`). */
+export interface SupportLoadEnvelope {
+  schema: string;
+  networkName: string;
+  conditions: string[];
+  conditionNames: string[];
+  cases: { id: string; name: string; reference: boolean; conditions: number[] }[];
+  supports: {
+    nodeId: number;
+    tag: string;
+    supportType: string;
+    /** Per case, `[Fx, Fy, Fz, Mx, My, Mz]`, by the pipe on the support. */
+    max: number[][];
+    min: number[][];
+    /** Per case and component, index into `conditions`. */
+    maxCondition: number[][];
+    minCondition: number[][];
+  }[];
+  notes: string[];
+}
+
 /** Placement of the piping supports in the structural model: p' = Rz(θ)·(p − origin) + translation. */
 export interface StabileoPlacement {
   originM?: Vec3;

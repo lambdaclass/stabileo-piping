@@ -19,6 +19,7 @@ import {
   type SupportKind,
   type StabileoExport,
   type StabileoExportOptions,
+  type SupportLoadEnvelope,
   type SupportLoadSheet,
   type Vec3,
 } from "./types.ts";
@@ -40,9 +41,22 @@ export interface PlaceSupportsResult extends TimedBundleResult {
   addedSupports: number;
 }
 
+/** An occasional case of the support load sheet, given by a result already computed. */
+export interface SheetOccasionalInput {
+  kind: "wind" | "seismic" | "other";
+  result: OccasionalStressResult;
+}
+
+export interface ImportOptions {
+  /** CAESAR II XML input: read ASME B16.9 Table 11 reducer lengths as reducers. */
+  inferB169Reducers?: boolean;
+}
+
 export interface ImportSolveResult extends TimedBundleResult {
   format: string;
   warnings: string[];
+  /** Import warning codes, in the order of `warnings` (e.g. `ciiXmlReducerCandidates`). */
+  warningCodes: string[];
   summary: Record<string, unknown>;
 }
 
@@ -151,6 +165,15 @@ export function toWasmNetwork(network: PipingNetwork) {
 }
 
 /** Older browser exports kept the viewer's camelCase fields inside tagged node kinds. */
+function importWarning(value: unknown): { code: string; message: string } {
+  if (typeof value === "string") return { code: "", message: value };
+  const rec = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
+  const code = typeof rec.code === "string" ? rec.code : "";
+  const text = typeof rec.message === "string" ? rec.message : String(value);
+  const line = typeof rec.line === "number" ? ` (line ${rec.line})` : "";
+  return { code, message: `${text}${line}` };
+}
+
 function toImportWireText(content: string): string {
   if (!content.trimStart().startsWith("{")) return content;
   let bundle: Partial<PipingBundle> | null;
@@ -377,7 +400,7 @@ export class PipingEngine {
     return { bundle, solveMs: this.lastSolveMs };
   }
 
-  public async importText(content: string): Promise<ImportSolveResult> {
+  public async importText(content: string, options: ImportOptions = {}): Promise<ImportSolveResult> {
     const t0 = performance.now();
     if (this.mode !== "wasm") {
       const parsed: unknown = JSON.parse(content);
@@ -387,17 +410,21 @@ export class PipingEngine {
         bundle,
         format: "json",
         warnings: ["Loaded in static preview mode (WASM unavailable)."],
+        warningCodes: ["staticPreview"],
         summary: { format: "json" },
         solveMs: this.lastSolveMs,
       };
     }
-    const raw = unwrapEnvelope(wasmApi.import_text_and_solve_json(toImportWireText(content)));
+    const raw = unwrapEnvelope(
+      wasmApi.import_text_and_solve_with_options_json(toImportWireText(content), JSON.stringify(options)),
+    );
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
     const bundle = initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
-    const warnings = Array.isArray(rec.warnings)
-      ? rec.warnings.filter((w): w is string => typeof w === "string")
-      : [];
+    // Import warnings arrive as `{ code, message, line? }` records.
+    const records = Array.isArray(rec.warnings) ? rec.warnings.map(importWarning) : [];
+    const warnings = records.map((w) => w.message);
+    const warningCodes = records.map((w) => w.code);
     const format = typeof rec.format === "string" ? rec.format : "unknown";
     const summary =
       rec.summary && typeof rec.summary === "object"
@@ -406,7 +433,7 @@ export class PipingEngine {
     bundle.importFormat = format;
     bundle.importWarnings = warnings;
     this.lastSolveMs = performance.now() - t0;
-    return { bundle, format, warnings, summary, solveMs: this.lastSolveMs };
+    return { bundle, format, warnings, warningCodes, summary, solveMs: this.lastSolveMs };
   }
 
   public async optimizeDiameters(
@@ -659,10 +686,22 @@ export class PipingEngine {
     };
   }
 
-  /** Support loads by category (Do, De, Dt, Af, Ff, ...) of one operating condition. */
-  public async supportLoadSheet(network: PipingNetwork, conditionIndex = 0): Promise<SupportLoadSheet> {
+  /**
+   * Support loads by category (Do, De, Dt, Af, Ff, ...) of one operating condition. Occasional
+   * results already computed (wind, seismic) become its W and E columns.
+   */
+  public async supportLoadSheet(
+    network: PipingNetwork,
+    conditionIndex = 0,
+    occasional: SheetOccasionalInput[] = [],
+  ): Promise<SupportLoadSheet> {
     this.assertWasm("Support load sheet");
-    const cmd = JSON.stringify({ command: "supportLoadSheet", network: toWasmNetwork(network), conditionIndex });
+    const cmd = JSON.stringify({
+      command: "supportLoadSheet",
+      network: toWasmNetwork(network),
+      conditionIndex,
+      sheetOptions: { occasional },
+    });
     return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
   }
 
@@ -671,6 +710,19 @@ export class PipingEngine {
     this.assertWasm("Stabileo export");
     const cmd = JSON.stringify({ command: "exportStabileoLoads", sheet, options });
     return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as StabileoExport;
+  }
+
+  /** The Markdown calculation report as a standalone printable HTML page. No solve. */
+  public reportHtml(title: string, markdown: string): string {
+    this.assertWasm("HTML report");
+    return wasmApi.report_markdown_to_html(title, markdown);
+  }
+
+  /** Envelope of computed sheets of several operating conditions of one network. No solve. */
+  public async supportLoadEnvelope(sheets: SupportLoadSheet[]): Promise<SupportLoadEnvelope> {
+    this.assertWasm("Support load envelope");
+    const cmd = JSON.stringify({ command: "supportLoadEnvelope", sheets });
+    return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadEnvelope;
   }
 
   public async runNetworkCommand(network: PipingNetwork, request: CommandRequest): Promise<unknown> {
