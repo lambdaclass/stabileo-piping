@@ -199,9 +199,15 @@ export function commandInputs(
       const site = cirsocSite(1);
       const direction = select("Ground excitation direction", HORIZONTAL_DIRECTIONS);
       const rule = select("Combination", [["cqc", "CQC"], ["srss", "SRSS"]]);
+      const occasional = document.createElement("input");
+      occasional.type = "checkbox";
+      add("Check B31.3 occasional stress (S_L + S_occ)", occasional);
+      const k = number("Occasional allowable factor k", 1.33, 1, "0.01");
+      note("The occasional check uses the first operating condition and has no missing-mass term.");
       return () => {
         const [x, y] = directionVector(direction.value);
-        return { command, site: site(), directionXy: [x, y], combinationRule: rule.value };
+        return { command, site: site(), directionXy: [x, y], combinationRule: rule.value,
+          ...(occasional.checked ? { occasionalCheck: true, kFactor: k.valueAsNumber } : {}) };
       };
     }
     case "solveSlugOccasional": {

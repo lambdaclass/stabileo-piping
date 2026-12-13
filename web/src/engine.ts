@@ -286,7 +286,7 @@ export type CommandRequest =
       groundZM: number; surface: string;
     } }
   | { command: "solveCirsocResponseSpectrum"; site: CirsocSiteInput; directionXy: [number, number];
-      combinationRule: string }
+      combinationRule: string; occasionalCheck?: boolean; kFactor?: number }
   | { command: "solveSlugOccasional"; spec: { velocity: { mode: "uniform"; velocity_m_s: number }; dlf: number } }
   | { command: "solveResponseSpectrum"; spectrum: {
       points?: { periodS: number; saG: number }[]; direction: Vec3; combinationRule: string;

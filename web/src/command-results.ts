@@ -944,9 +944,21 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       renderOccasional(out, data);
       break;
     case "solveResponseSpectrum":
-    case "solveCirsocResponseSpectrum":
       renderSpectrum(out, data);
       break;
+    case "solveCirsocResponseSpectrum": {
+      const response = record(data.response);
+      if (response.occasional) {
+        renderOccasional(out, record(response.occasional));
+        const spectrum = document.createElement("details");
+        setText(spectrum, "summary", "Spectrum response");
+        renderSpectrum(spectrum, record(response.spectrum));
+        out.append(spectrum);
+      } else {
+        renderSpectrum(out, data);
+      }
+      break;
+    }
     case "solveSlugOccasional":
       renderSlug(out, data);
       break;
