@@ -7,8 +7,13 @@
 use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
+use dedaliano_engine::solver::dof::DofNumbering;
+use dedaliano_engine::solver::linear::solve_3d;
+use dedaliano_engine::solver::mass_matrix::assemble_mass_matrix_3d_sparse_block;
 use dedaliano_engine::solver::modal::{solve_modal_3d, ModalResult3D};
-use dedaliano_engine::types::{LineMass, SolverInput3D, SolverMaterial};
+use dedaliano_engine::types::{
+    AnalysisResults3D, LineMass, SolverInput3D, SolverLoad3D, SolverMaterial, SolverNodalLoad3D,
+};
 use piping_ir::units::GRAVITY;
 use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork};
 use serde::{Deserialize, Serialize};
@@ -392,22 +397,15 @@ pub(crate) fn solve_response_spectrum_with(
     spectrum: &ResponseSpectrumSpec,
     spectral_acceleration: impl Fn(f64) -> f64,
 ) -> Result<ResponseSpectrumResult, String> {
-    if !spectrum.direction.iter().all(|v| v.is_finite()) {
-        return Err("Response spectrum direction contains non-finite values".into());
-    }
-    let dir_norm = (spectrum.direction[0].powi(2)
-        + spectrum.direction[1].powi(2)
-        + spectrum.direction[2].powi(2))
-    .sqrt();
-    if !(dir_norm.is_finite() && dir_norm > 1e-12) {
-        return Err("Response spectrum direction vector must be non-zero".into());
-    }
-    let dir = [
-        spectrum.direction[0] / dir_norm,
-        spectrum.direction[1] / dir_norm,
-        spectrum.direction[2] / dir_norm,
-    ];
+    let dir = spectrum_direction(spectrum)?;
 
+    validate_spectrum_spec(spectrum)?;
+
+    let (_, _, raw_modal, warnings) = run_raw_modal(net, modal_opts)?;
+    spectrum_from_modal(net, modal_opts, spectrum, dir, &spectral_acceleration, &raw_modal, warnings)
+}
+
+fn validate_spectrum_spec(spectrum: &ResponseSpectrumSpec) -> Result<(), String> {
     if !(spectrum.damping_ratio.is_finite()
         && spectrum.damping_ratio >= 0.0
         && spectrum.damping_ratio < 1.0)
@@ -423,9 +421,31 @@ pub(crate) fn solve_response_spectrum_with(
             spectrum.scale_factor
         ));
     }
+    Ok(())
+}
 
-    let (_, _, raw_modal, mut warnings) = run_raw_modal(net, modal_opts)?;
-    let modal = summarize_modal(&raw_modal, modal_opts, &mut warnings);
+/// Unit excitation direction of a spectrum, or an error for a zero or non-finite vector.
+fn spectrum_direction(spectrum: &ResponseSpectrumSpec) -> Result<[f64; 3], String> {
+    if !spectrum.direction.iter().all(|v| v.is_finite()) {
+        return Err("Response spectrum direction contains non-finite values".into());
+    }
+    let n = spectrum.direction.iter().map(|v| v * v).sum::<f64>().sqrt();
+    if !(n.is_finite() && n > 1e-12) {
+        return Err("Response spectrum direction vector must be non-zero".into());
+    }
+    Ok(spectrum.direction.map(|v| v / n))
+}
+
+fn spectrum_from_modal(
+    net: &PipingNetwork,
+    modal_opts: &ModalOptions,
+    spectrum: &ResponseSpectrumSpec,
+    dir: [f64; 3],
+    spectral_acceleration: &impl Fn(f64) -> f64,
+    raw_modal: &ModalResult3D,
+    mut warnings: Vec<String>,
+) -> Result<ResponseSpectrumResult, String> {
+    let modal = summarize_modal(raw_modal, modal_opts, &mut warnings);
 
     let n_modes = raw_modal.modes.len();
     let omegas: Vec<f64> = raw_modal.modes.iter().map(|m| m.omega).collect();
@@ -571,8 +591,6 @@ fn run_raw_modal(
     net: &PipingNetwork,
     opts: &ModalOptions,
 ) -> Result<(CompiledModel, HashMap<String, f64>, ModalResult3D, Vec<String>), String> {
-    validate_modal_options(opts)?;
-
     let fallback_cond = OperatingCondition {
         id: "MODAL".into(),
         name: "Modal".into(),
@@ -581,11 +599,25 @@ fn run_raw_modal(
         cycles: 7_000,
     };
     let cond = net.conditions.first().unwrap_or(&fallback_cond);
+    let (compiled, _, densities, modal_res, warnings) =
+        run_modal_on(net, cond, &StressOptions::default(), opts)?;
+    Ok((compiled, densities, modal_res, warnings))
+}
 
+/// Compiles `net` at `cond` with linear supports and the given stress options and solves
+/// its modes; also returns the modal solver input the modes belong to.
+#[allow(clippy::type_complexity)]
+fn run_modal_on(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    stress_opts: &StressOptions,
+    opts: &ModalOptions,
+) -> Result<(CompiledModel, SolverInput3D, HashMap<String, f64>, ModalResult3D, Vec<String>), String> {
+    validate_modal_options(opts)?;
     let linear_opts = StressOptions {
         use_nonlinear_contact: false,
         certify_linear: false,
-        ..StressOptions::default()
+        ..stress_opts.clone()
     };
     let compiled = compile_network(net, cond, &linear_opts)?;
     let mut warnings = compiled.warnings.clone();
@@ -597,7 +629,7 @@ fn run_raw_modal(
         warnings.push(diag.clone());
     }
 
-    Ok((compiled, densities, modal_res, warnings))
+    Ok((compiled, solver_input, densities, modal_res, warnings))
 }
 
 /// Builds the 3D modal `SolverInput3D` (with `masses.line` in t/m for fluid, insulation,
@@ -806,6 +838,174 @@ fn recover_modal_mass_tonnes(gammas: [f64; 3], meffs: [f64; 3]) -> f64 {
     } else {
         0.0
     }
+}
+
+/// A response spectrum taken as an occasional load case: the modal summary and the
+/// ASME B31.3 §302.3.6 check of S_L + S_occ, with S_occ from the combined modal member
+/// forces.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SpectrumOccasionalResult {
+    pub spectrum: ResponseSpectrumResult,
+    pub occasional: crate::occasional::OccasionalStressResult,
+}
+
+/// Response spectrum analysis with member forces, reactions and the B31.3 occasional check.
+///
+/// Each mode's peak response is the static solution under its equivalent inertia load
+/// `Γ_d · S_a · M φ` (M the consistent mass matrix of the modal solve), which equals
+/// `K u` for `u = Γ_d S_a / ω² · φ`; displacements, member end forces and support reactions
+/// then follow the engine's own recovery. Each component (and each member end) is combined
+/// over the modes by the spectrum's CQC or SRSS rule, so the combined values are magnitudes.
+/// S_L is the sustained stress of the condition, the larger of its support states
+/// (§302.3.5(d)), and S_occ uses the combined N, M_t, M_y, M_z at each end with the SIFs of
+/// §320.2. No missing-mass (residual rigid) term is added: modes past the last one solved
+/// are dropped, so the modal mass participation along the excitation must be checked.
+pub fn solve_response_spectrum_occasional(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    modal_opts: &ModalOptions,
+    spectrum: &ResponseSpectrumSpec,
+    opts: &StressOptions,
+    k_factor: f64,
+) -> Result<SpectrumOccasionalResult, String> {
+    if spectrum.points.is_empty() {
+        return Err("Response spectrum must contain at least one (period, sa) point".into());
+    }
+    solve_response_spectrum_occasional_with(net, cond, modal_opts, spectrum, opts, k_factor, |period| {
+        interpolate_spectrum(&spectrum.points, period)
+    })
+}
+
+/// [`solve_response_spectrum_occasional`] with the spectral acceleration (in g, before
+/// `scale_factor`) given as a function of the period.
+pub(crate) fn solve_response_spectrum_occasional_with(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    modal_opts: &ModalOptions,
+    spectrum: &ResponseSpectrumSpec,
+    opts: &StressOptions,
+    k_factor: f64,
+    sa_of: impl Fn(f64) -> f64,
+) -> Result<SpectrumOccasionalResult, String> {
+    if !(k_factor.is_finite() && k_factor > 0.0) {
+        return Err(format!("Occasional k_factor must be positive and finite, got {k_factor}"));
+    }
+    let dir = spectrum_direction(spectrum)?;
+    validate_spectrum_spec(spectrum)?;
+    let (compiled, solver_input, densities, raw_modal, mut warnings) =
+        run_modal_on(net, cond, opts, modal_opts)?;
+    let spec = spectrum_from_modal(
+        net,
+        modal_opts,
+        spectrum,
+        dir,
+        &sa_of,
+        &raw_modal,
+        warnings.clone(),
+    )?;
+    if raw_modal.modes.is_empty() {
+        return Err("Response spectrum: the modal solve returned no modes".into());
+    }
+
+    let dof_num = DofNumbering::build_3d(&solver_input);
+    let n = dof_num.n_total;
+    let mass = assemble_mass_matrix_3d_sparse_block(&solver_input, &dof_num, &densities, n);
+    let mut per_mode: Vec<AnalysisResults3D> = Vec::with_capacity(raw_modal.modes.len());
+    for mode in &raw_modal.modes {
+        let accel = sa_of(mode.period) * spectrum.scale_factor * GRAVITY;
+        let gamma_d =
+            dir[0] * mode.participation_x + dir[1] * mode.participation_y + dir[2] * mode.participation_z;
+        let mut phi = vec![0.0; n];
+        for d in &mode.displacements {
+            for (k, v) in [d.ux, d.uy, d.uz, d.rx, d.ry, d.rz].into_iter().enumerate() {
+                if let Some(&idx) = dof_num.map.get(&(d.node_id, k)) {
+                    phi[idx] = v;
+                }
+            }
+        }
+        let m_phi = mass.sym_mat_vec(&phi);
+        let load_at = |node: usize, k: usize| {
+            dof_num
+                .map
+                .get(&(node, k))
+                .filter(|&&idx| idx < dof_num.n_free)
+                .map_or(0.0, |&idx| gamma_d * accel * m_phi[idx])
+        };
+        let mut input = solver_input.clone();
+        input.loads = dof_num
+            .node_order
+            .iter()
+            .map(|&node| {
+                SolverLoad3D::Nodal(SolverNodalLoad3D {
+                    node_id: node,
+                    fx: load_at(node, 0),
+                    fy: load_at(node, 1),
+                    fz: load_at(node, 2),
+                    mx: load_at(node, 3),
+                    my: load_at(node, 4),
+                    mz: load_at(node, 5),
+                    bw: None,
+                })
+            })
+            .filter(|l| match l {
+                SolverLoad3D::Nodal(l) => [l.fx, l.fy, l.fz, l.mx, l.my, l.mz].iter().any(|v| *v != 0.0),
+                _ => true,
+            })
+            .collect();
+        let mut res = solve_3d(&input)?;
+        res.element_forces.sort_by_key(|f| f.element_id);
+        res.reactions.sort_by_key(|r| r.node_id);
+        res.displacements.sort_by_key(|d| d.node_id);
+        per_mode.push(res);
+    }
+
+    let omegas: Vec<f64> = raw_modal.modes.iter().map(|m| m.omega).collect();
+    let combine = |values: &dyn Fn(&AnalysisResults3D) -> f64| {
+        let v: Vec<f64> = per_mode.iter().map(values).collect();
+        combine_modal_responses(&v, &omegas, spectrum.damping_ratio, spectrum.combination_rule)
+    };
+    let mut occ = per_mode[0].clone();
+    for (i, f) in occ.element_forces.iter_mut().enumerate() {
+        macro_rules! comb {
+            ($($field:ident),*) => { $( f.$field = combine(&|r: &AnalysisResults3D| r.element_forces[i].$field); )* };
+        }
+        comb!(n_start, n_end, vy_start, vy_end, vz_start, vz_end, mx_start, mx_end, my_start, my_end, mz_start, mz_end);
+    }
+    for (i, r) in occ.reactions.iter_mut().enumerate() {
+        macro_rules! comb {
+            ($($field:ident),*) => { $( r.$field = combine(&|x: &AnalysisResults3D| x.reactions[i].$field); )* };
+        }
+        comb!(fx, fy, fz, mx, my, mz);
+    }
+    for (i, d) in occ.displacements.iter_mut().enumerate() {
+        macro_rules! comb {
+            ($($field:ident),*) => { $( d.$field = combine(&|x: &AnalysisResults3D| x.displacements[i].$field); )* };
+        }
+        comb!(ux, uy, uz, rx, ry, rz);
+    }
+
+    let sus_results = solve_3d(&compiled.sus_input)?;
+    let contact_sus =
+        crate::occasional::contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    warnings.push(format!(
+        "Response spectrum: {} modes combined by {:?}; no missing-mass term, so the response of the modes not solved is left out (modal mass participation along the excitation must be checked).",
+        raw_modal.modes.len(),
+        spectrum.combination_rule
+    ));
+    let occasional = crate::occasional::evaluate_occasional_results(
+        &compiled,
+        &sus_results,
+        &contact_sus,
+        &occ,
+        net,
+        opts,
+        "Response spectrum".into(),
+        k_factor,
+        warnings,
+        true,
+    )?;
+    Ok(SpectrumOccasionalResult { spectrum: spec, occasional })
 }
 
 fn combine_modal_responses(

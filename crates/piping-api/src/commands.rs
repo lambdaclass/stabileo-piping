@@ -18,12 +18,13 @@ use piping_optimize::{
 };
 use piping_stress::api610::{check_api610, Api610NozzleInput};
 use piping_stress::cirsoc::{
-    solve_cirsoc_response_spectrum, solve_cirsoc_seismic, solve_cirsoc_wind, CirsocSeismicSite,
+    solve_cirsoc_response_spectrum, solve_cirsoc_response_spectrum_occasional, solve_cirsoc_seismic, solve_cirsoc_wind, CirsocSeismicSite,
     CirsocSeismicSpec, CirsocWindSpec,
 };
 use piping_stress::diagnostics::audit_stress_result;
 use piping_stress::dynamics::{
-    solve_modal_piping, solve_response_spectrum, ModalCombinationRule, ModalOptions,
+    solve_modal_piping, solve_response_spectrum, solve_response_spectrum_occasional,
+    ModalCombinationRule, ModalOptions,
     ResponseSpectrumSpec,
 };
 use piping_stress::flange_design::{check_flange_design, FlangeDesignInput, FlangeLocation};
@@ -414,6 +415,16 @@ pub enum Command {
         direction_xy: [f64; 2],
         #[serde(default, rename = "combinationRule")]
         combination_rule: ModalCombinationRule,
+        /// Also take the spectrum as a B31.3 occasional case (member forces, reactions,
+        /// S_L + S_occ check) at `conditionIndex`.
+        #[serde(default, rename = "occasionalCheck")]
+        occasional_check: bool,
+        #[serde(default, rename = "conditionIndex")]
+        condition_index: Option<usize>,
+        #[serde(default)]
+        options: Option<StressOptions>,
+        #[serde(default = "default_occasional_k", rename = "kFactor")]
+        k_factor: f64,
     },
     /// Run sequential liquid-slug bend momentum impact occasional envelope analysis.
     SolveSlugOccasional {
@@ -436,6 +447,20 @@ pub enum Command {
         #[serde(default, rename = "modalOptions", alias = "modal_options")]
         modal_options: ModalOptions,
         spectrum: ResponseSpectrumSpec,
+    },
+    /// Response spectrum as an occasional load case: member forces, support reactions and the
+    /// ASME B31.3 §302.3.6 check of S_L + S_occ.
+    SolveResponseSpectrumOccasional {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionIndex", alias = "condition_index")]
+        condition_index: Option<usize>,
+        #[serde(default, rename = "modalOptions", alias = "modal_options")]
+        modal_options: ModalOptions,
+        spectrum: ResponseSpectrumSpec,
+        #[serde(default)]
+        options: Option<StressOptions>,
+        #[serde(default = "default_occasional_k", rename = "kFactor", alias = "k_factor")]
+        k_factor: f64,
     },
     /// Run ASME B31.3 stress analysis and produce an engineering sign-off completeness audit (Pass/Fail/Incomplete).
     AuditStress {
@@ -1067,9 +1092,10 @@ fn provenance_cirsoc_spectrum() -> CodeProvenance {
         standard: "INPRES-CIRSOC 103 Parte I".into(),
         edition: "INPRES-CIRSOC 103-I (2018)".into(),
         clause: "§3.5.1 [3.1]–[3.9] and [3.11]–[3.14]; Tables 2.2, 3.1 and 3.2; Annex A".into(),
-        scope: "Horizontal elastic ground spectrum directly sampled at pipe modal periods. Reports piping modal accelerations, base shears and displacements with CQC or SRSS.".into(),
+        scope: "Horizontal elastic ground spectrum directly sampled at pipe modal periods. Reports piping modal accelerations, base shears and displacements with CQC or SRSS. With occasionalCheck, member forces and support reactions combined by the same rule and the ASME B31.3-2022 §302.3.6(a)(1) check S_L + S_occ ≤ k·S_h with the unfactored spectrum.".into(),
         exclusions: vec![
-            "Floor response spectra, host-structure γr/R and Chapter 7 design checks, differential support motion, vertical spectra, and dynamic B31.3 stresses.".into(),
+            "Floor response spectra, host-structure γr/R and Chapter 7 design checks, differential support motion and vertical spectra.".into(),
+            "The occasional check adds no missing-mass term; the modal mass participation along the excitation must be checked.".into(),
         ],
     }
 }
@@ -1082,6 +1108,23 @@ fn provenance_dynamics() -> CodeProvenance {
         scope: "Natural frequencies, periods, directional effective mass participation ratios (90% completeness check), and modal response-spectrum displacements and base shears.".into(),
         exclusions: vec![
             "Multi-support independent seismic anchor motion (SAM) and nonlinear contact friction during dynamic excitation are excluded.".into(),
+        ],
+    }
+}
+
+fn default_occasional_k() -> f64 {
+    1.33
+}
+
+fn provenance_spectrum_occasional() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3 with modal response-spectrum analysis".into(),
+        edition: "B31.3-2022; CQC per Der Kiureghian (1981)".into(),
+        clause: "§302.3.6(a)(1) S_L + S_occ ≤ 1.33·S_h, S_L per §302.3.5(c)/(d), S_occ by the §320.2 equations".into(),
+        scope: "Each mode's peak response is the static solution under its equivalent inertia load Γ·S_a·M·φ; member end forces, support reactions and displacements are combined per component by CQC or SRSS (magnitudes). S_occ uses the combined N, M_t, M_y, M_z at each element end with the B31.3 sustained SIF index; combined reactions add the spectral magnitude in the sense of the sustained reaction.".into(),
+        exclusions: vec![
+            "No missing-mass (residual rigid) correction: the response of modes not solved is dropped, so the modal mass participation along the excitation must be checked (the 90% check of the modal summary).".into(),
+            "One excitation direction per run; combining directions (SRSS or 100/40/40) is the user's. Multi-support anchor motion (SAM) and contact nonlinearity during the excitation are excluded.".into(),
         ],
     }
 }
@@ -2221,7 +2264,11 @@ pub fn describe_tools() -> Value {
                         "site": cirsoc_site_schema,
                         "directionXy": direction_xy_schema,
                         "combinationRule": { "enum": ["cqc", "srss"], "default": "cqc" },
-                        "modalOptions": { "type": "object", "description": "Optional ModalOptions, with dampingRatio from 0 through 0.05 (default 0.05)." }
+                        "modalOptions": { "type": "object", "description": "Optional ModalOptions, with dampingRatio from 0 through 0.05 (default 0.05)." },
+                        "occasionalCheck": { "type": "boolean", "default": false, "description": "Also take the spectrum as an ASME B31.3 occasional case: member forces and reactions combined by the rule, and S_L + S_occ <= k·S_h per edge (as solveResponseSpectrumOccasional)." },
+                        "conditionIndex": { "type": "integer", "minimum": 0, "description": "Operating condition for S_L and S_h when occasionalCheck (default 0)." },
+                        "options": { "type": "object", "description": "Optional StressOptions for the occasional check." },
+                        "kFactor": { "type": "number", "exclusiveMinimum": 0, "description": "Occasional allowable factor k (default 1.33)." }
                     },
                     "required": ["command", "network", "site"],
                     "additionalProperties": false
@@ -2270,6 +2317,25 @@ pub fn describe_tools() -> Value {
                         "network": network_schema,
                         "modalOptions": { "type": "object", "description": "Optional ModalOptions." },
                         "spectrum": { "type": "object", "description": "ResponseSpectrumSpec (points [{periodS, saG}], direction [dx,dy,dz], dampingRatio, combinationRule: cqc|srss, scaleFactor)." }
+                    },
+                    "required": ["command", "network", "spectrum"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "solveResponseSpectrumOccasional",
+                "description": "Response spectrum as an ASME B31.3 occasional load case: member forces and support reactions combined by CQC or SRSS, and the §302.3.6 check S_L + S_occ <= k·S_h per edge. Returns the modal/spectrum summary and an occasional stress result like solveOccasional. No missing-mass correction.",
+                "provenance": provenance_spectrum_occasional(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "solveResponseSpectrumOccasional" },
+                        "network": network_schema,
+                        "conditionIndex": { "type": "integer", "minimum": 0, "description": "Operating condition for S_L and S_h (default 0)." },
+                        "modalOptions": { "type": "object", "description": "Optional ModalOptions." },
+                        "spectrum": { "type": "object", "description": "ResponseSpectrumSpec (points [{periodS, saG}], direction [dx,dy,dz], dampingRatio, combinationRule: cqc|srss, scaleFactor)." },
+                        "options": { "type": "object", "description": "Optional StressOptions." },
+                        "kFactor": { "type": "number", "exclusiveMinimum": 0, "description": "Occasional allowable factor k (default 1.33, §302.3.6(a)(1))." }
                     },
                     "required": ["command", "network", "spectrum"],
                     "additionalProperties": false
@@ -3246,6 +3312,39 @@ pub fn execute(cmd: Command) -> CommandResponse {
             modal_options,
             direction_xy,
             combination_rule,
+            occasional_check: true,
+            condition_index,
+            options,
+            k_factor,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(err) => return err,
+            };
+            match solve_cirsoc_response_spectrum_occasional(
+                &network,
+                &cond,
+                &modal_options,
+                &site,
+                direction_xy,
+                combination_rule,
+                &options.unwrap_or_default(),
+                k_factor,
+            ) {
+                Ok(result) => ok_with_provenance(&result, provenance_cirsoc_spectrum()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
+        Command::SolveCirsocResponseSpectrum {
+            network,
+            site,
+            modal_options,
+            direction_xy,
+            combination_rule,
+            ..
         } => match solve_cirsoc_response_spectrum(
             &network,
             &modal_options,
@@ -3296,6 +3395,34 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 details: None,
             },
         },
+        Command::SolveResponseSpectrumOccasional {
+            network,
+            condition_index,
+            modal_options,
+            spectrum,
+            options,
+            k_factor,
+        } => {
+            let cond = match resolve_condition(&network, condition_index) {
+                Ok(c) => c,
+                Err(err) => return err,
+            };
+            let opts = options.unwrap_or_default();
+            match solve_response_spectrum_occasional(
+                &network,
+                &cond,
+                &modal_options,
+                &spectrum,
+                &opts,
+                k_factor,
+            ) {
+                Ok(res) => ok_with_provenance(&res, provenance_spectrum_occasional()),
+                Err(message) => CommandResponse::Error {
+                    message,
+                    details: None,
+                },
+            }
+        }
         Command::AuditStress { network, options } => match solve_stress(&network, &options) {
             Ok(stress) => {
                 let audit = audit_stress_result(&network, &stress, &options);

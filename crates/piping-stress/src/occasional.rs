@@ -1676,12 +1676,41 @@ pub(crate) fn evaluate_occasional_with_sus(
     case_name: String,
     k_factor: f64,
     occ_loads: Vec<SolverLoad3D>,
-    mut warnings: Vec<String>,
+    warnings: Vec<String>,
 ) -> Result<OccasionalStressResult, String> {
     let mut occ_input = compiled.sus_input.clone();
     occ_input.loads = occ_loads;
     let occ_results = solve_3d(&occ_input)?;
+    evaluate_occasional_results(
+        compiled,
+        sus_results,
+        contact_sus,
+        &occ_results,
+        net,
+        opts,
+        case_name,
+        k_factor,
+        warnings,
+        false,
+    )
+}
 
+/// B31.3 §302.3.6 check of an occasional case whose results are already solved. With
+/// `unsigned_occ` (a response-spectrum envelope, whose combined values carry no sign) the
+/// combined reactions add the occasional magnitude in the direction of the sustained one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_occasional_results(
+    compiled: &CompiledModel,
+    sus_results: &AnalysisResults3D,
+    contact_sus: &[AnalysisResults3D],
+    occ_results: &AnalysisResults3D,
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    case_name: String,
+    k_factor: f64,
+    mut warnings: Vec<String>,
+    unsigned_occ: bool,
+) -> Result<OccasionalStressResult, String> {
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
         .iter()
@@ -1833,6 +1862,13 @@ pub(crate) fn evaluate_occasional_with_sus(
     compiled.add_spring_preloads(&mut sus_rxn_map);
     let occ_rxn_map = aggregate_reactions(&occ_results.reactions, &compiled.ground_to_pipe);
 
+    let add_occ = |sus: f64, occ: f64| {
+        if unsigned_occ {
+            sus + occ.abs().copysign(if sus == 0.0 { 1.0 } else { sus })
+        } else {
+            sus + occ
+        }
+    };
     let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
     for &node_id in compiled.node_modulus_ratio.keys() {
         let (sus_f, sus_m) = sus_rxn_map
@@ -1849,22 +1885,18 @@ pub(crate) fn evaluate_occasional_with_sus(
             sus_moment_knm: sus_m,
             occ_force_kn: occ_f,
             occ_moment_knm: occ_m,
-            combined_force_kn: [
-                sus_f[0] + occ_f[0],
-                sus_f[1] + occ_f[1],
-                sus_f[2] + occ_f[2],
-            ],
-            combined_moment_knm: [
-                sus_m[0] + occ_m[0],
-                sus_m[1] + occ_m[1],
-                sus_m[2] + occ_m[2],
-            ],
+            combined_force_kn: std::array::from_fn(|k| add_occ(sus_f[k], occ_f[k])),
+            combined_moment_knm: std::array::from_fn(|k| add_occ(sus_m[k], occ_m[k])),
         });
     }
 
     let max_occ_displacement_m = max_disp_magnitude(&occ_results.displacements);
-    let max_displacement_m =
-        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements);
+    // A spectrum envelope has no sign: the combined displacement bound adds magnitudes.
+    let max_displacement_m = if unsigned_occ {
+        max_disp_magnitude(&sus_results.displacements) + max_occ_displacement_m
+    } else {
+        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements)
+    };
     let passed = edge_results.iter().all(|e| e.passed);
 
     Ok(OccasionalStressResult {
