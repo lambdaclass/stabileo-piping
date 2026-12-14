@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use dedaliano_engine::solver::dof::DofNumbering;
-use dedaliano_engine::solver::linear::solve_3d;
+use dedaliano_engine::solver::linear::{prepare_static_3d, solve_3d};
 use dedaliano_engine::solver::mass_matrix::assemble_mass_matrix_3d_sparse_block;
 use dedaliano_engine::solver::modal::{solve_modal_3d, ModalResult3D};
 use dedaliano_engine::types::{
@@ -943,6 +943,8 @@ pub(crate) fn solve_response_spectrum_occasional_with(
     let dof_num = DofNumbering::build_3d(&solver_input);
     let n = dof_num.n_total;
     let mass = assemble_mass_matrix_3d_sparse_block(&solver_input, &dof_num, &densities, n);
+    // One factorization of the stiffness serves every mode's inertia load.
+    let prepared = prepare_static_3d(&solver_input)?;
     let mut per_mode: Vec<AnalysisResults3D> = Vec::with_capacity(raw_modal.modes.len());
     for mode in &raw_modal.modes {
         let accel = sa_of(mode.period) * spectrum.scale_factor * GRAVITY;
@@ -965,8 +967,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
                 .get(&(node, k))
                 .map_or(0.0, |&idx| gamma_d * accel * m_phi[idx])
         };
-        let mut input = solver_input.clone();
-        input.loads = dof_num
+        let loads: Vec<SolverLoad3D> = dof_num
             .node_order
             .iter()
             .map(|&node| {
@@ -986,7 +987,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
                 _ => true,
             })
             .collect();
-        let mut res = solve_3d(&input)?;
+        let mut res = prepared.solve_loads(&loads)?;
         res.element_forces.sort_by_key(|f| f.element_id);
         res.reactions.sort_by_key(|r| r.node_id);
         res.displacements.sort_by_key(|d| d.node_id);
