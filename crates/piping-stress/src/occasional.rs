@@ -2296,28 +2296,7 @@ pub(crate) fn evaluate_occasional_results(
             .map(|r| max_combined_disp_magnitude(&sus_results.displacements, &r.displacements))
             .fold(0.0_f64, f64::max)
     };
-    let sus_d = crate::check::displacement_index(sus_results);
-    let occ_d: Vec<_> = occ_list.iter().map(crate::check::displacement_index).collect();
-    let combine = |sus: &crate::NodalDisplacement, occ: &crate::NodalDisplacement| crate::NodalDisplacement {
-        translation_m: std::array::from_fn(|k| add_occ(sus.translation_m[k], occ.translation_m[k])),
-        rotation_rad: std::array::from_fn(|k| add_occ(sus.rotation_rad[k], occ.rotation_rad[k])),
-    };
-    let norm = |d: &crate::NodalDisplacement| d.translation_m.iter().map(|c| c * c).sum::<f64>();
-    let displacements = crate::check::report_points(net, compiled)
-        .into_iter()
-        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
-            let sus = *sus_d.get(&solver_id)?;
-            let (occ, combined) = occ_d
-                .iter()
-                .filter_map(|m| m.get(&solver_id))
-                .map(|occ| (*occ, combine(&sus, occ)))
-                .fold(None, |best: Option<(crate::NodalDisplacement, crate::NodalDisplacement)>, c| match best {
-                    Some(b) if norm(&b.1) >= norm(&c.1) => Some(b),
-                    _ => Some(c),
-                })?;
-            Some(OccasionalDisplacementResult { node_id, bend_point, position_m, sus, occ, combined })
-        })
-        .collect();
+    let displacements = occasional_displacements(net, compiled, sus_results, occ_list, unsigned_occ);
     let passed = edge_results.iter().all(|e| e.passed);
 
     Ok(OccasionalStressResult {
@@ -2333,6 +2312,47 @@ pub(crate) fn evaluate_occasional_results(
         warnings,
         network_fingerprint: Some(network_fingerprint(net)),
     })
+}
+
+/// [`OccasionalDisplacementResult`] of every report point: `sus` plus, of the solves in
+/// `occ_list`, the one giving the point its largest combined translation. With `unsigned`
+/// (a spectrum envelope) each occasional magnitude is added in the sustained direction.
+pub(crate) fn occasional_displacements(
+    net: &PipingNetwork,
+    compiled: &CompiledModel,
+    sus_results: &AnalysisResults3D,
+    occ_list: &[AnalysisResults3D],
+    unsigned: bool,
+) -> Vec<OccasionalDisplacementResult> {
+    let add = |sus: f64, occ: f64| {
+        if unsigned {
+            sus + occ.abs().copysign(if sus == 0.0 { 1.0 } else { sus })
+        } else {
+            sus + occ
+        }
+    };
+    let sus_d = crate::check::displacement_index(sus_results);
+    let occ_d: Vec<_> = occ_list.iter().map(crate::check::displacement_index).collect();
+    let combine = |sus: &crate::NodalDisplacement, occ: &crate::NodalDisplacement| crate::NodalDisplacement {
+        translation_m: std::array::from_fn(|k| add(sus.translation_m[k], occ.translation_m[k])),
+        rotation_rad: std::array::from_fn(|k| add(sus.rotation_rad[k], occ.rotation_rad[k])),
+    };
+    let norm = |d: &crate::NodalDisplacement| d.translation_m.iter().map(|c| c * c).sum::<f64>();
+    crate::check::report_points(net, compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let sus = *sus_d.get(&solver_id)?;
+            let (occ, combined) = occ_d
+                .iter()
+                .filter_map(|m| m.get(&solver_id))
+                .map(|occ| (*occ, combine(&sus, occ)))
+                .fold(None, |best: Option<(crate::NodalDisplacement, crate::NodalDisplacement)>, c| match best {
+                    Some(b) if norm(&b.1) >= norm(&c.1) => Some(b),
+                    _ => Some(c),
+                })?;
+            Some(OccasionalDisplacementResult { node_id, bend_point, position_m, sus, occ, combined })
+        })
+        .collect()
 }
 
 fn sub_vec(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

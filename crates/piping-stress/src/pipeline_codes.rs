@@ -958,6 +958,18 @@ pub struct PipelineOccasionalResult {
     pub passed: bool,
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
+    /// Nodal displacements per operating condition, the occasional load added to the
+    /// sustained state (see [`crate::occasional::OccasionalDisplacementResult`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub condition_displacements: Vec<PipelineOccasionalDisplacements>,
+}
+
+/// Nodal displacements of a pipeline occasional case in one operating condition.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PipelineOccasionalDisplacements {
+    pub condition_id: String,
+    pub displacements: Vec<crate::occasional::OccasionalDisplacementResult>,
 }
 
 /// Section forces at one element end: axial (kN, tension positive), torsion and the two
@@ -1036,6 +1048,7 @@ pub fn check_pipeline_occasional(
             let mut lifted: Vec<NodeId> = Vec::new();
             let mut warnings: Vec<String> = Vec::new();
             let mut complete = true;
+            let mut condition_displacements = Vec::with_capacity(conditions.len());
             for cond in &conditions {
                 let sol = occasional_solutions(net, cond, case, opts)?;
                 for w in &sol.warnings {
@@ -1062,6 +1075,18 @@ pub fn check_pipeline_occasional(
                         }
                     }
                 }
+                let mut occ_list = vec![sol.occ.clone()];
+                occ_list.extend(contact.iter().flatten().cloned());
+                condition_displacements.push(PipelineOccasionalDisplacements {
+                    condition_id: cond.id.clone(),
+                    displacements: crate::occasional::occasional_displacements(
+                        net,
+                        &sol.compiled,
+                        &sol.sus,
+                        &occ_list,
+                        false,
+                    ),
+                });
                 // [SUS +, SUS −, OPE +, OPE −] differences from their bases.
                 let contact: Option<Vec<HashMap<usize, [EndForces; 2]>>> =
                     contact.map(|list| list.iter().map(section_forces).collect());
@@ -1206,6 +1231,7 @@ pub fn check_pipeline_occasional(
                 verified,
                 notes,
                 warnings,
+                condition_displacements,
             })
         })
         .collect()

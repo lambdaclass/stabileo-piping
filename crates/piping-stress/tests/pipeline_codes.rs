@@ -317,6 +317,11 @@ fn occasional_lateral_load_uses_the_pipeline_limits() {
     let res =
         &check_pipeline_occasional(&net, &linear(), &opts, std::slice::from_ref(&case)).unwrap()[0];
     assert!(res.verified && res.passed);
+    // The same linear solve as the B31.3 occasional case, so the same displacements.
+    assert_eq!(res.condition_displacements.len(), 1);
+    assert_eq!(res.condition_displacements[0].condition_id, "OPE");
+    assert!(!occ.displacements.is_empty());
+    assert_eq!(res.condition_displacements[0].displacements, occ.displacements);
     let worst = res
         .edges
         .iter()
