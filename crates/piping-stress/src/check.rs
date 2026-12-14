@@ -999,7 +999,7 @@ fn evaluate_compiled_results(
 
     let pipeline = match &opts.pipeline_code {
         Some(p) => Some(crate::pipeline_codes::evaluate_pipeline_code(
-            net, cond, p, compiled, &elems_by_edge, &sus_ef, &ope_ef,
+            net, cond, p, compiled, &elems_by_edge, &sus_ef, &ope_ef, inst_ef.as_ref(),
         )?),
         None => None,
     };

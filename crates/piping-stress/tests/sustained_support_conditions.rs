@@ -560,3 +560,62 @@ fn range_between_conditions_keeps_the_movement_of_a_lift_off() {
     // Where the riser takes the growth, the range is most of HOT's own.
     assert!(range.edges.iter().find(|e| e.edge_id == 14).unwrap().se_mpa > 0.8 * se("HOT", 14));
 }
+
+/// ASME B31.4-2012 §401.3: "the most critical combination of sustained, occasional,
+/// construction, and transient loads that can be expected to occur shall be considered". Over
+/// the rest the installed state governs the sustained longitudinal stress (the B31.3 S_L of
+/// edge 10 above), at the anchor the held state. The B31.4 check takes both; B31.8-2014 §833
+/// has no such clause for onshore piping and keeps the held state.
+#[test]
+fn b31_4_sustained_stress_takes_both_support_states() {
+    use piping_stress::pipeline_codes::{PipelineCheckOptions, PipelineCode};
+    let with_code = |opts: StressOptions, code: PipelineCode| StressOptions {
+        pipeline_code: Some(PipelineCheckOptions::new(code)),
+        ..opts
+    };
+    let sustained = |res: &piping_stress::StressResult, id: usize| {
+        res.pipeline
+            .as_ref()
+            .expect("pipeline result")
+            .edges
+            .iter()
+            .find(|e| e.edge_id == id)
+            .expect("edge")
+            .sustained_longitudinal_mpa
+    };
+    let net = riser_line(SupportKind::Rest { friction: 0.0 });
+    let linear = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+    let b31_4 = solve_stress(&net, &with_code(contact(), PipelineCode::B31_4)).unwrap();
+    let installed = solve_stress(&net, &with_code(linear, PipelineCode::B31_4)).unwrap();
+    let held = solve_stress(
+        &riser_line(SupportKind::Free),
+        &with_code(StressOptions { use_nonlinear_contact: false, ..StressOptions::default() }, PipelineCode::B31_4),
+    )
+    .unwrap();
+    assert!(
+        sustained(&installed, 10) > 1.2 * sustained(&held, 10),
+        "test premise: over the rest the installed state governs ({} vs {})",
+        sustained(&installed, 10),
+        sustained(&held, 10)
+    );
+    let (got, want) = (sustained(&b31_4, 10), sustained(&installed, 10));
+    assert!((got - want).abs() < TOL * want, "B31.4 edge 10: {got} MPa, installed state {want}");
+    let (got, want) = (sustained(&b31_4, 1), sustained(&held, 1));
+    assert!((got - want).abs() < TOL * want, "B31.4 edge 1: {got} MPa, held state {want}");
+
+    let b31_8 = solve_stress(
+        &net,
+        &with_code(contact(), PipelineCode::B31_8 { location_class: Default::default() }),
+    )
+    .unwrap();
+    let b31_8_held = solve_stress(
+        &riser_line(SupportKind::Free),
+        &with_code(
+            StressOptions { use_nonlinear_contact: false, ..StressOptions::default() },
+            PipelineCode::B31_8 { location_class: Default::default() },
+        ),
+    )
+    .unwrap();
+    let (got, want) = (sustained(&b31_8, 10), sustained(&b31_8_held, 10));
+    assert!((got - want).abs() < TOL * want, "B31.8 keeps the held state: {got} MPa against {want}");
+}
