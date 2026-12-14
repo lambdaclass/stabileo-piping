@@ -1090,6 +1090,23 @@ fn evaluate_pump_api610_checks(
                 edge.id
             ));
         }
+        let mut shaft_used = shaft_used;
+        if let Some(g) = given_shaft {
+            let horizontal = g[0].hypot(g[1]);
+            if horizontal <= 1e-9 * g[2].abs().max(1.0) {
+                warnings.push(format!(
+                    "Pump edge {}: the given shaft axis is vertical, but the API 610 Table 5 and Annex F checks take a horizontal shaft; the shaft is taken from the nozzle geometry instead.",
+                    edge.id
+                ));
+                shaft_used = inferred_shaft;
+            } else if g[2].abs() > 1e-6 * horizontal {
+                warnings.push(format!(
+                    "Pump edge {}: the given shaft axis has a vertical component ({:.1}° from horizontal); the API 610 check uses its horizontal projection.",
+                    edge.id,
+                    g[2].abs().atan2(horizontal).to_degrees()
+                ));
+            }
+        }
         let (centre, shaft) = (centre_used, shaft_used);
 
         // Table 5 allowables depend on the nozzle size, and suction and discharge are
@@ -1831,11 +1848,13 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             } else {
                 (ea.sl_mpa, ea.sl_ratio, ea.sl_support_state)
             };
-            let (se_mpa, sa_mpa, se_ratio, se_support_state) = if eb.se_ratio > ea.se_ratio {
-                (eb.se_mpa, eb.sa_mpa, eb.se_ratio, eb.se_support_state)
-            } else {
-                (ea.se_mpa, ea.sa_mpa, ea.se_ratio, ea.se_support_state)
-            };
+            // N stays with the S_A it produced (eq. (1c)).
+            let (se_mpa, sa_mpa, se_ratio, se_support_state, se_equivalent_cycles) =
+                if eb.se_ratio > ea.se_ratio {
+                    (eb.se_mpa, eb.sa_mpa, eb.se_ratio, eb.se_support_state, eb.se_equivalent_cycles)
+                } else {
+                    (ea.se_mpa, ea.sa_mpa, ea.se_ratio, ea.se_support_state, ea.se_equivalent_cycles)
+                };
             EdgeStressResult {
                 edge_id: ea.edge_id,
                 sl_mpa,
@@ -1870,7 +1889,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     (x, y) => x.or(y),
                 },
                 se_support_state,
-                se_equivalent_cycles: ea.se_equivalent_cycles.max(eb.se_equivalent_cycles),
+                se_equivalent_cycles,
             }
         } else {
             ea.clone()

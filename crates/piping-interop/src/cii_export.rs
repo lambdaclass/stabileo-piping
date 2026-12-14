@@ -994,7 +994,7 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
             fluid_density / 1e6,
         ]);
         let mut allowable = [0.0; 168];
-        allowable[0] = material.allowable_mpa(net.install_temperature_c) * 1000.0;
+        allowable[0] = material.allowable_mpa_for_wall(net.install_temperature_c, wall) * 1000.0;
         allowable[4..7].fill(1.0);
         allowable[8] = material.sy_mpa * 1000.0;
         allowable[9] = FREE_DOF;
@@ -1042,7 +1042,7 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
             };
             properties[36 + j] = material.modulus_mpa(state.temperature_c) * 1000.0;
             allowable[if j < 3 { j + 1 } else { 9 + j }] =
-                material.allowable_mpa(state.temperature_c) * 1000.0;
+                material.allowable_mpa_for_wall(state.temperature_c, wall) * 1000.0;
         }
         let allowable_index = match auxiliary
             .allowables

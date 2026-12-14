@@ -137,6 +137,32 @@ pub struct OccasionalStressResult {
     pub edges: Vec<OccasionalEdgeResult>,
     pub reactions: Vec<OccasionalReactionResult>,
     pub warnings: Vec<String>,
+    /// [`network_fingerprint`] of the model the case was solved on, so a consumer such as
+    /// the support load sheet can refuse a result from another (or an edited) model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub network_fingerprint: Option<String>,
+}
+
+/// Stable fingerprint (FNV-1a 64, hex) of everything in a network that changes a solve:
+/// temperatures, fluid, materials, conditions, nodes, edges and stress data. The name and
+/// obstacles are left out.
+pub fn network_fingerprint(net: &PipingNetwork) -> String {
+    let bytes = serde_json::to_vec(&(
+        net.install_temperature_c,
+        &net.fluid,
+        &net.materials,
+        &net.conditions,
+        &net.nodes,
+        &net.edges,
+        &net.stress_data,
+    ))
+    .unwrap_or_default();
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in bytes {
+        h ^= u64::from(b);
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
 }
 
 /// Per-edge ASME B31.3 §302.3.5 / §345 hydrostatic test stress check result.
@@ -1909,6 +1935,7 @@ pub(crate) fn evaluate_occasional_results(
         edges: edge_results,
         reactions,
         warnings,
+        network_fingerprint: Some(network_fingerprint(net)),
     })
 }
 

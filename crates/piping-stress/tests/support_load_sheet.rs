@@ -284,6 +284,35 @@ fn a_computed_occasional_result_gives_the_same_column_as_its_load_case() {
         }
     }
 
+    // Another model with the same support nodes (a longer span) is refused by its
+    // fingerprint, though every reaction sits on a support of this one.
+    let longer = simply_supported_linear(7.0, 700.0);
+    let other = solve_occasional(&longer, &longer.conditions[0], &load_case, &StressOptions::default())
+        .unwrap();
+    let err = support_load_sheet(
+        &net,
+        &net.conditions[0],
+        &StressOptions::default(),
+        &SupportLoadSheetOptions {
+            occasional: vec![SheetOccasionalCase::from_result(OccasionalKind::Seismic, other)],
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("another model"), "{err}");
+
+    // Without a fingerprint (an older result) the sheet takes it with a warning.
+    let mut unmarked = result.clone();
+    unmarked.network_fingerprint = None;
+    let taken = sheet(
+        &net,
+        &SupportLoadSheetOptions {
+            occasional: vec![SheetOccasionalCase::from_result(OccasionalKind::Seismic, unmarked)],
+            ..Default::default()
+        },
+    );
+    assert!(taken.warnings.iter().any(|w| w.contains("no network fingerprint")), "{:?}", taken.warnings);
+
     // A result whose reactions sit on nodes that are not supports here is another model's.
     let mut foreign = result;
     foreign.reactions[0].node_id = 2;

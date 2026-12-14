@@ -2788,8 +2788,15 @@ pub fn execute(cmd: Command) -> CommandResponse {
                     let mut min_rec: Option<f64> = None;
                     for edge in &network.edges {
                         if let Some(mat) = network.materials.get(&edge.material) {
-                            let sc = mat.allowable_mpa(network.install_temperature_c);
-                            let sh = mat.allowable_mpa(cond0.temperature_c);
+                            // Seamless A312 TP321 over 10 mm has its own Table A-1M line.
+                            let wall = match &edge.kind {
+                                piping_ir::EdgeKind::Pipe { dn, schedule, .. } => {
+                                    piping_ir::lookup_pipe(*dn, schedule).map_or(0.0, |d| d.wall_m)
+                                }
+                                _ => 0.0,
+                            };
+                            let sc = mat.allowable_mpa_for_wall(network.install_temperature_c, wall);
+                            let sh = mat.allowable_mpa_for_wall(cond0.temperature_c, wall);
                             let rec = recommended_hydrotest_pressure_pa(cond0.pressure_pa, sc, sh);
                             min_rec = Some(match min_rec {
                                 Some(prev) => prev.min(rec),
