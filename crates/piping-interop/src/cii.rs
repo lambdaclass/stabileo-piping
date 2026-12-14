@@ -192,6 +192,9 @@ pub struct CiiBend {
     /// Flexibility factor k entered on the bend (CAESAR II's KFACTOR).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub flexibility_factor: Option<f64>,
+    /// Number of miter joints (CAESAR II's NUM_MITER), read from the XML input export only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miter_joints: Option<u32>,
     pub nodes: Vec<CiiBendNode>,
 }
 
@@ -739,6 +742,7 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
                 .any(|(i, &v)| !(read_k && i == 11) && v != 0.0 && v != 1.0),
             flexibility_factor: read_k.then(|| v.get(11).copied()).flatten()
                 .filter(|&k| k > 0.0),
+            miter_joints: None,
             nodes,
         });
         i += bend_lines_per_block;
@@ -1145,6 +1149,7 @@ struct CiiSegment {
     bend_radius_m: Option<f64>,
     bend_flanged_ends: u8,
     bend_flexibility_factor: Option<f64>,
+    bend_miter_joints: Option<u32>,
     bend_arc: Option<StressBendArc>,
     rigid_mass_kg: Option<f64>,
 }
@@ -2326,6 +2331,11 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                 .get(e.aux.bend.wrapping_sub(1))
                 .filter(|bend| bend.radius > 0.0)
                 .and_then(|bend| bend.flexibility_factor),
+            bend_miter_joints: raw
+                .bends
+                .get(e.aux.bend.wrapping_sub(1))
+                .filter(|bend| bend.radius > 0.0)
+                .and_then(|bend| bend.miter_joints),
             bend_arc: None,
             rigid_mass_kg,
         });
@@ -2593,8 +2603,13 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             &mut alloc_node_id,
             &mut warnings,
         );
-        if let Some(bend) = placed {
-            stress_data.cii_bends.push(bend);
+        if let Some(placed) = placed {
+            if bend.miter_joints.is_some() {
+                warnings.push(ImportWarning::new("ciiMiterBend",
+                    format!("Miter bend at node {corner_node} carries stations or attachments on its arc; modeled as a smooth bend without the miter factors"),
+                    None));
+            }
+            stress_data.cii_bends.push(placed);
         } else if attachment {
             warnings.push(ImportWarning::new("ciiBendNode",
                 format!("Bend at node {corner_node} has an ambiguous or short tangent; using the virtual corner where possible"),
@@ -3541,6 +3556,9 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
 
     for (i, s) in segments.iter().enumerate() {
         let e = &raw.elements[s.source_idx];
+        if let (Some(_), Some(joints)) = (s.bend_radius_m, s.bend_miter_joints) {
+            stress_data.miter_bends.insert(i + 1, piping_ir::MiterBend { joints });
+        }
         stress_data.sections.insert(
             i + 1,
             StressSection {
@@ -3601,6 +3619,10 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
     network
         .stress_data
         .sections
+        .retain(|id, _| live_edges.contains(id));
+    network
+        .stress_data
+        .miter_bends
         .retain(|id, _| live_edges.contains(id));
     network
         .stress_data
@@ -4780,6 +4802,45 @@ mod tests {
         assert!(matches!(station.support, SupportKind::Rest { .. }));
         assert!((station.position[0] - (1.4 + 0.3 * 45_f64.to_radians().sin())).abs() < 1e-6);
         assert!((station.position[1] - (0.3 * (1.0 - 45_f64.to_radians().cos()))).abs() < 1e-6);
+    }
+
+    /// A miter bend whose arc carries an attachment is expanded into a smooth arc: it loses
+    /// its miter joints, with a warning.
+    #[test]
+    fn miter_bend_expanded_into_its_arc_warns_and_drops_the_joints() {
+        let file = build_cii(
+            &[
+                TestEl {
+                    from: 17,
+                    to: 29,
+                    d: [1700.0, 0.0, 0.0],
+                    bend: Some((300.0, 33)),
+                    restraints: vec![
+                        anc(17),
+                        [33.0, 15.0, 1.7512e12, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    ],
+                    ..Default::default()
+                },
+                TestEl {
+                    from: 40,
+                    to: 29,
+                    d: [0.0, -2100.0, 0.0],
+                    ..Default::default()
+                },
+            ],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let mut raw = parse_cii_raw(&file);
+        assert_eq!(raw.bends.len(), 1);
+        raw.bends[0].miter_joints = Some(2);
+        let result = import_cii_raw(raw).unwrap();
+        assert!(result.network.stress_data.miter_bends.is_empty());
+        assert!(!result.network.stress_data.cii_bends.is_empty());
+        assert!(result.warnings.iter().any(|w| w.code == "ciiMiterBend"));
     }
 
     #[test]

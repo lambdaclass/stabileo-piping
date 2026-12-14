@@ -682,10 +682,12 @@ pub fn parse_caesar_input_xml_with(
                     raw.bends.push(CiiBend {
                         radius: given(child, "RADIUS").unwrap_or(0.0),
                         bend_type: given(child, "TYPE").unwrap_or(0.0),
-                        auxiliary_parameters: ["NUM_MITER", "FITTINGTHICKNESS"]
-                            .iter()
-                            .any(|k| given(child, k).is_some_and(|v| v != 0.0)),
+                        auxiliary_parameters: given(child, "FITTINGTHICKNESS")
+                            .is_some_and(|v| v != 0.0),
                         flexibility_factor: given(child, "KFACTOR").filter(|&k| k > 0.0),
+                        miter_joints: given(child, "NUM_MITER")
+                            .filter(|&n| n >= 1.0)
+                            .map(|n| n.round() as u32),
                         nodes,
                     });
                     element.aux.bend = raw.bends.len();
@@ -1655,6 +1657,26 @@ mod tests {
 
     /// A guide whose direction cosines name one horizontal axis restrains only that axis on a
     /// vertical pipe, and a rest at the same node keeps its vertical support (as a bilateral
+    /// NUM_MITER becomes the number of miter joints of the edge that carries the bend radius.
+    #[test]
+    fn bend_miter_points_become_miter_joints() {
+        let blank = r#"NUM_MITER="-1.010100""#;
+        assert!(input_xml().contains(blank));
+        let mitered = input_xml().replace(blank, r#"NUM_MITER="3.000000""#);
+        let result = import_caesar_input_xml(&mitered).unwrap();
+        let net = &result.network;
+        assert_eq!(net.stress_data.miter_bends.len(), 1);
+        let (&edge, miter) = net.stress_data.miter_bends.iter().next().unwrap();
+        assert_eq!(miter.joints, 3);
+        let radius = net.edges.iter().find(|e| e.id == edge).and_then(|e| match &e.kind {
+            piping_ir::EdgeKind::Pipe { bend_radius_m, .. } => *bend_radius_m,
+            _ => None,
+        });
+        assert!(radius.is_some_and(|r| (r - 0.381).abs() < 1e-9), "{radius:?}");
+        assert!(!result.warnings.iter().any(|w| w.message.contains("miter")));
+
+    }
+
     /// restraint, with a warning). A k-factor entered on a bend is carried to its section.
     #[test]
     fn vertical_guide_direction_rest_and_bend_k_factor() {

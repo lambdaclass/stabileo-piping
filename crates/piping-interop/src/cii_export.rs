@@ -691,6 +691,13 @@ fn report_unmapped(net: &PipingNetwork, warnings: &mut BTreeSet<String>) {
     if !net.obstacles.is_empty() {
         warnings.insert("Routing obstacles are outside the CAESAR neutral model.".into());
     }
+    if !net.stress_data.miter_bends.is_empty() {
+        let edges: Vec<String> = net.stress_data.miter_bends.keys().map(|id| id.to_string()).collect();
+        warnings.insert(format!(
+            "Miter bends on edges {} were exported as smooth bends; enter their miter points in CAESAR.",
+            edges.join(", ")
+        ));
+    }
     if net
         .nodes
         .iter()

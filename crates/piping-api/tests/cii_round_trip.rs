@@ -766,3 +766,18 @@ fn snubbers_survive_the_round_trip() {
     assert_eq!(list[1].direction, [0.0, 0.0, 1.0]);
     assert!(close(list[1].stiffness_kn_m.unwrap(), 5000.0, 1e-9, 1e-6), "{:?}", list[1].stiffness_kn_m);
 }
+
+#[test]
+fn miter_bends_are_exported_as_smooth_bends_with_a_warning() {
+    let mut net = load_example("loop-network").unwrap();
+    let edge = net.edges[0].id;
+    let plain = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    assert!(!plain.warnings.iter().any(|w| w.contains("Miter")));
+    net.stress_data.miter_bends.insert(edge, piping_ir::MiterBend { joints: 2 });
+    let mitered = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    assert_eq!(mitered.cii, plain.cii);
+    assert!(mitered
+        .warnings
+        .iter()
+        .any(|w| w == &format!("Miter bends on edges {edge} were exported as smooth bends; enter their miter points in CAESAR.")));
+}
