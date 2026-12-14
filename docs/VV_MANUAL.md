@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `dc86404013d1d656bae2ea3a5fe3b9bb983c88d8` |
+| Source revision | `c1a0955d281ea6c284df1ecf03937c7141bd6e72` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -67,6 +67,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [response_spectrum](#response-spectrum) | analytical | 1 / 1 | 0 | 5 | 5 |
 | [sustained_support_conditions](#sustained-support-conditions) | code formula | 13 / 13 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
+| [miter_bends](#miter-bends) | code formula | 6 / 6 | 0 | 10 | 10 |
 | [cirsoc](#cirsoc) | code formula | 8 / 8 | 0 | 95 | 95 |
 | [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 4 / 4 | 0 | 5 | 5 |
 | [appendix_s](#appendix-s) | published example | 16 / 16 | 0 | 67 | 67 |
@@ -76,9 +77,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **145 / 145** | **3** | **1217** | **1205** |
+| **Total** | | **151 / 151** | **3** | **1227** | **1215** |
 
-All 145 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 151 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -987,9 +988,64 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="miter-bends"></a>
+
+#### 5.9 Miter bends: B31J factors and B31.3 pressure design (`miter_bends`)
+
+- **Source:** `crates/piping-stress/tests/miter_bends.rs`
+- **Referent:** ASME B31J-2017 Table 1-1 items 1.2 and 1.3 with Notes (4) and (5), and ASME B31.3-2022 §304.2.3 eqs. (4a), (4b), (4c) and (5), evaluated by hand in the test.
+- **Reproduce:** `cargo test --release -p piping-stress --test miter_bends -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `closely_spaced_miter_takes_item_1_2_with_the_pressure_division` | Four joints on a 90° corner, θ = 11.25°, R1 = 0.457 m: s = 2·R1·tan θ = 0.182 m against r2(1 + tan θ) = 0.188 m, so item 1.2 with h = s·T·cot θ/(2·r2²). | pass |
+| `widely_spaced_and_single_miters_take_item_1_3` | Two joints on a 90° corner, θ = 22.5°, R1 = 0.457 m: s = 0.379 m is not below r2(1 + tan θ) = 0.222 m, so item 1.3 with h = T(1 + cot θ)/(2·r2), and its own effective radius r2(1 + cot θ)/2 in Note (4). A single joint is item 1.3 too (Note (5)). | pass |
+| `multiple_miter_pressure_is_the_lesser_of_eqs_4a_and_4b` | Eqs. (4a) and (4b) with S at 150 °C, E = W = 1, T = 0.875·T̄ and c = 0. With four joints (θ = 11.25°) and R1 = 0.457 m, eq. (5) asks R1 ≥ 25 mm/tan θ + D/2 = 0.288 m. | pass |
+| `single_miter_over_22_5_degrees_takes_eq_4c` | A single miter on a 90° corner has θ = 45°, above 22.5°: eq. (4c). Each joint turns the pipe by 90°, over 45°: §306.3.2 limits it to Category D Fluid Service. | pass |
+| `multiple_miter_over_22_5_degrees_is_not_verified` | Two joints on a 120° change of direction: θ = 30°, above 22.5°, where eqs. (4a) and (4b) do not apply. The pressure design is then not verified. | pass |
+| `a_miter_without_joints_is_refused` | — | pass |
+
+<details><summary><code>closely_spaced_miter_takes_item_1_2_with_the_pressure_division</code>: 3 quantities, 3 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| k of a closely spaced miter (4 joints, 90°) | 5.74327 | 5.74327 | 0 | 0 | rel 1e-9 | yes |
+| i_i of a closely spaced miter (4 joints, 90°) | 2.55633 | 2.55633 | 0 | 0 | rel 1e-9 | yes |
+| i_o of a closely spaced miter (4 joints, 90°) | 2.55633 | 2.55633 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>widely_spaced_and_single_miters_take_item_1_3</code>: 4 quantities, 4 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| k of a widely spaced miter (2 joint(s), 90°) | 9.21766 | 9.21766 | 0 | 0 | rel 1e-9 | yes |
+| i of a widely spaced miter (2 joint(s), 90°) | 3.78925 | 3.78925 | 4.44089e-16 | 1.2e-16 | rel 1e-9 | yes |
+| k of a widely spaced miter (1 joint(s), 90°) | 14.4406 | 14.4406 | 0 | 0 | rel 1e-9 | yes |
+| i of a widely spaced miter (1 joint(s), 90°) | 5.44557 | 5.44557 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>multiple_miter_pressure_is_the_lesser_of_eqs_4a_and_4b</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| P_m of a 4-joint miter, lesser of eqs. (4a), (4b) (kPa) | 5178.57 | 5178.57 | 0 | 0 | rel 1e-9 | yes |
+| eq. (5) minimum R1 of a 4-joint miter (m) | 0.287633 | 0.287633 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>single_miter_over_22_5_degrees_takes_eq_4c</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| P_m of a single 45° miter cut, eq. (4c) (kPa) | 1278.30 | 1278.30 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
 <a id="cirsoc"></a>
 
-#### 5.9 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
+#### 5.10 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
 
 - **Source:** `crates/piping-stress/tests/cirsoc.rs`
 - **Referent:** INPRES-CIRSOC 103-2018 Parte I (Tables, Chapter 10 item 13 ductile piping a_p = 2.5, R_p = 6.0, spectrum branches) and CIRSOC 102-2025 (velocity pressure, Annex I drag), evaluated by hand in the test; ASCE 7 regression.
@@ -1147,7 +1203,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="external-pressure"></a>
 
-#### 5.10 External pressure, UG-28(c) (`external_pressure`)
+#### 5.11 External pressure, UG-28(c) (`external_pressure`)
 
 - **Source:** `crates/piping-stress/tests/external_pressure.rs`
 - **Referent:** ASME PTB-4-2013 Example E4.4.1 (VIII-1 solution): cylinder under external pressure by UG-28(c) with Section II Part D Figure G and chart CS-2; values read off the charts by the example.
@@ -1172,7 +1228,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="appendix-s"></a>
 
-#### 5.11 ASME B31.3 Appendix S worked examples (`appendix_s`)
+#### 5.12 ASME B31.3 Appendix S worked examples (`appendix_s`)
 
 - **Source:** `crates/piping-stress/tests/appendix_s.rs`
 - **Referent:** ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).
@@ -1343,7 +1399,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="flange-design"></a>
 
-#### 5.12 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
+#### 5.13 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
 
 - **Source:** `crates/piping-stress/tests/flange_design.rs`
 - **Referent:** ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).
@@ -1421,7 +1477,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="multiphase-reference"></a>
 
-#### 5.13 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
+#### 5.14 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/multiphase_reference.rs`
 - **Referent:** Brill & Mukherjee, Multiphase Flow in Wells, Example 4.7 (vertical pressure gradient), single-phase limits against Darcy–Weisbach, flow-map boundaries and mass conservation along a path.
@@ -1522,7 +1578,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="caesar-tutorial-a"></a>
 
-#### 5.14 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
+#### 5.15 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
 
 - **Source:** `crates/piping-stress/tests/caesar_tutorial_a.rs`
 - **Referent:** CAESAR II output listings of Tutorial A (Hexagon, Applications Guide 15.1): hanger table, CASE 3 (OPE) and CASE 4 (SUS) displacements, restraint summary, CASE 4 (SUS) stresses, CASE 5 (EXP) stress summary. The model is rebuilt from the published input; the module documentation of the test lists every modelling difference.
@@ -1844,7 +1900,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="nrc-benchmarks"></a>
 
-#### 5.15 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
+#### 5.16 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
 
 - **Source:** `crates/piping-stress/tests/nrc_benchmarks.rs`
 - **Referent:** Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.
@@ -2047,7 +2103,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-reference"></a>
 
-#### 5.16 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.17 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -2154,7 +2210,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.17 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.18 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2188,7 +2244,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-benchmarks"></a>
 
-#### 5.18 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.19 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2351,11 +2407,11 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - §304.1.1–§304.1.2. Pressure design takes the aggregate allowance `c` and the purchase specification's mill under-tolerance as inputs. Include thread or groove depth, erosion, corrosion, and the 0.5 mm allowance where the machined cut tolerance is unspecified. The straight-pipe check uses the OD method in eq. (3a). Eq. (3b) would require the maximum permitted bore. Thick-wall `Y` and the special analysis at `t ≥ D/6` or `P/(SE) > 0.385` are outside the thin-wall check. The stress solver defaults to `Y = 0.4` for custom materials and accepts an explicit override. Surge ratings for custom materials assume the ferritic row.
 - §304.1.2. The network wall check uses each condition's pressure and metal temperature or the supplied per-edge overrides. The caller must include the design pressure and temperature combinations in those inputs.
 - §304.1.3 and §304.2.4. Negative gauge pressure is checked by ASME BPVC VIII-1 (2015) UG-28(c) with the Section II Part D (2015, metric) Table G and the Table 1A chart of the grade (CS-2 for A106 B/C, A53 B, A333-6 and P5/P9/P11/P22; CS-3 for P91 up to 150 °C and CS-2 above, per Figure CS-3 Note (e); HA-1 TP304, HA-2 TP316/TP321/TP347, HA-3 TP304L, HA-4 TP316L), with the B31.3 S = min(1.5S, 0.9S_y) for D_o/t < 10. The tables were transcribed from the PDF by coordinates and checked for monotonic curves and for B = A·E/2 on each elastic segment; PTB-4-2013 Example E4.4.1 is reproduced within chart-reading precision (A 0.000188 vs 0.00019, P_a 39.2 vs 39.0 psi). Limits: (1) the model does not know where UG-29 stiffeners or other lines of support are, so L/D_o is entered at 50, the unstiffened case; A falls as L grows, so this is conservative, and a line that only passes with stiffeners needs that L entered by hand; (2) API 5L and Custom materials have no Table 1A chart and stay unverified with a warning; (3) temperatures above the chart's highest line (CS-2 480 °C, HA-3/HA-4 425 °C) give no B, and the charts' General Note (a) leaves creep buckling to the designer; (4) D_o/t outside 4–1000 at the entered L/D_o is not extrapolated (Step 3); (5) UG-29/UG-30 stiffening-ring design is not done; (6) external pressure above atmosphere is just a more negative gauge pressure in the condition, and nothing limits it to −101.3 kPa. Regression tests: `tests/external_pressure.rs`.
-- §304.2.1–§304.2.3. The stress model checks a single uniform wall at the governing bend intrados. It has no finished-wall measurements by station, bend thinning profile, manufactured elbow qualification, or miter pressure design per eqs. (4a)–(5). The surge rating applies the straight-pipe equation with a configurable quality factor `E` and assumes `W = 1`.
+- §304.2.1–§304.2.3. The stress model checks a single uniform wall at the governing bend intrados. It has no finished-wall measurements by station, bend thinning profile, or manufactured elbow qualification. Miter bends get §304.2.3 (eqs. (4a)–(4c) and the eq. (5) radius) with T = nominal wall × (1 − mill tolerance); the distance M of §304.2.3(c) is reported, not checked, and the fluid service limits of §306.3.2 and §306.3.3 are warnings, since the model does not record the service. The surge rating applies the straight-pipe equation with a configurable quality factor `E` and assumes `W = 1`.
 - §319.3.1–§319.3.2. Table C-1M has no exact expansion row for A335 P5 (5Cr–½Mo) or P91 (9Cr–1Mo–V). The catalog uses the 5Cr–1Mo and 9Cr–1Mo rows respectively. Table C-6M divides carbon steels at 0.30% carbon and the catalog assumes the higher-carbon row for A106 Gr C. Check these selections against authoritative material or heat data. Expansion outside the C-1M grid uses the nearest endpoint's mean coefficient, and the permissive modulus lookup clamps outside C-6M. Custom grades rely on user-supplied constant properties.
 - §319.3.6 and §319.4.4, checked against B31J-2017 Table 1-1. The bend factors (item 1.1: k = 1.65/h, i_i = 0.9/h^⅔, i_o = 0.75/h^⅔, i_t = 1) and the Note (4) pressure division agree with the 2017 text; the unit torsional SIF is the item 1.1 value, not a gap. The table prints i_i as "0.9h^2/3" without the division; Figure 1-4 and every other row read 0.9/h^⅔, which the code uses. Note (4) does not say at which temperature E is taken; the code uses the 21 °C modulus. Where a range spans two pressures the code uses the larger factor in each direction; B31J gives no rule for that and the larger factor is the conservative one. Factors were not checked against B31J-2023, which was not available.
-- B31J-2017 Table 1-1 Note (2): "Where flanges or other rigid components are attached to one or both ends, the in-plane and out-of-plane values of k and i shall be multiplied by the factor c from Figure 1-5" (c = h^(1/6) one end, h^(1/3) both, never above 1; cited by items 1.1 and 1.2, not 1.3). The compiler applies it to bends: an end counts as flanged when a valve or pump edge continues the bend leg in line and the straight pipe from the tangent point to it is no longer than 0.1·D^1.4/T^0.4, and a warning names each such bend. Note (2) says "attached" and gives no length; that one is B31J's definition of a rigid component adjacent to a branch connection (paragraph after Note (7)), borrowed for bends. The IR has no flange component and does not say whether a valve is flanged or welded, so every valve and pump counts as rigid, and flanges at anchors, equipment nozzles or other bends are not detected. `StressOptions::flanged_bend_ends` sets the count per bend (keyed by the edge carrying `bend_radius_m`), as CAESAR II's bend type input does. The compiler models no miters, so item 1.2 does not arise in the solver; `tees::miter_bend_factors` applies c to closely spaced miters only. c and the Note (4) pressure divisors are both multipliers on the tabulated factor and commute; the floor of 1 is taken after both. Regression tests: `tests/flanged_bends.rs`. A CAESAR II BEND record that declares flanged ends sets the count the same way.
-- Miter bends (items 1.2 and 1.3) have factors in `tees::miter_bend_factors` but no element in the compiler. That function does not apply the Note (4) pressure division, which the table lists for both miter items; leaving it out keeps i conservative.
+- B31J-2017 Table 1-1 Note (2): "Where flanges or other rigid components are attached to one or both ends, the in-plane and out-of-plane values of k and i shall be multiplied by the factor c from Figure 1-5" (c = h^(1/6) one end, h^(1/3) both, never above 1; cited by items 1.1 and 1.2, not 1.3). The compiler applies it to bends: an end counts as flanged when a valve or pump edge continues the bend leg in line and the straight pipe from the tangent point to it is no longer than 0.1·D^1.4/T^0.4, and a warning names each such bend. Note (2) says "attached" and gives no length; that one is B31J's definition of a rigid component adjacent to a branch connection (paragraph after Note (7)), borrowed for bends. The IR has no flange component and does not say whether a valve is flanged or welded, so every valve and pump counts as rigid, and flanges at anchors, equipment nozzles or other bends are not detected. `StressOptions::flanged_bend_ends` sets the count per bend (keyed by the edge carrying `bend_radius_m`), as CAESAR II's bend type input does. For miter bends c applies to closely spaced miters (item 1.2) only; a widely spaced miter with flanged ends gets a warning instead. c and the Note (4) pressure divisors are both multipliers on the tabulated factor and commute; the floor of 1 is taken after both. Regression tests: `tests/flanged_bends.rs`. A CAESAR II BEND record that declares flanged ends sets the count the same way.
+- Miter bends (items 1.2 and 1.3) are declared in `StressModelData::miter_bends` on the edge that carries `bend_radius_m`, with their number of joints; that radius is the effective radius R1 of B31.3 Figure 304.2.3, and the change in direction is shared equally among the joints (θ = deflection / 2n). The bend is modelled as the arc of radius R1 with the miter k and i over it (Note (1), "over the effective arc length"), with the Note (4) pressure division. Item 1.3 computes h with its own effective radius r2(1 + cot θ)/2, which a widely spaced or single miter does not take from the model; when the modelled radius differs from it by more than 1 % a warning says so, and the arc keeps the modelled radius. Neither CAESAR II import reads miter data yet (see the CAESAR II section); the web editor has no miter input.
 - Branch connection flexibility follows the branch-side model of B31J-2017 Figure C-2-3: k_ib, k_ob and k_tb at the branch, the run rigid. B31.3-2022 §319.3.6 states that run leg calculations use the run factors, and Appendix C says run factors below 1 need not be used. For size-on-size tees k_ir often exceeds 1 (the series model of Figure C-2-5) and is ignored. The solver's zero-length connector acts in global axes: a connection whose branch axis and plane normal are not global axes gets k_ib about all three axes, with a warning. As B31J-2017 Figure 1-6 shows (Table 1-1 Note (1): "shall be applied as shown"), the spring sits on the run pipe surface, at the end of a rigid length (100× the branch section, the branch's thermal strain, and no weight or mass: the branch's start at the surface, the run carries the metal inside) from the run centreline; a branch element not longer than D_o keeps the spring at the centreline. The branch SIFs apply, per Note (1), at the intersection point when d_o/D_o > 0.5 (the moment there is the branch end's carried across the rigid length by statics, and so is its certified bound) and at the branch centreline on the run surface otherwise. Placing the spring on the surface stiffens the connection: on Appendix S Example 3 the anchor moment rises from 165 to 177.7 kN·m against 180 published.
 - §319.4.1. The solver always performs formal analysis. The empirical eq. (16) screen and the two service-history and comparison exemptions are not implemented.
 
@@ -2385,7 +2441,7 @@ Conservative simplifications:
 
 - §302.3.5(d), eq. (1d), with several operating conditions: per edge, the greatest computed range S_E takes f from N = N_E + Σ (S_i/S_E)³·N_i over every other evaluated range; `EdgeStressResult::se_equivalent_cycles` reports N when it lowers f. The sum is conservative in two ways: each range enters with its largest S_E on the edge, not end by end, and every evaluated range enters it, the ranges between two conditions (taken with the larger of their two cycle counts, since the cycle history between conditions is not part of the input) as well as each condition against the installed state, so one excursion can be counted more than once. The smaller ranges keep the check with their own cycle count. `condition_ranges` keeps each range's own S_A, before eq. (1d).
 - Eq. (23b) takes I_i and I_o separately; the checks use the larger of the two for both moments (bend I_i = 0.75·0.9/h^⅔ against I_o = 0.75·0.75/h^⅔), although bends and tees carry their in-plane axis, which eq. (17) already uses to split the moment range; S_L, the occasional stress and the support-optimization influence model still take the larger index, which is conservative.
-- Eq. (23c) takes I_t = 1.00 in the absence of more applicable data; the checks use max(0.75·i_t, 1). Footnote 9 cites B31J Table 1-1 General Note (d) as such data. In B31J-2017 that note lets the directional sustained factor be taken as the component SIF for sketches 1.1, 1.3, 2.1 and 2.2, and for closely spaced miters (1.2) as the smaller of 0.75·i and √i (times t/T when t/T > 1), never below 1. The note is optional ("can be taken", and footnote 9 says "may"); the checks keep the B31.3 defaults for I_i and I_o, and max(0.75·i_t, 1) is never below the B31.3 I_t = 1.00. Taking I = i under General Note (d) would raise the sustained stresses of bends and tees.
+- Eq. (23c) takes I_t = 1.00 in the absence of more applicable data; the checks use max(0.75·i_t, 1). Footnote 9 cites B31J Table 1-1 General Note (d) as such data. In B31J-2017 that note lets the directional sustained factor be taken as the component SIF for sketches 1.1, 1.3, 2.1 and 2.2, and for closely spaced miters (1.2) as the smaller of 0.75·i and √i (times t/T when t/T > 1), never below 1. With `bend_sustained_index_is_sif` every miter takes I = i, which for item 1.2 is above the General Note (d) value. The note is optional ("can be taken", and footnote 9 says "may"); the checks keep the B31.3 defaults for I_i and I_o, and max(0.75·i_t, 1) is never below the B31.3 I_t = 1.00. Taking I = i under General Note (d) would raise the sustained stresses of bends and tees.
 - Eq. (23d): S_a is taken from |N| + P·A_f instead of |N + P·A_f|. For a line with an expansion joint that does not carry the pressure thrust, F_a is the designer's (§320.2); the checks always add P·A_f.
 - Minimum temperatures: Note (2) of Table 323.2.2A (X/L grades of API 5L PSL 1 normalized or quenched and tempered may use curve B) and the reduction of Figure 323.2.2B for low stress ratios are not applied. Walls over 76.2 mm keep the 76.2 mm value.
 - §302.3.6(a)(2), the alternative occasional allowable for Elevated Temperature Fluid Service, is not offered.
@@ -2467,7 +2523,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout dc86404013d1d656bae2ea3a5fe3b9bb983c88d8
+git checkout c1a0955d281ea6c284df1ecf03937c7141bd6e72
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
