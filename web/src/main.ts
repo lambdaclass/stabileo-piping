@@ -3464,7 +3464,8 @@ class PipingWorkbenchApp {
         const failing = el.governingRatio > 1 || !el.pass;
         return `
           <tr class="clickable${failing ? " row-fail" : ""}" data-select-edge="${el.edgeId}">
-            <td>${this.rowButton(`E${el.edgeId}`, label)}</td>
+            <td>${this.rowButton(`E${el.edgeId}`, label)}${el.temperatureWithinLimits === false
+              ? '<span class="row-detail">Temperature outside material limits</span>' : ""}</td>
             <td class="num">${el.slMpa.toFixed(1)}</td>
             <td class="num">${el.shMpa.toFixed(1)}</td>
             ${ratioCell(el.sustainedRatio, sustainedGoverns, sl)}

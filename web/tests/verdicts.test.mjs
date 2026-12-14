@@ -64,3 +64,37 @@ test('two operating conditions use distinct stress and signed displacement label
   assert.match(csv, /Element stresses — L\d+ \(EXP\) \(L1−L3\)−\(L2−L4\)/);
   assert.match(csv, /Displacements — L\d+ \(EXP\) L2−L1/);
 });
+
+test('Stress Audit cannot sign off a cold cantilever even when stresses are low', async t => {
+  const page = await open(t);
+  const { network } = await save(page);
+  network.obstacles = [];
+  network.stressData = {};
+  network.nodes = network.nodes.slice(0, 2);
+  network.edges = network.edges.slice(0, 1);
+  network.nodes[0].position = [0, 0, 0];
+  network.nodes[1].position = [2, 0, 0];
+  delete network.edges[0].kind.bend_radius_m;
+  network.conditions[0].pressurePa = 1_000_000;
+  for (const temperatureC of [60, -100]) {
+    network.name = `Cantilever ${temperatureC}`;
+    network.conditions[0].temperatureC = temperatureC;
+    await page.locator('input[type=file]').first().setInputFiles({ name: 'temperature.json', mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify({ network })) });
+    await page.waitForFunction(name => document.querySelector('#network-title').textContent === name, network.name);
+    await page.click('#analyze-toggle');
+    await page.click('[data-network-command="auditStress"]');
+    const result = page.locator('#command-result');
+    await result.locator('.verdict-badge').waitFor();
+    if (temperatureC === 60) {
+      assert.match(await result.innerText(), /PASS \(signable\)/);
+    } else {
+      assert.match(await result.innerText(), /FAIL \(not signable\)/);
+      assert.match(await result.locator('.audit-findings .fail').first().innerText(), /material temperature limits.*: 1/);
+      const { evaluation } = await save(page);
+      assert.ok(evaluation.stress.maxRatio < 0.1);
+      assert.equal(evaluation.stress.elements[0].pass, false);
+      assert.match(await page.locator('#stress-table .row-fail').innerText(), /Temperature outside material limits/);
+    }
+  }
+});

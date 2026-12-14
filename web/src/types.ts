@@ -1000,7 +1000,8 @@ function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStr
     flexibilityFactorK: pickNum(r, ["flexibilityFactorK", "flexibility_factor_k"], 1.0),
     sifInPlane: pickNum(r, ["sifInPlane", "sif_in_plane"], 1.0),
     sifOutPlane: pickNum(r, ["sifOutPlane", "sif_out_plane"], 1.0),
-    pass: pickBool(r, ["pass", "passed", "ok"], governingRatio <= 1.0 && pressureThicknessOk),
+    pass: temperatureWithinLimits !== false && pressureThicknessOk && governingRatio <= 1.0
+      && pickBool(r, ["pass", "passed", "ok"], true),
     ...(typeof temperatureWithinLimits === "boolean" ? { temperatureWithinLimits } : {}),
     ...(toCondition !== undefined
       ? { seRange: { fromCondition: asOptStr(rangeRaw.fromCondition ?? rangeRaw.from_condition), toCondition } }

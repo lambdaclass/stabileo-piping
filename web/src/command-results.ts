@@ -243,7 +243,8 @@ function renderAudit(out: HTMLElement, data: RecordData): void {
   const review: string[] = [];
   for (const issue of rows(audit.issues)) {
     if (typeof issue.message !== "string") continue;
-    const group = issue.kind === "pressureThicknessFailed" || issue.kind === "api610Failed" ? failures : review;
+    const group = issue.kind === "temperatureOutOfRange" || issue.kind === "pressureThicknessFailed" || issue.kind === "api610Failed"
+      ? failures : review;
     group.push(issue.message);
   }
   for (const edge of rows(record(data.stress).edges)) {
