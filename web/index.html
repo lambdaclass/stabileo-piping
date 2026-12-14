@@ -261,6 +261,7 @@
               <input type="range" id="deform-scale" min="0" max="4" step="0.01" value="2" aria-label="Deformation scale factor" />
               <output id="deform-scale-value" for="deform-scale">×1</output>
               <button type="button" class="cam-btn" id="btn-deform-auto" title="Automatic scale factor">Auto</button>
+              <button type="button" class="cam-btn" id="btn-deform-animate" aria-pressed="false" title="Animate between the undeformed and the deformed shape (A)">Animate</button>
             </span>
           </div>
           </div>
@@ -333,6 +334,7 @@
               <button type="button" class="seg-btn mode-btn" data-mode="stress">B31.3</button>
               <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
               <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="displacement" title="Resultant displacement of the selected case">Displ.</button>
             </div>
           </div>
           <div class="model-frame">
@@ -355,7 +357,7 @@
                     <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
                     <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
                     <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
-                    <tr><td><kbd>D</kbd></td><td>Deformed shape</td></tr>
+                    <tr><td><kbd>D</kbd> <kbd>A</kbd></td><td>Deformed shape · animate it</td></tr>
                     <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Previous · next run by utilization</td></tr>
                     <tr><td><kbd>?</kbd></td><td>This panel</td></tr>
                   </tbody>

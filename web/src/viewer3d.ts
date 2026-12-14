@@ -43,7 +43,7 @@ import {
   type ValveStyle,
 } from "./viewer-components.ts";
 
-export type ViewColorMode = "model" | "stress" | "velocity" | "head";
+export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement";
 export type CameraPreset = "iso" | "top" | "front" | "right" | "fit";
 
 export interface ColorBand {
@@ -141,6 +141,7 @@ export function supportGlyph(kind: string, color: string): string {
 }
 const SUPPORT_COLOR = new Map(SUPPORT_SYMBOLS.map((s) => [s.kind, new THREE.Color(s.color).getHex()]));
 const COLOR_DEFORMED = 0xc2255c;
+const DEFORM_PERIOD_MS = 2400;
 const GHOST_OPACITY = 0.22;
 const COLOR_NO_RESULT = 0xaab0b6;
 const COLOR_OBSTACLE_FILL = 0x94a3b8;
@@ -525,6 +526,8 @@ export class PipingViewer3D {
   private edgeGeoms = new Map<number, EdgeGeom>();
   private valveStyles = new Map<number, ValveStyle>();
   private colorMode: ViewColorMode = "stress";
+  private caseDisp: Map<number, number> | null = null;
+  private dispMaxMm = 0;
   private selection: SelectionTarget = null;
   private headRange: [number, number] = [0, 100];
   private renderedBends = 0;
@@ -535,6 +538,9 @@ export class PipingViewer3D {
   private deformPoints: CasePoint[] | null = null;
   private deformScale = 1;
   private readonly deformedGroup = new THREE.Group();
+  private deformAnimated = false;
+  /** Vertex positions of the deformed mesh at zero and full scale, interpolated each frame. */
+  private deformAnim: { base: Float32Array; target: Float32Array; attr: THREE.BufferAttribute; start: number } | null = null;
 
   private obstacleVisuals = new Map<string, ObstacleVisual>();
   private highlightedObstacle: ObstacleVisual | null = null;
@@ -787,6 +793,33 @@ export class PipingViewer3D {
    * Stress ratios of the selected load case for the B31.3 colour mode, by edge id.
    * `null` falls back to the governing (enveloped) ratio of each edge.
    */
+  /** Resultant translation of the selected case per run (mm, worst end or bend point). */
+  public setCaseDisplacements(points: CasePoint[] | null): void {
+    this.caseDisp = null;
+    this.dispMaxMm = 0;
+    if (points?.length && this.bundle) {
+      const byNode = new Map<number, number>();
+      for (const p of points) {
+        const mm = vec3ToThree(p.disp.translationM).length() * 1000;
+        byNode.set(p.nodeId, Math.max(byNode.get(p.nodeId) ?? 0, mm));
+      }
+      this.caseDisp = new Map();
+      for (const e of this.bundle.network.edges) {
+        const a = byNode.get(e.from);
+        const b = byNode.get(e.to);
+        if (a === undefined && b === undefined) continue;
+        const mm = Math.max(a ?? 0, b ?? 0);
+        this.caseDisp.set(e.id, mm);
+        this.dispMaxMm = Math.max(this.dispMaxMm, mm);
+      }
+    }
+    if (this.colorMode === "displacement") this.applyColorMode();
+  }
+
+  public getDisplacementMaxMm(): number {
+    return this.dispMaxMm;
+  }
+
   public setCaseRatios(ratios: Map<number, number> | null): void {
     this.caseRatios = ratios;
     this.applyColorMode();
@@ -805,6 +838,13 @@ export class PipingViewer3D {
   }
 
   /** Scale at which the largest translation of `points` draws as about 8 % of the model size. */
+  /** Animates the deformed shape between the undeformed and the scaled position. */
+  public setDeformedAnimation(on: boolean): void {
+    if (this.deformAnimated === on) return;
+    this.deformAnimated = on;
+    this.rebuildDeformed();
+  }
+
   public autoDeformScale(points: CasePoint[] | null): number {
     const max = (points ?? []).reduce((m, p) => Math.max(m, Math.hypot(...p.disp.translationM)), 0);
     return max > 1e-12 ? Math.max(1, niceFloor((0.08 * this.boundsDiag) / max)) : 1;
@@ -1250,6 +1290,10 @@ export class PipingViewer3D {
     if (this.colorMode === "stress") {
       const ratio = this.caseRatios ? this.caseRatios.get(edgeId) : this.lookup.stress.get(edgeId)?.governingRatio;
       return ratio === undefined || !Number.isFinite(ratio) ? COLOR_NO_RESULT : new THREE.Color(stressRatioColor(ratio)).getHex();
+    }
+    if (this.colorMode === "displacement") {
+      const mm = this.caseDisp?.get(edgeId);
+      return mm === undefined ? COLOR_NO_RESULT : new THREE.Color(headColor(mm, 0, Math.max(this.dispMaxMm, 1e-9))).getHex();
     }
     const edge = this.lookup.edges.get(edgeId);
     if (!edge) return COLOR_NO_RESULT;
@@ -1948,13 +1992,29 @@ export class PipingViewer3D {
 
   private rebuildDeformed(): void {
     disposeObjectTree(this.deformedGroup, this.sharedMaterials);
+    this.deformAnim = null;
     const points = this.deformPoints;
     if (!points || !this.bundle || !this.lookup) {
       this.setModelGhosted(false);
       return;
     }
     this.setModelGhosted(true);
-    const scale = this.deformScale;
+    const mesh = this.buildDeformedMesh(points, this.deformScale);
+    if (!mesh) return;
+    this.deformedGroup.add(mesh);
+    if (!this.deformAnimated) return;
+    // Same tessellation at zero scale gives the same vertex count, so the frames only interpolate.
+    const rest = this.buildDeformedMesh(points, 0);
+    const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const base = rest?.geometry.getAttribute("position").array;
+    if (rest) rest.geometry.dispose();
+    if (!base || base.length !== attr.array.length) return;
+    mesh.frustumCulled = false;
+    this.deformAnim = { base: Float32Array.from(base), target: Float32Array.from(attr.array), attr, start: performance.now() };
+  }
+
+  private buildDeformedMesh(points: CasePoint[], scale: number): THREE.Mesh | null {
+    if (!this.bundle || !this.lookup) return null;
     const plain = new Map<number, CasePoint>();
     const bends = new Map<number, Partial<Record<"near" | "mid" | "far", CasePoint>>>();
     for (const p of points) {
@@ -2026,10 +2086,8 @@ export class PipingViewer3D {
       batch.add(g, null, color, null);
     }
     const mesh = batch.build(false);
-    if (mesh) {
-      batch.recolor((pc) => this.tmpColor.setHex(pc.kind === "fixed" ? pc.hex : COLOR_DEFORMED));
-      this.deformedGroup.add(mesh);
-    }
+    if (mesh) batch.recolor((pc) => this.tmpColor.setHex(pc.kind === "fixed" ? pc.hex : COLOR_DEFORMED));
+    return mesh;
   }
 
   private buildGroundGrid(): void {
@@ -2725,6 +2783,14 @@ export class PipingViewer3D {
       this.camera.position.lerpVectors(this.cameraAnim.fromPos, this.cameraAnim.toPos, ease);
       this.controls.target.lerpVectors(this.cameraAnim.fromTarget, this.cameraAnim.toTarget, ease);
       if (t >= 1) this.cameraAnim = null;
+    }
+
+    if (this.deformAnim) {
+      const { base, target, attr, start } = this.deformAnim;
+      const f = 0.5 - 0.5 * Math.cos(((now - start) / DEFORM_PERIOD_MS) * 2 * Math.PI);
+      const out = attr.array as Float32Array;
+      for (let i = 0; i < out.length; i++) out[i] = base[i] + f * (target[i] - base[i]);
+      attr.needsUpdate = true;
     }
 
     this.controls.update();

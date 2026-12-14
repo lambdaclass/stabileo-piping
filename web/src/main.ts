@@ -311,6 +311,7 @@ class PipingWorkbenchApp {
   private showDeformed = false;
   private deformAuto = true;
   private deformScale = 1;
+  private deformAnimated = false;
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
@@ -731,6 +732,9 @@ class PipingWorkbenchApp {
       l: () => display("dimensions"),
       s: () => display("supportTags"),
       d: () => click("btn-deformed"),
+      a: () => {
+        if (!byId("deform-controls").hidden) click("btn-deform-animate");
+      },
       "[": () => this.reviewRun(-1),
       "]": () => this.reviewRun(1),
       "?": () => {
@@ -1918,6 +1922,7 @@ class PipingWorkbenchApp {
     if (!hasResults) {
       this.viewer.setDeformedShape(null);
       this.viewer.setCaseRatios(null);
+      this.viewer.setCaseDisplacements(null);
     } else if (this.caseSet.cases.length) {
       this.applyCase();
     }
@@ -2068,6 +2073,11 @@ class PipingWorkbenchApp {
       this.deformAuto = false;
       this.deformScale = Math.round(Math.pow(10, Number(slider.value)));
       this.viewer.setDeformedScale(this.deformScale);
+      this.syncDeformControls();
+    });
+    byId<HTMLButtonElement>("btn-deform-animate").addEventListener("click", () => {
+      this.deformAnimated = !this.deformAnimated;
+      this.viewer.setDeformedAnimation(this.deformAnimated);
       this.syncDeformControls();
     });
     byId<HTMLButtonElement>("btn-deform-auto").addEventListener("click", () => {
@@ -2310,6 +2320,7 @@ class PipingWorkbenchApp {
     byId<HTMLSelectElement>("case-select").value = this.selectedCaseKey ?? "";
     this.syncExplorerRatios();
     this.viewer.setCaseRatios(hasResults && lc?.stresses ? new Map(lc.stresses.map((s) => [s.edgeId, s.ratio])) : null);
+    this.viewer.setCaseDisplacements(hasResults ? lc?.displacements ?? null : null);
     const points = hasResults && this.showDeformed ? lc?.displacements ?? null : null;
     if (this.deformAuto) this.deformScale = this.viewer.autoDeformScale(points ?? lc?.displacements ?? null);
     this.viewer.setDeformedScale(this.deformScale);
@@ -2331,6 +2342,7 @@ class PipingWorkbenchApp {
     const lc = this.selectedCase();
     byId("deform-controls").hidden = !(this.showDeformed && lc?.displacements);
     byId<HTMLInputElement>("deform-scale").value = String(Math.log10(Math.max(1, this.deformScale)));
+    byId("btn-deform-animate").setAttribute("aria-pressed", String(this.deformAnimated));
     byId("deform-scale-value").textContent = `×${this.deformScale.toLocaleString("en-US")}${this.deformAuto ? " auto" : ""}`;
     if (this.showSupportLegend) this.renderSupportLegend();
   }
@@ -2547,6 +2559,26 @@ class PipingWorkbenchApp {
             (b, i) => `<span class="legend-item${counts[i] ? "" : " empty"}"><span class="swatch" style="background:${b.color}"></span>${b.label}<span class="legend-count">${counts[i]}</span></span>`,
           ).join("")}
           ${unchecked > 0 ? `<span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio<span class="legend-count">${unchecked}</span></span>` : ""}
+        </span>
+      `;
+      return;
+    }
+    if (this.mode === "displacement") {
+      const lc = this.selectedCase();
+      const maxMm = this.viewer.getDisplacementMaxMm();
+      if (!lc?.displacements?.length || maxMm <= 0) {
+        legendEl.innerHTML = `<span class="legend-title">Displacement · ${escapeHtml(lc ? `${lc.name} ${lc.type}` : "no case")}</span>
+          <span class="legend-items"><span class="legend-item">${escapeHtml(lc?.displacementsNA ?? "No displacements for this case")}</span></span>`;
+        return;
+      }
+      let top = lc.displacements[0];
+      const mag = (p: typeof top) => Math.hypot(...p.disp.translationM) * 1000;
+      for (const p of lc.displacements) if (mag(p) > mag(top)) top = p;
+      const fracs = [0, 0.25, 0.5, 0.75, 1];
+      legendEl.innerHTML = `
+        <span class="legend-title">Displacement (mm) · ${escapeHtml(`${lc.name} ${lc.type}`)} <span class="legend-max">max ${mag(top).toFixed(1)} mm at N${top.nodeId}</span></span>
+        <span class="legend-items">
+          ${fracs.map((f) => `<span class="legend-item"><span class="swatch" style="background:${headColor(maxMm * f, 0, maxMm)}"></span>${(maxMm * f).toFixed(1)}</span>`).join("")}
         </span>
       `;
       return;
@@ -3279,6 +3311,8 @@ class PipingWorkbenchApp {
     });
 
     byId<HTMLInputElement>("add-node-name").value = "";
+    // Keep drawing from the new end, as a polyline: the next leg starts where this one ended.
+    byId<HTMLSelectElement>("add-from-node").add(new Option(`N${nextNodeId} · ${nodeName}`, String(nextNodeId), true, true));
     this.selection = { kind: "edge", id: nextEdgeId };
     this.renderedEditorKey = "";
     void this.resolveCurrentNetwork(true);
@@ -3342,6 +3376,8 @@ class PipingWorkbenchApp {
 
   private handleSelect(target: SelectionTarget, reveal = false): void {
     this.selection = target;
+    // Picking a point while drawing makes it the start of the next leg.
+    if (target?.kind === "node") byId<HTMLSelectElement>("add-from-node").value = String(target.id);
     if (target && window.innerWidth >= 1140) this.setPanel("properties", true);
     if (target?.kind === "edge" && this.rankedRuns.length) {
       const rank = this.rankedRuns.findIndex(([id]) => id === target.id);

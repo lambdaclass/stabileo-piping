@@ -1824,7 +1824,7 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid 
 .deform-controls { display: inline-flex; align-items: center; gap: 5px; }
 .deform-controls input[type="range"] { width: 110px; accent-color: #c2255c; }
 .deform-controls output { min-width: 52px; font: 650 11px var(--font-mono); color: #8c1d44; }
-#btn-deformed[aria-pressed="true"] { background: #fbe4ed; color: #8c1d44; }
+#btn-deformed[aria-pressed="true"], #btn-deform-animate[aria-pressed="true"] { background: #fbe4ed; color: #8c1d44; }
 
 .support-legend {
   position: absolute;
