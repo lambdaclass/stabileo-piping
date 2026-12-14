@@ -123,6 +123,25 @@ pub struct OccasionalReactionResult {
     pub combined_moment_knm: [f64; 3],
 }
 
+/// Displacements of one point under the sustained, pure occasional and combined (`SUS + OCC`)
+/// states. Where the occasional case was also solved with one-way supports free to lift
+/// (SUS and OPE bases, both signs), `occ` is the solve giving the point its largest combined
+/// translation. For a response spectrum `occ` holds magnitudes without sign and `combined`
+/// adds each to the sustained value in the sustained value's direction, as the reactions do.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OccasionalDisplacementResult {
+    /// Network node; for a bend point, the bend's corner node.
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_point: Option<crate::BendPoint>,
+    /// Undeformed position in the network's coordinates (plant coordinates, Z up), m.
+    pub position_m: [f64; 3],
+    pub sus: crate::NodalDisplacement,
+    pub occ: crate::NodalDisplacement,
+    pub combined: crate::NodalDisplacement,
+}
+
 /// Complete ASME B31.3 §302.3.6 occasional stress analysis output.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -137,6 +156,9 @@ pub struct OccasionalStressResult {
     pub max_occ_displacement_m: f64,
     pub edges: Vec<OccasionalEdgeResult>,
     pub reactions: Vec<OccasionalReactionResult>,
+    /// Displacements of every network node (bend corners at their near, mid and far points).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacements: Vec<OccasionalDisplacementResult>,
     pub warnings: Vec<String>,
     /// [`network_fingerprint`] of the model the case was solved on, so a consumer such as
     /// the support load sheet can refuse a result from another (or an edited) model.
@@ -2249,6 +2271,28 @@ pub(crate) fn evaluate_occasional_results(
             .map(|r| max_combined_disp_magnitude(&sus_results.displacements, &r.displacements))
             .fold(0.0_f64, f64::max)
     };
+    let sus_d = crate::check::displacement_index(sus_results);
+    let occ_d: Vec<_> = occ_list.iter().map(crate::check::displacement_index).collect();
+    let combine = |sus: &crate::NodalDisplacement, occ: &crate::NodalDisplacement| crate::NodalDisplacement {
+        translation_m: std::array::from_fn(|k| add_occ(sus.translation_m[k], occ.translation_m[k])),
+        rotation_rad: std::array::from_fn(|k| add_occ(sus.rotation_rad[k], occ.rotation_rad[k])),
+    };
+    let norm = |d: &crate::NodalDisplacement| d.translation_m.iter().map(|c| c * c).sum::<f64>();
+    let displacements = crate::check::report_points(net, compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let sus = *sus_d.get(&solver_id)?;
+            let (occ, combined) = occ_d
+                .iter()
+                .filter_map(|m| m.get(&solver_id))
+                .map(|occ| (*occ, combine(&sus, occ)))
+                .fold(None, |best: Option<(crate::NodalDisplacement, crate::NodalDisplacement)>, c| match best {
+                    Some(b) if norm(&b.1) >= norm(&c.1) => Some(b),
+                    _ => Some(c),
+                })?;
+            Some(OccasionalDisplacementResult { node_id, bend_point, position_m, sus, occ, combined })
+        })
+        .collect();
     let passed = edge_results.iter().all(|e| e.passed);
 
     Ok(OccasionalStressResult {
@@ -2260,6 +2304,7 @@ pub(crate) fn evaluate_occasional_results(
         max_occ_displacement_m,
         edges: edge_results,
         reactions,
+        displacements,
         warnings,
         network_fingerprint: Some(network_fingerprint(net)),
     })

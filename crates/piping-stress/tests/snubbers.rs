@@ -146,6 +146,8 @@ fn a_midspan_snubber_quarters_the_seismic_end_moment_and_takes_half_the_load() {
     let total: f64 = held.reactions.iter().map(|r| r.occ_force_kn[1]).sum();
     let snubber = reaction(&held, 7).occ_force_kn[1];
     check("Midspan snubber: share of the lateral seismic load it carries (w·L/2 ÷ w·L)", 0.5, snubber / total, 1e-6);
+    let at = |r: &OccasionalStressResult| r.displacements.iter().find(|d| d.node_id == 7).unwrap().occ.translation_m[1];
+    assert!(at(&held).abs() < 1e-9 * at(&free).abs(), "midspan {} m held against {} m free", at(&held), at(&free));
     // The weight is not held by a lateral snubber, nor by a snubber at all.
     assert_eq!(reaction(&held, 7).sus_force_kn, [0.0; 3]);
     assert_eq!(reaction(&held, 1).sus_moment_knm, reaction(&free, 1).sus_moment_knm);

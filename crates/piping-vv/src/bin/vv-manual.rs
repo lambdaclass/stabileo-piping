@@ -149,6 +149,13 @@ const SUITES: &[Suite] = &[
         referent: "ASME B31J-2017 Table 1-1 items 1.2 and 1.3 with Notes (4) and (5), and ASME B31.3-2022 §304.2.3 eqs. (4a), (4b), (4c) and (5), evaluated by hand in the test.",
     },
     Suite {
+        id: "occasional_displacements",
+        package: "piping-stress",
+        class: Class::Consistency,
+        title: "Nodal displacements of the occasional cases",
+        referent: "Symmetry of the load: a 1 g lateral acceleration on a straight run between anchors is its weight turned by 90°, so the midspan sways by exactly its sag under weight.",
+    },
+    Suite {
         id: "snubbers",
         package: "piping-stress",
         class: Class::Analytical,

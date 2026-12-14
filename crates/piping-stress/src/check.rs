@@ -1133,60 +1133,73 @@ fn nodal_displacements(
     ope: &AnalysisResults3D,
     sus_installed: Option<&AnalysisResults3D>,
 ) -> Vec<NodeDisplacementResult> {
-    let index = |r: &AnalysisResults3D| -> HashMap<usize, NodalDisplacement> {
-        r.displacements
-            .iter()
-            .map(|d| {
-                (
-                    d.node_id,
-                    NodalDisplacement {
-                        translation_m: [d.ux, d.uy, d.uz],
-                        rotation_rad: [d.rx, d.ry, d.rz],
-                    },
-                )
-            })
-            .collect()
-    };
+    let index = displacement_index;
     let (sus_held, ope) = (index(sus), index(ope));
     let installed = sus_installed.map(index);
-    let [ox, oy] = compiled.plan_offset;
-
-    let point = |solver_id: usize, node_id: NodeId, bend_point, position_m| {
-        let o = *ope.get(&solver_id)?;
-        let held = *sus_held.get(&solver_id)?;
-        let sus = match &installed {
-            Some(m) => *m.get(&solver_id)?,
-            None => held,
-        };
-        let held = (held != sus).then_some(held);
-        Some(NodeDisplacementResult {
-            node_id,
-            bend_point,
-            position_m,
-            sus,
-            ope: o,
-            exp: o.minus(&sus),
-            sus_held: held,
-            exp_held: held.map(|h| o.minus(&h)),
+    report_points(net, compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let o = *ope.get(&solver_id)?;
+            let held = *sus_held.get(&solver_id)?;
+            let sus = match &installed {
+                Some(m) => *m.get(&solver_id)?,
+                None => held,
+            };
+            let held = (held != sus).then_some(held);
+            Some(NodeDisplacementResult {
+                node_id,
+                bend_point,
+                position_m,
+                sus,
+                ope: o,
+                exp: o.minus(&sus),
+                sus_held: held,
+                exp_held: held.map(|h| o.minus(&h)),
+            })
         })
-    };
+        .collect()
+}
 
+/// The points displacements are reported at: every network node, and in place of a bend
+/// corner (which the arc replaces in the frame model) the bend's near, mid and far points.
+/// Each is `(solver node, network node, bend point, undeformed position)`, the position in
+/// the network's plant coordinates.
+pub(crate) fn report_points(
+    net: &PipingNetwork,
+    compiled: &CompiledModel,
+) -> Vec<(usize, NodeId, Option<BendPoint>, [f64; 3])> {
+    let [ox, oy] = compiled.plan_offset;
     let bends: HashMap<NodeId, [usize; 3]> = compiled.bend_points.iter().copied().collect();
     let mut out = Vec::with_capacity(net.nodes.len() + 2 * bends.len());
     for node in &net.nodes {
         match bends.get(&node.id) {
-            None => out.extend(point(node.id, node.id, None, node.position)),
+            None => out.push((node.id, node.id, None, node.position)),
             Some(ids) => {
                 for (&sid, which) in ids.iter().zip([BendPoint::Near, BendPoint::Mid, BendPoint::Far]) {
-                    let position = compiled.sus_input.nodes.get(&sid.to_string()).map(|n| [n.x + ox, n.y + oy, n.z]);
-                    if let Some(p) = position {
-                        out.extend(point(sid, node.id, Some(which), p));
+                    if let Some(n) = compiled.sus_input.nodes.get(&sid.to_string()) {
+                        out.push((sid, node.id, Some(which), [n.x + ox, n.y + oy, n.z]));
                     }
                 }
             }
         }
     }
     out
+}
+
+/// Solver displacements by solver node.
+pub(crate) fn displacement_index(r: &AnalysisResults3D) -> HashMap<usize, NodalDisplacement> {
+    r.displacements
+        .iter()
+        .map(|d| {
+            (
+                d.node_id,
+                NodalDisplacement {
+                    translation_m: [d.ux, d.uy, d.uz],
+                    rotation_rad: [d.rx, d.ry, d.rz],
+                },
+            )
+        })
+        .collect()
 }
 
 /// A sustained state the API 610 nozzle loads are taken from: its member forces and the
