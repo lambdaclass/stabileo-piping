@@ -1885,6 +1885,12 @@ mod tests {
         let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
             .expect("section zero");
         assert!((sl(&zero) - sl(&bare)).abs() < 0.02 * sl(&bare), "{} vs {}", sl(&zero), sl(&bare));
+        // A negative or non-finite section value is refused, as at line level, not taken as 0.
+        for bad in [-0.001, f64::NAN] {
+            net.stress_data.sections.get_mut(&1).unwrap().corrosion_allowance_m = Some(bad);
+            let err = solve_stress(&net, &StressOptions::default()).unwrap_err();
+            assert!(err.contains("Run E1 corrosion allowance"), "{err}");
+        }
     }
 
     /// The line's allowance applies to every edge without one of its own, over the option.

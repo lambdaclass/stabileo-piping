@@ -634,6 +634,30 @@ pub struct NodeLink {
 }
 
 impl StressModelData {
+    /// Wall allowance `c` (m) the model gives an edge: its section's value, else the line's.
+    /// `None` leaves the analysis option in force.
+    pub fn corrosion_allowance_for(&self, edge: EdgeId) -> Option<f64> {
+        self.sections
+            .get(&edge)
+            .and_then(|s| s.corrosion_allowance_m)
+            .or(self.corrosion_allowance_m)
+    }
+
+    /// Rejects a line or section wall allowance that is negative or not finite, rather than
+    /// letting it fall back to zero unseen.
+    pub fn validate_corrosion_allowances(&self) -> Result<(), String> {
+        let valid = |c: f64| c.is_finite() && c >= 0.0;
+        if let Some(c) = self.corrosion_allowance_m.filter(|&c| !valid(c)) {
+            return Err(format!("Line corrosion allowance {c} m: enter a finite value of 0 or more"));
+        }
+        for (edge, section) in &self.sections {
+            if let Some(c) = section.corrosion_allowance_m.filter(|&c| !valid(c)) {
+                return Err(format!("Run E{edge} corrosion allowance {c} m: enter a finite value of 0 or more"));
+            }
+        }
+        Ok(())
+    }
+
     pub fn is_empty(&self) -> bool {
         self.sections.is_empty()
             && self.cases.is_empty()
@@ -674,7 +698,8 @@ pub struct StressSection {
     pub od_m: f64,
     /// As-entered wall thickness (m).
     pub wall_m: f64,
-    /// As-entered corrosion allowance for neutral-file exchange.
+    /// As-entered wall allowance `c` (m) of this edge; it takes precedence over the line's
+    /// [`StressModelData::corrosion_allowance_m`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrosion_allowance_m: Option<f64>,
     /// Density of the contents of this edge (kg/m³), including zero for empty pipe.

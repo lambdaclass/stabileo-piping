@@ -965,20 +965,20 @@ fn write_stress_section(
             stress.max_ratio, ub
         );
     }
-    // The allowance c the check used, read back from the pressure design (t_m = t + c).
+    // The allowance c the check used, read back from the pressure design (tm = t + c).
     let mut allowances: Vec<f64> = stress
         .edges
         .iter()
-        .filter_map(|e| e.pressure_design.as_ref().map(|pd| ((pd.tm_m - pd.t_m) * 1e4).round() / 10.0))
+        .filter_map(|e| e.pressure_design.as_ref().map(|pd| ((pd.tm_m - pd.t_m) * 1e5).round() / 100.0))
         .collect();
     allowances.sort_by(f64::total_cmp);
     allowances.dedup();
     let allowance_text = match allowances.as_slice() {
         [] => None,
         [c] if *c <= 0.0 => Some("none (c = 0): S_L section moduli and the pressure-design thickness use the full nominal wall".to_string()),
-        [c] => Some(format!("c = {c:.1} mm on every run, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)")),
+        [c] => Some(format!("c = {c} mm on every run with a pressure design, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)")),
         many => Some(format!(
-            "c from {:.1} to {:.1} mm, per run as entered, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)",
+            "c from {} to {} mm, per run as entered, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)",
             many[0],
             many[many.len() - 1]
         )),

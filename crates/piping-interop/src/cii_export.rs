@@ -939,8 +939,8 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
                 s.insulation_thickness_m,
                 s.insulation_density_kg_m3,
                 s.fluid_density_kg_m3,
-                s.corrosion_allowance_m
-                    .or(net.stress_data.corrosion_allowance_m)
+                net.stress_data
+                    .corrosion_allowance_for(edge.id)
                     .unwrap_or(options.corrosion_allowance_m),
                 s.rigid_mass_kg,
             )

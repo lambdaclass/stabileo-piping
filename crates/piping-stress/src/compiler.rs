@@ -1658,10 +1658,12 @@ pub(crate) fn compile_network(
         }
     }
 
-    if let Some(c) = net.stress_data.corrosion_allowance_m {
-        if !(c.is_finite() && c >= 0.0) {
-            return Err(format!("Line corrosion allowance {c} m: enter a finite value of 0 or more"));
-        }
+    net.stress_data.validate_corrosion_allowances()?;
+    if !(opts.corrosion_allowance_m.is_finite() && opts.corrosion_allowance_m >= 0.0) {
+        return Err(format!(
+            "corrosionAllowanceM {} m: enter a finite value of 0 or more",
+            opts.corrosion_allowance_m
+        ));
     }
     let edges = resolved_edges
         .iter()
@@ -1689,12 +1691,8 @@ pub(crate) fn compile_network(
                 sif_source,
                 corrosion_allowance_m: net
                     .stress_data
-                    .sections
-                    .get(&re.edge.id)
-                    .and_then(|s| s.corrosion_allowance_m)
-                    .or(net.stress_data.corrosion_allowance_m)
-                    .unwrap_or(opts.corrosion_allowance_m)
-                    .max(0.0),
+                    .corrosion_allowance_for(re.edge.id)
+                    .unwrap_or(opts.corrosion_allowance_m),
             }
         })
         .collect();
