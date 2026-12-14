@@ -1008,10 +1008,16 @@ fn solve_thermal_with_default_source(
 
     if !burn_hazard_edges.is_empty() {
         warnings.push(format!(
-            "{} edge(s) exceed maximum touch temperature {:.1} C (max outer surface {:.1} C).",
+            "{} {} the {:.0} °C touch-temperature limit (hottest outer surface {:.1} °C): {}.",
             burn_hazard_edges.len(),
+            if burn_hazard_edges.len() == 1 { "run exceeds" } else { "runs exceed" },
             opts.max_touch_temperature_c,
-            max_surface_temp_c
+            max_surface_temp_c,
+            burn_hazard_edges
+                .iter()
+                .map(|id| format!("E{id}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         ));
     }
 

@@ -67,11 +67,8 @@
         <div class="titlebar-tools">
           <button class="title-btn" id="toggle-project" aria-controls="project" aria-expanded="true" aria-label="Project explorer" title="Project explorer"><svg class="ui-icon"><use href="#icon-layers"/></svg><span>Project</span></button>
           <button class="title-btn" id="toggle-properties" aria-controls="properties" aria-expanded="true" aria-label="Properties" title="Properties"><svg class="ui-icon"><use href="#icon-grid"/></svg><span>Properties</span></button>
-          <span class="status-pill" id="engine-status" title="Rust WASM engine"
-            ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
-          >
-          <button type="button" class="title-btn" id="btn-open-mcp" aria-label="MCP console">
-            <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>MCP</span>
+          <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>Automation</span>
           </button>
           <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector" aria-expanded="true">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-dock" /></svg><span>Dock</span>
@@ -347,7 +344,22 @@
             <details class="viewport-help">
               <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
               <div class="hud-pill viewport-help-text">
-                Drag to orbit · Right-drag to pan · Scroll to zoom · Click an axis of the triad to look along it · F zooms to the selection · Drop a model file to import
+                <p>Drag to orbit · right-drag to pan · scroll to zoom · click a triad axis to look along it · drop a model file to import.</p>
+                <table class="shortcut-table">
+                  <tbody>
+                    <tr><td><kbd>F5</kbd> <kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Solve</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Check the model</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
+                    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
+                    <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
+                    <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
+                    <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
+                    <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
+                    <tr><td><kbd>D</kbd></td><td>Deformed shape</td></tr>
+                    <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Previous · next run by utilization</td></tr>
+                    <tr><td><kbd>?</kbd></td><td>This panel</td></tr>
+                  </tbody>
+                </table>
               </div>
             </details>
             <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
@@ -645,19 +657,35 @@
                     <section class="card">
                       <div class="card-head">
                         <h2>Element stresses</h2>
+                        <div class="table-filter" role="group" aria-label="Filter element stresses">
+                          <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
+                          <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
+                          <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
+                          <button type="button" class="seg-btn" data-stress-sort aria-pressed="false" title="Sort by governing ratio">Sort by ratio</button>
+                        </div>
                         <span class="meta-label" id="stress-meta"></span>
                       </div>
                       <div class="table-wrap">
-                        <table class="data-table" id="stress-table">
+                        <table class="data-table compliance" id="stress-table">
                           <thead>
+                            <tr class="group-row">
+                              <th></th>
+                              <th class="num group" colspan="3">Sustained · §302.3.5(c)</th>
+                              <th class="num group" colspan="3">Displacement range · §302.3.5(d)</th>
+                              <th colspan="4"></th>
+                            </tr>
                             <tr>
-                              <th>Edge</th>
+                              <th>Run</th>
                               <th class="num">S<sub>L</sub> (MPa)</th>
+                              <th class="num">S<sub>h</sub> (MPa)</th>
+                              <th class="num">S<sub>L</sub>/S<sub>h</sub></th>
                               <th class="num">S<sub>E</sub> (MPa)</th>
                               <th class="num">S<sub>A</sub> (MPa)</th>
-                              <th class="num">k</th>
-                              <th class="num">Ratio</th>
-                              <th class="center">Pressure check</th>
+                              <th class="num">S<sub>E</sub>/S<sub>A</sub></th>
+                              <th class="num" title="In-plane / out-of-plane stress intensification factors">i<sub>i</sub> / i<sub>o</sub></th>
+                              <th class="num" title="Flexibility factor">k</th>
+                              <th>Governing</th>
+                              <th class="center">Wall</th>
                             </tr>
                           </thead>
                           <tbody></tbody>
@@ -989,6 +1017,9 @@
       </main>
 
       <footer class="statusbar" aria-label="Line status">
+        <span class="status-pill" id="engine-status" title="Analysis engine (runs locally in the browser)"
+          ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
+        >
         <span id="status-counts"></span>
         <span class="status-code">ASME B31.3</span>
         <button type="button" class="status-units" id="btn-units" title="Display units for result tables and reports (display only; the engine works in SI)"

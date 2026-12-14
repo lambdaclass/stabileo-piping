@@ -962,7 +962,7 @@ pub(crate) fn compile_network(
             }
             for &nid in &sif_summary.undeclared {
                 warnings.push(format!(
-                    "Node {}: undeclared tee branch connection evaluated conservatively as FabricatedTee per ASME B31J Table 1-1 Note (7).",
+                    "Node {}: the branch connection is not declared, so it is evaluated conservatively as a fabricated tee (ASME B31J Table 1-1, Note (7)).",
                     nid
                 ));
             }

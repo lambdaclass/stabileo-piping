@@ -429,7 +429,21 @@ export function buildLoadCases(
 }
 
 /** Default case: the operating case of the governing condition. */
+/** Opens on the code-checked case with the highest utilization (the first of equals), so
+ * the stress view, its legend and the inspector show a code check; without one, on the
+ * governing condition's operating case. */
 export function defaultCaseKey(bundle: PipingBundle, set: LoadCaseSet): string | undefined {
+  let best: LoadCase | undefined;
+  let bestRatio = -Infinity;
+  for (const c of set.cases) {
+    if (c.variantOf || !c.stresses?.length) continue;
+    const ratio = Math.max(...c.stresses.map((s) => s.ratio));
+    if (ratio > bestRatio) {
+      best = c;
+      bestRatio = ratio;
+    }
+  }
+  if (best) return best.key;
   const gov = bundle.evaluation.stress.governingConditionId ?? bundle.network.conditions[0]?.id;
   return set.cases.find((c) => c.key === `ope:${gov}`)?.key ?? set.cases[0]?.key;
 }

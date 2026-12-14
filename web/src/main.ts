@@ -86,6 +86,15 @@ function readStoredUnits(): UnitSystem {
   }
 }
 
+/** Display name of the check that raised an issue. */
+function issueSourceLabel(source: string): string {
+  const labels: Record<string, string> = {
+    stress: "B31.3", api610: "API 610", supports: "Supports", hydraulics: "Hydraulics",
+    thermal: "Thermal", contact: "Supports · contact", clearance: "Clearance",
+  };
+  return labels[source.toLowerCase()] ?? source;
+}
+
 const DOCK_MIN_HEIGHT = 168;
 const DOCK_MAX_HEIGHT = 600;
 
@@ -311,6 +320,8 @@ class PipingWorkbenchApp {
   private stabileoTimer: number | undefined;
   private showSupportLegend = false;
   private rankedRuns: [number, number][] = [];
+  private stressFilter: "all" | "near" | "fail" = "all";
+  private stressSortByRatio = false;
   private reviewIndex = 0;
 
   private readonly viewer: PipingViewer3D;
@@ -381,6 +392,20 @@ class PipingWorkbenchApp {
       this.setPanel(panel, !narrow.matches);
       narrow.onchange = () => this.setPanel(panel, !narrow.matches);
     }
+    document.querySelectorAll<HTMLButtonElement>("[data-stress-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.stressFilter = btn.dataset.stressFilter as "all" | "near" | "fail";
+        document.querySelectorAll("[data-stress-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        this.renderStressTables();
+      });
+    });
+    const sortBtn = document.querySelector<HTMLButtonElement>("[data-stress-sort]");
+    if (sortBtn) sortBtn.onclick = () => {
+      this.stressSortByRatio = !this.stressSortByRatio;
+      sortBtn.classList.toggle("active", this.stressSortByRatio);
+      sortBtn.setAttribute("aria-pressed", String(this.stressSortByRatio));
+      this.renderStressTables();
+    };
     byId("review-prev").onclick = () => this.reviewRun(-1);
     byId("review-next").onclick = () => this.reviewRun(1);
     byId("review-focus").onclick = () => this.reviewRun(0);
@@ -636,29 +661,8 @@ class PipingWorkbenchApp {
       });
     });
 
-    // Global keyboard shortcuts (Escape closes modals, R resets view when not typing)
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((m) => {
-          m.hidden = true;
-        });
-      } else if (
-        (e.key === "r" || e.key === "R") &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
-      ) {
-        this.viewer.resetView();
-      } else if (
-        (e.key === "f" || e.key === "F") &&
-        !e.metaKey && !e.ctrlKey && !e.altKey &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
-      ) {
-        this.viewer.zoomToSelection();
-      }
-    });
+    // Global keyboard shortcuts, listed in the viewport "?" panel (SHORTCUTS).
+    window.addEventListener("keydown", (e) => this.handleShortcut(e));
 
     // Drag & drop import
     this.bindDragAndDrop();
@@ -667,6 +671,78 @@ class PipingWorkbenchApp {
     window.addEventListener("beforeunload", () => {
       this.viewer.dispose();
     });
+  }
+
+  private handleShortcut(e: KeyboardEvent): void {
+    if (e.key === "Escape") {
+      document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((m) => {
+        m.hidden = true;
+      });
+      return;
+    }
+    const modalOpen = [...document.querySelectorAll<HTMLElement>(".modal-backdrop")].some((m) => !m.hidden);
+    if (modalOpen) return;
+    const click = (id: string) => {
+      const el = document.getElementById(id);
+      if (el instanceof HTMLButtonElement && !el.disabled) el.click();
+    };
+    const command = e.ctrlKey || e.metaKey;
+    // Commands that also work while a field has focus.
+    if (e.key === "F5" || (command && e.key === "Enter")) {
+      e.preventDefault();
+      click("btn-solve");
+      return;
+    }
+    if (command && (e.key === "e" || e.key === "E")) {
+      e.preventDefault();
+      click("btn-model-check");
+      return;
+    }
+    if (command && (e.key === "f" || e.key === "F")) {
+      e.preventDefault();
+      this.setPanel("project", true);
+      byId<HTMLInputElement>("project-filter").focus();
+      return;
+    }
+    const t = e.target;
+    const typing = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+      || (t instanceof HTMLElement && t.isContentEditable);
+    if (typing || command || e.altKey) return;
+    const preset = (name: string) => document.querySelector<HTMLButtonElement>(`[data-preset="${name}"]`)?.click();
+    const display = (key: string) => {
+      const input = document.querySelector<HTMLInputElement>(`[data-display="${key}"]`);
+      if (!input) return;
+      input.checked = !input.checked;
+      input.dispatchEvent(new Event("change"));
+    };
+    const actions: Record<string, () => void> = {
+      r: () => this.viewer.resetView(),
+      f: () => this.viewer.zoomToSelection(),
+      "1": () => preset("iso"),
+      "2": () => preset("top"),
+      "3": () => preset("front"),
+      "4": () => preset("right"),
+      "0": () => preset("fit"),
+      v: () => {
+        const solid = this.viewer.getDisplayOptions().style === "solid";
+        document.querySelector<HTMLButtonElement>(`[data-render-style="${solid ? "centerline" : "solid"}"]`)?.click();
+      },
+      n: () => click("btn-toggle-labels"),
+      l: () => display("dimensions"),
+      s: () => display("supportTags"),
+      d: () => click("btn-deformed"),
+      "[": () => this.reviewRun(-1),
+      "]": () => this.reviewRun(1),
+      "?": () => {
+        const help = document.querySelector<HTMLDetailsElement>(".viewport-help");
+        if (help) help.open = !help.open;
+      },
+    };
+    const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    if (action) {
+      e.preventDefault();
+      action();
+    }
   }
 
   private bindToolbarMenus(): void {
@@ -917,10 +993,9 @@ class PipingWorkbenchApp {
     pill.classList.toggle("live", engine.mode === "wasm");
     pill.classList.toggle("static", engine.mode !== "wasm");
     if (engine.mode === "wasm") {
-      const ms = solveMs > 0 ? `${Math.round(solveMs)} ms` : "ready";
-      txt.textContent = `WASM · ${ms}`;
+      txt.textContent = solveMs > 0 ? `Engine ready · solved in ${Math.round(solveMs)} ms` : "Engine ready";
     } else {
-      txt.textContent = "Static";
+      txt.textContent = "Engine offline · static results";
     }
   }
 
@@ -2455,13 +2530,23 @@ class PipingWorkbenchApp {
     if (this.mode === "stress") {
       const lc = this.selectedCase();
       const basis = lc?.stresses ? `${lc.name} ${lc.type}` : lc ? `code envelope (${lc.name} ${lc.type} has no code check)` : "code envelope";
+      // Runs per band (same cuts as stressRatioColor), as the legends of CAESAR II and
+      // AutoPIPE count them, and the governing run.
+      const counts = B313_STRESS_BANDS.map(() => 0);
+      const cuts = [0.2, 0.4, 0.6, 0.8, 1.0];
+      for (const [, ratio] of this.rankedRuns) {
+        const band = cuts.findIndex((cut) => ratio <= cut);
+        counts[band < 0 ? counts.length - 1 : band] += 1;
+      }
+      const unchecked = this.bundle.network.edges.length - this.rankedRuns.length;
+      const top = this.rankedRuns[0];
       legendEl.innerHTML = `
-        <span class="legend-title">B31.3 utilization · ${escapeHtml(basis)}</span>
+        <span class="legend-title">B31.3 utilization · ${escapeHtml(basis)}${top ? ` <span class="legend-max${top[1] > 1 ? " over" : ""}">max ${(top[1] * 100).toFixed(1)}% at E${top[0]}</span>` : ""}</span>
         <span class="legend-items">
           ${B313_STRESS_BANDS.map(
-            (b) => `<span class="legend-item"><span class="swatch" style="background:${b.color}"></span>${b.label}</span>`,
+            (b, i) => `<span class="legend-item${counts[i] ? "" : " empty"}"><span class="swatch" style="background:${b.color}"></span>${b.label}<span class="legend-count">${counts[i]}</span></span>`,
           ).join("")}
-          <span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio</span>
+          ${unchecked > 0 ? `<span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio<span class="legend-count">${unchecked}</span></span>` : ""}
         </span>
       `;
       return;
@@ -2598,7 +2683,7 @@ class PipingWorkbenchApp {
       section.dataset.severity = severity;
       section.open = openSections.get(severity) ?? severity !== "info";
       const summary = document.createElement("summary");
-      summary.textContent = `${label} (${group.length})`;
+      summary.innerHTML = `<span>${label}</span><span class="issue-count">${group.length}</span>`;
       section.append(summary);
       section.append(...group.map((issue) => this.createIssueRow(issue)));
       list.append(section);
@@ -2606,14 +2691,49 @@ class PipingWorkbenchApp {
   }
 
   private createIssueRow(issue: Issue): HTMLElement {
-    const target = issueTarget(issue, this.bundle.network);
+    const network = this.bundle.network;
+    const target = issueTarget(issue, network);
     const row = target ? document.createElement("button") : document.createElement("div");
-    row.className = `issue-row ${issue.severity}`;
-    row.textContent = issue.message;
-    row.title = issue.source;
+    row.className = `issue-item ${issue.severity}`;
+    const cell = (className: string, text: string) => {
+      const span = document.createElement("span");
+      span.className = className;
+      span.textContent = text;
+      return span;
+    };
+    let element = "";
+    let message = issue.message;
+    if (target) {
+      const item = target.kind === "edge"
+        ? network.edges.find((e) => e.id === target.id)
+        : target.kind === "node" ? network.nodes.find((n) => n.id === target.id) : undefined;
+      const id = `${target.kind === "edge" ? "E" : "N"}${target.id}`;
+      element = item?.name ? `${id} · ${item.name}` : id;
+      // A message that lists several runs points at the first; say how many more.
+      const listed = issue.edgeId == null && issue.nodeId == null
+        ? new Set(issue.message.match(/\bE\d+\b/g) ?? []) : new Set<string>();
+      if (listed.size > 1) element = `${[...listed][0]} +${listed.size - 1}`;
+      // The element column names it, so drop a leading "E4:", "Node 3:", "Pump edge 4:"
+      // or "PUMP_A:" that only repeats it.
+      const lead = message.match(/^\s*(?:E\d+|N\d+|Node \d+|Pump edge \d+|[\p{L}\p{N}_.\- ]{1,40}?)\s*:\s+/u);
+      if (lead) {
+        const head = lead[0].replace(/:\s*$/, "").trim().toLowerCase();
+        const names = [id.toLowerCase(), item?.name?.toLowerCase(), `node ${target.id}`, `pump edge ${target.id}`];
+        if (names.includes(head)) message = message.slice(lead[0].length);
+      }
+    }
+    message = message.charAt(0).toUpperCase() + message.slice(1);
+    const severityLabel = { fail: "Fail", warn: "Warning", info: "Info" }[issue.severity];
+    row.append(
+      cell("issue-sev", severityLabel),
+      cell("issue-source", issueSourceLabel(issue.source)),
+      cell("issue-element", element || "—"),
+      cell("issue-message", message),
+    );
+    row.title = issue.message;
     if (row instanceof HTMLButtonElement && target) {
       row.type = "button";
-      row.title += ` · Focus ${target.kind} ${target.id}`;
+      row.title = `${issue.message}\nClick to select and frame ${element}.`;
       row.addEventListener("click", () => {
         this.handleSelect(target);
         if (target.kind === "node") this.viewer.focusNode(target.id);
@@ -2627,28 +2747,45 @@ class PipingWorkbenchApp {
     const { network, evaluation } = this.bundle;
     const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
 
-    byId<HTMLElement>("stress-meta").textContent =
-      `Max ${(evaluation.stress.maxRatio * 100).toFixed(1)}% · Δmax ${(evaluation.stress.maxDisplacementM * 1000).toFixed(1)} mm`;
-
     const stressBody = byId<HTMLTableElement>("stress-table").tBodies[0];
-    stressBody.innerHTML = evaluation.stress.elements
+    const filter = this.stressFilter;
+    let elements = evaluation.stress.elements.filter((el) =>
+      filter === "fail" ? el.governingRatio > 1 || !el.pass
+        : filter === "near" ? el.governingRatio >= 0.8 : true);
+    if (this.stressSortByRatio) elements = [...elements].sort((a, b) => b.governingRatio - a.governingRatio);
+    const pct = (r: number) => `${(r * 100).toFixed(1)}%`;
+    const ratioCell = (r: number, governs: boolean, equation: string) =>
+      `<td class="num ratio-cell${governs ? " governs" : ""}${r > 1 ? " over" : ""}" title="${escapeHtml(equation)}">${pct(r)}</td>`;
+    stressBody.innerHTML = elements
       .map((el) => {
         const edge = edgeMap.get(el.edgeId);
         const label = edge?.name ?? el.label ?? `E${el.edgeId}`;
         const col = stressRatioColor(el.governingRatio);
+        const sustainedGoverns = el.sustainedRatio >= el.expansionRatio;
+        const sl = `S_L = ${el.slMpa.toFixed(1)} MPa, S_h = ${el.shMpa.toFixed(1)} MPa: S_L / S_h = ${pct(el.sustainedRatio)} (B31.3 §302.3.5(c), S_L ≤ S_h)`;
+        const se = `S_E = ${el.seMpa.toFixed(1)} MPa, S_A = ${el.saMpa.toFixed(1)} MPa: S_E / S_A = ${pct(el.expansionRatio)} (B31.3 §302.3.5(d), S_E ≤ S_A)`
+          + (el.seEquivalentCycles ? `; S_A at N = ${Math.round(el.seEquivalentCycles)} equivalent cycles` : "");
+        const width = Math.min(100, el.governingRatio * 100);
+        const failing = el.governingRatio > 1 || !el.pass;
         return `
-          <tr class="clickable" data-select-edge="${el.edgeId}">
+          <tr class="clickable${failing ? " row-fail" : ""}" data-select-edge="${el.edgeId}">
             <td>${this.rowButton(`E${el.edgeId}`, label)}</td>
             <td class="num">${el.slMpa.toFixed(1)}</td>
+            <td class="num">${el.shMpa.toFixed(1)}</td>
+            ${ratioCell(el.sustainedRatio, sustainedGoverns, sl)}
             <td class="num">${el.seMpa.toFixed(1)}</td>
-            <td class="num">${el.saMpa.toFixed(0)}</td>
+            <td class="num">${el.saMpa.toFixed(1)}</td>
+            ${ratioCell(el.expansionRatio, !sustainedGoverns, se)}
+            <td class="num">${el.sifInPlane.toFixed(2)} / ${el.sifOutPlane.toFixed(2)}</td>
             <td class="num">${el.flexibilityFactorK.toFixed(2)}</td>
-            <td class="num"><span class="ratio-value"><span class="swatch" style="background:${col}"></span>${(el.governingRatio * 100).toFixed(1)}%</span></td>
+            <td class="governing" title="${escapeHtml(sustainedGoverns ? sl : se)}"><span class="ratio-bar"><span style="width:${width}%;background:${col}"></span></span><span class="ratio-text${el.governingRatio > 1 ? " over" : ""}">${pct(el.governingRatio)}</span><span class="governing-check">${sustainedGoverns ? "SUS" : "EXP"}</span></td>
             <td class="center">${this.pressureCell(el)}</td>
           </tr>`;
       })
-      .join("");
-
+      .join("") || `<tr><td colspan="11" class="empty-hint">No runs match this filter.</td></tr>`;
+    const total = evaluation.stress.elements.length;
+    byId<HTMLElement>("stress-meta").textContent =
+      `${elements.length === total ? `${total} runs` : `${elements.length} of ${total} runs`} · max ${(evaluation.stress.maxRatio * 100).toFixed(1)}% · Δmax ${(evaluation.stress.maxDisplacementM * 1000).toFixed(1)} mm`;
   }
 
   /** Wall check cell: UG-28 margin under vacuum, otherwise the internal pressure flag. */

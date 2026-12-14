@@ -56,8 +56,8 @@
 #project-tree summary svg { width: 16px; height: 16px; color: #16708b; }
 #project-tree small { margin-left: auto; color: #607582; font: 11px var(--font-mono); }
 #project-tree button { display: flex; align-items: baseline; width: 100%; text-align: left; padding: 5px 5px 5px 25px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: #344f60; }
-#project-tree button span:first-child { display: inline-block; min-width: 33px; margin-right: 4px; font: 11px var(--font-mono); color: #627b8b; }
-#project-tree button span:nth-child(2) { overflow: hidden; text-overflow: ellipsis; }
+#project-tree button span:first-child { display: inline-block; flex: none; min-width: 33px; margin-right: 6px; font: 11px var(--font-mono); color: #627b8b; }
+#project-tree button span:nth-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 #project-tree button small { padding-left: 5px; font-size: 10px; }
 #project-tree button small.over { color: #b72923; font-weight: 700; }
 #project-tree button:hover, #project-tree summary:hover { background: #eaf1f5; }
