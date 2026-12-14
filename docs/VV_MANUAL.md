@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `93234c01ba7193a53a197eade4b5e6159546f35e` |
+| Source revision | `d9d903de0e23ae64b67d1340f0a4a3aa1a2c1b84` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -2384,7 +2384,7 @@ Can give a result less conservative than the code:
 Conservative simplifications:
 
 - §302.3.5(d), eq. (1d), with several operating conditions: per edge, the greatest computed range S_E takes f from N = N_E + Σ (S_i/S_E)³·N_i over every other evaluated range; `EdgeStressResult::se_equivalent_cycles` reports N when it lowers f. The sum is conservative in two ways: each range enters with its largest S_E on the edge, not end by end, and every evaluated range enters it, the ranges between two conditions (taken with the larger of their two cycle counts, since the cycle history between conditions is not part of the input) as well as each condition against the installed state, so one excursion can be counted more than once. The smaller ranges keep the check with their own cycle count. `condition_ranges` keeps each range's own S_A, before eq. (1d).
-- Eq. (23b) takes I_i and I_o separately; the checks use the larger of the two for both moments (bend I_i = 0.75·0.9/h^⅔ against I_o = 0.75·0.75/h^⅔), because elements carry no in-plane / out-of-plane axes.
+- Eq. (23b) takes I_i and I_o separately; the checks use the larger of the two for both moments (bend I_i = 0.75·0.9/h^⅔ against I_o = 0.75·0.75/h^⅔), although bends and tees carry their in-plane axis, which eq. (17) already uses to split the moment range; S_L, the occasional stress and the support-optimization influence model still take the larger index, which is conservative.
 - Eq. (23c) takes I_t = 1.00 in the absence of more applicable data; the checks use max(0.75·i_t, 1). Footnote 9 cites B31J Table 1-1 General Note (d) as such data. In B31J-2017 that note lets the directional sustained factor be taken as the component SIF for sketches 1.1, 1.3, 2.1 and 2.2, and for closely spaced miters (1.2) as the smaller of 0.75·i and √i (times t/T when t/T > 1), never below 1. The note is optional ("can be taken", and footnote 9 says "may"); the checks keep the B31.3 defaults for I_i and I_o, and max(0.75·i_t, 1) is never below the B31.3 I_t = 1.00. Taking I = i under General Note (d) would raise the sustained stresses of bends and tees.
 - Eq. (23d): S_a is taken from |N| + P·A_f instead of |N + P·A_f|. For a line with an expansion joint that does not carry the pressure thrust, F_a is the designer's (§320.2); the checks always add P·A_f.
 - Minimum temperatures: Note (2) of Table 323.2.2A (X/L grades of API 5L PSL 1 normalized or quenched and tempered may use curve B) and the reduction of Figure 323.2.2B for low stress ratios are not applied. Walls over 76.2 mm keep the 76.2 mm value.
@@ -2467,7 +2467,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 93234c01ba7193a53a197eade4b5e6159546f35e
+git checkout d9d903de0e23ae64b67d1340f0a4a3aa1a2c1b84
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
