@@ -27,7 +27,7 @@ mod caesar_xml_bench;
 #[cfg(test)]
 mod real_cii;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -504,6 +504,10 @@ pub struct StressCertificate {
 #[serde(rename_all = "camelCase")]
 pub struct StressResult {
     pub converged: bool,
+    /// Junctions where the automatic SIF check was skipped or used factors outside its limits.
+    /// A passing numerical check does not clear these nodes for engineering sign-off.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub passed: bool,
     pub max_sl_ratio: f64,
     pub max_se_ratio: f64,
@@ -553,6 +557,15 @@ pub struct StressResult {
     /// each pair of conditions whose structural models match, in input order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub condition_ranges: Vec<ConditionRangeStresses>,
+}
+
+impl StressResult {
+    /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
+    pub fn sif_check(&self, edge: &piping_ir::PipingEdge, passed: bool) -> Option<bool> {
+        let pending = self.unverified_sif_nodes.contains(&edge.from)
+            || self.unverified_sif_nodes.contains(&edge.to);
+        (!passed || !pending).then_some(passed)
+    }
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
@@ -1064,6 +1077,18 @@ mod tests {
         // Undeclared tee -> conservatively evaluated as FabricatedTee with warning + connector.
         let res_fab = solve_stress(&net, &StressOptions::default()).expect("fabricated tee solve");
         assert_eq!(res_fab.detected_tees, 1);
+        assert!(res_fab.unverified_sif_nodes.is_empty());
+
+        // A lateral is not a normal tee. Preserve the affected node across operating conditions.
+        let mut lateral = net.clone();
+        lateral.nodes[3].position = [2.0, 3.0, 0.0];
+        let mut second = lateral.conditions[0].clone();
+        second.id = "OPE2".into();
+        second.temperature_c = 80.0;
+        lateral.conditions.push(second);
+        let result = solve_stress(&lateral, &StressOptions::default()).unwrap();
+        assert_eq!(result.unverified_sif_nodes, [2].into_iter().collect());
+        assert_eq!(serde_json::to_value(&result).unwrap()["unverifiedSifNodes"], serde_json::json!([2]));
         assert!(
             res_fab.warnings.iter().any(|w| w.contains("fabricated tee")),
             "expected undeclared FabricatedTee warning: {:?}",

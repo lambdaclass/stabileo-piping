@@ -864,6 +864,7 @@ fn evaluate_compiled_results(
         warnings,
         pump_checks,
         detected_tees: compiled.detected_tees,
+        unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
         friction_enveloped: false,
         pipeline,
         governing_condition_id: None,
@@ -1576,6 +1577,7 @@ pub(crate) fn envelope_conditions(
     let mut out = runs[governing].0.clone();
     let mut warnings = out.warnings.clone();
     for (res, _) in runs {
+        out.unverified_sif_nodes.extend(&res.unverified_sif_nodes);
         for w in &res.warnings {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
@@ -2009,6 +2011,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         warnings,
         pump_checks,
         detected_tees: a.detected_tees.max(b.detected_tees),
+        unverified_sif_nodes: &a.unverified_sif_nodes | &b.unverified_sif_nodes,
         friction_enveloped: true,
         pipeline: envelope_pipeline(a.pipeline, b.pipeline),
         governing_condition_id: None,

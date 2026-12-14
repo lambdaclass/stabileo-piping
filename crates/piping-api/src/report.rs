@@ -42,6 +42,11 @@ pub fn render_markdown_report_with(
     let _ = writeln!(out, "**Network:** {}  ", net.name);
     let _ = writeln!(out, "**IR Schema Version:** {}  ", net.version);
     let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval));
+    if !eval.stress.unverified_sif_nodes.is_empty() {
+        let nodes = eval.stress.unverified_sif_nodes.iter()
+            .map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(out, "**Unverified stress intensification factors:** {nodes}. Review junction geometry and factors before sign-off.  ");
+    }
     let _ = writeln!(out, "**Certification:** {}  ", certification_label(eval));
     let _ = writeln!(
         out,
@@ -145,12 +150,25 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
     gaps
 }
 
+fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
+    if !passed {
+        "FAIL"
+    } else if !eval.stress.unverified_sif_nodes.is_empty() {
+        "INCOMPLETE"
+    } else {
+        "PASS"
+    }
+}
+
 fn design_check_label(eval: &CoupledEvaluation) -> String {
     let review = eval
         .issues
         .iter()
         .filter(|i| i.severity == piping_optimize::IssueSeverity::Warn)
         .count();
+    if eval.feasible && !eval.stress.unverified_sif_nodes.is_empty() {
+        return "INCOMPLETE (numerical constraints met; verify junction SIFs before sign-off)".into();
+    }
     if eval.feasible {
         format!(
             "PASS (every constraint of the coupled evaluation is met; {review} engineering review item(s))"
@@ -925,7 +943,7 @@ fn write_stress_section(
         } else {
             "NOT CONVERGED"
         },
-        if stress.passed { "PASS" } else { "FAIL" },
+        check_status(stress.converged && stress.passed, eval),
         if stress.used_nonlinear_contact {
             "Nonlinear gap/friction contact"
         } else {
@@ -1008,10 +1026,11 @@ fn write_stress_section(
         let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
         if let Some(es) = stress_edge_map.get(&edge.id) {
             let wall = if es.pressure_thickness_ok { "OK" } else { "FAIL" };
-            let status = if es.pressure_thickness_ok && es.governing_ratio <= 1.0 {
-                "PASS"
-            } else {
-                "FAIL"
+            let passed = es.pressure_thickness_ok && es.temperature_within_limits && es.governing_ratio <= 1.0;
+            let status = match stress.sif_check(edge, passed) {
+                Some(true) => "PASS",
+                Some(false) => "FAIL",
+                None => "INCOMPLETE (SIF)",
             };
             let _ = writeln!(
                 out,
@@ -1267,11 +1286,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(
         out,
         "| ASME B31.3 Stress & Wall Thickness | {} |",
-        if eval.stress.converged && eval.stress.passed {
-            "PASS"
-        } else {
-            "FAIL"
-        }
+        check_status(eval.stress.converged && eval.stress.passed, eval)
     );
     let _ = writeln!(
         out,
@@ -1308,7 +1323,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(
         out,
         "| **Overall Coupled Evaluation** | **{}**, {} |",
-        if eval.feasible { "PASS" } else { "FAIL" },
+        check_status(eval.feasible, eval),
         if gaps.is_empty() {
             "CERTIFIED"
         } else {
@@ -1609,6 +1624,28 @@ mod tests {
             "{overall}"
         );
         assert!(!overall.contains("NOT CERTIFIED"), "{overall}");
+    }
+
+    #[test]
+    fn unverified_sif_blocks_design_pass_but_never_hides_failure() {
+        let (net, mut eval) = feasible_eval();
+        let edge = &net.edges[0];
+        eval.stress.unverified_sif_nodes.insert(edge.from);
+        eval.stress.passed = true;
+        let md = render_markdown_report(&net, &eval);
+        for prefix in ["**Design Check:**", "| **Overall Coupled Evaluation** |", "| ASME B31.3 Stress & Wall Thickness |", "- **Solver Status:**"] {
+            assert!(line_starting(&md, prefix).contains("INCOMPLETE"), "{prefix}");
+        }
+        assert!(md.contains(&format!("**Unverified stress intensification factors:** N{}", edge.from)));
+        assert!(md.contains("INCOMPLETE (SIF)"));
+        assert_eq!(eval.stress.sif_check(edge, false), Some(false));
+        assert_eq!(eval.stress.sif_check(edge, true), None);
+        eval.feasible = false;
+        eval.stress.passed = false;
+        let failed = render_markdown_report(&net, &eval);
+        assert!(line_starting(&failed, "**Design Check:**").contains("FAIL"));
+        assert!(line_starting(&failed, "- **Solver Status:**").contains("FAIL"));
+        assert!(failed.contains("**Unverified stress intensification factors:**"));
     }
 
     #[test]

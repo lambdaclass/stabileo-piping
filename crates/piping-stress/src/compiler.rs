@@ -126,6 +126,7 @@ pub(crate) struct CompiledModel {
     /// ASME B31.3 §319.5.1 reaction modulus ratio `Em / Ea` per supported pipe node.
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
     pub detected_tees: usize,
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub warnings: Vec<String>,
     /// Plan translation subtracted from every node's x, y when the model was built about the
     /// plan centre (`[0, 0]` otherwise). Positions taken from the network must have it
@@ -921,6 +922,7 @@ pub(crate) fn compile_network(
 
     // B31J tee & reducer auto-detection: per-end SIFs and branch rotational flexibility springs.
     let mut detected_tees = 0usize;
+    let mut unverified_sif_nodes = BTreeSet::new();
     let mut fitting_specs: Vec<FittingSpec> = Vec::new();
     let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
     for (idx, re) in resolved_edges.iter().enumerate() {
@@ -946,6 +948,7 @@ pub(crate) fn compile_network(
             .count();
 
         for (node_id, issue) in note7_issues(&pipe_legs, &node_coords_btree, &junctions) {
+            unverified_sif_nodes.insert(node_id);
             warnings.push(match issue {
                 Note7Issue::RunNotMaintained => format!(
                     "Node {node_id}: the run pipe changes diameter or wall within two run diameters of the branch, outside ASME B31J-2017 Table 1-1 Note (7)(e); the branch factors are applied but are not validated for this geometry."
@@ -959,6 +962,7 @@ pub(crate) fn compile_network(
         if !junctions.is_empty() {
             let sif_summary = junction_sifs(&pipe_legs, &junctions, Some(&node_coords_btree));
             for oor in &sif_summary.out_of_range {
+                unverified_sif_nodes.insert(oor.node_id);
                 warnings.push(format!(
                     "Node {}: B31J junction geometry outside formula limits ({:?}); default SIF = 1.0 applied.",
                     oor.node_id, oor.limit
@@ -1730,6 +1734,7 @@ pub(crate) fn compile_network(
         edges,
         node_modulus_ratio,
         detected_tees,
+        unverified_sif_nodes,
         warnings,
         plan_offset: offset,
         vertical_bearings,

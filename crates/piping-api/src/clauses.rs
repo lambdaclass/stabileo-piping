@@ -307,7 +307,7 @@ pub fn element_checks(
         sl.computed = Some(es.sl_mpa);
         sl.allowable = Some(es.sh_mpa);
         sl.ratio = Some(es.sl_ratio);
-        sl.pass = Some(es.sl_ratio <= 1.0);
+        sl.pass = stress.sif_check(edge, es.sl_ratio <= 1.0);
         sl.load_case = format!(
             "SUS (W + P), condition {}",
             sl_condition(eval, es).unwrap_or(governing.as_str())
@@ -322,7 +322,7 @@ pub fn element_checks(
         se.computed = Some(es.se_mpa);
         se.allowable = Some(es.sa_mpa);
         se.ratio = Some(es.se_ratio);
-        se.pass = Some(es.se_ratio <= 1.0);
+        se.pass = stress.sif_check(edge, es.se_ratio <= 1.0);
         se.load_case = match &es.se_range {
             Some(r) => format!(
                 "EXP: {} → condition {}",
@@ -355,7 +355,7 @@ pub fn element_checks(
             r.computed = Some(oe.total_stress_mpa);
             r.allowable = Some(oe.allowable_mpa);
             r.ratio = Some(oe.ratio);
-            r.pass = Some(oe.passed);
+            r.pass = stress.sif_check(edge, oe.passed);
             r.load_case = format!("SUS + OCC \"{}\", k = {:.2}", occ.case_name, occ.k_factor);
             r.sif = Some([es.sif_in_plane, es.sif_out_plane]);
             r.sif_source = Some(sif_source_text(&es.sif_source));
@@ -380,7 +380,7 @@ pub fn element_checks(
                 long.computed = Some(he.sl_hydro_mpa);
                 long.allowable = Some(he.sl_allowable_mpa);
                 long.ratio = Some(he.sl_ratio);
-                long.pass = Some(he.sl_ratio <= 1.0);
+                long.pass = stress.sif_check(edge, he.sl_ratio <= 1.0);
                 long.load_case = case;
                 rows.push(long);
             }
@@ -438,6 +438,7 @@ pub fn write_clause_section(out: &mut String, rows: &[ElementCheck], extras: &Re
         let status = match r.pass {
             Some(true) => "PASS",
             Some(false) => "**FAIL**",
+            None if r.sif.is_some() || matches!(r.check, CheckKind::HydrotestLongitudinal) => "INCOMPLETE (SIF)",
             None => "NOT EVALUATED",
         };
         let decimals = if r.unit == "mm" { 3 } else { 2 };
