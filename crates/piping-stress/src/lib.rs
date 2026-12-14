@@ -16,6 +16,7 @@ pub mod joints;
 pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
+pub mod screening;
 pub mod springs;
 pub mod support_contact;
 pub mod stabileo_export;

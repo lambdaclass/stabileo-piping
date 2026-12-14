@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 53);
+        assert_eq!(tools.len(), 54);
 
         let names: Vec<&str> = tools
             .iter()
@@ -185,6 +185,7 @@ mod tests {
             "importCii",
             "importCaesarXml",
             "solveOccasional",
+            "screenFlexibilityEq16",
             "solveHydrotest",
             "supportLoadSheet",
             "exportStabileoLoads",
@@ -228,6 +229,7 @@ mod tests {
             "solveCirsocWind",
             "solveCirsocResponseSpectrum",
             "solveResponseSpectrumOccasional",
+            "screenFlexibilityEq16",
             "solveHydrotest",
             "supportLoadSheet",
             "exportStabileoLoads",
@@ -987,6 +989,22 @@ SUPPORT
             data.pointer("/provenance/standard").and_then(Value::as_str),
             Some("ASME B31.3")
         );
+    }
+
+    #[test]
+    fn screen_flexibility_eq16_reports_each_condition() {
+        let net = pump_to_vessel_example();
+        let cmd = json!({ "command": "screenFlexibilityEq16", "network": net }).to_string();
+        let data = parse_ok_response(&execute_json(&cmd));
+        let conditions = data["conditions"].as_array().unwrap();
+        assert_eq!(conditions.len(), net.conditions.len());
+        for c in conditions {
+            assert!(c["cautions"].as_array().is_some_and(|a| !a.is_empty()));
+            // Either the screen applies and has a verdict, or it says why it does not.
+            let not_applicable = c["notApplicable"].as_array().unwrap();
+            assert_eq!(not_applicable.is_empty(), c.get("pass").is_some_and(|p| !p.is_null()));
+        }
+        assert_eq!(data.pointer("/provenance/clause").and_then(Value::as_str), Some("§319.4.1(c), eq. (16), footnote 8"));
     }
 
     #[test]

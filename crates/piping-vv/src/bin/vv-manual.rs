@@ -149,6 +149,13 @@ const SUITES: &[Suite] = &[
         referent: "ASME B31J-2017 Table 1-1 items 1.2 and 1.3 with Notes (4) and (5), and ASME B31.3-2022 §304.2.3 eqs. (4a), (4b), (4c) and (5), evaluated by hand in the test.",
     },
     Suite {
+        id: "eq16_screen",
+        package: "piping-stress",
+        class: Class::CodeFormula,
+        title: "Empirical flexibility screen, eq. (16)",
+        referent: "ASME B31.3-2022 §319.4.1(c) and eq. (16), D·y/(L − U)² ≤ 208 000·S_A/E_a with S_A by eq. (1a), evaluated by hand in the test on L-shaped lines.",
+    },
+    Suite {
         id: "cirsoc",
         package: "piping-stress",
         class: Class::CodeFormula,

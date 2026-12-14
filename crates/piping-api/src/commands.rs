@@ -238,6 +238,12 @@ pub enum Command {
         #[serde(default)]
         options: Option<StressOptions>,
     },
+    /// ASME B31.3 §319.4.1(c) empirical flexibility screen, eq. (16), per operating condition.
+    ScreenFlexibilityEq16 {
+        network: PipingNetwork,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
     /// Run ASME B31.3 §302.3.5 / §345 ambient water-filled hydrostatic test verification.
     SolveHydrotest {
         network: PipingNetwork,
@@ -557,6 +563,19 @@ fn provenance_occasional() -> CodeProvenance {
         exclusions: vec![
             "Response-spectrum modal dynamics, time-history integration, and nonlinear lift-off/friction gap supports under seismic loading are excluded.".into(),
             "User remains responsible for selecting site seismic/wind g-levels and verifying partial code compliance is not a substitute for full B31.3 review.".into(),
+        ],
+    }
+}
+
+fn provenance_eq16() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3".into(),
+        edition: "2022".into(),
+        clause: "§319.4.1(c), eq. (16), footnote 8".into(),
+        scope: "Empirical flexibility screen D·y/(L − U)² ≤ K1 = 208 000·S_A/E_a (S_A by eq. (1a)) for a line of uniform size and one material between two anchors with no intermediate restraints, branches or free ends. y is the free thermal growth between the anchors along the line plus their relative movement; L is the centreline developed length with bends as arcs.".into(),
+        exclusions: vec![
+            "The service-record and comparison exemptions of §319.4.1(a) and (b) are judgements the program cannot make.".into(),
+            "Footnote 8: no general proof that eq. (16) is accurate or conservative; not applicable under severe cyclic conditions (the model does not record the service); no assurance on terminal reactions.".into(),
         ],
     }
 }
@@ -1792,6 +1811,21 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "screenFlexibilityEq16",
+                "description": "Screen each operating condition by ASME B31.3 §319.4.1(c) eq. (16), D·y/(L − U)² ≤ 208 000·S_A/E_a, for a line of uniform size between two anchors with no intermediate restraints. Returns the terms, the verdict, why the screen does not apply when it does not, and the footnote 8 cautions. The screen does not replace the formal analysis.",
+                "provenance": provenance_eq16(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "screenFlexibilityEq16" },
+                        "network": network_schema,
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "solveHydrotest",
                 "description": "Verify ambient water-filled hydrostatic testing per ASME B31.3 §302.3.5 / §345 (S_L_hydro <= 0.90 * Sy and hoop stress <= Sy). Automatically computes the §345.4.2 recommended test pressure from operating condition 0 when testPressurePa is omitted.",
                 "provenance": provenance_hydrotest(),
@@ -2823,6 +2857,14 @@ pub fn execute(cmd: Command) -> CommandResponse {
             },
             Err(message) => CommandResponse::Error { message, details: None },
         },
+        Command::ScreenFlexibilityEq16 { network, options } => {
+            match piping_stress::screening::screen_eq16(&network, &options.unwrap_or_default()) {
+                Ok(conditions) => CommandResponse::Ok {
+                    data: json!({ "conditions": conditions, "provenance": provenance_eq16() }),
+                },
+                Err(message) => CommandResponse::Error { message, details: None },
+            }
+        }
         Command::SolveHydrotest {
             network,
             test_pressure_pa,

@@ -100,6 +100,9 @@ pub(crate) struct CompiledEdgeMeta {
     pub bend_radius_m: Option<f64>,
     /// The bend on this edge is a miter bend (`bend_radius_m` is then its effective radius).
     pub miter: Option<MiterMeta>,
+    /// Free thermal strain from installation to the operating temperature (Bourdon
+    /// elongation excluded).
+    pub thermal_strain: f64,
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
@@ -1889,6 +1892,9 @@ pub(crate) fn compile_network(
                 },
                 bend_radius_m: accepted_bend_radii[idx],
                 miter: edge_miters[idx],
+                thermal_strain: re
+                    .thermal_strain
+                    .unwrap_or_else(|| re.mat.thermal_strain(net.install_temperature_c, re.temperature_c)),
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
