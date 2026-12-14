@@ -1026,7 +1026,7 @@ fn write_stress_section(
         let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
         if let Some(es) = stress_edge_map.get(&edge.id) {
             let wall = if es.pressure_thickness_ok { "OK" } else { "FAIL" };
-            let passed = es.pressure_thickness_ok && es.temperature_within_limits && es.governing_ratio <= 1.0;
+            let passed = es.wall_and_temperature_ok() && es.governing_ratio <= 1.0;
             let status = match stress.sif_check(edge, passed) {
                 Some(true) => "PASS",
                 Some(false) => "FAIL",

@@ -35,6 +35,8 @@ pub enum PipingIssueKind {
     LineEdited,
     LowModalMass,
     PressureThicknessFailed,
+    TemperatureOutOfRange,
+    StressRatioUnverified,
     UncertifiedLinear,
     /// A pump fails its API 610 nozzle load check (Table 5, or Annex F when evaluated).
     Api610Failed,
@@ -109,6 +111,7 @@ pub struct IssueSources {
     pub line_edited: bool,
     pub low_modal_mass_axes: Vec<String>,
     pub pressure_thickness_failed: Vec<usize>,
+    pub temperature_out_of_range: Vec<usize>,
     pub uncertified_linear: bool,
     #[serde(default)]
     pub api610_failed: Vec<String>,
@@ -264,6 +267,12 @@ pub fn piping_issues(src: &IssueSources) -> Vec<PipingIssue> {
         PipingIssueKind::PressureThicknessFailed,
         &src.pressure_thickness_failed,
         "Edges failing ASME B31.3 §304.1.2 pressure design wall thickness",
+    );
+    push_ids(
+        &mut out,
+        PipingIssueKind::TemperatureOutOfRange,
+        &src.temperature_out_of_range,
+        "Edges outside the material temperature limits at installation or in operation",
     );
     push_strings(
         &mut out,
@@ -442,10 +451,8 @@ pub fn audit_stress_result(
             .push("Stress analysis did not converge".into());
     }
 
-    if !result.used_nonlinear_contact && opts.certify_linear && !result.certificate.linear_certified
-    {
-        src.uncertified_linear = true;
-    }
+    src.uncertified_linear = !result.used_nonlinear_contact
+        && opts.certify_linear && !result.certificate.linear_certified;
 
     // Inspect solver and compiler warnings for contact instabilities, contradictions, and skipped fittings.
     for w in &result.warnings {
@@ -482,15 +489,20 @@ pub fn audit_stress_result(
                 if !esr.pressure_thickness_ok {
                     src.pressure_thickness_failed.push(edge.id);
                 }
+                if !esr.temperature_within_limits {
+                    src.temperature_out_of_range.push(edge.id);
+                }
                 let finite = esr.sl_ratio.is_finite()
                     && esr.se_ratio.is_finite()
                     && esr.governing_ratio.is_finite();
                 if !finite {
                     src.nodes_without_verdict.push(edge.id);
-                    edge_passed.push(None);
-                } else {
-                    edge_passed.push(Some(esr.governing_ratio <= 1.0 && esr.pressure_thickness_ok));
                 }
+                edge_passed.push(if !esr.wall_and_temperature_ok() {
+                    Some(false)
+                } else {
+                    finite.then_some(esr.governing_ratio <= 1.0)
+                });
             }
             None => {
                 src.nodes_without_verdict.push(edge.id);
@@ -510,12 +522,40 @@ pub fn audit_stress_result(
         }
     }
 
-    let issues = piping_issues(&src);
-    // A pump over its allowable nozzle loads fails sign-off the same way an overstressed edge does.
-    let verdict = if src.api610_failed.is_empty() {
-        piping_verdict(&edge_passed, &issues)
-    } else {
+    let mut issues = piping_issues(&src);
+    // The numerical pass flag is necessary, not sufficient. Displacement certification alone
+    // does not bound stress (e.g. OPE without SUS, or a sliding contact state).
+    if !src.uncertified_linear && result.converged && result.max_ratio <= 1.0 {
+        let cert = &result.certificate;
+        let reason = match cert.max_ratio_upper_bound {
+            _ if !opts.certify_linear => Some("Certification was disabled; enable certifyLinear for sign-off.".into()),
+            _ if !cert.linear_certified => Some(format!("Stress solve not certified: {}", cert.note)),
+            None => Some(format!("Missing certified stress ratio bound. {}", cert.note)),
+            Some(ub) if !ub.is_finite() || ub < result.max_ratio => Some("Invalid stress ratio bound.".into()),
+            Some(ub) if ub > 1.0 => Some(format!(
+                "Stress ratio {} is within 1.0 but the certified upper bound {ub} exceeds it; compliance is not established.",
+                result.max_ratio
+            )),
+            Some(_) => None,
+        };
+        if let Some(message) = reason {
+            issues.push(PipingIssue { kind: PipingIssueKind::StressRatioUnverified, items: vec![], message });
+        }
+    }
+    // A future solver check must never be silently signed off if its reason is not mapped yet.
+    if (!result.passed || !result.max_ratio.is_finite()) && issues.is_empty()
+        && !edge_passed.contains(&Some(false))
+    {
+        issues.push(PipingIssue {
+            kind: PipingIssueKind::NoVerdict,
+            items: vec![],
+            message: "The stress solver did not return a passing result. Review its diagnostics.".into(),
+        });
+    }
+    let verdict = if !src.api610_failed.is_empty() || result.max_ratio > 1.0 {
         PipingVerdict::Fail
+    } else {
+        piping_verdict(&edge_passed, &issues)
     };
     let signable = verdict == PipingVerdict::Pass;
 
@@ -802,6 +842,49 @@ mod tests {
         });
 
         assert_eq!(grouped, vec![(2, vec![2]), (5, vec![1, 2])]);
+    }
+
+    #[test]
+    fn audit_needs_a_ratio_bound_not_just_certified_displacements() {
+        let net = sample_network(true);
+        let opts = StressOptions::default();
+        let disabled = StressOptions { certify_linear: false, ..opts.clone() };
+        let unbounded = solve_stress(&net, &disabled).unwrap();
+        assert!(unbounded.passed);
+        let audit = audit_stress_result(&net, &unbounded, &disabled);
+        assert_eq!(audit.verdict, PipingVerdict::Incomplete);
+        assert!(!audit.signable);
+
+        let mut result = passing_result(&net, &opts);
+        result.max_ratio = 0.999_999;
+        result.edges[0].governing_ratio = result.max_ratio;
+        for contact in [false, true] {
+            result.used_nonlinear_contact = contact;
+            for ub in [None, Some(1.000_001), Some(f64::NAN), Some(0.9)] {
+                result.certificate.max_ratio_upper_bound = ub;
+                let audit = audit_stress_result(&net, &result, &opts);
+                assert_eq!(audit.verdict, PipingVerdict::Incomplete, "{contact} {ub:?}");
+                assert!(!audit.signable);
+                assert!(audit.issues.iter().any(|i| i.kind == PipingIssueKind::StressRatioUnverified));
+            }
+            result.certificate.max_ratio_upper_bound = Some(1.0);
+            assert!(audit_stress_result(&net, &result, &opts).signable);
+        }
+        result.certificate.max_ratio_upper_bound = None;
+        result.edges[0].temperature_within_limits = false;
+        result.passed = false;
+        assert_eq!(audit_stress_result(&net, &result, &opts).verdict, PipingVerdict::Fail);
+    }
+
+    #[test]
+    fn audit_cannot_override_a_negative_solver_verdict() {
+        let net = sample_network(true);
+        let opts = StressOptions::default();
+        let mut result = passing_result(&net, &opts);
+        result.passed = false;
+        let audit = audit_stress_result(&net, &result, &opts);
+        assert_eq!(audit.verdict, PipingVerdict::Incomplete);
+        assert!(!audit.signable && !audit.issues.is_empty());
     }
 
     #[test]

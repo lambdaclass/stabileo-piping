@@ -4,6 +4,10 @@ Last updated 2026-12-14 for the junction SIF review status. Previous update: 202
 
 This file records reproduced defects and limits identified by the audits. Treat pass and certification results as valid only within the checks and assumptions used to produce them.
 
+## Stress sign-off and numerical certificates
+
+`auditStress` is stricter than the point estimate in `solveStress`. A material temperature outside the modelled range at installation or in any operating condition fails the audit (`temperatureOutOfRange`), even when the stress ratio is small. A failed check takes precedence over missing evidence. Sign-off requires a passing stress result, no open issues, and a valid certified upper bound on the maximum stress ratio no greater than 1.0. A missing bound (including disabled certification or sliding friction without a stress bound) or a bound above 1.0 with a passing estimate makes the audit **INCOMPLETE**, not proof of overload. A displacement certificate alone does not establish stress compliance. This is a software sign-off policy, not a code requirement for interval arithmetic. The separate coupled design check uses its configured limit and is not a substitute for this audit.
+
 ## Junction factors requiring review
 
 As of 2026-12-14, the automatic junction checks below populate `stress.unverifiedSifNodes` (omitted when empty). These are node IDs, not element IDs. The engineering audit blocks sign-off and the calculation report marks otherwise passing checks **INCOMPLETE**. A failed check still takes precedence. The numerical results, `stress.passed` and the optimizer's `feasible` flag retain their original meaning; neither flag alone is engineering sign-off. Review the geometry and substantiate the factors before relying on the stresses. Recalculate older files with the live engine: static preview cannot reconstruct missing diagnostics. This does not detect every unsupported geometry or a disabled fitting check.

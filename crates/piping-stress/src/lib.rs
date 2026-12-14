@@ -312,6 +312,13 @@ pub struct EdgeStressResult {
     pub se_equivalent_cycles: Option<u64>,
 }
 
+impl EdgeStressResult {
+    /// A low utilization cannot compensate for inadequate wall or an inapplicable allowable.
+    pub fn wall_and_temperature_ok(&self) -> bool {
+        self.pressure_thickness_ok && self.temperature_within_limits
+    }
+}
+
 /// Support scenario of a sustained case (ASME B31.3 Appendix S, Example 2, Table S302.6.2).
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]

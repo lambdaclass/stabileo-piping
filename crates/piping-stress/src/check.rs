@@ -847,7 +847,7 @@ fn evaluate_compiled_results(
         && max_ratio <= 1.0
         && edge_results
             .iter()
-            .all(|e| e.pressure_thickness_ok && e.temperature_within_limits)
+            .all(EdgeStressResult::wall_and_temperature_ok)
         && pumps_ok;
 
     Ok(StressResult {
@@ -1735,7 +1735,7 @@ pub(crate) fn envelope_conditions(
         && runs.iter().all(|(r, _)| r.passed)
         && out.converged
         && out.max_ratio <= 1.0
-        && out.edges.iter().all(|e| e.pressure_thickness_ok && e.temperature_within_limits);
+        && out.edges.iter().all(EdgeStressResult::wall_and_temperature_ok);
     out.certificate.max_ratio_upper_bound = out
         .edges
         .iter()
@@ -1978,7 +1978,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         && max_ratio <= 1.0
         && edges
             .iter()
-            .all(|e| e.pressure_thickness_ok && e.temperature_within_limits)
+            .all(EdgeStressResult::wall_and_temperature_ok)
         && pump_checks.iter().all(|p| p.passed == Some(true));
 
     StressResult {

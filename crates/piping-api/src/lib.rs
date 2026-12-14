@@ -1702,6 +1702,54 @@ SUPPORT
     }
 
     #[test]
+    fn audit_signoff_respects_material_limits_even_at_low_utilization() {
+        // A free cantilever lets the line expand without a large thermal stress.
+        let mut net = pump_to_vessel_example();
+        net.obstacles.clear();
+        net.stress_data = Default::default();
+        net.nodes.truncate(2);
+        net.edges.truncate(1);
+        if let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[0].kind {
+            *bend_radius_m = None;
+        }
+        net.nodes[0].position = [0.0, 0.0, 0.0];
+        net.nodes[1].position = [2.0, 0.0, 0.0];
+        net.conditions[0].pressure_pa = 1_000_000.0;
+        for (install, operating, allowed) in [(21.0, 60.0, true), (21.0, -100.0, false), (-100.0, 60.0, false)] {
+            net.install_temperature_c = install;
+            net.conditions[0].temperature_c = operating;
+            let cmd = json!({ "command": "auditStress", "network": net }).to_string();
+            let data = parse_ok_response(&execute_json(&cmd));
+            let stress = &data["stress"];
+            let audit = &data["audit"];
+            assert!(stress["maxRatio"].as_f64().unwrap() < 0.1);
+            assert_eq!(stress["edges"][0]["temperatureWithinLimits"], allowed);
+            assert_eq!(stress["passed"], allowed);
+            assert_eq!(audit["signable"], allowed, "{audit}");
+            assert_eq!(audit["verdict"], if allowed { "pass" } else { "fail" });
+            if !allowed {
+                assert!(audit["issues"].as_array().unwrap().iter().any(|issue| {
+                    issue["kind"] == "temperatureOutOfRange" && issue["items"] == json!(["1"])
+                }));
+            }
+        }
+
+        // One invalid condition must block the whole envelope, regardless of its input order.
+        net.install_temperature_c = 21.0;
+        let mut cold = net.conditions[0].clone();
+        cold.id = "COLD".into();
+        cold.temperature_c = -100.0;
+        net.conditions.push(cold);
+        for _ in 0..2 {
+            let cmd = json!({ "command": "auditStress", "network": net }).to_string();
+            let data = parse_ok_response(&execute_json(&cmd));
+            assert_eq!(data["audit"]["verdict"], "fail");
+            assert_eq!(data["audit"]["signable"], false);
+            net.conditions.reverse();
+        }
+    }
+
+    #[test]
     fn audit_fails_sign_off_when_a_pump_fails_api610() {
         let net = pump_to_vessel_example();
         let cmd = json!({ "command": "auditStress", "network": net }).to_string();
