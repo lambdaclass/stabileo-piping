@@ -503,6 +503,44 @@ export interface LinearFemCertificate {
   reason?: string;
 }
 
+/** API 610 uses pump axes and N, N·m (not the kN, kN·m of support reactions). */
+export type PumpComponent = "fx" | "fy" | "fz" | "mx" | "my" | "mz";
+export type PumpLoads = Partial<Record<PumpComponent | "fr" | "mr", number>>;
+
+export interface PumpNozzleCheck {
+  name: string;
+  dn?: number;
+  face?: string;
+  position?: Vec3;
+  applied?: PumpLoads;
+  table?: PumpLoads;
+  componentRatios?: Partial<Record<PumpComponent, number>>;
+  table5?: number;
+  twice?: number;
+  interaction?: number;
+  table5Passed?: boolean;
+  annexFPassed?: boolean;
+  diagnostics?: string[];
+}
+
+export interface PumpCheck {
+  label: string;
+  edgeId?: number;
+  conditionId?: string;
+  nozzles?: PumpNozzleCheck[];
+  centre?: PumpLoads;
+  frca?: number;
+  myca?: number;
+  mrca?: number;
+  table5?: number;
+  annexF?: number;
+  basis?: "table5" | "annexF";
+  ratio?: number;
+  passed?: boolean;
+  requiresPurchaserApproval?: boolean;
+  diagnostics?: string[];
+}
+
 export interface StressResult {
   /** Nodes whose automatic junction factors cannot be validated by the engine. */
   unverifiedSifNodes: number[];
@@ -518,7 +556,7 @@ export interface StressResult {
   reactions: SupportReactionResult[];
   certificate: LinearFemCertificate;
   warnings: string[];
-  pumpChecks?: { label: string; annexF?: number; ratio?: number; passed?: boolean; edgeId?: number }[];
+  pumpChecks?: PumpCheck[];
   /** With several conditions, the one whose reactions and displacements are reported. */
   governingConditionId?: string;
   /** Nodal displacements (governing condition with several). Absent in older bundles. */
@@ -785,6 +823,50 @@ function pickBool(r: Rec, keys: string[], fallback = false): boolean {
     }
   }
   return fallback;
+}
+
+function optionalBool(value: unknown): boolean | undefined {
+  return typeof value === "boolean" ? value : undefined;
+}
+
+function pumpLoads(raw: unknown): PumpLoads | undefined {
+  if (!raw || typeof raw !== "object") return undefined;
+  const loads = asRec(raw);
+  return {
+    fx: asOptNum(loads.fx), fy: asOptNum(loads.fy), fz: asOptNum(loads.fz), fr: asOptNum(loads.fr),
+    mx: asOptNum(loads.mx), my: asOptNum(loads.my), mz: asOptNum(loads.mz), mr: asOptNum(loads.mr),
+  };
+}
+
+function normalizePumpCheck(raw: unknown): PumpCheck {
+  const check = asRec(raw);
+  return {
+    label: asStr(check.label ?? check.name, "Pump"),
+    edgeId: pickOptNum(check, ["edgeId", "edge_id"]),
+    conditionId: asOptStr(check.conditionId ?? check.condition_id),
+    nozzles: Array.isArray(check.nozzles) ? check.nozzles.map((entry) => {
+      const n = asRec(entry);
+      return {
+        name: asStr(n.name, "Nozzle"), dn: asOptNum(n.dn), face: asOptStr(n.face),
+        position: Array.isArray(n.position) && n.position.length === 3 && n.position.every(Number.isFinite)
+          ? asVec3(n.position) : undefined,
+        applied: pumpLoads(n.applied), table: pumpLoads(n.table),
+        componentRatios: pumpLoads(n.componentRatios ?? n.component_ratios),
+        table5: asOptNum(n.table5), twice: asOptNum(n.twice), interaction: asOptNum(n.interaction),
+        table5Passed: optionalBool(n.table5Passed ?? n.table5_passed),
+        annexFPassed: optionalBool(n.annexFPassed ?? n.annex_f_passed),
+        diagnostics: asStrArray(n.diagnostics),
+      };
+    }) : undefined,
+    centre: pumpLoads(check.centre),
+    frca: asOptNum(check.frca), myca: asOptNum(check.myca), mrca: asOptNum(check.mrca),
+    table5: asOptNum(check.table5), annexF: pickOptNum(check, ["annexF", "annex_f"]),
+    basis: check.basis === "table5" || check.basis === "annexF" ? check.basis : undefined,
+    ratio: asOptNum(check.ratio),
+    passed: optionalBool(check.passed ?? check.pass ?? check.ok),
+    requiresPurchaserApproval: optionalBool(check.requiresPurchaserApproval ?? check.requires_purchaser_approval),
+    diagnostics: asStrArray(check.diagnostics),
+  };
 }
 
 function normalizeHydraulicNode(raw: unknown): HydraulicNodeKind {
@@ -1391,16 +1473,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     },
     warnings: asStrArray(stressRaw.warnings),
     pumpChecks: Array.isArray(stressRaw.pumpChecks ?? stressRaw.pump_checks)
-      ? ((stressRaw.pumpChecks ?? stressRaw.pump_checks) as unknown[]).map((entry) => {
-          const check = asRec(entry);
-          return {
-            label: asStr(check.label ?? check.name, "Pump"),
-            annexF: pickOptNum(check, ["annexF", "annex_f"]),
-            ratio: pickOptNum(check, ["ratio"]),
-            passed: pickBool(check, ["passed", "pass", "ok"], true),
-            edgeId: pickOptNum(check, ["edgeId", "edge_id"]),
-          };
-        })
+      ? ((stressRaw.pumpChecks ?? stressRaw.pump_checks) as unknown[]).map(normalizePumpCheck)
       : undefined,
     governingConditionId: asOptStr(stressRaw.governingConditionId ?? stressRaw.governing_condition_id),
     displacements: asNodeDisplacements(stressRaw.displacements),

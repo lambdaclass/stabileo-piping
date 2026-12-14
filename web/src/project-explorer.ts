@@ -20,6 +20,14 @@ export class ProjectExplorer {
   private readonly expanded = new Set(["equipment", "pipe"]);
   private selected: SelectionTarget = null;
   private activeCase?: string;
+  private group = new Set<number>();
+
+  highlightGroup(ids: Set<number>) {
+    this.group = ids;
+    for (const row of this.tree.querySelectorAll<HTMLButtonElement>("[data-edge]")) {
+      row.classList.toggle("group-picked", ids.has(Number(row.dataset.edge)));
+    }
+  }
   private ratios = new Map<number, number>();
   private readonly rows = new Map<string, HTMLButtonElement[]>();
   private readonly revealers = new Map<string, () => void>();
@@ -119,6 +127,7 @@ export class ProjectExplorer {
           row.append(code, label);
           if (entry.target.kind === "edge") {
             row.dataset.edge = String(entry.target.id);
+            row.classList.toggle("group-picked", this.group.has(entry.target.id));
             row.append(document.createElement("small"));
             this.paintRatio(row);
           }

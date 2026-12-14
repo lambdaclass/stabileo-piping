@@ -60,7 +60,7 @@
       <symbol id="icon-alert" viewBox="0 0 24 24"><path d="m12 3 10 17H2L12 3Zm0 6v4m0 3v.1" /></symbol>
       <symbol id="icon-fit" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" /></symbol>
     </svg>
-    <div id="app" class="app-shell">
+    <div id="app" class="app-shell" data-stage="model">
       <header class="titlebar">
         <div class="brand">
           <span class="brand-mark"
@@ -80,6 +80,13 @@
         </div>
       </header>
 
+      <nav class="workspaces" aria-label="Workspaces">
+        <button data-workspace="model" aria-pressed="true">Model</button>
+        <button data-workspace="analysis" aria-pressed="false">Analysis</button>
+        <button data-workspace="results" aria-pressed="false">Results</button>
+        <button data-workspace="deliverables" aria-pressed="false">Deliverables</button>
+        <span id="workspace-hint">Ctrl / ⌘ + click pipes to edit a group</span>
+      </nav>
       <nav id="ribbon" class="ribbon" aria-label="Workbench commands">
         <div class="ribbon-group" role="group" aria-label="File">
           <div class="ribbon-actions">
@@ -119,7 +126,7 @@
           </div>
           <span class="ribbon-group-label" aria-hidden="true">File</span>
         </div>
-        <div class="ribbon-group" role="group" aria-label="Insert">
+        <div class="ribbon-group" role="group" aria-label="Insert" data-tools="model">
           <div class="ribbon-actions">
             <button type="button" id="btn-add-pipe" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe" /></svg><span>Pipe</span></button
@@ -131,22 +138,62 @@
           </div>
           <span class="ribbon-group-label" aria-hidden="true">Insert</span>
         </div>
+        <div class="ribbon-group" role="group" aria-label="Edit" data-tools="model">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" data-dock="line"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Runs</span></button>
+            <button type="button" class="ribbon-btn" data-dock="supports"><svg class="ui-icon" aria-hidden="true"><use href="#icon-support"/></svg><span>Restraints</span></button>
+            <button type="button" class="ribbon-btn" id="btn-group" aria-pressed="false" title="Pick multiple pipe runs, or use Ctrl / Cmd + click"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Select group</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Edit</span>
+        </div>
+        <div class="ribbon-group" role="group" aria-label="Load definition" data-tools="analysis">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" data-dock="cases"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Conditions</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-open-checks"><svg class="ui-icon" aria-hidden="true"><use href="#icon-surge"/></svg><span>Occasional / Hydro</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-open-pipeline"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe"/></svg><span>Pipeline</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="solveModal"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Modal</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="auditStress"><svg class="ui-icon" aria-hidden="true"><use href="#icon-check"/></svg><span>Stress audit</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Load definition</span>
+        </div>
+        <div class="ribbon-group" role="group" aria-label="Review" data-tools="results">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" id="btn-case-stress"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Case stresses</span></button>
+            <button type="button" class="ribbon-btn" id="btn-envelope"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Envelope</span></button>
+            <button type="button" class="ribbon-btn" id="btn-pump-loads"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe"/></svg><span>Pump loads</span></button>
+            <button type="button" class="ribbon-btn" id="btn-reactions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-support"/></svg><span>Reactions</span></button>
+            <button type="button" class="ribbon-btn" id="btn-motion"><svg class="ui-icon" aria-hidden="true"><use href="#icon-route"/></svg><span>Displacements</span></button>
+            <button type="button" class="ribbon-btn" data-dock="issues"><svg class="ui-icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Issues</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Review</span>
+        </div>
+        <div class="ribbon-group" role="group" aria-label="Report package" data-tools="deliverables">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" data-invoke="btn-title-block"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Title block</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-export-html"><svg class="ui-icon" aria-hidden="true"><use href="#icon-examples"/></svg><span>Report HTML</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-export-png"><svg class="ui-icon" aria-hidden="true"><use href="#icon-cube"/></svg><span>View PNG</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="renderIsometricSvg"><svg class="ui-icon" aria-hidden="true"><use href="#icon-route"/></svg><span>Isometric</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="generateBom"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Materials</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-report-csv-all"><svg class="ui-icon" aria-hidden="true"><use href="#icon-export"/></svg><span>All tables CSV</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Report package</span>
+        </div>
         <div class="ribbon-group" role="group" aria-label="Analyze">
           <div class="ribbon-actions">
             <button type="button" id="btn-solve" class="ribbon-btn ribbon-solve">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-play" /></svg><span>Solve</span></button
             ><button type="button" id="btn-model-check" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-check" /></svg><span>Check</span></button
-            ><button type="button" id="btn-open-surge" class="ribbon-btn">
+            ><button type="button" id="btn-open-surge" data-tools="analysis" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-surge" /></svg><span>Surge</span></button
             ><button
               type="button"
-              id="btn-exact-supports"
+              id="btn-exact-supports" data-tools="model analysis"
               title="Optimize rest locations for sustained load and sag"
               class="ribbon-btn"
             >
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-support" /></svg><span>Exact supports</span></button
-            ><button type="button" id="btn-open-route" class="ribbon-btn">
+            ><button type="button" id="btn-open-route" data-tools="model" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-route" /></svg><span>Routing</span>
             </button>
             <div class="toolbar-menu">
@@ -180,7 +227,7 @@
                 <button type="button" data-network-command="checkVesselNozzles">Vessel Nozzle (VIII-2)</button>
               </div>
             </div>
-            <div class="toolbar-menu">
+            <div class="toolbar-menu" data-tools="model analysis">
               <button
                 type="button"
                 id="optimize-toggle"
@@ -203,9 +250,9 @@
         </div>
         <div class="ribbon-group" role="group" aria-label="Results">
           <div class="ribbon-actions">
-            <button type="button" id="btn-show-results" class="ribbon-btn">
+            <button type="button" id="btn-show-results" data-tools="model analysis" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-chart" /></svg><span>Stress</span></button
-            ><button type="button" id="btn-show-hydraulics" class="ribbon-btn">
+            ><button type="button" id="btn-show-hydraulics" data-tools="analysis results" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-surge" /></svg><span>Hydraulics</span>
             </button>
             <div class="toolbar-menu">
@@ -238,7 +285,7 @@
 
       <main class="workspace" id="workspace">
         <aside id="project" class="work-panel" aria-label="Project explorer">
-          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Project explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
           <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
           <div id="project-tree"></div>
           <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg>Fit model</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
@@ -246,6 +293,7 @@
         <aside id="properties" class="work-panel" aria-label="Properties">
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div class="property-scroll">
+            <div id="run-selection" hidden></div>
             <div id="selection-readout"></div>
             <div id="project-overview"></div>
             <div class="selection-pane">
@@ -268,6 +316,20 @@
               <button id="review-focus" title="Select and zoom to this run"></button>
               <button id="review-next" aria-label="Next ranked run" title="Next ranked run">›</button>
             </div>
+            <div class="seg-group" role="group" aria-label="3D viewport color mode">
+              <button type="button" class="seg-btn mode-btn active" data-mode="model">Model</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="stress">B31.3</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="displacement" title="Resultant displacement of the selected case">Displ.</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="property" title="Colour the runs by an input property, to review the model before solving">Input</button>
+              <select id="color-property" class="select-compact" aria-label="Input property to colour by" hidden>
+                <option value="dn">Size</option>
+                <option value="schedule">Schedule</option>
+                <option value="material">Material</option>
+                <option value="insulation">Insulation</option>
+              </select>
+            </div>
             <button type="button" id="solve-status" class="solve-status">
               <span class="status-dot"></span><span id="solve-status-text" aria-live="polite">Loading…</span>
             </button>
@@ -287,6 +349,9 @@
           </div>
           <div class="viewport-controls">
             <div class="hud-pill camera-rail" role="group" aria-label="Camera presets">
+              <button type="button" class="cam-btn" id="btn-projection" aria-pressed="true" title="Switch between parallel and perspective projection">Ortho</button>
+              <span class="cam-divider" aria-hidden="true"></span>
+              <button type="button" class="cam-btn" data-preset="plant" title="Plant overview (R)">Plant</button>
               <button type="button" class="cam-btn" data-preset="iso" title="Isometric view">Iso</button>
               <button type="button" class="cam-btn" data-preset="top" title="Top plan view">Top</button>
               <button type="button" class="cam-btn" data-preset="front" title="Front elevation (looking +Y)">Front</button>
@@ -332,6 +397,8 @@
               <details class="display-menu" id="display-menu">
                 <summary class="cam-btn" title="What the viewport shows">Display</summary>
                 <div class="display-menu-panel hud-pill" role="group" aria-label="Display options">
+                  <label><input type="checkbox" data-display="drafting" checked /> CAD background &amp; finishes</label>
+                  <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
                   <label><input type="checkbox" data-display="nodeNumbers" checked /> Node numbers</label>
                   <label><input type="checkbox" data-display="elementNumbers" /> Element numbers</label>
                   <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
@@ -356,20 +423,6 @@
                 Supports
               </button>
             </div>
-            <div class="seg-group" role="group" aria-label="3D viewport color mode">
-              <button type="button" class="seg-btn mode-btn active" data-mode="model">Model</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="stress">B31.3</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="displacement" title="Resultant displacement of the selected case">Displ.</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="property" title="Colour the runs by an input property, to review the model before solving">Input</button>
-              <select id="color-property" class="select-compact" aria-label="Input property to colour by" hidden>
-                <option value="dn">Size</option>
-                <option value="schedule">Schedule</option>
-                <option value="material">Material</option>
-                <option value="insulation">Insulation</option>
-              </select>
-            </div>
           </div>
           <div id="measure-panel" role="group" aria-label="Measure undeformed node coordinates" hidden>
             <div class="measure-controls">
@@ -384,6 +437,9 @@
           </div>
           <div class="model-frame">
             <div class="viewport-stage" id="viewport-stage"></div>
+            <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+            <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span></div>
+            <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
             <div class="support-legend hud-pill" id="support-legend" hidden></div>
             <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
@@ -405,6 +461,7 @@
                     <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
                     <tr><td><kbd>Delete</kbd></td><td>Delete the selected run, or remove the selected point</td></tr>
                     <tr><td><kbd>I</kbd></td><td>Isolate the selection (or the filtered runs); again to show all</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + click</td><td>Select a group of pipe runs</td></tr>
                     <tr><td><kbd>M</kbd> / <kbd>Esc</kbd></td><td>Measure node distances and angle / exit</td></tr>
                     <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
                     <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
@@ -704,15 +761,24 @@
                   <h2 id="result-heading">ASME B31.3 results</h2>
                   <div class="sub-pills" role="group" aria-label="Result tables">
                     <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
+                    <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
                     <button type="button" class="sub-pill" data-result-grid="reports" aria-pressed="false">Reports</button>
                     <button type="button" class="sub-pill" data-result-grid="hydraulics" aria-pressed="false">Hydraulics</button>
                   </div>
                 </div>
                 <p id="results-unavailable" class="empty-hint">Solve the line to update results.</p>
                 <div id="result-data" hidden>
+                  <div id="stress-context">
+                    <div class="sub-pills" role="group" aria-label="Stress scope">
+                      <button type="button" class="sub-pill active" data-stress-scope="case" aria-pressed="true">Active case</button>
+                      <button type="button" class="sub-pill" data-stress-scope="envelope" aria-pressed="false" title="Combined sustained and expansion checks across conditions">Envelope</button>
+                    </div>
+                    <span id="scope-peak"></span>
+                    <button type="button" id="governing-case" hidden></button>
+                  </div>
                   <p class="result-verdict" id="stress-verdict" aria-live="polite"></p>
                   <section id="stress-result-grid">
-                    <div class="table-wrap">
+                    <div class="table-wrap" id="envelope-summary" hidden>
                       <table class="data-table" id="stress-summary">
                         <thead>
                           <tr>
@@ -726,7 +792,7 @@
                     </div>
                     <section class="card">
                       <div class="card-head">
-                        <h2>Element stresses</h2>
+                        <h2 id="stress-grid-name">Element stresses</h2>
                         <div class="table-filter" role="group" aria-label="Filter element stresses">
                           <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
                           <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
@@ -764,6 +830,7 @@
                       </div>
                     </section>
                   </section>
+                  <section id="pump-result-grid" hidden></section>
                   <section id="reports-result-grid" hidden>
                     <div class="report-toolbar">
                       <label class="field-inline">

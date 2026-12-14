@@ -566,8 +566,12 @@ export function buildSupport(
   const stanchion = (top: number) => {
     const above = anchor.z - groundZ + top;
     const postH = THREE.MathUtils.clamp(above, r * 2.0, maxPost);
-    add(cylZ(r * 0.32, r * 0.36, top - postH, top, 12), post);
-    add(box(r * 2.4, r * 2.4, r * 0.25, 0, 0, top - postH + r * 0.125), plateC);
+    // Schematic steel I-post, cap and sole plate. These dimensions are display-only.
+    const z = top - postH / 2;
+    add(box(r * 0.14, r * 1.2, postH, 0, 0, z), post);
+    for (const side of [-1, 1]) add(box(r * 1.2, r * 0.15, postH, 0, side * r * 0.6, z), post);
+    add(box(r * 2.5, r * 3.4, r * 0.22, 0, 0, top - r * 0.11), plateC);
+    add(box(r * 3.2, r * 3.2, r * 0.25, 0, 0, top - postH + r * 0.125), plateC);
   };
   const coil = (axis: "x" | "y" | "z", at: THREE.Vector3, radius: number, turns: number, pitch: number) => {
     for (let i = 0; i < turns; i++) {
@@ -592,7 +596,8 @@ export function buildSupport(
       add(bar);
     }
   } else if (kind === "rest") {
-    add(box(r * 2.0, r * 1.5, r * 0.4, 0, 0, -r * 1.2));
+    add(box(r * 2.4, r * 2.6, r * 0.4, 0, 0, -r * 1.2));
+    for (const side of [-1, 1]) add(box(r * 2.1, r * 0.18, r * 0.45, 0, side * r * 0.85, -r * 0.84));
     stanchion(-r * 1.4);
     arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
   } else if (kind === "guide") {
