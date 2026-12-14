@@ -736,6 +736,10 @@ pub struct SurgeStressCheck {
     /// natural frequencies, enveloped over the modes and never below 1.
     #[serde(default)]
     pub compute_dlf: bool,
+    #[serde(default)]
+    pub time_history: bool,
+    #[serde(default)]
+    pub snubbers: Vec<piping_stress::dynamics::transient::Snubber>,
     /// Damping ratio of that oscillator (default 0.03).
     #[serde(default = "default_surge_damping")]
     pub damping: f64,
@@ -792,8 +796,32 @@ fn surge_with_stress(
     let steady = solve_hydraulics(network, hydraulic_options)?;
     let compute_dlf = stress.is_some_and(|c| c.compute_dlf);
     let mut run_options = options.clone();
-    run_options.record_leg_forces |= compute_dlf;
-    let mut surge = analyze_surge(network, &steady, event, &run_options)?;
+    let transient = stress.filter(|c| c.time_history || !c.snubbers.is_empty());
+    run_options.record_leg_forces |= compute_dlf || transient.is_some();
+    let mut surge = if transient.is_some() {
+        piping_hydraulics::surge::analyze_structural_surge(network, &steady, event, &run_options)?
+    } else {
+        analyze_surge(network, &steady, event, &run_options)?
+    };
+    let mut history = None;
+    if let Some(check) = transient {
+        use piping_stress::dynamics::{transient, ModalOptions};
+        let legs: Vec<_> = surge.legs.iter().map(|l| transient::LegHistory {
+            nodes: [l.start_node, l.end_node],
+            axis: l.axis,
+            thrusts: &l.end_thrusts_n,
+        }).collect();
+        let modal = ModalOptions {
+            num_modes: check.modes,
+            damping_ratio: check.damping,
+            ..Default::default()
+        };
+        history = Some(transient::solve(
+            network, &select_condition(network, check.condition_index)?,
+            &check.options.clone().unwrap_or_default(), &modal,
+            &surge.leg_force_times_s, &legs, &check.snubbers,
+        )?);
+    }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
     let mut computed: Option<(Vec<f64>, Vec<f64>)> = None;
     if let (true, Some(check)) = (compute_dlf, stress) {
@@ -827,18 +855,25 @@ fn surge_with_stress(
             })
             .collect();
         computed = Some((dlfs, freqs));
-        if !options.record_leg_forces {
-            surge.leg_force_times_s.clear();
-            for leg in &mut surge.legs {
-                leg.force_history_n.clear();
-            }
+    }
+    if !options.record_leg_forces {
+        surge.leg_force_times_s.clear();
+        for leg in &mut surge.legs {
+            leg.force_history_n.clear();
+            leg.end_thrusts_n.clear();
         }
     }
     let mut data = serde_json::to_value(&surge).map_err(|e| e.to_string())?;
+    if let Some(result) = history {
+        data["structuralHistory"] = serde_json::to_value(result).map_err(|e| e.to_string())?;
+    }
     let Some(check) = stress else {
         return Ok(data);
     };
     let dlf = check.dynamic_load_factor;
+    if transient.is_some() && dlf == 0.0 && !compute_dlf {
+        return Ok(data);
+    }
     if !(dlf.is_finite() && dlf > 0.0) {
         return Err(format!("dynamicLoadFactor must be positive and finite, got {dlf}"));
     }
@@ -897,7 +932,8 @@ fn provenance_surge() -> CodeProvenance {
         exclusions: vec![
             "Unsteady friction, fluid-structure interaction, gas release (DGCM), four-quadrant pump characteristics (reverse flow and rotation; the check valve keeps the pump in the first quadrant, and the torque curve is a linear assumption, not the pump's Suter data), riser inertia and gas dissolution are not modelled (surge tanks are open standpipes with an optional symmetric orifice loss; air vessels follow p·V^n = constant; air valves admit and expel air freely, or through finite orifices with an isothermal pocket, without float dynamics). DVCM peaks after multiple cavity collapses are grid-sensitive and must be reviewed.".into(),
             "The §302.2.4 allowance also requires the owner's approval and the duration limits of (a)-(c); only the pressure magnitude is checked.".into(),
-            "The optional stress check applies each leg's peak unbalanced force statically, times a dynamic load factor, all at once (conservative: the peaks happen at different times). The factor is either fixed (2 by default) or, with computeDlf, each leg's peak response of a damped single-degree-of-freedom oscillator to its own force history (exact piecewise-linear recurrence, Chopra §5.2), enveloped over the piping's natural frequencies and floored at 1; that is a response-spectrum bound per leg, not a coupled time-history analysis, and modal participation, support gaps and friction are not modelled.".into(),
+            "Structural time history projects simultaneous incremental end thrusts onto a truncated linear modal basis. Viscous snubbers have a velocity deadband. Verify mode count and time step for stresses, reactions and device forces. The stress estimate excludes transient hoop stress, device lock-up and two-way interaction.".into(),
+            "The separate static DLF check applies all leg peaks at once. Peak signs and timing can change the governing response. The factor is either fixed (2 by default) or, with computeDlf, each leg's peak response of a damped single-degree-of-freedom oscillator to its own force history (exact piecewise-linear recurrence, Chopra §5.2), enveloped over the piping's natural frequencies and floored at 1; that is a response-spectrum bound per leg, not a coupled time-history analysis, and modal participation, support gaps and friction are not modelled.".into(),
         ],
     }
 }
@@ -1408,7 +1444,7 @@ pub fn describe_tools() -> Value {
                         },
                         "options": {
                             "type": "object",
-                            "description": "Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
+                            "description": "Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN and endThrustsN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
                         },
                         "hydraulicOptions": {
                             "type": "object",
@@ -1418,10 +1454,17 @@ pub fn describe_tools() -> Value {
                             "type": "object",
                             "description": "Optional occasional stress check of the surge leg forces.",
                             "properties": {
-                                "dynamicLoadFactor": { "type": "number", "exclusiveMinimum": 0, "description": "DLF on the peak leg forces (default 2, a suddenly applied step)." },
+                                "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
+                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check." },
+                                "snubbers": { "type": "array", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
+                                    "nodeId": {"type":"integer","minimum":0},
+                                    "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
+                                    "dampingNsM": {"type":"number","exclusiveMinimum":0},
+                                    "deadbandMS": {"type":"number","minimum":0}
+                                } } },
                                 "computeDlf": { "type": "boolean", "description": "Compute each leg's DLF from its force history: peak response of a damped one-degree-of-freedom oscillator at each piping natural frequency, enveloped, floored at 1. Returned as dynamicLoadFactors." },
-                                "damping": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "Damping ratio for computeDlf (default 0.03)." },
-                                "modes": { "type": "integer", "minimum": 1, "description": "Piping modes used by computeDlf (default 20)." },
+                                "damping": { "type": "number", "minimum": 0, "exclusiveMaximum": 1, "description": "Damping ratio for timeHistory and computeDlf (default 0.03)." },
+                                "modes": { "type": "integer", "minimum": 1, "description": "Piping modes for timeHistory and computeDlf (default 20)." },
                                 "conditionIndex": { "type": "integer", "minimum": 0 },
                                 "options": { "type": "object", "description": "Optional StressOptions." }
                             },

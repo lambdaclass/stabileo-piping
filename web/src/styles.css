@@ -1814,3 +1814,17 @@ button.status-units strong { color: #ffffff; padding: 0 5px; border-radius: 2px;
   color: var(--fail);
   font-weight: 600;
 }
+
+#surge-dynamics:not([hidden]), .surge-device {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  padding: 10px;
+  border-radius: 6px;
+}
+.surge-device .field { flex: 1 1 95px; min-width: 0; }
+.surge-device input, .surge-device select { width: 100%; }

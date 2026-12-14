@@ -1737,6 +1737,185 @@ pub(crate) fn evaluate_occasional_results(
     mut warnings: Vec<String>,
     unsigned_occ: bool,
 ) -> Result<OccasionalStressResult, String> {
+    let (edge_results, governing_ratio) = occasional_edges(
+        compiled, sus_results, contact_sus, occ_results, net, opts, k_factor, &mut warnings,
+    )?;
+
+    let mut sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
+    compiled.add_spring_preloads(&mut sus_rxn_map);
+    let occ_rxn_map = aggregate_reactions(&occ_results.reactions, &compiled.ground_to_pipe);
+
+    let add_occ = |sus: f64, occ: f64| {
+        if unsigned_occ {
+            sus + occ.abs().copysign(if sus == 0.0 { 1.0 } else { sus })
+        } else {
+            sus + occ
+        }
+    };
+    let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
+    for &node_id in compiled.node_modulus_ratio.keys() {
+        let (sus_f, sus_m) = sus_rxn_map
+            .get(&node_id)
+            .copied()
+            .unwrap_or(([0.0; 3], [0.0; 3]));
+        let (occ_f, occ_m) = occ_rxn_map
+            .get(&node_id)
+            .copied()
+            .unwrap_or(([0.0; 3], [0.0; 3]));
+        reactions.push(OccasionalReactionResult {
+            node_id,
+            sus_force_kn: sus_f,
+            sus_moment_knm: sus_m,
+            occ_force_kn: occ_f,
+            occ_moment_knm: occ_m,
+            combined_force_kn: std::array::from_fn(|k| add_occ(sus_f[k], occ_f[k])),
+            combined_moment_knm: std::array::from_fn(|k| add_occ(sus_m[k], occ_m[k])),
+        });
+    }
+
+    let max_occ_displacement_m = max_disp_magnitude(&occ_results.displacements);
+    // A spectrum envelope has no sign: the combined displacement bound adds magnitudes.
+    let max_displacement_m = if unsigned_occ {
+        max_disp_magnitude(&sus_results.displacements) + max_occ_displacement_m
+    } else {
+        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements)
+    };
+    let passed = edge_results.iter().all(|e| e.passed);
+
+    Ok(OccasionalStressResult {
+        case_name,
+        k_factor,
+        passed,
+        governing_ratio,
+        max_displacement_m,
+        max_occ_displacement_m,
+        edges: edge_results,
+        reactions,
+        warnings,
+        network_fingerprint: Some(network_fingerprint(net)),
+    })
+}
+
+fn sub_vec(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+
+fn unit_vec(v: [f64; 3]) -> Option<[f64; 3]> {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if n > 1e-12 && n.is_finite() {
+        Some([v[0] / n, v[1] / n, v[2] / n])
+    } else {
+        None
+    }
+}
+
+fn edge_weight_kn_m(
+    net: &PipingNetwork,
+    edge: &PipingEdge,
+    dims: &PipeDimensions,
+) -> Result<f64, String> {
+    let mat = net.materials.get(&edge.material).ok_or_else(|| {
+        format!(
+            "Edge {} references unknown material '{}'",
+            edge.id, edge.material
+        )
+    })?;
+    let len = net
+        .edge_length(edge)
+        .ok_or_else(|| format!("Cannot compute length for edge {}", edge.id))?;
+    let (ins_thick, ins_dens, valve_mass_kg) = match &edge.kind {
+        EdgeKind::Pipe {
+            insulation_thickness_m,
+            insulation_density_kg_m3,
+            ..
+        } => (*insulation_thickness_m, *insulation_density_kg_m3, 0.0),
+        EdgeKind::Pump { .. } => (0.0, 0.0, 0.0),
+        EdgeKind::Valve { mass_kg, .. } => (0.0, 0.0, *mass_kg),
+    };
+
+    let mass_metal = dims.area_metal_m2 * mat.density_kg_m3;
+    let mass_fluid = dims.area_bore_m2 * net.fluid.density_kg_m3.max(0.0);
+    let mass_ins = if ins_thick > 0.0 && ins_dens > 0.0 {
+        let od_ins = dims.od_m + 2.0 * ins_thick;
+        0.25 * PI * (od_ins * od_ins - dims.od_m * dims.od_m) * ins_dens
+    } else {
+        0.0
+    };
+    let mass_valve_per_m = if valve_mass_kg > 0.0 && len > 1e-6 {
+        valve_mass_kg / len
+    } else {
+        0.0
+    };
+    Ok((mass_metal + mass_fluid + mass_ins + mass_valve_per_m) * GRAVITY / 1000.0)
+}
+
+pub(crate) fn aggregate_reactions(
+    reactions: &[Reaction3D],
+    ground_to_pipe: &HashMap<usize, NodeId>,
+) -> BTreeMap<NodeId, ([f64; 3], [f64; 3])> {
+    let mut out: BTreeMap<NodeId, ([f64; 3], [f64; 3])> = BTreeMap::new();
+    for r in reactions {
+        let nid = ground_to_pipe.get(&r.node_id).copied().unwrap_or(r.node_id);
+        let entry = out.entry(nid).or_insert(([0.0; 3], [0.0; 3]));
+        entry.0[0] += r.fx;
+        entry.0[1] += r.fy;
+        entry.0[2] += r.fz;
+        entry.1[0] += r.mx;
+        entry.1[1] += r.my;
+        entry.1[2] += r.mz;
+    }
+    out
+}
+
+fn max_disp_magnitude(disps: &[Displacement3D]) -> f64 {
+    disps
+        .iter()
+        .map(|d| (d.ux * d.ux + d.uy * d.uy + d.uz * d.uz).sqrt())
+        .fold(0.0_f64, f64::max)
+}
+
+fn max_combined_disp_magnitude(sus: &[Displacement3D], occ: &[Displacement3D]) -> f64 {
+    let occ_map: HashMap<usize, &Displacement3D> = occ.iter().map(|d| (d.node_id, d)).collect();
+    let mut max_mag = 0.0_f64;
+    for ds in sus {
+        let (ox, oy, oz) = occ_map
+            .get(&ds.node_id)
+            .map(|d| (d.ux, d.uy, d.uz))
+            .unwrap_or((0.0, 0.0, 0.0));
+        let ux = ds.ux + ox;
+        let uy = ds.uy + oy;
+        let uz = ds.uz + oz;
+        let mag = (ux * ux + uy * uy + uz * uz).sqrt();
+        if mag > max_mag {
+            max_mag = mag;
+        }
+    }
+    max_mag
+}
+
+fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn dist_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
+    let dx = a[0] - b[0];
+    let dy = a[1] - b[1];
+    let dz = a[2] - b[2];
+    dx * dx + dy * dy + dz * dz
+}
+
+/// Evaluate a simultaneous force state without building a report or hashing the network.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn occasional_edges(
+    compiled: &CompiledModel,
+    sus_results: &AnalysisResults3D,
+    contact_sus: &[AnalysisResults3D],
+    occ_results: &AnalysisResults3D,
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    k_factor: f64,
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<OccasionalEdgeResult>, f64), String> {
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
         .iter()
@@ -1884,167 +2063,7 @@ pub(crate) fn evaluate_occasional_results(
         });
     }
 
-    let mut sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
-    compiled.add_spring_preloads(&mut sus_rxn_map);
-    let occ_rxn_map = aggregate_reactions(&occ_results.reactions, &compiled.ground_to_pipe);
-
-    let add_occ = |sus: f64, occ: f64| {
-        if unsigned_occ {
-            sus + occ.abs().copysign(if sus == 0.0 { 1.0 } else { sus })
-        } else {
-            sus + occ
-        }
-    };
-    let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
-    for &node_id in compiled.node_modulus_ratio.keys() {
-        let (sus_f, sus_m) = sus_rxn_map
-            .get(&node_id)
-            .copied()
-            .unwrap_or(([0.0; 3], [0.0; 3]));
-        let (occ_f, occ_m) = occ_rxn_map
-            .get(&node_id)
-            .copied()
-            .unwrap_or(([0.0; 3], [0.0; 3]));
-        reactions.push(OccasionalReactionResult {
-            node_id,
-            sus_force_kn: sus_f,
-            sus_moment_knm: sus_m,
-            occ_force_kn: occ_f,
-            occ_moment_knm: occ_m,
-            combined_force_kn: std::array::from_fn(|k| add_occ(sus_f[k], occ_f[k])),
-            combined_moment_knm: std::array::from_fn(|k| add_occ(sus_m[k], occ_m[k])),
-        });
-    }
-
-    let max_occ_displacement_m = max_disp_magnitude(&occ_results.displacements);
-    // A spectrum envelope has no sign: the combined displacement bound adds magnitudes.
-    let max_displacement_m = if unsigned_occ {
-        max_disp_magnitude(&sus_results.displacements) + max_occ_displacement_m
-    } else {
-        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements)
-    };
-    let passed = edge_results.iter().all(|e| e.passed);
-
-    Ok(OccasionalStressResult {
-        case_name,
-        k_factor,
-        passed,
-        governing_ratio,
-        max_displacement_m,
-        max_occ_displacement_m,
-        edges: edge_results,
-        reactions,
-        warnings,
-        network_fingerprint: Some(network_fingerprint(net)),
-    })
-}
-
-fn sub_vec(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-fn unit_vec(v: [f64; 3]) -> Option<[f64; 3]> {
-    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if n > 1e-12 && n.is_finite() {
-        Some([v[0] / n, v[1] / n, v[2] / n])
-    } else {
-        None
-    }
-}
-
-fn edge_weight_kn_m(
-    net: &PipingNetwork,
-    edge: &PipingEdge,
-    dims: &PipeDimensions,
-) -> Result<f64, String> {
-    let mat = net.materials.get(&edge.material).ok_or_else(|| {
-        format!(
-            "Edge {} references unknown material '{}'",
-            edge.id, edge.material
-        )
-    })?;
-    let len = net
-        .edge_length(edge)
-        .ok_or_else(|| format!("Cannot compute length for edge {}", edge.id))?;
-    let (ins_thick, ins_dens, valve_mass_kg) = match &edge.kind {
-        EdgeKind::Pipe {
-            insulation_thickness_m,
-            insulation_density_kg_m3,
-            ..
-        } => (*insulation_thickness_m, *insulation_density_kg_m3, 0.0),
-        EdgeKind::Pump { .. } => (0.0, 0.0, 0.0),
-        EdgeKind::Valve { mass_kg, .. } => (0.0, 0.0, *mass_kg),
-    };
-
-    let mass_metal = dims.area_metal_m2 * mat.density_kg_m3;
-    let mass_fluid = dims.area_bore_m2 * net.fluid.density_kg_m3.max(0.0);
-    let mass_ins = if ins_thick > 0.0 && ins_dens > 0.0 {
-        let od_ins = dims.od_m + 2.0 * ins_thick;
-        0.25 * PI * (od_ins * od_ins - dims.od_m * dims.od_m) * ins_dens
-    } else {
-        0.0
-    };
-    let mass_valve_per_m = if valve_mass_kg > 0.0 && len > 1e-6 {
-        valve_mass_kg / len
-    } else {
-        0.0
-    };
-    Ok((mass_metal + mass_fluid + mass_ins + mass_valve_per_m) * GRAVITY / 1000.0)
-}
-
-fn aggregate_reactions(
-    reactions: &[Reaction3D],
-    ground_to_pipe: &HashMap<usize, NodeId>,
-) -> BTreeMap<NodeId, ([f64; 3], [f64; 3])> {
-    let mut out: BTreeMap<NodeId, ([f64; 3], [f64; 3])> = BTreeMap::new();
-    for r in reactions {
-        let nid = ground_to_pipe.get(&r.node_id).copied().unwrap_or(r.node_id);
-        let entry = out.entry(nid).or_insert(([0.0; 3], [0.0; 3]));
-        entry.0[0] += r.fx;
-        entry.0[1] += r.fy;
-        entry.0[2] += r.fz;
-        entry.1[0] += r.mx;
-        entry.1[1] += r.my;
-        entry.1[2] += r.mz;
-    }
-    out
-}
-
-fn max_disp_magnitude(disps: &[Displacement3D]) -> f64 {
-    disps
-        .iter()
-        .map(|d| (d.ux * d.ux + d.uy * d.uy + d.uz * d.uz).sqrt())
-        .fold(0.0_f64, f64::max)
-}
-
-fn max_combined_disp_magnitude(sus: &[Displacement3D], occ: &[Displacement3D]) -> f64 {
-    let occ_map: HashMap<usize, &Displacement3D> = occ.iter().map(|d| (d.node_id, d)).collect();
-    let mut max_mag = 0.0_f64;
-    for ds in sus {
-        let (ox, oy, oz) = occ_map
-            .get(&ds.node_id)
-            .map(|d| (d.ux, d.uy, d.uz))
-            .unwrap_or((0.0, 0.0, 0.0));
-        let ux = ds.ux + ox;
-        let uy = ds.uy + oy;
-        let uz = ds.uz + oz;
-        let mag = (ux * ux + uy * uy + uz * uz).sqrt();
-        if mag > max_mag {
-            max_mag = mag;
-        }
-    }
-    max_mag
-}
-
-fn dot3(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-fn dist_sq(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let dx = a[0] - b[0];
-    let dy = a[1] - b[1];
-    let dz = a[2] - b[2];
-    dx * dx + dy * dy + dz * dz
+    Ok((edge_results, governing_ratio))
 }
 
 #[cfg(test)]

@@ -927,37 +927,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         // Restrained DOFs carry inertia too (consistent-mass coupling M_rf·φ); loading them
         // sends it straight into the support, so the reaction matches M_eff·S_a.
         let m_phi = mass.sym_mat_vec(&phi);
-        let load_at = |node: usize, k: usize| {
-            dof_num
-                .map
-                .get(&(node, k))
-                .map_or(0.0, |&idx| gamma_d * accel * m_phi[idx])
-        };
-        let mut input = solver_input.clone();
-        input.loads = dof_num
-            .node_order
-            .iter()
-            .map(|&node| {
-                SolverLoad3D::Nodal(SolverNodalLoad3D {
-                    node_id: node,
-                    fx: load_at(node, 0),
-                    fy: load_at(node, 1),
-                    fz: load_at(node, 2),
-                    mx: load_at(node, 3),
-                    my: load_at(node, 4),
-                    mz: load_at(node, 5),
-                    bw: None,
-                })
-            })
-            .filter(|l| match l {
-                SolverLoad3D::Nodal(l) => [l.fx, l.fy, l.fz, l.mx, l.my, l.mz].iter().any(|v| *v != 0.0),
-                _ => true,
-            })
-            .collect();
-        let mut res = solve_3d(&input)?;
-        res.element_forces.sort_by_key(|f| f.element_id);
-        res.reactions.sort_by_key(|r| r.node_id);
-        res.displacements.sort_by_key(|d| d.node_id);
+        let res = modal_static_response(&solver_input, &dof_num, &m_phi, gamma_d * accel)?;
         per_mode.push(res);
     }
 
@@ -1038,6 +1008,49 @@ fn combine_modal_responses(
         }
     }
 }
+
+// Recover internal forces for a prescribed multiple of M phi.
+fn modal_static_response(
+    solver_input: &SolverInput3D,
+    dof_num: &DofNumbering,
+    m_phi: &[f64],
+    factor: f64,
+) -> Result<AnalysisResults3D, String> {
+    let load_at = |node: usize, k: usize| {
+        dof_num
+            .map
+            .get(&(node, k))
+            .map_or(0.0, |&idx| factor * m_phi[idx])
+    };
+    let mut input = solver_input.clone();
+    input.loads = dof_num
+        .node_order
+        .iter()
+        .map(|&node| {
+            SolverLoad3D::Nodal(SolverNodalLoad3D {
+                node_id: node,
+                fx: load_at(node, 0),
+                fy: load_at(node, 1),
+                fz: load_at(node, 2),
+                mx: load_at(node, 3),
+                my: load_at(node, 4),
+                mz: load_at(node, 5),
+                bw: None,
+            })
+        })
+        .filter(|l| match l {
+            SolverLoad3D::Nodal(l) => [l.fx, l.fy, l.fz, l.mx, l.my, l.mz].iter().any(|v| *v != 0.0),
+            _ => true,
+        })
+        .collect();
+    let mut res = solve_3d(&input)?;
+    res.element_forces.sort_by_key(|f| f.element_id);
+    res.reactions.sort_by_key(|r| r.node_id);
+    res.displacements.sort_by_key(|d| d.node_id);
+    Ok(res)
+}
+
+pub mod transient;
 
 #[cfg(test)]
 mod tests {

@@ -622,6 +622,9 @@ pub struct SurgeLeg {
     /// A·(Δp_end − Δp_start) at `SurgeResult::leg_force_times_s`, N (with `recordLegForces`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub force_history_n: Vec<f64>,
+    /// Signed axial thrusts at start and end, relative to steady state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub end_thrusts_n: Vec<[f64; 2]>,
 }
 
 impl SurgeResult {
@@ -1133,6 +1136,28 @@ pub fn analyze_surge(
     event: &SurgeEvent,
     opts: &SurgeOptions,
 ) -> Result<SurgeResult, String> {
+    analyze_surge_impl(net, steady, event, opts, false)
+}
+
+/// Keep every MOC step for structural excitation, independently of chart decimation.
+pub fn analyze_structural_surge(
+    net: &PipingNetwork,
+    steady: &HydraulicResult,
+    event: &SurgeEvent,
+    opts: &SurgeOptions,
+) -> Result<SurgeResult, String> {
+    let mut full = opts.clone();
+    full.record_leg_forces = true;
+    analyze_surge_impl(net, steady, event, &full, true)
+}
+
+fn analyze_surge_impl(
+    net: &PipingNetwork,
+    steady: &HydraulicResult,
+    event: &SurgeEvent,
+    opts: &SurgeOptions,
+    structural: bool,
+) -> Result<SurgeResult, String> {
     validate_options(opts)?;
     if steady.edges.iter().any(|edge| edge.fluid_state.is_some())
         || net.edges.iter().any(|edge| edge.hydraulic_data.pump_curve.is_some()
@@ -1438,13 +1463,20 @@ pub fn analyze_surge(
     // (peak force, time, Δp start, Δp end)
     let mut leg_peaks: Vec<(f64, f64, f64, f64)> = vec![(0.0, 0.0, 0.0, 0.0); leg_defs.len()];
     // Leg force histories, sampled more finely than the head histories.
-    let leg_stride = (steps / opts.max_history_points.max(4000)).max(1);
+    let leg_stride = if structural {
+        if steps.saturating_add(1).saturating_mul(leg_defs.len().max(1)) > 4_000_000 {
+            return Err("Structural history exceeds four million leg samples. Shorten the transient duration.".into());
+        }
+        1
+    } else {
+        (steps / opts.max_history_points.max(4000)).max(1)
+    };
     let mut leg_times: Vec<f64> = Vec::new();
-    let mut leg_histories: Vec<Vec<f64>> = vec![Vec::new(); leg_defs.len()];
+    let mut leg_histories: Vec<Vec<[f64; 2]>> = vec![Vec::new(); leg_defs.len()];
     if opts.record_leg_forces {
         leg_times.push(0.0);
         for h in &mut leg_histories {
-            h.push(0.0);
+            h.push([0.0; 2]);
         }
     }
 
@@ -1686,7 +1718,7 @@ pub fn analyze_surge(
                 *peak = (force, t, dp_start, dp_end);
             }
             if sample_legs {
-                hist.push(force);
+                hist.push([-leg.area * dp_start, leg.area * dp_end]);
             }
         }
         for (track, st) in storage_track.iter_mut().zip(&storages) {
@@ -1939,7 +1971,7 @@ pub fn analyze_surge(
             .iter()
             .zip(&leg_peaks)
             .zip(leg_histories)
-            .map(|((leg, &(force, time, dp_start, dp_end)), force_history_n)| SurgeLeg {
+            .map(|((leg, &(force, time, dp_start, dp_end)), end_thrusts_n)| SurgeLeg {
                 edges: leg.edges.clone(),
                 start_node: model.node_ids[leg.start],
                 end_node: model.node_ids[leg.end],
@@ -1949,7 +1981,8 @@ pub fn analyze_surge(
                 time_of_peak_s: time,
                 start_pressure_change_pa: dp_start,
                 end_pressure_change_pa: dp_end,
-                force_history_n,
+                force_history_n: end_thrusts_n.iter().map(|f| f[0] + f[1]).collect(),
+                end_thrusts_n,
             })
             .collect(),
         surge_tanks,

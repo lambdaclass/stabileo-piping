@@ -1439,6 +1439,15 @@ class PipingWorkbenchApp {
       <label class="field"><span>Air in / out (mm)</span><span class="field-pair"><input type="number" id="surge-air-in" min="0.1" step="any" value="50" title="Inflow orifice diameter of the air valve." /><input type="number" id="surge-air-out" min="0.1" step="any" value="5" title="Outflow orifice diameter: small cushions the column's return (anti-slam)." /></span></label>
       <label class="field"><span>Orifice area (m²)</span><input type="number" id="surge-orifice" min="0" step="any" placeholder="none" title="Throttling orifice between the line and the tank or vessel (loss K = 2.6 on the orifice velocity head). Empty: no throttling." /></label>
       <label class="field"><span>Pipe stress DLF</span><input type="number" id="surge-dlf" min="0" step="any" value="2" title="Dynamic load factor on the peak leg forces for the B31.3 occasional check; 0 skips the check." /></label>
+      <label class="field field-check"><input type="checkbox" id="surge-history" /><span>Structural time history</span></label>
+      <fieldset id="surge-dynamics" hidden disabled>
+        <legend>Modal response · linear supports</legend>
+        <label class="field"><span>Modes</span><input type="number" id="surge-modes" min="1" value="20" required /></label>
+        <label class="field"><span>Damping (%)</span><input type="number" id="surge-damping" min="0" max="99.99" step="any" value="3" required /></label>
+        <label class="field"><span>Minimum pipe reaches</span><input type="number" id="surge-reaches" min="1" value="4" required /></label>
+        <label class="field"><span>Duration (s)</span><input type="number" id="surge-duration" min="0.000001" step="any" placeholder="Automatic" /></label>
+        <button type="button" class="btn" id="surge-add-device">Add viscous snubber</button>
+      </fieldset>
       <label class="field field-check"><input type="checkbox" id="surge-dlf-modal" /><span>DLF per leg from the piping modes</span></label>
       <button type="submit" class="btn btn-primary">Run</button>`;
     const results = document.createElement("div");
@@ -1449,6 +1458,23 @@ class PipingWorkbenchApp {
     const dlfInput = form.querySelector<HTMLInputElement>("#surge-dlf")!;
     const wr2Input = form.querySelector<HTMLInputElement>("#surge-wr2")!;
     const rpmInput = form.querySelector<HTMLInputElement>("#surge-rpm")!;
+    const history = form.querySelector<HTMLInputElement>("#surge-history")!;
+    const dynamics = form.querySelector<HTMLFieldSetElement>("#surge-dynamics")!;
+    history.onchange = () => { dynamics.hidden = dynamics.disabled = !history.checked; };
+    const addDevice = dynamics.querySelector<HTMLButtonElement>("#surge-add-device")!;
+    addDevice.onclick = () => {
+      const row = document.createElement("div");
+      row.className = "surge-device";
+      row.innerHTML = `
+        <label class="field"><span>Node</span><select>${network.nodes.map(n =>
+          `<option value="${n.id}">${n.id} · ${escapeHtml(nodeName(n.id))}</option>`).join("")}</select></label>
+        ${["X","Y","Z"].map((axis,i) => `<label class="field"><span>Axis ${axis}</span><input type="number" step="any" value="${i === 0 ? 1 : 0}" required /></label>`).join("")}
+        <label class="field"><span>Damping (N·s/m)</span><input type="number" min="0.000001" step="any" required /></label>
+        <label class="field"><span>Deadband (mm/s)</span><input type="number" min="0" step="any" value="0" required /></label>
+        <button type="button" class="btn">Remove</button>`;
+      row.querySelector("button")!.onclick = () => row.remove();
+      dynamics.insertBefore(row, addDevice);
+    };
     const modalInput = form.querySelector<HTMLInputElement>("#surge-dlf-modal")!;
     modalInput.title =
       "Compute each leg's load factor from its force history: peak response of a 3 % damped oscillator at each of the first 20 natural frequencies of the piping, never below 1.";
@@ -1505,13 +1531,24 @@ class PipingWorkbenchApp {
       if (protKind === "vessel") {
         options.airVessels = [{ nodeId: Number(protId), gasVolumeM3: Math.max(1e-3, Number(gasInput.value) || 1), ...throttle }];
       }
+      const value = (id: string) => dynamics.querySelector<HTMLInputElement>("#surge-" + id)!.valueAsNumber;
+      const stress = modalInput.checked ? { computeDlf: true } : { dynamicLoadFactor: dlf };
+      if (history.checked) {
+        options.minReaches = value("reaches");
+        if (value("duration") > 0) options.durationS = value("duration");
+      }
+      const snubbers = Array.from(dynamics.querySelectorAll(".surge-device"), row => {
+        const [x,y,z,dampingNsM,deadband] = Array.from(row.querySelectorAll("input"), input => input.valueAsNumber);
+        return { nodeId: Number(row.querySelector("select")!.value), axis: [x,y,z], dampingNsM, deadbandMS: deadband / 1000 };
+      });
       results.innerHTML = `<p class="empty-hint">Running transient…</p>`;
       engine
         .analyzeSurge(
           network,
           event,
           options,
-          modalInput.checked ? { computeDlf: true } : dlf > 0 ? { dynamicLoadFactor: dlf } : undefined,
+          history.checked ? { ...stress, timeHistory: true, modes: value("modes"), damping: value("damping") / 100, snubbers }
+            : modalInput.checked || dlf > 0 ? stress : undefined,
         )
         .then((data) => renderSurge(results, data, nodeName))
         .catch((err: unknown) => {
