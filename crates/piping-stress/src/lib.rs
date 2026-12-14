@@ -122,6 +122,14 @@ pub struct StressOptions {
     /// a 90° bend as thick as its matching pipe "may be found from 1.3/h" instead of `1.65/h`.
     /// `false` keeps `1.65/h` for every bend.
     pub bend_k_90deg_note3: bool,
+    /// ASME B31.3-2022 §302.3.6(a)(2): the line is in Elevated Temperature Fluid Service
+    /// (metal temperature sustained at or above T_cr, para. 300.2) and its occasional loads are
+    /// of short duration, no more than 10 h over the life of the system ((-c), the Appendix V
+    /// creep usage limit for longer loads, is not evaluated). The occasional allowable of an
+    /// edge at or above T_cr is then the lower of the strength reduction factor (1.0 for
+    /// austenitic stainless, 0.8 otherwise) times 90 % of S_y(T) and four times S_h, in place of
+    /// k·S_h. `false` keeps k·S_h everywhere.
+    pub occasional_elevated_temperature_service: bool,
 }
 
 /// Allowable displacement stress range equation of ASME B31.3-2022 §302.3.5(d).
@@ -206,6 +214,7 @@ impl Default for StressOptions {
             allowable_range_equation: AllowableRangeEquation::Eq1b,
             bend_sustained_index_is_sif: false,
             bend_k_90deg_note3: false,
+            occasional_elevated_temperature_service: false,
         }
     }
 }

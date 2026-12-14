@@ -101,9 +101,10 @@ pub struct OccasionalEdgeResult {
     pub s_occ_mpa: f64,
     /// Combined sustained + occasional longitudinal stress `S_L + S_occ` (MPa).
     pub total_stress_mpa: f64,
-    /// Occasional allowable stress `k * S_h` (MPa).
+    /// Occasional allowable stress `k * S_h` (MPa), or the §302.3.6(a)(2) alternative under
+    /// [`StressOptions::occasional_elevated_temperature_service`].
     pub allowable_mpa: f64,
-    /// Governing utilization ratio `(S_L + S_occ) / (k * S_h)`.
+    /// Governing utilization ratio `(S_L + S_occ) / allowable`.
     pub ratio: f64,
     pub passed: bool,
 }
@@ -1961,6 +1962,62 @@ pub(crate) fn evaluate_occasional_with_sus(
     )
 }
 
+/// The occasional allowable of an edge: k·S_h (§302.3.6(a)(1)), or, under
+/// [`StressOptions::occasional_elevated_temperature_service`] and at or above T_cr, the
+/// §302.3.6(a)(2) alternative: the lower of (-a) the strength reduction factor (1.0 for
+/// austenitic stainless steel, 0.8 for other materials, in the absence of more applicable
+/// data) times 90 % of S_y(T) of BPVC II-D Table Y-1, and (-b) four times S_h, both after
+/// the (3) modifications already applied to `sh`.
+fn occasional_allowable(
+    mat: &piping_ir::MaterialSpec,
+    edge_meta: &crate::compiler::CompiledEdgeMeta,
+    sh: f64,
+    k_factor: f64,
+    opts: &StressOptions,
+    warnings: &mut Vec<String>,
+) -> f64 {
+    let basic = k_factor * sh;
+    if !opts.occasional_elevated_temperature_service {
+        return basic;
+    }
+    let t = edge_meta.temperature_c;
+    let mut note = |msg: String| {
+        if !warnings.contains(&msg) {
+            warnings.push(msg);
+        }
+    };
+    let Some(tcr) = mat.creep_onset_tcr_c() else {
+        note(format!(
+            "Material '{}': no T_cr on record (BPVC II-D Table 1A), so the §302.3.6(a)(2) elevated temperature occasional allowable is not used; k·S_h applies.",
+            edge_meta.material_key
+        ));
+        return basic;
+    };
+    if t < tcr {
+        note(format!(
+            "Material '{}' at {t:.0} °C: below T_cr = {tcr:.0} °C, not Elevated Temperature Fluid Service; the occasional allowable stays k·S_h (§302.3.6(a)(1)).",
+            edge_meta.material_key
+        ));
+        return basic;
+    }
+    let Some(sy) = mat.try_yield_strength_mpa(t, edge_meta.dims.wall_m) else {
+        note(format!(
+            "Material '{}' at {t:.0} °C: BPVC II-D Table Y-1 gives no yield strength, so the §302.3.6(a)(2) alternative is not used; k·S_h applies.",
+            edge_meta.material_key
+        ));
+        return basic;
+    };
+    let srf = if mat.is_austenitic() { 1.0 } else { 0.8 };
+    let alternative = (srf * 0.9 * sy).min(4.0 * sh);
+    note(format!(
+        "Material '{}' at {t:.0} °C (T_cr = {tcr:.0} °C): occasional allowable {alternative:.1} MPa by §302.3.6(a)(2), the lower of {srf}·0.9·S_y = {:.1} MPa and 4·S_h = {:.1} MPa, in place of k·S_h = {basic:.1} MPa; valid for occasional loads of no more than 10 h over the life of the system.",
+        edge_meta.material_key,
+        srf * 0.9 * sy,
+        4.0 * sh
+    ));
+    alternative
+}
+
 /// B31.3 §302.3.6 check of an occasional case whose results are already solved. S_occ at
 /// each member end is the largest over `occ_results` (the linear solve first, then those with
 /// the one-way supports free to lift); reactions are those of the first. With `unsigned_occ`
@@ -2040,7 +2097,7 @@ pub(crate) fn evaluate_occasional_results(
             }
             _ => sh_table,
         };
-        let allowable = k_factor * sh;
+        let allowable = occasional_allowable(mat, edge_meta, sh, k_factor, opts, &mut warnings);
         // Same section, pressure thrust and eqs. (23a)–(23d) as the sustained check.
         let sec = edge_section(net, opts, edge_meta)?;
 

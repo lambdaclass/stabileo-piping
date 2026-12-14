@@ -156,6 +156,13 @@ const SUITES: &[Suite] = &[
         referent: "ASME B31.3-2022 §319.4.1(c) and eq. (16), D·y/(L − U)² ≤ 208 000·S_A/E_a with S_A by eq. (1a), evaluated by hand in the test on L-shaped lines.",
     },
     Suite {
+        id: "occasional_elevated_temperature",
+        package: "piping-stress",
+        class: Class::CodeFormula,
+        title: "Occasional allowable in Elevated Temperature Fluid Service",
+        referent: "ASME B31.3-2022 §302.3.6(a)(2)(-a), (-b): the lower of SRF·0.9·S_y(T) (SRF 1.0 austenitic, 0.8 others) and 4·S_h, at or above T_cr of Table 302.3.5 General Note (b) from BPVC II-D (2015) Table 1A Notes T1–T9; evaluated by hand in the test.",
+    },
+    Suite {
         id: "cirsoc",
         package: "piping-stress",
         class: Class::CodeFormula,
