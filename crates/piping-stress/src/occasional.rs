@@ -632,6 +632,12 @@ pub fn solve_asce7_seismic(
     if !direction_xy.iter().all(|v| v.is_finite()) {
         return Err("ASCE 7 direction_xy contains non-finite values".into());
     }
+    // `direction_xy` gives the direction of F_p only: its length must not scale the force.
+    let norm = direction_xy[0].hypot(direction_xy[1]);
+    if norm <= 0.0 {
+        return Err("ASCE 7 direction_xy must not be the zero vector".into());
+    }
+    let direction_xy = direction_xy.map(|component| component / norm);
 
     let linear_opts = StressOptions {
         use_nonlinear_contact: false,
@@ -2366,6 +2372,16 @@ mod tests {
             (res_high.edges[0].s_occ_mpa / res_low.edges[0].s_occ_mpa - 1.5).abs() < 1e-9,
             "Roof-level seismic S_occ should be 1.5x mid-height S_occ"
         );
+
+        // The direction only orients F_p: [0, 3] gives the same force as [0, 1], and the zero
+        // vector is rejected.
+        let res_long =
+            solve_asce7_seismic(&net_low, &cond, &s16_horiz, [0.0, 3.0], &opts).unwrap();
+        assert!(
+            (res_long.edges[0].s_occ_mpa - res_low.edges[0].s_occ_mpa).abs() < 1e-9,
+            "the length of direction_xy must not scale the seismic force"
+        );
+        assert!(solve_asce7_seismic(&net_low, &cond, &s16_horiz, [0.0, 0.0], &opts).is_err());
     }
 
     #[test]
