@@ -76,11 +76,12 @@ fn make_pipe(
 //   discretised into 8 chords at the B31J flexibility factor k, which shifts
 //   frame reactions by well under 1%.
 // * Stresses at straight-run nodes: 3%, same reasoning.
-// * Stresses at elbow stations: 8%. Appendix S publishes three stations per
-//   elbow ("near", "mid", "far") inside the arc; our model reports one
-//   governing value per edge, evaluated at the tangent points and at the
-//   8 chord ends, so the comparison is against the elbow's governing
-//   published station and the station itself does not coincide.
+// * Stresses at elbow stations: 3%. Appendix S publishes three stations per
+//   elbow ("near", "mid", "far"); our model reports one governing value per
+//   edge, over the 8 chord ends of the arc and the tangent points. An elbow
+//   belongs to the edge whose `bend_radius_m` ends at its node, so its
+//   stations are compared on an edge that holds the arc and little else
+//   (`example_1_network_with_elbow_edges`).
 // * Example 3: 6%, the spread S303.7 states for the vendors' results. Table
 //   S303.7 Note (1) states that these ranges "are directly affected by the
 //   stiffness chosen for valves, flanges, other relatively stiff components,
@@ -283,6 +284,27 @@ fn example_1_options() -> StressOptions {
     }
 }
 
+/// Example 1 with two free nodes added, so that each elbow sits on an edge of its
+/// own: node 25 at 14.00 m, ahead of the node 30 elbow's near tangent (14.64 m),
+/// and node 35 at 5.40 m, below the node 40 elbow's near tangent (5.49 m). The
+/// elbow at node 30 is then the governing part of edge 25-30, and the one at node
+/// 40 of edge 35-40. Free nodes on a straight run leave the solution unchanged.
+fn example_1_network_with_elbow_edges() -> PipingNetwork {
+    let mut net = example_1_network();
+    net.nodes.push(make_node(25, [14.00, 0.0, 0.0], SupportKind::Free));
+    net.nodes.push(make_node(35, [15.25, 0.0, 5.40], SupportKind::Free));
+    let r_elbow = 0.6096;
+    let (ins_t, ins_rho) = (0.127, 176.0);
+    net.edges.retain(|e| e.id != 2 && e.id != 3);
+    net.edges.extend([
+        make_pipe(6, 20, 25, 400, "30", "a106", None, ins_t, ins_rho),
+        make_pipe(2, 25, 30, 400, "30", "a106", Some(r_elbow), ins_t, ins_rho),
+        make_pipe(7, 30, 35, 400, "30", "a106", None, ins_t, ins_rho),
+        make_pipe(3, 35, 40, 400, "30", "a106", Some(r_elbow), ins_t, ins_rho),
+    ]);
+    net
+}
+
 #[test]
 fn appendix_s_example_1_operating_reactions_match_table_s301_5_2() {
     let net = example_1_network();
@@ -423,16 +445,16 @@ fn appendix_s_example_1_sustained_stresses_match_table_s301_6() {
         79.5,
         0.03,
     );
-    // Elbow at node 30, edge 30-40 (stations 52.7 / 69.1 / 73.3 at node 30 and
-    // 42.0 / 42.1 / 46.0 at node 40). Our chorded elbow reports 60.4 MPa,
-    // which lies inside the published envelope but 17.6% below its governing
-    // station: our tangent-point station does not coincide with the ASME
-    // "30 far" node, so this check is informative rather than binding.
-    let elbow30 = edge(&res, 3).sl_mpa;
-    let (lo, hi) = (42.0_f64, 73.3_f64);
-    assert!(
-        elbow30 >= lo - 0.10 * hi && elbow30 <= hi * 1.10,
-        "S301.6 SL across the node 30 / node 40 elbows: published {lo}..{hi} MPa, got {elbow30}"
+    // Edge 30-40 starts on the straight pipe at the node 30 elbow's far tangent:
+    // the elbow itself belongs to edge 20-30, where node 20 governs. The table
+    // gives the forces there for the elbow side ("30 far": 19 900 N, 16 300 N·m);
+    // with the straight pipe's index I = 1 they give
+    // (413 233 − 19 900)/9 939 + 16.3e6/971 143 = 56.36 MPa.
+    check_published(
+        "S_L on the straight pipe at the node 30 far tangent (from the 30 far forces, I = 1), MPa",
+        edge(&res, 3).sl_mpa,
+        56.36,
+        0.03,
     );
 
     // The sustained check itself: SL <= Sh = 130.8 MPa for every element.
@@ -473,25 +495,25 @@ fn appendix_s_example_1_expansion_stresses_match_table_s301_7() {
         "S301.7 SE on edge 10-20 (node 20 governs), MPa",
         edge(&res, 1).se_mpa,
         10.7,
-        0.08,
+        0.03,
     );
     check_published(
         "S301.7 SE on edge 20-30 (elbow 30 governs), MPa",
         edge(&res, 2).se_mpa,
         147.0,
-        0.08,
+        0.03,
     );
     check_published(
         "S301.7 SE on edge 30-40 (elbow 40 governs), MPa",
         edge(&res, 3).se_mpa,
         187.0,
-        0.08,
+        0.03,
     );
     check_published(
         "S301.7 SE on edge 45-50 (node 50 governs), MPa",
         edge(&res, 5).se_mpa,
         86.4,
-        0.08,
+        0.03,
     );
 
     // Eq. (1a) allowable with f = 1.00, Sc = 138 MPa, Sh = 130.8 MPa.
@@ -541,19 +563,33 @@ fn appendix_s_example_1_expansion_stresses_match_table_s301_7() {
 }
 
 #[test]
-#[ignore = "disagrees with Appendix S Table S301.6: SL at the node 30 elbow stations is 52.7/69.1/73.3 MPa and our chorded elbow reports 56.4 MPa (23% below the governing station) because our station is the bend tangent, not the ASME '30 far' node"]
-fn appendix_s_example_1_disagreement_at_the_node_30_elbow() {
-    // Documented disagreement, kept as an explicit test so that a later
-    // solver change cannot silently move it: Table S301.6 publishes SL at the
-    // node 30 elbow stations as 52.7 / 69.1 / 73.3 MPa (governing 73.3), and
-    // the same 8-chord elbow at node 40 as 42.0 / 42.1 / 46.0 MPa, while our
-    // edge 30-40 reports 56.4 MPa at its node 30 tangent (60.5 MPa before S_a
-    // took the member force and the pressure force with their signs, §320.2).
-    let res = solve_stress(&example_1_network(), &example_1_options()).expect("Example 1 solve");
+fn appendix_s_example_1_elbow_stations_match_table_s301_6() {
+    // Table S301.6 publishes S_L at three stations of each elbow: 52.7 / 69.1 /
+    // 73.3 MPa at node 30 and 42.0 / 42.1 / 46.0 MPa at node 40. Each elbow is
+    // isolated on an edge of its own, whose governing value is the elbow's
+    // governing station: "30 far" and "40 far".
+    let net = example_1_network_with_elbow_edges();
+    let res = solve_stress(&net, &example_1_options()).expect("Example 1 solve");
+    let base = solve_stress(&example_1_network(), &example_1_options()).expect("Example 1 solve");
+    for node in [10, 20, 50] {
+        let (a, b) = (reaction(&res, node).sus_force_kn, reaction(&base, node).sus_force_kn);
+        for k in 0..3 {
+            assert!(
+                (a[k] - b[k]).abs() <= 1e-6 * b[k].abs().max(1.0),
+                "the free nodes 25 and 35 must not change the solution: node {node} {a:?} vs {b:?}"
+            );
+        }
+    }
     check_published(
-        "S301.6 SL at the node 30 elbow (governing station), MPa",
-        edge(&res, 3).sl_mpa,
+        "S301.6 SL at the node 30 elbow (30 far governs), MPa",
+        edge(&res, 2).sl_mpa,
         73.3,
+        0.03,
+    );
+    check_published(
+        "S301.6 SL at the node 40 elbow (40 far governs), MPa",
+        edge(&res, 3).sl_mpa,
+        46.0,
         0.03,
     );
 }
@@ -773,7 +809,7 @@ fn appendix_s_example_2_sustained_condition_3_fails_sh() {
         "S302.6.3 SL across the node 40 elbow, MPa",
         edge(&res, 4).sl_mpa,
         124.0,
-        0.08,
+        0.03,
     );
     check_published(
         "S302.6.3 SL at node 50 Y+, MPa",
