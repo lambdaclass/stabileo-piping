@@ -521,6 +521,24 @@ pub fn flanged_end_correction(h: f64, flanged_ends: u8) -> f64 {
     h.powf(exp).min(1.0)
 }
 
+/// ASME B31J-2017 Table 1-1 Note (4): the divisors of k and of i for pressure,
+/// `1 + 6 (P/E)(R/T)^(7/3)(R1/R)^(1/3)` and `1 + 3.25 (P/E)(R/T)^(5/2)(R1/R)^(2/3)`, with R the
+/// mean radius of the matching pipe and R1 the bend (or effective miter) radius. No pressure,
+/// or an invalid one, gives `(1, 1)`.
+fn pressure_divisors(r_m: f64, wall_m: f64, r1_m: f64, pressure_kpa: f64, e_mpa: f64) -> (f64, f64) {
+    let pe = if pressure_kpa > 0.0 && e_mpa > 0.0 && pressure_kpa.is_finite() && e_mpa.is_finite() {
+        (pressure_kpa / 1000.0) / e_mpa
+    } else {
+        0.0
+    };
+    let rt = r_m / wall_m;
+    let rr = r1_m / r_m;
+    (
+        1.0 + 6.0 * pe * rt.powf(7.0 / 3.0) * rr.powf(1.0 / 3.0),
+        1.0 + 3.25 * pe * rt.powf(2.5) * rr.powf(2.0 / 3.0),
+    )
+}
+
 /// ASME B31J-2017 Table 1-1 item 1.1 smooth bend / B16.9 elbow factors with Note (2)
 /// flanged-end correction (`flanged_ends` = 0, 1, or 2) and Note (4) pressure stiffening.
 ///
@@ -551,15 +569,7 @@ pub fn bend_factors(
     if !(h > 0.0 && h.is_finite()) {
         return None;
     }
-    let pe = if pressure_kpa > 0.0 && e_mpa > 0.0 && pressure_kpa.is_finite() && e_mpa.is_finite() {
-        (pressure_kpa / 1000.0) / e_mpa
-    } else {
-        0.0
-    };
-    let rt = r_m / wall_m;
-    let rr = bend_radius_m / r_m;
-    let k_div = 1.0 + 6.0 * pe * rt.powf(7.0 / 3.0) * rr.powf(1.0 / 3.0);
-    let i_div = 1.0 + 3.25 * pe * rt.powf(2.5) * rr.powf(2.0 / 3.0);
+    let (k_div, i_div) = pressure_divisors(r_m, wall_m, bend_radius_m, pressure_kpa, e_mpa);
 
     let c = flanged_end_correction(h, flanged_ends);
     let h_2_3 = h.powf(2.0 / 3.0);
@@ -620,12 +630,17 @@ pub struct MiterBendFactors {
 /// - `flanged_ends`: number of rigid/flanged ends (0, 1, or 2) for the Figure 1-5 correction,
 ///   which Note (2) and General Note (a) give for closely spaced miters (sketch 1.2) only; a
 ///   widely spaced or single miter (sketch 1.3) ignores it
+/// - `pressure_kpa`, `e_mpa`: design gage pressure and ambient modulus for the Note (4)
+///   pressure division of k and i, which the table cites for both miter items, with R1 the
+///   effective radius; pass `0.0` for no pressure correction
 pub fn miter_bend_factors(
     od_m: f64,
     wall_m: f64,
     half_angle_deg: f64,
     spacing_m: Option<f64>,
     flanged_ends: u8,
+    pressure_kpa: f64,
+    e_mpa: f64,
 ) -> Option<MiterBendFactors> {
     let r2 = 0.5 * (od_m - wall_m);
     if !(r2 > 0.0
@@ -660,8 +675,9 @@ pub fn miter_bend_factors(
         MiterSpacingKind::CloselySpaced => flanged_end_correction(h, flanged_ends),
         MiterSpacingKind::WidelySpaced => 1.0,
     };
-    let k = ((1.52 * c) / h.powf(5.0 / 6.0)).max(1.0);
-    let i_bend = ((0.9 * c) / h.powf(2.0 / 3.0)).max(1.0);
+    let (k_div, i_div) = pressure_divisors(r2, wall_m, effective_radius_m, pressure_kpa, e_mpa);
+    let k = ((1.52 * c) / h.powf(5.0 / 6.0) / k_div).max(1.0);
+    let i_bend = ((0.9 * c) / h.powf(2.0 / 3.0) / i_div).max(1.0);
     let i_sustained = (0.75 * i_bend).max(1.0);
 
     Some(MiterBendFactors {
@@ -1835,7 +1851,7 @@ mod tests {
     #[test]
     fn miter_bends_closely_and_widely_spaced() {
         // DN600 Sch STD (r2 = 0.300035 m), 15 deg half-angle (30 deg per cut, 3-cut 90 deg miter)
-        let close = miter_bend_factors(0.6096, 0.00953, 15.0, Some(0.25), 0).unwrap();
+        let close = miter_bend_factors(0.6096, 0.00953, 15.0, Some(0.25), 0, 0.0, 0.0).unwrap();
         assert_eq!(close.spacing_kind, MiterSpacingKind::CloselySpaced);
         let r2 = 0.5 * (0.6096 - 0.00953);
         let cot15 = 1.0 / 15.0_f64.to_radians().tan();
@@ -1844,7 +1860,7 @@ mod tests {
         assert_close(close.k, 1.52 / expected_h.powf(5.0 / 6.0), 1e-6);
         assert_close(close.i_in, 0.9 / expected_h.powf(2.0 / 3.0), 1e-6);
 
-        let wide = miter_bend_factors(0.6096, 0.00953, 22.5, None, 0).unwrap();
+        let wide = miter_bend_factors(0.6096, 0.00953, 22.5, None, 0, 0.0, 0.0).unwrap();
         assert_eq!(wide.spacing_kind, MiterSpacingKind::WidelySpaced);
         let cot225 = 1.0 / 22.5_f64.to_radians().tan();
         let h_wide = 0.00953 * (0.5 * r2 * (1.0 + cot225)) / (r2 * r2);
@@ -1853,10 +1869,10 @@ mod tests {
 
         // Note (2) and the factor c of General Note (a) cover sketches 1.1 and 1.2 only:
         // a flanged end reduces a closely spaced miter, never a widely spaced one (1.3).
-        let close_flanged = miter_bend_factors(0.6096, 0.00953, 15.0, Some(0.25), 2).unwrap();
+        let close_flanged = miter_bend_factors(0.6096, 0.00953, 15.0, Some(0.25), 2, 0.0, 0.0).unwrap();
         assert!(close_flanged.k < close.k);
         assert!(close_flanged.i_in < close.i_in);
-        let wide_flanged = miter_bend_factors(0.6096, 0.00953, 22.5, None, 2).unwrap();
+        let wide_flanged = miter_bend_factors(0.6096, 0.00953, 22.5, None, 2, 0.0, 0.0).unwrap();
         assert_eq!(wide_flanged, wide);
     }
 

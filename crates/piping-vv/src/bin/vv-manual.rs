@@ -142,6 +142,13 @@ const SUITES: &[Suite] = &[
         referent: "ASME B31J-2017 Table 1-1 item 1.1 and Note (2), Figure 1-5: c = h^(1/6) (one end) and h^(1/3) (both ends) on k, i_i and i_o, evaluated independently of the compiler.",
     },
     Suite {
+        id: "miter_bends",
+        package: "piping-stress",
+        class: Class::CodeFormula,
+        title: "Miter bends: B31J factors and B31.3 pressure design",
+        referent: "ASME B31J-2017 Table 1-1 items 1.2 and 1.3 with Notes (4) and (5), and ASME B31.3-2022 §304.2.3 eqs. (4a), (4b), (4c) and (5), evaluated by hand in the test.",
+    },
+    Suite {
         id: "cirsoc",
         package: "piping-stress",
         class: Class::CodeFormula,

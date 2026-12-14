@@ -81,6 +81,13 @@ const WALL_BEND: CodeRef = CodeRef {
     citation: "ASME B31.3-2022 §304.2.1 Pipe Bends: minimum required thickness after bending by eqs. (2) and (3c), I at the intrados by eq. (3d).",
     verified: true,
 };
+const WALL_MITER: CodeRef = CodeRef {
+    equation: "eqs. (4a), (4b), (4c), (5)",
+    formula: "P_m = SEW(T − c)/r2 · (T − c)/[(T − c) + 0.643 tan θ √(r2(T − c))] (4a); · (R1 − r2)/(R1 − 0.5r2) (4b); 1.25 for 0.643 (4c). Multiple miters: lesser of (4a), (4b), θ ≤ 22.5°; single: (4a), or (4c) for θ > 22.5°. R1 ≥ A/tan θ + D/2 (5); P ≤ P_m",
+    clause: "§304.2.3",
+    citation: "ASME B31.3-2022 §304.2.3 Miter Bends: maximum allowable internal pressure of multiple miter bends as the lesser of eqs. (4a) and (4b), not applicable when θ exceeds 22.5 deg; of single miter bends by eq. (4a) for θ not greater than 22.5 deg and eq. (4c) otherwise; R1 not less than eq. (5).",
+    verified: true,
+};
 const WALL_OUT_OF_RANGE: CodeRef = CodeRef {
     equation: "—",
     formula: "t ≥ D/6 or P/(SE) > 0.385: eqs. (3a)/(3c) do not apply; not evaluated",
@@ -186,6 +193,17 @@ pub fn sif_source_text(source: &SifSource) -> String {
         SifSource::Bend { flanged_ends } => format!(
             "B31J T1-1 item 1.1 (bend/elbow) × c, Note (2), {flanged_ends} flanged end{}",
             if flanged_ends == 1 { "" } else { "s" }
+        ),
+        SifSource::Miter { joints, closely_spaced, flanged_ends } => format!(
+            "B31J T1-1 item {} ({} miter bend, {joints} joint{}){}",
+            if closely_spaced { "1.2" } else { "1.3" },
+            if closely_spaced { "closely spaced" } else { "widely spaced" },
+            if joints == 1 { "" } else { "s" },
+            if flanged_ends > 0 {
+                format!(" × c, Note (2), {flanged_ends} flanged end{}", if flanged_ends == 1 { "" } else { "s" })
+            } else {
+                String::new()
+            }
         ),
         SifSource::Tee {
             node_id,
@@ -297,6 +315,21 @@ pub fn element_checks(
         // A line only under external pressure has no internal pressure design row.
         if es.pressure_design.is_some() || es.external_pressure.is_none() {
             rows.push(wall);
+        }
+        if let Some(m) = &es.miter_pressure {
+            let mut miter = row(CheckKind::WallThickness, WALL_MITER);
+            miter.unit = "kPa".into();
+            miter.load_case = format!(
+                "pressure design, miter bend ({} joint{}, θ = {:.1}°), governing condition",
+                m.joints,
+                if m.joints == 1 { "" } else { "s" },
+                m.cut_angle_deg
+            );
+            miter.computed = Some(m.pressure_kpa);
+            miter.allowable = m.pm_kpa;
+            miter.ratio = m.pm_kpa.filter(|&pm| pm > 0.0).map(|pm| m.pressure_kpa / pm);
+            miter.pass = m.pass;
+            rows.push(miter);
         }
 
         let sif = Some([es.sif_in_plane, es.sif_out_plane]);

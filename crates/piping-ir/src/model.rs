@@ -600,6 +600,11 @@ pub struct StressModelData {
     /// Pump geometry for the API 610 nozzle-load check, keyed by pump edge ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub pumps: BTreeMap<EdgeId, PumpGeometry>,
+    /// Miter bends, keyed by the edge that carries the bend's `bend_radius_m` (the one
+    /// entering the corner). The bend is then made of mitered straight pieces, not a smooth
+    /// bend: its `bend_radius_m` is the effective radius R1 of ASME B31.3 Figure 304.2.3.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub miter_bends: BTreeMap<EdgeId, MiterBend>,
     /// Wall allowance `c` (m) of the line: corrosion, erosion and mechanical allowances
     /// (ASME B31.3 §304.1.1). It applies to every edge whose section carries no value of its
     /// own, and takes the place of `StressOptions::corrosion_allowance_m`.
@@ -621,6 +626,15 @@ pub struct PumpGeometry {
     /// axis. Its sign does not change the check's verdict.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shaft_axis: Option<[f64; 3]>,
+}
+
+/// A miter bend made of `joints` miter joints (ASME B31.3 §304.2.3, Figure 304.2.3). The
+/// whole change in direction is shared equally among the joints, so each joint turns the
+/// pipe by α = 2θ, θ being the angle of the miter cut. One joint is a single miter bend.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MiterBend {
+    pub joints: u32,
 }
 
 /// A rigid connection between nodes `a` and `b` in the DOFs `dofs` holds, in global order

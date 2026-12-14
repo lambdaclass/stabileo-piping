@@ -238,6 +238,9 @@ pub enum SifSource {
     /// Pipe bend or welding elbow, ASME B31J-2017 Table 1-1 item 1.1, with the Note (2) factor
     /// c when `flanged_ends > 0`.
     Bend { flanged_ends: u8 },
+    /// Miter bend of `joints` joints, ASME B31J-2017 Table 1-1 item 1.2 (`closely_spaced`) or
+    /// 1.3, with the Note (2) factor c when `flanged_ends > 0` (item 1.2 only).
+    Miter { joints: u32, closely_spaced: bool, flanged_ends: u8 },
     /// Branch connection at `node_id`, ASME B31J-2017 Table 1-1 items 2.1–2.6: the run legs
     /// (`branch == false`) or the branch leg. `branch_type` is `None` when undeclared (evaluated
     /// as item 2.3 per Note (7)).
@@ -274,6 +277,10 @@ pub struct EdgeStressResult {
     /// condition (`None` when the input lies outside the thin-wall equations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_design: Option<flanges::PressureDesign>,
+    /// ASME B31.3 §304.2.3 pressure design of a miter bend on this edge, for the condition
+    /// with the smallest margin P_m / P.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miter_pressure: Option<flanges::MiterPressureDesign>,
     /// ASME B31.3 §304.1.3 / BPVC VIII-1 UG-28(c) check under negative gauge pressure, for
     /// the condition with the smallest margin.
     #[serde(default, skip_serializing_if = "Option::is_none")]

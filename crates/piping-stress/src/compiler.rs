@@ -20,7 +20,8 @@ use piping_ir::{
 
 use crate::tees::{
     note7_issues, Note7Issue,
-    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
+    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, miter_bend_factors, pipe_junctions,
+    MiterBendFactors, MiterSpacingKind,
     tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
 use crate::tees::EndSifSource;
@@ -97,6 +98,8 @@ pub(crate) struct CompiledEdgeMeta {
     pub displacement_scale: f64,
     /// Radius of a bend actually generated on this edge, if any.
     pub bend_radius_m: Option<f64>,
+    /// The bend on this edge is a miter bend (`bend_radius_m` is then its effective radius).
+    pub miter: Option<MiterMeta>,
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
@@ -106,6 +109,73 @@ pub(crate) struct CompiledEdgeMeta {
     /// import carries one per element), else the line's `StressModelData::corrosion_allowance_m`,
     /// else `StressOptions::corrosion_allowance_m`.
     pub corrosion_allowance_m: f64,
+}
+
+/// Geometry of a miter bend generated on an edge (ASME B31.3 Figure 304.2.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MiterMeta {
+    pub joints: u32,
+    /// Angle of the miter cut θ (rad); each joint turns the pipe by 2θ.
+    pub cut_angle_rad: f64,
+    /// Effective radius R1 (m): the modelled bend radius.
+    pub effective_radius_m: f64,
+}
+
+struct MiterAtCorner {
+    joints: u32,
+    cut_angle_rad: f64,
+    factors: MiterBendFactors,
+}
+
+/// Flexibility and stress intensification factors of a miter bend of `joints` joints turning
+/// the pipe by `deflection` (rad) with effective radius `radius` (m): ASME B31J-2017 Table 1-1
+/// item 1.2 when the centreline spacing s = 2·R1·tan θ is below r2·(1 + tan θ), item 1.3
+/// otherwise and for a single joint (Note (5)). Item 1.3 takes its own effective radius
+/// r2·(1 + cot θ)/2 for h; when the modelled radius differs from it, a warning says so.
+fn miter_at_corner(
+    joints: u32,
+    deflection: f64,
+    radius: f64,
+    re: &EdgeResolved<'_>,
+    corner_id: NodeId,
+    flanged_ends: u8,
+    warnings: &mut Vec<String>,
+) -> MiterAtCorner {
+    let theta = deflection / (2.0 * joints as f64);
+    let spacing = (joints > 1).then(|| 2.0 * radius * theta.tan());
+    let factors = miter_bend_factors(
+        re.dims.od_m,
+        re.dims.wall_m,
+        theta.to_degrees(),
+        spacing,
+        flanged_ends,
+        re.pressure_pa / 1000.0,
+        re.mat.e_ambient(),
+    )
+    .unwrap_or(MiterBendFactors {
+        spacing_kind: MiterSpacingKind::WidelySpaced,
+        effective_radius_m: radius,
+        h: f64::NAN,
+        k: 1.0,
+        i_in: 1.0,
+        i_out: 1.0,
+        i_t: 1.0,
+        i_sustained: 1.0,
+    });
+    if factors.spacing_kind == MiterSpacingKind::WidelySpaced
+        && (factors.effective_radius_m - radius).abs() > 0.01 * radius
+    {
+        warnings.push(format!(
+            "Miter bend at node {} (edge {}): {} joint(s), θ = {:.2}°, widely spaced (B31J-2017 Table 1-1 item 1.3); its factors use the effective radius r2·(1 + cot θ)/2 = {:.3} m, but the bend is modelled with radius {:.3} m.",
+            corner_id,
+            re.edge.id,
+            joints,
+            theta.to_degrees(),
+            factors.effective_radius_m,
+            radius
+        ));
+    }
+    MiterAtCorner { joints, cut_angle_rad: theta, factors }
 }
 
 /// Complete compiled structural problem for one operating condition.
@@ -484,6 +554,7 @@ pub(crate) fn compile_network(
     let mut accepted_bend_radii = vec![None; resolved_edges.len()];
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
     let mut edge_sif_source: Vec<SifSource> = vec![SifSource::StraightPipe; resolved_edges.len()];
+    let mut edge_miters: Vec<Option<MiterMeta>> = vec![None; resolved_edges.len()];
 
     for (&corner_id, connected) in &node_edges {
         // Check whether any incoming pipe at this corner requests a bend radius.
@@ -662,18 +733,49 @@ pub(crate) fn compile_network(
             .map(|&n| (n.min(2), "declared in flanged_bend_ends"))
             .or(re_in.bend_flanged_ends.map(|n| (n.min(2), "declared by the imported bend record")));
         let flanged_ends = declared.map_or(rigid_ends.len() as u8, |(n, _)| n);
-        let (k_flex, i_in, i_out) = bend_factors(
-            re_in.dims.od_m,
-            re_in.dims.wall_m,
-            radius,
-            re_in.pressure_pa / 1000.0,
-            re_in.mat.e_ambient(),
-            flanged_ends,
-        )
-        .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
-        let k_flex = opts.bend_flexibility(k_flex, Some(deflection));
+        let miter = match net.stress_data.miter_bends.get(&re_in.edge.id) {
+            None => None,
+            Some(m) if m.joints == 0 => {
+                return Err(format!(
+                    "Miter bend on edge {}: enter at least one miter joint",
+                    re_in.edge.id
+                ))
+            }
+            Some(m) => Some(miter_at_corner(
+                m.joints,
+                deflection,
+                radius,
+                re_in,
+                corner_id,
+                flanged_ends,
+                &mut warnings,
+            )),
+        };
+        let (k_flex, i_in, i_out) = match &miter {
+            Some(m) => (m.factors.k, m.factors.i_in, m.factors.i_out),
+            None => {
+                let (k_flex, i_in, i_out) = bend_factors(
+                    re_in.dims.od_m,
+                    re_in.dims.wall_m,
+                    radius,
+                    re_in.pressure_pa / 1000.0,
+                    re_in.mat.e_ambient(),
+                    flanged_ends,
+                )
+                .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
+                (opts.bend_flexibility(k_flex, Some(deflection)), i_in, i_out)
+            }
+        };
         let k_flex = entered_bend_k(re_in, k_flex, corner_id, &mut warnings);
-        if flanged_ends > 0 {
+        let c_applied = miter
+            .as_ref()
+            .is_none_or(|m| m.factors.spacing_kind == MiterSpacingKind::CloselySpaced);
+        if flanged_ends > 0 && !c_applied {
+            warnings.push(format!(
+                "Miter bend at node {} (edge {}): {} flanged end(s) found, but B31J-2017 Table 1-1 cites Note (2) for closely spaced miters only (item 1.2); the widely spaced factors (item 1.3) take no factor c.",
+                corner_id, re_in.edge.id, flanged_ends
+            ));
+        } else if flanged_ends > 0 {
             let source = match declared {
                 Some((_, how)) => how.to_string(),
                 None => rigid_ends
@@ -688,8 +790,20 @@ pub(crate) fn compile_network(
             ));
         }
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
-        edge_sif_source[in_idx] = SifSource::Bend { flanged_ends };
+        edge_sif_source[in_idx] = match &miter {
+            Some(m) => SifSource::Miter {
+                joints: m.joints,
+                closely_spaced: m.factors.spacing_kind == MiterSpacingKind::CloselySpaced,
+                flanged_ends: if c_applied { flanged_ends } else { 0 },
+            },
+            None => SifSource::Bend { flanged_ends },
+        };
         accepted_bend_radii[in_idx] = Some(radius);
+        edge_miters[in_idx] = miter.map(|m| MiterMeta {
+            joints: m.joints,
+            cut_angle_rad: m.cut_angle_rad,
+            effective_radius_m: radius,
+        });
 
         accepted_bends.push(AcceptedBend {
             incoming_edge_idx: in_idx,
@@ -1774,6 +1888,7 @@ pub(crate) fn compile_network(
                     1.0
                 },
                 bend_radius_m: accepted_bend_radii[idx],
+                miter: edge_miters[idx],
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,

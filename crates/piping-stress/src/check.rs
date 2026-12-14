@@ -22,9 +22,11 @@ use crate::b31j::{
     cycle_factor_f, max_stress_range_factor,
 };
 use crate::external_pressure::{self, ExternalPressureCheck, ExternalPressureInput};
-use crate::flanges::{pressure_design, PressureDesign, PressureDesignInput};
+use crate::flanges::{
+    miter_pressure_design, pressure_design, MiterPressureDesign, MiterPressureInput, PressureDesign, PressureDesignInput,
+};
 use crate::compiler::{
-    compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
+    compile_network, CompiledEdgeMeta, CompiledElementMeta, CompiledModel, MiterMeta, RIGID_STIFFNESS_FACTOR,
 };
 use crate::{
     BendPoint, ConditionDisplacements, ConditionRangeStresses, ConditionReactions,
@@ -326,6 +328,32 @@ fn thinner_margin(a: Option<PressureDesign>, b: Option<PressureDesign>) -> Optio
     }
 }
 
+fn lower_miter_margin(a: Option<MiterPressureDesign>, b: Option<MiterPressureDesign>) -> Option<MiterPressureDesign> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.margin() < x.margin() { y } else { x }),
+        (x, y) => x.or(y),
+    }
+}
+
+/// Limits of ASME B31.3 §306.3 on the change in direction α = 2θ at one miter joint, which
+/// depend on the fluid service the model does not record: over 45° the bend is for Category D
+/// Fluid Service only (§306.3.2), over 22.5° it may not be used under severe cyclic
+/// conditions (§306.3.3).
+fn miter_checks(edge_meta: &CompiledEdgeMeta, m: MiterMeta, warnings: &mut Vec<String>) {
+    let alpha = 2.0 * m.cut_angle_rad.to_degrees();
+    if alpha > 45.0 {
+        warnings.push(format!(
+            "Edge {}: miter joints turn the pipe by α = {alpha:.1}° each, over 45°: ASME B31.3 §306.3.2 limits such a miter bend to Category D Fluid Service.",
+            edge_meta.edge_id
+        ));
+    } else if alpha > 22.5 {
+        warnings.push(format!(
+            "Edge {}: miter joints turn the pipe by α = {alpha:.1}° each, over 22.5°: ASME B31.3 §306.3.3 does not allow such a miter bend under severe cyclic conditions.",
+            edge_meta.edge_id
+        ));
+    }
+}
+
 fn lower_external_margin(
     a: Option<ExternalPressureCheck>,
     b: Option<ExternalPressureCheck>,
@@ -608,14 +636,17 @@ fn evaluate_compiled_results(
         };
 
         let sec = edge_section(net, opts, edge_meta)?;
+        let w_weld = weld_factor(mat, edge_meta.temperature_c, opts, &edge_meta.material_key, &mut warnings);
+        // A miter bend is straight pipe between its joints: §304.1.2 for the pipe, §304.2.3
+        // for the bend; eq. (3c) of §304.2.1 is for curved pipe only.
         let design = pressure_design(&PressureDesignInput {
             od_m: edge_meta.dims.od_m,
             wall_m: edge_meta.dims.wall_m,
-            bend_radius_m: edge_meta.bend_radius_m,
+            bend_radius_m: edge_meta.bend_radius_m.filter(|_| edge_meta.miter.is_none()),
             pressure_kpa: edge_meta.pressure_pa / 1000.0,
             s_mpa: sh,
             e_quality: opts.quality_factor_e,
-            w_weld: weld_factor(mat, edge_meta.temperature_c, opts, &edge_meta.material_key, &mut warnings),
+            w_weld,
             y_coeff: match (opts.y_coeff, mat.grade) {
                 (-1.0, MaterialGrade::Custom) => 0.4,
                 (-1.0, _) => mat.y_coeff(edge_meta.temperature_c),
@@ -638,6 +669,25 @@ fn evaluate_compiled_results(
         } else {
             None
         };
+        let miter_pressure = edge_meta.miter.and_then(|m| {
+            miter_checks(edge_meta, m, &mut warnings);
+            if edge_meta.pressure_pa < 0.0 {
+                return None;
+            }
+            miter_pressure_design(&MiterPressureInput {
+                od_m: edge_meta.dims.od_m,
+                wall_m: edge_meta.dims.wall_m,
+                joints: m.joints,
+                cut_angle_rad: m.cut_angle_rad,
+                effective_radius_m: m.effective_radius_m,
+                pressure_kpa: edge_meta.pressure_pa / 1000.0,
+                s_mpa: sh,
+                e_quality: opts.quality_factor_e,
+                w_weld,
+                allowance_m: edge_meta.corrosion_allowance_m,
+                mill_tolerance: opts.mill_tolerance,
+            })
+        });
         let pressure_pass = if edge_meta.pressure_pa < 0.0 {
             external_pressure.map(|x| x.pass)
         } else {
@@ -648,7 +698,26 @@ fn evaluate_compiled_results(
                     edge_meta.edge_id
                 ));
             }
-            pass
+            match (edge_meta.miter, miter_pressure) {
+                (Some(m), None) if m.cut_angle_rad.to_degrees() * 2.0 > 3.0 => {
+                    warnings.push(format!(
+                        "Edge {}: miter bend outside the pressure design equations of §304.2.3; its pressure design is not verified.",
+                        edge_meta.edge_id
+                    ));
+                    None
+                }
+                (_, Some(mp)) => match mp.pass {
+                    None => {
+                        warnings.push(format!(
+                            "Edge {}: miter bend of {} joints with θ = {:.1}° above 22.5°: eqs. (4a) and (4b) of §304.2.3 do not apply, so its pressure design is not verified.",
+                            edge_meta.edge_id, mp.joints, mp.cut_angle_deg
+                        ));
+                        None
+                    }
+                    Some(ok) => pass.map(|p| p && ok),
+                },
+                _ => pass,
+            }
         };
         let pressure_thickness_ok = pressure_pass == Some(true);
 
@@ -830,6 +899,7 @@ fn evaluate_compiled_results(
             sif_out_plane: edge_meta.sif_out_plane,
             sif_source: edge_meta.sif_source,
             pressure_design: design.filter(|d| d.pass.is_some()),
+            miter_pressure,
             external_pressure,
             governing_ratio,
             temperature_within_limits,
@@ -1845,6 +1915,7 @@ pub(crate) fn envelope_conditions(
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
             edge.pressure_design = thinner_margin(edge.pressure_design, e.pressure_design);
+            edge.miter_pressure = lower_miter_margin(edge.miter_pressure, e.miter_pressure);
             edge.external_pressure = lower_external_margin(edge.external_pressure, e.external_pressure);
             edge.temperature_within_limits &= e.temperature_within_limits;
             edge.flexibility_factor_k = edge.flexibility_factor_k.max(e.flexibility_factor_k);
@@ -2076,6 +2147,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     ea.sif_source
                 },
                 pressure_design: thinner_margin(ea.pressure_design, eb.pressure_design),
+                miter_pressure: lower_miter_margin(ea.miter_pressure, eb.miter_pressure),
                 external_pressure: lower_external_margin(ea.external_pressure, eb.external_pressure),
                 governing_ratio: sl_ratio.max(se_ratio),
                 temperature_within_limits: ea.temperature_within_limits
