@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `13f2ac4cdd5a9264115e2ac3054d795465cada13` |
+| Source revision | `c7dd852bebd195ac34bcfa50a328bb49412a8335` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -69,6 +69,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [miter_bends](#miter-bends) | code formula | 6 / 6 | 0 | 10 | 10 |
 | [eq16_screen](#eq16-screen) | code formula | 5 / 5 | 0 | 6 | 6 |
+| [occasional_elevated_temperature](#occasional-elevated-temperature) | code formula | 4 / 4 | 0 | 5 | 5 |
 | [cirsoc](#cirsoc) | code formula | 8 / 8 | 0 | 95 | 95 |
 | [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 4 / 4 | 0 | 5 | 5 |
 | [appendix_s](#appendix-s) | published example | 16 / 16 | 0 | 67 | 67 |
@@ -78,9 +79,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **156 / 156** | **3** | **1233** | **1221** |
+| **Total** | | **160 / 160** | **3** | **1238** | **1226** |
 
-All 156 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 160 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -1087,9 +1088,57 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="occasional-elevated-temperature"></a>
+
+#### 5.11 Occasional allowable in Elevated Temperature Fluid Service (`occasional_elevated_temperature`)
+
+- **Source:** `crates/piping-stress/tests/occasional_elevated_temperature.rs`
+- **Referent:** ASME B31.3-2022 §302.3.6(a)(2)(-a), (-b): the lower of SRF·0.9·S_y(T) (SRF 1.0 austenitic, 0.8 others) and 4·S_h, at or above T_cr of Table 302.3.5 General Note (b) from BPVC II-D (2015) Table 1A Notes T1–T9; evaluated by hand in the test.
+- **Reproduce:** `cargo test --release -p piping-stress --test occasional_elevated_temperature -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `carbon_steel_above_t_cr_takes_the_lower_of_0_72_sy_and_4_sh` | A106 B: Table 1A Note T1, time-dependent from 370 °C, so T_cr = 345 °C. | pass |
+| `below_t_cr_the_allowable_stays_k_sh` | — | pass |
+| `austenitic_stainless_takes_a_strength_reduction_factor_of_one` | TP304L: Notes T4/T5, the higher onset 510 °C, so T_cr = 485 °C; austenitic, SRF = 1.0. | pass |
+| `without_a_yield_strength_the_alternative_is_not_used` | TP304: Notes T7/T8, T_cr = 570 °C, above the last Table Y-1 column (525 °C, 2015 edition): no S_y, so the alternative cannot be evaluated and k·S_h stays, with a warning. | pass |
+
+<details><summary><code>carbon_steel_above_t_cr_takes_the_lower_of_0_72_sy_and_4_sh</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| A106 B occasional allowable at 400 °C, §302.3.6(a)(2) (MPa) | 120.240 | 120.240 | 0 | 0 | rel 1e-9 | yes |
+| A106 B occasional allowable at 400 °C, 1.33·S_h (MPa) | 126.483 | 126.483 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>below_t_cr_the_allowable_stays_k_sh</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| A106 B occasional allowable at 300 °C, below T_cr (MPa) | 166.693 | 166.693 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>austenitic_stainless_takes_a_strength_reduction_factor_of_one</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| A312 TP304L occasional allowable at 500 °C, §302.3.6(a)(2) (MPa) | 85.6800 | 85.6800 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>without_a_yield_strength_the_alternative_is_not_used</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| A312 TP304 occasional allowable at 600 °C, no S_y (MPa) | 84.8540 | 84.8540 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
 <a id="cirsoc"></a>
 
-#### 5.11 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
+#### 5.12 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
 
 - **Source:** `crates/piping-stress/tests/cirsoc.rs`
 - **Referent:** INPRES-CIRSOC 103-2018 Parte I (Tables, Chapter 10 item 13 ductile piping a_p = 2.5, R_p = 6.0, spectrum branches) and CIRSOC 102-2025 (velocity pressure, Annex I drag), evaluated by hand in the test; ASCE 7 regression.
@@ -1247,7 +1296,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="external-pressure"></a>
 
-#### 5.12 External pressure, UG-28(c) (`external_pressure`)
+#### 5.13 External pressure, UG-28(c) (`external_pressure`)
 
 - **Source:** `crates/piping-stress/tests/external_pressure.rs`
 - **Referent:** ASME PTB-4-2013 Example E4.4.1 (VIII-1 solution): cylinder under external pressure by UG-28(c) with Section II Part D Figure G and chart CS-2; values read off the charts by the example.
@@ -1272,7 +1321,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="appendix-s"></a>
 
-#### 5.13 ASME B31.3 Appendix S worked examples (`appendix_s`)
+#### 5.14 ASME B31.3 Appendix S worked examples (`appendix_s`)
 
 - **Source:** `crates/piping-stress/tests/appendix_s.rs`
 - **Referent:** ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).
@@ -1443,7 +1492,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="flange-design"></a>
 
-#### 5.14 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
+#### 5.15 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
 
 - **Source:** `crates/piping-stress/tests/flange_design.rs`
 - **Referent:** ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).
@@ -1521,7 +1570,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="multiphase-reference"></a>
 
-#### 5.15 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
+#### 5.16 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/multiphase_reference.rs`
 - **Referent:** Brill & Mukherjee, Multiphase Flow in Wells, Example 4.7 (vertical pressure gradient), single-phase limits against Darcy–Weisbach, flow-map boundaries and mass conservation along a path.
@@ -1622,7 +1671,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="caesar-tutorial-a"></a>
 
-#### 5.16 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
+#### 5.17 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
 
 - **Source:** `crates/piping-stress/tests/caesar_tutorial_a.rs`
 - **Referent:** CAESAR II output listings of Tutorial A (Hexagon, Applications Guide 15.1): hanger table, CASE 3 (OPE) and CASE 4 (SUS) displacements, restraint summary, CASE 4 (SUS) stresses, CASE 5 (EXP) stress summary. The model is rebuilt from the published input; the module documentation of the test lists every modelling difference.
@@ -1944,7 +1993,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="nrc-benchmarks"></a>
 
-#### 5.17 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
+#### 5.18 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
 
 - **Source:** `crates/piping-stress/tests/nrc_benchmarks.rs`
 - **Referent:** Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.
@@ -2147,7 +2196,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-reference"></a>
 
-#### 5.18 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.19 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -2254,7 +2303,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.19 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.20 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2288,7 +2337,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-benchmarks"></a>
 
-#### 5.20 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.21 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2488,7 +2537,7 @@ Conservative simplifications:
 - Eq. (23c) takes I_t = 1.00 in the absence of more applicable data; the checks use max(0.75·i_t, 1). Footnote 9 cites B31J Table 1-1 General Note (d) as such data. In B31J-2017 that note lets the directional sustained factor be taken as the component SIF for sketches 1.1, 1.3, 2.1 and 2.2, and for closely spaced miters (1.2) as the smaller of 0.75·i and √i (times t/T when t/T > 1), never below 1. With `bend_sustained_index_is_sif` every miter takes I = i, which for item 1.2 is above the General Note (d) value. The note is optional ("can be taken", and footnote 9 says "may"); the checks keep the B31.3 defaults for I_i and I_o, and max(0.75·i_t, 1) is never below the B31.3 I_t = 1.00. Taking I = i under General Note (d) would raise the sustained stresses of bends and tees.
 - Eq. (23d): S_a is taken from |N| + P·A_f instead of |N + P·A_f|. For a line with an expansion joint that does not carry the pressure thrust, F_a is the designer's (§320.2); the checks always add P·A_f.
 - Minimum temperatures: Note (2) of Table 323.2.2A (X/L grades of API 5L PSL 1 normalized or quenched and tempered may use curve B) and the reduction of Figure 323.2.2B for low stress ratios are not applied. Walls over 76.2 mm keep the 76.2 mm value.
-- §302.3.6(a)(2), the alternative occasional allowable for Elevated Temperature Fluid Service, is not offered.
+- §302.3.6(a)(2), the alternative occasional allowable for Elevated Temperature Fluid Service, is opt-in (`StressOptions::occasional_elevated_temperature_service`): the user states that the line is in that service and that its occasional loads last no more than 10 h over its life, since (-c), the Appendix V creep usage limit for longer loads, is not evaluated. It applies edge by edge at or above T_cr, taken from the BPVC II-D (2015) Table 1A time-dependent notes, the highest onset where a grade has several lines; TP316L, API 5L and `Custom` grades have no T_cr and keep k·S_h. It needs S_y(T) from Table Y-1, which in the 2015 edition stops at 525 °C, so TP304, TP316, TP321, TP347 and P91 (T_cr 540–595 °C) never get it, with a warning. The SRF is the Code's default (1.0 austenitic, 0.8 otherwise); no material-specific data are used.
 - B31J-2017 optional reductions are not applied: bend Note (3) (k = 1.3/h for 90° bends of matching wall), Note (6) (k and i ÷ 1.26 for sketches 2.1 and 2.5 with r_x ≥ d_o/8 and T_c ≥ 1.5T), Note (8) (× 0.7 and the effective t′, d′ of Figure 1-3), Note (10) (size-on-size i_ob × 0.75 at D/T < 40, r/r_p = 0.85 when r_p is unknown; the code takes r/r_p = 1), and the lateral-branch allowance after Note (7).
 
 #### Argentine occasional loads for piping
@@ -2567,7 +2616,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 13f2ac4cdd5a9264115e2ac3054d795465cada13
+git checkout c7dd852bebd195ac34bcfa50a328bb49412a8335
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
