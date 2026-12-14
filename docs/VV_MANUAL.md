@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `8c25794a7190caff940b809b965174ea0b8a399f` |
+| Source revision | `f4f2e8919f0fd0569ddaf5533a75fb851005ada7` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -68,6 +68,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [sustained_support_conditions](#sustained-support-conditions) | code formula | 13 / 13 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [miter_bends](#miter-bends) | code formula | 6 / 6 | 0 | 10 | 10 |
+| [occasional_displacements](#occasional-displacements) | consistency | 2 / 2 | 0 | 1 | 1 |
 | [snubbers](#snubbers) | analytical | 5 / 5 | 0 | 3 | 3 |
 | [eq16_screen](#eq16-screen) | code formula | 5 / 5 | 0 | 6 | 6 |
 | [occasional_elevated_temperature](#occasional-elevated-temperature) | code formula | 4 / 4 | 0 | 5 | 5 |
@@ -80,9 +81,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **166 / 166** | **3** | **1241** | **1229** |
+| **Total** | | **168 / 168** | **3** | **1242** | **1230** |
 
-All 166 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 168 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -2336,9 +2337,30 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 ### Code verification: consistency tests (V&V 10 §4.1.1.4)
 
+<a id="occasional-displacements"></a>
+
+#### 5.21 Nodal displacements of the occasional cases (`occasional_displacements`)
+
+- **Source:** `crates/piping-stress/tests/occasional_displacements.rs`
+- **Referent:** Symmetry of the load: a 1 g lateral acceleration on a straight run between anchors is its weight turned by 90°, so the midspan sways by exactly its sag under weight.
+- **Reproduce:** `cargo test --release -p piping-stress --test occasional_displacements -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `a_one_g_lateral_load_moves_the_midspan_by_its_sag` | A 1 g lateral acceleration loads the straight run exactly as its weight does, turned by 90°: the midspan moves sideways by its sag under weight. The combined state adds the two. | pass |
+| `a_bend_corner_is_reported_at_its_three_points` | A bend corner is reported at its near, mid and far points, as the static results do. | pass |
+
+<details><summary><code>a_one_g_lateral_load_moves_the_midspan_by_its_sag</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| Lateral 1 g midspan displacement / sag under weight | 1.00000 | 1.00000 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
 <a id="api610-nozzle-loads"></a>
 
-#### 5.21 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.22 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2372,7 +2394,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-benchmarks"></a>
 
-#### 5.22 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.23 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2549,7 +2571,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - ASCE 7 (the ASCE 7 text has not been checked): at grade, 7-22 divides by R_μ = 1.3; oblique wind uses sin θ. `direction_xy` of the ASCE 7 seismic case is now taken as a direction only and normalized, as the CIRSOC seismic case already did; before, `[1, 1]` raised F_p by 41 %.
 - API 610 (12th ed., checked against the text): the Table 5 limits depend on the pump axes of Figures 21–25 (X along the shaft, Z vertical) and Annex F.1.2(c) on the pump centre C of F.3 (shaft centreline in the vertical plane through the pedestals). `stressData.pumps` (`centerM`, `shaftAxis`) gives them. Without them the check infers both, with a warning: for an end-suction, top-discharge layout (one nozzle pipe horizontal, the other vertical) the shaft along the horizontal nozzle and C on its centreline below the vertical nozzle, which is Annex F Example 1A's geometry; otherwise the horizontal flange-to-flange direction and the flange midpoint, which for most layouts is not the pump's. Not implemented: Annex F.2 (vertical in-line pumps supported by the piping, 41 MPa principal stress in Schedule 40 nozzles), §6.5's doubled side-nozzle allowables for vertical in-line pumps not anchored to the foundation, and vendor allowables for non-steel casings or nozzles above DN 400 (reported as outside Table 5).
 - `solveResponseSpectrum` returns displacements and base shear only. `solveResponseSpectrumOccasional` adds member end forces, support reactions and the B31.3 §302.3.6 check: each mode is solved statically under its inertia load Γ·S_a·M·φ (M the consistent mass of the modal solve) and every component is combined by CQC or SRSS, so the combined values are magnitudes without sign; combined reactions add the spectral magnitude in the sense of the sustained reaction. Still missing: a missing-mass (residual rigid) term, so the response of the modes not solved is dropped and the 90 % participation check of the modal summary must pass; one direction per run (the user combines directions); no SAM. The inertia load includes the consistent-mass coupling of restrained nodes, so the reaction matches M_eff·S_a. Regression test: `tests/response_spectrum.rs` (uniform cantilever, first-mode base shear and moment in closed form within 0.002 %).
-- Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional, hydrotest and pipeline-code results do not carry nodal displacements; the web viewer has a displacement table but no deformed-shape view.
+- Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional results carry them (`OccasionalStressResult::displacements`: sustained, occasional and combined; where the case was also solved with one-way supports free to lift, each point takes the solve with its largest combined translation, and a response spectrum gives magnitudes); hydrotest and pipeline-code results do not; the web viewer has a displacement table but no deformed-shape view.
 - ASME B31.3-2022 Appendix S, Example 3 (within the vendors' ±6% except one leg, kept here for the model inputs it needed): the anchor moments come out 177.7 against 180 kN·m, the 20/320 tees 220 against 224 MPa, the 30/40/330/340 tees 109.5–109.7 against 110 MPa, the branch runs 37.1 against 35.2 MPa (+5%); the branch side of the 330/340 tees reads 122.8 MPa per case (245.6 against 220 MPa for the reversal, +12%, conservative), against the single value the tables give each tee. Two model inputs that the text leaves open were chosen to match the published results: the meters (Table S303.3 "meter" components, 120–130 and 220–230) are rigid components with their 8 890 N weights, as Table S303.7.1 Note (1) points to; and the node 310 anchor leg is 1.52 m, the mirror of node 10's, not the 3.05 m of Table S303.3, because the published tables give both anchors the same 180 kN·m with Fx = 0, which a 3.05 m leg cannot produce (the anchors then carry a Z shear and differ by 22%). Figure S303.1 does not dimension that leg. Before the branch flexibility was placed on the run surface (B31J Figure 1-6), the anchor moments and the tee ranges were 7–9% under; with pipe meters and the 3.05 m leg, 19–32% under. Tests: `appendix_s_example_3_operating_case_1_ranges`, `appendix_s_example_3_operating_case_2_mirrors_case_1`, `appendix_s_example_3_node_310_anchor_moment_range` and `appendix_s_example_3_far_tee_and_branch_stress_ranges`, at 6%.
 - NRC benchmark NRG4 (BNL-NUREG-21241-R2 Problem 4, Spence's pipe work): the bending stress at node 6 comes out 3094 psi against EPIPE's published 2628 psi (+17.7%), while CAESAR II prints 2970 psi at the same node (ours is +4.2% from it) and the node-6 displacements match the published values within 0.5%. The 6-7-8 source stretch is ambiguous — Table 4-1 prints chords of 67.2/68.6 in against the 67.88 in of a clean R = 48 in bend, node 7 at (274, −49, 216) off the (276, −48, 216) tangent point, and Table 4-3 lists elements 6 and 7 as bends — so the two published programs themselves spread 12% at that node. Read as a source-ambiguity / modelling difference, not a solver defect. Regression test: `nrg4_bending_stress_node6` (ignored) in `crates/piping-stress/tests/nrc_benchmarks.rs`.
 
@@ -2639,7 +2661,7 @@ Differences that remain:
 - CAESAR II applies a weldolet's run SIF at a node with no branch pipe, taking d = D (model D: 2.333 at three such nodes). B31J gives no run SIF without the branch size; those nodes are reported and get 1.0.
 - An equal tee whose branch is the rounded metric OD of the run (168.3 against 168.275 mm) was a branch over its run and got no SIF; within ASME B36.10M's rounding of metric ODs (0.1 mm up to 16 in., 1 mm above) the branch is now the run size (model D, SIF 1.953 as in CAESAR II).
 - Model E's operating case with a 2.2 m imposed lift of two anchors and models E and F at the bilinear restraints: CAESAR II's swivels yield at Fy (one of model F's sits at its Fy of 1.535 kN·m in every case) and turn up to 73°, where ours are held with K1, so that case is not comparable (74% translation, forces several times CAESAR II's) and the moments at the swivels differ in every case.
-- Model F's weight-plus-pressure case at the 21 °C installation temperature does not converge in the support contact (180 iterations; a node moves 970 mm against CAESAR II's 0.8 mm), along horizontal runs carried by one-way rests with μ = 0.6 and no guides. It converges with the Bourdon elongation off or with the friction off, so it is the two together; 64 load increments instead of 16 still fail (240 iterations) with the same 1.08e4 kN normal-force violation. The likely cause is sliding rests whose transverse stiffness, min(μN/|w|, μk), becomes small enough that the runs between them are close to a mechanism. Its other operating cases agree within 5.6–6.5% of CAESAR II's largest displacement.
+- Model F's cold operating case (weight, pressure and 5 °C, 16 °C below installation) does not converge in the support contact (180 iterations; a node moves 970 mm against CAESAR II's 0.8 mm), along horizontal runs carried by one-way rests with μ = 0.6 and no guides. It converges with the Bourdon elongation off or with the friction off, so it is the two together; 64 load increments instead of 16 still fail (240 iterations) with the same 1.08e4 kN normal-force violation. The likely cause is sliding rests whose transverse stiffness, min(μN/|w|, μk), becomes small enough that the runs between them are close to a mechanism. Its other operating cases agree within 5.6–6.5% of CAESAR II's largest displacement.
 
 Fixed while building the comparison: the sustained case held the operating friction (sliding direction and stick reference) along with the support contact, carrying thermal friction loads into S_L and the sustained reactions; Appendix S, para. S302.6.3, says every sustained condition excludes thermal effects. S_a added |F| to the pressure thrust; §320.2 defines F_a as including the pressure force, so the two now add with their signs. A rest plus guide on a vertical pipe lost the rest, and a guide with direction cosines restrained both horizontal axes. An imported rigid element was the pipe's OD with a wall capped at the solid section, only 2–3 times as stiff as the pipe; CAESAR II's rigid keeps the bore and takes ten times the wall, which its printed rotations and moments across a rigid reproduce (rotation about Y within 0.00432°, J backed out at 1.188e8 against 1.1877e8 mm⁴). One-way translations of a general restraint (`+Y`, `+Z`) were held both ways; they are now contact gaps that lift off (`StressModelData::one_way_dofs`). Straight elements and leftover bend tangents shorter than 1% of the pipe OD are joined into their neighbours on import (`ciiShortElement`): at 0.2–1 mm they took the stiffness matrix to a scaled condition number of 1.3e14, and they add no flexibility. Threaded joints, double-welded slip-on and lap-joint flanges (SIF&TEES types 11–13) now carry their B31J Table 1-1 SIF (items 5.1, 4.7, 4.8: 2.3, 1.2, 1.6) on the pipe ends at their node (`StressModelData::joints`). On 2026-12-10: the Bourdon strain used the thin-wall form and acted in the operating state only; the XML restraint `TYPE`s 9 and 12 (guide and limit stop with placeholder cosines) and 31–33 (RX2–RZ2) were skipped, which left models E and F as mechanisms with their swivels grounded; XML `DISPLACEMENTS` were not read; and the harness let a case without `D` inherit the first nonzero displacement.
 
@@ -2652,7 +2674,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 8c25794a7190caff940b809b965174ea0b8a399f
+git checkout f4f2e8919f0fd0569ddaf5533a75fb851005ada7
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
