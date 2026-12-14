@@ -110,6 +110,13 @@ impl GapElement {
     }
 }
 
+/// Newton iterations per contact solve (and per load increment) in the stress checks for a
+/// model with `gaps` gaps: one per gap, at least 60. A line with many rests can take about
+/// one iteration per rest that starts sliding.
+pub(crate) fn contact_max_iter(gaps: usize) -> usize {
+    gaps.max(60)
+}
+
 fn axis(d: usize) -> [f64; 3] {
     let mut v = [0.0; 3];
     v[d.min(2)] = 1.0;
@@ -1043,7 +1050,8 @@ fn polish(
 
 /// Semi-smooth Newton on the condensed contact problem. A step is accepted when it lowers
 /// `‖R‖₂` (Armijo): the full step, else the middle of the next piece of the contact law along
-/// it, else a backtracked one; when none does, the full step is taken anyway (watchdog).
+/// it, else a backtracked one; when none does, the candidate with the least `‖R‖₂` is taken
+/// anyway (watchdog).
 /// `seed`, when given, is the status the first step is linearized in (the initial state), as
 /// the first pass of an active-set iteration would. Returns whether `‖R‖∞ ≤ tol` was reached
 /// and the number of iterations taken; when it was not, `u` is the best iterate seen.
@@ -1110,13 +1118,24 @@ fn newton(
             candidates.push(0.5 * (first + next));
         }
         candidates.extend((1..=12).map(|i| 0.5_f64.powi(i)));
-        let accepted = candidates.into_iter().find_map(|alpha| {
+        let mut least = full;
+        let mut accepted = None;
+        for alpha in candidates {
             let (p, trial) = at(alpha);
-            (p <= (1.0 - 1e-4 * alpha) * phi).then_some(trial)
-        });
-        // Nothing reduces ‖R‖: take the full Newton step anyway (a watchdog step) rather
-        // than stall next to a kink of the residual.
-        *u = accepted.unwrap_or(full.1);
+            if p <= (1.0 - 1e-4 * alpha) * phi {
+                accepted = Some(trial);
+                break;
+            }
+            if p < least.0 {
+                least = (p, trial);
+            }
+        }
+        // Nothing reduces ‖R‖ enough: take the candidate that raises it least (a watchdog
+        // step) rather than stall next to a kink of the residual. Not the full step: when the
+        // structure is close to a mechanism in the current status (runs on sliding rests), the
+        // Newton matrix is nearly singular and the full step can be metres long, after which
+        // the iteration cycles between far-off statuses.
+        *u = accepted.unwrap_or(least.1);
     }
     let (r, _, _) = sys.eval(gaps, u, lambda, offsets, held, false);
     if norm_inf(&r) <= tol {
@@ -2336,5 +2355,83 @@ mod tests {
             stepped += res.diagnostics.iter().any(|d| d.contains("load increments")) as usize;
         }
         assert!(stepped <= 8, "{stepped} cases needed load increments");
+    }
+
+    /// Long horizontal lines (40 to 120 spans) on friction rests with μ = 0.6 and no guides,
+    /// turning every few spans between two anchors, cooled by up to 40 °C or heated by up to 20 °C: most
+    /// rests slide, and the runs between them are close to a mechanism. (With a watchdog that
+    /// took the full Newton step, 9 of these 80 did not converge; with 60 iterations, 13.)
+    #[test]
+    fn long_lines_on_many_sliding_rests_converge() {
+        let mut rng = Lcg(2024);
+        let mut failed = Vec::new();
+        for case in 0..80 {
+            let m = 40 + (rng.next() * 80.0) as usize;
+            let dt = -40.0 + 60.0 * rng.next();
+            let mut nodes = serde_json::Map::new();
+            let mut elements = serde_json::Map::new();
+            let mut supports = serde_json::Map::new();
+            let mut loads = Vec::new();
+            let mut gaps = Vec::new();
+            let fixed = |id: usize, d: [f64; 3]| {
+                json!({ "nodeId": id, "rx": true, "ry": true, "rz": true, "rrx": true, "rry": true, "rrz": true, "dx": d[0], "dy": d[1], "dz": d[2] })
+            };
+            nodes.insert("1".into(), json!({ "id": 1, "x": 0.0, "y": 0.0, "z": 0.0 }));
+            supports.insert("1".into(), fixed(1, [0.0; 3]));
+            let (mut prev, mut x, mut y, mut along_x, mut left) = (1, 0.0, 0.0, true, 0);
+            for k in 0..m {
+                let id = 2 + k;
+                if left == 0 {
+                    along_x = !along_x;
+                    left = 3 + (rng.next() * 8.0) as usize;
+                }
+                left -= 1;
+                let step = 3.0 + 3.0 * rng.next();
+                let sign = if rng.next() < 0.8 { 1.0 } else { -1.0 };
+                if along_x { x += sign * step } else { y += sign * step }
+                nodes.insert(id.to_string(), json!({ "id": id, "x": x, "y": y, "z": 0.0 }));
+                elements.insert(id.to_string(), json!({ "id": id, "type": "frame", "nodeI": prev, "nodeJ": id, "materialId": 1, "sectionId": 1 }));
+                loads.push(json!({ "type": "thermal", "data": { "elementId": id, "dtUniform": dt, "dtGradientY": 0.0, "dtGradientZ": 0.0, "alpha": 1.2e-5 } }));
+                prev = id;
+                if k + 1 == m {
+                    break;
+                }
+                let ground = 1000 + id;
+                nodes.insert(ground.to_string(), json!({ "id": ground, "x": x, "y": y, "z": 0.0 }));
+                supports.insert(ground.to_string(), fixed(ground, [0.0; 3]));
+                loads.push(json!({ "type": "nodal", "data": { "nodeId": id, "fx": 0.0, "fy": 0.0, "fz": -(2.0 + 4.0 * rng.next()), "mx": 0.0, "my": 0.0, "mz": 0.0 } }));
+                gaps.push(friction_rest(gaps.len() + 1, ground, id, 0.6));
+            }
+            supports.insert(prev.to_string(), fixed(prev, [0.0; 3]));
+            let solver: SolverInput3D = serde_json::from_value(json!({
+                "nodes": nodes,
+                "materials": { "1": { "id": 1, "e": 200000.0, "nu": 0.3 } },
+                "sections": { "1": { "id": 1, "a": 5.4e-3, "iy": 1.17e-5, "iz": 1.17e-5, "j": 2.34e-5 } },
+                "elements": elements,
+                "supports": supports,
+                "loads": loads
+            }))
+            .expect("valid test model");
+            let initial_state = ContactState {
+                gaps: gaps.iter().map(|g| GapStateEntry { id: g.id, closed: true, ..Default::default() }).collect(),
+            };
+            let max_iter = contact_max_iter(gaps.len());
+            let res = solve_contact_3d(&ContactInput3D {
+                solver,
+                gap_elements: gaps,
+                max_iter: Some(max_iter),
+                tolerance: Some(1e-7),
+                max_flips: None,
+                initial_state: Some(initial_state),
+                freeze_state: false,
+                settle_gaps: Vec::new(),
+                certify: false,
+            })
+            .expect("contact solve");
+            if !res.converged {
+                failed.push((case, m));
+            }
+        }
+        assert!(failed.is_empty(), "not converged (case, spans): {failed:?}");
     }
 }

@@ -1968,7 +1968,7 @@ fn contact_solve(
     crate::support_contact::solve_contact_3d(&crate::support_contact::ContactInput3D {
         solver: input.clone(),
         gap_elements: compiled.gap_elements.clone(),
-        max_iter: Some(60),
+        max_iter: Some(crate::support_contact::contact_max_iter(compiled.gap_elements.len())),
         tolerance: Some(1e-7),
         max_flips: Some(6),
         initial_state: Some(state),

@@ -326,7 +326,7 @@ fn solve(
         let r = solve_contact_3d(&ContactInput3D {
             solver: input.clone(),
             gap_elements: gaps.to_vec(),
-            max_iter: Some(60),
+            max_iter: Some(crate::support_contact::contact_max_iter(gaps.len())),
             tolerance: Some(1e-7),
             max_flips: Some(6),
             initial_state: Some(initial),
