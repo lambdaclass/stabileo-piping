@@ -945,11 +945,35 @@ fn evaluate_compiled_results(
 
     // Automatic API 610 Table 5 / Annex F pump nozzle checks. When a support changes state
     // the operating nozzle loads, whose thermal part is scaled like the reactions, are taken
-    // from both sustained states and each pump keeps the worse (`ApiBase`).
+    // from both sustained states and each pump keeps the worse (`ApiBase`). API 610 §6.5 asks
+    // for satisfactory performance under the Table 5 loads "in the worst-case combination for
+    // the pump in question", and the pump also stands cold under the sustained loads alone:
+    // those are checked too, from each sustained state.
+    let sustained_only = |held: bool| -> Vec<SupportReactionResult> {
+        reactions
+            .iter()
+            .map(|r| {
+                let (f, m) = if held {
+                    (
+                        r.sus_held_force_kn.unwrap_or(r.sus_force_kn),
+                        r.sus_held_moment_knm.unwrap_or(r.sus_moment_knm),
+                    )
+                } else {
+                    (r.sus_force_kn, r.sus_moment_knm)
+                };
+                SupportReactionResult { ope_force_kn: f, ope_moment_knm: m, ..r.clone() }
+            })
+            .collect()
+    };
+    let (held_sus_reactions, inst_sus_reactions) = (sustained_only(true), sustained_only(false));
     let mut pump_checks = if opts.auto_check_api610 {
-        let mut bases = vec![ApiBase { sus_ef: &sus_ef, reactions: &reactions }];
+        let mut bases = vec![
+            ApiBase { sus_ef: &sus_ef, reactions: &reactions, hot: true },
+            ApiBase { sus_ef: &sus_ef, reactions: &held_sus_reactions, hot: false },
+        ];
         if let Some(inst_ef) = inst_ef.as_ref() {
-            bases.push(ApiBase { sus_ef: inst_ef, reactions: &alt_reactions });
+            bases.push(ApiBase { sus_ef: inst_ef, reactions: &alt_reactions, hot: true });
+            bases.push(ApiBase { sus_ef: inst_ef, reactions: &inst_sus_reactions, hot: false });
         }
         evaluate_pump_api610_checks(
             net,
@@ -1095,11 +1119,13 @@ fn nodal_displacements(
     out
 }
 
-/// A sustained state the API 610 operating nozzle loads are scaled from: its member forces and
-/// the support reactions whose operating part is scaled from it.
+/// A sustained state the API 610 nozzle loads are taken from: its member forces and the
+/// support reactions whose `ope_*` part holds the loads to check. With `hot` those are the
+/// operating loads scaled from that state; without it, the sustained loads alone.
 struct ApiBase<'a> {
     sus_ef: &'a HashMap<usize, &'a ElementForces3D>,
     reactions: &'a [SupportReactionResult],
+    hot: bool,
 }
 
 /// API 610 checks of every pump, each with the worse result over `bases`.
@@ -1295,8 +1321,10 @@ fn evaluate_pump_api610_checks(
             }
         }
 
-        let mut worst: Option<Api610PumpCheckResult> = None;
+        let mut worst: Option<(Api610PumpCheckResult, bool)> = None;
         for base in bases {
+            let hot_scale = if base.hot { 1.0 } else { 0.0 };
+            let hot_factor = hot_factor * hot_scale;
             let rxn_by_node: HashMap<NodeId, &SupportReactionResult> =
                 base.reactions.iter().map(|r| (r.node_id, r)).collect();
             let pump_fs = pump_em.and_then(|em| base.sus_ef.get(&em.solver_element_id).copied());
@@ -1355,7 +1383,7 @@ fn evaluate_pump_api610_checks(
                 let node_hot_factor = compiled
                     .node_modulus_ratio
                     .get(&node.id)
-                    .map_or(hot_factor, |ratio| hot_cs_scale * ratio);
+                    .map_or(hot_factor, |ratio| hot_cs_scale * ratio * hot_scale);
                 match (rxn, pump_end_load(is_start, node_hot_factor)) {
                     (Some(r), Some(l)) => {
                         let minus_r = Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
@@ -1392,13 +1420,18 @@ fn evaluate_pump_api610_checks(
                 load: extract_nozzle_load(n_to, false),
             };
             let res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
-            if worst.as_ref().is_none_or(|w| pump_check_worse(&res, w)) {
-                worst = Some(res);
+            if worst.as_ref().is_none_or(|(w, _)| pump_check_worse(&res, w)) {
+                worst = Some((res, base.hot));
             }
         }
-        let Some(mut res) = worst else {
+        let Some((mut res, hot)) = worst else {
             continue;
         };
+        if !hot {
+            res.diagnostics.push(
+                "The sustained loads alone (pump cold) govern over the operating loads.".into(),
+            );
+        }
         res.edge_id = Some(edge.id);
         if res.passed == Some(false) {
             warnings.push(format!(
