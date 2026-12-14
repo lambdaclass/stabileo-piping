@@ -924,12 +924,13 @@ pub(crate) fn solve_response_spectrum_occasional_with(
                 }
             }
         }
+        // Restrained DOFs carry inertia too (consistent-mass coupling M_rf·φ); loading them
+        // sends it straight into the support, so the reaction matches M_eff·S_a.
         let m_phi = mass.sym_mat_vec(&phi);
         let load_at = |node: usize, k: usize| {
             dof_num
                 .map
                 .get(&(node, k))
-                .filter(|&&idx| idx < dof_num.n_free)
                 .map_or(0.0, |&idx| gamma_d * accel * m_phi[idx])
         };
         let mut input = solver_input.clone();
@@ -965,6 +966,11 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         let v: Vec<f64> = per_mode.iter().map(values).collect();
         combine_modal_responses(&v, &omegas, spectrum.damping_ratio, spectrum.combination_rule)
     };
+    // Each component is combined on its own and the stress check takes the resultant
+    // afterwards. Combining each mode's resultant instead discards the direction of the
+    // response and overestimates it (17 % on the degenerate cantilever pair of
+    // tests/response_spectrum.rs), while the resultant of the component peaks already
+    // bounds the peak of the resultant.
     let mut occ = per_mode[0].clone();
     for (i, f) in occ.element_forces.iter_mut().enumerate() {
         macro_rules! comb {

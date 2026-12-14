@@ -207,7 +207,7 @@ export function commandInputs(
       return () => {
         const [x, y] = directionVector(direction.value);
         return { command, site: site(), directionXy: [x, y], combinationRule: rule.value,
-          ...(occasional.checked ? { occasionalCheck: true, kFactor: k.valueAsNumber } : {}) };
+          ...(occasional.checked ? { occasionalCheck: true, kFactor: Number.isFinite(k.valueAsNumber) ? k.valueAsNumber : 1.33 } : {}) };
       };
     }
     case "solveSlugOccasional": {

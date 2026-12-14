@@ -137,14 +137,14 @@ fn cantilever_spectrum_member_forces_and_reactions_match_the_first_mode() {
     let anchor = r.occasional.reactions.iter().find(|x| x.node_id == 1).unwrap();
     record("cantilever spectrum base shear vs first-mode closed form, kN", v_ref, anchor.occ_force_kn[1], 0.002);
     record("cantilever spectrum base moment vs first-mode closed form, kN·m", m_ref, anchor.occ_moment_knm[2], 0.002);
-    // The reaction equals the modal base shear M_eff·S_a of the spectrum summary, except
-    // for the consistent-mass coupling of the anchored node (M_fr), which the participation
-    // factor includes and the reaction K_rf·u does not: 2e-5 here.
+    // The reaction equals the modal base shear M_eff·S_a of the spectrum summary: the
+    // inertia load includes the consistent-mass coupling of the anchored node (M_fr·φ),
+    // which goes straight into the support.
     record(
         "spectrum base shear: reaction vs modal M_eff·S_a, kN",
         r.spectrum.base_shear_kn[1],
         anchor.occ_force_kn[1],
-        1e-4,
+        1e-9,
     );
     // The static solve of each mode reproduces Γ·S_a/ω²·φ.
     record(
