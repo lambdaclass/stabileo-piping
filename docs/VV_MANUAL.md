@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `fa3b84a6355d86f90bc51460d964ed48ee518e63` |
+| Source revision | `23ca979c1b67803d36c9687e4f96128a18ed6184` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -363,7 +363,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| tee branch S_E per B31.3 eqs. (17) and (18) | 85.1737 | 85.1737 | -1.42109e-14 | 1.7e-16 | rel 1e-8 | yes |
+| tee branch S_E per B31.3 eqs. (17) and (18) | 92.0361 | 92.0361 | 1.70530e-13 | 1.9e-15 | rel 1e-8 | yes |
 
 </details>
 
@@ -1188,7 +1188,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `appendix_s_example_2_sustained_condition_2_keeps_the_centre_y_support` | — | pass |
 | `appendix_s_example_3_operating_case_1_ranges` | — | pass |
 | `appendix_s_example_3_operating_case_2_mirrors_case_1` | — | pass |
-| `appendix_s_example_3_node_310_anchor_moment_range` | With the frame symmetric (see `example_3_network`) the node 310 anchor carries the same moment as node 10, as Table S303.7.1 publishes; both come out 8% under it. | pass |
+| `appendix_s_example_3_node_310_anchor_moment_range` | With the frame symmetric (see `example_3_network`) the node 310 anchor carries the same moment as node 10, as Table S303.7.1 publishes. | pass |
 | `appendix_s_example_3_far_tee_and_branch_stress_ranges` | The far tees and the branch runs. The meters are rigid (see `example_3_network`), so the published stations at nodes 120, 125 and 130 that lie on them are checked at the pipe ends next to them: 110-120 and 130-140. | pass |
 | `asme_b313_3d_z_bend_nps16_std_315_6c_a106_gr_b` | — | pass |
 | `guided_cantilever_closed_form_flexibility_verification` | — | pass |
@@ -1292,12 +1292,12 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.1 node 10 anchor FX range, kN | 0 | 9.37886e-7 | 9.37886e-7 | — | abs 0.5 | yes |
-| S303.7.1 node 10 anchor MY range, kN m | 180.000 | 165.034 | -14.9655 | 8.314% | abs 18 | yes |
+| S303.7.1 node 10 anchor FX range, kN | 0 | 1.12779e-6 | 1.12779e-6 | — | abs 0.5 | yes |
+| S303.7.1 node 10 anchor MY range, kN m | 180.000 | 177.712 | -2.28779 | 1.271% | abs 10.8 | yes |
 | S303.7.1 node 310 anchor FX range, kN | 0 | 0 | 0 | — | abs 0.5 | yes |
-| S303.7.1 SE at node 20 tee (edge 10-20), MPa | 224.000 | 204.585 | -19.4150 | 8.667% | rel 10% | yes |
-| S303.7.1 SE at node 30 tee (edge 20-30), MPa | 110.000 | 101.899 | -8.10140 | 7.365% | rel 10% | yes |
-| S303.7.1 SE at node 40 tee (edge 20-40), MPa | 110.000 | 101.899 | -8.10140 | 7.365% | rel 10% | yes |
+| S303.7.1 SE at node 20 tee (edge 10-20), MPa | 224.000 | 220.299 | -3.70140 | 1.652% | rel 6% | yes |
+| S303.7.1 SE at node 30 tee (edge 20-30), MPa | 110.000 | 109.725 | -0.274795 | 0.250% | rel 6% | yes |
+| S303.7.1 SE at node 40 tee (edge 20-40), MPa | 110.000 | 109.725 | -0.274793 | 0.250% | rel 6% | yes |
 
 </details>
 
@@ -1305,14 +1305,14 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.2 SE of edge 2 in Case 1 vs edge 4 in Case 2, MPa | 101.899 | 101.899 | 0 | 0 | rel 0.1% | yes |
-| S303.7.2 SE of edge 11 in Case 1 vs edge 17 in Case 2, MPa | 116.907 | 116.907 | 0 | 0 | rel 0.1% | yes |
-| S303.7.2 SE of edge 12 in Case 1 vs edge 18 in Case 2, MPa | 35.3994 | 35.3994 | 0 | 0 | rel 0.1% | yes |
-| S303.7.2 SE of edge 15 in Case 1 vs edge 21 in Case 2, MPa | 35.4502 | 35.4502 | 0 | 0 | rel 0.1% | yes |
-| S303.7.2 SE of edge 16 in Case 1 vs edge 22 in Case 2, MPa | 117.231 | 117.231 | 0 | 0 | rel 0.1% | yes |
-| S303.7.3 reversal SE range of edge 1, MPa | 448.000 | 409.170 | -38.8300 | 8.667% | rel 10% | yes |
-| S303.7.3 reversal SE range of edge 2, MPa | 220.000 | 203.797 | -16.2028 | 7.365% | rel 10% | yes |
-| S303.7.3 reversal SE range of edge 16, MPa | 220.000 | 234.461 | 14.4613 | 6.573% | rel 10% | yes |
+| S303.7.2 SE of edge 2 in Case 1 vs edge 4 in Case 2, MPa | 109.725 | 109.725 | 0 | 0 | rel 0.1% | yes |
+| S303.7.2 SE of edge 11 in Case 1 vs edge 17 in Case 2, MPa | 122.446 | 122.446 | 0 | 0 | rel 0.1% | yes |
+| S303.7.2 SE of edge 12 in Case 1 vs edge 18 in Case 2, MPa | 37.0573 | 37.0573 | 0 | 0 | rel 0.1% | yes |
+| S303.7.2 SE of edge 15 in Case 1 vs edge 21 in Case 2, MPa | 37.1151 | 37.1151 | 0 | 0 | rel 0.1% | yes |
+| S303.7.2 SE of edge 16 in Case 1 vs edge 22 in Case 2, MPa | 122.814 | 122.814 | 0 | 0 | rel 0.1% | yes |
+| S303.7.3 reversal SE range of edge 1, MPa | 448.000 | 440.597 | -7.40280 | 1.652% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 2, MPa | 220.000 | 219.450 | -0.549589 | 0.250% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 16, MPa | 220.000 | 245.628 | 25.6275 | 11.649% | rel 15% | yes |
 
 </details>
 
@@ -1320,8 +1320,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.1 node 310 anchor MY range, kN m | 180.000 | 164.602 | -15.3983 | 8.555% | abs 18 | yes |
-| S303.7.1 SE at node 320 tee (edge 310-320), MPa | 224.000 | 204.125 | -19.8751 | 8.873% | rel 10% | yes |
+| S303.7.1 node 310 anchor MY range, kN m | 180.000 | 177.220 | -2.78022 | 1.545% | abs 10.8 | yes |
+| S303.7.1 SE at node 320 tee (edge 310-320), MPa | 224.000 | 219.775 | -4.22498 | 1.886% | rel 6% | yes |
 
 </details>
 
@@ -1329,12 +1329,12 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.1 SE at node 330 tee (edge 320-330), MPa | 110.000 | 101.669 | -8.33057 | 7.573% | rel 10% | yes |
-| S303.7.1 SE at node 340 tee (edge 320-340), MPa | 110.000 | 101.669 | -8.33057 | 7.573% | rel 10% | yes |
-| S303.7.1 SE in the branch at nodes 110-120, MPa | 35.2000 | 35.3994 | 0.199406 | 0.566% | rel 5% | yes |
-| S303.7.1 SE in the branch at nodes 130-140, MPa | 35.2000 | 35.4502 | 0.250226 | 0.711% | rel 5% | yes |
-| S303.7.3 reversal SE range of edge 12, MPa | 70.4000 | 70.7988 | 0.398811 | 0.566% | rel 5% | yes |
-| S303.7.3 reversal SE range of edge 15, MPa | 70.4000 | 70.9005 | 0.500453 | 0.711% | rel 5% | yes |
+| S303.7.1 SE at node 330 tee (edge 320-330), MPa | 110.000 | 109.464 | -0.535573 | 0.487% | rel 6% | yes |
+| S303.7.1 SE at node 340 tee (edge 320-340), MPa | 110.000 | 109.464 | -0.535575 | 0.487% | rel 6% | yes |
+| S303.7.1 SE in the branch at nodes 110-120, MPa | 35.2000 | 37.0573 | 1.85726 | 5.276% | rel 6% | yes |
+| S303.7.1 SE in the branch at nodes 130-140, MPa | 35.2000 | 37.1151 | 1.91509 | 5.441% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 12, MPa | 70.4000 | 74.1145 | 3.71453 | 5.276% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 15, MPa | 70.4000 | 74.2302 | 3.83019 | 5.441% | rel 6% | yes |
 
 </details>
 
@@ -1534,7 +1534,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `tutorial_a_8in_elbow_sifs_match` | 8" long-radius elbow SIFs. Same formula in both (0.9/h^(2/3), 0.75/h^(2/3), divided by the pressure term with the cold modulus), so the tolerance is CAESAR's print resolution. | pass |
 | `tutorial_a_sustained_stresses_on_straight_pipe_match_case_4` | CASE 4 sustained stress on straight pipe (SIF 1), installed state. CAESAR prints S_L = S_a + S_b with signed S_a = F_ax / A + P d^2/(D^2 - d^2) on the corroded section and no torsion term (pre-2018 B31.3). Our check is B31.3-2022 eq. (23a): sqrt((\|F_ax\|/A + P d^2/(D^2 - d^2) + S_b)^2 + (2 S_t)^2). The CAESAR rows are therefore recombined with eq. (23a) from their own printed S_b, S_t and S_a, so the comparison is of the moments, not of the edition. Tolerance 3%, the moment tolerance of the reactions. Edges: 7 = 30 far point (0.5 in piece), 8 = 30..33 straight, 10 = 35 far point, 12 = 36..40. | pass |
 | `tutorial_a_expansion_stress_at_node_10_matches_case_5` | CASE 5 (EXP) highest stress, at the node 10 tee, rebuilt from the anchor 5 loads with CAESAR's own tee SIFs and formula. With CAESAR's printed restraint loads the rebuild gives CAESAR's printed S_b and S_E within 0.1%, which validates it; with ours it compares the moment range at the governing point. Tolerance 3%, as for the moments it is made of. | pass |
-| `tutorial_a_sustained_check_envelopes_both_support_states` | The solver's own sustained check (ASME B31.3 §302.3.5(d): the maximum S_L over all support conditions). The +Y at 35 lifts off in OPE, so the solver evaluates two sustained cases: the installed state (CAESAR's CASE 4, the primary sustained reactions, compared with the restraint summary in `tutorial_a_restraint_loads_match_the_restraint_summary`) and the operating support state held (CAESAR's alternate sustained case, `sus_held_force_kn`, with the +Y at 35 inactive). S_L is the larger of the two per edge: at the node 40 anchor the held state (6470 psi, above CASE 4's 1591.4), on the 6" branch into the node 25 tee the installed state (689 psi; 388 psi held). | pass |
+| `tutorial_a_sustained_check_envelopes_both_support_states` | The solver's own sustained check (ASME B31.3 §302.3.5(d): the maximum S_L over all support conditions). The +Y at 35 lifts off in OPE, so the solver evaluates two sustained cases: the installed state (CAESAR's CASE 4, the primary sustained reactions, compared with the restraint summary in `tutorial_a_restraint_loads_match_the_restraint_summary`) and the operating support state held (CAESAR's alternate sustained case, `sus_held_force_kn`, with the +Y at 35 inactive). S_L is the larger of the two per edge: at the node 40 anchor the held state (6470 psi, above CASE 4's 1591.4), and on the 6" branch into the node 25 tee too, at the intersection point with the B31J tee (807 psi; 615 psi installed). | pass |
 | `tutorial_a_expansion_range_takes_the_installed_sustained_state` | The solver's S_E is the larger of the ranges from the installed SUS (CAESAR's CASE 5, EXP = L3 - L4) and from the held SUS. On edge 1 (5-10, unit SIF tees in `model`) the range from the installed state is the larger, the solver names it, and its S_E is that range rebuilt from the node 5 anchor loads. With CAESAR's Appendix D tee SIFs the installed range at node 10 is 16 200 psi (CASE 5: 16 004.9) and the held one 15 840 psi. | pass |
 | `tutorial_a_expansion_check_as_reported_by_the_solver` | The solver's own expansion check at the node 10 tee: B31J-2017 welding tee factors against CAESAR's Appendix D tee. The range convention now matches CASE 5 (installed SUS, enveloped with the held one); with CAESAR's tee SIFs on our moments the installed range gives 16 210 psi (+1.3%) and the held one 15 846 psi, so the tee factors carry the difference. | known disagreement |
 | `tutorial_a_welding_tee_sifs` | Welding tee SIFs at 10 and 25: CAESAR applies the pre-B31J Appendix D tee to all three legs; ours is the B31J-2017 welding tee (run and branch factors differ). | known disagreement |
@@ -1782,7 +1782,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 |---|---:|---:|---:|---:|---|---|
 | SUS 35 FY (installed), lb | -740.000 | -741.981 | -1.98061 | 0.268% | max(rel 3%, abs 15) | yes |
 | SUS held 35 FY, lb | 0 | 0 | 0 | — | max(rel 0e0, abs 15) | yes |
-| SUS S_L edge 18, installed state, psi | 668.479 | 668.400 | -0.0795784 | 0.012% | rel 1% | yes |
+| SUS S_L edge 18, installed state, psi | 615.418 | 615.302 | -0.116127 | 0.019% | rel 1% | yes |
 
 </details>
 
@@ -1798,8 +1798,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-|   EXP 10 S_E, Appendix D tee, range vs installed SUS | 16004.9 | 16206.3 | 201.366 | 1.258% | rel 3% | yes |
-| EXP S_E node 10 (solver default) | 16004.9 | 11442.1 | -4562.82 | 28.509% | rel 3% | **no** |
+|   EXP 10 S_E, Appendix D tee, range vs installed SUS | 16004.9 | 16253.5 | 248.605 | 1.553% | rel 3% | yes |
+| EXP S_E node 10 (solver default) | 16004.9 | 11514.9 | -4490.02 | 28.054% | rel 3% | **no** |
 
 </details>
 
@@ -2353,8 +2353,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - §319.3.6 and §319.4.4, checked against B31J-2017 Table 1-1. The bend factors (item 1.1: k = 1.65/h, i_i = 0.9/h^⅔, i_o = 0.75/h^⅔, i_t = 1) and the Note (4) pressure division agree with the 2017 text; the unit torsional SIF is the item 1.1 value, not a gap. The table prints i_i as "0.9h^2/3" without the division; Figure 1-4 and every other row read 0.9/h^⅔, which the code uses. Note (4) does not say at which temperature E is taken; the code uses the 21 °C modulus. Where a range spans two pressures the code uses the larger factor in each direction; B31J gives no rule for that and the larger factor is the conservative one. Factors were not checked against B31J-2023, which was not available.
 - B31J-2017 Table 1-1 Note (2): "Where flanges or other rigid components are attached to one or both ends, the in-plane and out-of-plane values of k and i shall be multiplied by the factor c from Figure 1-5" (c = h^(1/6) one end, h^(1/3) both, never above 1; cited by items 1.1 and 1.2, not 1.3). The compiler applies it to bends: an end counts as flanged when a valve or pump edge continues the bend leg in line and the straight pipe from the tangent point to it is no longer than 0.1·D^1.4/T^0.4, and a warning names each such bend. Note (2) says "attached" and gives no length; that one is B31J's definition of a rigid component adjacent to a branch connection (paragraph after Note (7)), borrowed for bends. The IR has no flange component and does not say whether a valve is flanged or welded, so every valve and pump counts as rigid, and flanges at anchors, equipment nozzles or other bends are not detected. `StressOptions::flanged_bend_ends` sets the count per bend (keyed by the edge carrying `bend_radius_m`), as CAESAR II's bend type input does. The compiler models no miters, so item 1.2 does not arise in the solver; `tees::miter_bend_factors` applies c to closely spaced miters only. c and the Note (4) pressure divisors are both multipliers on the tabulated factor and commute; the floor of 1 is taken after both. Regression tests: `tests/flanged_bends.rs`. A CAESAR II BEND record that declares flanged ends sets the count the same way.
 - Miter bends (items 1.2 and 1.3) have factors in `tees::miter_bend_factors` but no element in the compiler. That function does not apply the Note (4) pressure division, which the table lists for both miter items; leaving it out keeps i conservative.
-- Branch connection flexibility follows the branch-side model of B31J-2017 Figure C-2-3: k_ib, k_ob and k_tb at the branch, the run rigid. B31.3-2022 §319.3.6 states that run leg calculations use the run factors, and Appendix C says run factors below 1 need not be used. For size-on-size tees k_ir often exceeds 1 (the series model of Figure C-2-5) and is ignored. The solver's zero-length connector acts in global axes: a connection whose branch axis and plane normal are not global axes gets k_ib about all three axes, with a warning. The spring sits at the run centreline; Figure C-2-3 puts it at the run surface with a rigid element inside the run.
-- B31J-2017 Note (1) applies the branch SIFs at the run surface when d_o/D_o ≤ 0.5; the checks take the branch moment at the run centreline node for every size ratio. The difference is the branch shear times D_o/2 and can go either way.
+- Branch connection flexibility follows the branch-side model of B31J-2017 Figure C-2-3: k_ib, k_ob and k_tb at the branch, the run rigid. B31.3-2022 §319.3.6 states that run leg calculations use the run factors, and Appendix C says run factors below 1 need not be used. For size-on-size tees k_ir often exceeds 1 (the series model of Figure C-2-5) and is ignored. The solver's zero-length connector acts in global axes: a connection whose branch axis and plane normal are not global axes gets k_ib about all three axes, with a warning. As B31J-2017 Figure 1-6 shows (Table 1-1 Note (1): "shall be applied as shown"), the spring sits on the run pipe surface, at the end of a rigid length (100× the branch section, the branch's thermal strain, and no weight or mass: the branch's start at the surface, the run carries the metal inside) from the run centreline; a branch element not longer than D_o keeps the spring at the centreline. The branch SIFs apply, per Note (1), at the intersection point when d_o/D_o > 0.5 (the moment there is the branch end's carried across the rigid length by statics, and so is its certified bound) and at the branch centreline on the run surface otherwise. Placing the spring on the surface stiffens the connection: on Appendix S Example 3 the anchor moment rises from 165 to 177.7 kN·m against 180 published.
 - §319.4.1. The solver always performs formal analysis. The empirical eq. (16) screen and the two service-history and comparison exemptions are not implemented.
 
 #### Results that are wrong but not reported as a pass
@@ -2364,7 +2363,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - `solveResponseSpectrum` returns displacements and base shear only. `solveResponseSpectrumOccasional` adds member end forces, support reactions and the B31.3 §302.3.6 check: each mode is solved statically under its inertia load Γ·S_a·M·φ (M the consistent mass of the modal solve) and every component is combined by CQC or SRSS, so the combined values are magnitudes without sign; combined reactions add the spectral magnitude in the sense of the sustained reaction. Still missing: a missing-mass (residual rigid) term, so the response of the modes not solved is dropped and the 90 % participation check of the modal summary must pass; one direction per run (the user combines directions); no SAM. The inertia load includes the consistent-mass coupling of restrained nodes, so the reaction matches M_eff·S_a. Regression test: `tests/response_spectrum.rs` (uniform cantilever, first-mode base shear and moment in closed form within 0.002 %).
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional, hydrotest and pipeline-code results do not carry nodal displacements; the web viewer has a displacement table but no deformed-shape view.
 - ASME B31.3-2022 Appendix S, Example 1: the sustained stress at the node 30 elbow is 56.4 MPa against the published "30 far" station of 73.3 MPa (−23%; 60.5 MPa before S_a took the member force and the pressure force with their signs, §320.2). Our station is the bend tangent point, not the ASME "30 far" node, and the other elbow (node 40) lands 11% above its published stations instead, so the chorded elbow redistributes the moment along the arc differently. Regression test: `appendix_s_example_1_disagreement_at_the_node_30_elbow` (ignored).
-- ASME B31.3-2022 Appendix S, Example 3: the anchor moments and the tee ranges of the closed header/branch frame come out 7–9% below the published values, which S303.7 says every vendor's results are within ±6% of: 165 against 180 kN·m at both anchors, 204–205 against 224 MPa at the 20/320 tees, 101.7–101.9 against 110 MPa at the 30/40/330/340 tees; the branch runs match (35.4–35.5 against 35.2 MPa). The tee SIFs agree with the vendors' (224/68.0 published, 204.6/62.2 here: 3.29), so the gap is in the moment, i.e. in the frame's stiffness; the B31J tee flexibility (k_in 2.84/4.13) is the likely source, since the vendors model branch connections in different ways (S303.7) and without it the anchor moment rises to 386 kN·m. Two model inputs that the text leaves open were changed to match the published results, which before gave 19–32% under them: the meters (Table S303.3 "meter" components, 120–130 and 220–230) are rigid components with their 8 890 N weights, as Table S303.7.1 Note (1) points to (as pipe, the branch runs read 24.7–28.5 MPa); and the node 310 anchor leg is 1.52 m, the mirror of node 10's, not the 3.05 m of Table S303.3, because the published tables give both anchors the same 180 kN·m with Fx = 0, which a 3.05 m leg cannot produce (the anchors then carry a Z shear and read 157 and 122 kN·m). Figure S303.1 does not dimension that leg. Tests: `appendix_s_example_3_operating_case_1_ranges`, `appendix_s_example_3_node_310_anchor_moment_range` and `appendix_s_example_3_far_tee_and_branch_stress_ranges`, at 10% (5% on the branch runs).
+- ASME B31.3-2022 Appendix S, Example 3 (within the vendors' ±6% except one leg, kept here for the model inputs it needed): the anchor moments come out 177.7 against 180 kN·m, the 20/320 tees 220 against 224 MPa, the 30/40/330/340 tees 109.5–109.7 against 110 MPa, the branch runs 37.1 against 35.2 MPa (+5%); the branch side of the 330/340 tees reads 122.8 MPa per case (245.6 against 220 MPa for the reversal, +12%, conservative), against the single value the tables give each tee. Two model inputs that the text leaves open were chosen to match the published results: the meters (Table S303.3 "meter" components, 120–130 and 220–230) are rigid components with their 8 890 N weights, as Table S303.7.1 Note (1) points to; and the node 310 anchor leg is 1.52 m, the mirror of node 10's, not the 3.05 m of Table S303.3, because the published tables give both anchors the same 180 kN·m with Fx = 0, which a 3.05 m leg cannot produce (the anchors then carry a Z shear and differ by 22%). Figure S303.1 does not dimension that leg. Before the branch flexibility was placed on the run surface (B31J Figure 1-6), the anchor moments and the tee ranges were 7–9% under; with pipe meters and the 3.05 m leg, 19–32% under. Tests: `appendix_s_example_3_operating_case_1_ranges`, `appendix_s_example_3_operating_case_2_mirrors_case_1`, `appendix_s_example_3_node_310_anchor_moment_range` and `appendix_s_example_3_far_tee_and_branch_stress_ranges`, at 6%.
 - NRC benchmark NRG4 (BNL-NUREG-21241-R2 Problem 4, Spence's pipe work): the bending stress at node 6 comes out 3094 psi against EPIPE's published 2628 psi (+17.7%), while CAESAR II prints 2970 psi at the same node (ours is +4.2% from it) and the node-6 displacements match the published values within 0.5%. The 6-7-8 source stretch is ambiguous — Table 4-1 prints chords of 67.2/68.6 in against the 67.88 in of a clean R = 48 in bend, node 7 at (274, −49, 216) off the (276, −48, 216) tangent point, and Table 4-3 lists elements 6 and 7 as bends — so the two published programs themselves spread 12% at that node. Read as a source-ambiguity / modelling difference, not a solver defect. Regression test: `nrg4_bending_stress_node6` (ignored) in `crates/piping-stress/tests/nrc_benchmarks.rs`.
 
 #### ASME B31.3-2022 §302.3 and Table A-1M: open gaps
@@ -2414,7 +2413,7 @@ The pipeline checks include B31.4 restrained torsion, B31.8 separate cold and ho
 
 `crates/piping-stress/tests/caesar_tutorial_a.rs` rebuilds the TUTOR-A model of the CAESAR II Applications Guide 15.1, Tutorial A, with the spring CAESAR selected at node 28 (260 lb/in, 1404 lb cold load). The mechanics agree: 60 operating and 60 installed displacement components within 0.005 in and 0.005° (largest deviations 0.0022 in and 0.0018°); restraint loads at 5, 28, 35 and 40 within 1.9%; hanger loads within 0.04%; total weight within 0.02%; the 8" elbow SIFs to the printed digit. Sustained stresses on straight pipe agree within 2.5%. The node 10 expansion stress agrees to +1.2% when it is rebuilt from our anchor loads with CAESAR's tee SIFs. The CAESAR listing uses the pre-2018 B31.3 sustained formula (signed axial term, no torsion, full SIF); the test recombines CAESAR's printed components with eq. (23a). That difference is an edition difference, not a disagreement. The solver's own results disagree in these places:
 
-- Sustained state (resolved, see §302.3.5(d) above). The +Y support at node 35 lifts off in operation. The solver now evaluates both sustained support states: its sustained reactions are the installed state and match CASE 4 directly, from the same solve as CASE 3 (the +Y at 35 carries 742 lb against 740 lb; test `tutorial_a_restraint_loads_match_the_restraint_summary`), and the held state is CAESAR's alternate sustained case (`sus_held_force_kn`). S_L is the larger of the two: 6470 psi at the node 40 anchor from the held state (CASE 4, installed only, prints 1591.4 psi), and 689 psi from the installed state on the 6" branch into the node 25 tee (388 psi held, which was reported before). Test: `tutorial_a_sustained_check_envelopes_both_support_states`. S_E is now the larger of the ranges from either state; in the unit-SIF tee model the installed range governs edge 1 (9044 psi at the node 5 anchor, 8990 before) and raises the edges beside the lifted support (8" elbow edge 6: 7186 to 10 022 psi; edges 2–4 and 7–12: +2.2% to +18%). Test: `tutorial_a_expansion_range_takes_the_installed_sustained_state`.
+- Sustained state (resolved, see §302.3.5(d) above). The +Y support at node 35 lifts off in operation. The solver now evaluates both sustained support states: its sustained reactions are the installed state and match CASE 4 directly, from the same solve as CASE 3 (the +Y at 35 carries 742 lb against 740 lb; test `tutorial_a_restraint_loads_match_the_restraint_summary`), and the held state is CAESAR's alternate sustained case (`sus_held_force_kn`). S_L is the larger of the two: 6470 psi at the node 40 anchor from the held state (CASE 4, installed only, prints 1591.4 psi), and, with the B31J tee, 807 psi from the held state at the intersection point of the 6" branch into the node 25 tee (615 psi installed; before the branch flexibility was placed on the run surface, 689 psi installed and 388 psi held). Test: `tutorial_a_sustained_check_envelopes_both_support_states`. S_E is now the larger of the ranges from either state; in the unit-SIF tee model the installed range governs edge 1 (9044 psi at the node 5 anchor, 8990 before) and raises the edges beside the lifted support (8" elbow edge 6: 7186 to 10 022 psi; edges 2–4 and 7–12: +2.2% to +18%). Test: `tutorial_a_expansion_range_takes_the_installed_sustained_state`.
 - Welding tee SIFs at nodes 10 and 25. CAESAR prints i_i = 1.996 and i_o = 2.328 on all three legs. These are the pre-B31J B31.3 Appendix D welding tee factors: h = 3.1·T/r₂ = 0.2404 with nominal T, i_o = 0.9/h^⅔, i_i = 0.75·i_o + 0.25. The solver uses B31J-2017: run 2.125/1.000, branch 1.567/1.985. The expansion stress at node 10 is therefore 11 442 psi against 16 004.9 psi (−29%); there the range from the held state, with the B31J run factors, is still the larger, so the S_E envelope leaves it unchanged. Rebuilt with CAESAR's tee SIFs, the range against the held state gives 15 846 psi and the range against the installed state 16 210 psi (+1.3% on CASE 5), the convention the solver now includes, so the tee factors account for the rest. This is an edition difference, not a mechanics error. The B31J factors were checked by hand against B31J-2017 Table 1-1 item 2.1, with R = (D_o − T)/2 and r = (d_o − t)/2 of the General Notes: R/T = 12.893, d/D = 0.7642, t/T = 0.8696. The run out-of-plane equation 0.61·(R/T)^0.29·(d/D)^1.95·(t/T)^−0.53 gives 0.816, and General Note (b)(1) ("Flexibility and stress intensification factors shall not be less than 1.0") raises it to 1.000. Note (7) only raises i_ir to i_or and i_ob to i_ib, and neither applies (2.125 > 1.000, 1.985 > 1.567). Note (6), division by 1.26 when r_x ≥ d_o/8 and T_c ≥ 1.5T, is optional and is not applied. The run i_o of 1.000 against CAESAR's 2.328 (−57%) is therefore what the 2017 text gives. It is the main part of the tee-factor difference at node 10, where the run end multiplies M_o by 1.000 instead of 2.328 and M_i by 2.125 instead of 1.996. Test of the factors: `welding_tee_8_x_6_std_run_out_of_plane_sif_is_the_unit_floor` in `tees.rs`. Regression tests: `tutorial_a_welding_tee_sifs` and `tutorial_a_expansion_check_as_reported_by_the_solver` (ignored).
 - Flanged bypass elbows (6", single-flanged). Both match CAESAR's 1.794/1.495 since the B31J Note (2) factor c is applied (above). CAESAR declares both elbows "1 - Single Flange". The compiler detects the one at 605, which has 0.5 in of straight to the gate valve. The one at 620 has 5.5 in of straight to the valve, beyond the 2.21 in adjacency length of the 6" STD line, and the benchmark declares it in `flanged_bend_ends` as CAESAR does. The stiffer bypass moves the Tutorial A displacements and loads by less than the tolerances: the largest relative changes are on near-zero bypass values (SUS 610/615 RY, 620 DZ), and node 10 S_E moves by 0.07%. Regression test: `tutorial_a_flanged_bypass_elbow_sifs`.
 - Allowable displacement stress range of a `Custom` material (resolved). `MaterialSpec::allowable_mpa` returned `sc_mpa` only at or below 21.0 °C, so the 70 °F (21.11 °C) installation took S_h for S_c in eq. (1b): S_A + S_L = 2.5·S_h = 43 250 psi against 1.25·(S_c + S_h) = 46 625 psi. A `Custom` grade now keeps `sc_mpa` up to 40 °C, the top of the "Min. Temp. to 40" column of Table A-1M, which is also where every table grade's allowable starts to change; S_A + S_L now matches 46 625 psi. Side effect: a `Custom` line operating between 21 and 40 °C is now checked against `sc_mpa`, not `sh_mpa`, for S_h (the same value a table grade uses there). Test: `tutorial_a_allowable_displacement_stress_range`.
@@ -2464,7 +2463,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout fa3b84a6355d86f90bc51460d964ed48ee518e63
+git checkout 23ca979c1b67803d36c9687e4f96128a18ed6184
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
