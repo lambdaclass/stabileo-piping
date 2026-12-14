@@ -163,8 +163,7 @@ const COLOR_CENTERLINE_NODE = 0x1e3a5f;
 
 /** What the viewport draws. Mirrors the display menu of CAESAR II / AutoPIPE. */
 export interface ViewerDisplayOptions {
-  /** Solid (volume) or single-line (centreline) rendering. */
-  style: "solid" | "centerline";
+  style: "solid" | "edges" | "wireframe" | "xray" | "centerline";
   nodeNumbers: boolean;
   elementNumbers: boolean;
   supports: boolean;
@@ -501,6 +500,9 @@ export class PipingViewer3D {
   // Shared, persistent materials of the batched meshes.
   private readonly matMetal: THREE.MeshStandardMaterial;
   private readonly matPaint: THREE.MeshStandardMaterial;
+  private readonly matSupport: THREE.MeshStandardMaterial;
+  private readonly matCrease = new THREE.LineBasicMaterial({ color: 0x23394b, transparent: true, opacity: 0.7, depthWrite: false });
+  private readonly rim = { value: 0 };
   private readonly matInsulation: THREE.MeshStandardMaterial;
   private readonly matAnnotation: THREE.MeshBasicMaterial;
   private readonly matDeformed: THREE.MeshStandardMaterial;
@@ -703,6 +705,20 @@ export class PipingViewer3D {
 
     this.matMetal = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.5, roughness: 0.36 });
     this.matPaint = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.12, roughness: 0.52 });
+    // Independent finishes keep supports readable when the pipe wall is transparent.
+    this.matSupport = this.matPaint.clone();
+    for (const mat of [this.matMetal, this.matPaint, this.matSupport]) {
+      // Crease edges alone miss the silhouette of a smooth cylinder or bend.
+      mat.onBeforeCompile = shader => {
+        shader.uniforms.rimStrength = this.rim;
+        shader.fragmentShader = "uniform float rimStrength;\n" + shader.fragmentShader.replace(
+          "#include <opaque_fragment>",
+          `float facing = abs(dot(normal, normalize(vViewPosition)));
+           outgoingLight *= 1.0 - rimStrength * (1.0 - smoothstep(0.0, 0.42, facing));
+           #include <opaque_fragment>`,
+        );
+      };
+    }
     this.matInsulation = new THREE.MeshStandardMaterial({
       vertexColors: true,
       metalness: 0.0,
@@ -717,7 +733,7 @@ export class PipingViewer3D {
     this.matCenterline.resolution.set(this.viewWidth, this.viewHeight);
     this.matNodeDots = new THREE.PointsMaterial({ color: COLOR_CENTERLINE_NODE, size: 5, sizeAttenuation: false });
     this.sharedMaterials = new Set<THREE.Material>([
-      this.matMetal, this.matPaint, this.matInsulation, this.matAnnotation, this.matDeformed, this.matCenterline, this.matNodeDots,
+      this.matMetal, this.matPaint, this.matSupport, this.matCrease, this.matInsulation, this.matAnnotation, this.matDeformed, this.matCenterline, this.matNodeDots,
     ]);
 
     this.scene.add(this.gridGroup);
@@ -1532,15 +1548,14 @@ export class PipingViewer3D {
   }
 
   private applyDisplayOptions(): void {
-    const solid = this.display.style === "solid";
+    const solid = this.display.style !== "centerline";
     this.solidGroup.visible = solid;
-    this.insulationGroup.visible = solid && this.display.insulation;
+    this.insulationGroup.visible = solid && this.display.style !== "wireframe" && this.display.insulation;
     this.centerlineGroup.visible = !solid;
     this.supportGroup.visible = this.display.supports;
     this.gridGroup.visible = this.display.grid;
     this.obstacleGroup.visible = this.display.obstacles;
-    this.keyLight.castShadow = this.display.shadows && solid;
-    this.shadowGround.visible = this.display.shadows && solid;
+    this.syncFinishes();
     this.labelsOverlay.style.display = "block";
     this.labelsDirty = true;
   }
@@ -1611,7 +1626,7 @@ export class PipingViewer3D {
     const batchMetal = new MeshBatch(this.matMetal);
     const batchPaint = new MeshBatch(this.matPaint);
     const batchInsulation = new MeshBatch(this.matInsulation);
-    const batchSupport = new MeshBatch(this.matPaint);
+    const batchSupport = new MeshBatch(this.matSupport);
     const batchGlyph = new MeshBatch(this.matPaint);
     const batchAnnotation = new MeshBatch(this.matAnnotation);
     const batchFlow = new MeshBatch(this.matPaint);
@@ -2131,31 +2146,41 @@ export class PipingViewer3D {
   // Deformed shape
   // ---------------------------------------------------------------------------
 
-  /** Ghosts (or restores) every material of the undeformed model. */
-  private setModelGhosted(ghost: boolean): void {
-    const mats = new Set<THREE.Material>();
-    for (const group of [this.solidGroup, this.insulationGroup, this.supportGroup, this.centerlineGroup, this.annotationGroup]) {
-      group.traverse((obj) => {
-        const m = (obj as { material?: THREE.Material | THREE.Material[] }).material;
-        for (const mat of Array.isArray(m) ? m : m ? [m] : []) mats.add(mat);
-      });
+  /** Compose view style and deformation without storing temporary state on materials. */
+  private syncFinishes(): void {
+    const { style, shadows } = this.display;
+    const ghost = this.deformPoints !== null;
+    const outlined = style === "edges" && !ghost;
+    const xray = style === "xray" && !ghost;
+    this.rim.value = outlined ? 0.88 : 0;
+    this.keyLight.castShadow = this.shadowGround.visible = !ghost && shadows && (style === "solid" || outlined);
+    const opacity = (mat: THREE.Material, value: number, writeDepth = true) => {
+      if (mat.transparent !== (value < 1)) mat.needsUpdate = true;
+      mat.transparent = value < 1;
+      mat.opacity = value;
+      mat.depthWrite = writeDepth && !mat.transparent;
+    };
+    for (const mat of [this.matMetal, this.matPaint, this.matSupport]) {
+      mat.wireframe = style === "wireframe";
+      mat.polygonOffset = outlined;
+      mat.polygonOffsetFactor = mat.polygonOffsetUnits = 1;
+      opacity(mat, ghost ? GHOST_OPACITY : xray && mat !== this.matSupport ? 0.3 : 1);
     }
-    for (const mat of mats) {
-      const ud = mat.userData as { ghostBase?: { opacity: number; transparent: boolean; depthWrite: boolean } };
-      if (ghost) {
-        if (!ud.ghostBase) ud.ghostBase = { opacity: mat.opacity, transparent: mat.transparent, depthWrite: mat.depthWrite };
-        mat.transparent = true;
-        mat.opacity = Math.min(ud.ghostBase.opacity, GHOST_OPACITY);
-        mat.depthWrite = false;
-      } else if (ud.ghostBase) {
-        mat.opacity = ud.ghostBase.opacity;
-        mat.transparent = ud.ghostBase.transparent;
-        mat.depthWrite = ud.ghostBase.depthWrite;
-        delete ud.ghostBase;
+    opacity(this.matInsulation, ghost ? GHOST_OPACITY : xray ? 0.09 : 0.34, false);
+    for (const mat of [this.matCenterline, this.matNodeDots, this.matAnnotation]) opacity(mat, ghost ? GHOST_OPACITY : 1);
+    // Allocate only on first use, per batch rather than per part. The parent mesh owns the lines.
+    for (const group of [this.solidGroup, this.supportGroup]) {
+      for (const mesh of group.children) {
+        if (!(mesh instanceof THREE.Mesh)) continue;
+        let lines = mesh.getObjectByName("creases");
+        if (outlined && !lines) {
+          lines = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 35), this.matCrease);
+          lines.name = "creases";
+          mesh.add(lines);
+        }
+        if (lines) lines.visible = outlined;
       }
-      mat.needsUpdate = true;
     }
-    this.keyLight.castShadow = !ghost && this.display.shadows && this.display.style === "solid";
   }
 
   private rebuildDeformed(): void {
@@ -2163,10 +2188,10 @@ export class PipingViewer3D {
     this.deformAnim = null;
     const points = this.deformPoints;
     if (!points || !this.bundle || !this.lookup) {
-      this.setModelGhosted(false);
+      this.syncFinishes();
       return;
     }
-    this.setModelGhosted(true);
+    this.syncFinishes();
     const mesh = this.buildDeformedMesh(points, this.deformScale);
     if (!mesh) return;
     this.deformedGroup.add(mesh);
@@ -2719,7 +2744,7 @@ export class PipingViewer3D {
     const hit = new THREE.Vector3();
     let best: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
     let bestObstacle: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
-    const solid = this.display.style === "solid";
+    const solid = this.display.style !== "centerline";
     for (const prim of this.pickPrims) {
       if (!this.display.obstacles && prim.target.kind === "obstacle") continue;
       if (!this.display.supports && prim.target.kind === "node" && prim.kind === "obb") continue;

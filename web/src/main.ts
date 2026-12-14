@@ -597,10 +597,10 @@ class PipingWorkbenchApp {
       this.syncDisplayControls();
     });
 
-    // Solid / single-line rendering and the display menu
+    // Rendering styles and the display menu
     document.querySelectorAll<HTMLButtonElement>("[data-render-style]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const style = btn.dataset.renderStyle === "centerline" ? "centerline" : "solid";
+        const style = btn.dataset.renderStyle as ViewerDisplayOptions["style"];
         this.viewer.setDisplayOptions({ style });
         this.syncDisplayControls();
       });
@@ -1013,7 +1013,7 @@ class PipingWorkbenchApp {
       "4": () => preset("right"),
       "0": () => preset("fit"),
       v: () => {
-        const solid = this.viewer.getDisplayOptions().style === "solid";
+        const solid = this.viewer.getDisplayOptions().style !== "centerline";
         document.querySelector<HTMLButtonElement>(`[data-render-style="${solid ? "centerline" : "solid"}"]`)?.click();
       },
       n: () => click("btn-toggle-labels"),
