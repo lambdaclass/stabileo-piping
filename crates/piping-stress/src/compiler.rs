@@ -619,7 +619,7 @@ pub(crate) fn compile_network(
                 .any(|case| case.loads.contains_key(&corner_id))
         {
             warnings.push(format!(
-                "Node {}: bend radius {:.3} m ignored because corner carries a support or nodal load; using straight corner.",
+                "Node {}: bend radius {:.3} m ignored because corner carries a support, snubber or nodal load; using straight corner.",
                 corner_id, radius
             ));
             continue;

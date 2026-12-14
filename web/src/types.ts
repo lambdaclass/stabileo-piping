@@ -233,6 +233,10 @@ export interface StressModelData {
   sections?: Record<string, StressSectionData>;
   branches?: Record<string, BranchType>;
   joints?: Record<string, PipeJointType>;
+  /** Miter bends by the edge carrying the bend radius (B31.3 §304.2.3); the radius is R1. */
+  miterBends?: Record<string, { joints: number }>;
+  /** Snubbers by node: held along `direction` in the occasional and dynamic solves only. */
+  snubbers?: Record<string, { direction: Vec3; stiffnessKnM?: number }[]>;
   cases?: Record<string, { loads?: Record<string, number[]> }>;
   /** Wall allowance c of the line (m); a section's own value takes precedence. */
   corrosionAllowanceM?: number;
