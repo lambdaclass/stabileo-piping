@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `c1a0955d281ea6c284df1ecf03937c7141bd6e72` |
+| Source revision | `13f2ac4cdd5a9264115e2ac3054d795465cada13` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -68,6 +68,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [sustained_support_conditions](#sustained-support-conditions) | code formula | 13 / 13 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [miter_bends](#miter-bends) | code formula | 6 / 6 | 0 | 10 | 10 |
+| [eq16_screen](#eq16-screen) | code formula | 5 / 5 | 0 | 6 | 6 |
 | [cirsoc](#cirsoc) | code formula | 8 / 8 | 0 | 95 | 95 |
 | [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 4 / 4 | 0 | 5 | 5 |
 | [appendix_s](#appendix-s) | published example | 16 / 16 | 0 | 67 | 67 |
@@ -77,9 +78,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **151 / 151** | **3** | **1227** | **1215** |
+| **Total** | | **156 / 156** | **3** | **1233** | **1221** |
 
-All 151 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 156 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -1043,9 +1044,52 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="eq16-screen"></a>
+
+#### 5.10 Empirical flexibility screen, eq. (16) (`eq16_screen`)
+
+- **Source:** `crates/piping-stress/tests/eq16_screen.rs`
+- **Referent:** ASME B31.3-2022 §319.4.1(c) and eq. (16), D·y/(L − U)² ≤ 208 000·S_A/E_a with S_A by eq. (1a), evaluated by hand in the test on L-shaped lines.
+- **Reproduce:** `cargo test --release -p piping-stress --test eq16_screen -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `an_l_line_is_screened_by_eq_16` | — | pass |
+| `a_bend_counts_as_its_arc_in_the_developed_length` | A bend of radius R at the corner shortens the developed length by 2R − R·π/2. | pass |
+| `anchor_movements_enter_y` | An anchor movement of the far anchor toward the growth reduces y. | pass |
+| `the_screen_does_not_apply_outside_its_scope` | — | pass |
+| `a_straight_run_between_anchors_fails` | A straight run between anchors has L = U: no flexibility, so the screen fails. | pass |
+
+<details><summary><code>an_l_line_is_screened_by_eq_16</code>: 3 quantities, 3 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| y of a 6 m × 4 m L at 150 °C (mm) | 11.4416 | 11.4416 | 0 | 0 | rel 1e-9 | yes |
+| D·y/(L − U)² of a 6 m × 4 m L, (mm/m)² | 247.575 | 247.575 | 0 | 0 | rel 1e-9 | yes |
+| K1 = 208 000·S_A/E_a, (mm/m)² | 223.199 | 223.199 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>a_bend_counts_as_its_arc_in_the_developed_length</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| developed length of the L with a 9 in. bend (m) | 9.90188 | 9.90188 | 0 | 0 | rel 1e-9 | yes |
+| D·y/(L − U)² of the L with a bend, (mm/m)² | 265.959 | 265.959 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>anchor_movements_enter_y</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| y with a moving far anchor (mm) | 8.64584 | 8.64584 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
 <a id="cirsoc"></a>
 
-#### 5.10 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
+#### 5.11 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
 
 - **Source:** `crates/piping-stress/tests/cirsoc.rs`
 - **Referent:** INPRES-CIRSOC 103-2018 Parte I (Tables, Chapter 10 item 13 ductile piping a_p = 2.5, R_p = 6.0, spectrum branches) and CIRSOC 102-2025 (velocity pressure, Annex I drag), evaluated by hand in the test; ASCE 7 regression.
@@ -1203,7 +1247,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="external-pressure"></a>
 
-#### 5.11 External pressure, UG-28(c) (`external_pressure`)
+#### 5.12 External pressure, UG-28(c) (`external_pressure`)
 
 - **Source:** `crates/piping-stress/tests/external_pressure.rs`
 - **Referent:** ASME PTB-4-2013 Example E4.4.1 (VIII-1 solution): cylinder under external pressure by UG-28(c) with Section II Part D Figure G and chart CS-2; values read off the charts by the example.
@@ -1228,7 +1272,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="appendix-s"></a>
 
-#### 5.12 ASME B31.3 Appendix S worked examples (`appendix_s`)
+#### 5.13 ASME B31.3 Appendix S worked examples (`appendix_s`)
 
 - **Source:** `crates/piping-stress/tests/appendix_s.rs`
 - **Referent:** ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).
@@ -1399,7 +1443,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="flange-design"></a>
 
-#### 5.13 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
+#### 5.14 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
 
 - **Source:** `crates/piping-stress/tests/flange_design.rs`
 - **Referent:** ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).
@@ -1477,7 +1521,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="multiphase-reference"></a>
 
-#### 5.14 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
+#### 5.15 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/multiphase_reference.rs`
 - **Referent:** Brill & Mukherjee, Multiphase Flow in Wells, Example 4.7 (vertical pressure gradient), single-phase limits against Darcy–Weisbach, flow-map boundaries and mass conservation along a path.
@@ -1578,7 +1622,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="caesar-tutorial-a"></a>
 
-#### 5.15 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
+#### 5.16 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
 
 - **Source:** `crates/piping-stress/tests/caesar_tutorial_a.rs`
 - **Referent:** CAESAR II output listings of Tutorial A (Hexagon, Applications Guide 15.1): hanger table, CASE 3 (OPE) and CASE 4 (SUS) displacements, restraint summary, CASE 4 (SUS) stresses, CASE 5 (EXP) stress summary. The model is rebuilt from the published input; the module documentation of the test lists every modelling difference.
@@ -1900,7 +1944,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="nrc-benchmarks"></a>
 
-#### 5.16 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
+#### 5.17 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
 
 - **Source:** `crates/piping-stress/tests/nrc_benchmarks.rs`
 - **Referent:** Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.
@@ -2103,7 +2147,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-reference"></a>
 
-#### 5.17 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.18 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -2210,7 +2254,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.18 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.19 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2244,7 +2288,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-benchmarks"></a>
 
-#### 5.19 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.20 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2413,7 +2457,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - B31J-2017 Table 1-1 Note (2): "Where flanges or other rigid components are attached to one or both ends, the in-plane and out-of-plane values of k and i shall be multiplied by the factor c from Figure 1-5" (c = h^(1/6) one end, h^(1/3) both, never above 1; cited by items 1.1 and 1.2, not 1.3). The compiler applies it to bends: an end counts as flanged when a valve or pump edge continues the bend leg in line and the straight pipe from the tangent point to it is no longer than 0.1·D^1.4/T^0.4, and a warning names each such bend. Note (2) says "attached" and gives no length; that one is B31J's definition of a rigid component adjacent to a branch connection (paragraph after Note (7)), borrowed for bends. The IR has no flange component and does not say whether a valve is flanged or welded, so every valve and pump counts as rigid, and flanges at anchors, equipment nozzles or other bends are not detected. `StressOptions::flanged_bend_ends` sets the count per bend (keyed by the edge carrying `bend_radius_m`), as CAESAR II's bend type input does. For miter bends c applies to closely spaced miters (item 1.2) only; a widely spaced miter with flanged ends gets a warning instead. c and the Note (4) pressure divisors are both multipliers on the tabulated factor and commute; the floor of 1 is taken after both. Regression tests: `tests/flanged_bends.rs`. A CAESAR II BEND record that declares flanged ends sets the count the same way.
 - Miter bends (items 1.2 and 1.3) are declared in `StressModelData::miter_bends` on the edge that carries `bend_radius_m`, with their number of joints; that radius is the effective radius R1 of B31.3 Figure 304.2.3, and the change in direction is shared equally among the joints (θ = deflection / 2n). The bend is modelled as the arc of radius R1 with the miter k and i over it (Note (1), "over the effective arc length"), with the Note (4) pressure division. Item 1.3 computes h with its own effective radius r2(1 + cot θ)/2, which a widely spaced or single miter does not take from the model; when the modelled radius differs from it by more than 1 % a warning says so, and the arc keeps the modelled radius. Neither CAESAR II import reads miter data yet (see the CAESAR II section); the web editor has no miter input.
 - Branch connection flexibility follows the branch-side model of B31J-2017 Figure C-2-3: k_ib, k_ob and k_tb at the branch, the run rigid. B31.3-2022 §319.3.6 states that run leg calculations use the run factors, and Appendix C says run factors below 1 need not be used. For size-on-size tees k_ir often exceeds 1 (the series model of Figure C-2-5) and is ignored. The solver's zero-length connector acts in global axes: a connection whose branch axis and plane normal are not global axes gets k_ib about all three axes, with a warning. As B31J-2017 Figure 1-6 shows (Table 1-1 Note (1): "shall be applied as shown"), the spring sits on the run pipe surface, at the end of a rigid length (100× the branch section, the branch's thermal strain, and no weight or mass: the branch's start at the surface, the run carries the metal inside) from the run centreline; a branch element not longer than D_o keeps the spring at the centreline. The branch SIFs apply, per Note (1), at the intersection point when d_o/D_o > 0.5 (the moment there is the branch end's carried across the rigid length by statics, and so is its certified bound) and at the branch centreline on the run surface otherwise. Placing the spring on the surface stiffens the connection: on Appendix S Example 3 the anchor moment rises from 165 to 177.7 kN·m against 180 published.
-- §319.4.1. The solver always performs formal analysis. The empirical eq. (16) screen and the two service-history and comparison exemptions are not implemented.
+- §319.4.1. The solver always performs formal analysis. The eq. (16) screen of §319.4.1(c) is a separate command (`screenFlexibilityEq16`) that reports whether the exemption would apply; it does not skip the analysis. It requires two anchors, no other supports, no branches or free ends, pipe edges only, one size and one material; y is the free thermal growth between the anchors plus their relative movement, L the centreline length with bends as arcs. The service-record and comparison exemptions of (a) and (b) are judgements the program cannot make. Footnote 8 excludes severe cyclic conditions, which the model does not record.
 
 #### Results that are wrong but not reported as a pass
 
@@ -2523,7 +2567,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout c1a0955d281ea6c284df1ecf03937c7141bd6e72
+git checkout 13f2ac4cdd5a9264115e2ac3054d795465cada13
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
