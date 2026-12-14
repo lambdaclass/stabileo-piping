@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `89d040b78a61aa1bb5e2c5874fb0f790ada13d10` |
+| Source revision | `568d1aa2c72a5fe1e995dde49d2e54da9b33cec7` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -65,7 +65,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [b313_allowables](#b313-allowables) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [external_pressure](#external-pressure) | published example | 4 / 4 | 0 | 3 | 3 |
 | [response_spectrum](#response-spectrum) | analytical | 1 / 1 | 0 | 5 | 5 |
-| [sustained_support_conditions](#sustained-support-conditions) | code formula | 11 / 11 | 0 | 27 | 27 |
+| [sustained_support_conditions](#sustained-support-conditions) | code formula | 12 / 12 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [cirsoc](#cirsoc) | code formula | 8 / 8 | 0 | 95 | 95 |
 | [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 3 / 3 | 0 | 5 | 5 |
@@ -76,9 +76,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **139 / 139** | **6** | **1209** | **1194** |
+| **Total** | | **140 / 140** | **6** | **1209** | **1194** |
 
-All 139 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 140 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -825,6 +825,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `displacements_of_both_sustained_states_are_reported` | Nodal displacements of both sustained states: the installed one (rest seated) in `sus`, the held operating one (rest inactive) in `sus_held`, with the range from each. | pass |
 | `occasional_check_takes_sustained_stress_over_both_support_states` | §302.3.6(a) adds S_L to the occasional stress, and §302.3.5(d) defines S_L as the maximum over all support conditions. The occasional check takes it the same way: with a zero occasional load its S_L equals the sustained check's on every edge, held operating state included (edge 1, at the anchor), while a linear-only run keeps the installed state. | pass |
 | `allowable_range_takes_the_sustained_stress_of_every_support_condition` | §302.3.5(d), S_L of eq. (1b): "the maximum value of sustained stress, considering all support conditions". A hot condition lifts the run off the rest and raises S_L; the allowable S_A of the warm conditions, and of the range between them, takes that S_L too, while each condition's own S_L check (§302.3.5(c), against its S_h) stays its own. | pass |
+| `range_between_conditions_keeps_the_movement_of_a_lift_off` | §319.2.3(b): the displacement stress range is between two positions of the line, each with its sustained loads. When a support lifts off in one condition and not in the other, the range between them must keep the movement of the lift-off: the B31J S_E of eq. (17) is a norm of the force range, so at every end the range between W1 and HOT is at least HOT's range from the installed state less W1's, and so per edge. | pass |
 
 <details><summary><code>sustained_stress_is_the_maximum_over_installed_and_operating_support_states</code>: 1 quantities, 1 inside tolerance</summary>
 
@@ -2459,7 +2460,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 89d040b78a61aa1bb5e2c5874fb0f790ada13d10
+git checkout 568d1aa2c72a5fe1e995dde49d2e54da9b33cec7
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
