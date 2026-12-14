@@ -1550,7 +1550,7 @@ fn operating_range(
     b: &ConditionSolution,
     floors: Option<&SustainedFloors>,
 ) -> Result<Option<HashMap<EdgeId, OperatingRangeEdge>>, String> {
-    if member_list(&a.compiled) != member_list(&b.compiled) {
+    if member_list(&a.compiled) != member_list(&b.compiled) || a.cases.is_empty() || b.cases.is_empty() {
         return Ok(None);
     }
     let floors = floors.filter(|f| f.applies_to(&a.compiled));
@@ -1561,10 +1561,11 @@ fn operating_range(
     let forces = |r: &AnalysisResults3D| -> HashMap<usize, ElementForces3D> {
         r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
     };
-    let cases: Vec<_> = a
-        .cases
-        .iter()
-        .zip(&b.cases)
+    // Pair the cases by index; a condition with fewer cases (no friction envelope) repeats
+    // its last one, as `SustainedFloors::case` does, so no case of the other is left out.
+    let n_cases = a.cases.len().max(b.cases.len());
+    let cases: Vec<_> = (0..n_cases)
+        .map(|k| (&a.cases[k.min(a.cases.len() - 1)], &b.cases[k.min(b.cases.len() - 1)]))
         .map(|(ca, cb)| {
             (
                 [forces(&ca.sus), forces(&ca.ope), forces(&cb.sus), forces(&cb.ope)],

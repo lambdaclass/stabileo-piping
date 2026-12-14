@@ -158,3 +158,35 @@ fn the_rigid_length_carries_no_mass() {
         modal.total_mass_kg
     );
 }
+
+/// The rigid length carries no weight, so it takes no inertia either: under a horizontal
+/// acceleration `a`, the occasional reactions add up to `a` times the weight the sustained
+/// reactions carry. Giving the rigid length the branch's weight per metre would add
+/// `a·w_branch·D_o/2`.
+#[test]
+fn the_rigid_length_takes_no_occasional_inertia() {
+    use piping_stress::occasional::{solve_occasional, OccasionalLoadCase};
+    let opts = StressOptions {
+        use_nonlinear_contact: false,
+        enable_tee_fittings: true,
+        branch_specs: vec![BranchSpec {
+            node_id: 2,
+            branch_type: BranchType::WeldingTee,
+            geometry: Default::default(),
+        }],
+        ..StressOptions::default()
+    };
+    let net = tee(150, 150, 0.0);
+    let a = 0.5;
+    let res = solve_occasional(&net, &net.conditions[0], &OccasionalLoadCase::seismic("X", [a, 0.0, 0.0]), &opts)
+        .unwrap();
+    let weight: f64 = res.reactions.iter().map(|r| r.sus_force_kn[2]).sum();
+    let inertia: f64 = res.reactions.iter().map(|r| r.occ_force_kn[0]).sum();
+    let d = lookup_pipe(150, "STD").unwrap();
+    let rigid_share = a * d.area_metal_m2 * 7_850.0 * 9.80665 / 1000.0 * d.od_m / 2.0;
+    assert!(
+        (inertia.abs() - a * weight).abs() < 0.05 * rigid_share,
+        "occasional reactions {inertia} kN against a·W = {} kN (the rigid length's share would be {rigid_share} kN)",
+        a * weight
+    );
+}

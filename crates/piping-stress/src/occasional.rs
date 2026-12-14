@@ -369,7 +369,7 @@ fn occasional_loads(
         if gx != 0.0 || gy != 0.0 || gz != 0.0 {
             for em in &compiled.elements {
                 let weight_kn_m = edge_weights_kn_m.get(&em.edge_id).copied().unwrap_or(0.0);
-                if weight_kn_m.abs() == 0.0 {
+                if weight_kn_m.abs() == 0.0 || compiled.is_rigid_length(em.solver_element_id) {
                     continue;
                 }
                 if let Some(dload) = global_element_distributed_load(
@@ -655,7 +655,7 @@ pub fn solve_asce7_seismic(
 
     for em in &compiled.elements {
         let weight_kn_m = edge_weights_kn_m.get(&em.edge_id).copied().unwrap_or(0.0);
-        if weight_kn_m.abs() == 0.0 {
+        if weight_kn_m.abs() == 0.0 || compiled.is_rigid_length(em.solver_element_id) {
             continue;
         }
         let Some(z_mid) = element_midpoint_z(&compiled, em.solver_element_id) else {
@@ -911,7 +911,7 @@ pub fn solve_asce7_wind(
     if wind.speed_m_s > 0.0 {
         for em in &compiled.elements {
             let d_outer = exposed_diameters_m.get(&em.edge_id).copied().unwrap_or(0.0);
-            if d_outer <= 0.0 {
+            if d_outer <= 0.0 || compiled.is_rigid_length(em.solver_element_id) {
                 continue;
             }
             let Some(elem) = compiled

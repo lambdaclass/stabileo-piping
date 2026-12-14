@@ -341,6 +341,7 @@ pub fn solve_cirsoc_wind(
     let loads = compiled
         .elements
         .iter()
+        .filter(|meta| !compiled.is_rigid_length(meta.solver_element_id))
         .filter_map(|meta| {
             let pipe = pipe_loads.get(&meta.edge_id)?;
             let element = compiled

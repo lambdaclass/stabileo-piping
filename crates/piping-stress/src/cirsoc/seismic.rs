@@ -361,7 +361,7 @@ pub fn solve_cirsoc_seismic(
         .map(|edge| (edge.edge_id, edge))
         .collect();
     for element in &compiled.elements {
-        if pumps.contains(&element.edge_id) {
+        if pumps.contains(&element.edge_id) || compiled.is_rigid_length(element.solver_element_id) {
             continue;
         }
         let edge = edges[&element.edge_id];

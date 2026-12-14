@@ -1831,6 +1831,13 @@ pub(crate) fn compile_network(
 }
 
 impl CompiledModel {
+    /// Whether a solver element is a B31J rigid length (`branch_rigid_lengths`). It lies inside
+    /// the run pipe and carries no weight (Figure C-2-3, "Rigid element zero weight"), so the
+    /// occasional cases give it no inertia and no wind.
+    pub(crate) fn is_rigid_length(&self, solver_element_id: usize) -> bool {
+        self.branch_rigid_lengths.iter().any(|r| r.rigid_id == solver_element_id)
+    }
+
     /// Adds each spring hanger's preset load to the vertical force of an aggregated
     /// `node -> (force, moment)` reaction map of a case solved with the preset applied
     /// (SUS, OPE, hydrotest). Pure occasional cases, which carry no preset, must not use it.
