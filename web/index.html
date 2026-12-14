@@ -309,6 +309,8 @@
               >
                 Zoom sel.
               </button>
+              <button type="button" class="cam-btn" id="btn-measure" aria-pressed="false" aria-controls="measure-panel"
+                title="Measure between undeformed model nodes (M)">Measure</button>
               <button type="button" class="cam-btn" id="btn-isolate" aria-pressed="false"
                 title="Isolate (I): dim everything but the selection and its neighbours, or the runs matching the explorer filter">Isolate</button>
               <span class="cam-divider" aria-hidden="true"></span>
@@ -369,6 +371,17 @@
               </select>
             </div>
           </div>
+          <div id="measure-panel" role="group" aria-label="Measure undeformed node coordinates" hidden>
+            <div class="measure-controls">
+              <strong title="Straight distances between model coordinates, not developed pipe lengths. Bends use theoretical intersections.">Node coordinates · undeformed</strong>
+              <label>A <select id="measure-a" class="select-compact"></select></label>
+              <label>B <select id="measure-b" class="select-compact"></select></label>
+              <label>C <select id="measure-c" class="select-compact"></select></label>
+              <button type="button" id="measure-clear" class="cam-btn">Clear</button>
+              <button type="button" id="measure-close" class="cam-btn" title="Exit measurement (Esc)">Done</button>
+            </div>
+            <output id="measure-output" aria-live="polite"></output>
+          </div>
           <div class="model-frame">
             <div class="viewport-stage" id="viewport-stage"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
@@ -392,6 +405,7 @@
                     <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
                     <tr><td><kbd>Delete</kbd></td><td>Delete the selected run, or remove the selected point</td></tr>
                     <tr><td><kbd>I</kbd></td><td>Isolate the selection (or the filtered runs); again to show all</td></tr>
+                    <tr><td><kbd>M</kbd> / <kbd>Esc</kbd></td><td>Measure node distances and angle / exit</td></tr>
                     <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
                     <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
                     <tr><td><kbd>D</kbd> <kbd>A</kbd></td><td>Deformed shape · animate it</td></tr>

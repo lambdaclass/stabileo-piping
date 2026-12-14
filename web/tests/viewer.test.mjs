@@ -38,3 +38,30 @@ test('volume, crease, wire, transparent and single-line views render distinct fr
   assert.equal(await page.isDisabled('#btn-undo'), true);
   assert.deepEqual(errors, []);
 });
+
+test('measure model nodes, signed elevation and included angle without changing geometry', async t => {
+  const page = await open(t);
+  const original = await save(page);
+  await page.keyboard.press('m');
+  await page.waitForSelector('#measure-panel');
+  const output = () => page.innerText('#measure-output');
+  await page.locator('.viewer-label.node:visible').filter({ hasText: /^1$/ }).first().click();
+  assert.equal(await page.inputValue('#measure-a'), '1');
+  await page.selectOption('#measure-b', '2');
+  await page.selectOption('#measure-c', '3');
+  assert.match(await output(), /AB 3\.000 m/);
+  assert.match(await output(), /ΔZ -3\.000 m/);
+  assert.match(await output(), /BC 3\.500 m/);
+  assert.match(await output(), /∠ABC 90\.00°/);
+  await page.click('[data-preset="top"]');
+  await page.click('#btn-units');
+  assert.match(await output(), /ΔZ -9\.843 ft/);
+  assert.match(await output(), /∠ABC 90\.00°/);
+  await page.click('#measure-clear');
+  assert.equal(await page.isDisabled('#measure-b'), true);
+  assert.match(await output(), /Pick two nodes/);
+  await page.keyboard.press('Escape');
+  assert.equal(await page.isHidden('#measure-panel'), true);
+  assert.deepEqual((await save(page)).network, original.network);
+  assert.ok(await page.isDisabled('#btn-undo'));
+});

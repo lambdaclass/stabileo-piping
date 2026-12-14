@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { NodeMeasure } from "./viewer-measure.ts";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
@@ -473,6 +474,7 @@ interface CenterlineRange {
 
 export class PipingViewer3D {
   private readonly stage: HTMLElement;
+  public readonly measure: NodeMeasure;
   private readonly gizmoCanvas: HTMLCanvasElement;
   private readonly tooltip: HTMLElement;
   private readonly callbacks: Viewer3DCallbacks;
@@ -670,6 +672,7 @@ export class PipingViewer3D {
       zIndex: "4",
     });
     stage.insertBefore(this.labelsOverlay, canvas.nextSibling);
+    this.measure = new NodeMeasure(stage);
 
     this.selectionCard = document.createElement("div");
     this.selectionCard.className = "viewer-selection-card";
@@ -795,6 +798,7 @@ export class PipingViewer3D {
     // kept apart rather than read from the old bundle.
     const previous = this.knownNodeIds;
     this.knownNodeIds = new Set(bundle.network.nodes.map((n) => n.id));
+    this.measure.setNodes(bundle.network.nodes, preserveCamera);
     const added = bundle.network.nodes.filter((n) => previous && !previous.has(n.id));
     // New geometry is never drawn ghosted: an edit that adds points ends the isolation.
     if (added.length) this.isolated = null;
@@ -829,7 +833,8 @@ export class PipingViewer3D {
     const gl = this.renderer.domElement;
     const ratio = gl.width / Math.max(1, gl.clientWidth);
     const line = Math.round(26 * ratio);
-    const strip = legend?.items.length ? 2 * line : line;
+    const dimension = this.measure.caption;
+    const strip = (1 + (legend?.items.length ? 1 : 0) + (dimension ? 1 : 0)) * line;
     const out = document.createElement("canvas");
     out.width = gl.width;
     out.height = gl.height + strip;
@@ -857,6 +862,7 @@ export class PipingViewer3D {
       ctx.textBaseline = "middle";
       ctx.fillText(el.textContent ?? "", x + w / 2, y + h / 2 + 0.5 * ratio);
     }
+    this.measure.capture(ctx, this.camera, gl.width, gl.height);
     ctx.fillStyle = "#f4f6f8";
     ctx.fillRect(0, gl.height, out.width, strip);
     ctx.fillStyle = "#33424d";
@@ -880,6 +886,7 @@ export class PipingViewer3D {
       x = 10 * ratio;
     }
     ctx.font = `500 ${12 * ratio}px system-ui, sans-serif`;
+    if (dimension) ctx.fillText(dimension, x, gl.height + strip - 1.5 * line, Math.max(1, gl.width - 2 * x));
     ctx.fillText(caption, x, gl.height + strip - line / 2);
     return await new Promise<Blob>((resolve, reject) =>
       out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The browser could not encode the image."))), "image/png"));
@@ -1028,6 +1035,7 @@ export class PipingViewer3D {
   /** Formats element lengths and diameters in the callouts (display units). */
   public setFormatters(length: (m: number) => string, diameter: (m: number) => string, diameterUnit: string): void {
     this.lengthFormatter = length;
+    this.measure.setFormatter(length);
     this.diameterFormatter = diameter;
     this.diameterUnit = diameterUnit;
     if (this.bundle) {
@@ -1145,6 +1153,7 @@ export class PipingViewer3D {
     this.envTexture.dispose();
     this.renderer.dispose();
 
+    this.measure.dispose();
     this.labelsOverlay.remove();
     this.selectionCard.remove();
     canvas.remove();
@@ -2505,7 +2514,10 @@ export class PipingViewer3D {
     el.className = `viewer-label ${category}${priority === 3 && category === "node" ? " equipment" : ""}`;
     el.textContent = text;
     el.title = description ? `${text} · ${description}` : text;
-    el.addEventListener("click", () => this.callbacks.onSelect(target));
+    el.addEventListener("click", () => {
+      if (!this.measure.active) this.callbacks.onSelect(target);
+      else if (target.kind === "node") this.measure.pick(target.id);
+    });
     this.labelsOverlay.appendChild(el);
     const entry: LabelEntry = { anchor, el, key: `${target.kind}:${target.id}`, category, priority, showByDefault, width: 0, height: 0 };
     if (category === "support" || category === "stress") {
@@ -2792,6 +2804,13 @@ export class PipingViewer3D {
       }
       return;
     }
+    if (this.measure.active) {
+      const node = this.measure.nearest(ev, this.camera);
+      this.renderer.domElement.style.cursor = node === undefined ? "crosshair" : "pointer";
+      if (node === undefined) this.hideTooltip();
+      else this.showTargetTooltip(ev, { kind: "node", id: node });
+      return;
+    }
     const hit = this.raycastPointer(ev);
     const key = targetKey(hit);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
@@ -2809,9 +2828,13 @@ export class PipingViewer3D {
     this.pointerDownButton = -1;
     this.isPointerDragging = false;
     if (!wasClick) return;
-    const hit = this.raycastPointer(ev);
     this.hideTooltip();
-    this.callbacks.onSelect(hit);
+    if (this.measure.active) {
+      const id = this.measure.nearest(ev, this.camera);
+      if (id !== undefined) this.measure.pick(id);
+      return;
+    }
+    this.callbacks.onSelect(this.raycastPointer(ev));
   }
 
   private handlePointerLeave(): void {
@@ -2996,6 +3019,7 @@ export class PipingViewer3D {
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.renderAxisGizmo();
+    this.measure.draw(this.camera, this.labelsDirty);
     if (this.labelsDirty && now >= this.nextLabelLayout) {
       this.updateLabelsProjection();
       this.labelsDirty = false;

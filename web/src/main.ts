@@ -941,6 +941,7 @@ class PipingWorkbenchApp {
 
   private handleShortcut(e: KeyboardEvent): void {
     if (e.key === "Escape") {
+      if (this.viewer.measure.active) this.viewer.measure.setActive(false);
       document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((m) => {
         m.hidden = true;
       });
@@ -996,6 +997,7 @@ class PipingWorkbenchApp {
       return;
     }
     if (command || e.altKey) return;
+    if (this.viewer.measure.active && (e.key === "Delete" || e.key === "Backspace")) return;
     const preset = (name: string) => document.querySelector<HTMLButtonElement>(`[data-preset="${name}"]`)?.click();
     const display = (key: string) => {
       const input = document.querySelector<HTMLInputElement>(`[data-display="${key}"]`);
@@ -1007,6 +1009,7 @@ class PipingWorkbenchApp {
       r: () => this.viewer.resetView(),
       f: () => this.viewer.zoomToSelection(),
       i: () => this.toggleIsolation(),
+      m: () => click("btn-measure"),
       "1": () => preset("iso"),
       "2": () => preset("top"),
       "3": () => preset("front"),
