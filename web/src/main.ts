@@ -2,6 +2,7 @@ import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import "./styles.css";
 import "./workbench.css";
 import { ProjectExplorer } from "./project-explorer.ts";
+import { ModelHistory, describeChange, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
@@ -312,6 +313,10 @@ class PipingWorkbenchApp {
   private deformAuto = true;
   private deformScale = 1;
   private deformAnimated = false;
+  private readonly history = new ModelHistory();
+  /** The next loaded bundle starts a new history (a new model, not an edit of this one). */
+  private historyResetPending = true;
+  private restoringHistory = false;
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
@@ -366,8 +371,28 @@ class PipingWorkbenchApp {
     this.updateEngineStatus(0);
     if (init.mode === "wasm") void this.loadMcpCatalog();
 
+    const saved = init.mode === "wasm" ? readAutosave() : null;
+    if (saved) {
+      try {
+        const res = await engine.evaluate(saved.network);
+        this.historyResetPending = true;
+        this.loadBundle(res.bundle, false, res.solveMs);
+        this.updateExampleSelection();
+        const at = saved.savedAt ? new Date(saved.savedAt) : null;
+        const when = at && !Number.isNaN(at.getTime())
+          ? at.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "earlier";
+        this.toast("ok", "Session restored", `${saved.network.name} (autosaved ${when}).`, {
+          label: "Open the example instead",
+          run: () => void this.loadExample("pump-to-vessel"),
+        });
+        return;
+      } catch {
+        /* The autosaved model no longer solves: fall back to the example. */
+      }
+    }
     try {
       const res = await engine.loadExample("pump-to-vessel");
+      this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
       this.updateExampleSelection("pump-to-vessel");
       if (init.mode === "static") {
@@ -506,6 +531,9 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-export-md").addEventListener("click", () => this.exportMarkdown());
     byId<HTMLButtonElement>("btn-export-html").addEventListener("click", () => this.exportHtml());
     byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
+    byId<HTMLButtonElement>("btn-save").addEventListener("click", () => this.exportJson());
+    byId<HTMLButtonElement>("btn-undo").addEventListener("click", () => this.stepHistory(-1));
+    byId<HTMLButtonElement>("btn-redo").addEventListener("click", () => this.stepHistory(1));
     document.querySelectorAll<HTMLButtonElement>("[data-network-command]").forEach((button) => {
       button.addEventListener("click", () => this.openCommandTool(button.dataset.networkCommand as NetworkCommand));
     });
@@ -694,6 +722,11 @@ class PipingWorkbenchApp {
       click("btn-solve");
       return;
     }
+    if (command && (e.key === "s" || e.key === "S")) {
+      e.preventDefault();
+      this.exportJson();
+      return;
+    }
     if (command && (e.key === "e" || e.key === "E")) {
       e.preventDefault();
       click("btn-model-check");
@@ -708,7 +741,19 @@ class PipingWorkbenchApp {
     const t = e.target;
     const typing = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
       || (t instanceof HTMLElement && t.isContentEditable);
-    if (typing || command || e.altKey) return;
+    if (typing) return;
+    // Outside text fields, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y step the model history.
+    if (command && (e.key === "z" || e.key === "Z")) {
+      e.preventDefault();
+      this.stepHistory(e.shiftKey ? 1 : -1);
+      return;
+    }
+    if (command && (e.key === "y" || e.key === "Y")) {
+      e.preventDefault();
+      this.stepHistory(1);
+      return;
+    }
+    if (command || e.altKey) return;
     const preset = (name: string) => document.querySelector<HTMLButtonElement>(`[data-preset="${name}"]`)?.click();
     const display = (key: string) => {
       const input = document.querySelector<HTMLInputElement>(`[data-display="${key}"]`);
@@ -1037,6 +1082,7 @@ class PipingWorkbenchApp {
       const res = await engine.loadExample(name);
       this.selection = null;
       this.renderedEditorKey = "";
+      this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
       this.updateExampleSelection(name);
     } catch (err) {
@@ -1068,6 +1114,7 @@ class PipingWorkbenchApp {
     this.selection = null;
     this.renderedEditorKey = "";
     this.updateExampleSelection();
+    this.historyResetPending = true;
     this.loadBundle(res.bundle, false, res.solveMs);
     const detail = `${name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`;
     const xml = /\.xml$/i.test(name) || content.trimStart().startsWith("<");
@@ -1156,7 +1203,8 @@ class PipingWorkbenchApp {
       this.renderSelectedEditor(true);
       this.syncTableSelection();
       this.setSolveState("failed", message);
-      this.toast("fail", "Solve Failed", message);
+      this.syncHistoryButtons();
+      this.toast("fail", "Solve Failed", message, this.history.current ? { label: "Undo the edit", run: () => this.stepHistory(-1) } : undefined);
     }
   }
 
@@ -1875,6 +1923,64 @@ class PipingWorkbenchApp {
     this.renderStatusCounts();
     this.rebuildCases();
     this.syncTableSelection();
+    this.recordHistory();
+  }
+
+  /** Records the model state just loaded (a new model, an edit, or an undo/redo step) and autosaves it. */
+  private recordHistory(): void {
+    const network = this.bundle.network;
+    const snapshot = snapshotNetwork(network);
+    if (this.historyResetPending) {
+      this.history.reset(snapshot);
+      this.historyResetPending = false;
+    } else if (!this.restoringHistory) {
+      const before = this.history.current;
+      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model");
+    }
+    if (engine.mode === "wasm") writeAutosave(network);
+    this.syncHistoryButtons();
+  }
+
+  private syncHistoryButtons(): void {
+    const undo = byId<HTMLButtonElement>("btn-undo");
+    const redo = byId<HTMLButtonElement>("btn-redo");
+    const undoLabel = this.history.undoLabel;
+    const redoLabel = this.history.redoLabel;
+    const dirty = this.history.current !== undefined && this.history.current.snapshot !== snapshotNetwork(this.bundle.network);
+    undo.disabled = !undoLabel && !dirty;
+    redo.disabled = !redoLabel;
+    undo.title = dirty ? "Undo the unsolved edit (Ctrl+Z)" : undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Nothing to undo";
+    redo.title = redoLabel ? `Redo: ${redoLabel} (Ctrl+Shift+Z)` : "Nothing to redo";
+  }
+
+  private stepHistory(direction: -1 | 1): void {
+    const current = this.history.current;
+    if (!current) return;
+    let snapshot: string;
+    let message: string;
+    if (direction < 0 && current.snapshot !== snapshotNetwork(this.bundle.network)) {
+      // An edit that failed to solve was never recorded: undo returns to the last solved state.
+      snapshot = current.snapshot;
+      message = "Unsolved edit";
+    } else if (direction < 0) {
+      const step = this.history.undo();
+      if (!step) return;
+      snapshot = step.entry.snapshot;
+      message = step.undone;
+    } else {
+      const entry = this.history.redo();
+      if (!entry) return;
+      snapshot = entry.snapshot;
+      message = entry.label;
+    }
+    this.restoringHistory = true;
+    this.bundle.network = JSON.parse(snapshot);
+    this.renderedEditorKey = "";
+    void this.resolveCurrentNetwork(true).finally(() => {
+      this.restoringHistory = false;
+      this.syncHistoryButtons();
+    });
+    this.toast("ok", direction < 0 ? "Undo" : "Redo", message);
   }
 
   private syncOperatingInputs(): void {
@@ -1910,7 +2016,8 @@ class PipingWorkbenchApp {
     byId("solve-status-text").textContent = label;
     byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
     byId<HTMLButtonElement>("btn-export-md").disabled = !hasResults;
-    byId<HTMLButtonElement>("btn-export-json").disabled = !hasResults;
+    // The model can always be saved, also while it does not solve.
+    byId<HTMLButtonElement>("btn-export-json").disabled = false;
     byId("result-data").hidden = !hasResults;
     byId("results-unavailable").hidden = hasResults;
     byId("results-unavailable").textContent = problem ? "Solve failed. See Issues for details." : "Solve the line to update results.";
@@ -3451,7 +3558,7 @@ class PipingWorkbenchApp {
       JSON.stringify({ ...this.bundle, network: toWasmNetwork(this.bundle.network) }, null, 2),
       "application/json;charset=utf-8",
     );
-    this.toast("ok", "Exported JSON", "Downloaded PipingBundle JSON.");
+    this.toast("ok", "Model saved", `Downloaded ${slugify(this.bundle.network.name)}.json. Import it to continue later; the browser also keeps an autosave.`);
   }
 }
 

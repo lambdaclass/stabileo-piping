@@ -136,3 +136,9 @@
   .case-hud-field { min-width: 0; }
   .deform-controls input[type=range] { width: 75px; }
 }
+.ribbon-stack { display: flex; flex-direction: column; justify-content: center; gap: 2px; margin-left: 2px; }
+.ribbon-mini { display: flex; align-items: center; gap: 5px; height: 19px; padding: 0 7px 0 4px; border: 0; border-radius: 2px;
+  background: transparent; font: 500 11px var(--font-sans); color: inherit; cursor: pointer; }
+.ribbon-mini .ui-icon { width: 14px; height: 14px; color: #265b77; }
+.ribbon-mini:hover:not(:disabled) { background: #e6eef3; }
+.ribbon-mini:disabled { opacity: .45; cursor: default; }

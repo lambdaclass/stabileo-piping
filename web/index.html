@@ -15,6 +15,9 @@
         <path d="M9 7h6M9 11h6M9 15h4" />
       </symbol>
       <symbol id="icon-import" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 3v12m-4-4 4 4 4-4" /></symbol>
+      <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></symbol>
+      <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></symbol>
       <symbol id="icon-pipe" viewBox="0 0 24 24">
         <path d="M3 15h7a4 4 0 0 0 4-4V6h7M3 19h7a8 8 0 0 0 8-8V9M3 13v8M21 4v7" />
       </symbol>
@@ -77,7 +80,7 @@
       </header>
 
       <nav id="ribbon" class="ribbon" aria-label="Workbench commands">
-        <div class="ribbon-group" role="group" aria-label="Line">
+        <div class="ribbon-group" role="group" aria-label="File">
           <div class="ribbon-actions">
             <div class="toolbar-menu">
               <button
@@ -98,8 +101,19 @@
             <button type="button" id="btn-import" title="Import a PCF, CAESAR II or JSON file" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-import" /></svg><span>Import</span>
             </button>
+            <button type="button" id="btn-save" title="Save the model as JSON (Ctrl+S); import the file to continue later" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-save" /></svg><span>Save</span>
+            </button>
+            <div class="ribbon-stack">
+              <button type="button" id="btn-undo" class="ribbon-mini" title="Nothing to undo" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-undo" /></svg><span>Undo</span>
+              </button>
+              <button type="button" id="btn-redo" class="ribbon-mini" title="Nothing to redo" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-redo" /></svg><span>Redo</span>
+              </button>
+            </div>
           </div>
-          <span class="ribbon-group-label" aria-hidden="true">Line</span>
+          <span class="ribbon-group-label" aria-hidden="true">File</span>
         </div>
         <div class="ribbon-group" role="group" aria-label="Insert">
           <div class="ribbon-actions">
@@ -351,6 +365,8 @@
                   <tbody>
                     <tr><td><kbd>F5</kbd> <kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Solve</td></tr>
                     <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Check the model</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> <kbd>Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>Z</kbd></td><td>Undo · redo</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the model</td></tr>
                     <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
                     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
                     <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
