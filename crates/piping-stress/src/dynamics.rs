@@ -667,7 +667,28 @@ fn build_modal_solver_input(
     let mut scaled_materials: HashMap<(usize, u64), usize> = HashMap::new();
     let mut next_material_id = solver_input.materials.values().map(|m| m.id).max().unwrap_or(0) + 1;
 
+    // The B31J rigid lengths from a branch's intersection point to the run surface carry no
+    // mass (B31J-2017 Figure C-2-3: "rigid element, zero weight"); the run elements carry it.
+    let rigid_lengths: std::collections::HashSet<usize> =
+        compiled.branch_rigid_lengths.iter().map(|r| r.rigid_id).collect();
+    if !rigid_lengths.is_empty() {
+        let massless = next_material_id;
+        next_material_id += 1;
+        for &id in &rigid_lengths {
+            if let Some(e) = solver_input.elements.get_mut(&id.to_string()) {
+                if let Some(base) = solver_input.materials.get(&e.material_id.to_string()).cloned() {
+                    solver_input.materials.insert(massless.to_string(), SolverMaterial { id: massless, ..base });
+                    e.material_id = massless;
+                }
+            }
+        }
+        densities.insert(massless.to_string(), 0.0);
+    }
+
     for em in &compiled.elements {
+        if rigid_lengths.contains(&em.solver_element_id) {
+            continue;
+        }
         let elem_key = em.solver_element_id.to_string();
         let Some(solver_elem) = solver_input.elements.get(&elem_key).cloned() else {
             continue;

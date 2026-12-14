@@ -1339,6 +1339,13 @@ pub struct NodeFitting {
     /// Orientation of the connection, when the node coordinates are known.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axes: Option<BranchAxes>,
+    /// Outside diameter of the run pipe, m. B31J-2017 Figure 1-6 places the branch flexibility
+    /// on the run pipe surface, with a rigid length from the run centerline to it.
+    #[serde(default)]
+    pub run_od_m: f64,
+    /// Outside diameter of the branch pipe, m.
+    #[serde(default)]
+    pub branch_od_m: f64,
 }
 
 /// Leg properties used to convert a B31J flexibility factor `k` into rotational stiffness.
@@ -1365,6 +1372,14 @@ pub struct FittingSpec {
     /// when the connection is skewed to the global axes: the solver's zero-length connector
     /// acts in global axes, so the in-plane stiffness (`k_ib`) is applied about all three.
     pub directional: bool,
+    /// Distance from the intersection point to the run pipe surface along the branch, m: the
+    /// rigid length of B31J-2017 Figure 1-6, at the end of which the connector sits.
+    #[serde(default)]
+    pub surface_offset_m: f64,
+    /// B31J-2017 Table 1-1 Note (1): the branch SIFs apply at the intersection point when
+    /// do/Do > 0.5 (`true`), and at the branch centerline on the run pipe surface otherwise.
+    #[serde(default)]
+    pub sif_at_intersection: bool,
 }
 
 /// Reason a [`NodeFitting`] could not be translated into a rotational stiffness.
@@ -1471,6 +1486,8 @@ where
             node_id: f.node_id,
             stiffness_knm_per_rad,
             directional,
+            surface_offset_m: 0.5 * f.run_od_m,
+            sif_at_intersection: f.run_od_m > 0.0 && f.branch_od_m > 0.5 * f.run_od_m,
         });
     }
     out
@@ -1535,6 +1552,8 @@ pub fn tee_branch_fittings(
                 k_out: k.k_out,
                 k_t: k.k_t,
                 axes,
+                run_od_m: run_leg.od.unwrap(),
+                branch_od_m: branch_leg.od.unwrap(),
             });
         }
     }
@@ -1962,6 +1981,8 @@ mod tests {
             k_out: 4.0,
             k_t: 1.0,
             axes,
+            run_od_m: 0.0,
+            branch_od_m: 0.0,
         };
         let aligned = BranchAxes {
             branch: [0.0, 1.0, 0.0],

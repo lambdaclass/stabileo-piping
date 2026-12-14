@@ -104,7 +104,15 @@ pub(crate) fn solve_solution(
         } else {
             solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
         };
-        let bounds = bounds.map(|b| widen_for_recovery(&b, &compiled, &sus, &ope, sus_installed.as_ref()));
+        let (mut sus, mut ope, mut sus_installed) = (sus, ope, sus_installed);
+        for r in [Some(&mut sus), Some(&mut ope), sus_installed.as_mut()].into_iter().flatten() {
+            transport_rigid_lengths(&compiled, r);
+        }
+        let bounds = bounds.map(|b| {
+            let mut w = widen_for_recovery(&b, &compiled, &sus, &ope, sus_installed.as_ref());
+            rigid_length_bounds(&compiled, &mut w);
+            w
+        });
         Ok(SolvedCases { sus, ope, bounds, sus_installed, converged, certificate, warnings })
     };
 
@@ -2274,6 +2282,60 @@ const FORMULA_ROUNDING: f64 = 1e-12;
 /// matters when large end displacements cancel (e.g. a rigid translation with a tiny
 /// stretch): the relative `FORMULA_ROUNDING` cannot recover digits already lost.
 const RECOVERY_ROUNDING: f64 = 64.0 * f64::EPSILON;
+
+/// Replaces the forces of each B31J rigid length (`CompiledModel::branch_rigid_lengths`) with
+/// the branch element's end forces carried across it by statics. The rigid length carries no
+/// load (B31J-2017 Figure C-2-3: zero weight), so axial force, shears and torsion are those of
+/// the branch end and the bending moments vary with the shear: in the solver's convention
+/// `My(x) = My(0) + Vz·x` and `Mz(x) = Mz(0) − Vy·x` along the member axis. The solved forces
+/// of a 100× stiffened member are equally exact, but their certified bounds scale with that
+/// stiffness; carried from the branch, the bound is the branch's (`rigid_length_bounds`).
+pub(crate) fn transport_rigid_lengths(compiled: &CompiledModel, res: &mut AnalysisResults3D) {
+    for rl in &compiled.branch_rigid_lengths {
+        let Some(b) = res.element_forces.iter().find(|f| f.element_id == rl.branch_id).cloned() else {
+            continue;
+        };
+        let Some(f) = res.element_forces.iter_mut().find(|f| f.element_id == rl.rigid_id) else {
+            continue;
+        };
+        let r = rl.length_m;
+        if rl.at_start {
+            // Intersection, rigid length, branch start: the rigid end is the branch start.
+            (f.n_start, f.n_end) = (b.n_start, b.n_start);
+            (f.vy_start, f.vy_end) = (b.vy_start, b.vy_start);
+            (f.vz_start, f.vz_end) = (b.vz_start, b.vz_start);
+            (f.mx_start, f.mx_end) = (b.mx_start, b.mx_start);
+            (f.my_start, f.my_end) = (b.my_start - b.vz_start * r, b.my_start);
+            (f.mz_start, f.mz_end) = (b.mz_start + b.vy_start * r, b.mz_start);
+        } else {
+            // Branch end, rigid length, intersection: the rigid start is the branch end.
+            (f.n_start, f.n_end) = (b.n_end, b.n_end);
+            (f.vy_start, f.vy_end) = (b.vy_end, b.vy_end);
+            (f.vz_start, f.vz_end) = (b.vz_end, b.vz_end);
+            (f.mx_start, f.mx_end) = (b.mx_end, b.mx_end);
+            (f.my_start, f.my_end) = (b.my_end, b.my_end + b.vz_end * r);
+            (f.mz_start, f.mz_end) = (b.mz_end, b.mz_end - b.vy_end * r);
+        }
+    }
+}
+
+/// Bounds of each B31J rigid length from its branch element's (`transport_rigid_lengths`): the
+/// moments widen by the shear bound times the rigid length.
+fn rigid_length_bounds(compiled: &CompiledModel, bounds: &mut ForceBounds) {
+    for map in [&mut bounds.sus, &mut bounds.ope, &mut bounds.sus_installed] {
+        for rl in &compiled.branch_rigid_lengths {
+            let Some(b) = map.get(&rl.branch_id).cloned() else {
+                map.remove(&rl.rigid_id);
+                continue;
+            };
+            let r = rl.length_m;
+            map.insert(
+                rl.rigid_id,
+                ForceBound3D { element_id: rl.rigid_id, my: b.my + r * b.vz, mz: b.mz + r * b.vy, ..b },
+            );
+        }
+    }
+}
 
 /// Adds the force-recovery rounding to every member force bound: `γ·(‖row(k)‖₂·‖uₑ‖₂ + |f|)`
 /// per component, with `‖row(k)‖₂` from the engine's own bound at unit displacement error.

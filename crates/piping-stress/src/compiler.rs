@@ -146,6 +146,26 @@ pub(crate) struct CompiledModel {
     /// `(corner, [near tangent point, arc midpoint, far tangent point])`. The near tangent point
     /// lies on the edge that carries `bend_radius_m` (the one entering the corner).
     pub bend_points: Vec<(NodeId, [usize; 3])>,
+    /// Rigid lengths of B31J-2017 Figure 1-6, from the intersection point to the run surface.
+    /// Their forces are the branch element's carried across them by statics
+    /// (`check::transport_rigid_lengths`); those with `sif_at_intersection` are stress-checked
+    /// there (an entry in `elements`), the others are not.
+    pub branch_rigid_lengths: Vec<BranchRigidLength>,
+}
+
+/// A B31J rigid length from the intersection point to the run surface, stress-checked at the
+/// intersection point (B31J-2017 Table 1-1 Note (1)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BranchRigidLength {
+    pub rigid_id: usize,
+    pub branch_id: usize,
+    /// Whether the intersection point is at the branch element's start (the rigid length then
+    /// runs from it to the branch start); otherwise it is past the branch element's end.
+    pub at_start: bool,
+    pub length_m: f64,
+    /// B31J-2017 Table 1-1 Note (1), do/Do > 0.5: the branch SIFs apply at the intersection
+    /// point, the rigid length's end there.
+    pub sif_at_intersection: bool,
 }
 
 struct EdgeResolved<'a> {
@@ -1614,11 +1634,12 @@ pub(crate) fn compile_network(
         ope_loads,
     );
 
-    // Apply identical twin nodes & zero-length rotational connectors to SUS and OPE models.
+    // Apply identical twin nodes, rigid lengths & rotational connectors to SUS and OPE models.
+    let mut branch_rigid_lengths = Vec::new();
     if !fitting_specs.is_empty() {
         let mut sus_next_node = next_node_id;
         let mut sus_next_conn = 1usize;
-        apply_fittings(
+        let rigid_lengths = apply_fittings(
             &mut sus_input,
             &fitting_specs,
             &mut sus_next_node,
@@ -1627,12 +1648,76 @@ pub(crate) fn compile_network(
 
         let mut ope_next_node = next_node_id;
         let mut ope_next_conn = 1usize;
-        apply_fittings(
+        let ope_rigid_lengths = apply_fittings(
             &mut ope_input,
             &fitting_specs,
             &mut ope_next_node,
             &mut ope_next_conn,
         );
+        debug_assert_eq!(rigid_lengths, ope_rigid_lengths);
+
+        // B31J-2017 Table 1-1 Note (1): with do/Do > 0.5 the branch SIFs apply at the
+        // intersection point, the start of the rigid length, rather than at the run surface
+        // where the branch element now starts; with do/Do <= 0.5 they stay there.
+        let leg_nodes: HashMap<usize, (usize, usize)> =
+            pipe_legs.iter().map(|l| (l.id, (l.node_i, l.node_j))).collect();
+        for (f, rigid) in fitting_specs.iter().zip(&rigid_lengths) {
+            let Some(rigid_id) = *rigid else {
+                continue;
+            };
+            let Some(&(ni, _)) = leg_nodes.get(&f.element_id) else {
+                continue;
+            };
+            branch_rigid_lengths.push(BranchRigidLength {
+                rigid_id,
+                branch_id: f.element_id,
+                at_start: ni == f.node_id,
+                length_m: f.surface_offset_m,
+                sif_at_intersection: f.sif_at_intersection,
+            });
+            if !f.sif_at_intersection {
+                continue;
+            }
+            let Some(em) = compiled_elements.iter_mut().find(|m| m.solver_element_id == f.element_id) else {
+                continue;
+            };
+            let at_start = ni == f.node_id;
+            let moved = if at_start {
+                let m = (em.i_in_start, em.i_out_start, em.i_t_start, em.in_plane_start);
+                (em.i_in_start, em.i_out_start, em.i_t_start, em.in_plane_start) = (1.0, 1.0, 1.0, None);
+                m
+            } else {
+                let m = (em.i_in_end, em.i_out_end, em.i_t_end, em.in_plane_end);
+                (em.i_in_end, em.i_out_end, em.i_t_end, em.in_plane_end) = (1.0, 1.0, 1.0, None);
+                m
+            };
+            em.i_in = em.i_in_start.max(em.i_in_end);
+            em.i_out = em.i_out_start.max(em.i_out_end);
+            let edge_id = em.edge_id;
+            // The rigid length runs in the branch element's direction: the intersection point is
+            // its start when it is the branch element's start.
+            let (i_in, i_out, i_t, in_plane) = moved;
+            let (start, end) = if at_start {
+                ((i_in, i_out, i_t, in_plane), (1.0, 1.0, 1.0, None))
+            } else {
+                ((1.0, 1.0, 1.0, None), (i_in, i_out, i_t, in_plane))
+            };
+            compiled_elements.push(CompiledElementMeta {
+                solver_element_id: rigid_id,
+                edge_id,
+                i_in,
+                i_out,
+                i_in_start: start.0,
+                i_out_start: start.1,
+                i_t_start: start.2,
+                i_in_end: end.0,
+                i_out_end: end.1,
+                i_t_end: end.2,
+                is_bend: false,
+                in_plane_start: start.3,
+                in_plane_end: end.3,
+            });
+        }
     }
 
     // Rigid links between pipe nodes: zero-length connectors, rigid in the held DOFs.
@@ -1741,6 +1826,7 @@ pub(crate) fn compile_network(
         spring_preloads,
         ope_without_preset,
         bend_points,
+        branch_rigid_lengths,
     })
 }
 
@@ -1762,48 +1848,127 @@ impl CompiledModel {
     }
 }
 
-/// Inserts zero-length rotational flexibility connectors for ASME B31J branch connections:
-/// lifts each branch element's end at `f.node_id` onto a twin node at the exact same coordinates
-/// and connects `f.node_id` to `twin` with rigid translation (`1e12 kN/m`) and the rotational
-/// stiffnesses `f.stiffness_knm_per_rad` about global X, Y and Z.
+/// Inserts the ASME B31J branch flexibility of each branch connection as in B31J-2017 Figure
+/// 1-6: a rigid length along the branch from the intersection point `f.node_id` to the run
+/// pipe surface (`f.surface_offset_m`), then a zero-length connector to a twin node where the
+/// branch element starts, rigid in translation (`1e12 kN/m`) with the rotational stiffnesses
+/// `f.stiffness_knm_per_rad` about global X, Y and Z. Without an offset, or when the branch
+/// element is not longer than twice the offset, the connector sits at the intersection point.
+///
+/// The rigid length is a new element (`RIGID_STIFFNESS_FACTOR` times the branch section) that
+/// carries the branch's thermal strain, so the branch keeps its length, and no weight (B31J
+/// Figure C-2-3: "rigid element, zero weight"). It runs in the branch element's direction, so
+/// the two share their local axes. Returns, per fitting, the rigid element id.
 pub(crate) fn apply_fittings(
     input: &mut SolverInput3D,
     fittings: &[FittingSpec],
     next_node_id: &mut usize,
     next_connector_id: &mut usize,
-) {
+) -> Vec<Option<usize>> {
+    let mut next_elem_id = input.elements.values().map(|e| e.id).max().unwrap_or(0) + 1;
+    let mut next_sec_id = input.sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
+    let mut rigid_ids = Vec::with_capacity(fittings.len());
     for f in fittings {
+        rigid_ids.push(None);
         let Some(at) = input.nodes.get(&f.node_id.to_string()).cloned() else {
             continue;
         };
         let elem_key = f.element_id.to_string();
-        let Some(elem) = input.elements.get_mut(&elem_key) else {
+        let Some(elem) = input.elements.get(&elem_key).cloned() else {
             continue;
         };
         if elem.node_i != f.node_id && elem.node_j != f.node_id {
             continue;
         }
+        let far = if elem.node_i == f.node_id { elem.node_j } else { elem.node_i };
+        let Some(far_at) = input.nodes.get(&far.to_string()).cloned() else {
+            continue;
+        };
+        let d = [far_at.x - at.x, far_at.y - at.y, far_at.z - at.z];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let offset = f.surface_offset_m;
+        // The node the connector starts from: the intersection point, or the run surface.
+        let mut base = f.node_id;
+        let mut twin_at = at.clone();
+        let base_sec = input.sections.get(&elem.section_id.to_string()).cloned();
+        if let (true, Some(base_sec)) = (offset > 0.0 && len > 2.0 * offset, base_sec) {
+            let u = d.map(|c| c / len);
+            let surface = *next_node_id;
+            *next_node_id += 1;
+            twin_at = SolverNode3D {
+                id: surface,
+                x: at.x + u[0] * offset,
+                y: at.y + u[1] * offset,
+                z: at.z + u[2] * offset,
+            };
+            input.nodes.insert(surface.to_string(), twin_at.clone());
+            let sec_id = next_sec_id;
+            next_sec_id += 1;
+            input.sections.insert(
+                sec_id.to_string(),
+                SolverSection3D {
+                    id: sec_id,
+                    name: base_sec.name.as_ref().map(|n| format!("{n} (B31J rigid length)")),
+                    a: base_sec.a * RIGID_STIFFNESS_FACTOR,
+                    iy: base_sec.iy * RIGID_STIFFNESS_FACTOR,
+                    iz: base_sec.iz * RIGID_STIFFNESS_FACTOR,
+                    j: base_sec.j * RIGID_STIFFNESS_FACTOR,
+                    ..base_sec
+                },
+            );
+            let rigid_id = next_elem_id;
+            next_elem_id += 1;
+            // Same direction as the branch element, so both share their local axes.
+            let (node_i, node_j) = if elem.node_i == f.node_id {
+                (f.node_id, surface)
+            } else {
+                (surface, f.node_id)
+            };
+            input.elements.insert(
+                rigid_id.to_string(),
+                SolverElement3D {
+                    id: rigid_id,
+                    node_i,
+                    node_j,
+                    section_id: sec_id,
+                    release_my_start: false,
+                    release_my_end: false,
+                    release_mz_start: false,
+                    release_mz_end: false,
+                    release_t_start: false,
+                    release_t_end: false,
+                    ..elem.clone()
+                },
+            );
+            let thermal: Vec<SolverLoad3D> = input
+                .loads
+                .iter()
+                .filter_map(|l| match l {
+                    SolverLoad3D::Thermal(t) if t.element_id == f.element_id => {
+                        Some(SolverLoad3D::Thermal(SolverThermalLoad3D { element_id: rigid_id, ..t.clone() }))
+                    }
+                    _ => None,
+                })
+                .collect();
+            input.loads.extend(thermal);
+            *rigid_ids.last_mut().unwrap() = Some(rigid_id);
+            base = surface;
+        }
         let twin = *next_node_id;
         *next_node_id += 1;
+        let elem = input.elements.get_mut(&elem_key).expect("element looked up above");
         if elem.node_i == f.node_id {
             elem.node_i = twin;
         }
         if elem.node_j == f.node_id {
             elem.node_j = twin;
         }
-        input.nodes.insert(
-            twin.to_string(),
-            SolverNode3D {
-                id: twin,
-                x: at.x,
-                y: at.y,
-                z: at.z,
-            },
-        );
+        input.nodes.insert(twin.to_string(), SolverNode3D { id: twin, ..twin_at });
         let cid = *next_connector_id;
         *next_connector_id += 1;
-        input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, f.node_id, twin) });
+        input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, base, twin) });
     }
+    rigid_ids
 }
 
 /// Largest distance between the nodes of a [`piping_ir::NodeLink`] (a link is zero-length).
@@ -2373,6 +2538,8 @@ mod tests {
             node_id: 1,
             stiffness_knm_per_rad: stiffness,
             directional: true,
+            surface_offset_m: 0.0,
+            sif_at_intersection: false,
         };
         for axis in 0..3 {
             let mut nodes = HashMap::new();

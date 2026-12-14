@@ -61,7 +61,8 @@ pub struct StressOptions {
     /// Model `Rest`, `Guide`, and `LineStop` supports as nonlinear gap/friction contact elements.
     pub use_nonlinear_contact: bool,
     /// Auto-detect ASME B31J tees at degree-3 nodes and inline reducers at OD transitions,
-    /// applying per-end SIFs and zero-length branch rotational flexibility connectors.
+    /// applying per-end SIFs and the branch rotational flexibility on the run pipe surface, at the
+    /// end of a rigid length from the run centerline (ASME B31J-2017 Figure 1-6).
     pub enable_tee_fittings: bool,
     /// Optional explicit ASME B31J branch connection declarations; undeclared tees default
     /// conservatively to `FabricatedTee` per B31J Table 1-1 Note (7).

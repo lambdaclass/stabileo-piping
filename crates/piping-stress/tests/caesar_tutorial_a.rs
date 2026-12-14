@@ -951,11 +951,11 @@ fn tutorial_a_expansion_stress_at_node_10_matches_case_5() {
 /// restraint summary in `tutorial_a_restraint_loads_match_the_restraint_summary`) and the
 /// operating support state held (CAESAR's alternate sustained case, `sus_held_force_kn`, with
 /// the +Y at 35 inactive). S_L is the larger of the two per edge: at the node 40 anchor the
-/// held state (6470 psi, above CASE 4's 1591.4), on the 6" branch into the node 25 tee the
-/// installed state (689 psi; 388 psi held).
+/// held state (6470 psi, above CASE 4's 1591.4), and on the 6" branch into the node 25 tee
+/// too, at the intersection point with the B31J tee (807 psi; 615 psi installed).
 #[test]
 fn tutorial_a_sustained_check_envelopes_both_support_states() {
-    use piping_stress::SustainedSupportState::{Installed, Operating};
+    use piping_stress::SustainedSupportState::Operating;
     let res = model();
     // The installed state seats the +Y at 35 (CASE 4: 740 lb); the held state keeps it inactive.
     let r35 = reaction(&res, 35);
@@ -975,17 +975,21 @@ fn tutorial_a_sustained_check_envelopes_both_support_states() {
     assert_eq!(e12.sl_support_state, Some(Operating));
     assert!(e12.sl_mpa / PSI > SUS_STRAIGHT[3].3, "{}", e12.sl_mpa / PSI);
 
-    // On the 6" branch into tee 25, with the B31J tee, the installed state governs and gives
-    // the S_L of the two-way (installed) model.
+    // On the 6" branch into tee 25, with the B31J tee: the installed state gives the S_L of the
+    // two-way (installed) model, and S_L is the larger of it and the held state. The branch
+    // SIF applies at the intersection point (do/Do = 0.77, B31J Table 1-1 Note (1)), past the
+    // rigid length of B31J Figure 1-6, where the held state governs.
     let with_tees = solve(true, true);
     let installed_tees = solve(false, true);
     let e18 = edge_result(&with_tees, 18);
     let i18 = edge_result(&installed_tees, 18).sl_mpa;
-    assert_eq!(e18.sl_support_state, Some(Installed));
+    let inst18 = e18.sl_installed_mpa.expect("installed state reported");
     assert!(
-        row("SUS S_L edge 18, installed state, psi", i18 / PSI, e18.sl_mpa / PSI, 0.01, 0.0),
+        row("SUS S_L edge 18, installed state, psi", i18 / PSI, inst18 / PSI, 0.01, 0.0),
         "edge 18"
     );
+    assert_eq!(e18.sl_support_state, Some(Operating));
+    assert!(e18.sl_mpa > inst18, "{} <= {}", e18.sl_mpa / PSI, inst18 / PSI);
 }
 
 /// Eq. (17) S_E with unit SIFs on edge 1 (5-10, along CAESAR Y) at the node 5 anchor and at
@@ -1143,4 +1147,5 @@ fn tutorial_a_allowable_displacement_stress_range() {
     )];
     assert_all("allowable range", &oks);
 }
+
 
