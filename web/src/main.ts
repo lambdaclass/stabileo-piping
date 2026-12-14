@@ -50,6 +50,7 @@ import {
   VELOCITY_BANDS,
   PipingViewer3D,
   SUPPORT_SYMBOLS,
+  supportGlyph,
   headColor,
   stressRatioColor,
   type CameraPreset,
@@ -85,21 +86,6 @@ function readStoredUnits(): UnitSystem {
   }
 }
 
-/** Small 2D glyph per support type for the legend, in the type's 3D colour. */
-function supportGlyph(kind: string, color: string): string {
-  const pipe = (cy: number) => `<circle cx="12" cy="${cy}" r="4" fill="none" stroke="#5b6773" stroke-width="1.6"/>`;
-  const line = (d: string, w = 2) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"/>`;
-  const head = (x: number, y: number) => `<circle cx="${x}" cy="${y}" r="1.7" fill="${color}"/>`;
-  const body: Record<string, string> = {
-    anchor: `${pipe(8)}<rect x="5" y="13" width="14" height="7" fill="${color}"/>${`<path d="M5 13l14 7M19 13L5 20" stroke="#fff" stroke-width="1.1"/>`}`,
-    rest: `${pipe(8)}${line("M12 12v7M7 20h10")}${line("M20 20v-8", 1.6)}${head(20, 12)}`,
-    guide: `${pipe(8)}${line("M5 3v10M19 3v10M12 12v7M7 20h10")}`,
-    lineStop: `${pipe(8)}${line("M9 3v10M15 3v10M12 12v7M7 20h10")}${line("M2 8h4", 1.6)}${head(6, 8)}${line("M22 8h-4", 1.6)}${head(18, 8)}`,
-    spring: `${pipe(17)}${line("M6 2h12M12 2v2", 1.6)}${line("M12 4l-3 1 6 1.2-6 1.2 6 1.2-6 1.2 3 1v2", 1.4)}`,
-    flexible: `${pipe(7)}${line("M12 11l-3 1 6 1.2-6 1.2 6 1.2-3 1v2M7 20h10", 1.4)}${line("M1 7l1.2-3 1.2 6 1.2-6 1.2 6 1.2-3", 1.4)}`,
-  };
-  return `<svg viewBox="0 0 24 24" aria-hidden="true">${body[kind] ?? ""}</svg>`;
-}
 const DOCK_MIN_HEIGHT = 168;
 const DOCK_MAX_HEIGHT = 600;
 
@@ -324,6 +310,8 @@ class PipingWorkbenchApp {
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
   private showSupportLegend = false;
+  private rankedRuns: [number, number][] = [];
+  private reviewIndex = 0;
 
   private readonly viewer: PipingViewer3D;
   private readonly explorer = new ProjectExplorer(target => {
@@ -393,6 +381,9 @@ class PipingWorkbenchApp {
       this.setPanel(panel, !narrow.matches);
       narrow.onchange = () => this.setPanel(panel, !narrow.matches);
     }
+    byId("review-prev").onclick = () => this.reviewRun(-1);
+    byId("review-next").onclick = () => this.reviewRun(1);
+    byId("review-focus").onclick = () => this.reviewRun(0);
     byId("project-fit").onclick = () => this.viewer.resetView();
     byId("project-issues").onclick = () => {
       this.switchTab("issues");
@@ -2159,6 +2150,33 @@ class PipingWorkbenchApp {
       }
     }
     this.explorer.setRatios(ratios);
+    this.rankedRuns = Array.from(ratios).filter(([,ratio]) => Number.isFinite(ratio))
+      .sort(([a,x],[b,y]) => y - x || a - b);
+    this.viewer.setStressTags(this.rankedRuns.slice(0, 3));
+    this.reviewIndex = 0;
+    this.syncReview();
+  }
+
+  private syncReview(): void {
+    const runs = this.rankedRuns;
+    byId("stress-review").hidden = !runs.length;
+    if (!runs.length) return;
+    const [id,ratio] = runs[this.reviewIndex];
+    const button = byId("review-focus");
+    button.textContent = `${this.reviewIndex+1}/${runs.length} · E${id} · ${(ratio*100).toFixed(1)}%`;
+    button.classList.toggle("over",ratio > 1);
+    button.title = `Focus E${id} · ranked by ${this.selectedCase()?.stresses ? "active case" : "code envelope"}`;
+    for (const key of ["review-prev","review-next"]) byId<HTMLButtonElement>(key).disabled = runs.length === 1;
+  }
+
+  private reviewRun(step: number): void {
+    const n = this.rankedRuns.length;
+    if (!n) return;
+    this.reviewIndex = (this.reviewIndex + step + n) % n;
+    const [id] = this.rankedRuns[this.reviewIndex];
+    this.syncReview();
+    this.handleSelect({kind:"edge",id},true);
+    this.viewer.focusEdge(id);
   }
 
   private refreshProject(): void {
@@ -3188,6 +3206,11 @@ class PipingWorkbenchApp {
   private handleSelect(target: SelectionTarget, reveal = false): void {
     this.selection = target;
     if (target && window.innerWidth >= 1140) this.setPanel("properties", true);
+    if (target?.kind === "edge" && this.rankedRuns.length) {
+      const rank = this.rankedRuns.findIndex(([id]) => id === target.id);
+      if (rank >= 0) this.reviewIndex = rank;
+      this.syncReview();
+    }
     this.viewer.setSelection(target);
     byId<HTMLButtonElement>("btn-zoom-selection").disabled = !target;
     byId<HTMLSelectElement>("quick-select").value = target ? `${target.kind}:${target.id}` : "";

@@ -1469,6 +1469,51 @@ textarea:focus {
 .viewer-label.dimension { border: 0; background: transparent; color: #3a536b; font-weight: 500; text-shadow: 0 0 3px #fff, 0 0 3px #fff; }
 .viewer-label.line { border-color: #d3dde8; color: #3a536b; font-weight: 500; }
 .viewer-label.highlighted, .viewer-label:hover { outline: 1px solid #a1660d; border-color: #b88132; background: #fff8e5; }
+.viewer-label.support, .viewer-label.stress {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  border-color: var(--tag-color, #b7c6d6);
+  border-left-width: 3px;
+}
+.viewer-label.support svg { width: 14px; height: 14px; flex: none; }
+.viewer-label.stress { color: #1f3550; font-weight: 700; }
+.viewer-label.stress.over { color: #8f1d1d; background: #fff4f2; }
+.tag-leader {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 1px;
+  transform-origin: 0 50%;
+  background: #6f8399;
+  pointer-events: none;
+}
+.tag-leader[hidden] { display: none; }
+
+#stress-review {
+  display: inline-flex;
+  align-items: stretch;
+  margin-right: 6px;
+  vertical-align: top;
+  border: 1px solid #cbdced;
+  border-radius: 4px;
+  background: #f5f9fe;
+  overflow: hidden;
+}
+#stress-review[hidden] { display: none; }
+#stress-review button {
+  min-height: 24px;
+  padding: 2px 7px;
+  border: 0;
+  background: transparent;
+  color: #315c87;
+  font: 650 11px var(--font-mono);
+  cursor: pointer;
+}
+#stress-review button + button { border-left: 1px solid #cbdced; }
+#stress-review button:hover:not(:disabled) { background: var(--bg-hover); }
+#stress-review button:disabled { color: #9aabbd; cursor: default; }
+#review-focus.over { color: #8f1d1d; background: #fff4f2; }
 
 /* Data dock */
 

@@ -246,6 +246,11 @@
         </aside>
         <section class="viewport-pane" aria-label="3D piping viewport">
           <div class="viewport-heading">
+            <div id="stress-review" role="group" aria-label="Runs ranked by utilization" hidden>
+              <button id="review-prev" aria-label="Previous ranked run" title="Previous ranked run">‹</button>
+              <button id="review-focus" title="Select and zoom to this run"></button>
+              <button id="review-next" aria-label="Next ranked run" title="Next ranked run">›</button>
+            </div>
             <button type="button" id="solve-status" class="solve-status">
               <span class="status-dot"></span><span id="solve-status-text" aria-live="polite">Loading…</span>
             </button>
@@ -307,6 +312,10 @@
                   <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
                   <label><input type="checkbox" data-display="lineLabels" /> Line labels (OD × wall, material)</label>
                   <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
+                  <label><input type="checkbox" data-display="supportTags" /> Support tags</label>
+                  <label><input type="checkbox" data-display="stressTags" checked /> Highest utilization (B31.3)</label>
+                  <label><input type="checkbox" data-display="grid" checked /> Ground grid</label>
+                  <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
                   <label><input type="checkbox" data-display="shadows" checked /> Shadows</label>
                 </div>

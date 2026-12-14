@@ -124,6 +124,21 @@ export const SUPPORT_SYMBOLS: readonly { kind: Exclude<SupportKind["kind"], "fre
   { kind: "flexible", label: "Flexible support", detail: "6-DOF springs", color: "#0c8599" },
 ];
 
+/** Small 2D glyph per support type for the legend, in the type's 3D colour. */
+export function supportGlyph(kind: string, color: string): string {
+  const pipe = (cy: number) => `<circle cx="12" cy="${cy}" r="4" fill="none" stroke="#5b6773" stroke-width="1.6"/>`;
+  const line = (d: string, w = 2) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"/>`;
+  const head = (x: number, y: number) => `<circle cx="${x}" cy="${y}" r="1.7" fill="${color}"/>`;
+  const body: Record<string, string> = {
+    anchor: `${pipe(8)}<rect x="5" y="13" width="14" height="7" fill="${color}"/>${`<path d="M5 13l14 7M19 13L5 20" stroke="#fff" stroke-width="1.1"/>`}`,
+    rest: `${pipe(8)}${line("M12 12v7M7 20h10")}${line("M20 20v-8", 1.6)}${head(20, 12)}`,
+    guide: `${pipe(8)}${line("M5 3v10M19 3v10M12 12v7M7 20h10")}`,
+    lineStop: `${pipe(8)}${line("M9 3v10M15 3v10M12 12v7M7 20h10")}${line("M2 8h4", 1.6)}${head(6, 8)}${line("M22 8h-4", 1.6)}${head(18, 8)}`,
+    spring: `${pipe(17)}${line("M6 2h12M12 2v2", 1.6)}${line("M12 4l-3 1 6 1.2-6 1.2 6 1.2-6 1.2 3 1v2", 1.4)}`,
+    flexible: `${pipe(7)}${line("M12 11l-3 1 6 1.2-6 1.2 6 1.2-3 1v2M7 20h10", 1.4)}${line("M1 7l1.2-3 1.2 6 1.2-6 1.2 6 1.2-3", 1.4)}`,
+  };
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${body[kind] ?? ""}</svg>`;
+}
 const SUPPORT_COLOR = new Map(SUPPORT_SYMBOLS.map((s) => [s.kind, new THREE.Color(s.color).getHex()]));
 const COLOR_DEFORMED = 0xc2255c;
 const GHOST_OPACITY = 0.22;
@@ -142,6 +157,10 @@ export interface ViewerDisplayOptions {
   nodeNumbers: boolean;
   elementNumbers: boolean;
   supports: boolean;
+  supportTags: boolean;
+  stressTags: boolean;
+  grid: boolean;
+  obstacles: boolean;
   /** Element lengths. */
   dimensions: boolean;
   /** OD × wall and material of each element. */
@@ -155,6 +174,10 @@ export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   nodeNumbers: true,
   elementNumbers: false,
   supports: true,
+  supportTags: false,
+  stressTags: true,
+  grid: true,
+  obstacles: true,
   dimensions: false,
   lineLabels: false,
   insulation: true,
@@ -376,11 +399,12 @@ interface EdgeGeom {
   endTrim: number;
 }
 
-type LabelCategory = "node" | "element" | "dimension" | "line" | "load" | "equipment";
+type LabelCategory = "support" | "stress" | "node" | "element" | "dimension" | "line" | "load" | "equipment";
 
 interface LabelEntry {
   anchor: THREE.Vector3;
   el: HTMLButtonElement;
+  leader?: HTMLDivElement;
   key: string;
   category: LabelCategory;
   priority: number;
@@ -481,6 +505,7 @@ export class PipingViewer3D {
   private readonly labelsOverlay: HTMLDivElement;
   private readonly selectionCard: HTMLDivElement;
   private labelEntries: LabelEntry[] = [];
+  private stressTags: [number,number][] = [];
   private display: ViewerDisplayOptions = { ...DEFAULT_DISPLAY };
   private labelsDirty = true;
   private nextLabelLayout = 0;
@@ -748,6 +773,7 @@ export class PipingViewer3D {
 
   public setResultsAvailable(available: boolean): void {
     this.resultsAvailable = available;
+    this.labelsDirty = true;
     if (!available) this.hideTooltip();
     this.renderSelectionCard();
   }
@@ -1299,6 +1325,8 @@ export class PipingViewer3D {
     this.insulationGroup.visible = solid && this.display.insulation;
     this.centerlineGroup.visible = !solid;
     this.supportGroup.visible = this.display.supports;
+    this.gridGroup.visible = this.display.grid;
+    this.obstacleGroup.visible = this.display.obstacles;
     this.keyLight.castShadow = this.display.shadows && solid;
     this.shadowGround.visible = this.display.shadows && solid;
     this.labelsOverlay.style.display = "block";
@@ -2125,6 +2153,11 @@ export class PipingViewer3D {
     if (!this.lookup || !this.bundle) return;
     const { nodes, edges, materials } = this.bundle.network;
 
+    const radiusAt = new Map<number,number>();
+    for (const edge of edges) {
+      const r = (this.edgeGeoms.get(edge.id)?.od ?? 0.1) / 2;
+      for (const id of [edge.from,edge.to]) radiusAt.set(id,Math.max(radiusAt.get(id) ?? 0.05,r));
+    }
     const adjacentToEquipment = new Set(edges
       .filter((edge) => edge.kind.kind !== "pipe")
       .flatMap((edge) => [edge.from, edge.to]));
@@ -2135,10 +2168,17 @@ export class PipingViewer3D {
       const showByDefault = nodes.length <= 30 || priority === 3 ||
         (nodes.length <= 200 && (priority > 1 || adjacentToEquipment.has(node.id)));
       const anchor = (elbows.get(node.id)?.midpoint ?? vec3ToThree(node.position)).clone();
-      const r = Math.max(0.05, ...edges.filter((e) => e.from === node.id || e.to === node.id).map((e) => (this.edgeGeoms.get(e.id)?.od ?? 0.1) / 2));
+      const r = radiusAt.get(node.id) ?? 0.05;
       anchor.z += r * 1.6;
       const target = { kind: "node", id: node.id } as const;
       this.addLabel(`${node.id}`, target, anchor, "node", priority, showByDefault, node.name);
+      const symbol = SUPPORT_SYMBOLS.find(s => s.kind === node.support.kind);
+      if (symbol) {
+        const at = anchor.clone().addScaledVector(WORLD_Z, -r * 1.6);
+        const entry = this.addLabel(`N${node.id} · ${symbol.label}`, target, at, "support", 3, true, symbol.detail);
+        entry.el.insertAdjacentHTML("afterbegin", supportGlyph(symbol.kind, symbol.color));
+        entry.el.style.setProperty("--tag-color", symbol.color);
+      }
       const load = loads.get(node.id);
       if (load) this.addLabel(load.text, target, load.anchor, "load", 3, true);
       if (node.hydraulic.kind === "reservoir") {
@@ -2173,7 +2213,31 @@ export class PipingViewer3D {
       this.addLabel(`Ø${this.diameterFormatter(g.od)}${wall} · ${mat?.grade || mat?.name || edge.material}`, target,
         mid.clone().addScaledVector(side, -r * 2.2).addScaledVector(WORLD_Z, r * 1.2), "line", 1, true);
     }
+    this.appendStressTags();
     this.labelsDirty = true;
+  }
+
+  public setStressTags(tags: [number, number][]): void {
+    this.stressTags = tags;
+    this.labelEntries = this.labelEntries.filter(entry => {
+      if (entry.category !== "stress") return true;
+      entry.el.remove();
+      entry.leader?.remove();
+      return false;
+    });
+    this.appendStressTags();
+    this.labelsDirty = true;
+  }
+
+  private appendStressTags(): void {
+    for (const [id,ratio] of this.stressTags) {
+      const g = this.edgeGeoms.get(id);
+      if (!g) continue;
+      const at = g.arc ? g.arc.getPoint(0.5) : g.a.clone().lerp(g.b,0.5);
+      const entry = this.addLabel(`E${id} · ${(ratio*100).toFixed(1)}%`, {kind:"edge",id}, at, "stress", 5, true);
+      entry.el.style.setProperty("--tag-color",stressRatioColor(ratio));
+      entry.el.classList.toggle("over",ratio>1);
+    }
   }
 
   private addLabel(
@@ -2184,7 +2248,7 @@ export class PipingViewer3D {
     priority: number,
     showByDefault: boolean,
     description?: string,
-  ): void {
+  ): LabelEntry {
     const el = document.createElement("button");
     el.type = "button";
     el.className = `viewer-label ${category}${priority === 3 && category === "node" ? " equipment" : ""}`;
@@ -2192,11 +2256,21 @@ export class PipingViewer3D {
     el.title = description ? `${text} · ${description}` : text;
     el.addEventListener("click", () => this.callbacks.onSelect(target));
     this.labelsOverlay.appendChild(el);
-    this.labelEntries.push({ anchor, el, key: `${target.kind}:${target.id}`, category, priority, showByDefault, width: 0, height: 0 });
+    const entry: LabelEntry = { anchor, el, key: `${target.kind}:${target.id}`, category, priority, showByDefault, width: 0, height: 0 };
+    if (category === "support" || category === "stress") {
+      entry.leader = document.createElement("div");
+      entry.leader.className = "tag-leader";
+      entry.leader.hidden = true;
+      this.labelsOverlay.appendChild(entry.leader);
+    }
+    this.labelEntries.push(entry);
+    return entry;
   }
 
   private categoryVisible(category: LabelCategory): boolean {
     switch (category) {
+      case "support": return this.display.supports && this.display.supportTags;
+      case "stress": return this.resultsAvailable && this.colorMode === "stress" && this.display.stressTags;
       case "node":
         return this.display.nodeNumbers;
       case "element":
@@ -2232,6 +2306,8 @@ export class PipingViewer3D {
     const selectedKey = targetKey(this.selection);
     const interactionRank = (entry: LabelEntry) => entry.key === selectedKey ? 2 : entry.key === this.hoveredKey ? 1 : 0;
     const priority = (entry: LabelEntry) => entry.priority + interactionRank(entry) * 4;
+    const taggedNodes = new Set(this.display.supportTags && this.display.supports
+      ? this.labelEntries.filter(e => e.category === "support").map(e => e.key) : []);
     const ordered = [...this.labelEntries].sort((a, b) => priority(b) - priority(a) || interactionRank(b) - interactionRank(a));
     const placed: LabelRect[] = this.hudRects();
     const halfW = this.viewWidth / 2;
@@ -2240,7 +2316,8 @@ export class PipingViewer3D {
 
     for (const entry of ordered) {
       const highlighted = interactionRank(entry) > 0;
-      const visible = this.categoryVisible(entry.category);
+      const visible = this.categoryVisible(entry.category) && !(entry.category === "node" && taggedNodes.has(entry.key));
+      if (entry.leader) entry.leader.hidden = true;
       let placement: LabelRect | undefined;
       if (visible) {
         this.projVec.copy(entry.anchor).project(this.camera);
@@ -2254,7 +2331,16 @@ export class PipingViewer3D {
           const { width, height } = entry;
           const xCenter = sx - width / 2;
           const yCenter = sy - height / 2;
-          const candidates = [[xCenter, sy - height - 4], [sx + 6, yCenter], [sx - width - 6, yCenter]];
+          const candidates = entry.leader ? [] : [[xCenter, sy - height - 4], [sx + 6, yCenter], [sx - width - 6, yCenter]];
+          if (entry.leader) {
+            const sign = entry.category === "support" ? 1 : -1;
+            for (const offset of [32, 56, 80]) {
+              for (const dir of [sign,-sign]) {
+                const y = yCenter + dir * offset;
+                candidates.push([sx+18,y],[sx-width-18,y],[xCenter,y]);
+              }
+            }
+          }
           if (highlighted || entry.priority === 3) candidates.push([xCenter, sy + 6]);
           if (highlighted) candidates.push([xCenter, sy - 2 * height - 10], [xCenter, sy + height + 12]);
           for (const [left, top] of candidates) {
@@ -2265,6 +2351,13 @@ export class PipingViewer3D {
               top < rect.y + rect.height + margin && top + height + margin > rect.y);
             if (intersects) continue;
             placement = { x: left, y: top, width, height };
+            if (entry.leader) {
+              const dx = Math.min(left+width,Math.max(left,sx)) - sx;
+              const dy = Math.min(top+height,Math.max(top,sy)) - sy;
+              entry.leader.style.width = `${Math.hypot(dx,dy)}px`;
+              entry.leader.style.transform = `translate(${sx}px,${sy}px) rotate(${Math.atan2(dy,dx)}rad)`;
+              entry.leader.hidden = false;
+            }
             placed.push(placement);
             break;
           }
@@ -2401,6 +2494,7 @@ export class PipingViewer3D {
     let bestObstacle: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
     const solid = this.display.style === "solid";
     for (const prim of this.pickPrims) {
+      if (!this.display.obstacles && prim.target.kind === "obstacle") continue;
       if (!this.display.supports && prim.target.kind === "node" && prim.kind === "obb") continue;
       let t = Infinity;
       if (prim.kind === "seg") {
