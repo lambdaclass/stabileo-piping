@@ -15,6 +15,7 @@
         <path d="M9 7h6M9 11h6M9 15h4" />
       </symbol>
       <symbol id="icon-import" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 3v12m-4-4 4 4 4-4" /></symbol>
+      <symbol id="icon-new" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6" /></symbol>
       <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></symbol>
       <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></symbol>
       <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></symbol>
@@ -82,6 +83,9 @@
       <nav id="ribbon" class="ribbon" aria-label="Workbench commands">
         <div class="ribbon-group" role="group" aria-label="File">
           <div class="ribbon-actions">
+            <button type="button" id="btn-new" title="Start a new line from its size, material, process data and legs" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-new" /></svg><span>New</span>
+            </button>
             <div class="toolbar-menu">
               <button
                 type="button"
@@ -98,8 +102,8 @@
                 <button type="button" data-example="loop-network" aria-pressed="false">EPANET 2-Loop</button>
               </div>
             </div>
-            <button type="button" id="btn-import" title="Import a PCF, CAESAR II or JSON file" class="ribbon-btn">
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-import" /></svg><span>Import</span>
+            <button type="button" id="btn-import" title="Open a model saved with Save (.json), or import a PCF, CAESAR II (.cii) or XML file (Ctrl+O)" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-import" /></svg><span>Open</span>
             </button>
             <button type="button" id="btn-save" title="Save the model as JSON (Ctrl+S); import the file to continue later" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-save" /></svg><span>Save</span>
@@ -215,8 +219,10 @@
                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-export" /></svg><span>Export</span>
               </button>
               <div id="deliverables-menu" class="toolbar-menu-panel" role="group" aria-label="Export" hidden>
+                <button type="button" id="btn-title-block" title="Project, client, document number, revision and sign-offs printed at the top of the reports">Title block…</button>
                 <button type="button" id="btn-export-md">Report .md</button>
                 <button type="button" id="btn-export-html" title="The same report as a printable HTML page (open it and use the browser's Save as PDF)">Report .html</button>
+                <button type="button" id="btn-export-png" title="The 3D view as it is now, with its tags and a caption, for a report or an e-mail">View image .png</button>
                 <button type="button" data-network-command="renderIsometricSvg">Isometric SVG</button>
                 <button type="button" data-network-command="generateBom">BOM</button>
                 <button type="button" data-network-command="exportPcf">Export PCF</button>
@@ -303,6 +309,8 @@
               >
                 Zoom sel.
               </button>
+              <button type="button" class="cam-btn" id="btn-isolate" aria-pressed="false"
+                title="Isolate (I): dim everything but the selection and its neighbours, or the runs matching the explorer filter">Isolate</button>
               <span class="cam-divider" aria-hidden="true"></span>
               <button type="button" class="cam-btn active" data-render-style="solid" aria-pressed="true" title="Solid (volume) rendering">Solid</button>
               <button type="button" class="cam-btn" data-render-style="centerline" aria-pressed="false" title="Single-line (centreline) rendering">Line</button>
@@ -349,6 +357,13 @@
               <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
               <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
               <button type="button" class="seg-btn mode-btn" data-mode="displacement" title="Resultant displacement of the selected case">Displ.</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="property" title="Colour the runs by an input property, to review the model before solving">Input</button>
+              <select id="color-property" class="select-compact" aria-label="Input property to colour by" hidden>
+                <option value="dn">Size</option>
+                <option value="schedule">Schedule</option>
+                <option value="material">Material</option>
+                <option value="insulation">Insulation</option>
+              </select>
             </div>
           </div>
           <div class="model-frame">
@@ -371,6 +386,9 @@
                     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
                     <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
                     <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
+                    <tr><td><kbd>Delete</kbd></td><td>Delete the selected run, or remove the selected point</td></tr>
+                    <tr><td><kbd>I</kbd></td><td>Isolate the selection (or the filtered runs); again to show all</td></tr>
                     <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
                     <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
                     <tr><td><kbd>D</kbd> <kbd>A</kbd></td><td>Deformed shape · animate it</td></tr>
@@ -595,10 +613,15 @@
                           <th scope="col" class="num">Temperature (°C)</th>
                           <th scope="col" class="num">Pressure (bar g)</th>
                           <th scope="col" class="num">Cycles</th>
+                          <th scope="col"><span class="sr-only">Remove</span></th>
                         </tr>
                       </thead>
                       <tbody></tbody>
                     </table>
+                  </div>
+                  <div class="card-foot">
+                    <button type="button" class="btn btn-xs" id="btn-add-condition" title="Add an operating condition (start-up, upset, cold standby…); the engine builds its load cases">Add condition</button>
+                    <span class="meta-label">Each condition adds its own operating and expansion cases.</span>
                   </div>
                 </section>
                 <section class="card load-cases-card" id="load-cases-card">
@@ -625,7 +648,7 @@
                 </section>
                 <section class="card">
                   <div class="card-head">
-                    <h2>Primary condition settings</h2>
+                    <h2>Design data</h2>
                     <button type="button" class="btn btn-xs" id="btn-hydraulic-fluid">Hydraulic fluid</button>
                   </div>
                   <p class="basic-loads" id="hydraulic-fluid-name"></p>
@@ -641,6 +664,10 @@
                     <label class="field">
                       <span>T<sub>inst</sub> (°C)</span>
                       <input type="number" id="op-install" step="1" value="21" />
+                    </label>
+                    <label class="field" title="Wall allowance c of ASME B31.3 §304.1.1 for the whole line: corrosion and erosion plus mechanical allowances. Runs imported with their own value keep it.">
+                      <span>CA (mm)</span>
+                      <input type="number" id="op-corrosion" step="0.5" min="0" value="0" />
                     </label>
                   </div>
                 </section>
@@ -840,43 +867,47 @@
                   <h2>Append pipe</h2>
                   <button type="button" class="icon-close" data-close-tool aria-label="Close pipe tool">×</button>
                 </div>
-                <form id="add-pipe-form" class="disclosure-body">
-                  <div class="form-grid-2">
+                <form id="add-pipe-form" class="disclosure-body append-form">
+                  <div class="append-grid">
                     <label class="field">
-                      <span>From Node</span>
+                      <span>From node</span>
                       <select id="add-from-node"></select>
                     </label>
                     <label class="field">
-                      <span>New Node Name</span>
+                      <span>New node name</span>
                       <input type="text" id="add-node-name" placeholder="e.g. Elbow-12" />
                     </label>
+                    <div class="direction-pad" role="group" aria-label="Direction">
+                      <span class="meta-label">Direction</span>
+                      <button type="button" class="btn btn-xs" data-dir="1,0,0">+X</button>
+                      <button type="button" class="btn btn-xs" data-dir="-1,0,0">−X</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,1,0">+Y</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,-1,0">−Y</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,0,1">+Z up</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,0,-1">−Z down</button>
+                    </div>
                   </div>
-                  <div class="form-grid-3">
-                    <label class="field"><span>ΔX (m)</span><input type="number" id="add-dx" step="0.5" value="3.0" /></label>
-                    <label class="field"><span>ΔY (m)</span><input type="number" id="add-dy" step="0.5" value="0.0" /></label>
-                    <label class="field"><span>ΔZ (m)</span><input type="number" id="add-dz" step="0.5" value="0.0" /></label>
-                  </div>
-                  <div class="form-grid-3">
-                    <label class="field"
-                      ><span>DN</span
-                      ><select id="add-dn"></select
-                    ></label>
-                    <label class="field"
-                      ><span>Schedule</span
-                      ><select id="add-schedule"></select
-                    ></label>
+                  <div class="append-grid">
+                    <label class="field"><span>ΔX (m)</span><input type="number" id="add-dx" step="any" value="3.0" /></label>
+                    <label class="field"><span>ΔY (m)</span><input type="number" id="add-dy" step="any" value="0.0" /></label>
+                    <label class="field"><span>ΔZ (m)</span><input type="number" id="add-dz" step="any" value="0.0" /></label>
+                    <label class="field"><span>DN</span><select id="add-dn"></select></label>
+                    <label class="field"><span>Schedule</span><select id="add-schedule"></select></label>
                     <label class="field">
-                      <span>Support</span>
+                      <span>End support</span>
                       <select id="add-support">
-                        <option value="free">Free</option>
-                        <option value="rest" selected>Rest</option>
+                        <option value="free" selected>Free</option>
+                        <option value="rest">Rest</option>
                         <option value="guide">Guide</option>
                         <option value="lineStop">Line Stop</option>
                         <option value="anchor">Anchor</option>
                       </select>
                     </label>
                   </div>
-                  <button type="submit" class="btn btn-primary btn-sm full-width">Append Pipe &amp; Solve</button>
+                  <div class="append-foot">
+                    <label class="check-row"><input type="checkbox" id="add-elbow" checked /> Long-radius elbow where the line turns</label>
+                    <button type="submit" class="btn btn-primary btn-sm">Append pipe &amp; solve</button>
+                  </div>
                 </form>
               </section>
               <section class="dock-tool" id="add-obstacle-tool" hidden>
@@ -888,18 +919,18 @@
                   <div class="form-grid-2">
                     <label class="field"><span>Name</span><input type="text" id="obs-name" value="Equipment Box" /></label>
                     <label class="field"
-                      ><span>Margin (m)</span><input type="number" id="obs-margin" step="0.05" min="0" value="0.2"
+                      ><span>Margin (m)</span><input type="number" id="obs-margin" step="any" min="0" value="0.2"
                     /></label>
                   </div>
                   <div class="form-grid-3">
-                    <label class="field"><span>Min X</span><input type="number" id="obs-min-x" step="0.5" value="8.0" /></label>
-                    <label class="field"><span>Min Y</span><input type="number" id="obs-min-y" step="0.5" value="-1.0" /></label>
-                    <label class="field"><span>Min Z</span><input type="number" id="obs-min-z" step="0.5" value="0.0" /></label>
+                    <label class="field"><span>Min X</span><input type="number" id="obs-min-x" step="any" value="8.0" /></label>
+                    <label class="field"><span>Min Y</span><input type="number" id="obs-min-y" step="any" value="-1.0" /></label>
+                    <label class="field"><span>Min Z</span><input type="number" id="obs-min-z" step="any" value="0.0" /></label>
                   </div>
                   <div class="form-grid-3">
-                    <label class="field"><span>Max X</span><input type="number" id="obs-max-x" step="0.5" value="10.0" /></label>
-                    <label class="field"><span>Max Y</span><input type="number" id="obs-max-y" step="0.5" value="1.0" /></label>
-                    <label class="field"><span>Max Z</span><input type="number" id="obs-max-z" step="0.5" value="4.0" /></label>
+                    <label class="field"><span>Max X</span><input type="number" id="obs-max-x" step="any" value="10.0" /></label>
+                    <label class="field"><span>Max Y</span><input type="number" id="obs-max-y" step="any" value="1.0" /></label>
+                    <label class="field"><span>Max Z</span><input type="number" id="obs-max-z" step="any" value="4.0" /></label>
                   </div>
                   <button type="submit" class="btn btn-primary btn-sm full-width">Add Obstacle &amp; Check Clearance</button>
                 </form>
@@ -928,30 +959,30 @@
                     <fieldset class="coord-fieldset">
                       <legend>Start Nozzle [X, Y, Z] (m)</legend>
                       <div class="form-grid-3">
-                        <input type="number" id="rt-sx" step="0.5" value="0" aria-label="Start X" />
-                        <input type="number" id="rt-sy" step="0.5" value="0" aria-label="Start Y" />
-                        <input type="number" id="rt-sz" step="0.5" value="1.5" aria-label="Start Z" />
+                        <input type="number" id="rt-sx" step="any" value="0" aria-label="Start X" />
+                        <input type="number" id="rt-sy" step="any" value="0" aria-label="Start Y" />
+                        <input type="number" id="rt-sz" step="any" value="1.5" aria-label="Start Z" />
                       </div>
                     </fieldset>
                     <fieldset class="coord-fieldset">
                       <legend>End Nozzle [X, Y, Z] (m)</legend>
                       <div class="form-grid-3">
-                        <input type="number" id="rt-ex" step="0.5" value="18" aria-label="End X" />
-                        <input type="number" id="rt-ey" step="0.5" value="4" aria-label="End Y" />
-                        <input type="number" id="rt-ez" step="0.5" value="2.5" aria-label="End Z" />
+                        <input type="number" id="rt-ex" step="any" value="18" aria-label="End X" />
+                        <input type="number" id="rt-ey" step="any" value="4" aria-label="End Y" />
+                        <input type="number" id="rt-ez" step="any" value="2.5" aria-label="End Z" />
                       </div>
                     </fieldset>
                   </div>
 
                   <div class="form-grid-4">
                     <label class="field"
-                      ><span>Rack Z (m)</span><input type="number" id="rt-rack-z" step="0.5" value="5.0"
+                      ><span>Rack Z (m)</span><input type="number" id="rt-rack-z" step="any" value="5.0"
                     /></label>
                     <label class="field"
-                      ><span>Clearance (m)</span><input type="number" id="rt-clearance" step="0.01" min="0.02" value="0.20"
+                      ><span>Clearance (m)</span><input type="number" id="rt-clearance" step="any" min="0.02" value="0.20"
                     /></label>
                     <label class="field"
-                      ><span>Bend Penalty (m)</span><input type="number" id="rt-bend" step="0.5" min="0" value="1.5"
+                      ><span>Bend Penalty (m)</span><input type="number" id="rt-bend" step="any" min="0" value="1.5"
                     /></label>
                     <label class="field check-field">
                       <input type="checkbox" id="rt-auto-supports" checked />
@@ -960,15 +991,15 @@
                   </div>
 
                   <div class="form-grid-4">
-                    <label class="field"><span>Temp (°C)</span><input type="number" id="rt-temp" step="5" value="120" /></label>
+                    <label class="field"><span>Temp (°C)</span><input type="number" id="rt-temp" step="any" value="120" /></label>
                     <label class="field"
-                      ><span>Pressure (bar g)</span><input type="number" id="rt-press" step="0.5" value="10"
+                      ><span>Pressure (bar g)</span><input type="number" id="rt-press" step="any" value="10"
                     /></label>
                     <label class="field"
-                      ><span>Supply Head (m)</span><input type="number" id="rt-head" step="1" value="45"
+                      ><span>Supply Head (m)</span><input type="number" id="rt-head" step="any" value="45"
                     /></label>
                     <label class="field"
-                      ><span>Demand (m³/h)</span><input type="number" id="rt-demand" step="5" value="120"
+                      ><span>Demand (m³/h)</span><input type="number" id="rt-demand" step="any" value="120"
                     /></label>
                   </div>
 
@@ -1043,6 +1074,7 @@
         <button type="button" class="status-units" id="btn-units" title="Display units for result tables and reports (display only; the engine works in SI)"
           ><strong id="units-name">SI</strong><span class="unit-detail" id="units-detail"> · m / mm · kN · kN·m · MPa · bar · °C</span></button
         >
+        <span id="status-max" class="status-max" hidden></span>
         <span id="status-selection">No selection</span>
       </footer>
 
@@ -1055,6 +1087,100 @@
           <div class="modal-foot">
             <button class="btn" type="button" id="process-hydraulics-cancel">Cancel</button>
             <button class="btn btn-primary" type="submit" id="process-hydraulics-save">Apply</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog class="modal-card process-hydraulics-dialog small-dialog" id="valve-dialog" aria-labelledby="valve-title">
+        <form id="valve-form">
+          <div class="modal-head"><h2 id="valve-title">Insert valve</h2></div>
+          <div class="modal-body">
+            <div class="form-grid-2">
+              <label class="field"><span>Type</span><select id="valve-type">
+                <option value="gate">Gate</option><option value="globe">Globe</option>
+                <option value="ball">Ball</option><option value="check">Check (swing)</option></select></label>
+              <label class="field"><span>Pressure class</span><select id="valve-class">
+                <option value="150">150</option><option value="300">300</option><option value="600">600</option></select></label>
+            </div>
+            <p class="empty-hint">Centred on the run. Face-to-face length from ASME B16.10 and mass from the component catalog; the loss is the Hooper fitting of that valve type.</p>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="valve-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Insert</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog class="modal-card process-hydraulics-dialog" id="report-info-dialog" aria-labelledby="ri-title">
+        <form id="ri-form">
+          <div class="modal-head"><h2 id="ri-title">Report title block</h2></div>
+          <div class="modal-body"><div class="form-grid-2" id="ri-fields"></div>
+            <p class="empty-hint">Printed under the report heading in the Markdown and HTML exports, and saved with the model file.</p></div>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="ri-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Apply</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog class="modal-card new-model-dialog" id="new-model-dialog" aria-labelledby="nm-title">
+        <form id="nm-form">
+          <div class="modal-head"><h2 id="nm-title">New line</h2></div>
+          <div class="modal-body nm-body">
+            <section class="nm-section">
+              <h3>Line</h3>
+              <label class="field"><span>Name</span><input type="text" id="nm-name" value="New line" /></label>
+              <div class="form-grid-3">
+                <label class="field span-2"><span>Material (ASME B31.3)</span><select id="nm-material"></select></label>
+                <label class="field"><span>Insulation (mm)</span><input type="number" id="nm-ins" min="0" step="any" value="0" /></label>
+              </div>
+              <div class="form-grid-3">
+                <label class="field"><span>Size</span><select id="nm-dn"></select></label>
+                <label class="field"><span>Schedule</span><select id="nm-schedule"></select></label>
+                <label class="field" title="Wall allowance c of ASME B31.3 §304.1.1: corrosion and erosion plus mechanical allowances (thread or groove depth). It is taken off the nominal wall for the sustained stress and added to the pressure-design thickness."><span>Corrosion allow. (mm)</span><input type="number" id="nm-corrosion" min="0" step="any" value="0" /></label>
+              </div>
+              <h3>Process</h3>
+              <div class="form-grid-2">
+                <label class="field"><span>Fluid</span><select id="nm-fluid"></select></label>
+                <label class="field"><span>Design flow (m³/h)</span><input type="number" id="nm-flow" min="0" step="any" value="50" /></label>
+              </div>
+              <div class="form-grid-3">
+                <label class="field"><span>Design temp. (°C)</span><input type="number" id="nm-temp" step="any" value="60" /></label>
+                <label class="field"><span>Design pressure (bar g)</span><input type="number" id="nm-press" min="0" step="any" value="10" /></label>
+                <label class="field"><span>Installation (°C)</span><input type="number" id="nm-install" step="any" value="21" /></label>
+              </div>
+            </section>
+            <section class="nm-section">
+              <h3>Geometry</h3>
+              <div class="form-grid-3">
+                <label class="field"><span>Start X (m)</span><input type="number" id="nm-x0" step="any" value="0" /></label>
+                <label class="field"><span>Start Y (m)</span><input type="number" id="nm-y0" step="any" value="0" /></label>
+                <label class="field"><span>Start Z (m)</span><input type="number" id="nm-z0" step="any" value="0" /></label>
+              </div>
+              <div class="nm-legs-wrap">
+                <table class="data-table nm-legs-table">
+                  <thead><tr><th scope="col">Leg</th><th scope="col">ΔX (m)</th><th scope="col">ΔY (m)</th><th scope="col">ΔZ (m)</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+                  <tbody id="nm-legs"></tbody>
+                </table>
+              </div>
+              <div class="nm-legs-foot">
+                <button type="button" class="btn btn-xs" id="nm-add-leg">Add leg</button>
+                <span class="meta-label" id="nm-summary"></span>
+              </div>
+              <svg class="nm-preview" id="nm-preview" role="img" aria-label="Isometric preview of the legs"></svg>
+              <p class="empty-hint">Z is up. Press Enter in the last row to add the next leg.</p>
+              <div class="form-grid-2">
+                <label class="field"><span>Start support</span><select id="nm-start-support"><option value="anchor" selected>Anchor</option><option value="free">Free</option></select></label>
+                <label class="field"><span>End support</span><select id="nm-end-support"><option value="anchor" selected>Anchor</option><option value="free">Free</option></select></label>
+              </div>
+              <label class="check-row"><input type="checkbox" id="nm-elbows" checked /> Long-radius elbow at every change of direction (ASME B16.9)</label>
+              <label class="check-row"><input type="checkbox" id="nm-place-supports" checked /> Place intermediate supports at the suggested spans</label>
+            </section>
+          </div>
+          <p class="process-hydraulics-error" id="nm-error" role="alert"></p>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="nm-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Create &amp; solve</button>
           </div>
         </form>
       </dialog>

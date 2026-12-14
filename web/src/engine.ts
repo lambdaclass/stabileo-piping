@@ -10,6 +10,7 @@ import {
   type HydraulicCatalogs,
   type HydraulicNodeKind,
   type HydrotestResult,
+  type MaterialSpec,
   type McpToolManifest,
   type OccasionalStressResult,
   type PipingBundle,
@@ -82,6 +83,36 @@ function unwrapEnvelope(rawJson: string): unknown {
   return unwrapResponse(parsed);
 }
 
+/** One sentence per network validation error (piping_ir::ValidationError), or null if unknown. */
+export function describeValidationError(error: unknown): string | null {
+  if (!error || typeof error !== "object") return null;
+  const e = error as Record<string, unknown>;
+  const ids = (v: unknown, p: string) => (Array.isArray(v) ? v.map((x) => `${p}${x}`) : []);
+  switch (e.kind) {
+    case "duplicateNodeId": return `Point N${e.node_id} is defined twice.`;
+    case "duplicateEdgeId": return `Run E${e.edge_id} is defined twice.`;
+    case "nonFiniteNodePosition": return `Point N${e.node_id} has an invalid position.`;
+    case "unknownNodeRef": return `Run E${e.edge_id} refers to point N${e.node_id}, which does not exist.`;
+    case "selfLoopEdge": return `Run E${e.edge_id} starts and ends at the same point N${e.node_id}.`;
+    case "zeroLengthEdge": return `Run E${e.edge_id} has zero length.`;
+    case "unknownPipeSize": return `Run E${e.edge_id}: DN${e.dn} Sch ${e.schedule} is not in the pipe catalog.`;
+    case "unknownMaterial": return `Run E${e.edge_id}: material "${e.material}" is not defined in the model.`;
+    case "invalidFluidProperty": return `The fluid property ${e.field} is not valid.`;
+    case "invalidRoughness": return `Run E${e.edge_id} has an invalid roughness.`;
+    case "invalidPumpCurve": return `Pump E${e.edge_id} has an invalid curve.`;
+    case "invalidEdgeHydraulicData": return `Run E${e.edge_id}: ${e.message}`;
+    case "noFixedHeadNode": return "No point has a fixed head (reservoir or tank), so the hydraulics have no pressure reference.";
+    case "noStructuralSupport": return "The line has no support or anchor.";
+    case "disconnectedGraph": {
+      const list = ids(e.unreachable_nodes, "N");
+      const shown = list.length > 6 ? `${list.slice(0, 6).join(", ")} and ${list.length - 6} more` : list.join(", ");
+      return `${list.length === 1 ? "Point" : "Points"} ${shown} ${list.length === 1 ? "is" : "are"} not connected to the rest of the line.`;
+    }
+    case "emptyNetwork": return "The model has no runs.";
+    default: return null;
+  }
+}
+
 function unwrapResponse(parsed: unknown): unknown {
   if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
     const env = parsed as WasmEnvelope;
@@ -89,6 +120,10 @@ function unwrapResponse(parsed: unknown): unknown {
       return env.data;
     }
     if (env.status === "error") {
+      const sentences = Array.isArray(env.details) ? env.details.map(describeValidationError) : [];
+      if (sentences.length && sentences.every((s): s is string => s !== null)) {
+        throw new Error(`The model is not valid. ${sentences.join(" ")}`);
+      }
       const details =
         env.details !== undefined ? ` (${JSON.stringify(env.details).slice(0, 240)})` : "";
       throw new Error(`${env.message ?? "Solver error"}${details}`);
@@ -759,6 +794,15 @@ export class PipingEngine {
 
   public async hydraulicCatalogs(): Promise<HydraulicCatalogs> {
     return await this.runCommand({ command: "hydraulicCatalogs" }) as HydraulicCatalogs;
+  }
+
+  public async lookupValve(valveType: string, pressureClass: number, dn: number): Promise<{ lengthM: number; massKg?: number | null }> {
+    return await this.runCommand({ command: "lookupValve", valveType, pressureClass, dn }) as { lengthM: number; massKg?: number | null };
+  }
+
+  public async materialCatalog(): Promise<{ key: string; spec: MaterialSpec }[]> {
+    const data = await this.runCommand({ command: "materialCatalog" }) as { materials: { key: string; spec: MaterialSpec }[] };
+    return data.materials;
   }
 
   public async evaluateFluid(model: FluidModel, temperatureC: number, pressureAbsPa: number): Promise<FluidEvaluation> {

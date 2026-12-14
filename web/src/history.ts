@@ -1,4 +1,5 @@
 import type { PipingNetwork } from "./types";
+import { parseReportInfo, type ReportInfo } from "./report-info.ts";
 
 /** One accepted state of the model: the network as JSON and what changed to reach it. */
 export interface HistoryEntry {
@@ -73,6 +74,9 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
   const edges = diff(before.edges, after.edges, "E");
   const nodes = diff(before.nodes, after.nodes, "N");
   const obstacles = diff(before.obstacles, after.obstacles, "");
+  const supported = (n: PipingNetwork) => n.nodes.filter((x) => x.support.kind !== "free").length;
+  const newSupports = supported(after) - supported(before);
+  if (newSupports > 1) return `Place ${newSupports} supports`;
   if (edges.added.length) return `Add ${list(edges.added)}`;
   if (edges.removed.length) return `Delete ${list(edges.removed)}`;
   if (obstacles.added.length) return `Add obstacle ${list(obstacles.added)}`;
@@ -80,10 +84,20 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
   if (nodes.added.length) return `Add ${list(nodes.added)}`;
   if (nodes.removed.length) return `Delete ${list(nodes.removed)}`;
   const touched = [...edges.edited, ...nodes.edited];
+  if (touched.length === 1 && nodes.edited.length === 1) {
+    // One point changed: say which part of it, when it is only its support.
+    const id = Number(nodes.edited[0].slice(1));
+    const [b, a] = [before, after].map((n) => n.nodes.find((x) => x.id === id));
+    const { support: sb, ...restB } = b ?? ({} as never);
+    const { support: sa, ...restA } = a ?? ({} as never);
+    if (JSON.stringify(restB) === JSON.stringify(restA) && JSON.stringify(sb) !== JSON.stringify(sa)) return `Edit support ${nodes.edited[0]}`;
+  }
   if (touched.length) return `Edit ${list(touched)}`;
   if (obstacles.edited.length) return `Edit obstacle ${list(obstacles.edited)}`;
   if (JSON.stringify(before.conditions) !== JSON.stringify(after.conditions)) return "Edit operating conditions";
   if (JSON.stringify(before.fluid) !== JSON.stringify(after.fluid)) return "Edit fluid";
+  if (JSON.stringify(before.stressData?.branches ?? {}) !== JSON.stringify(after.stressData?.branches ?? {})) return "Edit branch connection";
+  if ((before.stressData?.corrosionAllowanceM ?? 0) !== (after.stressData?.corrosionAllowanceM ?? 0)) return "Edit corrosion allowance";
   return "Edit model";
 }
 
@@ -92,11 +106,12 @@ const AUTOSAVE_KEY = "stabileo-piping.autosave.v1";
 export interface AutosavedModel {
   savedAt: string;
   network: PipingNetwork;
+  reportInfo?: ReportInfo;
 }
 
-export function writeAutosave(network: PipingNetwork): void {
+export function writeAutosave(network: PipingNetwork, reportInfo?: ReportInfo): void {
   try {
-    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network }));
+    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network, reportInfo }));
   } catch {
     /* Storage may be full or disabled: autosave is best effort. */
   }
@@ -108,7 +123,7 @@ export function readAutosave(): AutosavedModel | null {
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AutosavedModel>;
     if (!parsed.network || !Array.isArray(parsed.network.edges) || !Array.isArray(parsed.network.nodes)) return null;
-    return { savedAt: String(parsed.savedAt ?? ""), network: parsed.network };
+    return { savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };
   } catch {
     return null;
   }

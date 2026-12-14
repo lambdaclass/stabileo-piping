@@ -54,6 +54,15 @@ export class ProjectExplorer {
     };
   }
 
+  /** Runs (pipes and equipment) matching the filter box, or null when it is empty. */
+  filteredEdgeIds(): number[] | null {
+    const query = this.filter.value.trim().toLowerCase();
+    if (!query) return null;
+    return this.groups.filter(([key]) => key === "pipe" || key === "equipment")
+      .flatMap(([, label, items]) => items.filter((i) => `${label} ${i.code} ${i.name} ${i.extra}`.toLowerCase().includes(query)))
+      .map((i) => Number((i.target as { id: number }).id));
+  }
+
   update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string) {
     const pipes: Entry[] = [], equipment: Entry[] = [], supports: Entry[] = [], points: Entry[] = [];
     for (const e of network.edges) {

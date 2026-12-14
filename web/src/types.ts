@@ -207,6 +207,8 @@ export interface MaterialSpec {
 export interface StressSectionData {
   odM: number;
   wallM: number;
+  /** As-entered wall allowance c (m), from a CAESAR II import. */
+  corrosionAllowanceM?: number;
   fluidDensityKgM3?: number;
   /** Present on a CAESAR II rigid element; 0 is a weightless construction element. */
   rigidMassKg?: number;
@@ -232,6 +234,8 @@ export interface StressModelData {
   branches?: Record<string, BranchType>;
   joints?: Record<string, PipeJointType>;
   cases?: Record<string, { loads?: Record<string, number[]> }>;
+  /** Wall allowance c of the line (m); a section's own value takes precedence. */
+  corrosionAllowanceM?: number;
   [key: string]: unknown;
 }
 
