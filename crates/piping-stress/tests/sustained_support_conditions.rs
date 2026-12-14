@@ -515,3 +515,48 @@ fn allowable_range_takes_the_sustained_stress_of_every_support_condition() {
         assert!(ub >= e.governing_ratio, "E{}: {ub} < {}", e.edge_id, e.governing_ratio);
     }
 }
+
+/// §319.2.3(b): the displacement stress range is between two positions of the line, each with
+/// its sustained loads. When a support lifts off in one condition and not in the other, the
+/// range between them must keep the movement of the lift-off: the B31J S_E of eq. (17) is a norm
+/// of the force range, so at every end the range between W1 and HOT is at least HOT's range
+/// from the installed state less W1's, and so per edge.
+#[test]
+fn range_between_conditions_keeps_the_movement_of_a_lift_off() {
+    let cond = |id: &str, t: f64| OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c: t,
+        pressure_pa: 1_000_000.0,
+        cycles: 7_000,
+    };
+    let mut net = riser_line(SupportKind::Rest { friction: 0.0 });
+    net.conditions = vec![cond("W1", 40.0), cond("HOT", 250.0)];
+    let r = solve_stress(&net, &contact()).unwrap();
+
+    let se = |c: &str, e: usize| {
+        let cs = r.condition_stresses.iter().find(|cs| cs.condition_id == c).unwrap();
+        cs.edges.iter().find(|x| x.edge_id == e).unwrap().se_mpa
+    };
+    let range = r
+        .condition_ranges
+        .iter()
+        .find(|cr| cr.from_condition == "W1" && cr.to_condition == "HOT")
+        .unwrap();
+    // The rest lifts off in HOT only.
+    let hot = r.condition_stresses.iter().find(|cs| cs.condition_id == "HOT").unwrap();
+    assert!(hot.edges.iter().any(|e| e.sl_support_state.is_some()));
+    for e in &range.edges {
+        let floor = se("HOT", e.edge_id) - se("W1", e.edge_id);
+        assert!(
+            e.se_mpa >= floor - 1e-9 * se("HOT", e.edge_id),
+            "E{}: range {} below HOT {} less W1 {}",
+            e.edge_id,
+            e.se_mpa,
+            se("HOT", e.edge_id),
+            se("W1", e.edge_id)
+        );
+    }
+    // Where the riser takes the growth, the range is most of HOT's own.
+    assert!(range.edges.iter().find(|e| e.edge_id == 14).unwrap().se_mpa > 0.8 * se("HOT", 14));
+}
