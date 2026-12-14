@@ -593,6 +593,7 @@ export interface OccasionalStressResult {
   edges: OccasionalEdgeResult[];
   reactions?: OccasionalReactionResult[];
   warnings: string[];
+  networkFingerprint?: string;
 }
 
 export interface HydrotestEdgeResult {

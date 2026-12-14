@@ -199,6 +199,10 @@ pub struct ExternalPressureInput {
 
 /// Maximum allowable external working pressure of a cylinder per UG-28(c), with the
 /// B31.3 §304.1.3 S for D_o/t < 10. `Err` names the chart limit that leaves it undefined.
+///
+/// The (c)(2) branch follows VIII-1 (2015) p. 20, checked against the printed equations
+/// (the text extract drops them): A = 1.1/(D_o/t)² only below D_o/t = 4 and capped at
+/// 0.10, P_a1 = (2.167/(D_o/t) − 0.0833)·B and P_a2 = 2S/(D_o/t)·(1 − 1/(D_o/t)).
 pub fn check(p: &ExternalPressureInput) -> Result<ExternalPressureCheck, String> {
     if !(p.t_m > 0.0 && p.od_m > p.t_m) {
         return Err("no wall left after mill tolerance and allowances".into());
