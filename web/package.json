@@ -10,7 +10,10 @@
     "build": "tsc --noEmit && vite build",
     "preview": "vite preview",
     "typecheck": "tsc --noEmit",
-    "test:saves": "node --test tests/saves.test.mjs"
+    "test:saves": "node --test tests/saves.test.mjs",
+    "test:verdicts": "node --test tests/verdicts.test.mjs",
+    "test:imports": "node --test tests/imports.test.mjs",
+    "test": "node --test --test-concurrency=1 tests/*.test.mjs"
   },
   "devDependencies": {
     "playwright": "^1.65.2",

@@ -1,38 +1,9 @@
-// Run after npm run build and npx playwright install chromium.
-import { after, before, test } from 'node:test';
+import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
-import { resolve } from 'node:path';
-import { chromium } from 'playwright';
+import { open, download, save } from './workbench.mjs';
 
 const key = 'stabileo-piping.autosave.v1';
-const origin = 'http://workbench.test/';
-let browser;
-before(async () => { browser = await chromium.launch({ args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] }); });
-after(async () => browser?.close());
-
-async function open(t) {
-  const page = await browser.newPage();
-  const errors = [];
-  page.on('pageerror', e => errors.push(e.message));
-  t.after(async () => { await page.close(); assert.deepEqual(errors, []); });
-  page.setDefaultTimeout(10000);
-  await page.route(`${origin}**`, route => {
-    const file = new URL(route.request().url()).pathname.slice(1) || 'index.html';
-    return route.fulfill({ path: resolve('dist', file) });
-  });
-  await page.goto(origin);
-  await page.waitForSelector('#btn-export-md:enabled', { state: 'attached' });
-  return page;
-}
-
-async function download(page, action) {
-  const [file] = await Promise.all([page.waitForEvent('download'), action()]);
-  return readFile(await file.path(), 'utf8');
-}
-
 const stored = page => page.evaluate(k => localStorage.getItem(k), key);
-const save = page => download(page, () => page.click('#btn-save')).then(JSON.parse);
 
 test('a save during debounce is inputs only and reopens with fresh results', async t => {
   const page = await open(t);
