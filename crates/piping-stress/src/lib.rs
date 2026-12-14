@@ -708,9 +708,17 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     // So are the API 610 nozzle checks, pump by pump: a pump can be overloaded in a condition
     // that does not govern the pipe stress. The B31.3 edge stresses are enveloped over every
     // condition and every displacement range between two conditions (`check::envelope_conditions`).
-    let mut runs = Vec::with_capacity(net.conditions.len());
+    let mut sols = Vec::with_capacity(net.conditions.len());
     for cond in &net.conditions {
-        runs.push(check::solve_condition(net, cond, opts)?);
+        sols.push(check::solve_solution(net, cond, opts)?);
+    }
+    // §302.3.5(d): S_L in the eq. (1b) S_A is the largest of every support condition.
+    let mut floor_warnings = Vec::new();
+    let floors = check::SustainedFloors::collect(net, opts, &sols, &mut floor_warnings)?;
+    let mut runs = Vec::with_capacity(sols.len());
+    for sol in sols {
+        let res = check::evaluate_solution(net, opts, &sol, Some(&floors))?;
+        runs.push((res, sol));
     }
     let mut governing_idx = 0;
     let mut pipeline: Option<pipeline_codes::PipelineCodeResult> = None;
@@ -731,7 +739,12 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
             governing_idx = idx;
         }
     }
-    let mut governing = check::envelope_conditions(net, opts, &runs, governing_idx)?;
+    let mut governing = check::envelope_conditions(net, opts, &runs, governing_idx, Some(&floors))?;
+    for w in floor_warnings {
+        if !governing.warnings.contains(&w) {
+            governing.warnings.push(w);
+        }
+    }
     if let Some((pipeline_opts, result)) = opts.pipeline_code.as_ref().zip(pipeline.as_mut()) {
         pipeline_codes::evaluate_pipeline_ranges(net, pipeline_opts, &runs, result)?;
     }

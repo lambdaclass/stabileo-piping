@@ -50,6 +50,11 @@ pub(crate) struct SolvedCases {
     /// SUS with the installed support state, when a support changes state between the
     /// installed and the operating case (`sus` then holds the operating state).
     pub sus_installed: Option<AnalysisResults3D>,
+    /// Whether the contact iteration converged, the certificate and the warnings of the solve,
+    /// kept so the check can be evaluated again (`evaluate_solution`).
+    pub converged: bool,
+    pub certificate: StressCertificate,
+    pub warnings: Vec<String>,
 }
 
 /// What a condition's check was computed from, kept so that displacement stress ranges between
@@ -67,6 +72,18 @@ pub(crate) fn solve_condition(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<(StressResult, ConditionSolution), String> {
+    let sol = solve_solution(net, cond, opts)?;
+    let res = evaluate_solution(net, opts, &sol, None)?;
+    Ok((res, sol))
+}
+
+/// Solves one operating condition: the sustained and operating cases, twice under the
+/// friction envelope (with friction, frictionless). `evaluate_solution` checks it.
+pub(crate) fn solve_solution(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+) -> Result<ConditionSolution, String> {
     let compiled = compile_network(net, cond, opts)?;
 
     let has_friction = compiled.use_nonlinear_contact
@@ -75,31 +92,23 @@ pub(crate) fn solve_condition(
             .iter()
             .any(|g| g.friction_coefficient.is_some_and(|mu| mu > 0.0));
 
-    if opts.friction_envelope && has_friction {
-        let mut fric_warnings = compiled.warnings.clone();
-        let (sus_f, ope_f, conv_f, cert_f, bounds_f, inst_f) = solve_nonlinear_cases(
-            &compiled.sus_input,
-            &compiled.ope_input,
-            &compiled.gap_elements,
-            &mut fric_warnings,
-            opts.certify_linear,
-        )?;
-        let bounds_f =
-            bounds_f.map(|b| widen_for_recovery(&b, &compiled, &sus_f, &ope_f, inst_f.as_ref()));
-        let res_fric = evaluate_compiled_results(
-            net,
-            cond,
-            opts,
-            &compiled,
-            &sus_f,
-            &ope_f,
-            inst_f.as_ref(),
-            conv_f,
-            cert_f,
-            fric_warnings,
-            bounds_f.as_ref(),
-        )?;
+    let solve = |gaps: &[GapElement], mut warnings: Vec<String>| -> Result<SolvedCases, String> {
+        let (sus, ope, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact {
+            solve_nonlinear_cases(
+                &compiled.sus_input,
+                &compiled.ope_input,
+                gaps,
+                &mut warnings,
+                opts.certify_linear,
+            )?
+        } else {
+            solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
+        };
+        let bounds = bounds.map(|b| widen_for_recovery(&b, &compiled, &sus, &ope, sus_installed.as_ref()));
+        Ok(SolvedCases { sus, ope, bounds, sus_installed, converged, certificate, warnings })
+    };
 
+    let cases = if opts.friction_envelope && has_friction {
         let zero_gaps: Vec<GapElement> = compiled
             .gap_elements
             .iter()
@@ -111,69 +120,182 @@ pub(crate) fn solve_condition(
                 ..g.clone()
             })
             .collect();
-        let mut zero_warnings = Vec::new();
-        let (sus_z, ope_z, conv_z, cert_z, bounds_z, inst_z) = solve_nonlinear_cases(
-            &compiled.sus_input,
-            &compiled.ope_input,
-            &zero_gaps,
-            &mut zero_warnings,
-            opts.certify_linear,
-        )?;
-        let bounds_z =
-            bounds_z.map(|b| widen_for_recovery(&b, &compiled, &sus_z, &ope_z, inst_z.as_ref()));
-        let res_zero = evaluate_compiled_results(
-            net,
-            cond,
-            opts,
-            &compiled,
-            &sus_z,
-            &ope_z,
-            inst_z.as_ref(),
-            conv_z,
-            cert_z,
-            zero_warnings,
-            bounds_z.as_ref(),
-        )?;
+        vec![
+            solve(&compiled.gap_elements, compiled.warnings.clone())?,
+            solve(&zero_gaps, Vec::new())?,
+        ]
+    } else {
+        vec![solve(&compiled.gap_elements, compiled.warnings.clone())?]
+    };
+    Ok(ConditionSolution { cond: cond.clone(), compiled, cases })
+}
 
-        let res = envelope_stress_results(res_fric, res_zero);
-        let cases = vec![
-            SolvedCases { sus: sus_f, ope: ope_f, bounds: bounds_f, sus_installed: inst_f },
-            SolvedCases { sus: sus_z, ope: ope_z, bounds: bounds_z, sus_installed: inst_z },
-        ];
-        return Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }));
+/// Checks a solved condition: each solved case, enveloped under the friction envelope.
+/// `floors`, when given, raises the S_L of the eq. (1b) allowable S_A at each member end to the
+/// largest sustained stress of every operating condition (`SustainedFloors`).
+pub(crate) fn evaluate_solution(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    sol: &ConditionSolution,
+    floors: Option<&SustainedFloors>,
+) -> Result<StressResult, String> {
+    let floors = floors.filter(|f| f.applies_to(&sol.compiled));
+    let mut out: Option<StressResult> = None;
+    for (k, case) in sol.cases.iter().enumerate() {
+        let res = evaluate_compiled_results(
+            net,
+            &sol.cond,
+            opts,
+            &sol.compiled,
+            &case.sus,
+            &case.ope,
+            case.sus_installed.as_ref(),
+            case.converged,
+            case.certificate.clone(),
+            case.warnings.clone(),
+            case.bounds.as_ref(),
+            floors.map(|f| f.case(k)),
+        )?;
+        out = Some(match out {
+            Some(prev) => envelope_stress_results(prev, res),
+            None => res,
+        });
+    }
+    out.ok_or_else(|| format!("Condition '{}' has no solved case", sol.cond.id))
+}
+
+/// Largest sustained stress S_L at each member end, keyed by (solver element id, start end):
+/// the S_L value and, when every contributing case has certified member forces, an upper
+/// bound on it.
+pub(crate) type SustainedFloor = HashMap<(usize, bool), (f64, Option<f64>)>;
+
+/// The largest sustained stress S_L at each member end over every operating condition, one map
+/// per solved case (with friction, frictionless). ASME B31.3 §302.3.5(d), in the definition of
+/// S_L for eq. (1b): "in systems where supports may be active in some conditions and inactive
+/// in others, the maximum value of sustained stress, considering all support conditions, shall
+/// be used". A support that lifts off in one condition raises S_L there, and so lowers S_A of
+/// every range, not only of that condition's.
+pub(crate) struct SustainedFloors {
+    members: Vec<(usize, EdgeId)>,
+    per_case: Vec<SustainedFloor>,
+}
+
+impl SustainedFloors {
+    /// Collects the sustained stresses of every run whose compiled model has the same members
+    /// as the first; a run with other members keeps its own S_L and gets a warning.
+    pub(crate) fn collect(
+        net: &PipingNetwork,
+        opts: &StressOptions,
+        sols: &[ConditionSolution],
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, String> {
+        let members = sols.first().map(|s| member_list(&s.compiled)).unwrap_or_default();
+        let n_cases = sols.iter().map(|s| s.cases.len()).max().unwrap_or(0);
+        let mut per_case: Vec<SustainedFloor> = vec![HashMap::new(); n_cases];
+        for sol in sols {
+            if member_list(&sol.compiled) != members {
+                warnings.push(format!(
+                    "Condition '{}' compiles to a different structural model; its sustained stress is not included in the eq. (1b) allowable S_A of the other conditions, nor theirs in its own (ASME B31.3 §302.3.5(d)).",
+                    sol.cond.id
+                ));
+                continue;
+            }
+            for (k, floor) in per_case.iter_mut().enumerate() {
+                let case = &sol.cases[k.min(sol.cases.len() - 1)];
+                for (key, (sl, ub)) in case_sustained_stress(net, opts, &sol.compiled, case)? {
+                    floor
+                        .entry(key)
+                        .and_modify(|(s, u)| {
+                            *s = s.max(sl);
+                            *u = u.zip(ub).map(|(a, b)| a.max(b));
+                        })
+                        .or_insert((sl, ub));
+                }
+            }
+        }
+        Ok(Self { members, per_case })
     }
 
-    let mut warnings = compiled.warnings.clone();
-    let (sus_results, ope_results, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact {
-        solve_nonlinear_cases(
-            &compiled.sus_input,
-            &compiled.ope_input,
-            &compiled.gap_elements,
-            &mut warnings,
-            opts.certify_linear,
-        )?
-    } else {
-        solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
-    };
-    let bounds = bounds.map(|b| {
-        widen_for_recovery(&b, &compiled, &sus_results, &ope_results, sus_installed.as_ref())
-    });
+    fn applies_to(&self, compiled: &CompiledModel) -> bool {
+        !self.per_case.is_empty() && member_list(compiled) == self.members
+    }
 
-    let res = evaluate_compiled_results(
-        net,
-        cond,
-        opts,
-        &compiled,
-        &sus_results,
-        &ope_results,
-        sus_installed.as_ref(),
-        converged,
-        certificate,
-        warnings,
-        bounds.as_ref(),
-    )?;
-    let cases = vec![SolvedCases { sus: sus_results, ope: ope_results, bounds, sus_installed }];
-    Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }))
+    /// The floor of case `k`; a condition solved once (no friction envelope) takes the last.
+    fn case(&self, k: usize) -> &SustainedFloor {
+        &self.per_case[k.min(self.per_case.len() - 1)]
+    }
+}
+
+/// The members of a compiled model, (solver element id, edge), sorted.
+fn member_list(c: &CompiledModel) -> Vec<(usize, EdgeId)> {
+    let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
+    m.sort_unstable();
+    m
+}
+
+fn end_forces(f: &ElementForces3D, start: bool) -> [f64; 4] {
+    if start {
+        [f.n_start, f.mx_start, f.my_start, f.mz_start]
+    } else {
+        [f.n_end, f.mx_end, f.my_end, f.mz_end]
+    }
+}
+
+/// S_L at each member end of one solved case, the larger of the held operating and the
+/// installed support states, computed as in `evaluate_compiled_results`, with its upper bound
+/// from the certified member forces when the case has them.
+fn case_sustained_stress(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    compiled: &CompiledModel,
+    case: &SolvedCases,
+) -> Result<SustainedFloor, String> {
+    let mut sections = HashMap::with_capacity(compiled.edges.len());
+    for e in &compiled.edges {
+        let rigid = net
+            .stress_data
+            .sections
+            .get(&e.edge_id)
+            .is_some_and(|section| section.rigid_mass_kg.is_some());
+        if !rigid {
+            sections.insert(e.edge_id, edge_section(net, opts, e)?);
+        }
+    }
+    let by_id = |r: &AnalysisResults3D| -> HashMap<usize, ElementForces3D> {
+        r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
+    };
+    let sus = by_id(&case.sus);
+    let inst = case.sus_installed.as_ref().map(by_id);
+    let mut out = HashMap::with_capacity(2 * compiled.elements.len());
+    for em in &compiled.elements {
+        let id = em.solver_element_id;
+        let (Some(sec), Some(fs)) = (sections.get(&em.edge_id), sus.get(&id)) else {
+            continue;
+        };
+        let fi = inst.as_ref().and_then(|m| m.get(&id));
+        let bs = case.bounds.as_ref().and_then(|b| b.sus.get(&id));
+        let bi = case.bounds.as_ref().and_then(|b| b.sus_installed.get(&id));
+        for start in [true, false] {
+            let sif = ExpansionSifs::at_end(em, start);
+            let i_sus = opts.sustained_index(sif.i_in.max(sif.i_out), sif.is_bend);
+            let i_t_sus = (0.75 * sif.i_t).max(1.0);
+            let sl_of = |x: [f64; 4]| sec.sustained(x[0], x[1], x[2], x[3], i_sus, i_t_sus);
+            let w = |v: f64, b: f64| v.abs() + b;
+            let ub_of = |x: [f64; 4], b: &ForceBound3D| {
+                sec.sustained(w(x[0], b.n), w(x[1], b.t), w(x[2], b.my), w(x[3], b.mz), i_sus, i_t_sus)
+            };
+            let held = end_forces(fs, start);
+            let installed = fi.map(|f| end_forces(f, start));
+            let sl = installed.map_or(sl_of(held), |x| sl_of(held).max(sl_of(x)));
+            let ub = match (bs, installed, bi) {
+                (Some(bs), None, _) => Some(ub_of(held, bs)),
+                (Some(bs), Some(x), Some(bi)) => Some(ub_of(held, bs).max(ub_of(x, bi))),
+                _ => None,
+            };
+            out.insert((id, start), (sl, ub.map(|u| u * (1.0 + FORMULA_ROUNDING))));
+        }
+    }
+    Ok(out)
 }
 
 /// Section properties of one edge for the ASME B31.3 stress formulas: nominal for the
@@ -389,6 +511,8 @@ fn evaluate_compiled_results(
     mut warnings: Vec<String>,
     // Already widened for force recovery (`widen_for_recovery`).
     bounds: Option<&ForceBounds>,
+    // S_L of every operating condition at each member end, for the eq. (1b) S_A.
+    floor: Option<&SustainedFloor>,
 ) -> Result<StressResult, String> {
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
@@ -585,8 +709,13 @@ fn evaluate_compiled_results(
                 // A member without a bound leaves the edge without a certified ratio.
                 ratio_upper_bound = None;
             }
+            let floor_at = |start: bool| floor.and_then(|f| f.get(&(em.solver_element_id, start)));
+            if [true, false].into_iter().any(|start| floor_at(start).is_some_and(|(_, ub)| ub.is_none())) {
+                // So does a condition whose S_L enters S_A without a bound.
+                ratio_upper_bound = None;
+            }
 
-            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif, inst) in ends {
+            for (start, ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif, inst)) in [true, false].into_iter().zip(ends) {
                 let i_max = sif.i_in.max(sif.i_out);
                 let i_sus = opts.sustained_index(i_max, sif.is_bend);
                 let i_t_sus = (0.75 * sif.i_t).max(1.0);
@@ -622,8 +751,11 @@ fn evaluate_compiled_results(
                 // §319.2.2(b)(4): forces solved at E_m, stresses back to E_a (1 otherwise).
                 let se = se * edge_meta.displacement_scale;
 
-                // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
-                let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
+                // Liberal allowable stress range SA per ASME B31.3 eq. (1b), with S_L the
+                // largest sustained stress of any support condition (§302.3.5(d)).
+                let floor_end = floor_at(start);
+                let sl_sa = floor_end.map_or(sl, |(f, _)| sl.max(*f));
+                let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa);
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                 // Bound the stresses using the member force errors. SA shrinks as SL grows.
@@ -650,7 +782,8 @@ fn evaluate_compiled_results(
                     let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub)
                         * edge_meta.displacement_scale
                         * (1.0 + FORMULA_ROUNDING);
-                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
+                    let sl_sa_ub = floor_end.and_then(|(_, u)| *u).map_or(sl_ub, |u| sl_ub.max(u));
+                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
                     let se_r_ub = if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY };
@@ -1374,15 +1507,12 @@ fn operating_range(
     opts: &StressOptions,
     a: &ConditionSolution,
     b: &ConditionSolution,
+    floors: Option<&SustainedFloors>,
 ) -> Result<Option<HashMap<EdgeId, OperatingRangeEdge>>, String> {
-    let members = |c: &CompiledModel| -> Vec<(usize, EdgeId)> {
-        let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
-        m.sort_unstable();
-        m
-    };
-    if members(&a.compiled) != members(&b.compiled) {
+    if member_list(&a.compiled) != member_list(&b.compiled) {
         return Ok(None);
     }
+    let floors = floors.filter(|f| f.applies_to(&a.compiled));
     let b_edges: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
         b.compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
     let b_elems: HashMap<usize, &CompiledElementMeta> =
@@ -1437,7 +1567,11 @@ fn operating_range(
             let Some(em_b) = b_elems.get(&id) else {
                 return Ok(None);
             };
-            for ([sus_a, ope_a, sus_b, ope_b], [inst_a, inst_b], bounds) in &cases {
+            for (k, ([sus_a, ope_a, sus_b, ope_b], [inst_a, inst_b], bounds)) in cases.iter().enumerate() {
+                let floor_at = |start: bool| floors.and_then(|f| f.case(k).get(&(id, start)));
+                if [true, false].into_iter().any(|start| floor_at(start).is_some_and(|(_, ub)| ub.is_none())) {
+                    best.ratio_upper_bound = None;
+                }
                 let (Some(fsa), Some(foa), Some(fsb), Some(fob)) =
                     (sus_a.get(&id), ope_a.get(&id), sus_b.get(&id), ope_b.get(&id))
                 else {
@@ -1489,7 +1623,9 @@ fn operating_range(
                         .sustained(sa_[0], sa_[1], sa_[2], sa_[3], i_sus, i_t_sus)
                         .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus))
                         .max(sl_inst(&sec_a, fia))
-                        .max(sl_inst(&sec_b, fib));
+                        .max(sl_inst(&sec_b, fib))
+                        // §302.3.5(d): the largest S_L of any support condition.
+                        .max(floor_at(start).map_or(0.0, |(f, _)| *f));
                     // §319.2.2(b)(4): each side back to E_a with its own segment modulus.
                     let (ka, kb) = (meta_a.displacement_scale, meta_b.displacement_scale);
                     let range = |sa_: [f64; 4], sb: [f64; 4]| -> [f64; 4] {
@@ -1529,6 +1665,7 @@ fn operating_range(
                             .max(sl_inst_ub(&sec_a, fia, bia))
                             .max(sl_inst_ub(&sec_b, fib, bib))
                             * (1.0 + FORMULA_ROUNDING);
+                        let sl_ub = sl_ub.max(floor_at(start).and_then(|(_, u)| *u).unwrap_or(0.0));
                         let error = [
                             ka * (bsa.n + boa.n) + kb * (bsb.n + bob.n),
                             ka * (bsa.t + boa.t) + kb * (bsb.t + bob.t),
@@ -1585,6 +1722,7 @@ pub(crate) fn envelope_conditions(
     opts: &StressOptions,
     runs: &[(StressResult, ConditionSolution)],
     governing: usize,
+    floors: Option<&SustainedFloors>,
 ) -> Result<StressResult, String> {
     let mut out = runs[governing].0.clone();
     let mut warnings = out.warnings.clone();
@@ -1634,7 +1772,7 @@ pub(crate) fn envelope_conditions(
     for i in 0..runs.len() {
         for j in i + 1..runs.len() {
             let (a, b) = (&runs[i].1, &runs[j].1);
-            match operating_range(net, opts, a, b)? {
+            match operating_range(net, opts, a, b, floors)? {
                 Some(per_edge) => ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge)),
                 None => warnings.push(format!(
                     "Conditions '{}' and '{}' compile to different structural models; the displacement stress range between them was not evaluated.",

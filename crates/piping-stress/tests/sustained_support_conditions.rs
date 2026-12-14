@@ -454,3 +454,64 @@ fn occasional_check_takes_sustained_stress_over_both_support_states() {
     assert!((sl(&occ_lin, 1) - inst1).abs() < 1e-9 * inst1);
     assert!(sl(&occ, 1) > 1.5 * sl(&occ_lin, 1), "held state at the anchor");
 }
+
+/// §302.3.5(d), S_L of eq. (1b): "the maximum value of sustained stress, considering all support
+/// conditions". A hot condition lifts the run off the rest and raises S_L; the allowable S_A of
+/// the warm conditions, and of the range between them, takes that S_L too, while each
+/// condition's own S_L check (§302.3.5(c), against its S_h) stays its own.
+#[test]
+fn allowable_range_takes_the_sustained_stress_of_every_support_condition() {
+    let cond = |id: &str, t: f64| OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c: t,
+        pressure_pa: 1_000_000.0,
+        cycles: 7_000,
+    };
+    let solve = |conds: Vec<OperatingCondition>| {
+        let mut net = riser_line(SupportKind::Rest { friction: 0.0 });
+        net.conditions = conds;
+        solve_stress(&net, &contact()).unwrap()
+    };
+    let w1 = solve(vec![cond("W1", 40.0)]);
+    let warm = solve(vec![cond("W1", 40.0), cond("W2", 60.0)]);
+    let all = solve(vec![cond("W1", 40.0), cond("W2", 60.0), cond("HOT", 250.0)]);
+
+    let in_cond = |r: &piping_stress::StressResult, c: &str, e: usize| {
+        let cs = r.condition_stresses.iter().find(|cs| cs.condition_id == c).unwrap();
+        let e = cs.edges.iter().find(|x| x.edge_id == e).unwrap();
+        (e.sl_mpa, e.sa_mpa)
+    };
+    let in_range = |r: &piping_stress::StressResult, from: &str, to: &str, e: usize| {
+        let cr = r
+            .condition_ranges
+            .iter()
+            .find(|cr| cr.from_condition == from && cr.to_condition == to)
+            .unwrap();
+        cr.edges.iter().find(|x| x.edge_id == e).unwrap().sa_mpa
+    };
+
+    // Hot, the run next to the first anchor carries the span the rest no longer holds.
+    assert!(in_cond(&all, "HOT", 1).0 > 1.5 * in_cond(&all, "W1", 1).0);
+    for edge in w1.edges.iter().map(|e| e.edge_id) {
+        // Without a support changing state, the warm conditions share one S_L.
+        let sa_single = w1.edges.iter().find(|e| e.edge_id == edge).unwrap().sa_mpa;
+        assert!((in_cond(&warm, "W1", edge).1 - sa_single).abs() < 1e-6 * sa_single, "E{edge}");
+        // A further condition never raises an allowable, and the S_L check stays per condition.
+        for c in ["W1", "W2"] {
+            let (sl_warm, sa_warm) = in_cond(&warm, c, edge);
+            let (sl_all, sa_all) = in_cond(&all, c, edge);
+            assert!(sa_all <= sa_warm + 1e-9, "{c} E{edge}: {sa_all} > {sa_warm}");
+            assert!((sl_all - sl_warm).abs() < 1e-9 * sl_warm.max(1.0), "{c} E{edge}");
+        }
+        assert!(in_range(&all, "W1", "W2", edge) <= in_range(&warm, "W1", "W2", edge) + 1e-9);
+    }
+    // On the run next to the anchor the warm allowables lose about 20 MPa.
+    assert!(in_cond(&warm, "W1", 1).1 - in_cond(&all, "W1", 1).1 > 15.0);
+    assert!(in_range(&warm, "W1", "W2", 1) - in_range(&all, "W1", "W2", 1) > 15.0);
+    // The certified ratio bound still covers the ratio with the lower allowables.
+    for e in &all.edges {
+        let ub = e.governing_ratio_upper_bound.expect("certified bound");
+        assert!(ub >= e.governing_ratio, "E{}: {ub} < {}", e.edge_id, e.governing_ratio);
+    }
+}
