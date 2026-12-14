@@ -940,6 +940,7 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
                 s.insulation_density_kg_m3,
                 s.fluid_density_kg_m3,
                 s.corrosion_allowance_m
+                    .or(net.stress_data.corrosion_allowance_m)
                     .unwrap_or(options.corrosion_allowance_m),
                 s.rigid_mass_kg,
             )
@@ -960,7 +961,9 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
                 ins,
                 ins_density,
                 net.fluid.density_kg_m3,
-                options.corrosion_allowance_m,
+                net.stress_data
+                    .corrosion_allowance_m
+                    .unwrap_or(options.corrosion_allowance_m),
                 mass,
             )
         };

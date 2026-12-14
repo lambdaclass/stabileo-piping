@@ -455,6 +455,10 @@ fn evaluate_thermal(
             evaluation.uncertified_conditions.push(cond.id.clone());
         }
         let message = |message: String| match reported_condition {
+            // The name the user gave, with the id when they differ: "Condition Upset (OPE2): …".
+            Some(cond) if !cond.name.trim().is_empty() && cond.name != cond.id => {
+                format!("Condition {} ({}): {message}", cond.name, cond.id)
+            }
             Some(cond) => format!("Condition {}: {message}", cond.id),
             None => message,
         };

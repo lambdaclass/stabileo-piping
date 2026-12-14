@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 51);
+        assert_eq!(tools.len(), 53);
 
         let names: Vec<&str> = tools
             .iter()
@@ -169,6 +169,8 @@ mod tests {
             "validate",
             "solveHydraulics",
             "hydraulicCatalogs",
+            "materialCatalog",
+            "lookupValve",
             "evaluateFluidProperties",
             "analyzeMultiphase",
             "solveStress",
@@ -255,6 +257,32 @@ mod tests {
     /// Valve control round-trips through the model JSON and solveHydraulics reports
     /// the valve status and its certificate check; without control the output keeps
     /// its old shape (no `valve` per edge, no `valves` in the certificate).
+    #[test]
+    fn material_catalog_lists_every_standard_grade_with_a_key() {
+        let catalog = parse_ok_response(&execute_json(r#"{"command":"materialCatalog"}"#));
+        let materials = catalog["materials"].as_array().unwrap();
+        assert_eq!(materials.len(), piping_ir::MaterialSpec::all_standard().len());
+        assert_eq!(materials[0]["key"], "a106GrB");
+        assert_eq!(materials[0]["spec"]["name"], "ASTM A106 Gr. B");
+        let spec: piping_ir::MaterialSpec = serde_json::from_value(materials[0]["spec"].clone()).unwrap();
+        assert_eq!(spec, piping_ir::MaterialSpec::a106_gr_b());
+    }
+
+    #[test]
+    fn lookup_valve_returns_b16_10_length_and_mass() {
+        let gate = parse_ok_response(&execute_json(
+            r#"{"command":"lookupValve","valveType":"gate","pressureClass":150,"dn":150}"#,
+        ));
+        let expected = piping_ir::catalog::lookup_valve(piping_ir::catalog::ValveType::Gate, 150, 150, None).unwrap();
+        assert_eq!(gate["lengthM"].as_f64().unwrap(), expected.length_m);
+        assert_eq!(gate["massKg"].as_f64(), expected.mass_kg);
+        let missing: Value = serde_json::from_str(&execute_json(
+            r#"{"command":"lookupValve","valveType":"gate","pressureClass":150,"dn":15}"#,
+        ))
+        .unwrap();
+        assert_eq!(missing["status"], "error");
+    }
+
     #[test]
     fn hydraulic_catalog_models_round_trip_through_api() {
         let catalog = parse_ok_response(&execute_json(r#"{"command":"hydraulicCatalogs"}"#));

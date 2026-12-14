@@ -1853,6 +1853,59 @@ mod tests {
         assert!(!res.passed, "stress verdict passed with API 610 ratio {:?}", pump.ratio);
     }
 
+    /// B31.3 §320.1: S_L uses the section "less allowances". An allowance entered on an edge's
+    /// section (as a CAESAR II import carries per element) counts like the global option.
+    #[test]
+    fn a_section_corrosion_allowance_reduces_the_sustained_section() {
+        let mut net = straight_anchored(150);
+        let sl = |r: &StressResult| r.edges.iter().map(|e| e.sl_mpa).fold(0.0, f64::max);
+        let bare = solve_stress(&net, &StressOptions::default()).expect("no allowance");
+        let global = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("global allowance");
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: 0.1683,
+                wall_m: 0.00711,
+                corrosion_allowance_m: Some(0.003),
+                fluid_density_kg_m3: 998.0,
+                rigid_mass_kg: None,
+                insulation_thickness_m: 0.0,
+                insulation_density_kg_m3: 0.0,
+                bend_arc: None,
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+            },
+        );
+        let per_edge = solve_stress(&net, &StressOptions::default()).expect("section allowance");
+        assert!(sl(&global) > 1.2 * sl(&bare), "{} vs {}", sl(&global), sl(&bare));
+        assert!((sl(&per_edge) - sl(&global)).abs() < 0.02 * sl(&global), "{} vs {}", sl(&per_edge), sl(&global));
+        // The section's own value wins over the global option, also when it is smaller.
+        net.stress_data.sections.get_mut(&1).unwrap().corrosion_allowance_m = Some(0.0);
+        let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("section zero");
+        assert!((sl(&zero) - sl(&bare)).abs() < 0.02 * sl(&bare), "{} vs {}", sl(&zero), sl(&bare));
+    }
+
+    /// The line's allowance applies to every edge without one of its own, over the option.
+    #[test]
+    fn the_line_corrosion_allowance_applies_to_its_runs() {
+        let sl = |r: &StressResult| r.edges.iter().map(|e| e.sl_mpa).fold(0.0, f64::max);
+        let mut net = straight_anchored(150);
+        let bare = solve_stress(&net, &StressOptions::default()).expect("no allowance");
+        let global = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("global allowance");
+        net.stress_data.corrosion_allowance_m = Some(0.003);
+        let line = solve_stress(&net, &StressOptions::default()).expect("line allowance");
+        assert!((sl(&line) - sl(&global)).abs() < 1e-9 * sl(&global).max(1.0), "{} vs {}", sl(&line), sl(&global));
+        net.stress_data.corrosion_allowance_m = Some(0.0);
+        let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("line zero");
+        assert!((sl(&zero) - sl(&bare)).abs() < 1e-9 * sl(&bare).max(1.0));
+        net.stress_data.corrosion_allowance_m = Some(-0.001);
+        assert!(solve_stress(&net, &StressOptions::default()).is_err());
+    }
+
     /// Below the Table A-1M minimum the allowable is not granted: the verdict cannot pass.
     #[test]
     fn metal_temperature_outside_table_a1m_limits_fails_the_verdict() {

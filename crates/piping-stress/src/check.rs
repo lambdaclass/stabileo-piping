@@ -227,7 +227,7 @@ fn external_pressure_check(
     let wall = edge_meta.dims.wall_m;
     external_pressure::check(&ExternalPressureInput {
         od_m: edge_meta.dims.od_m,
-        t_m: wall * (1.0 - opts.mill_tolerance) - opts.corrosion_allowance_m,
+        t_m: wall * (1.0 - opts.mill_tolerance) - edge_meta.corrosion_allowance_m,
         length_m: 50.0 * edge_meta.dims.od_m,
         external_kpa: -edge_meta.pressure_pa / 1000.0,
         chart,
@@ -356,11 +356,11 @@ pub(crate) fn edge_section(
     } else {
         1.0
     };
-    let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
+    let t_corr = t_nom - edge_meta.corrosion_allowance_m;
     if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
         return Err(format!(
             "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
-            edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
+            edge_meta.edge_id, edge_meta.corrosion_allowance_m, t_nom
         ));
     }
     let id_corr = od - 2.0 * t_corr;
@@ -489,7 +489,7 @@ fn evaluate_compiled_results(
                 (-1.0, _) => mat.y_coeff(edge_meta.temperature_c),
                 (y, _) => y,
             },
-            allowance_m: opts.corrosion_allowance_m,
+            allowance_m: edge_meta.corrosion_allowance_m,
             mill_tolerance: opts.mill_tolerance,
         });
         let external_pressure = if edge_meta.pressure_pa < 0.0 {
@@ -834,7 +834,7 @@ fn evaluate_compiled_results(
 
     let pipeline = match &opts.pipeline_code {
         Some(p) => Some(crate::pipeline_codes::evaluate_pipeline_code(
-            net, cond, opts, p, compiled, &elems_by_edge, &sus_ef, &ope_ef,
+            net, cond, p, compiled, &elems_by_edge, &sus_ef, &ope_ef,
         )?),
         None => None,
     };

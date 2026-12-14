@@ -102,6 +102,10 @@ pub(crate) struct CompiledEdgeMeta {
     pub sif_out_plane: f64,
     /// Component that gives `sif_in_plane` / `sif_out_plane`.
     pub sif_source: SifSource,
+    /// Wall allowance `c` (m) for this edge: the as-entered value of its section (a CAESAR II
+    /// import carries one per element), else the line's `StressModelData::corrosion_allowance_m`,
+    /// else `StressOptions::corrosion_allowance_m`.
+    pub corrosion_allowance_m: f64,
 }
 
 /// Complete compiled structural problem for one operating condition.
@@ -1654,6 +1658,11 @@ pub(crate) fn compile_network(
         }
     }
 
+    if let Some(c) = net.stress_data.corrosion_allowance_m {
+        if !(c.is_finite() && c >= 0.0) {
+            return Err(format!("Line corrosion allowance {c} m: enter a finite value of 0 or more"));
+        }
+    }
     let edges = resolved_edges
         .iter()
         .enumerate()
@@ -1678,6 +1687,14 @@ pub(crate) fn compile_network(
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
                 sif_source,
+                corrosion_allowance_m: net
+                    .stress_data
+                    .sections
+                    .get(&re.edge.id)
+                    .and_then(|s| s.corrosion_allowance_m)
+                    .or(net.stress_data.corrosion_allowance_m)
+                    .unwrap_or(opts.corrosion_allowance_m)
+                    .max(0.0),
             }
         })
         .collect();

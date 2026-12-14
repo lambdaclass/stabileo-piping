@@ -600,6 +600,11 @@ pub struct StressModelData {
     /// Pump geometry for the API 610 nozzle-load check, keyed by pump edge ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub pumps: BTreeMap<EdgeId, PumpGeometry>,
+    /// Wall allowance `c` (m) of the line: corrosion, erosion and mechanical allowances
+    /// (ASME B31.3 §304.1.1). It applies to every edge whose section carries no value of its
+    /// own, and takes the place of `StressOptions::corrosion_allowance_m`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corrosion_allowance_m: Option<f64>,
 }
 
 /// Where a pump's centre and shaft are (API 610 12th ed. Annex F.3 and Figures 21–25): the
@@ -641,6 +646,7 @@ impl StressModelData {
             && self.cii_bends.is_empty()
             && self.node_links.is_empty()
             && self.pumps.is_empty()
+            && self.corrosion_allowance_m.is_none()
     }
 }
 

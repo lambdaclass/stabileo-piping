@@ -283,12 +283,11 @@ struct PipeSection {
 impl PipeSection {
     fn new(
         meta: &CompiledEdgeMeta,
-        opts: &StressOptions,
         code: PipelineCode,
     ) -> Result<Self, String> {
         let dims = meta.dims;
         let allowance = match code {
-            PipelineCode::B31_4 => opts.corrosion_allowance_m.max(0.0),
+            PipelineCode::B31_4 => meta.corrosion_allowance_m,
             PipelineCode::B31_8 { .. } => 0.0,
         };
         let pressure_wall = dims.wall_m - allowance;
@@ -405,7 +404,6 @@ fn expansion_check(
 pub(crate) fn evaluate_pipeline_code(
     net: &PipingNetwork,
     cond: &OperatingCondition,
-    opts: &StressOptions,
     pipeline: &PipelineCheckOptions,
     compiled: &CompiledModel,
     elems_by_edge: &HashMap<EdgeId, Vec<&CompiledElementMeta>>,
@@ -454,7 +452,7 @@ pub(crate) fn evaluate_pipeline_code(
                 meta.edge_id
             ));
         }
-        let section = PipeSection::new(meta, opts, pipeline.code)?;
+        let section = PipeSection::new(meta, pipeline.code)?;
         let hoop = section.hoop;
         let thermal = thermal_stress(mat, net.install_temperature_c, meta.temperature_c);
         let restrained = pipeline.restraint == AxialRestraint::Restrained;
@@ -1047,7 +1045,7 @@ pub fn check_pipeline_occasional(
                         .get(&meta.material_key)
                         .ok_or_else(|| format!("Missing material '{}'", meta.material_key))?;
                     let smys = pipeline.smys_mpa.unwrap_or(mat.sy_mpa);
-                    let section = PipeSection::new(meta, opts, pipeline.code)?;
+                    let section = PipeSection::new(meta, pipeline.code)?;
                     let hoop = section.hoop;
                     complete &= verify_pressure_scope(meta, pipeline.code, &section, &mut warnings);
                     let st = smys

@@ -194,7 +194,7 @@ pub fn sustained_influence(
             && net.edge(edge_meta.edge_id).is_some_and(|e| matches!(e.kind, EdgeKind::Pump { .. }));
         let casing = if is_rigid_pump { RIGID_STIFFNESS_FACTOR } else { 1.0 };
         let od = edge_meta.dims.od_m;
-        let t_corr = edge_meta.dims.wall_m - linear.corrosion_allowance_m.max(0.0);
+        let t_corr = edge_meta.dims.wall_m - edge_meta.corrosion_allowance_m;
         if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
             return Err(InfluenceError::Model(format!("Edge {}: corrosion allowance exceeds the wall", edge_meta.edge_id)));
         }

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use piping_ir::{
-    EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind, ValveCharacteristic,
+    BranchType, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind, ValveCharacteristic,
     ValveFlowCoeff, ValveType,
 };
 use piping_optimize::CoupledEvaluation;
@@ -824,6 +824,86 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     }
 }
 
+/// Inputs of the stress model that are not geometry or sizes: concentrated loads, imposed
+/// support movements and declared branch connections. Omitted when there are none.
+fn write_applied_loads(out: &mut String, net: &PipingNetwork, node_names: &BTreeMap<NodeId, String>) {
+    let name = |id: NodeId| node_names.get(&id).cloned().unwrap_or_else(|| format!("N{id}"));
+    let loaded: Vec<_> = net
+        .nodes
+        .iter()
+        .filter(|n| n.external_load_kn.is_some_and(|l| l.iter().any(|v| *v != 0.0)))
+        .collect();
+    let moved: Vec<_> = net
+        .nodes
+        .iter()
+        .filter(|n| n.imposed_displacement_m.is_some_and(|d| d.iter().any(|v| *v != 0.0)))
+        .collect();
+    let branches = &net.stress_data.branches;
+    if loaded.is_empty() && moved.is_empty() && branches.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "### Applied Loads, Imposed Movements & Branch Connections");
+    let _ = writeln!(out);
+    if !loaded.is_empty() {
+        let _ = writeln!(out, "Concentrated loads, applied in the sustained and operating cases:");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Node | FX (kN) | FY (kN) | FZ (kN) | MX (kN·m) | MY (kN·m) | MZ (kN·m) |");
+        let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|");
+        for n in &loaded {
+            let l = n.external_load_kn.unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} |",
+                name(n.id), l[0], l[1], l[2], l[3], l[4], l[5]
+            );
+        }
+        let _ = writeln!(out);
+    }
+    if !moved.is_empty() {
+        let _ = writeln!(
+            out,
+            "Imposed movements (e.g. equipment nozzle growth), applied in the operating case on the directions the support restrains:"
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Node | Support | DX (mm) | DY (mm) | DZ (mm) |");
+        let _ = writeln!(out, "|---|---|---:|---:|---:|");
+        for n in &moved {
+            let d = n.imposed_displacement_m.unwrap_or_default();
+            let support = match n.support {
+                SupportKind::Free => "Free (movement not applied)",
+                SupportKind::Anchor => "Anchor",
+                SupportKind::Rest { .. } => "Rest",
+                SupportKind::Guide { .. } => "Guide",
+                SupportKind::LineStop { .. } => "Line stop",
+                SupportKind::Spring { .. } => "Spring",
+                SupportKind::Flexible { .. } => "Flexible",
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {:.1} | {:.1} | {:.1} |",
+                name(n.id), support, d[0] * 1000.0, d[1] * 1000.0, d[2] * 1000.0
+            );
+        }
+        let _ = writeln!(out);
+    }
+    if !branches.is_empty() {
+        let _ = writeln!(out, "Declared branch connections (ASME B31J-2017 Table 1-1):");
+        let _ = writeln!(out);
+        for (id, kind) in branches {
+            let label = match kind {
+                BranchType::WeldingTee => "2.1 Welding tee meeting ASME B16.9",
+                BranchType::ReinforcedTee => "2.2 Reinforced fabricated tee",
+                BranchType::FabricatedTee => "2.3 Fabricated tee",
+                BranchType::ExtrudedOutlet => "2.4 Extruded outlet",
+                BranchType::ContourInsert => "2.5 Welded-in contour insert",
+                BranchType::WeldedOnFitting => "2.6 Integrally reinforced branch welded-on fitting",
+            };
+            let _ = writeln!(out, "- {}: {label}", name(*id));
+        }
+        let _ = writeln!(out);
+    }
+}
+
 fn write_stress_section(
     out: &mut String,
     net: &PipingNetwork,
@@ -885,7 +965,30 @@ fn write_stress_section(
             stress.max_ratio, ub
         );
     }
+    // The allowance c the check used, read back from the pressure design (t_m = t + c).
+    let mut allowances: Vec<f64> = stress
+        .edges
+        .iter()
+        .filter_map(|e| e.pressure_design.as_ref().map(|pd| ((pd.tm_m - pd.t_m) * 1e4).round() / 10.0))
+        .collect();
+    allowances.sort_by(f64::total_cmp);
+    allowances.dedup();
+    let allowance_text = match allowances.as_slice() {
+        [] => None,
+        [c] if *c <= 0.0 => Some("none (c = 0): S_L section moduli and the pressure-design thickness use the full nominal wall".to_string()),
+        [c] => Some(format!("c = {c:.1} mm on every run, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)")),
+        many => Some(format!(
+            "c from {:.1} to {:.1} mm, per run as entered, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)",
+            many[0],
+            many[many.len() - 1]
+        )),
+    };
+    if let Some(text) = allowance_text {
+        let _ = writeln!(out, "- **Wall Allowance (corrosion, erosion, mechanical):** {text}");
+    }
     let _ = writeln!(out);
+
+    write_applied_loads(out, net, node_names);
 
     // ASME B31.3 SL / SE / SA Stress Table
     let _ = writeln!(out, "### ASME B31.3 Stress Summary ($S_L$, $S_E$, $S_A$)");
@@ -1376,6 +1479,26 @@ fn support_kind_label(kind: &SupportKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_report_lists_applied_loads_movements_and_branch_types() {
+        let mut net = crate::pump_to_vessel_example();
+        let anchor = net.nodes.iter().position(|n| n.support == piping_ir::SupportKind::Anchor).unwrap();
+        net.nodes[anchor].imposed_displacement_m = Some([0.0, 0.025, 0.0]);
+        let free = net.nodes.iter().position(|n| n.support == piping_ir::SupportKind::Free).unwrap();
+        net.nodes[free].external_load_kn = Some([0.0, 0.0, -5.5, 0.0, 0.0, 0.0]);
+        let free_id = net.nodes[free].id;
+        net.stress_data.branches.insert(free_id, piping_ir::BranchType::WeldingTee);
+        let cmd = serde_json::json!({ "command": "generateReport", "network": net }).to_string();
+        let out: serde_json::Value = serde_json::from_str(&crate::execute_json(&cmd)).unwrap();
+        let md = out["data"]["markdown"].as_str().or(out["markdown"].as_str()).unwrap_or_default().to_string();
+        let section = &md[md.find("### Applied Loads, Imposed Movements & Branch Connections").expect("section")..];
+        assert!(section.contains("-5.50"), "{section}");
+        assert!(section.contains("| Anchor | 0.0 | 25.0 | 0.0 |"), "{section}");
+        assert!(section.contains("2.1 Welding tee meeting ASME B16.9"), "{section}");
+        // The wall allowance the check used is stated, also when there is none.
+        assert!(md.contains("**Wall Allowance (corrosion, erosion, mechanical):** none (c = 0)"), "{md}");
+    }
+
     use super::*;
     use crate::examples::pump_to_vessel_example;
     use piping_optimize::{evaluate_coupled, CoupledConstraints};
