@@ -452,6 +452,15 @@ fn nodal_data(
             }
         }
     }
+    for s in net.stress_data.snubbers.get(&n.id).into_iter().flatten() {
+        let len = s.direction.iter().map(|c| c * c).sum::<f64>().sqrt();
+        let Some(j) = (0..3).find(|&j| len > 0.0 && (s.direction[j].abs() / len - 1.0).abs() < 1e-9) else {
+            warnings.insert(format!("Node {} has a snubber off the global axes; it was not exported.", n.id));
+            continue;
+        };
+        let stiffness = s.stiffness_kn_m.map_or(RIGID_STIFFNESS, |k| k * STIFFNESS_N_CM_PER_KN_M);
+        add(10 + j as u8, stiffness, 0.0, 0.0, [0.0; 3]);
+    }
     if along.is_none()
         && matches!(
             n.support,

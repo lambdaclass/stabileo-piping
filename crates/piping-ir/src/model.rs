@@ -605,6 +605,13 @@ pub struct StressModelData {
     /// bend: its `bend_radius_m` is the effective radius R1 of ASME B31.3 Figure 304.2.3.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub miter_bends: BTreeMap<EdgeId, MiterBend>,
+    /// Snubbers at pipe nodes, any number per node and in addition to the node's support.
+    /// A snubber holds the pipe along its axis under the occasional loads (seismic, wind,
+    /// slug, other occasional forces) and in the modal and response spectrum analyses, and
+    /// lets it move freely under the slow ones: weight, pressure, thermal expansion and
+    /// imposed movements (sustained, operating, expansion and hydrotest cases).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub snubbers: BTreeMap<NodeId, Vec<Snubber>>,
     /// Wall allowance `c` (m) of the line: corrosion, erosion and mechanical allowances
     /// (ASME B31.3 §304.1.1). It applies to every edge whose section carries no value of its
     /// own, and takes the place of `StressOptions::corrosion_allowance_m`.
@@ -635,6 +642,16 @@ pub struct PumpGeometry {
 #[serde(rename_all = "camelCase")]
 pub struct MiterBend {
     pub joints: u32,
+}
+
+/// A snubber along `direction` (global axes, any length; its sign does not matter). Without
+/// `stiffness_kn_m` it is rigid.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snubber {
+    pub direction: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness_kn_m: Option<f64>,
 }
 
 /// A rigid connection between nodes `a` and `b` in the DOFs `dofs` holds, in global order

@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 use dedaliano_engine::element::compute_local_axes_3d;
 use crate::support_contact::GapElement;
 use dedaliano_engine::types::{
-    ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
+    AnalysisResults3D, ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
     SolverLoad3D, SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D,
     SolverSupport3D, SolverThermalLoad3D,
 };
@@ -224,7 +224,25 @@ pub(crate) struct CompiledModel {
     /// (`check::transport_rigid_lengths`); those with `sif_at_intersection` are stress-checked
     /// there (an entry in `elements`), the others are not.
     pub branch_rigid_lengths: Vec<BranchRigidLength>,
+    /// Snubbers ([`piping_ir::StressModelData::snubbers`]): absent from `sus_input` and
+    /// `ope_input`, added by [`CompiledModel::with_snubbers`] to the occasional and dynamic
+    /// solves. Their fixed nodes are in `ground_to_pipe`.
+    pub snubbers: Vec<CompiledSnubber>,
 }
+
+/// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
+/// vector `v` from the fixed node `ground`, one `SNUBBER_ARM_M` away, to the pipe node `pipe`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CompiledSnubber {
+    pub pipe: NodeId,
+    pub ground: usize,
+    pub connector: usize,
+    pub v: [f64; 3],
+    pub k_kn_m: f64,
+}
+
+/// Length of a snubber's connector; only its direction matters.
+const SNUBBER_ARM_M: f64 = 1.0;
 
 /// A B31J rigid length from the intersection point to the run surface, stress-checked at the
 /// intersection point (B31J-2017 Table 1-1 Note (1)).
@@ -591,6 +609,7 @@ pub(crate) fn compile_network(
 
         let corner_node = node_map[&corner_id];
         if !matches!(corner_node.support, SupportKind::Free)
+            || net.stress_data.snubbers.contains_key(&corner_id)
             || corner_node.external_load_kn.is_some()
             || corner_node.imposed_displacement_m.is_some()
             || net
@@ -1929,6 +1948,8 @@ pub(crate) fn compile_network(
         }
     }
 
+    let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
+
     Ok(CompiledModel {
         sus_input,
         ope_input,
@@ -1948,7 +1969,56 @@ pub(crate) fn compile_network(
         ope_without_preset,
         bend_points,
         branch_rigid_lengths,
+        snubbers,
     })
+}
+
+/// Validates the model's snubbers and numbers their fixed nodes and connectors after every
+/// node and member of `sus_input` and `ope_input`.
+fn compile_snubbers(
+    net: &PipingNetwork,
+    sus_input: &SolverInput3D,
+    ope_input: &SolverInput3D,
+    ground_to_pipe: &mut HashMap<usize, NodeId>,
+) -> Result<Vec<CompiledSnubber>, String> {
+    let mut out = Vec::new();
+    if net.stress_data.snubbers.is_empty() {
+        return Ok(out);
+    }
+    let inputs = [sus_input, ope_input];
+    let mut next_node = inputs.iter().flat_map(|i| i.nodes.values().map(|n| n.id)).max().unwrap_or(0) + 1;
+    let mut next_member = inputs
+        .iter()
+        .flat_map(|i| i.elements.values().map(|e| e.id).chain(i.connectors.values().map(|c| c.id)))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for (&pipe, list) in &net.stress_data.snubbers {
+        if !sus_input.nodes.contains_key(&pipe.to_string()) {
+            return Err(format!("Snubber at node {pipe}: the node is not a pipe node of the stress model"));
+        }
+        for s in list {
+            let len = norm3(s.direction);
+            if !(len.is_finite() && len > 0.0) {
+                return Err(format!("Snubber at node {pipe}: give a nonzero, finite direction"));
+            }
+            let k_kn_m = s.stiffness_kn_m.unwrap_or(FITTING_RIGID_TRANS_STIFFNESS);
+            if !(k_kn_m.is_finite() && k_kn_m > 0.0) {
+                return Err(format!("Snubber at node {pipe}: stiffness {k_kn_m} kN/m must be positive and finite"));
+            }
+            out.push(CompiledSnubber {
+                pipe,
+                ground: next_node,
+                connector: next_member,
+                v: s.direction.map(|c| c / len),
+                k_kn_m,
+            });
+            ground_to_pipe.insert(next_node, pipe);
+            next_node += 1;
+            next_member += 1;
+        }
+    }
+    Ok(out)
 }
 
 impl CompiledModel {
@@ -1966,6 +2036,72 @@ impl CompiledModel {
         for (&nid, &preset) in &self.spring_preloads {
             map.entry(nid).or_insert(([0.0; 3], [0.0; 3])).0[2] += preset;
         }
+    }
+
+    /// `input` with the snubbers added, for an occasional or dynamic solve. Each snubber's
+    /// fixed end is placed where the pipe node stands in `anchor` (a base state that the
+    /// occasional load is added to), or at the modelled position without one, so the snubber
+    /// carries only what the solve adds to that state.
+    pub(crate) fn with_snubbers(&self, input: &SolverInput3D, anchor: Option<&AnalysisResults3D>) -> SolverInput3D {
+        let mut out = input.clone();
+        for s in &self.snubbers {
+            let Some(p) = input.nodes.get(&s.pipe.to_string()) else { continue };
+            let u = anchor
+                .and_then(|r| r.displacements.iter().find(|d| d.node_id == s.pipe))
+                .map_or([0.0; 3], |d| [d.ux, d.uy, d.uz]);
+            out.nodes.insert(
+                s.ground.to_string(),
+                SolverNode3D {
+                    id: s.ground,
+                    x: p.x - SNUBBER_ARM_M * s.v[0],
+                    y: p.y - SNUBBER_ARM_M * s.v[1],
+                    z: p.z - SNUBBER_ARM_M * s.v[2],
+                },
+            );
+            let mut sup = plain_support(s.ground, [true; 6]);
+            sup.dx = Some(u[0]);
+            sup.dy = Some(u[1]);
+            sup.dz = Some(u[2]);
+            out.supports.insert(format!("snubber-{}", s.ground), sup);
+            out.connectors.insert(
+                s.connector.to_string(),
+                ConnectorElement {
+                    id: s.connector,
+                    node_i: s.ground,
+                    node_j: s.pipe,
+                    k_axial: s.k_kn_m,
+                    k_shear: 0.0,
+                    k_moment: 0.0,
+                    k_shear_z: 0.0,
+                    k_bend_y: 0.0,
+                    k_bend_z: 0.0,
+                },
+            );
+        }
+        out
+    }
+
+    /// Removes the snubbers' fixed nodes from the displacements of a solve of
+    /// [`Self::with_snubbers`]; their reactions stay and fold onto the pipe node through
+    /// `ground_to_pipe`.
+    pub(crate) fn drop_snubber_nodes(&self, results: &mut AnalysisResults3D) {
+        if self.snubbers.is_empty() {
+            return;
+        }
+        results.displacements.retain(|d| !self.snubbers.iter().any(|s| s.ground == d.node_id));
+    }
+
+    /// Solves `input` with the snubbers added at the modelled positions (a pure occasional
+    /// load), without their fixed nodes in the displacements.
+    pub(crate) fn solve_with_snubbers(&self, input: &SolverInput3D) -> Result<AnalysisResults3D, String> {
+        let mut r = dedaliano_engine::solver::linear::solve_3d(&self.with_snubbers(input, None))?;
+        self.drop_snubber_nodes(&mut r);
+        Ok(r)
+    }
+
+    /// Pipe nodes carrying a snubber.
+    pub(crate) fn snubber_nodes(&self) -> BTreeSet<NodeId> {
+        self.snubbers.iter().map(|s| s.pipe).collect()
     }
 
     /// [`Self::add_spring_preloads`] for a reaction map of the operating state.

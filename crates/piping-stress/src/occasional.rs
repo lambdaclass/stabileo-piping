@@ -322,7 +322,7 @@ pub(crate) fn occasional_solutions(
     let ope = solve_3d(&compiled.ope_input)?;
     let mut occ_input = compiled.sus_input.clone();
     occ_input.loads = loads.clone();
-    let occ = solve_3d(&occ_input)?;
+    let occ = compiled.solve_with_snubbers(&occ_input)?;
     Ok(OccasionalSolutions { compiled, sus, ope, occ, loads, warnings })
 }
 
@@ -334,7 +334,15 @@ pub(crate) fn lifted_rests(_net: &PipingNetwork, sol: &OccasionalSolutions) -> V
     let mut ope = aggregate_reactions(&sol.ope.reactions, &sol.compiled.ground_to_pipe);
     sol.compiled.add_spring_preloads(&mut sus);
     sol.compiled.add_ope_spring_preloads(&mut ope);
-    let occ = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
+    // A snubber at the same node holds the pipe, not the bearing.
+    let bearing_occ: Vec<Reaction3D> = sol
+        .occ
+        .reactions
+        .iter()
+        .filter(|r| !sol.compiled.snubbers.iter().any(|s| s.ground == r.node_id))
+        .cloned()
+        .collect();
+    let occ = aggregate_reactions(&bearing_occ, &sol.compiled.ground_to_pipe);
     sol.compiled
         .vertical_bearings
         .iter()
@@ -1875,9 +1883,11 @@ impl ContactOccasional {
         for (label, base) in &self.bases {
             let input = if *label == "SUS" { &self.compiled.sus_input } else { &self.compiled.ope_input };
             for (sign, loads) in [("+", occ_loads), ("−", reversed.as_slice())] {
-                let mut with_occ = input.clone();
+                // The snubbers hold the pipe where the base state left it.
+                let mut with_occ = self.compiled.with_snubbers(input, Some(&base.results));
                 with_occ.loads.extend(loads.iter().cloned());
-                let r = contact_solve(&self.compiled, &with_occ, base.state.clone())?;
+                let mut r = contact_solve(&self.compiled, &with_occ, base.state.clone())?;
+                self.compiled.drop_snubber_nodes(&mut r.results);
                 if !r.converged {
                     linear_fallback(warnings, &format!("the {label} {sign} OCC contact solve did not converge"));
                     return Ok(None);
@@ -1943,7 +1953,7 @@ pub(crate) fn evaluate_occasional_with_sus(
 ) -> Result<OccasionalStressResult, String> {
     let mut occ_input = compiled.sus_input.clone();
     occ_input.loads = occ_loads;
-    let mut occ_results = vec![solve_3d(&occ_input)?];
+    let mut occ_results = vec![compiled.solve_with_snubbers(&occ_input)?];
     if let Some(responses) = match contact {
         Some(c) => c.responses(&occ_input.loads, &mut warnings)?,
         None => None,
@@ -2204,8 +2214,11 @@ pub(crate) fn evaluate_occasional_results(
             sus + occ
         }
     };
-    let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
-    for &node_id in compiled.node_modulus_ratio.keys() {
+    let mut reaction_nodes: std::collections::BTreeSet<NodeId> =
+        compiled.node_modulus_ratio.keys().copied().collect();
+    reaction_nodes.extend(compiled.snubber_nodes());
+    let mut reactions = Vec::with_capacity(reaction_nodes.len());
+    for node_id in reaction_nodes {
         let (sus_f, sus_m) = sus_rxn_map
             .get(&node_id)
             .copied()

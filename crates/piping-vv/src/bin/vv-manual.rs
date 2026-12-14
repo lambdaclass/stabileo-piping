@@ -149,6 +149,13 @@ const SUITES: &[Suite] = &[
         referent: "ASME B31J-2017 Table 1-1 items 1.2 and 1.3 with Notes (4) and (5), and ASME B31.3-2022 §304.2.3 eqs. (4a), (4b), (4c) and (5), evaluated by hand in the test.",
     },
     Suite {
+        id: "snubbers",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Snubbers in the occasional and modal solves",
+        referent: "Closed-form beam solutions: a fixed-fixed beam propped at midspan is two fixed-fixed halves under a uniform load (end moment w·L²/48, prop w·L/2), and its first mode is the free beam's antisymmetric one, two fixed-pinned halves (β·L/2 = 3.9266 against β·L = 4.7300).",
+    },
+    Suite {
         id: "eq16_screen",
         package: "piping-stress",
         class: Class::CodeFormula,

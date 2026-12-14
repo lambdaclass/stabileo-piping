@@ -2626,6 +2626,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
     let mut links: BTreeMap<(NodeId, NodeId), [bool; 6]> = BTreeMap::new();
     let mut link_labels: BTreeMap<(NodeId, NodeId), Vec<String>> = BTreeMap::new();
     let mut bilinear: Vec<String> = Vec::new();
+    let mut snubbers: Vec<String> = Vec::new();
     for e in &raw.elements {
         if e.aux.restraint == 0 || !seen_restraint_blocks.insert(e.aux.restraint) {
             continue;
@@ -2887,6 +2888,26 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                         })
                     }
                 }
+                10..=12 => {
+                    // Double-acting snubber: held under the occasional loads and in the modal
+                    // and spectrum analyses, free under weight, pressure and thermal growth.
+                    let k = axis_map[(r.restraint_type - 10) as usize];
+                    let mut direction = [0.0; 3];
+                    direction[k] = 1.0;
+                    if gap_m.is_some() || friction.is_some() {
+                        warnings.push(ImportWarning::new(
+                            "ciiSnubber",
+                            format!("Snubber {} imported without its gap and friction", at),
+                            Some(e.line),
+                        ));
+                    }
+                    stress_data.snubbers.entry(node_id).or_default().push(piping_ir::Snubber {
+                        direction,
+                        stiffness_kn_m: flex_stiffness,
+                    });
+                    snubbers.push(at);
+                    None
+                }
                 36..=41 => {
                     // Double-acting bilinear restraint: K1 in the stiffness field, K2 and the
                     // yield load Fy in the gap and friction fields (CAESAR II User's Guide,
@@ -2925,6 +2946,16 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                 parts_by_node.entry(node_id).or_default().push(part);
             }
         }
+    }
+    if !snubbers.is_empty() {
+        warnings.push(ImportWarning::new(
+            "ciiSnubber",
+            format!(
+                "Snubbers act in the occasional cases and the modal and spectrum analyses only: {}",
+                snubbers.join(", ")
+            ),
+            None,
+        ));
     }
     if !bilinear.is_empty() {
         warnings.push(ImportWarning::new(
@@ -4579,6 +4610,37 @@ mod tests {
             imported.network.stress_data.fixed_dofs[&85],
             [false, true, false, true, false, false]
         );
+    }
+
+    #[test]
+    fn snubbers_are_imported_along_their_axis_and_leave_the_node_unsupported() {
+        let file = build_cii(
+            &[TestEl {
+                from: 52,
+                to: 85,
+                d: [2100.0, 0.0, 0.0],
+                restraints: vec![
+                    anc(52),
+                    [85.0, 10.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                    [85.0, 11.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                ],
+                ..Default::default()
+            }],
+            true,
+            None,
+            &[],
+            1,
+            0.0,
+        );
+        let imported = import_cii(&file).unwrap();
+        let snubbers = &imported.network.stress_data.snubbers[&85];
+        // Same axes as the X and Y stops of the test above.
+        let axes: Vec<[f64; 3]> = snubbers.iter().map(|s| s.direction).collect();
+        assert_eq!(axes, vec![[1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]);
+        assert!(snubbers.iter().all(|s| s.stiffness_kn_m.is_none()));
+        let node = imported.network.nodes.iter().find(|n| n.id == 85).unwrap();
+        assert!(matches!(node.support, SupportKind::Free));
+        assert!(imported.warnings.iter().any(|w| w.code == "ciiSnubber"));
     }
 
     #[test]
