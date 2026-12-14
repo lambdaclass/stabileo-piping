@@ -338,7 +338,7 @@ fn ranges_between_conditions_consider_both_sustained_references() {
     cold.temperature_c = -20.0;
     two.conditions.push(cold);
     let res = solve_stress(&two, &contact()).unwrap();
-    let mut single = |id: &str| {
+    let single = |id: &str| {
         let mut n = two.clone();
         n.conditions.retain(|c| c.id == id);
         solve_stress(&n, &contact()).unwrap()
