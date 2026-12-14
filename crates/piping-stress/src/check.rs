@@ -235,7 +235,7 @@ impl SustainedFloors {
 }
 
 /// The members of a compiled model, (solver element id, edge), sorted.
-fn member_list(c: &CompiledModel) -> Vec<(usize, EdgeId)> {
+pub(crate) fn member_list(c: &CompiledModel) -> Vec<(usize, EdgeId)> {
     let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
     m.sort_unstable();
     m
@@ -2390,16 +2390,10 @@ fn widen_for_recovery(
     }
 }
 
-fn solve_nonlinear_cases(
-    sus_input: &dedaliano_engine::types::SolverInput3D,
-    ope_input: &dedaliano_engine::types::SolverInput3D,
-    gap_elements: &[GapElement],
-    warnings: &mut Vec<String>,
-    certify: bool,
-) -> Result<LinearCases, String> {
-    // Seed vertical bearing gaps closed initially so rest-supported lines are stable at iter 0;
-    // freeze_state is false so lift-off gaps still open freely during OPE iteration.
-    let initial_vertical_closed = ContactState {
+/// Contact state with every vertical bearing without clearance closed and the rest open: the
+/// pipe seated on its rests, the starting point of the operating and installed solves.
+pub(crate) fn seated_state(gap_elements: &[GapElement]) -> ContactState {
+    ContactState {
         gaps: gap_elements
             .iter()
             .map(|g| GapStateEntry {
@@ -2411,7 +2405,19 @@ fn solve_nonlinear_cases(
                 slip_offset_2: 0.0,
             })
             .collect(),
-    };
+    }
+}
+
+fn solve_nonlinear_cases(
+    sus_input: &dedaliano_engine::types::SolverInput3D,
+    ope_input: &dedaliano_engine::types::SolverInput3D,
+    gap_elements: &[GapElement],
+    warnings: &mut Vec<String>,
+    certify: bool,
+) -> Result<LinearCases, String> {
+    // Seed vertical bearing gaps closed initially so rest-supported lines are stable at iter 0;
+    // freeze_state is false so lift-off gaps still open freely during OPE iteration.
+    let initial_vertical_closed = seated_state(gap_elements);
 
     let ope_in = ContactInput3D {
         solver: ope_input.clone(),

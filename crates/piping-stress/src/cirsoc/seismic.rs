@@ -398,8 +398,10 @@ pub fn solve_cirsoc_seismic(
     }
     let sus = solve_3d(&compiled.sus_input)?;
     let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    let contact = crate::occasional::ContactOccasional::prepare(net, cond, opts, &compiled, &mut warnings)?;
     let stress = evaluate_occasional_with_sus(
         &compiled,
+        contact.as_ref(),
         &sus,
         &contact_sus,
         net,

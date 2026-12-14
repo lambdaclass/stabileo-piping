@@ -1035,7 +1035,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         &compiled,
         &sus_results,
         &contact_sus,
-        &occ,
+        std::slice::from_ref(&occ),
         net,
         opts,
         "Response spectrum".into(),
