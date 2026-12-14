@@ -117,3 +117,18 @@ fn a_bend_corner_is_reported_at_its_three_points() {
     assert!(corner.iter().all(|d| d.bend_point.is_some()));
     assert_eq!(r.displacements.len(), 12 + 3);
 }
+
+/// The hydrotest result carries the displacement of every point; the midspan sags most.
+#[test]
+fn the_hydrotest_reports_every_point_and_the_midspan_sags_most() {
+    let net = line(false);
+    let r = piping_stress::occasional::solve_hydrotest(&net, 1.5e6, &linear()).unwrap();
+    assert_eq!(r.displacements.len(), 13);
+    let size = |d: &piping_stress::occasional::HydrotestDisplacementResult| {
+        d.displacement.translation_m.iter().map(|c| c * c).sum::<f64>().sqrt()
+    };
+    let largest = r.displacements.iter().max_by(|a, b| size(a).total_cmp(&size(b))).unwrap();
+    assert_eq!(largest.node_id, 7);
+    assert!(largest.displacement.translation_m[2] < 0.0);
+    assert!((size(largest) - r.max_displacement_m).abs() <= 1e-12 * r.max_displacement_m);
+}

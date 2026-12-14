@@ -232,7 +232,23 @@ pub struct HydrotestResult {
     pub max_displacement_m: f64,
     pub edges: Vec<HydrotestEdgeResult>,
     pub reactions: Vec<HydrotestReactionResult>,
+    /// Displacements of every network node (bend corners at their near, mid and far points).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacements: Vec<HydrotestDisplacementResult>,
     pub warnings: Vec<String>,
+}
+
+/// Displacement of one point in the hydrotest state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HydrotestDisplacementResult {
+    /// Network node; for a bend point, the bend's corner node.
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_point: Option<crate::BendPoint>,
+    /// Undeformed position in the network's coordinates (plant coordinates, Z up), m.
+    pub position_m: [f64; 3],
+    pub displacement: crate::NodalDisplacement,
 }
 
 /// Computes the minimum ASME B31.3-2022 §345.4.2 hydrostatic test pressure (Pa):
@@ -1567,6 +1583,14 @@ pub fn solve_hydrotest(
     }
 
     let max_displacement_m = max_disp_magnitude(&hydro_results.displacements);
+    let hydro_d = crate::check::displacement_index(&hydro_results);
+    let displacements = crate::check::report_points(net, &compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let displacement = *hydro_d.get(&solver_id)?;
+            Some(HydrotestDisplacementResult { node_id, bend_point, position_m, displacement })
+        })
+        .collect();
     let governing_ratio = max_sl_ratio.max(max_hoop_ratio);
     let passed = edge_results.iter().all(|e| e.passed);
 
@@ -1579,6 +1603,7 @@ pub fn solve_hydrotest(
         max_displacement_m,
         edges: edge_results,
         reactions,
+        displacements,
         warnings,
     })
 }
