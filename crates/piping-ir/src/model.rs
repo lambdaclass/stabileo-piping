@@ -689,19 +689,10 @@ impl StressModelData {
         Ok(())
     }
 
+    /// Nothing set: the network serializes without `stressData`. Compared with the default as
+    /// a whole, so a field added later cannot be dropped by forgetting it here.
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty()
-            && self.cases.is_empty()
-            && self.branches.is_empty()
-            && self.guide_stops.is_empty()
-            && self.fixed_dofs.is_empty()
-            && self.one_way_dofs.is_empty()
-            && self.joints.is_empty()
-            && self.cii_reducer_midpoints.is_empty()
-            && self.cii_bends.is_empty()
-            && self.node_links.is_empty()
-            && self.pumps.is_empty()
-            && self.corrosion_allowance_m.is_none()
+        *self == Self::default()
     }
 }
 

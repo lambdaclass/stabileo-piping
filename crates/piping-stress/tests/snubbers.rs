@@ -216,3 +216,17 @@ fn a_snubber_needs_a_direction_and_a_pipe_node() {
     let err = solve_stress(&missing, &linear()).unwrap_err();
     assert!(err.contains("Snubber at node 99"), "{err}");
 }
+
+/// A network whose stress data holds only snubbers or only miter bends keeps them through
+/// JSON (the web app sends the network to the engine and back).
+#[test]
+fn stress_data_with_only_snubbers_or_miters_survives_json() {
+    let snubbed = with_snubbers(fixed_beam(), &[(7, [0.0, 1.0, 0.0])]);
+    let back: PipingNetwork = serde_json::from_str(&serde_json::to_string(&snubbed).unwrap()).unwrap();
+    assert_eq!(back.stress_data, snubbed.stress_data);
+    let mut mitered = fixed_beam();
+    mitered.stress_data.miter_bends.insert(3, piping_ir::MiterBend { joints: 2 });
+    let back: PipingNetwork = serde_json::from_str(&serde_json::to_string(&mitered).unwrap()).unwrap();
+    assert_eq!(back.stress_data, mitered.stress_data);
+    assert!(fixed_beam().stress_data.is_empty());
+}
