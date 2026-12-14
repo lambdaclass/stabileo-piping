@@ -504,6 +504,8 @@ export interface LinearFemCertificate {
 }
 
 export interface StressResult {
+  /** Nodes whose automatic junction factors cannot be validated by the engine. */
+  unverifiedSifNodes: number[];
   conditionId?: string;
   converged: boolean;
   pass: boolean;
@@ -547,6 +549,7 @@ export interface Issue {
 
 export interface EvaluationResult {
   feasible: boolean;
+  designVerdict: "pass" | "incomplete" | "fail";
   overallPass: boolean;
   hydraulics: HydraulicsResult;
   stress: StressResult;
@@ -1362,6 +1365,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     ),
     converged: stressConverged,
     pass: stressPassed,
+    unverifiedSifNodes: Array.isArray(stressRaw.unverifiedSifNodes)
+      ? stressRaw.unverifiedSifNodes.filter((id): id is number => Number.isSafeInteger(id)) : [],
     maxSlRatio,
     maxSeRatio,
     maxRatio,
@@ -1508,7 +1513,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     network,
     evaluation: {
       feasible,
-      overallPass: feasible,
+      designVerdict: !feasible ? "fail" : stress.unverifiedSifNodes.length ? "incomplete" : "pass",
+      overallPass: feasible && !stress.unverifiedSifNodes.length,
       hydraulics,
       stress,
       clearance,
@@ -1746,6 +1752,7 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
   },
   evaluation: {
     feasible: true,
+    designVerdict: "pass",
     overallPass: true,
     clearance: {
       collisionCount: 0,
@@ -1809,6 +1816,7 @@ export const SAMPLE_PUMP_TO_VESSEL_BUNDLE: PipingBundle = {
       },
     },
     stress: {
+      unverifiedSifNodes: [],
       conditionId: "OPE1",
       converged: true,
       pass: true,

@@ -1,5 +1,5 @@
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
-import type { LoadCase } from "./load-cases.ts";
+import { caseCombination, type LoadCase } from "./load-cases.ts";
 
 type Target = NonNullable<SelectionTarget> | { kind: "case"; id: string };
 type Entry = { target: Target; code: string; name: string; extra: string };
@@ -81,7 +81,7 @@ export class ProjectExplorer {
         name: [supportName(n.support), n.name].filter(Boolean).join(" · "), extra: n.support.kind });
     }
     this.groups = [
-      ["case", "Load cases", cases.map(c => ({target:{kind:"case", id:c.key},code:c.name,name:`${c.type} · ${c.combo}`,extra:c.description}))],
+      ["case", "Load cases", cases.map(c => ({target:{kind:"case", id:c.key},code:c.name,name:`${c.type} · ${caseCombination(c)}`,extra:c.description}))],
       ["equipment", "Pumps & valves", equipment], ["pipe", "Pipe runs", pipes],
       ["support", "Supports", supports], ["point", "Nodes", points],
       ["obstacle", "Obstacles", network.obstacles.map(o => ({target:{kind:"obstacle",id:o.id},code:o.id,name:o.name,extra:""}))],

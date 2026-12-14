@@ -10,7 +10,7 @@
  *   SUS  W+Pi+F1 (installed)    S_L ≤ S_h, displacements, reactions
  *   SUS  held operating supports, only where a support changes state
  *   EXP  OPE − SUS              S_E ≤ S_A, displacements
- *   EXP  OPE_i − OPE_j          range between two conditions (S_E, displacements)
+ *   EXP  (OPE_i−SUS_i)−(OPE_j−SUS_j) for stress; OPE_j−OPE_i for signed displacements
  *   OCC  SUS1 + WIN/U           S_L + S_occ ≤ k·S_h, reactions (occasional commands use condition 1)
  */
 import type {
@@ -57,6 +57,8 @@ export interface LoadCase {
   name: string;
   /** Load combination, e.g. "W+T1+P1". */
   combo: string;
+  /** Signed movement between positions, when different from the stress combination. */
+  displacementCombo?: string;
   type: StressType;
   conditionId?: string;
   description: string;
@@ -72,6 +74,11 @@ export interface LoadCase {
   displacementsNA?: string;
   /** Cases that hold only the support-state variant of another one. */
   variantOf?: string;
+}
+
+/** Labels for views that show both stress and motion. */
+export function caseCombination(lc: LoadCase): string {
+  return lc.displacementCombo ? `S_E: ${lc.combo} · Δu: ${lc.displacementCombo}` : lc.combo;
 }
 
 export interface BasicLoad {
@@ -315,7 +322,6 @@ export function buildLoadCases(
   });
   // Ranges between operating conditions (several conditions only).
   if (multi) {
-    const idx = new Map(conds.map((c, i) => [c.id, i]));
     for (let i = 0; i < n; i++) {
       for (let j = i + 1; j < n; j++) {
         const a = conds[i];
@@ -334,9 +340,12 @@ export function buildLoadCases(
         cases.push({
           key: `range:${a.id}:${b.id}`,
           name: name(),
-          combo: `${opeNames[idx.get(b.id)!]}−${opeNames[idx.get(a.id)!]}`,
+          // operating_range in check.rs subtracts sustained member forces on each side.
+          // The displacement table above instead subtracts the actual operating positions.
+          combo: `(${opeNames[i]}−${susNames[i]})−(${opeNames[j]}−${susNames[j]})`,
+          displacementCombo: `${opeNames[j]}−${opeNames[i]}`,
           type: "EXP",
-          description: `Expansion range between ${a.name || a.id} and ${b.name || b.id}`,
+          description: `Expansion range, ${a.name || a.id} → ${b.name || b.id}. Stress uses matching sustained support states; displacement is the change in operating position.`,
           codeCheck: CODE_EXP,
           stresses: range?.edges.map((e) => {
             const env = stress.elements.find((x) => x.edgeId === e.edgeId);
@@ -347,7 +356,7 @@ export function buildLoadCases(
               ratio: e.seRatio,
               sifIn: env?.sifInPlane,
               sifOut: env?.sifOutPlane,
-              note: e.seSupportState === "operating" ? "range from held SUS" : undefined,
+              note: e.seSupportState === "operating" ? "range from held SUS" : e.seSupportState === "installed" ? "range from installed SUS" : undefined,
             };
           }),
           stressNA: range ? undefined

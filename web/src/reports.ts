@@ -36,6 +36,15 @@ export interface ReportTable {
 }
 
 const c = (text: string | number, extra: Partial<Cell> = {}): Cell => ({ text: String(text), ...extra });
+/** A failed check takes precedence over an open SIF review, never the reverse. */
+export function stressVerdict(passed: boolean, pending: readonly number[]): "FAIL" | "INCOMPLETE" | "PASS" {
+  return !passed ? "FAIL" : pending.length ? "INCOMPLETE" : "PASS";
+}
+
+export function sifReview(nodes: readonly number[]): string {
+  return nodes.length ? `Unverified SIFs at ${nodes.map(id => `N${id}`).join(", ")}.` : "";
+}
+
 const pct = (ratio: number) => `${(ratio * 100).toFixed(1)}`;
 
 export function supportTypeLabel(s: SupportKind): string {
@@ -218,10 +227,11 @@ export function buildReport(
   supportSheets?: SupportSheets,
 ): ReportTable[] {
   const { network } = bundle;
+  const pending = bundle.evaluation.stress.unverifiedSifNodes;
   const nodes = new Map(network.nodes.map((n) => [n.id, n]));
   const edges = new Map(network.edges.map((e) => [e.id, e]));
   const cases = set.cases.filter((lc) => caseKeys.includes(lc.key));
-  const caseTitle = (lc: LoadCase) => `${lc.name} (${lc.type}) ${lc.combo}`;
+  const caseTitle = (lc: LoadCase, combo = lc.combo) => `${lc.name} (${lc.type}) ${combo}`;
 
   switch (id) {
     case "summary": {
@@ -234,13 +244,13 @@ export function buildReport(
           g ? c(u.fmt("stress", g.allowableMpa)) : c("—", { tone: "muted" }),
           g ? c(pct(g.ratio), { ratio: g.ratio }) : c("—", { tone: "muted" }),
           g ? c(edge ? `${edge.from}–${edge.to}` : `E${g.edgeId}`) : c("—", { tone: "muted" }),
-          g ? c(g.ratio <= 1 ? "PASS" : "FAIL", { tone: g.ratio <= 1 ? undefined : "fail" })
+          g ? c(stressVerdict(g.ratio <= 1, pending), { tone: g.ratio > 1 ? "fail" : pending.length ? "warn" : undefined })
             : c(lc.stressStatus ?? "not available", { tone: "muted" }),
         ];
       });
       return [{
         title: "Stress summary",
-        caption: "Highest code stress of each load case. Element stresses are the larger end of each element.",
+        caption: `Highest code stress of each load case. Element stresses are the larger end of each element. ${sifReview(pending)}`.trim(),
         columns: ["Case", "Load combination", "Type", "Code check", u.head("Max code stress", "stress"),
           u.head("Allowable", "stress"), "Ratio %", "Element (from–to)", "Status"],
         numeric: [4, 5, 6],
@@ -266,7 +276,7 @@ export function buildReport(
               c(u.fmt("stress", s.stressMpa)), c(u.fmt("stress", s.allowableMpa)),
               c(pct(s.ratio), { ratio: s.ratio }),
               c(s.sifIn !== undefined ? s.sifIn.toFixed(2) : "—"), c(s.sifOut !== undefined ? s.sifOut.toFixed(2) : "—"),
-              c(s.note ?? ""),
+              c([s.note, edge && sifReview([edge.from, edge.to].filter(id => pending.includes(id)))].filter(Boolean).join(" · ")),
             ];
           }),
           empty: lc.stressNA ?? "No element stresses.",
@@ -321,7 +331,7 @@ export function buildReport(
     }
     case "displacements":
       return cases.map((lc) => ({
-        title: `Displacements — ${caseTitle(lc)}`,
+        title: `Displacements — ${caseTitle(lc, lc.displacementCombo)}`,
         caption: lc.displacements
           ? "Global axes, Z up. Bends are reported at their near, mid and far points."
           : lc.displacementsNA,

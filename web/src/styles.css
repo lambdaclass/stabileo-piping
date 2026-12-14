@@ -616,6 +616,8 @@ div.issue-item .issue-element { color: var(--text-faint); }
   background: var(--ok);
 }
 
+.status-dot-sm.warn { background: var(--warn); }
+
 .status-dot-sm.fail {
   background: var(--fail);
 }

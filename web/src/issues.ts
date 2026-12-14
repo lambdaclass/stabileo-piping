@@ -1,13 +1,14 @@
 import type { Issue, PipingBundle, PipingNetwork, SelectionTarget } from "./types.ts";
 
 const pumpWarning = /API 610 check failed for pump ['"](.+?)['"]\s*\(ratio\s+([\d.eE+-]+)/i;
-export function collectIssues({ evaluation, importWarnings }: PipingBundle): Issue[] {
+export function collectIssues({ evaluation, importFormat, importWarnings }: PipingBundle): Issue[] {
   const issues = [...(evaluation.issues ?? legacyIssues(evaluation))];
   if (!evaluation.feasible && !issues.some((issue) => issue.severity === "fail")) {
     issues.push({ severity: "fail", source: "Evaluation", message: "Solver reported an infeasible design." });
   }
+  const format = importFormat && /^(pcf|cii|xml|json)$/i.test(importFormat) ? importFormat.toUpperCase() : "file";
   for (const message of importWarnings ?? []) {
-    issues.push({ severity: "warn", source: "Import", message });
+    issues.push({ severity: "warn", source: "Import", message: `Original ${format} import: ${message}` });
   }
   return issues;
 }

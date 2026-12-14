@@ -4,13 +4,14 @@ import "./workbench.css";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
 import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, withTitleBlock, type ReportInfo } from "./report-info.ts";
-import { ModelHistory, describeChange, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
+import { ModelHistory, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
 import { checkModelInputs, collectIssues, issueTarget } from "./issues.ts";
 import {
   buildLoadCases,
+  caseCombination,
   caseGoverning,
   defaultCaseKey,
   parseOccasional,
@@ -20,7 +21,7 @@ import {
   type OccasionalRecord,
 } from "./load-cases.ts";
 import {
-  buildReport, REPORTS, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId, type SupportSheets,
+  buildReport, REPORTS, sifReview, stressVerdict, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId, type SupportSheets,
 } from "./reports.ts";
 import { Units, type UnitSystem } from "./units.ts";
 import {
@@ -419,7 +420,7 @@ class PipingWorkbenchApp {
   private stabileoTimer: number | undefined;
   private showSupportLegend = false;
   private rankedRuns: [number, number][] = [];
-  private stressFilter: "all" | "near" | "fail" = "all";
+  private stressFilter: "all" | "near" | "fail" | "sif" = "all";
   private stressSortByRatio = false;
   private reviewIndex = 0;
 
@@ -481,6 +482,7 @@ class PipingWorkbenchApp {
         const saved = parseAutosave(raw);
         if (!saved) throw new Error("Invalid autosave");
         const res = await engine.evaluate(saved.network);
+        Object.assign(res.bundle, importNotes(saved));
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
         this.loadBundle(res.bundle, false, res.solveMs);
@@ -528,7 +530,7 @@ class PipingWorkbenchApp {
     }
     document.querySelectorAll<HTMLButtonElement>("[data-stress-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        this.stressFilter = btn.dataset.stressFilter as "all" | "near" | "fail";
+        this.stressFilter = btn.dataset.stressFilter as "all" | "near" | "fail" | "sif";
         document.querySelectorAll("[data-stress-filter]").forEach((b) => b.classList.toggle("active", b === btn));
         this.renderStressTables();
       });
@@ -1396,7 +1398,15 @@ class PipingWorkbenchApp {
   private async importContent(name: string, content: string, options: ImportOptions = {}): Promise<void> {
     const res = await engine.importText(content, options);
     try {
-      this.reportInfo = content.trimStart().startsWith("{") ? parseReportInfo(JSON.parse(content).reportInfo) : undefined;
+      const saved = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
+      this.reportInfo = parseReportInfo(saved?.reportInfo);
+      if (saved) {
+        const notes = importNotes(saved);
+        if (notes.importWarnings) {
+          res.bundle.importFormat = notes.importFormat;
+          res.bundle.importWarnings = [...new Set([...notes.importWarnings, ...res.warnings])];
+        }
+      }
     } catch {
       this.reportInfo = undefined;
     }
@@ -1420,7 +1430,7 @@ class PipingWorkbenchApp {
       });
       return;
     }
-    const n = res.warnings.length;
+    const n = res.bundle.importWarnings?.length ?? res.warnings.length;
     this.toast(n > 0 ? "warn" : "ok", title, n > 0 ? `${detail}. ${n} import warning${n === 1 ? "" : "s"}: see Issues.` : detail);
   }
 
@@ -1539,7 +1549,7 @@ class PipingWorkbenchApp {
       const pruned = res.changes.filter((c) => c.phase === "prune").length;
       const cost = `support cost $${Math.round(res.initialSupportCostUsd)} → $${Math.round(res.finalSupportCostUsd)}`;
       this.toast(
-        res.bundle.evaluation.feasible ? "ok" : "warn",
+        res.bundle.evaluation.overallPass ? "ok" : "warn",
         "Supports Optimized",
         res.changes.length
           ? `${repaired} added/upgraded, ${pruned} removed/downgraded · ${cost} · ${res.evaluations} evaluations`
@@ -1552,24 +1562,25 @@ class PipingWorkbenchApp {
 
   private async runExactSupports(): Promise<void> {
     this.toast("ok", "Exact Supports", "Branch and bound on the sustained model…");
-    const passedBefore = this.bundle.evaluation.feasible;
+    const passedBefore = this.bundle.evaluation.overallPass;
     try {
       const res = await engine.optimizeSupportsExact(this.bundle.network);
       this.renderedEditorKey = "";
       this.loadBundle(res.bundle, true, res.solveMs);
       const proof = res.optimal ? "proven optimal" : "best found (gap open)";
-      const feasible = res.bundle.evaluation.feasible;
+      const { feasible, stress, overallPass } = res.bundle.evaluation;
+      const pending = stress.unverifiedSifNodes;
       // The optimizer minimizes cost against the sustained stress only; spans, deflection and the
       // other load cases are checked afterwards. When that check fails, say so and offer the way back.
       const verdict = feasible
-        ? "passes the full evaluation"
+        ? pending.length ? `review required: ${sifReview(pending).slice(0, -1)}` : "passes the full evaluation"
         : `fails the full evaluation (see Issues): the optimizer weighs sustained stress only, not spans or the other cases${passedBefore ? "; the line passed before, Undo restores it" : ""}`;
       this.toast(
-        feasible ? "ok" : "warn",
+        overallPass ? "ok" : "warn",
         "Exact Supports",
         `${res.supported.length} of ${res.candidates.length} candidate rests · $${Math.round(res.supportCostUsd)} · ${proof} in ${res.nodesExplored} nodes · ` +
           `sustained SL ${(res.predictedMaxSlRatio * 100).toFixed(0)} % of the limit · ${verdict}.`,
-        feasible ? undefined : { label: "Undo", run: () => this.stepHistory(-1) },
+        overallPass ? undefined : { label: "Undo", run: () => this.stepHistory(-1) },
       );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -1636,7 +1647,7 @@ class PipingWorkbenchApp {
       this.selection = null;
       this.renderedEditorKey = "";
       this.updateExampleSelection();
-      this.loadBundle(res.bundle, false, res.solveMs);
+      this.loadBundle(res.bundle, false, res.solveMs, false);
       this.toast(
         "ok",
         "3D Route Solved",
@@ -1671,6 +1682,19 @@ class PipingWorkbenchApp {
     }
   }
 
+  private stressBadge(passed: boolean): string {
+    const pending = this.bundle.evaluation.stress.unverifiedSifNodes;
+    const verdict = stressVerdict(passed, pending);
+    return `<span class="verdict-badge ${verdict.toLowerCase()}" title="${sifReview(pending)}">${verdict}</span>`;
+  }
+
+  private stressDot(edgeId: number, passed: boolean): string {
+    const edge = this.bundle.network.edges.find(e => e.id === edgeId);
+    const pending = this.bundle.evaluation.stress.unverifiedSifNodes;
+    const review = edge && sifReview([edge.from, edge.to].filter(id => pending.includes(id)));
+    return `<span class="status-dot-sm ${!passed ? "fail" : review ? "warn" : "ok"}" title="${review ?? ""}"></span>`;
+  }
+
   private renderOccasionalCard(r: OccasionalStressResult, ms: number): string {
     const rows = r.edges
       .slice(0, 8)
@@ -1681,7 +1705,7 @@ class PipingWorkbenchApp {
             <td class="num">${e.slMpa.toFixed(1)}</td>
             <td class="num">${e.sOccMpa.toFixed(1)}</td>
             <td class="num">${(e.ratio * 100).toFixed(1)}%</td>
-            <td class="center"><span class="status-dot-sm ${e.passed ? "ok" : "fail"}"></span></td>
+            <td class="center">${this.stressDot(e.edgeId, e.passed)}</td>
           </tr>`,
       )
       .join("");
@@ -1690,7 +1714,7 @@ class PipingWorkbenchApp {
       <div class="check-card">
         <div class="check-card-head">
           <h3>Occasional — ${escapeHtml(r.caseName)}</h3>
-          <span class="verdict-badge ${r.passed ? "pass" : "fail"}">${r.passed ? "PASS" : "FAIL"}</span>
+          ${this.stressBadge(r.passed)}
         </div>
         <div class="kv-grid">
           <div class="kv-item"><span>Governing Ratio</span><strong>${(r.governingRatio * 100).toFixed(1)}%</strong></div>
@@ -1719,7 +1743,7 @@ class PipingWorkbenchApp {
             <td class="num">${(e.slRatio * 100).toFixed(1)}%</td>
             <td class="num">${(e.hoopRatio * 100).toFixed(1)}%</td>
             <td class="num">${(e.governingRatio * 100).toFixed(1)}%</td>
-            <td class="center"><span class="status-dot-sm ${e.passed ? "ok" : "fail"}"></span></td>
+            <td class="center">${this.stressDot(e.edgeId, e.passed)}</td>
           </tr>`,
       )
       .join("");
@@ -1728,7 +1752,7 @@ class PipingWorkbenchApp {
       <div class="check-card">
         <div class="check-card-head">
           <h3>Hydrostatic Leak Test</h3>
-          <span class="verdict-badge ${r.passed ? "pass" : "fail"}">${r.passed ? "PASS" : "FAIL"}</span>
+          ${this.stressBadge(r.passed)}
         </div>
         <div class="kv-grid">
           <div class="kv-item"><span>Test Pressure</span><strong>${(r.testPressurePa / 1e5).toFixed(2)} bar g</strong></div>
@@ -2187,12 +2211,14 @@ class PipingWorkbenchApp {
 
   // ── Bundle State & Rendering ──────────────────────────────────────
 
-  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number): void {
+  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending): void {
     if (this.solveTimer !== null) {
       window.clearTimeout(this.solveTimer);
       this.solveTimer = null;
     }
     this.clearPreviousChecks();
+    // Undo/redo has already moved the history cursor. A new route starts its own provenance.
+    if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
     this.bundle = bundle;
     // Occasional and hydrotest runs belong to the previous model.
     this.occasionalRuns = [];
@@ -2251,7 +2277,7 @@ class PipingWorkbenchApp {
     resume.onclick = () => {
       const solved = this.history.current;
       if (!solved || !window.confirm("Replace the original autosave with the last solved model? Download the original first if you need it.")) return;
-      if (!writeAutosave(JSON.parse(solved.snapshot), this.reportInfo)) {
+      if (!writeAutosave(JSON.parse(solved.snapshot), solved.notes, this.reportInfo)) {
         this.toast("warn", "Storage unavailable", "The original is still protected. Use Save instead.");
         return;
       }
@@ -2263,7 +2289,7 @@ class PipingWorkbenchApp {
 
   private autosave(network: PipingNetwork): void {
     if (engine.mode !== "wasm" || this.autosavePaused) return;
-    if (writeAutosave(network, this.reportInfo)) byId("autosave-warning").hidden = true;
+    if (writeAutosave(network, this.history.current?.notes ?? {}, this.reportInfo)) byId("autosave-warning").hidden = true;
     else this.showStorageWarning();
   }
 
@@ -2272,11 +2298,11 @@ class PipingWorkbenchApp {
     const network = this.bundle.network;
     const snapshot = snapshotNetwork(network);
     if (this.historyResetPending) {
-      this.history.reset(snapshot);
+      this.history.reset(snapshot, importNotes(this.bundle));
       this.historyResetPending = false;
     } else if (!this.restoringHistory) {
       const before = this.history.current;
-      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model");
+      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model", importNotes(this.bundle));
     }
     this.autosave(network);
     this.syncHistoryButtons();
@@ -2628,7 +2654,11 @@ class PipingWorkbenchApp {
         ? ` Stress check FAILS: API 610 nozzle loads not met at ${failingPumps.join(", ")}.`
         : stress.maxRatio > 1 ? "" : " Stress check FAILS: see Issues.";
     }
-    verdict.dataset.tone = stress.maxRatio > 1 || !stress.pass ? "fail" : (!stress.converged ? "warn" : "neutral");
+    const pending = stress.unverifiedSifNodes;
+    if (pending.length) {
+      verdict.textContent += ` ${stressVerdict(stress.pass, pending)}: ${sifReview(pending)} See Issues before sign-off.`;
+    }
+    verdict.dataset.tone = stress.maxRatio > 1 || !stress.pass ? "fail" : (!stress.converged || pending.length ? "warn" : "neutral");
     this.setGridRows("stress-summary", governing.map((item) => `<tr class="clickable" data-select-edge="${item.id}">
       <td>${item.name}</td><td>${this.rowButton(`E${item.id}`, edgeNames.get(item.id) || undefined)}</td>
       <td class="num"><span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(item.ratio)}"></span>${ratio(item.ratio)}</span></td></tr>`),
@@ -2787,7 +2817,7 @@ class PipingWorkbenchApp {
       this.selectedCaseKey = defaultCaseKey(this.bundle, this.caseSet);
     }
     const options = this.caseSet.cases.map((c) =>
-      `<option value="${escapeHtml(c.key)}">${escapeHtml(`${c.name} ${c.type} · ${c.combo}`)}</option>`).join("");
+      `<option value="${escapeHtml(c.key)}">${escapeHtml(`${c.name} ${c.type} · ${caseCombination(c)}`)}</option>`).join("");
     byId<HTMLSelectElement>("case-select").innerHTML = options;
     const reportCase = byId<HTMLSelectElement>("report-case-select");
     reportCase.innerHTML = `<option value="${SELECTED_CASE}">Selected case</option><option value="${ALL_CASES}">All cases</option>${options}`;
@@ -2893,7 +2923,7 @@ class PipingWorkbenchApp {
       ${row("Supports", String(net.nodes.filter(n => n.support.kind !== "free").length))}
       ${row("Installation", net.installTemperatureC + " °C")}
       ${row("Corrosion allow.", corrosionText)}</dl>
-      ${lc ? `<h3>Active case</h3><dl>${row(lc.name + " · " + lc.type, lc.combo)}${row("Check", lc.codeCheck || lc.stressStatus || "—")}</dl>` : ""}
+      ${lc ? `<h3>Active case</h3><dl>${row(lc.name + " · " + lc.type, caseCombination(lc))}${row("Check", lc.codeCheck || lc.stressStatus || "—")}</dl>` : ""}
       ${peak ? `<h3>${critical ? "Case utilization" : "Code envelope"}</h3>
         <button id="focus-critical" title="Locate governing run" class="critical-run ${peak.ratio>1?"over":""}">
         <span>E${peak.edgeId} · Focus run</span><strong>${(peak.ratio*100).toFixed(1)}%</strong>
@@ -2963,7 +2993,7 @@ class PipingWorkbenchApp {
       return `<tr class="case-row${lc.key === this.selectedCaseKey ? " case-selected" : ""}${lc.variantOf ? " case-variant" : ""}"
           data-case-key="${escapeHtml(lc.key)}" title="${escapeHtml(lc.description)}" aria-selected="${lc.key === this.selectedCaseKey}">
         <td><strong>${escapeHtml(lc.name)}</strong></td>
-        <td>${escapeHtml(lc.combo)}<span class="row-detail">${escapeHtml(lc.description)}</span></td>
+        <td>${escapeHtml(caseCombination(lc))}<span class="row-detail">${escapeHtml(lc.description)}</span></td>
         <td><span class="case-type" data-type="${lc.type}">${lc.type}</span></td>
         <td class="case-code">${escapeHtml(lc.codeCheck)}</td>
         <td class="num">${gov}</td>
@@ -2981,7 +3011,7 @@ class PipingWorkbenchApp {
     const u = this.units;
     const nodeMap = new Map(this.bundle.network.nodes.map((n) => [n.id, n]));
     const head = (cells: string[]) => cells.map((c, i) => `<th${i > 1 ? ' class="num"' : ""}>${escapeHtml(c)}</th>`).join("");
-    const caseLabel = lc ? `${lc.name} ${lc.type} · ${lc.combo}` : "No case";
+    const caseLabel = lc ? `${lc.name} ${lc.type} · ${caseCombination(lc)}` : "No case";
 
     byId<HTMLTableElement>("reactions-table").tHead!.rows[0].innerHTML = head(["Node", "Type",
       u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
@@ -3005,7 +3035,8 @@ class PipingWorkbenchApp {
       u.head("DX", "displacement"), u.head("DY", "displacement"), u.head("DZ", "displacement"),
       u.head("RX", "rotation"), u.head("RY", "rotation"), u.head("RZ", "rotation")]);
     const points = lc?.displacements ?? [];
-    byId("displacements-meta").textContent = points.length ? `${caseLabel} · ${points.length} points` : caseLabel;
+    const motion = lc?.displacementCombo ? `${lc.name} ${lc.type} · ${lc.displacementCombo}` : caseLabel;
+    byId("displacements-meta").textContent = points.length ? `${motion} · ${points.length} points` : motion;
     byId<HTMLTableElement>("displacements-table").tBodies[0].innerHTML = points.length
       ? points.map((d) => {
         const node = nodeMap.get(d.nodeId);
@@ -3130,10 +3161,11 @@ class PipingWorkbenchApp {
   private printReports(): void {
     const keys = this.caseSet.cases.map((c) => c.key);
     const root = byId("print-root");
+    const { stress } = this.bundle.evaluation;
     const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
       <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
-        · verdict ${this.bundle.evaluation.stress.pass ? "PASS" : "FAIL"}</p>
+        · verdict ${stressVerdict(stress.pass, stress.unverifiedSifNodes)} ${sifReview(stress.unverifiedSifNodes)}</p>
       ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets())).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
     document.body.classList.add("printing-report");
     window.print();
@@ -3233,7 +3265,8 @@ class PipingWorkbenchApp {
     const totalLen = this.computeTotalLength(network);
 
     const hydDot = hc.certified ? "ok" : "fail";
-    const stressDot = !evaluation.stress.pass ? "fail" : sc.certified ? "ok" : "warn";
+    const pending = evaluation.stress.unverifiedSifNodes;
+    const stressDot = !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
     const clrDot =
       clr.collisionCount > 0 ? "fail" : evaluation.longSpanEdges.length > 0 ? "warn" : "ok";
 
@@ -3268,7 +3301,7 @@ class PipingWorkbenchApp {
           <span class="cert-dot ${stressDot}"></span>
         </div>
         <div class="cert-tile-main">${(evaluation.stress.maxRatio * 100).toFixed(1)}%</div>
-        <div class="cert-tile-sub">S<sub>L</sub> ${(evaluation.stress.maxSlRatio * 100).toFixed(0)}% · S<sub>E</sub> ${(evaluation.stress.maxSeRatio * 100).toFixed(0)}% · ${certText}</div>
+        <div class="cert-tile-sub">S<sub>L</sub> ${(evaluation.stress.maxSlRatio * 100).toFixed(0)}% · S<sub>E</sub> ${(evaluation.stress.maxSeRatio * 100).toFixed(0)}% · ${certText} ${sifReview(pending)}</div>
       </div>
 
       <div class="cert-tile">
@@ -3394,9 +3427,21 @@ class PipingWorkbenchApp {
     const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
 
     const stressBody = byId<HTMLTableElement>("stress-table").tBodies[0];
+    const pending = new Set(evaluation.stress.unverifiedSifNodes);
+    const review = (id: number) => {
+      const edge = edgeMap.get(id);
+      return edge ? sifReview([edge.from, edge.to].filter(node => pending.has(node))) : "";
+    };
+    const sifFilter = document.querySelector<HTMLButtonElement>('[data-stress-filter="sif"]')!;
+    sifFilter.hidden = pending.size === 0;
+    if (sifFilter.hidden && this.stressFilter === "sif") {
+      this.stressFilter = "all";
+      sifFilter.classList.remove("active");
+      document.querySelector('[data-stress-filter="all"]')?.classList.add("active");
+    }
     const filter = this.stressFilter;
     let elements = evaluation.stress.elements.filter((el) =>
-      filter === "fail" ? el.governingRatio > 1 || !el.pass
+      filter === "sif" ? !!review(el.edgeId) : filter === "fail" ? el.governingRatio > 1 || !el.pass
         : filter === "near" ? el.governingRatio >= 0.8 : true);
     if (this.stressSortByRatio) elements = [...elements].sort((a, b) => b.governingRatio - a.governingRatio);
     const pct = (r: number) => `${(r * 100).toFixed(1)}%`;
@@ -3412,6 +3457,7 @@ class PipingWorkbenchApp {
         const se = `S_E = ${el.seMpa.toFixed(1)} MPa, S_A = ${el.saMpa.toFixed(1)} MPa: S_E / S_A = ${pct(el.expansionRatio)} (B31.3 §302.3.5(d), S_E ≤ S_A)`
           + (el.seEquivalentCycles ? `; S_A at N = ${Math.round(el.seEquivalentCycles)} equivalent cycles` : "");
         const width = Math.min(100, el.governingRatio * 100);
+        const note = review(el.edgeId);
         const failing = el.governingRatio > 1 || !el.pass;
         return `
           <tr class="clickable${failing ? " row-fail" : ""}" data-select-edge="${el.edgeId}">
@@ -3422,7 +3468,7 @@ class PipingWorkbenchApp {
             <td class="num">${el.seMpa.toFixed(1)}</td>
             <td class="num">${el.saMpa.toFixed(1)}</td>
             ${ratioCell(el.expansionRatio, !sustainedGoverns, se)}
-            <td class="num">${el.sifInPlane.toFixed(2)} / ${el.sifOutPlane.toFixed(2)}</td>
+            <td class="num" title="${note}">${el.sifInPlane.toFixed(2)} / ${el.sifOutPlane.toFixed(2)}${note ? ' <span class="verdict-badge incomplete">Review</span>' : ""}</td>
             <td class="num">${el.flexibilityFactorK.toFixed(2)}</td>
             <td class="governing" title="${escapeHtml(sustainedGoverns ? sl : se)}"><span class="ratio-bar"><span style="width:${width}%;background:${col}"></span></span><span class="ratio-text${el.governingRatio > 1 ? " over" : ""}">${pct(el.governingRatio)}</span><span class="governing-check">${sustainedGoverns ? "SUS" : "EXP"}</span></td>
             <td class="center">${this.pressureCell(el)}</td>
@@ -4624,7 +4670,7 @@ ${svg.slice(svg.indexOf("<svg"))}
   private async exportViewImage(): Promise<void> {
     try {
       const lc = this.selectedCase();
-      const parts = [this.bundle.network.name, lc ? `${lc.name} ${lc.type} · ${lc.combo}` : "", this.colorModeCaption(), localToday()];
+      const parts = [this.bundle.network.name, lc ? `${lc.name} ${lc.type} · ${caseCombination(lc)}` : "", this.colorModeCaption(), localToday()];
       // The colour legend under the view, read from the one on screen.
       const legendEl = byId<HTMLElement>("color-legend");
       const legend = legendEl.hidden ? undefined : {
@@ -4664,7 +4710,7 @@ ${svg.slice(svg.indexOf("<svg"))}
       && this.history.current?.snapshot === snapshotNetwork(this.bundle.network);
     downloadText(
       `${slugify(this.bundle.network.name)}.json`,
-      JSON.stringify({ ...(current ? this.bundle : {}), network: toWasmNetwork(this.bundle.network), reportInfo: this.reportInfo }, null, 2),
+      JSON.stringify({ ...(current ? this.bundle : importNotes(this.bundle)), network: toWasmNetwork(this.bundle.network), reportInfo: this.reportInfo }, null, 2),
       "application/json;charset=utf-8",
     );
     this.toast("ok", "Model saved", `Downloaded ${slugify(this.bundle.network.name)}.json. ${current ? "Open it with Ctrl+O to continue later." : "Inputs only: no current results."}`);

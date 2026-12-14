@@ -1,10 +1,21 @@
-import type { PipingNetwork } from "./types";
+import type { PipingNetwork, PipingBundle } from "./types";
 import { parseReportInfo, type ReportInfo } from "./report-info.ts";
+
+/** Source assumptions belong to the model, not to any particular solve. */
+export type ImportNotes = Pick<PipingBundle, "importFormat" | "importWarnings">;
+
+export function importNotes(source: ImportNotes): ImportNotes {
+  const importFormat = typeof source.importFormat === "string" ? source.importFormat : undefined;
+  const importWarnings = Array.isArray(source.importWarnings)
+    ? source.importWarnings.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
+  return importWarnings.length ? { importFormat, importWarnings } : {};
+}
 
 /** One accepted state of the model: the network as JSON and what changed to reach it. */
 export interface HistoryEntry {
   snapshot: string;
   label: string;
+  notes: ImportNotes;
 }
 
 /** Linear undo/redo stack of model states. */
@@ -14,16 +25,16 @@ export class ModelHistory {
 
   constructor(private readonly limit = 100) {}
 
-  reset(snapshot: string, label = "Open model"): void {
-    this.entries = [{ snapshot, label }];
+  reset(snapshot: string, notes: ImportNotes): void {
+    this.entries = [{ snapshot, label: "Open model", notes }];
     this.index = 0;
   }
 
   /** Records a new state; returns false when it equals the current one. */
-  record(snapshot: string, label: string): boolean {
+  record(snapshot: string, label: string, notes: ImportNotes): boolean {
     if (this.index >= 0 && this.entries[this.index].snapshot === snapshot) return false;
     this.entries.splice(this.index + 1);
-    this.entries.push({ snapshot, label });
+    this.entries.push({ snapshot, label, notes });
     if (this.entries.length > this.limit) this.entries.shift();
     this.index = this.entries.length - 1;
     return true;
@@ -103,15 +114,15 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
 
 const AUTOSAVE_KEY = "stabileo-piping.autosave.v1";
 
-export interface AutosavedModel {
+export interface AutosavedModel extends ImportNotes {
   savedAt: string;
   network: PipingNetwork;
   reportInfo?: ReportInfo;
 }
 
-export function writeAutosave(network: PipingNetwork, reportInfo?: ReportInfo): boolean {
+export function writeAutosave(network: PipingNetwork, notes: ImportNotes, reportInfo?: ReportInfo): boolean {
   try {
-    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network, reportInfo }));
+    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network, reportInfo, ...notes }));
     return true;
   } catch {
     return false;
@@ -126,7 +137,7 @@ export function parseAutosave(raw: string): AutosavedModel | null {
   try {
     const parsed = JSON.parse(raw) as Partial<AutosavedModel>;
     if (!parsed.network || !Array.isArray(parsed.network.edges) || !Array.isArray(parsed.network.nodes)) return null;
-    return { savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };
+    return { ...importNotes(parsed), savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };
   } catch {
     return null;
   }
