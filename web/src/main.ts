@@ -4,7 +4,7 @@ import "./workbench.css";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
 import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, withTitleBlock, type ReportInfo } from "./report-info.ts";
-import { ModelHistory, describeChange, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
+import { ModelHistory, describeChange, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
@@ -408,6 +408,7 @@ class PipingWorkbenchApp {
   private materialCatalog: { key: string; spec: MaterialSpec }[] = [];
   /** The next loaded bundle starts a new history (a new model, not an edit of this one). */
   private historyResetPending = true;
+  private autosavePaused = false;
   private restoringHistory = false;
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
@@ -466,9 +467,19 @@ class PipingWorkbenchApp {
     }
     if (init.mode === "wasm") void this.loadMcpCatalog();
 
-    const saved = init.mode === "wasm" ? readAutosave() : null;
-    if (saved) {
+    let raw: string | null = null;
+    if (init.mode === "wasm") {
       try {
+        raw = readAutosave();
+      } catch {
+        this.autosavePaused = true;
+        this.showStorageWarning();
+      }
+    }
+    if (raw !== null) {
+      try {
+        const saved = parseAutosave(raw);
+        if (!saved) throw new Error("Invalid autosave");
         const res = await engine.evaluate(saved.network);
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
@@ -483,7 +494,8 @@ class PipingWorkbenchApp {
         });
         return;
       } catch {
-        /* The autosaved model no longer solves: fall back to the example. */
+        this.reportInfo = undefined;
+        this.protectAutosave(raw);
       }
     }
     try {
@@ -2223,6 +2235,38 @@ class PipingWorkbenchApp {
     this.recordHistory();
   }
 
+  private showStorageWarning(): void {
+    byId("autosave-warning").hidden = false;
+    byId("autosave-reason").textContent = "Browser storage is full or unavailable. Use Save to download your work.";
+  }
+
+  private protectAutosave(raw: string): void {
+    this.autosavePaused = true;
+    byId("autosave-warning").hidden = false;
+    byId("autosave-reason").textContent = "Could not restore the previous model. The original is intact. Use Save for new work.";
+    const download = byId("download-recovery");
+    const resume = byId("resume-autosave");
+    download.hidden = resume.hidden = false;
+    download.onclick = () => downloadText("autosave-recovery.json", raw, "application/json;charset=utf-8");
+    resume.onclick = () => {
+      const solved = this.history.current;
+      if (!solved || !window.confirm("Replace the original autosave with the last solved model? Download the original first if you need it.")) return;
+      if (!writeAutosave(JSON.parse(solved.snapshot), this.reportInfo)) {
+        this.toast("warn", "Storage unavailable", "The original is still protected. Use Save instead.");
+        return;
+      }
+      download.hidden = resume.hidden = byId("autosave-warning").hidden = true;
+      download.onclick = resume.onclick = null;
+      this.autosavePaused = false;
+    };
+  }
+
+  private autosave(network: PipingNetwork): void {
+    if (engine.mode !== "wasm" || this.autosavePaused) return;
+    if (writeAutosave(network, this.reportInfo)) byId("autosave-warning").hidden = true;
+    else this.showStorageWarning();
+  }
+
   /** Records the model state just loaded (a new model, an edit, or an undo/redo step) and autosaves it. */
   private recordHistory(): void {
     const network = this.bundle.network;
@@ -2234,7 +2278,7 @@ class PipingWorkbenchApp {
       const before = this.history.current;
       this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model");
     }
-    if (engine.mode === "wasm") writeAutosave(network, this.reportInfo);
+    this.autosave(network);
     this.syncHistoryButtons();
   }
 
@@ -2318,7 +2362,10 @@ class PipingWorkbenchApp {
       : state === "solved" && hasIssues ? "Open issues" : "";
     byId("solve-status-text").textContent = label;
     byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
-    byId<HTMLButtonElement>("btn-export-md").disabled = !hasResults;
+    for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
+      byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
+    }
+    if (!hasResults) byId("report-preview").textContent = "Solve the current model to view its report.";
     // The model can always be saved, also while it does not solve.
     byId<HTMLButtonElement>("btn-export-json").disabled = false;
     byId("result-data").hidden = !hasResults;
@@ -4483,6 +4530,7 @@ class PipingWorkbenchApp {
 
   /** The engine's report with the title block under its heading. */
   private reportMarkdown(): string | undefined {
+    if (this.solveState !== "solved" && this.solveState !== "preview") return undefined;
     return this.bundle.report === undefined ? undefined : withTitleBlock(this.bundle.report, this.reportInfo);
   }
 
@@ -4491,26 +4539,28 @@ class PipingWorkbenchApp {
     if (!info) return;
     this.reportInfo = info;
     // Autosave the last model that solved, not an edit still waiting (or failing) to solve:
-    // a failing model in the autosave would be replaced by the example on the next start.
+    // the title block must not make a working recovery copy unusable.
     const solved = this.history.current;
-    if (engine.mode === "wasm") writeAutosave(solved ? JSON.parse(solved.snapshot) as PipingNetwork : this.bundle.network, this.reportInfo);
+    if (solved) this.autosave(JSON.parse(solved.snapshot));
     this.renderReport();
     this.toast("ok", "Title block", "Reports now open with the project, document and sign-off block; it is saved with the model.");
   }
 
   private exportMarkdown(): void {
-    const md = this.reportMarkdown() ?? "# Engineering Report\n\nNo report generated.";
+    const md = this.reportMarkdown();
+    if (!md) return;
     downloadText(`${slugify(this.bundle.network.name)}-report.md`, md, "text/markdown;charset=utf-8");
     this.toast("ok", "Exported Report", "Downloaded Markdown engineering report.");
   }
 
   private async exportHtml(): Promise<void> {
-    if (!this.bundle.report) {
+    const md = this.reportMarkdown();
+    if (!md) {
       this.toast("warn", "No report", "Solve the network first: there is no calculation report to export.");
       return;
     }
     try {
-      let html = engine.reportHtml(`Calculation report — ${this.bundle.network.name}`, this.reportMarkdown()!);
+      let html = engine.reportHtml(`Calculation report — ${this.bundle.network.name}`, md);
       // The stress isometric goes at the end, on its own page, with the same title block.
       try {
         const sheet = await engine.runNetworkCommand(this.bundle.network, {
@@ -4609,12 +4659,15 @@ ${svg.slice(svg.indexOf("<svg"))}
   }
 
   private exportJson(): void {
+    // A live edit mutates the network before the debounced solve replaces the bundle.
+    const current = (this.solveState === "solved" || this.solveState === "preview")
+      && this.history.current?.snapshot === snapshotNetwork(this.bundle.network);
     downloadText(
       `${slugify(this.bundle.network.name)}.json`,
-      JSON.stringify({ ...this.bundle, network: toWasmNetwork(this.bundle.network), reportInfo: this.reportInfo }, null, 2),
+      JSON.stringify({ ...(current ? this.bundle : {}), network: toWasmNetwork(this.bundle.network), reportInfo: this.reportInfo }, null, 2),
       "application/json;charset=utf-8",
     );
-    this.toast("ok", "Model saved", `Downloaded ${slugify(this.bundle.network.name)}.json. Open it (Ctrl+O) to continue later; the browser also keeps an autosave.`);
+    this.toast("ok", "Model saved", `Downloaded ${slugify(this.bundle.network.name)}.json. ${current ? "Open it with Ctrl+O to continue later." : "Inputs only: no current results."}`);
   }
 }
 

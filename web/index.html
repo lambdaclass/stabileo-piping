@@ -398,7 +398,15 @@
                 </table>
               </div>
             </details>
-            <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+            <div class="toast-stack" aria-live="polite" aria-atomic="false">
+              <div id="autosave-warning" class="storage-notice warn" hidden>
+                <strong>Autosave paused</strong>
+                <span class="toast-msg" id="autosave-reason"></span>
+                <button type="button" class="toast-action" id="download-recovery" hidden>Download original</button>
+                <button type="button" class="toast-action" id="resume-autosave" hidden>Replace original…</button>
+              </div>
+              <div id="toast-stack"></div>
+            </div>
           </div>
         </section>
 

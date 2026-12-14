@@ -109,18 +109,21 @@ export interface AutosavedModel {
   reportInfo?: ReportInfo;
 }
 
-export function writeAutosave(network: PipingNetwork, reportInfo?: ReportInfo): void {
+export function writeAutosave(network: PipingNetwork, reportInfo?: ReportInfo): boolean {
   try {
     localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network, reportInfo }));
+    return true;
   } catch {
-    /* Storage may be full or disabled: autosave is best effort. */
+    return false;
   }
 }
 
-export function readAutosave(): AutosavedModel | null {
+export function readAutosave(): string | null {
+  return localStorage.getItem(AUTOSAVE_KEY);
+}
+
+export function parseAutosave(raw: string): AutosavedModel | null {
   try {
-    const raw = localStorage.getItem(AUTOSAVE_KEY);
-    if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<AutosavedModel>;
     if (!parsed.network || !Array.isArray(parsed.network.edges) || !Array.isArray(parsed.network.nodes)) return null;
     return { savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };

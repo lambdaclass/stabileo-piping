@@ -439,6 +439,11 @@ export class PipingEngine {
     const t0 = performance.now();
     if (this.mode !== "wasm") {
       const parsed: unknown = JSON.parse(content);
+      // A draft contains inputs only. Normalization would otherwise synthesize empty results.
+      const saved = parsed as { evaluation?: unknown; result?: unknown } | null;
+      if (!saved?.evaluation && !saved?.result) {
+        throw new Error("This file has no saved results. Open it with the live WASM engine to calculate them.");
+      }
       const bundle = normalizeBundle(parsed);
       this.lastSolveMs = performance.now() - t0;
       return {

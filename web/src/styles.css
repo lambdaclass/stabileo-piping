@@ -205,7 +205,9 @@ body,
   pointer-events: none;
 }
 
-.toast {
+#toast-stack { display: contents; }
+
+.toast, .storage-notice {
   pointer-events: auto;
   display: flex;
   align-items: baseline;
@@ -226,7 +228,7 @@ body,
   border-left-color: var(--ok);
 }
 
-.toast.warn {
+.toast.warn, .storage-notice.warn {
   border-left-color: var(--warn);
 }
 
@@ -1997,8 +1999,8 @@ dialog.modal-card:not([open]) { display: none; }
 .node-loads .form-grid-3 { margin-top: 6px; gap: 5px; }
 .field-hint { margin: 6px 0 0; font-size: 11px; color: #6b7c88; line-height: 1.35; }
 .field input:disabled, .field select:disabled { background: #f1f4f6; color: #9aa7b1; cursor: not-allowed; }
-.toast { flex-wrap: wrap; row-gap: 2px; padding: 6px 11px; }
-.toast .toast-msg { flex-basis: 100%; color: var(--muted, #5b6b76); line-height: 1.35; }
+.toast, .storage-notice { flex-wrap: wrap; row-gap: 2px; padding: 6px 11px; }
+.toast .toast-msg, .storage-notice .toast-msg { flex-basis: 100%; color: var(--muted, #5b6b76); line-height: 1.35; }
 
 /* Subscripts in field labels (T_inst) must not make their row taller than its neighbours. */
 .field sub,
