@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `c7dd852bebd195ac34bcfa50a328bb49412a8335` |
+| Source revision | `d3837a3624ce148b39ae99cc0d33998ad10f396b` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -60,7 +60,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 |---|---|---:|---:|---:|---:|
 | [analytical_benchmarks](#analytical-benchmarks) | analytical | 15 / 15 | 0 | 358 | 358 |
 | [multi_condition](#multi-condition) | analytical | 5 / 5 | 0 | 7 | 7 |
-| [pipeline_codes](#pipeline-codes) | analytical | 23 / 23 | 0 | 31 | 31 |
+| [pipeline_codes](#pipeline-codes) | analytical | 24 / 24 | 0 | 31 | 31 |
 | [vessel_nozzles](#vessel-nozzles) | analytical | 2 / 2 | 0 | 5 | 5 |
 | [b313_allowables](#b313-allowables) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [external_pressure](#external-pressure) | published example | 4 / 4 | 0 | 3 | 3 |
@@ -79,9 +79,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **160 / 160** | **3** | **1238** | **1226** |
+| **Total** | | **161 / 161** | **3** | **1238** | **1226** |
 
-All 160 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 161 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -597,6 +597,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `occasional_check_takes_the_worst_operating_condition` | — | pass |
 | `restrained_b31_8_counts_the_sustained_axial_stress` | — | pass |
 | `a_rest_that_lifts_off_leaves_the_occasional_case_unverified` | — | pass |
+| `a_rest_that_lifts_off_is_solved_free_to_lift_when_contact_is_on` | With the one-way supports modelled (the default), the case is solved again with the rest free to lift: SUS + OCC is then the bare cantilever, so the occasional part at the anchor is the cantilever's w·L²/2 − P·L less the propped cantilever's w·L²/8, which the linear solve (the rest takes all of P) puts at zero. | pass |
 | `a_guide_or_line_stop_that_lifts_off_leaves_the_occasional_case_unverified` | Guides and line stops on a horizontal run bear on the steel from above like a rest, so an occasional load that lifts the pipe off them must leave the case unverified too. | pass |
 | `a_rest_unloaded_by_thermal_growth_lifts_off_under_ope_plus_occ` | The occasional load also acts on the operating state. Here a 6 m riser grows upward and unloads the rest at the end of the 4 m horizontal leg, so a load the sustained reaction would hold still lifts the pipe off once hot. | pass |
 | `a_skipped_expansion_check_does_not_pass` | B31.8 §833.8 needs Su; without it the expansion range is not checked, and an incomplete check must not pass. | pass |
@@ -2558,7 +2559,7 @@ The pipeline checks include B31.4 restrained torsion, B31.8 separate cold and ho
 - The pressure check covers straight onshore steel pipe. B31.4 §403.2.1 deducts the supplied corrosion allowance for pressure capacity. Additional allowances for threads, grooves, erosion and protective thickness need project data. B31.8 §841.1.1(a) uses nominal wall. Existing wall loss requires separate assessment, such as ASME B31G where applicable. B31.4 §402.3 pipe with D/t below 20, negative gauge pressure, and temperatures outside the checked scope leave the results unverified.
 - Both codes need the applicable product grade, line-pipe specification and weld process to verify SMYS, minimum tensile strength and E. The implementation uses the catalog or the explicit SMYS override, and the supplied joint factor. Verify unlisted grades and product forms against the governing purchase specification, such as API 5L. The B31.8 location class and any reduced F from Table 841.1.6-2 are caller inputs. The model has no crossing, station, population, or per-edge restraint classification. B31.4 §402.8 road and rail crossing loads need a separate analysis under API RP 1102 where applicable.
 - B31.8 §§812 and 841.1.2–841.1.5 fracture control, mill test limits and minimum wall for nonpressure loads, and §§833.5 and 833.9–833.10 strain-based design, local stresses and buckling require separate checks. B31.4 §403.3.3–§403.10 strain criteria, surge, stability, used-pipe rules, and the separate slurry and offshore chapters are outside the implemented checks.
-- B31.4 §401.3 depends on credible simultaneous loads. Provide those combinations explicitly. The occasional evaluator uses the linear model and both load directions. It marks lift-off cases unverified. For B31.8 unrestrained piping it uses the ordinary §833.6(b) longitudinal limit as a conservative check of sustained plus occasional loads.
+- B31.4 §401.3 depends on credible simultaneous loads. Provide those combinations explicitly. The occasional evaluator uses the linear model and both load directions; where a one-way support lifts off it also solves SUS ± OCC and OPE ± OCC with the one-way supports free to lift (as the B31.3 occasional check does) and the larger result governs. Only when those solves cannot be made (contact off, no convergence) does it mark the case unverified. For B31.8 unrestrained piping it uses the ordinary §833.6(b) longitudinal limit as a conservative check of sustained plus occasional loads.
 
 #### CAESAR II Tutorial A benchmark
 
@@ -2616,7 +2617,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout c7dd852bebd195ac34bcfa50a328bb49412a8335
+git checkout d3837a3624ce148b39ae99cc0d33998ad10f396b
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
