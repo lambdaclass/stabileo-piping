@@ -1130,6 +1130,35 @@ fn write_stress_section(
         }
         let _ = writeln!(out);
     }
+    write_solver_diagnostics(out, stress);
+}
+
+/// The structural solver's own warnings: first those that put its numbers in doubt, then the
+/// notes, one line per kind with how many times it came up.
+fn write_solver_diagnostics(out: &mut String, stress: &piping_stress::StressResult) {
+    if stress.solver_diagnostics.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "**Structural Solver Diagnostics:**");
+    for d in stress.solver_diagnostics.iter().filter(|d| d.needs_review()) {
+        let _ = writeln!(out, "- **Review before sign-off:** {}", d.summary());
+    }
+    for d in stress.solver_diagnostics.iter().filter(|d| d.is_caution()) {
+        let _ = writeln!(out, "- **Caution:** {}", d.summary());
+    }
+    let mut notes: Vec<(String, usize, &str)> = Vec::new();
+    for d in stress.solver_diagnostics.iter().filter(|d| !d.needs_review() && !d.is_caution()) {
+        let kind = d.known_issue_id().unwrap_or(&d.code).to_string();
+        match notes.iter_mut().find(|n| n.0 == kind) {
+            Some(n) => n.1 += 1,
+            None => notes.push((kind, 1, &d.message)),
+        }
+    }
+    for (kind, count, first) in notes {
+        let more = if count > 1 { format!(" ({count} like this)") } else { String::new() };
+        let _ = writeln!(out, "- Note, {kind}{more}: {first}");
+    }
+    let _ = writeln!(out);
 }
 
 /// Nodal displacement table: SUS (installed), OPE and EXP = OPE - SUS translations, and OPE
@@ -1512,6 +1541,10 @@ mod tests {
         assert!(section.contains("2.1 Welding tee meeting ASME B16.9"), "{section}");
         // The wall allowance the check used is stated, also when there is none.
         assert!(md.contains("**Wall Allowance (corrosion, erosion, mechanical):** none (c = 0)"), "{md}");
+        // The solver's own notes are listed, one line per kind, none of them blocking here.
+        let solver = &md[md.find("**Structural Solver Diagnostics:**").expect("solver section")..];
+        assert!(solver.contains("- Note, SP-17"), "{solver}");
+        assert!(!solver.contains("Review before sign-off"), "{solver}");
     }
 
     use super::*;

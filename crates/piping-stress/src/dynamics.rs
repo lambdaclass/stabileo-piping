@@ -628,6 +628,17 @@ fn run_modal_on(
     if let Some(ref diag) = modal_res.finite_spectrum_diagnostic {
         warnings.push(diag.clone());
     }
+    // The engine's own modal warnings (a non-orthogonal or duplicate basis, conditioning),
+    // which the spectrum, the DLF and the participation masses all rest on.
+    let mut solver = Vec::new();
+    crate::merge_solver_diagnostics(&mut solver, "modal", &modal_res.structured_diagnostics);
+    warnings.extend(solver.iter().map(|d| format!("Modal solver: {}", d.message)));
+    if !modal_res.null_modes.is_empty() {
+        warnings.push(format!(
+            "Modal solver: {} zero-frequency mode(s): part of the model can move without straining. Check that the supports restrain it.",
+            modal_res.null_modes.len()
+        ));
+    }
 
     Ok((compiled, solver_input, densities, modal_res, warnings))
 }

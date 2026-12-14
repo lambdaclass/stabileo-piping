@@ -42,6 +42,9 @@ pub enum PipingIssueKind {
     Api610Failed,
     /// A pump's API 610 nozzle load check could not be evaluated.
     Api610Unevaluated,
+    /// The structural solver reported a warning or error that means its numbers may not
+    /// hold for this model (see [`crate::SolverDiagnostic::needs_review`]).
+    SolverReview,
 }
 
 /// A single open engineering issue with its affected identifiers and message.
@@ -117,6 +120,8 @@ pub struct IssueSources {
     pub api610_failed: Vec<String>,
     #[serde(default)]
     pub api610_unevaluated: Vec<String>,
+    #[serde(default)]
+    pub solver_review: Vec<String>,
 }
 
 /// Consolidated engineering sign-off audit report for a solved piping analysis.
@@ -295,6 +300,12 @@ pub fn piping_issues(src: &IssueSources) -> Vec<PipingIssue> {
     }
     push_strings(
         &mut out,
+        PipingIssueKind::SolverReview,
+        &src.solver_review,
+        "Structural solver warnings to review before sign-off: the numbers may not hold for this model",
+    );
+    push_strings(
+        &mut out,
         PipingIssueKind::LowModalMass,
         &src.low_modal_mass_axes,
         "Modal analysis below target cumulative mass participation",
@@ -451,6 +462,12 @@ pub fn audit_stress_result(
             .push("Stress analysis did not converge".into());
     }
 
+    src.solver_review = result
+        .solver_diagnostics
+        .iter()
+        .filter(|d| d.needs_review())
+        .map(crate::SolverDiagnostic::summary)
+        .collect();
     src.uncertified_linear = !result.used_nonlinear_contact
         && opts.certify_linear && !result.certificate.linear_certified;
 

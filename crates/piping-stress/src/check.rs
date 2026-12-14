@@ -850,6 +850,17 @@ fn evaluate_compiled_results(
             .all(EdgeStressResult::wall_and_temperature_ok)
         && pumps_ok;
 
+    let mut solver_diagnostics = Vec::new();
+    for (label, res) in [("SUS", Some(sus_results)), ("OPE", Some(ope_results)), ("SUS installed", sus_installed)] {
+        if let Some(res) = res {
+            crate::merge_solver_diagnostics(
+                &mut solver_diagnostics,
+                &format!("{} {label}", cond.id),
+                &res.structured_diagnostics,
+            );
+        }
+    }
+
     Ok(StressResult {
         converged,
         passed,
@@ -862,6 +873,7 @@ fn evaluate_compiled_results(
         used_nonlinear_contact: compiled.use_nonlinear_contact,
         certificate,
         warnings,
+        solver_diagnostics,
         pump_checks,
         detected_tees: compiled.detected_tees,
         unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
@@ -1971,6 +1983,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             warnings.push(w);
         }
     }
+    let mut solver_diagnostics = a.solver_diagnostics;
+    crate::absorb_solver_diagnostics(&mut solver_diagnostics, b.solver_diagnostics);
 
     let converged = a.converged && b.converged;
     let max_ratio = max_sl_ratio.max(max_se_ratio);
@@ -2009,6 +2023,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             }
         },
         warnings,
+        solver_diagnostics,
         pump_checks,
         detected_tees: a.detected_tees.max(b.detected_tees),
         unverified_sif_nodes: &a.unverified_sif_nodes | &b.unverified_sif_nodes,
