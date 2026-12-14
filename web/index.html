@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stabileo Piping v2</title>
+    <title>Stabileo Piping</title>
   </head>
   <body>
     <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -63,14 +63,17 @@
             ><svg class="ui-icon" aria-hidden="true"><use href="#icon-brand" /></svg></span
           ><span>Stabileo <strong>Piping</strong></span>
         </div>
+        <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
+          <button class="title-btn" id="toggle-project" aria-controls="project" aria-expanded="true" aria-label="Project explorer" title="Project explorer"><svg class="ui-icon"><use href="#icon-layers"/></svg><span>Project</span></button>
+          <button class="title-btn" id="toggle-properties" aria-controls="properties" aria-expanded="true" aria-label="Properties" title="Properties"><svg class="ui-icon"><use href="#icon-grid"/></svg><span>Properties</span></button>
           <span class="status-pill" id="engine-status" title="Rust WASM engine"
             ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
           >
-          <button type="button" class="title-btn" id="btn-open-mcp">
+          <button type="button" class="title-btn" id="btn-open-mcp" aria-label="MCP console">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>MCP</span>
           </button>
-          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-controls="inspector" aria-expanded="true">
+          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector" aria-expanded="true">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-dock" /></svg><span>Dock</span>
           </button>
         </div>
@@ -217,12 +220,32 @@
       <input type="file" id="file-upload" accept=".pcf,.cii,.xml,.json,application/json,application/xml,text/xml,text/plain" hidden />
 
       <main class="workspace" id="workspace">
+        <aside id="project" class="work-panel" aria-label="Project explorer">
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Project explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
+          <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
+          <div id="project-tree"></div>
+          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg>Fit model</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
+        </aside>
+        <aside id="properties" class="work-panel" aria-label="Properties">
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
+          <div class="property-scroll">
+            <div id="selection-readout"></div>
+            <div id="project-overview"></div>
+            <div class="selection-pane">
+              <section class="card">
+                <div class="card-head">
+                  <h2 id="editor-title">Selection</h2>
+                  <select id="quick-select" class="select-compact" aria-label="Select element"></select>
+                </div>
+                <div id="editor-body" class="editor-body">
+                  <p class="empty-hint">Select a run or point to inspect and edit its properties.</p>
+                </div>
+              </section>
+            </div>
+          </div>
+        </aside>
         <section class="viewport-pane" aria-label="3D piping viewport">
-          <div class="viewport-stage" id="viewport-stage"></div>
-          <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
           <div class="viewport-heading">
-            <div class="viewport-kicker"><span class="view-indicator"></span> 3D VIEWPORT</div>
-            <h1 id="network-title">Loading line…</h1>
             <button type="button" id="solve-status" class="solve-status">
               <span class="status-dot"></span><span id="solve-status-text" aria-live="polite">Loading…</span>
             </button>
@@ -306,16 +329,20 @@
               <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
             </div>
           </div>
-          <div class="support-legend hud-pill" id="support-legend" hidden></div>
-          <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
-          <div class="legend-pill hud-pill" id="color-legend" hidden></div>
-          <details class="viewport-help">
-            <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
-            <div class="hud-pill viewport-help-text">
-              Drag to orbit · Right-drag to pan · Scroll to zoom · Click an axis of the triad to look along it · F zooms to the selection · Drop a model file to import
-            </div>
-          </details>
-          <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+          <div class="model-frame">
+            <div class="viewport-stage" id="viewport-stage"></div>
+            <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
+            <div class="support-legend hud-pill" id="support-legend" hidden></div>
+            <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
+            <div class="legend-pill hud-pill" id="color-legend" hidden></div>
+            <details class="viewport-help">
+              <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
+              <div class="hud-pill viewport-help-text">
+                Drag to orbit · Right-drag to pan · Scroll to zoom · Click an axis of the triad to look along it · F zooms to the selection · Drop a model file to import
+              </div>
+            </details>
+            <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+          </div>
         </section>
 
         <aside id="inspector" class="inspector" aria-label="Piping data dock">
@@ -461,17 +488,6 @@
                     </div>
                   </div>
                 </section>
-                <div class="selection-pane">
-                  <section class="card">
-                    <div class="card-head">
-                      <h2 id="editor-title">Selection</h2>
-                      <select id="quick-select" class="select-compact" aria-label="Select element"></select>
-                    </div>
-                    <div id="editor-body" class="editor-body">
-                      <p class="empty-hint">Select a run or point to inspect and edit its properties.</p>
-                    </div>
-                  </section>
-                </div>
               </div>
             </div>
             <div class="tab-pane" id="tab-supports" role="tabpanel" aria-labelledby="tab-button-supports" hidden>

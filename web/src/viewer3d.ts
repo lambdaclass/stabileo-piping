@@ -318,8 +318,8 @@ function createBackdropTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d");
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    grad.addColorStop(0, "#f7f9fc");
-    grad.addColorStop(1, "#dfe6ee");
+    grad.addColorStop(0, "#f8fafb");
+    grad.addColorStop(1, "#e3e9ed");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -625,7 +625,7 @@ export class PipingViewer3D {
     this.selectionCard = document.createElement("div");
     this.selectionCard.className = "viewer-selection-card";
     this.selectionCard.hidden = true;
-    (stage.parentElement ?? stage).appendChild(this.selectionCard);
+    (document.getElementById("selection-readout") ?? stage.parentElement ?? stage).appendChild(this.selectionCard);
 
     // Lighting: sky/ground hemisphere, a key light with soft shadows and a cool fill.
     const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x8d98a4, 0.85);
@@ -2497,7 +2497,7 @@ export class PipingViewer3D {
       if (g) rows.push(["Length", len(g.len)]);
       const mat = this.bundle.network.materials[edge.material];
       rows.push(["Size", `DN${edge.kind.dn} Sch ${edge.kind.schedule}`]);
-      if (g) rows.push(["OD × wall", `${dia(g.od)}${g.wall !== undefined ? ` × ${dia(g.wall)}` : ""} ${this.diameterUnit}`]);
+      if (g) rows.push([g.wall === undefined ? "OD" : "OD × wall", `${dia(g.od)}${g.wall !== undefined ? ` × ${dia(g.wall)}` : ""} ${this.diameterUnit}`]);
       if (detailed) rows.push(["Material", mat ? `${mat.name}${mat.grade ? ` ${mat.grade}` : ""}` : edge.material]);
       if (g && g.insulation > 0) rows.push(["Insulation", `${dia(g.insulation)} ${this.diameterUnit}`]);
       if (edge.kind.kind === "pipe") {
@@ -2527,8 +2527,8 @@ export class PipingViewer3D {
       if (sEdge) {
         rows.push(["B31.3 SL / SE", `${sEdge.slMpa.toFixed(1)} / ${sEdge.seMpa.toFixed(1)} MPa`]);
         if (detailed) rows.push(["k / SIF in·out", `${sEdge.flexibilityFactorK.toFixed(2)} / ${sEdge.sifInPlane.toFixed(2)}·${sEdge.sifOutPlane.toFixed(2)}`]);
-        const caseRatio = this.caseRatios?.get(edge.id);
-        rows.push([this.caseRatios ? "Ratio (case)" : "Ratio (governing)", `${((caseRatio ?? sEdge.governingRatio) * 100).toFixed(1)} %`]);
+        const ratio = this.caseRatios ? this.caseRatios.get(edge.id) : sEdge.governingRatio;
+        rows.push([this.caseRatios ? "Ratio (case)" : "Ratio (governing)", ratio === undefined ? "—" : `${(ratio * 100).toFixed(1)} %`]);
       }
       if (pump) {
         rows.push([
