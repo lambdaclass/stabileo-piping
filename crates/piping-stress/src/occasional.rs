@@ -298,6 +298,8 @@ pub(crate) struct OccasionalSolutions {
     pub sus: AnalysisResults3D,
     pub ope: AnalysisResults3D,
     pub occ: AnalysisResults3D,
+    /// The occasional load vector of `occ`.
+    pub loads: Vec<SolverLoad3D>,
     pub warnings: Vec<String>,
 }
 
@@ -319,9 +321,9 @@ pub(crate) fn occasional_solutions(
     let sus = solve_3d(&compiled.sus_input)?;
     let ope = solve_3d(&compiled.ope_input)?;
     let mut occ_input = compiled.sus_input.clone();
-    occ_input.loads = loads;
+    occ_input.loads = loads.clone();
     let occ = solve_3d(&occ_input)?;
-    Ok(OccasionalSolutions { compiled, sus, ope, occ, warnings })
+    Ok(OccasionalSolutions { compiled, sus, ope, occ, loads, warnings })
 }
 
 /// Pipe nodes on a one-way vertical bearing (rests, and guides and line stops on horizontal

@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::{ConditionSolution, SolvedCases};
 use crate::compiler::{CompiledEdgeMeta, CompiledElementMeta, CompiledModel};
-use crate::occasional::{lifted_rests, occasional_solutions, OccasionalLoadCase};
+use crate::occasional::{lifted_rests, occasional_solutions, ContactOccasional, OccasionalLoadCase};
 use crate::{ExpansionRange, StressOptions};
 
 /// Which pipeline code to check.
@@ -1043,11 +1043,28 @@ pub fn check_pipeline_occasional(
                         warnings.push(w.clone());
                     }
                 }
-                for id in lifted_rests(net, &sol) {
-                    if !lifted.contains(&id) {
-                        lifted.push(id);
+                let lifted_here = lifted_rests(net, &sol);
+                // A rest that the occasional load lifts carries nothing, which the linear solve
+                // does not show: solve base ± OCC with the one-way supports free to lift
+                // (SUS and OPE, both senses), as the B31.3 occasional check does.
+                let contact = if lifted_here.is_empty() {
+                    None
+                } else {
+                    match ContactOccasional::prepare(net, cond, opts, &sol.compiled, &mut warnings)? {
+                        Some(c) => c.responses(&sol.loads, &mut warnings)?,
+                        None => None,
+                    }
+                };
+                if contact.is_none() {
+                    for id in lifted_here {
+                        if !lifted.contains(&id) {
+                            lifted.push(id);
+                        }
                     }
                 }
+                // [SUS +, SUS −, OPE +, OPE −] differences from their bases.
+                let contact: Option<Vec<HashMap<usize, [EndForces; 2]>>> =
+                    contact.map(|list| list.iter().map(section_forces).collect());
                 let (sus, ope, occ) = (section_forces(&sol.sus), section_forces(&sol.ope), section_forces(&sol.occ));
                 for meta in &sol.compiled.edges {
                     let Some(edge) = net.edge(meta.edge_id) else { continue };
@@ -1079,9 +1096,26 @@ pub fn check_pipeline_occasional(
                             let bending = |forces| {
                                 factors.longitudinal_bending(forces, pipeline.code, pipeline.restraint) / (1000.0 * section.z)
                             };
-                            let s_occ = c.n.abs() / (1000.0 * section.area) + bending(c);
-                            for sign in [1.0, -1.0] {
-                                let sus_occ = fs[end].plus(c, sign);
+                            let occ_stress = |c: EndForces| c.n.abs() / (1000.0 * section.area) + bending(c);
+                            // (SUS + OCC, OPE + OCC, the occasional part): the linear solve in
+                            // both senses, then the contact solves when a rest lifts.
+                            let mut combos: Vec<(EndForces, EndForces, f64)> = [1.0, -1.0]
+                                .into_iter()
+                                .map(|sign| (fs[end].plus(c, sign), fo[end].plus(c, sign), occ_stress(c)))
+                                .collect();
+                            if let Some(list) = &contact {
+                                for k in 0..2 {
+                                    let (Some(cs), Some(co)) = (list[k].get(&id_e), list[k + 2].get(&id_e)) else {
+                                        continue;
+                                    };
+                                    combos.push((
+                                        fs[end].plus(cs[end], 1.0),
+                                        fo[end].plus(co[end], 1.0),
+                                        occ_stress(cs[end]).max(occ_stress(co[end])),
+                                    ));
+                                }
+                            }
+                            for (sus_occ, ope_occ, s_occ) in combos {
                                 let axial = sus_occ.n / (1000.0 * section.area);
                                 let checks = match pipeline.restraint {
                                     AxialRestraint::Unrestrained => {
@@ -1093,7 +1127,6 @@ pub fn check_pipeline_occasional(
                                         vec![check("Longitudinal stress with occasional loads", clause, sl, limit * st)]
                                     }
                                     AxialRestraint::Restrained => {
-                                        let ope_occ = fo[end].plus(c, sign);
                                         let sb = bending(ope_occ);
                                         let base = NU * hoop - thermal + axial;
                                         let sls = [base + sb, base - sb];
@@ -1149,7 +1182,7 @@ pub fn check_pipeline_occasional(
             let mut notes = vec![
                 "Signed SUS (or OPE) and occasional section forces are combined at each element end, with the occasional load in both senses; the governing end and condition are taken after the code rule.".to_string(),
                 "Occasional loads are taken in both senses (wind and earthquake reverse; for a one-way thrust this is conservative).".to_string(),
-                "Linear supports: rests and guides are bilateral in the occasional solve; rests that would lift off are reported and the case is then not verified.".to_string(),
+                "Where a one-way support lifts off under SUS ± OCC or OPE ± OCC, the case is also solved with the one-way supports free to lift (SUS and OPE, both senses) and the larger result governs; if those solves cannot be made, the lifted supports are reported and the case is not verified.".to_string(),
             ];
             match (pipeline.code, pipeline.restraint) {
                 (PipelineCode::B31_4, _) => notes.push("Supply the credible operating and environmental load combinations required by B31.4 §401.3.".into()),
