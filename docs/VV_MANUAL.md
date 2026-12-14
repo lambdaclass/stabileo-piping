@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `23ca979c1b67803d36c9687e4f96128a18ed6184` |
+| Source revision | `055613786af5aba8b72b64af3ad4af3286df9b32` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -2358,7 +2358,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 
 #### Results that are wrong but not reported as a pass
 
-- ASCE 7: at grade, 7-22 divides by R_μ = 1.3; `direction_xy` is not normalized; oblique wind uses sin θ.
+- ASCE 7 (the ASCE 7 text has not been checked): at grade, 7-22 divides by R_μ = 1.3; oblique wind uses sin θ. `direction_xy` of the ASCE 7 seismic case is now taken as a direction only and normalized, as the CIRSOC seismic case already did; before, `[1, 1]` raised F_p by 41 %.
 - API 610 (12th ed., checked against the text): the Table 5 limits depend on the pump axes of Figures 21–25 (X along the shaft, Z vertical) and Annex F.1.2(c) on the pump centre C of F.3 (shaft centreline in the vertical plane through the pedestals). `stressData.pumps` (`centerM`, `shaftAxis`) gives them. Without them the check infers both, with a warning: for an end-suction, top-discharge layout (one nozzle pipe horizontal, the other vertical) the shaft along the horizontal nozzle and C on its centreline below the vertical nozzle, which is Annex F Example 1A's geometry; otherwise the horizontal flange-to-flange direction and the flange midpoint, which for most layouts is not the pump's. Not implemented: Annex F.2 (vertical in-line pumps supported by the piping, 41 MPa principal stress in Schedule 40 nozzles), §6.5's doubled side-nozzle allowables for vertical in-line pumps not anchored to the foundation, and vendor allowables for non-steel casings or nozzles above DN 400 (reported as outside Table 5).
 - `solveResponseSpectrum` returns displacements and base shear only. `solveResponseSpectrumOccasional` adds member end forces, support reactions and the B31.3 §302.3.6 check: each mode is solved statically under its inertia load Γ·S_a·M·φ (M the consistent mass of the modal solve) and every component is combined by CQC or SRSS, so the combined values are magnitudes without sign; combined reactions add the spectral magnitude in the sense of the sustained reaction. Still missing: a missing-mass (residual rigid) term, so the response of the modes not solved is dropped and the 90 % participation check of the modal summary must pass; one direction per run (the user combines directions); no SAM. The inertia load includes the consistent-mass coupling of restrained nodes, so the reaction matches M_eff·S_a. Regression test: `tests/response_spectrum.rs` (uniform cantilever, first-mode base shear and moment in closed form within 0.002 %).
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional, hydrotest and pipeline-code results do not carry nodal displacements; the web viewer has a displacement table but no deformed-shape view.
@@ -2463,7 +2463,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 23ca979c1b67803d36c9687e4f96128a18ed6184
+git checkout 055613786af5aba8b72b64af3ad4af3286df9b32
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
