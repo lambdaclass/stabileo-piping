@@ -109,6 +109,12 @@ export function pruneStressData(net: PipingNetwork): void {
     prune(c.movements, points);
     prune(c.loads, points);
   }
+  if (Array.isArray(data.ciiReducerMidpoints)) {
+    data.ciiReducerMidpoints = (data.ciiReducerMidpoints as number[]).filter((id) => points.has(String(id)));
+  }
+  if (Array.isArray(data.ciiBends)) {
+    data.ciiBends = (data.ciiBends as { chords: number[] }[]).filter((b) => b.chords.every((id) => runs.has(String(id))));
+  }
   if (Array.isArray(data.nodeLinks)) {
     data.nodeLinks = (data.nodeLinks as { a: number; b: number }[]).filter((l) => points.has(String(l.a)) && points.has(String(l.b)));
   }
