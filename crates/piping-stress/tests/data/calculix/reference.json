@@ -1,0 +1,597 @@
+{
+ "generator": "generate.py",
+ "program": "CalculiX CrunchiX: This is Version 2.24",
+ "frame": {
+  "springs": {
+   "meshChange": 0.00121,
+   "sustained": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      -0.0,
+      0.0
+     ],
+     "supportForce": [
+      -91.62,
+      38.74,
+      292.26
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      8.9e-07,
+      -0.00765411,
+      0.00228911
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      1385.54
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      1.79e-06,
+      -0.02791198,
+      0.00379238
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.02057337,
+      -0.02791226,
+      -0.01352393
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2176.2
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.04180974,
+      -0.02791255,
+      -0.04705227
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -1.57e-06,
+      0.01670289,
+      -0.04705137
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      -8.9e-07,
+      0.00596186,
+      -0.01387283
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      2193.64
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      91.62,
+      -38.74,
+      141.49
+     ]
+    }
+   ],
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      -0.0,
+      0.0
+     ],
+     "supportForce": [
+      -108.41,
+      74.12,
+      337.95
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00619306,
+      -0.01145267,
+      0.0029192
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      1354.04
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      0.01238612,
+      -0.04061975,
+      0.00899449
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.04086615,
+      -0.0359763,
+      -0.01534936
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2267.47
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.0700174,
+      -0.03133284,
+      -0.05638838
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.00083786,
+      0.02043737,
+      -0.04864876
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00380694,
+      0.00428013,
+      0.00855053
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      1072.47
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.01,
+      -0.005,
+      0.05
+     ],
+     "supportForce": [
+      108.41,
+      -74.12,
+      1157.21
+     ]
+    }
+   ]
+  },
+  "rests": {
+   "meshChange": 0.00142,
+   "sustained": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      -71.85,
+      21.59,
+      506.17
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      7e-07,
+      -0.00525717,
+      -0.0
+     ],
+     "supportForce": [
+      -0.0,
+      -0.0,
+      1031.89
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      1.4e-06,
+      -0.0195269,
+      0.00351862
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.01484614,
+      -0.01952706,
+      0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2298.05
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.03024807,
+      -0.01952722,
+      -0.02134587
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -1.23e-06,
+      0.01133384,
+      -0.02134476
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      -7e-07,
+      0.00398309,
+      0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2722.14
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      71.85,
+      -21.59,
+      -369.12
+     ]
+    }
+   ],
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      -50.12,
+      138.3,
+      985.81
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00619249,
+      -0.0141078,
+      0.0
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      253.56
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      0.01238498,
+      -0.04670863,
+      0.02372243
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.04077604,
+      -0.04206565,
+      0.0
+     ],
+     "supportForce": [
+      -0.0,
+      -0.0,
+      3295.5
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.06905304,
+      -0.03742266,
+      -0.05204428
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.00083686,
+      0.02762949,
+      -0.04431169
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00380751,
+      0.00747723,
+      0.00597926
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.01,
+      -0.005,
+      0.05
+     ],
+     "supportForce": [
+      50.12,
+      -138.3,
+      1654.27
+     ]
+    }
+   ]
+  },
+  "modes": {
+   "meshChange": 0.0015,
+   "frequencyHz": [
+    0.8582623,
+    1.055985,
+    1.385229,
+    2.434019,
+    3.003985,
+    7.1362,
+    7.173419,
+    9.488883
+   ]
+  }
+ },
+ "elbows": [
+  {
+   "dn": 100,
+   "schedule": "80",
+   "odM": 0.1143,
+   "wallM": 0.00856,
+   "bendRadiusM": 0.1524,
+   "pressurePa": 0.0,
+   "meshChange": 0.00029,
+   "kInPlane": 2.9637,
+   "kOutOfPlane": 2.7582
+  },
+  {
+   "dn": 200,
+   "schedule": "40",
+   "odM": 0.2191,
+   "wallM": 0.00818,
+   "bendRadiusM": 0.3048,
+   "pressurePa": 0.0,
+   "meshChange": 0.00054,
+   "kInPlane": 6.4686,
+   "kOutOfPlane": 5.9411
+  },
+  {
+   "dn": 600,
+   "schedule": "STD",
+   "odM": 0.6096,
+   "wallM": 0.00953,
+   "bendRadiusM": 0.9144,
+   "pressurePa": 0.0,
+   "meshChange": 0.00096,
+   "kInPlane": 15.5333,
+   "kOutOfPlane": 14.3437
+  },
+  {
+   "dn": 600,
+   "schedule": "STD",
+   "odM": 0.6096,
+   "wallM": 0.00953,
+   "bendRadiusM": 0.9144,
+   "pressurePa": 1500000.0,
+   "meshChange": 0.00063,
+   "kInPlane": 12.3745,
+   "kOutOfPlane": 11.4076
+  },
+  {
+   "dn": 600,
+   "schedule": "STD",
+   "odM": 0.6096,
+   "wallM": 0.00953,
+   "bendRadiusM": 0.9144,
+   "pressurePa": 3000000.0,
+   "meshChange": 0.00045,
+   "kInPlane": 10.4334,
+   "kOutOfPlane": 9.6111
+  },
+  {
+   "dn": 600,
+   "schedule": "STD",
+   "odM": 0.6096,
+   "wallM": 0.00953,
+   "bendRadiusM": 0.9144,
+   "pressurePa": 5000000.0,
+   "meshChange": 0.00031,
+   "kInPlane": 8.7373,
+   "kOutOfPlane": 8.0434
+  }
+ ]
+}
