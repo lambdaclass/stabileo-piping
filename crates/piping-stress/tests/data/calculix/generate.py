@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Writes reference.json: CalculiX results for the models of ../../calculix_references.rs.
 
-    python3 generate.py /path/to/ccx          (CalculiX 2.24, about 5 minutes, no other dependency)
+    python3 generate.py /path/to/ccx /path/to/gmsh        (CalculiX 2.24, gmsh 4.15.2, ~10 minutes)
 
-Two families of models, both built from 3D solid elements, so that they share neither code nor
+Three families of models, all built from 3D solid elements, so that they share neither code nor
 beam theory with the engine:
 
 - frame: a four-leg DN 100 line in space. B32R elements with SECTION=PIPE, which CalculiX expands
@@ -12,6 +12,10 @@ beam theory with the engine:
 - elbows: 90 degree elbows with straight tangents, meshed with C3D20R, one end fixed and a moment
   on the other. The flexibility factor is what is left of the end rotation after the tangents (and,
   out of plane, the torsion of the bend) are taken away with beam theory.
+- tees: unreinforced branches set on a header anchored at both ends, meshed by gmsh with C3D10,
+  without the fillet weld, and a moment on the end of the branch about each axis. The branch
+  flexibility factor is what is left of the end rotation after the header and the branch, taken
+  from the surface of the header, are removed with beam theory.
 
 Every model is solved on two meshes; "meshChange" is the largest relative change between them.
 Lengths in m, forces in N, moments in N.m, stresses in Pa.
@@ -297,10 +301,100 @@ ELBOWS = [  # DN, schedule, od, wall, long radius, pressures
 ]
 
 
+# ---------------------------------------------------------------------------------------- tees
+
+# The anchors must be far: the twist of an equal tee grows by 45 % from 6 to 20 header diameters
+# and would still gain about 15 %; bending has settled.
+HEADER_DIAMETERS, BRANCH_DIAMETERS = 20, 6
+
+
+def tee(ccx, gmsh, header_od, header_wall, od, wall, fineness):
+    """End rotations of the branch (along +Z from a header along X) per N.m about X, Y and Z.
+
+    `fineness`: element size at the intersection over the thinner wall.
+    """
+    half, top = HEADER_DIAMETERS * header_od, header_od / 2 + BRANCH_DIAMETERS * od
+    size = fineness * min(header_wall, wall)
+    geometry = f"""SetFactory("OpenCASCADE");
+Cylinder(1) = {{-{half}, 0, 0, {2 * half}, 0, 0, {header_od / 2}}};
+Cylinder(2) = {{0, 0, 0, 0, 0, {top}, {od / 2}}};
+Cylinder(3) = {{-{half}, 0, 0, {2 * half}, 0, 0, {header_od / 2 - header_wall}}};
+Cylinder(4) = {{0, 0, 0, 0, 0, {top}, {od / 2 - wall}}};
+BooleanUnion(5) = {{Volume{{1}}; Delete;}}{{Volume{{2}}; Delete;}};
+BooleanDifference(6) = {{Volume{{5}}; Delete;}}{{Volume{{3, 4}}; Delete;}};
+Physical Volume("TEE") = {{6}};
+Field[1] = MathEval;
+Field[1].F = "{size} + 0.14*Max(0, Sqrt(x*x + y*y + (z - {header_od / 2})*(z - {header_od / 2})) - {0.75 * od})";
+Field[2] = MathEval;
+Field[2].F = "{0.22 * min(header_od, od)}";
+Field[3] = Min;
+Field[3].FieldsList = {{1, 2}};
+Background Field = 3;
+Mesh.MeshSizeExtendFromBoundary = 0;
+Mesh.MeshSizeFromPoints = 0;
+Mesh.ElementOrder = 2;
+Mesh.HighOrderOptimize = 2;
+Mesh.Algorithm3D = 10;
+"""
+    with tempfile.TemporaryDirectory() as d:
+        with open(os.path.join(d, "tee.geo"), "w") as f:
+            f.write(geometry)
+        subprocess.run([gmsh, "tee.geo", "-3", "-format", "inp", "-o", "tee.inp"], cwd=d, check=True, capture_output=True)
+        with open(os.path.join(d, "tee.inp")) as f:
+            mesh = f.read()
+    nodes, elements, pending, reading = {}, [], [], None
+    for line in mesh.splitlines():
+        if line.startswith("*"):
+            key = line.upper().replace(" ", "")
+            reading = "node" if key.startswith("*NODE") else "element" if "TYPE=C3D10" in key else None
+        elif reading == "node":
+            n, x, y, z = line.split(",")
+            nodes[int(n)] = (float(x), float(y), float(z))
+        elif reading == "element":
+            pending += [int(v) for v in line.split(",") if v.strip()]
+            while len(pending) >= 11:
+                elements.append(pending[:11])
+                pending = pending[11:]
+
+    used = {n for e in elements for n in e[1:]}
+    anchored = [n for n in used if abs(abs(nodes[n][0]) - half) < 1e-7]
+    tip = [n for n in used if abs(nodes[n][2] - top) < 1e-7]
+    ref, rot = max(nodes) + 1, max(nodes) + 2
+    deck = ["*NODE"] + ["%d,%.10g,%.10g,%.10g" % (n, *nodes[n]) for n in sorted(used)]
+    deck += [f"{ref},0,0,{top}", f"{rot},0,0,{top}", "*ELEMENT,TYPE=C3D10,ELSET=TEE"]
+    deck += [",".join(map(str, e)) for e in elements]
+    deck += ["*NSET,NSET=FIXED"] + id_lines(anchored) + ["*NSET,NSET=TIP"] + id_lines(tip)
+    deck += ["*NSET,NSET=END", f"{ref},{rot}", "*MATERIAL,NAME=S", "*ELASTIC", f"{E},{NU}"]
+    deck += ["*SOLID SECTION,ELSET=TEE,MATERIAL=S", f"*RIGID BODY,NSET=TIP,REF NODE={ref},ROT NODE={rot}"]
+    deck += ["*BOUNDARY", "FIXED,1,3"]
+    for axis in (1, 2, 3):
+        deck += ["*STEP", "*STATIC", "*CLOAD,OP=NEW", f"{rot},{axis},{MOMENT}", "*NODE PRINT,NSET=END", "U", "*END STEP"]
+    return [u[rot][axis] / MOMENT for axis, u in enumerate(tables(run(ccx, deck), "displacements"))]
+
+
+def branch_flexibility(header_od, header_wall, od, wall, rotations):
+    """(k out of plane, k in plane, k in torsion) in units of d/(E.I_b), d the mean diameter of
+    the branch (ASME B31J-2017 Table 1-2)."""
+    inertia = lambda outer, thick: math.pi / 64 * (outer**4 - (outer - 2 * thick) ** 4)
+    ei, ei_b, shear = E * inertia(header_od, header_wall), E * inertia(od, wall), 1 / (1 + NU)
+    half, length = HEADER_DIAMETERS * header_od, BRANCH_DIAMETERS * od
+    beams = (half / (2 * ei * shear) + length / ei_b,  # the header twists, the branch bends
+             half / (8 * ei) + length / ei_b,
+             half / (8 * ei) + length / (ei_b * shear))  # the branch twists
+    return [(r - b) * ei_b / (od - wall) for r, b in zip(rotations, beams)]
+
+
+TEES = [  # header DN, schedule, od, wall, branch DN, schedule, od, wall
+    (200, "40", 0.2191, 0.00818, 100, "40", 0.1143, 0.00602),
+    (200, "40", 0.2191, 0.00818, 200, "40", 0.2191, 0.00818),
+    (600, "STD", 0.6096, 0.00953, 200, "40", 0.2191, 0.00818),
+]
+
+
 def main():
-    ccx = os.path.abspath(sys.argv[1])
+    ccx, gmsh = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
     version = subprocess.run([ccx, "-v"], capture_output=True, text=True).stdout.strip()
-    ref = {"generator": "generate.py", "program": "CalculiX CrunchiX: " + version, "frame": {}, "elbows": []}
+    ref = {"generator": "generate.py", "program": "CalculiX CrunchiX: " + version, "frame": {}, "elbows": [], "tees": []}
     for kind in ("springs", "rests"):
         coarse, fine = frame(ccx, kind, 4), frame(ccx, kind, 8)
         ref["frame"][kind] = {"meshChange": round(frame_change(coarse, fine), 5), **fine}
@@ -316,6 +410,13 @@ def main():
                 "dn": dn, "schedule": schedule, "odM": od, "wallM": wall, "bendRadiusM": radius, "pressurePa": p,
                 "meshChange": round(max(abs(a - b) / b for a, b in zip(coarse, fine)), 5),
                 "kInPlane": round(fine[0], 4), "kOutOfPlane": round(fine[1], 4)})
+    for dn, schedule, od, wall, branch_dn, branch_schedule, branch_od, branch_wall in TEES:
+        sizes = (od, wall, branch_od, branch_wall)
+        coarse, fine = (branch_flexibility(*sizes, tee(ccx, gmsh, *sizes, f)) for f in (1.6, 1.1))
+        ref["tees"].append({
+            "dn": dn, "schedule": schedule, "branchDn": branch_dn, "branchSchedule": branch_schedule,
+            "meshChange": round(max(abs(a - b) / b for a, b in zip(coarse, fine)), 5),
+            "kOutOfPlane": round(fine[0], 4), "kInPlane": round(fine[1], 4), "kTorsion": round(fine[2], 4)})
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "reference.json")
     with open(path, "w") as f:
         json.dump(ref, f, indent=1)

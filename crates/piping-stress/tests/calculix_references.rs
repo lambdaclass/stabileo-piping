@@ -1,11 +1,12 @@
 //! Our own models solved with CalculiX CrunchiX 2.24, meshed with 3D solid elements: a line in
-//! space (displacements, support loads, lift-off, natural frequencies) and 90° elbows
-//! (flexibility factor, with and without pressure). `data/calculix/generate.py` writes
+//! space (displacements, support loads, lift-off, natural frequencies), 90° elbows
+//! (flexibility factor, with and without pressure) and unreinforced branch connections
+//! (flexibility factors). `data/calculix/generate.py` writes
 //! `data/calculix/reference.json` and documents the models.
 //!
 //! Modelling differences: the solid elements carry the shear deformation that the engine's
 //! Euler–Bernoulli beams omit, and the corners of the line have the size of the pipe. Two mesh
-//! densities of the reference differ by less than 0.3 %.
+//! densities of the reference differ by less than 0.3 % (0.9 % for the branches).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -15,6 +16,7 @@ use piping_ir::{
     PipingNetwork, PipingNode, SupportKind,
 };
 use piping_stress::dynamics::{solve_modal_piping, ModalOptions};
+use piping_stress::tees::{BranchSpec, BranchType};
 use piping_stress::{solve_stress, BendPoint, NodalDisplacement, StressOptions, StressResult};
 use serde_json::Value;
 
@@ -260,6 +262,79 @@ fn elbow_flexibility_lies_between_the_two_b31j_factors() {
                 let pass = k >= min * solid && k <= max * solid;
                 piping_vv::record_with(env!("CARGO_CRATE_NAME"), &quantity, solid, k, band, pass);
                 assert!(pass, "{quantity}: CalculiX {solid}, engine {k}");
+            }
+        }
+    }
+}
+
+/// Branch flexibility factors (out of plane, in plane, torsion) of a branch along +Z on a header
+/// along X, read from the end rotations the same way as `generate.py` reads them.
+fn branch_flexibility(case: &Value) -> [f64; 3] {
+    let size = |dn: &str, schedule: &str| {
+        let dn = case[dn].as_u64().unwrap() as u32;
+        let schedule = case[schedule].as_str().unwrap();
+        (dn, schedule, lookup_pipe(dn, schedule).expect("catalog pipe"))
+    };
+    let (header_dn, header_schedule, header) = size("dn", "schedule");
+    let (branch_dn, branch_schedule, branch) = size("branchDn", "branchSchedule");
+    let (half, length) = (20.0 * header.od_m, 6.0 * branch.od_m);
+    let mut net = network(&[[-half, 0.0, 0.0], [0.0; 3], [half, 0.0, 0.0]], header_dn, header_schedule);
+    net.conditions[0].temperature_c = T_INSTALL;
+    let mut tip = net.nodes[1].clone();
+    (tip.id, tip.position) = (4, [0.0, 0.0, 0.5 * header.od_m + length]);
+    net.nodes.push(tip);
+    let mut edge = net.edges[0].clone();
+    (edge.id, edge.from, edge.to) = (3, 2, 4);
+    let EdgeKind::Pipe { dn, schedule, .. } = &mut edge.kind else { unreachable!() };
+    (*dn, *schedule) = (branch_dn, branch_schedule.into());
+    net.edges.push(edge);
+    let options = StressOptions {
+        branch_specs: vec![BranchSpec { node_id: 2, branch_type: BranchType::FabricatedTee, geometry: Default::default() }],
+        ..Default::default()
+    };
+
+    let inertia = |od: f64, wall: f64| PI / 64.0 * (od.powi(4) - (od - 2.0 * wall).powi(4));
+    let (ei, ei_b) = (200e6 * inertia(header.od_m, header.wall_m), 200e6 * inertia(branch.od_m, branch.wall_m));
+    // GJ over EI of a round pipe.
+    let shear = 1.0 / 1.3;
+    let beams = [
+        half / (2.0 * ei * shear) + length / ei_b,
+        half / (8.0 * ei) + length / ei_b,
+        half / (8.0 * ei) + length / (ei_b * shear),
+    ];
+    std::array::from_fn(|axis| {
+        let rotation = |moment_knm: f64| {
+            let mut net = net.clone();
+            let mut load = [0.0; 6];
+            load[3 + axis] = moment_knm;
+            net.nodes[3].external_load_kn = Some(load);
+            let res = solve_stress(&net, &options).expect("solves");
+            res.displacements.iter().find(|d| d.node_id == 4).unwrap().sus.rotation_rad[axis]
+        };
+        (rotation(1.0) - rotation(0.0) - beams[axis]) * ei_b / (branch.od_m - branch.wall_m)
+    })
+}
+
+/// B31J-2017 Table 1-1 Sketch 2.3 against the solid branch. The factors are fits over many
+/// geometries, hence the band. A factor of 1 or less is a rigid connection (Note (7)):
+/// the torsion of the two small branches, where the solid factor is below 1 as well.
+#[test]
+fn unreinforced_branch_flexibility() {
+    for case in reference()["tees"].as_array().unwrap() {
+        let factors = branch_flexibility(case);
+        for (k, (key, name)) in
+            [("kOutOfPlane", "out of plane"), ("kInPlane", "in plane"), ("kTorsion", "torsion")].into_iter().enumerate()
+        {
+            let quantity = format!("DN {} branch on DN {}, k {name}", case["branchDn"], case["dn"]);
+            let solid = case[key].as_f64().unwrap();
+            if solid < 1.0 {
+                // What is left is the twist of the rigid length from the header axis to its surface.
+                println!("{quantity}: CalculiX {solid:.5}, engine {:.5} (rigid)", factors[k]);
+                let pass = factors[k].abs() < 0.05;
+                piping_vv::record_with(env!("CARGO_CRATE_NAME"), &quantity, solid, factors[k], "rigid, k ≤ 1", pass);
+                assert!(pass, "{quantity}: {}", factors[k]);
+            } else {
+                check(&quantity, solid, factors[k], piping_vv::Tol::Rel(0.2));
             }
         }
     }

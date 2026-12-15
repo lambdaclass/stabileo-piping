@@ -86,6 +86,13 @@ const SUITES: &[Suite] = &[
         referent: "Closed-form Euler–Bernoulli solutions with axial deformation, small displacements: fixed straight pipe under uniform heating, cantilevers, guided cantilever, L-bend by the force method, fixed–fixed beam under weight, with mesh refinement: the same quantity appears once per mesh density.",
     },
     Suite {
+        id: "friction_rests",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Friction on a straight heated line",
+        referent: "Exact solution of a bar that grows over Coulomb friction supports: the compression steps by μN at each sliding rest up to EA·α·ΔT, where the line locks. The normal loads are those of the solution, checked against the weight of the line.",
+    },
+    Suite {
         id: "multi_condition",
         package: "piping-stress",
         class: Class::Analytical,
@@ -230,7 +237,7 @@ const SUITES: &[Suite] = &[
         package: "piping-stress",
         class: Class::CodeToCode,
         title: "Own models solved with CalculiX 2.24",
-        referent: "CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both.",
+        referent: "CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both. Unreinforced branches on a header, whose flexibility factors are compared with Sketch 2.3.",
     },
     Suite {
         id: "epanet_reference",
