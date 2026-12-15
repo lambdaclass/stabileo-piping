@@ -689,6 +689,37 @@ impl StressModelData {
         Ok(())
     }
 
+    /// Gives the pieces of `edge`, in order with their share of its length, the edge's section
+    /// and case data. A bend sits at the `to` end, so its data and miter joints go to the last
+    /// piece. Without this a new piece falls back to the catalogue wall and no allowance.
+    pub fn split_edge(&mut self, edge: EdgeId, pieces: &[(EdgeId, f64)]) {
+        let Some(&(last, _)) = pieces.last() else { return };
+        if let Some(section) = self.sections.remove(&edge) {
+            for &(id, share) in pieces {
+                let mut own = section;
+                own.rigid_mass_kg = section.rigid_mass_kg.map(|m| m * share);
+                if id != last {
+                    own.bend_flanged_ends = 0;
+                    own.bend_flexibility_factor = None;
+                }
+                self.sections.insert(id, own);
+            }
+        }
+        for case in self.cases.values_mut() {
+            if let Some(&values) = case.edges.get(&edge) {
+                case.edges.extend(pieces.iter().map(|&(id, _)| (id, values)));
+            }
+        }
+        if let Some(miter) = self.miter_bends.remove(&edge) {
+            self.miter_bends.insert(last, miter);
+        }
+    }
+
+    /// The edge is one chord of an imported bend arc, which must not be split.
+    pub fn is_arc_piece(&self, edge: EdgeId) -> bool {
+        self.sections.get(&edge).is_some_and(|s| s.bend_arc.is_some())
+    }
+
     /// Nothing set: the network serializes without `stressData`. Compared with the default as
     /// a whole, so a field added later cannot be dropped by forgetting it here.
     pub fn is_empty(&self) -> bool {

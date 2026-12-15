@@ -84,7 +84,14 @@ fn screen_condition(net: &PipingNetwork, cond: &OperatingCondition, opts: &Stres
     let restraints: Vec<NodeId> = net
         .nodes
         .iter()
-        .filter(|n| !matches!(n.support, SupportKind::Free | SupportKind::Anchor))
+        .filter(|n| {
+            let data = &net.stress_data;
+            !matches!(n.support, SupportKind::Free | SupportKind::Anchor)
+                || (matches!(n.support, SupportKind::Free)
+                    && (data.fixed_dofs.get(&n.id).is_some_and(|d| d.contains(&true))
+                        || data.one_way_dofs.get(&n.id).is_some_and(|d| d.iter().any(|&s| s != 0))))
+                || data.node_links.iter().any(|l| l.a == n.id || l.b == n.id)
+        })
         .map(|n| n.id)
         .collect();
     if anchors.len() != 2 {

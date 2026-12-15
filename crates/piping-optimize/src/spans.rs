@@ -411,7 +411,7 @@ fn insert_rest_near(
         return false;
     };
     let edge = net.edges[ei].clone();
-    if !matches!(edge.kind, EdgeKind::Pipe { .. }) {
+    if !matches!(edge.kind, EdgeKind::Pipe { .. }) || net.stress_data.is_arc_piece(edge.id) {
         return false;
     }
     let (Some(a), Some(b)) = (net.node(edge.from).cloned(), net.node(edge.to).cloned()) else { return false };
@@ -447,6 +447,7 @@ fn insert_rest_near(
     }
     second.name = first.name.as_deref().map(|name| next_piece_name(net, name, family.len() + 1));
     family.push(edge_id);
+    net.stress_data.split_edge(first.id, &[(first.id, frac), (edge_id, 1.0 - frac)]);
     net.edges[ei] = first;
     net.edges.insert(ei + 1, second);
     true
@@ -483,6 +484,7 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
 
     let mut new_nodes = net.nodes.clone();
     let mut new_edges = Vec::with_capacity(net.edges.len());
+    let mut stress_data = net.stress_data.clone();
     let mut added_supports = 0usize;
 
     for edge in &net.edges {
@@ -510,7 +512,7 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
         let horiz_len = (b[0] - a[0]).hypot(b[1] - a[1]);
         let max_span = suggested_max_span_m(*dn, liquid_service);
 
-        if horiz_len <= max_span + 1e-6 {
+        if horiz_len <= max_span + 1e-6 || net.stress_data.is_arc_piece(edge.id) {
             new_edges.push(edge.clone());
             continue;
         }
@@ -519,6 +521,7 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
         let seg_minor_k = *minor_loss_k / (n_segs as f64);
 
         let mut prev_node_id = edge.from;
+        let mut pieces = Vec::with_capacity(n_segs);
         for seg_idx in 0..n_segs {
             let is_last = seg_idx + 1 == n_segs;
             let curr_to_id = if is_last {
@@ -553,6 +556,8 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
                 eid
             };
 
+            pieces.push((sub_edge_id, 1.0 / n_segs as f64));
+
             let sub_name = edge
                 .name
                 .as_ref()
@@ -583,9 +588,11 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
 
             prev_node_id = curr_to_id;
         }
+        stress_data.split_edge(edge.id, &pieces);
     }
 
     let mut updated = net.clone();
+    updated.stress_data = stress_data;
     updated.nodes = new_nodes;
     updated.edges = new_edges;
     added_supports += support_long_runs_with(&mut updated, BendCorners::OffsetOntoStraight);
@@ -784,6 +791,53 @@ mod tests {
             vec![node(1, 0.0, 0.0, SupportKind::Anchor), node(2, 4.0, 0.0, SupportKind::Free), node(3, 4.0, 4.0, SupportKind::Anchor)],
             vec![first, second],
         )
+    }
+
+    /// Every piece of a split run keeps its entered wall, allowance and design condition; the
+    /// miter joints stay with the bend, at the end of the last piece.
+    #[test]
+    fn split_runs_keep_their_section_case_and_miter_data() {
+        let section = piping_ir::StressSection {
+            od_m: 0.1683,
+            wall_m: 0.0095,
+            corrosion_allowance_m: Some(0.003),
+            fluid_density_kg_m3: 850.0,
+            rigid_mass_kg: Some(90.0),
+            insulation_thickness_m: 0.0,
+            insulation_density_kg_m3: 0.0,
+            bend_arc: None,
+            bend_flanged_ends: 1,
+            bend_flexibility_factor: None,
+        };
+        let values = piping_ir::StressEdgeCase { temperature_c: 180.0, pressure_pa: 2.0e6, thermal_strain: None };
+        // 4 m legs: one rest beside the elbow. A 16 m first leg is also split into equal spans.
+        for length in [4.0, 16.0] {
+            let mut n = elbow_l();
+            for node in &mut n.nodes[1..] {
+                node.position[0] = length;
+            }
+            n.stress_data.sections.insert(1, section);
+            n.stress_data.cases.entry("T1".into()).or_default().edges.insert(1, values);
+            n.stress_data.miter_bends.insert(1, piping_ir::MiterBend { joints: 3 });
+            n.stress_data.sections.insert(2, section);
+            let (out, added) = place_supports_for_spans(&n);
+            assert!(added > 0);
+            assert_eq!(out.stress_data.sections.len(), out.edges.len());
+            for e in &out.edges {
+                let s = &out.stress_data.sections[&e.id];
+                assert_eq!((s.wall_m, s.corrosion_allowance_m), (0.0095, Some(0.003)), "edge {}", e.id);
+            }
+            let mass: f64 = out.stress_data.sections.values().filter_map(|s| s.rigid_mass_kg).sum();
+            assert!((mass - 180.0).abs() < 1e-9, "{mass}");
+            let bend = out
+                .edges
+                .iter()
+                .find(|e| matches!(e.kind, EdgeKind::Pipe { bend_radius_m: Some(_), .. }))
+                .unwrap()
+                .id;
+            assert_eq!(out.stress_data.miter_bends.keys().copied().collect::<Vec<_>>(), [bend]);
+            assert_eq!(out.stress_data.cases["T1"].edges[&bend], values);
+        }
     }
 
     #[test]
