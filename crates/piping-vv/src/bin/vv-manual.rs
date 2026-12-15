@@ -90,7 +90,7 @@ const SUITES: &[Suite] = &[
         package: "piping-stress",
         class: Class::Analytical,
         title: "Friction on a straight heated line",
-        referent: "Exact solution of a bar that grows over Coulomb friction supports: the compression steps by μN at each sliding rest up to EA·α·ΔT, where the line locks. The normal loads are those of the solution, checked against the weight of the line.",
+        referent: "Exact solution of a bar that grows over Coulomb friction supports: the compression steps by μN at each sliding rest up to EA·α·ΔT, where the line locks. The normal loads are those of a continuous beam, from the three-moment equation.",
     },
     Suite {
         id: "multi_condition",

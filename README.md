@@ -63,7 +63,7 @@ which is what makes it possible to pass pipe support loads to a Stabileo structu
 - **622** tests pass. **7** more are kept but ignored: 3 are known disagreements with a published
   reference (two of CAESAR II Tutorial A, one NRC problem), with the reason written in each test
   and their numbers printed in the V&V manual; 4 need local files.
-- **1508** benchmark comparisons in [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md), from 26 suites:
+- **1515** benchmark comparisons in [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md), from 26 suites:
   closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, the NRC piping benchmark
   problems, EPANET 2.2 and others. Each one lists its reference, computed value, error and
   tolerance. The manual is generated from the tests and is not a certification.

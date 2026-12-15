@@ -5,8 +5,8 @@
 //! a free end. Where that sum would exceed the fully restrained force EA·α·ΔT the pipe no longer
 //! moves: the next rest sticks and carries only what is left (the "virtual anchor" of long
 //! lines, Peng & Peng, Pipe Stress Engineering, ch. 10). Displacements follow from
-//! du/dx = α·ΔT − F/(EA). The normal loads N are those of the solution itself, checked against
-//! the weight of the line.
+//! du/dx = α·ΔT − F/(EA). The normal loads N are those of a continuous beam on rigid supports
+//! under its weight, from Clapeyron's three-moment equation.
 
 use piping_ir::{
     lookup_pipe, EdgeKind, Fluid, HydraulicNodeKind, MaterialGrade, MaterialSpec, OperatingCondition, PipingEdge,
@@ -89,6 +89,31 @@ fn section() -> (f64, f64) {
     (E_MPA * 1000.0 * d.area_metal_m2, weight)
 }
 
+/// Support loads (kN) of `spans` equal spans under `w` kN/m, the first end fixed and the last
+/// one free to rotate: M(i−1) + 4·M(i) + M(i+1) = −w·L²/2 at the inner supports, 2·M(0) + M(1) =
+/// −w·L²/4 at the fixed end and M = 0 at the last.
+fn support_loads(spans: usize, w: f64) -> Vec<f64> {
+    let wl2 = w * SPAN * SPAN;
+    // Forward elimination and back substitution of the tridiagonal system.
+    let (mut c, mut d) = (vec![0.5], vec![-wl2 / 8.0]);
+    for i in 1..spans {
+        let pivot = 4.0 - c[i - 1];
+        c.push(1.0 / pivot);
+        d.push((-wl2 / 2.0 - d[i - 1]) / pivot);
+    }
+    let mut m = vec![0.0; spans + 1];
+    for i in (0..spans).rev() {
+        m[i] = d[i] - c[i] * m[i + 1];
+    }
+    let mut loads = vec![0.0; spans + 1];
+    for i in 0..spans {
+        let shear = (m[i + 1] - m[i]) / SPAN;
+        loads[i] += w * SPAN / 2.0 + shear;
+        loads[i + 1] += w * SPAN / 2.0 - shear;
+    }
+    loads
+}
+
 /// Operating force of the support at node `id`, kN.
 fn reaction(res: &StressResult, id: usize) -> [f64; 3] {
     res.reactions.iter().find(|r| r.node_id == id).expect("support").ope_force_kn
@@ -120,8 +145,10 @@ fn every_rest_slides_away_from_the_anchor() {
     supports[0] = SupportKind::Anchor;
     let rise = 120.0;
     let res = solve(&line(&supports, rise));
-    let normal: Vec<f64> = (1..=9).map(|id| reaction(&res, id)[2]).collect();
-    check("weight on the supports [kN]", weight * 8.0 * SPAN, normal.iter().sum(), piping_vv::Tol::Rel(1e-6));
+    let normal = support_loads(8, weight);
+    for id in 1..=9 {
+        check(&format!("weight on node {id} [kN]"), normal[id - 1], reaction(&res, id)[2], piping_vv::Tol::Rel(0.001));
+    }
 
     let friction = |id: usize| MU * normal[id - 1];
     for id in 2..=9 {
@@ -155,8 +182,9 @@ fn the_middle_of_a_long_line_locks() {
     supports[middle - 1] = SupportKind::Anchor;
     let rise = 0.5;
     let res = solve(&line(&supports, rise));
-    let normal: Vec<f64> = (1..=n).map(|id| reaction(&res, id)[2]).collect();
-    check("weight on the supports, long line [kN]", weight * (n - 1) as f64 * SPAN, normal.iter().sum(), piping_vv::Tol::Rel(1e-6));
+    // Each half hangs from the anchor in the middle.
+    let mut normal = support_loads(middle - 1, weight);
+    normal.reverse();
 
     let locked = ea * ALPHA * rise;
     let mut left = locked;
