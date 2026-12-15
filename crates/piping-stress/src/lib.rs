@@ -163,6 +163,11 @@ impl StressOptions {
         }
     }
 
+    /// Whether S_A takes the S_h − S_L credit of eq. (1b).
+    pub(crate) fn allowable_credits_sustained(&self) -> bool {
+        self.allowable_range_equation == AllowableRangeEquation::Eq1b
+    }
+
     /// Sustained in-plane/out-of-plane moment index for a member end whose larger SIF is
     /// `i` (ASME B31.3-2022 §320.2); see [`Self::bend_sustained_index_is_sif`].
     pub(crate) fn sustained_index(&self, i: f64, is_bend: bool) -> f64 {
@@ -328,6 +333,11 @@ pub struct EdgeStressResult {
     /// smaller ranges raise it above the cycles of the greatest range S_E. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub se_equivalent_cycles: Option<u64>,
+    /// The S_L credited in `sa_mpa` by ASME B31.3 eq. (1b). It belongs to the point where S_E
+    /// governs, so it can differ from `sl_mpa`, the largest of the edge. `None` with eq. (1a),
+    /// which takes no credit, and in results saved before this field.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sa_sustained: Option<AllowableSustained>,
 }
 
 impl EdgeStressResult {
@@ -335,6 +345,21 @@ impl EdgeStressResult {
     pub fn wall_and_temperature_ok(&self) -> bool {
         self.pressure_thickness_ok && self.temperature_within_limits
     }
+}
+
+/// The sustained stress S_L in the allowable displacement stress range S_A of ASME B31.3
+/// eq. (1b): the largest at that point over every operating condition and support state
+/// (§302.3.5(d)).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct AllowableSustained {
+    pub sl_mpa: f64,
+    /// Operating condition whose sustained case gives it.
+    pub condition_id: String,
+    /// Support state of that case, when its supports change state (see
+    /// [`EdgeStressResult::sl_support_state`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub support_state: Option<SustainedSupportState>,
 }
 
 /// Support scenario of a sustained case (ASME B31.3 Appendix S, Example 2, Table S302.6.2).
@@ -381,6 +406,9 @@ pub struct RangeEdgeStress {
     /// Sustained state of the range (see [`EdgeStressResult::se_support_state`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub se_support_state: Option<SustainedSupportState>,
+    /// S_L in `sa_mpa` (see [`EdgeStressResult::sa_sustained`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sa_sustained: Option<AllowableSustained>,
 }
 
 /// The displacement stress ranges of every edge between two operating conditions.

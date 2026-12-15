@@ -22,6 +22,7 @@ import {
   type LoadCaseSet,
   type OccasionalKind,
   type OccasionalRecord,
+  allowableSustainedNote,
 } from "./load-cases.ts";
 import {
   buildReport, REPORTS, sifReview, stressVerdict, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId, type SupportSheets,
@@ -3767,7 +3768,8 @@ class PipingWorkbenchApp {
         const sustainedGoverns = el.sustainedRatio >= el.expansionRatio;
         const sl = `S_L = ${el.slMpa.toFixed(1)} MPa, S_h = ${el.shMpa.toFixed(1)} MPa: S_L / S_h = ${pct(el.sustainedRatio)} (B31.3 §302.3.5(c), S_L ≤ S_h)`;
         const se = `S_E = ${el.seMpa.toFixed(1)} MPa, S_A = ${el.saMpa.toFixed(1)} MPa: S_E / S_A = ${pct(el.expansionRatio)} (B31.3 §302.3.5(d), S_E ≤ S_A)`
-          + (el.seEquivalentCycles ? `; S_A at N = ${Math.round(el.seEquivalentCycles)} equivalent cycles` : "");
+          + (el.seEquivalentCycles ? `; S_A at N = ${Math.round(el.seEquivalentCycles)} equivalent cycles` : "")
+          + (el.saSustained ? `; ${allowableSustainedNote(el.saSustained)}, eq. (1b)` : "");
         const width = Math.min(100, el.governingRatio * 100);
         const note = review(el.edgeId);
         const failing = el.governingRatio > 1 || !el.pass;

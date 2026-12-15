@@ -509,6 +509,32 @@ fn allowable_range_takes_the_sustained_stress_of_every_support_condition() {
     // On the run next to the anchor the warm allowables lose about 20 MPa.
     assert!(in_cond(&warm, "W1", 1).1 - in_cond(&all, "W1", 1).1 > 15.0);
     assert!(in_range(&warm, "W1", "W2", 1) - in_range(&all, "W1", "W2", 1) > 15.0);
+    // The result names the S_L behind each S_A: the hot condition's, with the supports held
+    // where they are in operation, on the run next to the anchor.
+    let warm_edge = |r: &piping_stress::StressResult| {
+        let cs = r.condition_stresses.iter().find(|cs| cs.condition_id == "W1").unwrap();
+        cs.edges.iter().find(|x| x.edge_id == 1).unwrap().clone()
+    };
+    let (own, shared) = (warm_edge(&warm), warm_edge(&all));
+    let (own_sl, shared_sl) = (own.sa_sustained.unwrap(), shared.sa_sustained.unwrap());
+    assert_eq!(shared_sl.condition_id, "HOT");
+    assert_eq!(shared_sl.support_state, Some(piping_stress::SustainedSupportState::Operating));
+    assert_ne!(own_sl.condition_id, "HOT");
+    // Eq. (1b): S_A = f (1.25 (S_c + S_h) - S_L), here with the same S_c and S_h, and f of
+    // eq. (1c) at 7000 cycles.
+    let f = 20.0 * 7_000.0_f64.powf(-0.333);
+    let dsa = own.sa_mpa - shared.sa_mpa;
+    let dsl = shared_sl.sl_mpa - own_sl.sl_mpa;
+    assert!((dsa - f * dsl).abs() < 1e-6 * dsl, "S_A drops {dsa}, f S_L rises {}", f * dsl);
+    for cr in &all.condition_ranges {
+        let e = cr.edges.iter().find(|x| x.edge_id == 1).unwrap();
+        assert_eq!(e.sa_sustained.as_ref().unwrap().condition_id, "HOT");
+    }
+    // Eq. (1a) takes no credit.
+    let mut net = riser_line(SupportKind::Rest { friction: 0.0 });
+    net.conditions = vec![cond("W1", 40.0)];
+    let eq1a = StressOptions { allowable_range_equation: piping_stress::AllowableRangeEquation::Eq1a, ..contact() };
+    assert!(solve_stress(&net, &eq1a).unwrap().edges.iter().all(|e| e.sa_sustained.is_none()));
     // The certified ratio bound still covers the ratio with the lower allowables.
     for e in &all.edges {
         let ub = e.governing_ratio_upper_bound.expect("certified bound");

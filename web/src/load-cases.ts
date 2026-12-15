@@ -14,7 +14,9 @@
  *   OCC  SUS1 + WIN/U           S_L + S_occ ≤ k·S_h, reactions (occasional commands use condition 1)
  */
 import type {
+  AllowableSustained,
   ElementStressResult,
+  SustainedSupportState,
   HydrotestResult,
   NodalDisplacement,
   NodeDisplacementResult,
@@ -160,10 +162,22 @@ function expansion(edges: ElementStressResult[]): CaseEdgeStress[] {
     sifIn: e.sifInPlane,
     sifOut: e.sifOutPlane,
     note: joinNotes(
-      e.seSupportState === "operating" ? "range from held SUS" : e.seSupportState === "installed" ? "range from installed SUS" : undefined,
+      rangeNote(e.seSupportState),
       e.seEquivalentCycles !== undefined ? `f from N = ${e.seEquivalentCycles} (eq. 1d)` : undefined,
+      allowableSustainedNote(e.saSustained),
     ),
   }));
+}
+
+function rangeNote(state: SustainedSupportState | undefined): string | undefined {
+  return state === "operating" ? "range from held SUS" : state === "installed" ? "range from installed SUS" : undefined;
+}
+
+/** Which S_L the eq. (1b) allowable S_A takes. */
+export function allowableSustainedNote(s: AllowableSustained | undefined): string | undefined {
+  if (!s) return undefined;
+  const state = s.supportState === "operating" ? ", held supports" : s.supportState === "installed" ? ", installed supports" : "";
+  return `S_A with S_L = ${s.slMpa.toFixed(1)} MPa (${s.conditionId}${state})`;
 }
 
 function joinNotes(...notes: (string | undefined)[]): string | undefined {
@@ -356,7 +370,7 @@ export function buildLoadCases(
               ratio: e.seRatio,
               sifIn: env?.sifInPlane,
               sifOut: env?.sifOutPlane,
-              note: e.seSupportState === "operating" ? "range from held SUS" : e.seSupportState === "installed" ? "range from installed SUS" : undefined,
+              note: joinNotes(rangeNote(e.seSupportState), allowableSustainedNote(e.saSustained)),
             };
           }),
           stressNA: range ? undefined

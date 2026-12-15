@@ -29,7 +29,7 @@ use crate::compiler::{
     compile_network, CompiledEdgeMeta, CompiledElementMeta, CompiledModel, MiterMeta, RIGID_STIFFNESS_FACTOR,
 };
 use crate::{
-    BendPoint, ConditionDisplacements, ConditionRangeStresses, ConditionReactions,
+    AllowableSustained, BendPoint, ConditionDisplacements, ConditionRangeStresses, ConditionReactions,
     ConditionStresses, EdgeStressResult, NodalDisplacement, NodeDisplacementResult,
     ExpansionRange, RangeEdgeStress, StressCertificate, StressOptions,
     StressResult, SupportReactionResult, SustainedSupportState,
@@ -175,9 +175,9 @@ pub(crate) fn evaluate_solution(
 }
 
 /// Largest sustained stress S_L at each member end, keyed by (solver element id, start end):
-/// the S_L value and, when every contributing case has certified member forces, an upper
-/// bound on it.
-pub(crate) type SustainedFloor = HashMap<(usize, bool), (f64, Option<f64>)>;
+/// the S_L with the condition and support state that give it and, when every contributing
+/// case has certified member forces, an upper bound on it.
+pub(crate) type SustainedFloor = HashMap<(usize, bool), (AllowableSustained, Option<f64>)>;
 
 /// The largest sustained stress S_L at each member end over every operating condition, one map
 /// per solved case (with friction, frictionless). ASME B31.3 §302.3.5(d), in the definition of
@@ -212,11 +212,13 @@ impl SustainedFloors {
             }
             for (k, floor) in per_case.iter_mut().enumerate() {
                 let case = &sol.cases[k.min(sol.cases.len() - 1)];
-                for (key, (sl, ub)) in case_sustained_stress(net, opts, &sol.compiled, case)? {
+                for (key, (sl, ub)) in case_sustained_stress(net, opts, &sol.cond.id, &sol.compiled, case)? {
                     floor
                         .entry(key)
                         .and_modify(|(s, u)| {
-                            *s = s.max(sl);
+                            if sl.sl_mpa > s.sl_mpa {
+                                *s = sl.clone();
+                            }
                             *u = u.zip(ub).map(|(a, b)| a.max(b));
                         })
                         .or_insert((sl, ub));
@@ -251,12 +253,23 @@ fn end_forces(f: &ElementForces3D, start: bool) -> [f64; 4] {
     }
 }
 
+/// The larger S_L of the held operating and the installed support states (ASME B31.3
+/// §302.3.5(d)), and which of them it is when the case has both.
+fn governing_sustained(held: f64, installed: Option<f64>) -> (f64, Option<SustainedSupportState>) {
+    match installed {
+        Some(si) if si > held => (si, Some(SustainedSupportState::Installed)),
+        Some(_) => (held, Some(SustainedSupportState::Operating)),
+        None => (held, None),
+    }
+}
+
 /// S_L at each member end of one solved case, the larger of the held operating and the
 /// installed support states, computed as in `evaluate_compiled_results`, with its upper bound
 /// from the certified member forces when the case has them.
 fn case_sustained_stress(
     net: &PipingNetwork,
     opts: &StressOptions,
+    condition_id: &str,
     compiled: &CompiledModel,
     case: &SolvedCases,
 ) -> Result<SustainedFloor, String> {
@@ -296,7 +309,8 @@ fn case_sustained_stress(
             };
             let held = end_forces(fs, start);
             let installed = fi.map(|f| end_forces(f, start));
-            let sl = installed.map_or(sl_of(held), |x| sl_of(held).max(sl_of(x)));
+            let (sl_mpa, support_state) = governing_sustained(sl_of(held), installed.map(sl_of));
+            let sl = AllowableSustained { sl_mpa, condition_id: condition_id.to_owned(), support_state };
             let ub = match (bs, installed, bi) {
                 (Some(bs), None, _) => Some(ub_of(held, bs)),
                 (Some(bs), Some(x), Some(bi)) => Some(ub_of(held, bs).max(ub_of(x, bi))),
@@ -728,6 +742,7 @@ fn evaluate_compiled_results(
         let mut best_se = 0.0_f64;
         let mut best_se_state = best_sl_state;
         let mut best_sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, 0.0);
+        let mut best_sa_sustained: Option<AllowableSustained> = None;
         let mut best_se_ratio = 0.0_f64;
         let mut ratio_upper_bound = bounds.map(|_| 0.0_f64);
 
@@ -804,11 +819,7 @@ fn evaluate_compiled_results(
                 if let Some(si) = sl_inst {
                     best_sl_installed = Some(best_sl_installed.map_or(si, |b| b.max(si)));
                 }
-                let (sl, sl_state) = match sl_inst {
-                    Some(si) if si > sl_held => (si, Some(SustainedSupportState::Installed)),
-                    Some(_) => (sl_held, Some(SustainedSupportState::Operating)),
-                    None => (sl_held, None),
-                };
+                let (sl, sl_state) = governing_sustained(sl_held, sl_inst);
                 let sl_r = if sh > 0.0 { sl / sh } else { f64::INFINITY };
 
                 // Expansion stress range SE from (OPE - SUS) using nominal section & B31J SIFs.
@@ -831,7 +842,8 @@ fn evaluate_compiled_results(
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b), with S_L the
                 // largest sustained stress of any support condition (§302.3.5(d)).
                 let floor_end = floor_at(start);
-                let sl_sa = floor_end.map_or(sl, |(f, _)| sl.max(*f));
+                let floor_sl = floor_end.map(|(f, _)| f).filter(|f| f.sl_mpa > sl);
+                let sl_sa = floor_sl.map_or(sl, |f| f.sl_mpa);
                 let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa);
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
@@ -877,6 +889,13 @@ fn evaluate_compiled_results(
                     best_sa = sa;
                     best_se_ratio = se_r;
                     best_se_state = se_state;
+                    best_sa_sustained = opts.allowable_credits_sustained().then(|| {
+                        floor_sl.cloned().unwrap_or_else(|| AllowableSustained {
+                            sl_mpa: sl,
+                            condition_id: cond.id.clone(),
+                            support_state: sl_state,
+                        })
+                    });
                 }
             }
         }
@@ -909,6 +928,7 @@ fn evaluate_compiled_results(
             sl_installed_mpa: best_sl_installed,
             se_support_state: best_se_state,
             se_equivalent_cycles: None,
+            sa_sustained: best_sa_sustained,
         });
     }
     if sus_installed.is_some() {
@@ -1590,7 +1610,7 @@ fn weld_factor(
 }
 
 /// Displacement stress range of one edge between two operating conditions.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct OperatingRangeEdge {
     se_mpa: f64,
     sa_mpa: f64,
@@ -1598,6 +1618,8 @@ struct OperatingRangeEdge {
     ratio_upper_bound: Option<f64>,
     /// Sustained state of the governing range (see `EdgeStressResult::se_support_state`).
     se_support_state: Option<SustainedSupportState>,
+    /// S_L in `sa_mpa` (see `EdgeStressResult::sa_sustained`).
+    sa_sustained: Option<AllowableSustained>,
     /// Cycles N the range's f was taken from, and that f with its cap f_m (eq. (1c)), so the
     /// envelope can take f again from the equivalent cycles of eq. (1d).
     cycles: u64,
@@ -1683,6 +1705,7 @@ fn operating_range(
             se_ratio: 0.0,
             ratio_upper_bound: cases.first().and_then(|c| c.2).map(|_| 0.0),
             se_support_state: None,
+            sa_sustained: None,
             cycles,
             f_cycle,
             f_max,
@@ -1738,19 +1761,16 @@ fn operating_range(
                     let i_sus = opts.sustained_index(i_max, sif.is_bend);
                     let i_t_sus = (0.75 * sif.i_t).max(1.0);
                     let [sa_, oa, sb, ob] = [end(fsa, start), end(foa, start), end(fsb, start), end(fob, start)];
-                    let sl_inst = |sec: &EdgeSection, f: Option<&ElementForces3D>| {
-                        f.map_or(0.0, |f| {
-                            let x = end(f, start);
-                            sec.sustained(x[0], x[1], x[2], x[3], i_sus, i_t_sus)
-                        })
+                    let sl_of = |sec: &EdgeSection, held: [f64; 4], inst: Option<&ElementForces3D>| {
+                        let s = |x: [f64; 4]| sec.sustained(x[0], x[1], x[2], x[3], i_sus, i_t_sus);
+                        governing_sustained(s(held), inst.map(|f| s(end(f, start))))
                     };
-                    let sl = sec_a
-                        .sustained(sa_[0], sa_[1], sa_[2], sa_[3], i_sus, i_t_sus)
-                        .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus))
-                        .max(sl_inst(&sec_a, fia))
-                        .max(sl_inst(&sec_b, fib))
-                        // §302.3.5(d): the largest S_L of any support condition.
-                        .max(floor_at(start).map_or(0.0, |(f, _)| *f));
+                    let (sl_a, sl_b) = (sl_of(&sec_a, sa_, fia), sl_of(&sec_b, sb, fib));
+                    let ((sl_ab, sl_state), sl_cond) =
+                        if sl_b.0 > sl_a.0 { (sl_b, &b.cond.id) } else { (sl_a, &a.cond.id) };
+                    // §302.3.5(d): the largest S_L of any support condition.
+                    let floor_sl = floor_at(start).map(|(f, _)| f).filter(|f| f.sl_mpa > sl_ab);
+                    let sl = floor_sl.map_or(sl_ab, |f| f.sl_mpa);
                     // §319.2.2(b)(4): each side back to E_a with its own segment modulus.
                     let (ka, kb) = (meta_a.displacement_scale, meta_b.displacement_scale);
                     let range = |sa_: [f64; 4], sb: [f64; 4]| -> [f64; 4] {
@@ -1817,6 +1837,13 @@ fn operating_range(
                         best.sa_mpa = sa;
                         best.se_ratio = se_r;
                         best.se_support_state = se_state;
+                        best.sa_sustained = opts.allowable_credits_sustained().then(|| {
+                            floor_sl.cloned().unwrap_or_else(|| AllowableSustained {
+                                sl_mpa: sl_ab,
+                                condition_id: sl_cond.clone(),
+                                support_state: sl_state,
+                            })
+                        });
                     }
                 }
             }
@@ -1886,6 +1913,7 @@ pub(crate) fn envelope_conditions(
                     se_ratio: e.se_ratio,
                     ratio_upper_bound: e.governing_ratio_upper_bound,
                     se_support_state: e.se_support_state,
+                    sa_sustained: e.sa_sustained.clone(),
                     cycles: sol.cond.cycles,
                     f_cycle: cycle_factor_f(sol.cond.cycles, f_max),
                     f_max,
@@ -1972,7 +2000,7 @@ pub(crate) fn envelope_conditions(
         });
         let mut best: Option<(OperatingRangeEdge, Option<&str>, &str, Option<u64>)> = None;
         for (k, &(r, from, to)) in candidates.iter().enumerate() {
-            let mut r = *r;
+            let mut r = r.clone();
             let mut n_eq = None;
             if let Some((_, n, scale)) = equivalent.filter(|(g, ..)| *g == k) {
                 r.sa_mpa *= scale;
@@ -1990,6 +2018,7 @@ pub(crate) fn envelope_conditions(
             edge.sa_mpa = r.sa_mpa;
             edge.se_ratio = r.se_ratio;
             edge.se_support_state = r.se_support_state;
+            edge.sa_sustained = r.sa_sustained;
             edge.se_equivalent_cycles = n_eq;
             edge.se_range = Some(ExpansionRange {
                 from_condition: from.map(str::to_owned),
@@ -2052,6 +2081,7 @@ pub(crate) fn envelope_conditions(
                     sa_mpa: r.sa_mpa,
                     se_ratio: r.se_ratio,
                     se_support_state: r.se_support_state,
+                    sa_sustained: r.sa_sustained.clone(),
                 })
                 .collect();
             edges.sort_by_key(|e| e.edge_id);
@@ -2136,19 +2166,15 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                 (ea.sl_mpa, ea.sl_ratio, ea.sl_support_state)
             };
             // N stays with the S_A it produced (eq. (1c)).
-            let (se_mpa, sa_mpa, se_ratio, se_support_state, se_equivalent_cycles) =
-                if eb.se_ratio > ea.se_ratio {
-                    (eb.se_mpa, eb.sa_mpa, eb.se_ratio, eb.se_support_state, eb.se_equivalent_cycles)
-                } else {
-                    (ea.se_mpa, ea.sa_mpa, ea.se_ratio, ea.se_support_state, ea.se_equivalent_cycles)
-                };
+            let se = if eb.se_ratio > ea.se_ratio { *eb } else { ea };
+            let se_ratio = se.se_ratio;
             EdgeStressResult {
                 edge_id: ea.edge_id,
                 sl_mpa,
                 sh_mpa: ea.sh_mpa.min(eb.sh_mpa),
                 sl_ratio,
-                se_mpa,
-                sa_mpa,
+                se_mpa: se.se_mpa,
+                sa_mpa: se.sa_mpa,
                 se_ratio,
                 pressure_thickness_ok: ea.pressure_thickness_ok && eb.pressure_thickness_ok,
                 flexibility_factor_k: ea.flexibility_factor_k.max(eb.flexibility_factor_k),
@@ -2176,8 +2202,9 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     (Some(x), Some(y)) => Some(x.max(y)),
                     (x, y) => x.or(y),
                 },
-                se_support_state,
-                se_equivalent_cycles,
+                se_support_state: se.se_support_state,
+                se_equivalent_cycles: se.se_equivalent_cycles,
+                sa_sustained: se.sa_sustained.clone(),
             }
         } else {
             ea.clone()
