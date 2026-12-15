@@ -217,6 +217,8 @@ pub struct SurgeOptions {
     pub max_reach_steps: f64,
     /// Metal temperature for the pressure rating, °C. Default: hottest operating condition.
     pub temperature_c: Option<f64>,
+    /// Wall allowance `c` (m) for the pressure rating of runs whose model gives none (neither
+    /// a section value nor the line's `stressData.corrosionAllowanceM`).
     pub corrosion_allowance_m: f64,
     pub mill_tolerance: f64,
     /// Longitudinal weld joint factor `E` in eq. (3a) (1.0 for seamless).
@@ -1159,6 +1161,7 @@ fn analyze_surge_impl(
     structural: bool,
 ) -> Result<SurgeResult, String> {
     validate_options(opts)?;
+    net.stress_data.validate_corrosion_allowances()?;
     if steady.edges.iter().any(|edge| edge.fluid_state.is_some())
         || net.edges.iter().any(|edge| edge.hydraulic_data.pump_curve.is_some()
             || !edge.hydraulic_data.fittings.is_empty())
@@ -2271,9 +2274,10 @@ fn rated_pressure_pa(
     wall_m: f64,
     s_mpa: f64,
     y: f64,
+    allowance_m: f64,
     opts: &SurgeOptions,
 ) -> Option<f64> {
-    let t = wall_m * (1.0 - opts.mill_tolerance) - opts.corrosion_allowance_m;
+    let t = wall_m * (1.0 - opts.mill_tolerance) - allowance_m;
     if !(t > 0.0 && s_mpa > 0.0) {
         return None;
     }
@@ -2374,6 +2378,10 @@ fn compile(
                     dims.wall_m,
                     material.allowable_mpa_for_wall(temperature_c, dims.wall_m),
                     material.y_coeff(temperature_c),
+                    // The same wall allowance the stress check uses: the run's, else the line's.
+                    net.stress_data
+                        .corrosion_allowance_for(edge.id)
+                        .unwrap_or(opts.corrosion_allowance_m),
                     opts,
                 );
                 pipes.push(Pipe {
@@ -2420,7 +2428,13 @@ fn compile(
                     Some(ctrl) => {
                         // The steady state's open resistance: minor loss plus Cv/Kv at the
                         // throttle opening, as the GGA solve used.
-                        let open_r = ctrl.open_resistance(*minor_loss_k, a).filter(|r| *r > 0.0);
+                        // `None` is a shut valve; a lossless one takes the floor of a plain valve.
+                        let open_r = ctrl
+                            .open_resistance(*minor_loss_k, a)
+                            .map(|r| if r > 0.0 { r } else { k / (2.0 * GRAVITY * a * a) });
+                        if *open && ctrl.open_resistance(*minor_loss_k, a) == Some(0.0) {
+                            zero_k_valves.push(edge.id);
+                        }
                         let status = steady
                             .edges
                             .iter()
@@ -2439,6 +2453,12 @@ fn compile(
                                 held_valves.control.push(edge.id);
                                 match status {
                                     Some(ValveStatus::Closed) => (None, false, false),
+                                    // An FCV set to no flow holds the line shut.
+                                    Some(ValveStatus::Active)
+                                        if ctrl.valve_type == ValveType::Fcv && ctrl.setpoint_m3_s == Some(0.0) =>
+                                    {
+                                        (None, false, false)
+                                    }
                                     Some(ValveStatus::Active) => {
                                         // Held at the opening that throttles the steady flow:
                                         // ζ = ΔH/q² from the steady heads.
@@ -3127,9 +3147,9 @@ mod tests {
     #[test]
     fn straight_pipe_rating_requires_thin_wall_equation_to_apply() {
         let opts = SurgeOptions { mill_tolerance: 0.0, ..Default::default() };
-        assert!(rated_pressure_pa(0.6, 0.04, 100.0, 0.4, &opts).is_some());
-        assert!(rated_pressure_pa(0.6, 0.1, 100.0, 0.4, &opts).is_none());
-        assert!(rated_pressure_pa(0.6, 0.095, 100.0, 0.7, &opts).is_none());
+        assert!(rated_pressure_pa(0.6, 0.04, 100.0, 0.4, 0.0, &opts).is_some());
+        assert!(rated_pressure_pa(0.6, 0.1, 100.0, 0.4, 0.0, &opts).is_none());
+        assert!(rated_pressure_pa(0.6, 0.095, 100.0, 0.7, 0.0, &opts).is_none());
     }
 
     use std::collections::BTreeMap;
@@ -3604,6 +3624,86 @@ mod tests {
     }
 
     #[test]
+    fn a_lossless_throttle_valve_is_open_in_surge() {
+        // K = 0 and no Cv/Kv: the GGA solve lets it pass freely, so the transient must not
+        // start with it shut. Same record as a plain valve with K = 0.
+        let line = |mid: PipingEdge| {
+            network(
+                vec![
+                    node(1, 0.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 60.0 }),
+                    node(2, 300.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(3, 300.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(4, 600.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(5, 600.5, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 10.0 }),
+                ],
+                vec![pipe(1, 1, 2, 4.5e-5), mid, pipe(3, 3, 4, 4.5e-5), valve(4, 4, 5, 5.0)],
+            )
+        };
+        let run = |net: &PipingNetwork| {
+            let steady = solve_hydraulics(net, &HydraulicOptions::default()).unwrap();
+            analyze_surge(
+                net,
+                &steady,
+                &SurgeEvent::ValveClosure { edge_id: 4, closure_time_s: 0.5, exponent: 1.0, start_time_s: 0.0 },
+                &SurgeOptions { duration_s: Some(3.0), ..Default::default() },
+            )
+            .unwrap()
+        };
+        let throttle = run(&line(controlled(2, 2, 3, 0.0, piping_ir::ValveControl::default())));
+        let plain = run(&line(valve(2, 2, 3, 0.0)));
+        for (t, p) in throttle.nodes.iter().zip(&plain.nodes) {
+            assert!((t.max_head_m - p.max_head_m).abs() < 1e-6, "node {}: {} against {}", t.node_id, t.max_head_m, p.max_head_m);
+            assert!((t.min_head_m - p.min_head_m).abs() < 1e-6, "node {}: {} against {}", t.node_id, t.min_head_m, p.min_head_m);
+        }
+        assert!(throttle.assumptions.iter().any(|a| a.contains("Open valve(s) [2]")), "{:?}", throttle.assumptions);
+    }
+
+    #[test]
+    fn a_flow_control_valve_set_to_no_flow_is_shut_in_surge() {
+        // R1 - J2 - J3 - FCV(0) - J6 - R4, with a branch J2 - R5 whose valve closure starts the
+        // transient: the FCV acts as a shut valve.
+        let net = network(
+            vec![
+                node(1, 0.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 60.0 }),
+                node(2, 300.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(3, 600.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(6, 600.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(4, 900.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 2.0 }),
+                node(5, 300.5, 5.0, HydraulicNodeKind::Reservoir { total_head_m: 5.5 }),
+            ],
+            vec![
+                pipe(1, 1, 2, 4.5e-5),
+                pipe(2, 2, 3, 4.5e-5),
+                controlled(3, 3, 6, 1.0, piping_ir::ValveControl {
+                    valve_type: piping_ir::ValveType::Fcv,
+                    setpoint_m3_s: Some(0.0),
+                    ..Default::default()
+                }),
+                valve(4, 2, 5, 5.0),
+                pipe(5, 6, 4, 4.5e-5),
+            ],
+        );
+        let steady = solve_hydraulics(&net, &HydraulicOptions::default()).unwrap();
+        let event = SurgeEvent::ValveClosure { edge_id: 4, closure_time_s: 5.0, exponent: 1.0, start_time_s: 0.0 };
+        let opts = SurgeOptions { duration_s: Some(8.0), ..Default::default() };
+        let state = steady.edges[2].valve.as_ref().unwrap().status;
+        assert_eq!(state, ValveStatus::Active);
+        let fcv = analyze_surge(&net, &steady, &event, &opts).unwrap();
+
+        // The same line with a plain shut valve in its place.
+        let mut shut = net.clone();
+        shut.edges[2] = valve(3, 3, 6, 1.0);
+        if let EdgeKind::Valve { open, .. } = &mut shut.edges[2].kind {
+            *open = false;
+        }
+        let steady = solve_hydraulics(&shut, &HydraulicOptions::default()).unwrap();
+        let plain = analyze_surge(&shut, &steady, &event, &opts).unwrap();
+        for (f, p) in fcv.nodes.iter().zip(&plain.nodes) {
+            assert!((f.max_head_m - p.max_head_m).abs() < 1e-3, "node {}: {} against {}", f.node_id, f.max_head_m, p.max_head_m);
+        }
+    }
+
+    #[test]
     fn check_valve_traps_the_upsurge_downstream_of_it() {
         // Reservoir → 600 m → valve E2 → 600 m → closing valve E4 → reservoir. After E4 shuts,
         // the column between E2 and E4 rebounds toward the upstream reservoir. A plain valve
@@ -3754,6 +3854,22 @@ mod tests {
         let rel = (node2.max_head_m - rigid).abs() / (rigid - node2.initial_head_m);
         assert!(rel < 0.10, "MOC {} vs rigid column {} (rise error {:.1} %)", node2.max_head_m, rigid, rel * 100.0);
         assert!(node2.max_head_m < node2.initial_head_m + res.joukowsky.as_ref().unwrap().head_change_m);
+    }
+
+    #[test]
+    fn the_rating_uses_the_wall_allowance_of_the_model() {
+        // The stress check takes c from the run, else the line; the surge rating must too.
+        let event = SurgeEvent::ValveClosure { edge_id: 2, closure_time_s: 2.0, exponent: 1.0, start_time_s: 0.0 };
+        let mut net = reservoir_pipe_valve(200.0, 60.0, 0.0, 1.0, 4.5e-5);
+        let bare = run(&net, event.clone(), SurgeOptions::default()).pipes[0].rated_pressure_pa.unwrap();
+        net.stress_data.corrosion_allowance_m = Some(0.003);
+        let line = run(&net, event.clone(), SurgeOptions::default()).pipes[0].rated_pressure_pa.unwrap();
+        // DN150 Sch 40: 7.11 mm × 0.875 = 6.22 mm, less 3 mm leaves about half the wall.
+        assert!(line < 0.6 * bare, "rating {line} with c = 3 mm vs {bare} without");
+        net.stress_data.corrosion_allowance_m = Some(-0.001);
+        let steady = solve_hydraulics(&net, &HydraulicOptions::default()).expect("steady");
+        let err = analyze_surge(&net, &steady, &event, &SurgeOptions::default()).unwrap_err();
+        assert!(err.contains("corrosion allowance"), "{err}");
     }
 
     #[test]

@@ -22,9 +22,11 @@ use crate::b31j::{
     cycle_factor_f, max_stress_range_factor,
 };
 use crate::external_pressure::{self, ExternalPressureCheck, ExternalPressureInput};
-use crate::flanges::{pressure_design, PressureDesign, PressureDesignInput};
+use crate::flanges::{
+    miter_pressure_design, pressure_design, MiterPressureDesign, MiterPressureInput, PressureDesign, PressureDesignInput,
+};
 use crate::compiler::{
-    compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
+    compile_network, CompiledEdgeMeta, CompiledElementMeta, CompiledModel, MiterMeta, RIGID_STIFFNESS_FACTOR,
 };
 use crate::{
     BendPoint, ConditionDisplacements, ConditionRangeStresses, ConditionReactions,
@@ -50,6 +52,11 @@ pub(crate) struct SolvedCases {
     /// SUS with the installed support state, when a support changes state between the
     /// installed and the operating case (`sus` then holds the operating state).
     pub sus_installed: Option<AnalysisResults3D>,
+    /// Whether the contact iteration converged, the certificate and the warnings of the solve,
+    /// kept so the check can be evaluated again (`evaluate_solution`).
+    pub converged: bool,
+    pub certificate: StressCertificate,
+    pub warnings: Vec<String>,
 }
 
 /// What a condition's check was computed from, kept so that displacement stress ranges between
@@ -67,6 +74,18 @@ pub(crate) fn solve_condition(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<(StressResult, ConditionSolution), String> {
+    let sol = solve_solution(net, cond, opts)?;
+    let res = evaluate_solution(net, opts, &sol, None)?;
+    Ok((res, sol))
+}
+
+/// Solves one operating condition: the sustained and operating cases, twice under the
+/// friction envelope (with friction, frictionless). `evaluate_solution` checks it.
+pub(crate) fn solve_solution(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+) -> Result<ConditionSolution, String> {
     let compiled = compile_network(net, cond, opts)?;
 
     let has_friction = compiled.use_nonlinear_contact
@@ -75,31 +94,31 @@ pub(crate) fn solve_condition(
             .iter()
             .any(|g| g.friction_coefficient.is_some_and(|mu| mu > 0.0));
 
-    if opts.friction_envelope && has_friction {
-        let mut fric_warnings = compiled.warnings.clone();
-        let (sus_f, ope_f, conv_f, cert_f, bounds_f, inst_f) = solve_nonlinear_cases(
-            &compiled.sus_input,
-            &compiled.ope_input,
-            &compiled.gap_elements,
-            &mut fric_warnings,
-            opts.certify_linear,
-        )?;
-        let bounds_f =
-            bounds_f.map(|b| widen_for_recovery(&b, &compiled, &sus_f, &ope_f, inst_f.as_ref()));
-        let res_fric = evaluate_compiled_results(
-            net,
-            cond,
-            opts,
-            &compiled,
-            &sus_f,
-            &ope_f,
-            inst_f.as_ref(),
-            conv_f,
-            cert_f,
-            fric_warnings,
-            bounds_f.as_ref(),
-        )?;
+    let solve = |gaps: &[GapElement], mut warnings: Vec<String>| -> Result<SolvedCases, String> {
+        let (sus, ope, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact {
+            solve_nonlinear_cases(
+                &compiled.sus_input,
+                &compiled.ope_input,
+                gaps,
+                &mut warnings,
+                opts.certify_linear,
+            )?
+        } else {
+            solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
+        };
+        let (mut sus, mut ope, mut sus_installed) = (sus, ope, sus_installed);
+        for r in [Some(&mut sus), Some(&mut ope), sus_installed.as_mut()].into_iter().flatten() {
+            transport_rigid_lengths(&compiled, r);
+        }
+        let bounds = bounds.map(|b| {
+            let mut w = widen_for_recovery(&b, &compiled, &sus, &ope, sus_installed.as_ref());
+            rigid_length_bounds(&compiled, &mut w);
+            w
+        });
+        Ok(SolvedCases { sus, ope, bounds, sus_installed, converged, certificate, warnings })
+    };
 
+    let cases = if opts.friction_envelope && has_friction {
         let zero_gaps: Vec<GapElement> = compiled
             .gap_elements
             .iter()
@@ -111,69 +130,182 @@ pub(crate) fn solve_condition(
                 ..g.clone()
             })
             .collect();
-        let mut zero_warnings = Vec::new();
-        let (sus_z, ope_z, conv_z, cert_z, bounds_z, inst_z) = solve_nonlinear_cases(
-            &compiled.sus_input,
-            &compiled.ope_input,
-            &zero_gaps,
-            &mut zero_warnings,
-            opts.certify_linear,
-        )?;
-        let bounds_z =
-            bounds_z.map(|b| widen_for_recovery(&b, &compiled, &sus_z, &ope_z, inst_z.as_ref()));
-        let res_zero = evaluate_compiled_results(
-            net,
-            cond,
-            opts,
-            &compiled,
-            &sus_z,
-            &ope_z,
-            inst_z.as_ref(),
-            conv_z,
-            cert_z,
-            zero_warnings,
-            bounds_z.as_ref(),
-        )?;
+        vec![
+            solve(&compiled.gap_elements, compiled.warnings.clone())?,
+            solve(&zero_gaps, Vec::new())?,
+        ]
+    } else {
+        vec![solve(&compiled.gap_elements, compiled.warnings.clone())?]
+    };
+    Ok(ConditionSolution { cond: cond.clone(), compiled, cases })
+}
 
-        let res = envelope_stress_results(res_fric, res_zero);
-        let cases = vec![
-            SolvedCases { sus: sus_f, ope: ope_f, bounds: bounds_f, sus_installed: inst_f },
-            SolvedCases { sus: sus_z, ope: ope_z, bounds: bounds_z, sus_installed: inst_z },
-        ];
-        return Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }));
+/// Checks a solved condition: each solved case, enveloped under the friction envelope.
+/// `floors`, when given, raises the S_L of the eq. (1b) allowable S_A at each member end to the
+/// largest sustained stress of every operating condition (`SustainedFloors`).
+pub(crate) fn evaluate_solution(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    sol: &ConditionSolution,
+    floors: Option<&SustainedFloors>,
+) -> Result<StressResult, String> {
+    let floors = floors.filter(|f| f.applies_to(&sol.compiled));
+    let mut out: Option<StressResult> = None;
+    for (k, case) in sol.cases.iter().enumerate() {
+        let res = evaluate_compiled_results(
+            net,
+            &sol.cond,
+            opts,
+            &sol.compiled,
+            &case.sus,
+            &case.ope,
+            case.sus_installed.as_ref(),
+            case.converged,
+            case.certificate.clone(),
+            case.warnings.clone(),
+            case.bounds.as_ref(),
+            floors.map(|f| f.case(k)),
+        )?;
+        out = Some(match out {
+            Some(prev) => envelope_stress_results(prev, res),
+            None => res,
+        });
+    }
+    out.ok_or_else(|| format!("Condition '{}' has no solved case", sol.cond.id))
+}
+
+/// Largest sustained stress S_L at each member end, keyed by (solver element id, start end):
+/// the S_L value and, when every contributing case has certified member forces, an upper
+/// bound on it.
+pub(crate) type SustainedFloor = HashMap<(usize, bool), (f64, Option<f64>)>;
+
+/// The largest sustained stress S_L at each member end over every operating condition, one map
+/// per solved case (with friction, frictionless). ASME B31.3 §302.3.5(d), in the definition of
+/// S_L for eq. (1b): "in systems where supports may be active in some conditions and inactive
+/// in others, the maximum value of sustained stress, considering all support conditions, shall
+/// be used". A support that lifts off in one condition raises S_L there, and so lowers S_A of
+/// every range, not only of that condition's.
+pub(crate) struct SustainedFloors {
+    members: Vec<(usize, EdgeId)>,
+    per_case: Vec<SustainedFloor>,
+}
+
+impl SustainedFloors {
+    /// Collects the sustained stresses of every run whose compiled model has the same members
+    /// as the first; a run with other members keeps its own S_L and gets a warning.
+    pub(crate) fn collect(
+        net: &PipingNetwork,
+        opts: &StressOptions,
+        sols: &[ConditionSolution],
+        warnings: &mut Vec<String>,
+    ) -> Result<Self, String> {
+        let members = sols.first().map(|s| member_list(&s.compiled)).unwrap_or_default();
+        let n_cases = sols.iter().map(|s| s.cases.len()).max().unwrap_or(0);
+        let mut per_case: Vec<SustainedFloor> = vec![HashMap::new(); n_cases];
+        for sol in sols {
+            if member_list(&sol.compiled) != members {
+                warnings.push(format!(
+                    "Condition '{}' compiles to a different structural model; its sustained stress is not included in the eq. (1b) allowable S_A of the other conditions, nor theirs in its own (ASME B31.3 §302.3.5(d)).",
+                    sol.cond.id
+                ));
+                continue;
+            }
+            for (k, floor) in per_case.iter_mut().enumerate() {
+                let case = &sol.cases[k.min(sol.cases.len() - 1)];
+                for (key, (sl, ub)) in case_sustained_stress(net, opts, &sol.compiled, case)? {
+                    floor
+                        .entry(key)
+                        .and_modify(|(s, u)| {
+                            *s = s.max(sl);
+                            *u = u.zip(ub).map(|(a, b)| a.max(b));
+                        })
+                        .or_insert((sl, ub));
+                }
+            }
+        }
+        Ok(Self { members, per_case })
     }
 
-    let mut warnings = compiled.warnings.clone();
-    let (sus_results, ope_results, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact {
-        solve_nonlinear_cases(
-            &compiled.sus_input,
-            &compiled.ope_input,
-            &compiled.gap_elements,
-            &mut warnings,
-            opts.certify_linear,
-        )?
-    } else {
-        solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
-    };
-    let bounds = bounds.map(|b| {
-        widen_for_recovery(&b, &compiled, &sus_results, &ope_results, sus_installed.as_ref())
-    });
+    fn applies_to(&self, compiled: &CompiledModel) -> bool {
+        !self.per_case.is_empty() && member_list(compiled) == self.members
+    }
 
-    let res = evaluate_compiled_results(
-        net,
-        cond,
-        opts,
-        &compiled,
-        &sus_results,
-        &ope_results,
-        sus_installed.as_ref(),
-        converged,
-        certificate,
-        warnings,
-        bounds.as_ref(),
-    )?;
-    let cases = vec![SolvedCases { sus: sus_results, ope: ope_results, bounds, sus_installed }];
-    Ok((res, ConditionSolution { cond: cond.clone(), compiled, cases }))
+    /// The floor of case `k`; a condition solved once (no friction envelope) takes the last.
+    fn case(&self, k: usize) -> &SustainedFloor {
+        &self.per_case[k.min(self.per_case.len() - 1)]
+    }
+}
+
+/// The members of a compiled model, (solver element id, edge), sorted.
+pub(crate) fn member_list(c: &CompiledModel) -> Vec<(usize, EdgeId)> {
+    let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
+    m.sort_unstable();
+    m
+}
+
+fn end_forces(f: &ElementForces3D, start: bool) -> [f64; 4] {
+    if start {
+        [f.n_start, f.mx_start, f.my_start, f.mz_start]
+    } else {
+        [f.n_end, f.mx_end, f.my_end, f.mz_end]
+    }
+}
+
+/// S_L at each member end of one solved case, the larger of the held operating and the
+/// installed support states, computed as in `evaluate_compiled_results`, with its upper bound
+/// from the certified member forces when the case has them.
+fn case_sustained_stress(
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    compiled: &CompiledModel,
+    case: &SolvedCases,
+) -> Result<SustainedFloor, String> {
+    let mut sections = HashMap::with_capacity(compiled.edges.len());
+    for e in &compiled.edges {
+        let rigid = net
+            .stress_data
+            .sections
+            .get(&e.edge_id)
+            .is_some_and(|section| section.rigid_mass_kg.is_some());
+        if !rigid {
+            sections.insert(e.edge_id, edge_section(net, opts, e)?);
+        }
+    }
+    let by_id = |r: &AnalysisResults3D| -> HashMap<usize, ElementForces3D> {
+        r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
+    };
+    let sus = by_id(&case.sus);
+    let inst = case.sus_installed.as_ref().map(by_id);
+    let mut out = HashMap::with_capacity(2 * compiled.elements.len());
+    for em in &compiled.elements {
+        let id = em.solver_element_id;
+        let (Some(sec), Some(fs)) = (sections.get(&em.edge_id), sus.get(&id)) else {
+            continue;
+        };
+        let fi = inst.as_ref().and_then(|m| m.get(&id));
+        let bs = case.bounds.as_ref().and_then(|b| b.sus.get(&id));
+        let bi = case.bounds.as_ref().and_then(|b| b.sus_installed.get(&id));
+        for start in [true, false] {
+            let sif = ExpansionSifs::at_end(em, start);
+            let i_sus = opts.sustained_index(sif.i_in.max(sif.i_out), sif.is_bend);
+            let i_t_sus = (0.75 * sif.i_t).max(1.0);
+            let sl_of = |x: [f64; 4]| sec.sustained(x[0], x[1], x[2], x[3], i_sus, i_t_sus);
+            let w = |v: f64, b: f64| v.abs() + b;
+            let ub_of = |x: [f64; 4], b: &ForceBound3D| {
+                sec.sustained(w(x[0], b.n), w(x[1], b.t), w(x[2], b.my), w(x[3], b.mz), i_sus, i_t_sus)
+            };
+            let held = end_forces(fs, start);
+            let installed = fi.map(|f| end_forces(f, start));
+            let sl = installed.map_or(sl_of(held), |x| sl_of(held).max(sl_of(x)));
+            let ub = match (bs, installed, bi) {
+                (Some(bs), None, _) => Some(ub_of(held, bs)),
+                (Some(bs), Some(x), Some(bi)) => Some(ub_of(held, bs).max(ub_of(x, bi))),
+                _ => None,
+            };
+            out.insert((id, start), (sl, ub.map(|u| u * (1.0 + FORMULA_ROUNDING))));
+        }
+    }
+    Ok(out)
 }
 
 /// Section properties of one edge for the ASME B31.3 stress formulas: nominal for the
@@ -193,6 +325,32 @@ fn thinner_margin(a: Option<PressureDesign>, b: Option<PressureDesign>) -> Optio
     match (a, b) {
         (Some(x), Some(y)) => Some(if y.available_m - y.tm_m < x.available_m - x.tm_m { y } else { x }),
         (x, y) => x.or(y),
+    }
+}
+
+fn lower_miter_margin(a: Option<MiterPressureDesign>, b: Option<MiterPressureDesign>) -> Option<MiterPressureDesign> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(if y.margin() < x.margin() { y } else { x }),
+        (x, y) => x.or(y),
+    }
+}
+
+/// Limits of ASME B31.3 §306.3 on the change in direction α = 2θ at one miter joint, which
+/// depend on the fluid service the model does not record: over 45° the bend is for Category D
+/// Fluid Service only (§306.3.2), over 22.5° it may not be used under severe cyclic
+/// conditions (§306.3.3).
+fn miter_checks(edge_meta: &CompiledEdgeMeta, m: MiterMeta, warnings: &mut Vec<String>) {
+    let alpha = 2.0 * m.cut_angle_rad.to_degrees();
+    if alpha > 45.0 {
+        warnings.push(format!(
+            "Edge {}: miter joints turn the pipe by α = {alpha:.1}° each, over 45°: ASME B31.3 §306.3.2 limits such a miter bend to Category D Fluid Service.",
+            edge_meta.edge_id
+        ));
+    } else if alpha > 22.5 {
+        warnings.push(format!(
+            "Edge {}: miter joints turn the pipe by α = {alpha:.1}° each, over 22.5°: ASME B31.3 §306.3.3 does not allow such a miter bend under severe cyclic conditions.",
+            edge_meta.edge_id
+        ));
     }
 }
 
@@ -227,7 +385,7 @@ fn external_pressure_check(
     let wall = edge_meta.dims.wall_m;
     external_pressure::check(&ExternalPressureInput {
         od_m: edge_meta.dims.od_m,
-        t_m: wall * (1.0 - opts.mill_tolerance) - opts.corrosion_allowance_m,
+        t_m: wall * (1.0 - opts.mill_tolerance) - edge_meta.corrosion_allowance_m,
         length_m: 50.0 * edge_meta.dims.od_m,
         external_kpa: -edge_meta.pressure_pa / 1000.0,
         chart,
@@ -356,11 +514,11 @@ pub(crate) fn edge_section(
     } else {
         1.0
     };
-    let t_corr = t_nom - opts.corrosion_allowance_m.max(0.0);
+    let t_corr = t_nom - edge_meta.corrosion_allowance_m;
     if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
         return Err(format!(
             "Edge {}: corrosion allowance ({:.4} m) exceeds usable wall thickness ({:.4} m)",
-            edge_meta.edge_id, opts.corrosion_allowance_m, t_nom
+            edge_meta.edge_id, edge_meta.corrosion_allowance_m, t_nom
         ));
     }
     let id_corr = od - 2.0 * t_corr;
@@ -389,6 +547,8 @@ fn evaluate_compiled_results(
     mut warnings: Vec<String>,
     // Already widened for force recovery (`widen_for_recovery`).
     bounds: Option<&ForceBounds>,
+    // S_L of every operating condition at each member end, for the eq. (1b) S_A.
+    floor: Option<&SustainedFloor>,
 ) -> Result<StressResult, String> {
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
@@ -476,20 +636,23 @@ fn evaluate_compiled_results(
         };
 
         let sec = edge_section(net, opts, edge_meta)?;
+        let w_weld = weld_factor(mat, edge_meta.temperature_c, opts, &edge_meta.material_key, &mut warnings);
+        // A miter bend is straight pipe between its joints: §304.1.2 for the pipe, §304.2.3
+        // for the bend; eq. (3c) of §304.2.1 is for curved pipe only.
         let design = pressure_design(&PressureDesignInput {
             od_m: edge_meta.dims.od_m,
             wall_m: edge_meta.dims.wall_m,
-            bend_radius_m: edge_meta.bend_radius_m,
+            bend_radius_m: edge_meta.bend_radius_m.filter(|_| edge_meta.miter.is_none()),
             pressure_kpa: edge_meta.pressure_pa / 1000.0,
             s_mpa: sh,
             e_quality: opts.quality_factor_e,
-            w_weld: weld_factor(mat, edge_meta.temperature_c, opts, &edge_meta.material_key, &mut warnings),
+            w_weld,
             y_coeff: match (opts.y_coeff, mat.grade) {
                 (-1.0, MaterialGrade::Custom) => 0.4,
                 (-1.0, _) => mat.y_coeff(edge_meta.temperature_c),
                 (y, _) => y,
             },
-            allowance_m: opts.corrosion_allowance_m,
+            allowance_m: edge_meta.corrosion_allowance_m,
             mill_tolerance: opts.mill_tolerance,
         });
         let external_pressure = if edge_meta.pressure_pa < 0.0 {
@@ -506,6 +669,25 @@ fn evaluate_compiled_results(
         } else {
             None
         };
+        let miter_pressure = edge_meta.miter.and_then(|m| {
+            miter_checks(edge_meta, m, &mut warnings);
+            if edge_meta.pressure_pa < 0.0 {
+                return None;
+            }
+            miter_pressure_design(&MiterPressureInput {
+                od_m: edge_meta.dims.od_m,
+                wall_m: edge_meta.dims.wall_m,
+                joints: m.joints,
+                cut_angle_rad: m.cut_angle_rad,
+                effective_radius_m: m.effective_radius_m,
+                pressure_kpa: edge_meta.pressure_pa / 1000.0,
+                s_mpa: sh,
+                e_quality: opts.quality_factor_e,
+                w_weld,
+                allowance_m: edge_meta.corrosion_allowance_m,
+                mill_tolerance: opts.mill_tolerance,
+            })
+        });
         let pressure_pass = if edge_meta.pressure_pa < 0.0 {
             external_pressure.map(|x| x.pass)
         } else {
@@ -516,7 +698,26 @@ fn evaluate_compiled_results(
                     edge_meta.edge_id
                 ));
             }
-            pass
+            match (edge_meta.miter, miter_pressure) {
+                (Some(m), None) if m.cut_angle_rad.to_degrees() * 2.0 > 3.0 => {
+                    warnings.push(format!(
+                        "Edge {}: miter bend outside the pressure design equations of §304.2.3; its pressure design is not verified.",
+                        edge_meta.edge_id
+                    ));
+                    None
+                }
+                (_, Some(mp)) => match mp.pass {
+                    None => {
+                        warnings.push(format!(
+                            "Edge {}: miter bend of {} joints with θ = {:.1}° above 22.5°: eqs. (4a) and (4b) of §304.2.3 do not apply, so its pressure design is not verified.",
+                            edge_meta.edge_id, mp.joints, mp.cut_angle_deg
+                        ));
+                        None
+                    }
+                    Some(ok) => pass.map(|p| p && ok),
+                },
+                _ => pass,
+            }
         };
         let pressure_thickness_ok = pressure_pass == Some(true);
 
@@ -585,8 +786,13 @@ fn evaluate_compiled_results(
                 // A member without a bound leaves the edge without a certified ratio.
                 ratio_upper_bound = None;
             }
+            let floor_at = |start: bool| floor.and_then(|f| f.get(&(em.solver_element_id, start)));
+            if [true, false].into_iter().any(|start| floor_at(start).is_some_and(|(_, ub)| ub.is_none())) {
+                // So does a condition whose S_L enters S_A without a bound.
+                ratio_upper_bound = None;
+            }
 
-            for ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif, inst) in ends {
+            for (start, ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), sif, inst)) in [true, false].into_iter().zip(ends) {
                 let i_max = sif.i_in.max(sif.i_out);
                 let i_sus = opts.sustained_index(i_max, sif.is_bend);
                 let i_t_sus = (0.75 * sif.i_t).max(1.0);
@@ -622,8 +828,11 @@ fn evaluate_compiled_results(
                 // §319.2.2(b)(4): forces solved at E_m, stresses back to E_a (1 otherwise).
                 let se = se * edge_meta.displacement_scale;
 
-                // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
-                let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
+                // Liberal allowable stress range SA per ASME B31.3 eq. (1b), with S_L the
+                // largest sustained stress of any support condition (§302.3.5(d)).
+                let floor_end = floor_at(start);
+                let sl_sa = floor_end.map_or(sl, |(f, _)| sl.max(*f));
+                let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa);
                 let se_r = if sa > 0.0 { se / sa } else { f64::INFINITY };
 
                 // Bound the stresses using the member force errors. SA shrinks as SL grows.
@@ -650,7 +859,8 @@ fn evaluate_compiled_results(
                     let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub)
                         * edge_meta.displacement_scale
                         * (1.0 + FORMULA_ROUNDING);
-                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
+                    let sl_sa_ub = floor_end.and_then(|(_, u)| *u).map_or(sl_ub, |u| sl_ub.max(u));
+                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
                     let se_r_ub = if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY };
@@ -689,6 +899,7 @@ fn evaluate_compiled_results(
             sif_out_plane: edge_meta.sif_out_plane,
             sif_source: edge_meta.sif_source,
             pressure_design: design.filter(|d| d.pass.is_some()),
+            miter_pressure,
             external_pressure,
             governing_ratio,
             temperature_within_limits,
@@ -711,8 +922,17 @@ fn evaluate_compiled_results(
             .filter(|e| e.se_support_state == Some(SustainedSupportState::Operating))
             .map(|e| e.edge_id)
             .collect();
+        let list = |ids: &[EdgeId]| {
+            if ids.is_empty() {
+                "none".to_string()
+            } else {
+                ids.iter().map(|id| format!("E{id}")).collect::<Vec<_>>().join(", ")
+            }
+        };
         warnings.push(format!(
-            "Supports change state between installation and operation: S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on edge(s) {installed_governs:?}. S_E is the larger of the ranges from the installed and from the held sustained state; the held state governs S_E on edge(s) {held_range_governs:?}. Sustained reactions are those of the installed state (as CAESAR II's sustained case); the held ones, where they differ, are in `susHeldForceKn`."
+            "Supports change state between installation and operation. S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on {}. S_E is the larger of the ranges from the installed and from the held sustained state; the held state governs S_E on {}. Sustained reactions are those of the installed state, as in CAESAR II's sustained case; the held-state reactions are reported separately where they differ.",
+            list(&installed_governs),
+            list(&held_range_governs)
         ));
     }
     if bounds.is_some() {
@@ -795,11 +1015,35 @@ fn evaluate_compiled_results(
 
     // Automatic API 610 Table 5 / Annex F pump nozzle checks. When a support changes state
     // the operating nozzle loads, whose thermal part is scaled like the reactions, are taken
-    // from both sustained states and each pump keeps the worse (`ApiBase`).
+    // from both sustained states and each pump keeps the worse (`ApiBase`). API 610 §6.5 asks
+    // for satisfactory performance under the Table 5 loads "in the worst-case combination for
+    // the pump in question", and the pump also stands cold under the sustained loads alone:
+    // those are checked too, from each sustained state.
+    let sustained_only = |held: bool| -> Vec<SupportReactionResult> {
+        reactions
+            .iter()
+            .map(|r| {
+                let (f, m) = if held {
+                    (
+                        r.sus_held_force_kn.unwrap_or(r.sus_force_kn),
+                        r.sus_held_moment_knm.unwrap_or(r.sus_moment_knm),
+                    )
+                } else {
+                    (r.sus_force_kn, r.sus_moment_knm)
+                };
+                SupportReactionResult { ope_force_kn: f, ope_moment_knm: m, ..r.clone() }
+            })
+            .collect()
+    };
+    let (held_sus_reactions, inst_sus_reactions) = (sustained_only(true), sustained_only(false));
     let mut pump_checks = if opts.auto_check_api610 {
-        let mut bases = vec![ApiBase { sus_ef: &sus_ef, reactions: &reactions }];
+        let mut bases = vec![
+            ApiBase { sus_ef: &sus_ef, reactions: &reactions, hot: true },
+            ApiBase { sus_ef: &sus_ef, reactions: &held_sus_reactions, hot: false },
+        ];
         if let Some(inst_ef) = inst_ef.as_ref() {
-            bases.push(ApiBase { sus_ef: inst_ef, reactions: &alt_reactions });
+            bases.push(ApiBase { sus_ef: inst_ef, reactions: &alt_reactions, hot: true });
+            bases.push(ApiBase { sus_ef: inst_ef, reactions: &inst_sus_reactions, hot: false });
         }
         evaluate_pump_api610_checks(
             net,
@@ -825,7 +1069,7 @@ fn evaluate_compiled_results(
 
     let pipeline = match &opts.pipeline_code {
         Some(p) => Some(crate::pipeline_codes::evaluate_pipeline_code(
-            net, cond, opts, p, compiled, &elems_by_edge, &sus_ef, &ope_ef,
+            net, cond, p, compiled, &elems_by_edge, &sus_ef, &ope_ef, inst_ef.as_ref(),
         )?),
         None => None,
     };
@@ -838,8 +1082,19 @@ fn evaluate_compiled_results(
         && max_ratio <= 1.0
         && edge_results
             .iter()
-            .all(|e| e.pressure_thickness_ok && e.temperature_within_limits)
+            .all(EdgeStressResult::wall_and_temperature_ok)
         && pumps_ok;
+
+    let mut solver_diagnostics = Vec::new();
+    for (label, res) in [("SUS", Some(sus_results)), ("OPE", Some(ope_results)), ("SUS installed", sus_installed)] {
+        if let Some(res) = res {
+            crate::merge_solver_diagnostics(
+                &mut solver_diagnostics,
+                &format!("{} {label}", cond.id),
+                &res.structured_diagnostics,
+            );
+        }
+    }
 
     Ok(StressResult {
         converged,
@@ -853,8 +1108,10 @@ fn evaluate_compiled_results(
         used_nonlinear_contact: compiled.use_nonlinear_contact,
         certificate,
         warnings,
+        solver_diagnostics,
         pump_checks,
         detected_tees: compiled.detected_tees,
+        unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
         friction_enveloped: false,
         pipeline,
         governing_condition_id: None,
@@ -876,54 +1133,51 @@ fn nodal_displacements(
     ope: &AnalysisResults3D,
     sus_installed: Option<&AnalysisResults3D>,
 ) -> Vec<NodeDisplacementResult> {
-    let index = |r: &AnalysisResults3D| -> HashMap<usize, NodalDisplacement> {
-        r.displacements
-            .iter()
-            .map(|d| {
-                (
-                    d.node_id,
-                    NodalDisplacement {
-                        translation_m: [d.ux, d.uy, d.uz],
-                        rotation_rad: [d.rx, d.ry, d.rz],
-                    },
-                )
-            })
-            .collect()
-    };
+    let index = displacement_index;
     let (sus_held, ope) = (index(sus), index(ope));
     let installed = sus_installed.map(index);
-    let [ox, oy] = compiled.plan_offset;
-
-    let point = |solver_id: usize, node_id: NodeId, bend_point, position_m| {
-        let o = *ope.get(&solver_id)?;
-        let held = *sus_held.get(&solver_id)?;
-        let sus = match &installed {
-            Some(m) => *m.get(&solver_id)?,
-            None => held,
-        };
-        let held = (held != sus).then_some(held);
-        Some(NodeDisplacementResult {
-            node_id,
-            bend_point,
-            position_m,
-            sus,
-            ope: o,
-            exp: o.minus(&sus),
-            sus_held: held,
-            exp_held: held.map(|h| o.minus(&h)),
+    report_points(net, compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let o = *ope.get(&solver_id)?;
+            let held = *sus_held.get(&solver_id)?;
+            let sus = match &installed {
+                Some(m) => *m.get(&solver_id)?,
+                None => held,
+            };
+            let held = (held != sus).then_some(held);
+            Some(NodeDisplacementResult {
+                node_id,
+                bend_point,
+                position_m,
+                sus,
+                ope: o,
+                exp: o.minus(&sus),
+                sus_held: held,
+                exp_held: held.map(|h| o.minus(&h)),
+            })
         })
-    };
+        .collect()
+}
 
+/// The points displacements are reported at: every network node, and in place of a bend
+/// corner (which the arc replaces in the frame model) the bend's near, mid and far points.
+/// Each is `(solver node, network node, bend point, undeformed position)`, the position in
+/// the network's plant coordinates.
+pub(crate) fn report_points(
+    net: &PipingNetwork,
+    compiled: &CompiledModel,
+) -> Vec<(usize, NodeId, Option<BendPoint>, [f64; 3])> {
+    let [ox, oy] = compiled.plan_offset;
     let bends: HashMap<NodeId, [usize; 3]> = compiled.bend_points.iter().copied().collect();
     let mut out = Vec::with_capacity(net.nodes.len() + 2 * bends.len());
     for node in &net.nodes {
         match bends.get(&node.id) {
-            None => out.extend(point(node.id, node.id, None, node.position)),
+            None => out.push((node.id, node.id, None, node.position)),
             Some(ids) => {
                 for (&sid, which) in ids.iter().zip([BendPoint::Near, BendPoint::Mid, BendPoint::Far]) {
-                    let position = compiled.sus_input.nodes.get(&sid.to_string()).map(|n| [n.x + ox, n.y + oy, n.z]);
-                    if let Some(p) = position {
-                        out.extend(point(sid, node.id, Some(which), p));
+                    if let Some(n) = compiled.sus_input.nodes.get(&sid.to_string()) {
+                        out.push((sid, node.id, Some(which), [n.x + ox, n.y + oy, n.z]));
                     }
                 }
             }
@@ -932,11 +1186,29 @@ fn nodal_displacements(
     out
 }
 
-/// A sustained state the API 610 operating nozzle loads are scaled from: its member forces and
-/// the support reactions whose operating part is scaled from it.
+/// Solver displacements by solver node.
+pub(crate) fn displacement_index(r: &AnalysisResults3D) -> HashMap<usize, NodalDisplacement> {
+    r.displacements
+        .iter()
+        .map(|d| {
+            (
+                d.node_id,
+                NodalDisplacement {
+                    translation_m: [d.ux, d.uy, d.uz],
+                    rotation_rad: [d.rx, d.ry, d.rz],
+                },
+            )
+        })
+        .collect()
+}
+
+/// A sustained state the API 610 nozzle loads are taken from: its member forces and the
+/// support reactions whose `ope_*` part holds the loads to check. With `hot` those are the
+/// operating loads scaled from that state; without it, the sustained loads alone.
 struct ApiBase<'a> {
     sus_ef: &'a HashMap<usize, &'a ElementForces3D>,
     reactions: &'a [SupportReactionResult],
+    hot: bool,
 }
 
 /// API 610 checks of every pump, each with the worse result over `bases`.
@@ -1132,8 +1404,10 @@ fn evaluate_pump_api610_checks(
             }
         }
 
-        let mut worst: Option<Api610PumpCheckResult> = None;
+        let mut worst: Option<(Api610PumpCheckResult, bool)> = None;
         for base in bases {
+            let hot_scale = if base.hot { 1.0 } else { 0.0 };
+            let hot_factor = hot_factor * hot_scale;
             let rxn_by_node: HashMap<NodeId, &SupportReactionResult> =
                 base.reactions.iter().map(|r| (r.node_id, r)).collect();
             let pump_fs = pump_em.and_then(|em| base.sus_ef.get(&em.solver_element_id).copied());
@@ -1192,7 +1466,7 @@ fn evaluate_pump_api610_checks(
                 let node_hot_factor = compiled
                     .node_modulus_ratio
                     .get(&node.id)
-                    .map_or(hot_factor, |ratio| hot_cs_scale * ratio);
+                    .map_or(hot_factor, |ratio| hot_cs_scale * ratio * hot_scale);
                 match (rxn, pump_end_load(is_start, node_hot_factor)) {
                     (Some(r), Some(l)) => {
                         let minus_r = Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm);
@@ -1229,13 +1503,18 @@ fn evaluate_pump_api610_checks(
                 load: extract_nozzle_load(n_to, false),
             };
             let res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
-            if worst.as_ref().is_none_or(|w| pump_check_worse(&res, w)) {
-                worst = Some(res);
+            if worst.as_ref().is_none_or(|(w, _)| pump_check_worse(&res, w)) {
+                worst = Some((res, base.hot));
             }
         }
-        let Some(mut res) = worst else {
+        let Some((mut res, hot)) = worst else {
             continue;
         };
+        if !hot {
+            res.diagnostics.push(
+                "The sustained loads alone (pump cold) govern over the operating loads.".into(),
+            );
+        }
         res.edge_id = Some(edge.id);
         if res.passed == Some(false) {
             warnings.push(format!(
@@ -1352,15 +1631,12 @@ fn operating_range(
     opts: &StressOptions,
     a: &ConditionSolution,
     b: &ConditionSolution,
+    floors: Option<&SustainedFloors>,
 ) -> Result<Option<HashMap<EdgeId, OperatingRangeEdge>>, String> {
-    let members = |c: &CompiledModel| -> Vec<(usize, EdgeId)> {
-        let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
-        m.sort_unstable();
-        m
-    };
-    if members(&a.compiled) != members(&b.compiled) {
+    if member_list(&a.compiled) != member_list(&b.compiled) || a.cases.is_empty() || b.cases.is_empty() {
         return Ok(None);
     }
+    let floors = floors.filter(|f| f.applies_to(&a.compiled));
     let b_edges: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
         b.compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
     let b_elems: HashMap<usize, &CompiledElementMeta> =
@@ -1368,10 +1644,11 @@ fn operating_range(
     let forces = |r: &AnalysisResults3D| -> HashMap<usize, ElementForces3D> {
         r.element_forces.iter().map(|f| (f.element_id, f.clone())).collect()
     };
-    let cases: Vec<_> = a
-        .cases
-        .iter()
-        .zip(&b.cases)
+    // Pair the cases by index; a condition with fewer cases (no friction envelope) repeats
+    // its last one, as `SustainedFloors::case` does, so no case of the other is left out.
+    let n_cases = a.cases.len().max(b.cases.len());
+    let cases: Vec<_> = (0..n_cases)
+        .map(|k| (&a.cases[k.min(a.cases.len() - 1)], &b.cases[k.min(b.cases.len() - 1)]))
         .map(|(ca, cb)| {
             (
                 [forces(&ca.sus), forces(&ca.ope), forces(&cb.sus), forces(&cb.ope)],
@@ -1415,7 +1692,11 @@ fn operating_range(
             let Some(em_b) = b_elems.get(&id) else {
                 return Ok(None);
             };
-            for ([sus_a, ope_a, sus_b, ope_b], [inst_a, inst_b], bounds) in &cases {
+            for (k, ([sus_a, ope_a, sus_b, ope_b], [inst_a, inst_b], bounds)) in cases.iter().enumerate() {
+                let floor_at = |start: bool| floors.and_then(|f| f.case(k).get(&(id, start)));
+                if [true, false].into_iter().any(|start| floor_at(start).is_some_and(|(_, ub)| ub.is_none())) {
+                    best.ratio_upper_bound = None;
+                }
                 let (Some(fsa), Some(foa), Some(fsb), Some(fob)) =
                     (sus_a.get(&id), ope_a.get(&id), sus_b.get(&id), ope_b.get(&id))
                 else {
@@ -1467,7 +1748,9 @@ fn operating_range(
                         .sustained(sa_[0], sa_[1], sa_[2], sa_[3], i_sus, i_t_sus)
                         .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus))
                         .max(sl_inst(&sec_a, fia))
-                        .max(sl_inst(&sec_b, fib));
+                        .max(sl_inst(&sec_b, fib))
+                        // §302.3.5(d): the largest S_L of any support condition.
+                        .max(floor_at(start).map_or(0.0, |(f, _)| *f));
                     // §319.2.2(b)(4): each side back to E_a with its own segment modulus.
                     let (ka, kb) = (meta_a.displacement_scale, meta_b.displacement_scale);
                     let range = |sa_: [f64; 4], sb: [f64; 4]| -> [f64; 4] {
@@ -1507,6 +1790,7 @@ fn operating_range(
                             .max(sl_inst_ub(&sec_a, fia, bia))
                             .max(sl_inst_ub(&sec_b, fib, bib))
                             * (1.0 + FORMULA_ROUNDING);
+                        let sl_ub = sl_ub.max(floor_at(start).and_then(|(_, u)| *u).unwrap_or(0.0));
                         let error = [
                             ka * (bsa.n + boa.n) + kb * (bsb.n + bob.n),
                             ka * (bsa.t + boa.t) + kb * (bsb.t + bob.t),
@@ -1563,10 +1847,12 @@ pub(crate) fn envelope_conditions(
     opts: &StressOptions,
     runs: &[(StressResult, ConditionSolution)],
     governing: usize,
+    floors: Option<&SustainedFloors>,
 ) -> Result<StressResult, String> {
     let mut out = runs[governing].0.clone();
     let mut warnings = out.warnings.clone();
     for (res, _) in runs {
+        out.unverified_sif_nodes.extend(&res.unverified_sif_nodes);
         for w in &res.warnings {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
@@ -1611,7 +1897,7 @@ pub(crate) fn envelope_conditions(
     for i in 0..runs.len() {
         for j in i + 1..runs.len() {
             let (a, b) = (&runs[i].1, &runs[j].1);
-            match operating_range(net, opts, a, b)? {
+            match operating_range(net, opts, a, b, floors)? {
                 Some(per_edge) => ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge)),
                 None => warnings.push(format!(
                     "Conditions '{}' and '{}' compile to different structural models; the displacement stress range between them was not evaluated.",
@@ -1642,6 +1928,7 @@ pub(crate) fn envelope_conditions(
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
             edge.pressure_design = thinner_margin(edge.pressure_design, e.pressure_design);
+            edge.miter_pressure = lower_miter_margin(edge.miter_pressure, e.miter_pressure);
             edge.external_pressure = lower_external_margin(edge.external_pressure, e.external_pressure);
             edge.temperature_within_limits &= e.temperature_within_limits;
             edge.flexibility_factor_k = edge.flexibility_factor_k.max(e.flexibility_factor_k);
@@ -1724,7 +2011,7 @@ pub(crate) fn envelope_conditions(
         && runs.iter().all(|(r, _)| r.passed)
         && out.converged
         && out.max_ratio <= 1.0
-        && out.edges.iter().all(|e| e.pressure_thickness_ok && e.temperature_within_limits);
+        && out.edges.iter().all(EdgeStressResult::wall_and_temperature_ok);
     out.certificate.max_ratio_upper_bound = out
         .edges
         .iter()
@@ -1873,6 +2160,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     ea.sif_source
                 },
                 pressure_design: thinner_margin(ea.pressure_design, eb.pressure_design),
+                miter_pressure: lower_miter_margin(ea.miter_pressure, eb.miter_pressure),
                 external_pressure: lower_external_margin(ea.external_pressure, eb.external_pressure),
                 governing_ratio: sl_ratio.max(se_ratio),
                 temperature_within_limits: ea.temperature_within_limits
@@ -1960,6 +2248,8 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             warnings.push(w);
         }
     }
+    let mut solver_diagnostics = a.solver_diagnostics;
+    crate::absorb_solver_diagnostics(&mut solver_diagnostics, b.solver_diagnostics);
 
     let converged = a.converged && b.converged;
     let max_ratio = max_sl_ratio.max(max_se_ratio);
@@ -1967,7 +2257,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         && max_ratio <= 1.0
         && edges
             .iter()
-            .all(|e| e.pressure_thickness_ok && e.temperature_within_limits)
+            .all(EdgeStressResult::wall_and_temperature_ok)
         && pump_checks.iter().all(|p| p.passed == Some(true));
 
     StressResult {
@@ -1998,8 +2288,10 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             }
         },
         warnings,
+        solver_diagnostics,
         pump_checks,
         detected_tees: a.detected_tees.max(b.detected_tees),
+        unverified_sif_nodes: &a.unverified_sif_nodes | &b.unverified_sif_nodes,
         friction_enveloped: true,
         pipeline: envelope_pipeline(a.pipeline, b.pipeline),
         governing_condition_id: None,
@@ -2110,6 +2402,60 @@ const FORMULA_ROUNDING: f64 = 1e-12;
 /// stretch): the relative `FORMULA_ROUNDING` cannot recover digits already lost.
 const RECOVERY_ROUNDING: f64 = 64.0 * f64::EPSILON;
 
+/// Replaces the forces of each B31J rigid length (`CompiledModel::branch_rigid_lengths`) with
+/// the branch element's end forces carried across it by statics. The rigid length carries no
+/// load (B31J-2017 Figure C-2-3: zero weight), so axial force, shears and torsion are those of
+/// the branch end and the bending moments vary with the shear: in the solver's convention
+/// `My(x) = My(0) + Vz·x` and `Mz(x) = Mz(0) − Vy·x` along the member axis. The solved forces
+/// of a 100× stiffened member are equally exact, but their certified bounds scale with that
+/// stiffness; carried from the branch, the bound is the branch's (`rigid_length_bounds`).
+pub(crate) fn transport_rigid_lengths(compiled: &CompiledModel, res: &mut AnalysisResults3D) {
+    for rl in &compiled.branch_rigid_lengths {
+        let Some(b) = res.element_forces.iter().find(|f| f.element_id == rl.branch_id).cloned() else {
+            continue;
+        };
+        let Some(f) = res.element_forces.iter_mut().find(|f| f.element_id == rl.rigid_id) else {
+            continue;
+        };
+        let r = rl.length_m;
+        if rl.at_start {
+            // Intersection, rigid length, branch start: the rigid end is the branch start.
+            (f.n_start, f.n_end) = (b.n_start, b.n_start);
+            (f.vy_start, f.vy_end) = (b.vy_start, b.vy_start);
+            (f.vz_start, f.vz_end) = (b.vz_start, b.vz_start);
+            (f.mx_start, f.mx_end) = (b.mx_start, b.mx_start);
+            (f.my_start, f.my_end) = (b.my_start - b.vz_start * r, b.my_start);
+            (f.mz_start, f.mz_end) = (b.mz_start + b.vy_start * r, b.mz_start);
+        } else {
+            // Branch end, rigid length, intersection: the rigid start is the branch end.
+            (f.n_start, f.n_end) = (b.n_end, b.n_end);
+            (f.vy_start, f.vy_end) = (b.vy_end, b.vy_end);
+            (f.vz_start, f.vz_end) = (b.vz_end, b.vz_end);
+            (f.mx_start, f.mx_end) = (b.mx_end, b.mx_end);
+            (f.my_start, f.my_end) = (b.my_end, b.my_end + b.vz_end * r);
+            (f.mz_start, f.mz_end) = (b.mz_end, b.mz_end - b.vy_end * r);
+        }
+    }
+}
+
+/// Bounds of each B31J rigid length from its branch element's (`transport_rigid_lengths`): the
+/// moments widen by the shear bound times the rigid length.
+fn rigid_length_bounds(compiled: &CompiledModel, bounds: &mut ForceBounds) {
+    for map in [&mut bounds.sus, &mut bounds.ope, &mut bounds.sus_installed] {
+        for rl in &compiled.branch_rigid_lengths {
+            let Some(b) = map.get(&rl.branch_id).cloned() else {
+                map.remove(&rl.rigid_id);
+                continue;
+            };
+            let r = rl.length_m;
+            map.insert(
+                rl.rigid_id,
+                ForceBound3D { element_id: rl.rigid_id, my: b.my + r * b.vz, mz: b.mz + r * b.vy, ..b },
+            );
+        }
+    }
+}
+
 /// Adds the force-recovery rounding to every member force bound: `γ·(‖row(k)‖₂·‖uₑ‖₂ + |f|)`
 /// per component, with `‖row(k)‖₂` from the engine's own bound at unit displacement error.
 fn widen_for_recovery(
@@ -2163,16 +2509,10 @@ fn widen_for_recovery(
     }
 }
 
-fn solve_nonlinear_cases(
-    sus_input: &dedaliano_engine::types::SolverInput3D,
-    ope_input: &dedaliano_engine::types::SolverInput3D,
-    gap_elements: &[GapElement],
-    warnings: &mut Vec<String>,
-    certify: bool,
-) -> Result<LinearCases, String> {
-    // Seed vertical bearing gaps closed initially so rest-supported lines are stable at iter 0;
-    // freeze_state is false so lift-off gaps still open freely during OPE iteration.
-    let initial_vertical_closed = ContactState {
+/// Contact state with every vertical bearing without clearance closed and the rest open: the
+/// pipe seated on its rests, the starting point of the operating and installed solves.
+pub(crate) fn seated_state(gap_elements: &[GapElement]) -> ContactState {
+    ContactState {
         gaps: gap_elements
             .iter()
             .map(|g| GapStateEntry {
@@ -2184,12 +2524,24 @@ fn solve_nonlinear_cases(
                 slip_offset_2: 0.0,
             })
             .collect(),
-    };
+    }
+}
+
+fn solve_nonlinear_cases(
+    sus_input: &dedaliano_engine::types::SolverInput3D,
+    ope_input: &dedaliano_engine::types::SolverInput3D,
+    gap_elements: &[GapElement],
+    warnings: &mut Vec<String>,
+    certify: bool,
+) -> Result<LinearCases, String> {
+    // Seed vertical bearing gaps closed initially so rest-supported lines are stable at iter 0;
+    // freeze_state is false so lift-off gaps still open freely during OPE iteration.
+    let initial_vertical_closed = seated_state(gap_elements);
 
     let ope_in = ContactInput3D {
         solver: ope_input.clone(),
         gap_elements: gap_elements.to_vec(),
-        max_iter: Some(60),
+        max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
         tolerance: Some(1e-7),
         max_flips: Some(6),
         initial_state: Some(initial_vertical_closed.clone()),
@@ -2224,7 +2576,7 @@ fn solve_nonlinear_cases(
     let sus_in = ContactInput3D {
         solver: sus_input.clone(),
         gap_elements: gap_elements.to_vec(),
-        max_iter: Some(60),
+        max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
         tolerance: Some(1e-7),
         max_flips: Some(6),
         initial_state: Some(if can_hold_from_ope {
@@ -2249,7 +2601,7 @@ fn solve_nonlinear_cases(
         let inst_in = ContactInput3D {
             solver: sus_input.clone(),
             gap_elements: gap_elements.to_vec(),
-            max_iter: Some(60),
+            max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
             tolerance: Some(1e-7),
             max_flips: Some(6),
             initial_state: Some(initial_vertical_closed),

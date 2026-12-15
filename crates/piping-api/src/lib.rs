@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 51);
+        assert_eq!(tools.len(), 54);
 
         let names: Vec<&str> = tools
             .iter()
@@ -169,6 +169,8 @@ mod tests {
             "validate",
             "solveHydraulics",
             "hydraulicCatalogs",
+            "materialCatalog",
+            "lookupValve",
             "evaluateFluidProperties",
             "analyzeMultiphase",
             "solveStress",
@@ -183,6 +185,7 @@ mod tests {
             "importCii",
             "importCaesarXml",
             "solveOccasional",
+            "screenFlexibilityEq16",
             "solveHydrotest",
             "supportLoadSheet",
             "exportStabileoLoads",
@@ -226,6 +229,7 @@ mod tests {
             "solveCirsocWind",
             "solveCirsocResponseSpectrum",
             "solveResponseSpectrumOccasional",
+            "screenFlexibilityEq16",
             "solveHydrotest",
             "supportLoadSheet",
             "exportStabileoLoads",
@@ -255,6 +259,32 @@ mod tests {
     /// Valve control round-trips through the model JSON and solveHydraulics reports
     /// the valve status and its certificate check; without control the output keeps
     /// its old shape (no `valve` per edge, no `valves` in the certificate).
+    #[test]
+    fn material_catalog_lists_every_standard_grade_with_a_key() {
+        let catalog = parse_ok_response(&execute_json(r#"{"command":"materialCatalog"}"#));
+        let materials = catalog["materials"].as_array().unwrap();
+        assert_eq!(materials.len(), piping_ir::MaterialSpec::all_standard().len());
+        assert_eq!(materials[0]["key"], "a106GrB");
+        assert_eq!(materials[0]["spec"]["name"], "ASTM A106 Gr. B");
+        let spec: piping_ir::MaterialSpec = serde_json::from_value(materials[0]["spec"].clone()).unwrap();
+        assert_eq!(spec, piping_ir::MaterialSpec::a106_gr_b());
+    }
+
+    #[test]
+    fn lookup_valve_returns_b16_10_length_and_mass() {
+        let gate = parse_ok_response(&execute_json(
+            r#"{"command":"lookupValve","valveType":"gate","pressureClass":150,"dn":150}"#,
+        ));
+        let expected = piping_ir::catalog::lookup_valve(piping_ir::catalog::ValveType::Gate, 150, 150, None).unwrap();
+        assert_eq!(gate["lengthM"].as_f64().unwrap(), expected.length_m);
+        assert_eq!(gate["massKg"].as_f64(), expected.mass_kg);
+        let missing: Value = serde_json::from_str(&execute_json(
+            r#"{"command":"lookupValve","valveType":"gate","pressureClass":150,"dn":15}"#,
+        ))
+        .unwrap();
+        assert_eq!(missing["status"], "error");
+    }
+
     #[test]
     fn hydraulic_catalog_models_round_trip_through_api() {
         let catalog = parse_ok_response(&execute_json(r#"{"command":"hydraulicCatalogs"}"#));
@@ -548,7 +578,7 @@ mod tests {
         let h = &out["structuralHistory"];
         assert_eq!(h["timesS"], out["legForceTimesS"]);
         assert!(h["reducedPeakRatio"].is_number());
-        assert!(h["snubberForcesN"].as_array().unwrap().is_empty());
+        assert!(h["damperForcesN"].as_array().unwrap().is_empty());
         for leg in out["legs"].as_array().unwrap() {
             let ends = leg["endThrustsN"].as_array().unwrap();
             assert_eq!(ends.len(), h["timesS"].as_array().unwrap().len());
@@ -560,7 +590,7 @@ mod tests {
             (13,[0,0,0],1,0,"axis"),(999,[1,0,0],1,0,"Unknown transient node"),
             (13,[1,0,0],0,0,"coefficient"),(13,[1,0,0],1,-1,"deadband"),
         ] {
-            request["stress"]["snubbers"] = json!([{"nodeId":node,"axis":axis,"dampingNsM":c,"deadbandMS":deadband}]);
+            request["stress"]["dampers"] = json!([{"nodeId":node,"axis":axis,"dampingNsM":c,"deadbandMS":deadband}]);
             let response = execute_json(&request.to_string());
             assert!(response.contains(msg),"{response}");
         }
@@ -577,7 +607,7 @@ mod tests {
                 "network": net,
                 "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
                 "stress": { "computeDlf": true, "modes": 8, "timeHistory": true,
-                    "snubbers": [{"nodeId":13,"axis":[1,0,1], "dampingNsM":10000, "deadbandMS":0}] }
+                    "dampers": [{"nodeId":13,"axis":[1,0,1], "dampingNsM":10000, "deadbandMS":0}] }
             })
             .to_string(),
         ));
@@ -595,7 +625,7 @@ mod tests {
                    max_ratio(ratios.iter().map(|r| r.as_f64().unwrap()).collect()));
         assert!(history["supportPeaks"].as_array().unwrap().iter().any(|s|
             s["forceKn"].as_array().unwrap().iter().any(|f| f.as_f64().unwrap().abs() > 0.)));
-        let forces = history["snubberForcesN"][0].as_array().unwrap();
+        let forces = history["damperForcesN"][0].as_array().unwrap();
         assert_eq!(forces.len() + 1, points.len());
         assert!(forces.iter().any(|x| x.as_f64().unwrap().abs() > 0.0));
         let dl = &out["dynamicLoadFactors"];
@@ -1008,6 +1038,22 @@ SUPPORT
             data.pointer("/provenance/standard").and_then(Value::as_str),
             Some("ASME B31.3")
         );
+    }
+
+    #[test]
+    fn screen_flexibility_eq16_reports_each_condition() {
+        let net = pump_to_vessel_example();
+        let cmd = json!({ "command": "screenFlexibilityEq16", "network": net }).to_string();
+        let data = parse_ok_response(&execute_json(&cmd));
+        let conditions = data["conditions"].as_array().unwrap();
+        assert_eq!(conditions.len(), net.conditions.len());
+        for c in conditions {
+            assert!(c["cautions"].as_array().is_some_and(|a| !a.is_empty()));
+            // Either the screen applies and has a verdict, or it says why it does not.
+            let not_applicable = c["notApplicable"].as_array().unwrap();
+            assert_eq!(not_applicable.is_empty(), c.get("pass").is_some_and(|p| !p.is_null()));
+        }
+        assert_eq!(data.pointer("/provenance/clause").and_then(Value::as_str), Some("§319.4.1(c), eq. (16), footnote 8"));
     }
 
     #[test]
@@ -1720,6 +1766,54 @@ SUPPORT
         let man_data = parse_ok_response(&execute_json(&man_cmd));
         assert_eq!(man_data.pointer("/result/teeNodeIds").and_then(Value::as_array).map(|a| a.len()), Some(2));
         assert!(man_data["report"].as_str().unwrap().contains("# Piping Engineering Calculation Report"));
+    }
+
+    #[test]
+    fn audit_signoff_respects_material_limits_even_at_low_utilization() {
+        // A free cantilever lets the line expand without a large thermal stress.
+        let mut net = pump_to_vessel_example();
+        net.obstacles.clear();
+        net.stress_data = Default::default();
+        net.nodes.truncate(2);
+        net.edges.truncate(1);
+        if let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[0].kind {
+            *bend_radius_m = None;
+        }
+        net.nodes[0].position = [0.0, 0.0, 0.0];
+        net.nodes[1].position = [2.0, 0.0, 0.0];
+        net.conditions[0].pressure_pa = 1_000_000.0;
+        for (install, operating, allowed) in [(21.0, 60.0, true), (21.0, -100.0, false), (-100.0, 60.0, false)] {
+            net.install_temperature_c = install;
+            net.conditions[0].temperature_c = operating;
+            let cmd = json!({ "command": "auditStress", "network": net }).to_string();
+            let data = parse_ok_response(&execute_json(&cmd));
+            let stress = &data["stress"];
+            let audit = &data["audit"];
+            assert!(stress["maxRatio"].as_f64().unwrap() < 0.1);
+            assert_eq!(stress["edges"][0]["temperatureWithinLimits"], allowed);
+            assert_eq!(stress["passed"], allowed);
+            assert_eq!(audit["signable"], allowed, "{audit}");
+            assert_eq!(audit["verdict"], if allowed { "pass" } else { "fail" });
+            if !allowed {
+                assert!(audit["issues"].as_array().unwrap().iter().any(|issue| {
+                    issue["kind"] == "temperatureOutOfRange" && issue["items"] == json!(["1"])
+                }));
+            }
+        }
+
+        // One invalid condition must block the whole envelope, regardless of its input order.
+        net.install_temperature_c = 21.0;
+        let mut cold = net.conditions[0].clone();
+        cold.id = "COLD".into();
+        cold.temperature_c = -100.0;
+        net.conditions.push(cold);
+        for _ in 0..2 {
+            let cmd = json!({ "command": "auditStress", "network": net }).to_string();
+            let data = parse_ok_response(&execute_json(&cmd));
+            assert_eq!(data["audit"]["verdict"], "fail");
+            assert_eq!(data["audit"]["signable"], false);
+            net.conditions.reverse();
+        }
     }
 
     #[test]

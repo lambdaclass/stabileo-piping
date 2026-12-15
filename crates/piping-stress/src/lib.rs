@@ -16,6 +16,7 @@ pub mod joints;
 pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
+pub mod screening;
 pub mod springs;
 pub mod support_contact;
 pub mod stabileo_export;
@@ -27,7 +28,7 @@ mod caesar_xml_bench;
 #[cfg(test)]
 mod real_cii;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -61,7 +62,8 @@ pub struct StressOptions {
     /// Model `Rest`, `Guide`, and `LineStop` supports as nonlinear gap/friction contact elements.
     pub use_nonlinear_contact: bool,
     /// Auto-detect ASME B31J tees at degree-3 nodes and inline reducers at OD transitions,
-    /// applying per-end SIFs and zero-length branch rotational flexibility connectors.
+    /// applying per-end SIFs and the branch rotational flexibility on the run pipe surface, at the
+    /// end of a rigid length from the run centerline (ASME B31J-2017 Figure 1-6).
     pub enable_tee_fittings: bool,
     /// Optional explicit ASME B31J branch connection declarations; undeclared tees default
     /// conservatively to `FabricatedTee` per B31J Table 1-1 Note (7).
@@ -120,6 +122,14 @@ pub struct StressOptions {
     /// a 90° bend as thick as its matching pipe "may be found from 1.3/h" instead of `1.65/h`.
     /// `false` keeps `1.65/h` for every bend.
     pub bend_k_90deg_note3: bool,
+    /// ASME B31.3-2022 §302.3.6(a)(2): the line is in Elevated Temperature Fluid Service
+    /// (metal temperature sustained at or above T_cr, para. 300.2) and its occasional loads are
+    /// of short duration, no more than 10 h over the life of the system ((-c), the Appendix V
+    /// creep usage limit for longer loads, is not evaluated). The occasional allowable of an
+    /// edge at or above T_cr is then the lower of the strength reduction factor (1.0 for
+    /// austenitic stainless, 0.8 otherwise) times 90 % of S_y(T) and four times S_h, in place of
+    /// k·S_h. `false` keeps k·S_h everywhere.
+    pub occasional_elevated_temperature_service: bool,
 }
 
 /// Allowable displacement stress range equation of ASME B31.3-2022 §302.3.5(d).
@@ -204,6 +214,7 @@ impl Default for StressOptions {
             allowable_range_equation: AllowableRangeEquation::Eq1b,
             bend_sustained_index_is_sif: false,
             bend_k_90deg_note3: false,
+            occasional_elevated_temperature_service: false,
         }
     }
 }
@@ -237,6 +248,9 @@ pub enum SifSource {
     /// Pipe bend or welding elbow, ASME B31J-2017 Table 1-1 item 1.1, with the Note (2) factor
     /// c when `flanged_ends > 0`.
     Bend { flanged_ends: u8 },
+    /// Miter bend of `joints` joints, ASME B31J-2017 Table 1-1 item 1.2 (`closely_spaced`) or
+    /// 1.3, with the Note (2) factor c when `flanged_ends > 0` (item 1.2 only).
+    Miter { joints: u32, closely_spaced: bool, flanged_ends: u8 },
     /// Branch connection at `node_id`, ASME B31J-2017 Table 1-1 items 2.1–2.6: the run legs
     /// (`branch == false`) or the branch leg. `branch_type` is `None` when undeclared (evaluated
     /// as item 2.3 per Note (7)).
@@ -273,6 +287,10 @@ pub struct EdgeStressResult {
     /// condition (`None` when the input lies outside the thin-wall equations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_design: Option<flanges::PressureDesign>,
+    /// ASME B31.3 §304.2.3 pressure design of a miter bend on this edge, for the condition
+    /// with the smallest margin P_m / P.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miter_pressure: Option<flanges::MiterPressureDesign>,
     /// ASME B31.3 §304.1.3 / BPVC VIII-1 UG-28(c) check under negative gauge pressure, for
     /// the condition with the smallest margin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -310,6 +328,13 @@ pub struct EdgeStressResult {
     /// smaller ranges raise it above the cycles of the greatest range S_E. `None` otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub se_equivalent_cycles: Option<u64>,
+}
+
+impl EdgeStressResult {
+    /// A low utilization cannot compensate for inadequate wall or an inapplicable allowable.
+    pub fn wall_and_temperature_ok(&self) -> bool {
+        self.pressure_thickness_ok && self.temperature_within_limits
+    }
 }
 
 /// Support scenario of a sustained case (ASME B31.3 Appendix S, Example 2, Table S302.6.2).
@@ -499,11 +524,115 @@ pub struct StressCertificate {
     pub max_ratio_upper_bound: Option<f64>,
 }
 
+/// A warning or error that the structural solver attached to one of the solves behind a
+/// result: conditioning, excessive displacement, equilibrium residual, or a limitation the
+/// engine knows it has. Informational notes (solver path, timings) are left out.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SolverDiagnostic {
+    /// The solves that reported it, e.g. `["OPE1 SUS", "OPE1 OPE"]`.
+    pub cases: Vec<String>,
+    /// The engine's stable code, e.g. `KnownIssue` or `ExcessiveDisplacement`.
+    pub code: String,
+    /// `warning` or `error`.
+    pub severity: String,
+    pub message: String,
+}
+
+impl SolverDiagnostic {
+    /// The engine's known-issue id, from the end of its message: `… (known issue #1446,
+    /// LIN-SMALL-DISPLACEMENT)`.
+    pub fn known_issue_id(&self) -> Option<&str> {
+        let tail = self.message.trim_end().strip_suffix(')')?;
+        let (_, rest) = tail.rsplit_once("(known issue #")?;
+        Some(rest.split_once(", ")?.1.trim())
+    }
+
+    /// Whether the numbers behind it may be wrong for this model, so that a passing check
+    /// cannot be signed until someone reviews it: any solver error, a failed equilibrium or
+    /// residual check, a stiffness that is not positive definite, displacements beyond the
+    /// small-displacement range, and the modal basis and time-history issues the engine
+    /// reports for every such run. Conditioning notes, local-axis notes and the like stay as
+    /// notes: the interval certificate, when on, bounds the numerical error they warn about.
+    /// Second-order amplification is a [`caution`](Self::is_caution), not a block: a hot
+    /// straight run between anchors reaches it, and the program has no P-Delta solve to clear it.
+    pub fn needs_review(&self) -> bool {
+        self.severity == "error"
+            || matches!(
+                self.code.as_str(),
+                "ExcessiveDisplacement" | "EquilibriumViolation" | "ResidualHigh" | "StiffnessNotPositiveDefinite"
+            )
+            || matches!(
+                self.known_issue_id(),
+                Some("LIN-SMALL-DISPLACEMENT" | "MD-ORTHOGONALITY" | "TH-RECIPROCITY")
+            )
+    }
+
+    /// Axial compression above 7.5 % of the critical load: second-order effects may amplify the
+    /// linear moments by more than 10 %. Shown to the engineer; it does not block sign-off.
+    pub fn is_caution(&self) -> bool {
+        self.known_issue_id() == Some("LIN-SECOND-ORDER")
+    }
+
+    /// One line for a list: the message and the solves it came from.
+    pub fn summary(&self) -> String {
+        format!("{} [{}]", self.message, self.cases.join(", "))
+    }
+}
+
+/// Adds the warnings and errors of one solve to `into`, merging repeats of the same code and
+/// message across solves into one entry that lists every case.
+pub(crate) fn merge_solver_diagnostics(
+    into: &mut Vec<SolverDiagnostic>,
+    case: &str,
+    diagnostics: &[dedaliano_engine::types::StructuredDiagnostic],
+) {
+    use dedaliano_engine::types::Severity;
+    for d in diagnostics {
+        let severity = match d.severity {
+            Severity::Info => continue,
+            Severity::Warning => "warning",
+            Severity::Error => "error",
+        };
+        let code = format!("{:?}", d.code);
+        match into.iter_mut().find(|e| e.code == code && e.message == d.message) {
+            Some(e) if !e.cases.iter().any(|c| c == case) => e.cases.push(case.to_string()),
+            Some(_) => {}
+            None => into.push(SolverDiagnostic {
+                cases: vec![case.to_string()],
+                code,
+                severity: severity.to_string(),
+                message: d.message.clone(),
+            }),
+        }
+    }
+}
+
+/// Adds `from` to `into`, merging entries with the same code and message.
+pub(crate) fn absorb_solver_diagnostics(into: &mut Vec<SolverDiagnostic>, from: Vec<SolverDiagnostic>) {
+    for d in from {
+        match into.iter_mut().find(|e| e.code == d.code && e.message == d.message) {
+            Some(e) => {
+                for c in d.cases {
+                    if !e.cases.contains(&c) {
+                        e.cases.push(c);
+                    }
+                }
+            }
+            None => into.push(d),
+        }
+    }
+}
+
 /// Complete piping stress analysis output.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StressResult {
     pub converged: bool,
+    /// Junctions where the automatic SIF check was skipped or used factors outside its limits.
+    /// A passing numerical check does not clear these nodes for engineering sign-off.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub passed: bool,
     pub max_sl_ratio: f64,
     pub max_se_ratio: f64,
@@ -514,6 +643,10 @@ pub struct StressResult {
     pub used_nonlinear_contact: bool,
     pub certificate: StressCertificate,
     pub warnings: Vec<String>,
+    /// Warnings and errors of the structural solver behind this result, which the engine
+    /// reports apart from its numbers. They need review before sign-off.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub solver_diagnostics: Vec<SolverDiagnostic>,
     /// Automatic API 610 Table 5 / Annex F pump nozzle checks for `EdgeKind::Pump` edges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pump_checks: Vec<crate::api610::Api610PumpCheckResult>,
@@ -555,6 +688,15 @@ pub struct StressResult {
     pub condition_ranges: Vec<ConditionRangeStresses>,
 }
 
+impl StressResult {
+    /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
+    pub fn sif_check(&self, edge: &piping_ir::PipingEdge, passed: bool) -> Option<bool> {
+        let pending = self.unverified_sif_nodes.contains(&edge.from)
+            || self.unverified_sif_nodes.contains(&edge.to);
+        (!passed || !pending).then_some(passed)
+    }
+}
+
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
 /// `PipingNetwork` and evaluates ASME B31.3 stresses and support reactions.
 pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressResult, String> {
@@ -584,9 +726,17 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     // So are the API 610 nozzle checks, pump by pump: a pump can be overloaded in a condition
     // that does not govern the pipe stress. The B31.3 edge stresses are enveloped over every
     // condition and every displacement range between two conditions (`check::envelope_conditions`).
-    let mut runs = Vec::with_capacity(net.conditions.len());
+    let mut sols = Vec::with_capacity(net.conditions.len());
     for cond in &net.conditions {
-        runs.push(check::solve_condition(net, cond, opts)?);
+        sols.push(check::solve_solution(net, cond, opts)?);
+    }
+    // §302.3.5(d): S_L in the eq. (1b) S_A is the largest of every support condition.
+    let mut floor_warnings = Vec::new();
+    let floors = check::SustainedFloors::collect(net, opts, &sols, &mut floor_warnings)?;
+    let mut runs = Vec::with_capacity(sols.len());
+    for sol in sols {
+        let res = check::evaluate_solution(net, opts, &sol, Some(&floors))?;
+        runs.push((res, sol));
     }
     let mut governing_idx = 0;
     let mut pipeline: Option<pipeline_codes::PipelineCodeResult> = None;
@@ -607,7 +757,12 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
             governing_idx = idx;
         }
     }
-    let mut governing = check::envelope_conditions(net, opts, &runs, governing_idx)?;
+    let mut governing = check::envelope_conditions(net, opts, &runs, governing_idx, Some(&floors))?;
+    for w in floor_warnings {
+        if !governing.warnings.contains(&w) {
+            governing.warnings.push(w);
+        }
+    }
     if let Some((pipeline_opts, result)) = opts.pipeline_code.as_ref().zip(pipeline.as_mut()) {
         pipeline_codes::evaluate_pipeline_ranges(net, pipeline_opts, &runs, result)?;
     }
@@ -1064,8 +1219,20 @@ mod tests {
         // Undeclared tee -> conservatively evaluated as FabricatedTee with warning + connector.
         let res_fab = solve_stress(&net, &StressOptions::default()).expect("fabricated tee solve");
         assert_eq!(res_fab.detected_tees, 1);
+        assert!(res_fab.unverified_sif_nodes.is_empty());
+
+        // A lateral is not a normal tee. Preserve the affected node across operating conditions.
+        let mut lateral = net.clone();
+        lateral.nodes[3].position = [2.0, 3.0, 0.0];
+        let mut second = lateral.conditions[0].clone();
+        second.id = "OPE2".into();
+        second.temperature_c = 80.0;
+        lateral.conditions.push(second);
+        let result = solve_stress(&lateral, &StressOptions::default()).unwrap();
+        assert_eq!(result.unverified_sif_nodes, [2].into_iter().collect());
+        assert_eq!(serde_json::to_value(&result).unwrap()["unverifiedSifNodes"], serde_json::json!([2]));
         assert!(
-            res_fab.warnings.iter().any(|w| w.contains("FabricatedTee")),
+            res_fab.warnings.iter().any(|w| w.contains("fabricated tee")),
             "expected undeclared FabricatedTee warning: {:?}",
             res_fab.warnings
         );
@@ -1761,6 +1928,51 @@ mod tests {
     }
 
     /// Anchored at one end and free at the other, so temperature adds no stress.
+    /// A 6 m DN15 cantilever turns about 0.4 rad at its tip under its own weight: the engine
+    /// says the small-displacement theory no longer holds, and the audit must not sign it.
+    #[test]
+    fn solver_warnings_that_put_the_numbers_in_doubt_block_sign_off() {
+        let mut net = straight_anchored(15);
+        net.nodes[1].position = [6.0, 0.0, 0.0];
+        let opts = StressOptions::default();
+        let res = solve_stress(&net, &opts).expect("solves");
+        let small = res
+            .solver_diagnostics
+            .iter()
+            .find(|d| d.known_issue_id() == Some("LIN-SMALL-DISPLACEMENT"))
+            .unwrap_or_else(|| panic!("{:#?}", res.solver_diagnostics));
+        assert!(small.needs_review());
+        assert!(small.cases.iter().any(|c| c.starts_with("OPE1")), "{:?}", small.cases);
+        let audit = diagnostics::audit_stress_result(&net, &res, &opts);
+        assert!(!audit.signable);
+        assert!(audit.issues.iter().any(|i| i.kind == diagnostics::PipingIssueKind::SolverReview), "{:#?}", audit.issues);
+        // The short line is fine: no review, and the audit says nothing about the solver.
+        let short = straight_anchored(15);
+        let res = solve_stress(&short, &opts).expect("solves");
+        assert!(res.solver_diagnostics.iter().all(|d| !d.needs_review()), "{:#?}", res.solver_diagnostics);
+        let audit = diagnostics::audit_stress_result(&short, &res, &opts);
+        assert!(!audit.issues.iter().any(|i| i.kind == diagnostics::PipingIssueKind::SolverReview));
+    }
+
+    #[test]
+    fn solver_diagnostics_read_the_known_issue_id() {
+        let d = |code: &str, severity: &str, message: &str| SolverDiagnostic {
+            cases: vec!["OPE1 SUS".into()],
+            code: code.into(),
+            severity: severity.into(),
+            message: message.into(),
+        };
+        let second = d("KnownIssue", "warning", "Axial compression is near the limit (N/Ncr > 0.075, CIRSOC 301 Appendix 7). Run a P-Delta analysis (known issue #1551, LIN-SECOND-ORDER)");
+        assert_eq!(second.known_issue_id(), Some("LIN-SECOND-ORDER"));
+        assert!(!second.needs_review() && second.is_caution());
+        let unbounded = d("KnownIssue", "warning", "Members are in compression (known issue #1551, LIN-SECOND-ORDER-UNBOUNDED)");
+        assert!(!unbounded.needs_review());
+        assert!(!d("HighDiagonalRatio", "warning", "High diagonal ratio 1.20e9").needs_review());
+        assert_eq!(d("HighDiagonalRatio", "warning", "High diagonal ratio 1.20e9").known_issue_id(), None);
+        assert!(d("ExcessiveDisplacement", "warning", "Displacement 3 m").needs_review());
+        assert!(d("Anything", "error", "Solve failed").needs_review());
+    }
+
     fn straight_anchored(dn: u32) -> PipingNetwork {
         PipingNetwork {
             version: 1,
@@ -1851,6 +2063,65 @@ mod tests {
         let pump = &res.pump_checks[0];
         assert_eq!(pump.passed, Some(false), "test premise: the pump must fail API 610 (ratio {:?})", pump.ratio);
         assert!(!res.passed, "stress verdict passed with API 610 ratio {:?}", pump.ratio);
+    }
+
+    /// B31.3 §320.1: S_L uses the section "less allowances". An allowance entered on an edge's
+    /// section (as a CAESAR II import carries per element) counts like the global option.
+    #[test]
+    fn a_section_corrosion_allowance_reduces_the_sustained_section() {
+        let mut net = straight_anchored(150);
+        let sl = |r: &StressResult| r.edges.iter().map(|e| e.sl_mpa).fold(0.0, f64::max);
+        let bare = solve_stress(&net, &StressOptions::default()).expect("no allowance");
+        let global = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("global allowance");
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: 0.1683,
+                wall_m: 0.00711,
+                corrosion_allowance_m: Some(0.003),
+                fluid_density_kg_m3: 998.0,
+                rigid_mass_kg: None,
+                insulation_thickness_m: 0.0,
+                insulation_density_kg_m3: 0.0,
+                bend_arc: None,
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+            },
+        );
+        let per_edge = solve_stress(&net, &StressOptions::default()).expect("section allowance");
+        assert!(sl(&global) > 1.2 * sl(&bare), "{} vs {}", sl(&global), sl(&bare));
+        assert!((sl(&per_edge) - sl(&global)).abs() < 0.02 * sl(&global), "{} vs {}", sl(&per_edge), sl(&global));
+        // The section's own value wins over the global option, also when it is smaller.
+        net.stress_data.sections.get_mut(&1).unwrap().corrosion_allowance_m = Some(0.0);
+        let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("section zero");
+        assert!((sl(&zero) - sl(&bare)).abs() < 0.02 * sl(&bare), "{} vs {}", sl(&zero), sl(&bare));
+        // A negative or non-finite section value is refused, as at line level, not taken as 0.
+        for bad in [-0.001, f64::NAN] {
+            net.stress_data.sections.get_mut(&1).unwrap().corrosion_allowance_m = Some(bad);
+            let err = solve_stress(&net, &StressOptions::default()).unwrap_err();
+            assert!(err.contains("Run E1 corrosion allowance"), "{err}");
+        }
+    }
+
+    /// The line's allowance applies to every edge without one of its own, over the option.
+    #[test]
+    fn the_line_corrosion_allowance_applies_to_its_runs() {
+        let sl = |r: &StressResult| r.edges.iter().map(|e| e.sl_mpa).fold(0.0, f64::max);
+        let mut net = straight_anchored(150);
+        let bare = solve_stress(&net, &StressOptions::default()).expect("no allowance");
+        let global = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("global allowance");
+        net.stress_data.corrosion_allowance_m = Some(0.003);
+        let line = solve_stress(&net, &StressOptions::default()).expect("line allowance");
+        assert!((sl(&line) - sl(&global)).abs() < 1e-9 * sl(&global).max(1.0), "{} vs {}", sl(&line), sl(&global));
+        net.stress_data.corrosion_allowance_m = Some(0.0);
+        let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("line zero");
+        assert!((sl(&zero) - sl(&bare)).abs() < 1e-9 * sl(&bare).max(1.0));
+        net.stress_data.corrosion_allowance_m = Some(-0.001);
+        assert!(solve_stress(&net, &StressOptions::default()).is_err());
     }
 
     /// Below the Table A-1M minimum the allowable is not granted: the verdict cannot pass.

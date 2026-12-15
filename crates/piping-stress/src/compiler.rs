@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 use dedaliano_engine::element::compute_local_axes_3d;
 use crate::support_contact::GapElement;
 use dedaliano_engine::types::{
-    ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
+    AnalysisResults3D, ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
     SolverLoad3D, SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D,
     SolverSupport3D, SolverThermalLoad3D,
 };
@@ -20,7 +20,8 @@ use piping_ir::{
 
 use crate::tees::{
     note7_issues, Note7Issue,
-    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
+    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, miter_bend_factors, pipe_junctions,
+    MiterBendFactors, MiterSpacingKind,
     tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
 use crate::tees::EndSifSource;
@@ -97,11 +98,87 @@ pub(crate) struct CompiledEdgeMeta {
     pub displacement_scale: f64,
     /// Radius of a bend actually generated on this edge, if any.
     pub bend_radius_m: Option<f64>,
+    /// The bend on this edge is a miter bend (`bend_radius_m` is then its effective radius).
+    pub miter: Option<MiterMeta>,
+    /// Free thermal strain from installation to the operating temperature (Bourdon
+    /// elongation excluded).
+    pub thermal_strain: f64,
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
     /// Component that gives `sif_in_plane` / `sif_out_plane`.
     pub sif_source: SifSource,
+    /// Wall allowance `c` (m) for this edge: the as-entered value of its section (a CAESAR II
+    /// import carries one per element), else the line's `StressModelData::corrosion_allowance_m`,
+    /// else `StressOptions::corrosion_allowance_m`.
+    pub corrosion_allowance_m: f64,
+}
+
+/// Geometry of a miter bend generated on an edge (ASME B31.3 Figure 304.2.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MiterMeta {
+    pub joints: u32,
+    /// Angle of the miter cut θ (rad); each joint turns the pipe by 2θ.
+    pub cut_angle_rad: f64,
+    /// Effective radius R1 (m): the modelled bend radius.
+    pub effective_radius_m: f64,
+}
+
+struct MiterAtCorner {
+    joints: u32,
+    cut_angle_rad: f64,
+    factors: MiterBendFactors,
+}
+
+/// Flexibility and stress intensification factors of a miter bend of `joints` joints turning
+/// the pipe by `deflection` (rad) with effective radius `radius` (m): ASME B31J-2017 Table 1-1
+/// item 1.2 when the centreline spacing s = 2·R1·tan θ is below r2·(1 + tan θ), item 1.3
+/// otherwise and for a single joint (Note (5)). Item 1.3 takes its own effective radius
+/// r2·(1 + cot θ)/2 for h; when the modelled radius differs from it, a warning says so.
+fn miter_at_corner(
+    joints: u32,
+    deflection: f64,
+    radius: f64,
+    re: &EdgeResolved<'_>,
+    corner_id: NodeId,
+    flanged_ends: u8,
+    warnings: &mut Vec<String>,
+) -> MiterAtCorner {
+    let theta = deflection / (2.0 * joints as f64);
+    let spacing = (joints > 1).then(|| 2.0 * radius * theta.tan());
+    let factors = miter_bend_factors(
+        re.dims.od_m,
+        re.dims.wall_m,
+        theta.to_degrees(),
+        spacing,
+        flanged_ends,
+        re.pressure_pa / 1000.0,
+        re.mat.e_ambient(),
+    )
+    .unwrap_or(MiterBendFactors {
+        spacing_kind: MiterSpacingKind::WidelySpaced,
+        effective_radius_m: radius,
+        h: f64::NAN,
+        k: 1.0,
+        i_in: 1.0,
+        i_out: 1.0,
+        i_t: 1.0,
+        i_sustained: 1.0,
+    });
+    if factors.spacing_kind == MiterSpacingKind::WidelySpaced
+        && (factors.effective_radius_m - radius).abs() > 0.01 * radius
+    {
+        warnings.push(format!(
+            "Miter bend at node {} (edge {}): {} joint(s), θ = {:.2}°, widely spaced (B31J-2017 Table 1-1 item 1.3); its factors use the effective radius r2·(1 + cot θ)/2 = {:.3} m, but the bend is modelled with radius {:.3} m.",
+            corner_id,
+            re.edge.id,
+            joints,
+            theta.to_degrees(),
+            factors.effective_radius_m,
+            radius
+        ));
+    }
+    MiterAtCorner { joints, cut_angle_rad: theta, factors }
 }
 
 /// Complete compiled structural problem for one operating condition.
@@ -122,6 +199,7 @@ pub(crate) struct CompiledModel {
     /// ASME B31.3 §319.5.1 reaction modulus ratio `Em / Ea` per supported pipe node.
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
     pub detected_tees: usize,
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub warnings: Vec<String>,
     /// Plan translation subtracted from every node's x, y when the model was built about the
     /// plan centre (`[0, 0]` otherwise). Positions taken from the network must have it
@@ -141,6 +219,44 @@ pub(crate) struct CompiledModel {
     /// `(corner, [near tangent point, arc midpoint, far tangent point])`. The near tangent point
     /// lies on the edge that carries `bend_radius_m` (the one entering the corner).
     pub bend_points: Vec<(NodeId, [usize; 3])>,
+    /// Rigid lengths of B31J-2017 Figure 1-6, from the intersection point to the run surface.
+    /// Their forces are the branch element's carried across them by statics
+    /// (`check::transport_rigid_lengths`); those with `sif_at_intersection` are stress-checked
+    /// there (an entry in `elements`), the others are not.
+    pub branch_rigid_lengths: Vec<BranchRigidLength>,
+    /// Snubbers ([`piping_ir::StressModelData::snubbers`]): absent from `sus_input` and
+    /// `ope_input`, added by [`CompiledModel::with_snubbers`] to the occasional and dynamic
+    /// solves. Their fixed nodes are in `ground_to_pipe`.
+    pub snubbers: Vec<CompiledSnubber>,
+}
+
+/// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
+/// vector `v` from the fixed node `ground`, one `SNUBBER_ARM_M` away, to the pipe node `pipe`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CompiledSnubber {
+    pub pipe: NodeId,
+    pub ground: usize,
+    pub connector: usize,
+    pub v: [f64; 3],
+    pub k_kn_m: f64,
+}
+
+/// Length of a snubber's connector; only its direction matters.
+const SNUBBER_ARM_M: f64 = 1.0;
+
+/// A B31J rigid length from the intersection point to the run surface, stress-checked at the
+/// intersection point (B31J-2017 Table 1-1 Note (1)).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct BranchRigidLength {
+    pub rigid_id: usize,
+    pub branch_id: usize,
+    /// Whether the intersection point is at the branch element's start (the rigid length then
+    /// runs from it to the branch start); otherwise it is past the branch element's end.
+    pub at_start: bool,
+    pub length_m: f64,
+    /// B31J-2017 Table 1-1 Note (1), do/Do > 0.5: the branch SIFs apply at the intersection
+    /// point, the rigid length's end there.
+    pub sif_at_intersection: bool,
 }
 
 struct EdgeResolved<'a> {
@@ -459,6 +575,15 @@ pub(crate) fn compile_network(
     let mut accepted_bend_radii = vec![None; resolved_edges.len()];
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
     let mut edge_sif_source: Vec<SifSource> = vec![SifSource::StraightPipe; resolved_edges.len()];
+    let mut edge_miters: Vec<Option<MiterMeta>> = vec![None; resolved_edges.len()];
+    for &id in net.stress_data.miter_bends.keys() {
+        let bend = resolved_edges.iter().find(|re| re.edge.id == id).and_then(|re| re.bend_radius_m);
+        if bend.is_none_or(|r| r <= 0.0) {
+            warnings.push(format!(
+                "Miter bend on edge {id}: the edge has no bend radius, so its miter joints are ignored."
+            ));
+        }
+    }
 
     for (&corner_id, connected) in &node_edges {
         // Check whether any incoming pipe at this corner requests a bend radius.
@@ -492,6 +617,7 @@ pub(crate) fn compile_network(
 
         let corner_node = node_map[&corner_id];
         if !matches!(corner_node.support, SupportKind::Free)
+            || net.stress_data.snubbers.contains_key(&corner_id)
             || corner_node.external_load_kn.is_some()
             || corner_node.imposed_displacement_m.is_some()
             || net
@@ -501,7 +627,7 @@ pub(crate) fn compile_network(
                 .any(|case| case.loads.contains_key(&corner_id))
         {
             warnings.push(format!(
-                "Node {}: bend radius {:.3} m ignored because corner carries a support or nodal load; using straight corner.",
+                "Node {}: bend radius {:.3} m ignored because corner carries a support, snubber or nodal load; using straight corner.",
                 corner_id, radius
             ));
             continue;
@@ -637,18 +763,49 @@ pub(crate) fn compile_network(
             .map(|&n| (n.min(2), "declared in flanged_bend_ends"))
             .or(re_in.bend_flanged_ends.map(|n| (n.min(2), "declared by the imported bend record")));
         let flanged_ends = declared.map_or(rigid_ends.len() as u8, |(n, _)| n);
-        let (k_flex, i_in, i_out) = bend_factors(
-            re_in.dims.od_m,
-            re_in.dims.wall_m,
-            radius,
-            re_in.pressure_pa / 1000.0,
-            re_in.mat.e_ambient(),
-            flanged_ends,
-        )
-        .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
-        let k_flex = opts.bend_flexibility(k_flex, Some(deflection));
+        let miter = match net.stress_data.miter_bends.get(&re_in.edge.id) {
+            None => None,
+            Some(m) if m.joints == 0 => {
+                return Err(format!(
+                    "Miter bend on edge {}: enter at least one miter joint",
+                    re_in.edge.id
+                ))
+            }
+            Some(m) => Some(miter_at_corner(
+                m.joints,
+                deflection,
+                radius,
+                re_in,
+                corner_id,
+                flanged_ends,
+                &mut warnings,
+            )),
+        };
+        let (k_flex, i_in, i_out) = match &miter {
+            Some(m) => (m.factors.k, m.factors.i_in, m.factors.i_out),
+            None => {
+                let (k_flex, i_in, i_out) = bend_factors(
+                    re_in.dims.od_m,
+                    re_in.dims.wall_m,
+                    radius,
+                    re_in.pressure_pa / 1000.0,
+                    re_in.mat.e_ambient(),
+                    flanged_ends,
+                )
+                .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
+                (opts.bend_flexibility(k_flex, Some(deflection)), i_in, i_out)
+            }
+        };
         let k_flex = entered_bend_k(re_in, k_flex, corner_id, &mut warnings);
-        if flanged_ends > 0 {
+        let c_applied = miter
+            .as_ref()
+            .is_none_or(|m| m.factors.spacing_kind == MiterSpacingKind::CloselySpaced);
+        if flanged_ends > 0 && !c_applied {
+            warnings.push(format!(
+                "Miter bend at node {} (edge {}): {} flanged end(s) found, but B31J-2017 Table 1-1 cites Note (2) for closely spaced miters only (item 1.2); the widely spaced factors (item 1.3) take no factor c.",
+                corner_id, re_in.edge.id, flanged_ends
+            ));
+        } else if flanged_ends > 0 {
             let source = match declared {
                 Some((_, how)) => how.to_string(),
                 None => rigid_ends
@@ -663,8 +820,20 @@ pub(crate) fn compile_network(
             ));
         }
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
-        edge_sif_source[in_idx] = SifSource::Bend { flanged_ends };
+        edge_sif_source[in_idx] = match &miter {
+            Some(m) => SifSource::Miter {
+                joints: m.joints,
+                closely_spaced: m.factors.spacing_kind == MiterSpacingKind::CloselySpaced,
+                flanged_ends: if c_applied { flanged_ends } else { 0 },
+            },
+            None => SifSource::Bend { flanged_ends },
+        };
         accepted_bend_radii[in_idx] = Some(radius);
+        edge_miters[in_idx] = miter.map(|m| MiterMeta {
+            joints: m.joints,
+            cut_angle_rad: m.cut_angle_rad,
+            effective_radius_m: radius,
+        });
 
         accepted_bends.push(AcceptedBend {
             incoming_edge_idx: in_idx,
@@ -917,6 +1086,7 @@ pub(crate) fn compile_network(
 
     // B31J tee & reducer auto-detection: per-end SIFs and branch rotational flexibility springs.
     let mut detected_tees = 0usize;
+    let mut unverified_sif_nodes = BTreeSet::new();
     let mut fitting_specs: Vec<FittingSpec> = Vec::new();
     let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
     for (idx, re) in resolved_edges.iter().enumerate() {
@@ -942,6 +1112,7 @@ pub(crate) fn compile_network(
             .count();
 
         for (node_id, issue) in note7_issues(&pipe_legs, &node_coords_btree, &junctions) {
+            unverified_sif_nodes.insert(node_id);
             warnings.push(match issue {
                 Note7Issue::RunNotMaintained => format!(
                     "Node {node_id}: the run pipe changes diameter or wall within two run diameters of the branch, outside ASME B31J-2017 Table 1-1 Note (7)(e); the branch factors are applied but are not validated for this geometry."
@@ -955,6 +1126,7 @@ pub(crate) fn compile_network(
         if !junctions.is_empty() {
             let sif_summary = junction_sifs(&pipe_legs, &junctions, Some(&node_coords_btree));
             for oor in &sif_summary.out_of_range {
+                unverified_sif_nodes.insert(oor.node_id);
                 warnings.push(format!(
                     "Node {}: B31J junction geometry outside formula limits ({:?}); default SIF = 1.0 applied.",
                     oor.node_id, oor.limit
@@ -962,7 +1134,7 @@ pub(crate) fn compile_network(
             }
             for &nid in &sif_summary.undeclared {
                 warnings.push(format!(
-                    "Node {}: undeclared tee branch connection evaluated conservatively as FabricatedTee per ASME B31J Table 1-1 Note (7).",
+                    "Node {}: the branch connection is not declared, so it is evaluated conservatively as a fabricated tee (ASME B31J Table 1-1, Note (7)).",
                     nid
                 ));
             }
@@ -1606,11 +1778,12 @@ pub(crate) fn compile_network(
         ope_loads,
     );
 
-    // Apply identical twin nodes & zero-length rotational connectors to SUS and OPE models.
+    // Apply identical twin nodes, rigid lengths & rotational connectors to SUS and OPE models.
+    let mut branch_rigid_lengths = Vec::new();
     if !fitting_specs.is_empty() {
         let mut sus_next_node = next_node_id;
         let mut sus_next_conn = 1usize;
-        apply_fittings(
+        let rigid_lengths = apply_fittings(
             &mut sus_input,
             &fitting_specs,
             &mut sus_next_node,
@@ -1619,12 +1792,76 @@ pub(crate) fn compile_network(
 
         let mut ope_next_node = next_node_id;
         let mut ope_next_conn = 1usize;
-        apply_fittings(
+        let ope_rigid_lengths = apply_fittings(
             &mut ope_input,
             &fitting_specs,
             &mut ope_next_node,
             &mut ope_next_conn,
         );
+        debug_assert_eq!(rigid_lengths, ope_rigid_lengths);
+
+        // B31J-2017 Table 1-1 Note (1): with do/Do > 0.5 the branch SIFs apply at the
+        // intersection point, the start of the rigid length, rather than at the run surface
+        // where the branch element now starts; with do/Do <= 0.5 they stay there.
+        let leg_nodes: HashMap<usize, (usize, usize)> =
+            pipe_legs.iter().map(|l| (l.id, (l.node_i, l.node_j))).collect();
+        for (f, rigid) in fitting_specs.iter().zip(&rigid_lengths) {
+            let Some(rigid_id) = *rigid else {
+                continue;
+            };
+            let Some(&(ni, _)) = leg_nodes.get(&f.element_id) else {
+                continue;
+            };
+            branch_rigid_lengths.push(BranchRigidLength {
+                rigid_id,
+                branch_id: f.element_id,
+                at_start: ni == f.node_id,
+                length_m: f.surface_offset_m,
+                sif_at_intersection: f.sif_at_intersection,
+            });
+            if !f.sif_at_intersection {
+                continue;
+            }
+            let Some(em) = compiled_elements.iter_mut().find(|m| m.solver_element_id == f.element_id) else {
+                continue;
+            };
+            let at_start = ni == f.node_id;
+            let moved = if at_start {
+                let m = (em.i_in_start, em.i_out_start, em.i_t_start, em.in_plane_start);
+                (em.i_in_start, em.i_out_start, em.i_t_start, em.in_plane_start) = (1.0, 1.0, 1.0, None);
+                m
+            } else {
+                let m = (em.i_in_end, em.i_out_end, em.i_t_end, em.in_plane_end);
+                (em.i_in_end, em.i_out_end, em.i_t_end, em.in_plane_end) = (1.0, 1.0, 1.0, None);
+                m
+            };
+            em.i_in = em.i_in_start.max(em.i_in_end);
+            em.i_out = em.i_out_start.max(em.i_out_end);
+            let edge_id = em.edge_id;
+            // The rigid length runs in the branch element's direction: the intersection point is
+            // its start when it is the branch element's start.
+            let (i_in, i_out, i_t, in_plane) = moved;
+            let (start, end) = if at_start {
+                ((i_in, i_out, i_t, in_plane), (1.0, 1.0, 1.0, None))
+            } else {
+                ((1.0, 1.0, 1.0, None), (i_in, i_out, i_t, in_plane))
+            };
+            compiled_elements.push(CompiledElementMeta {
+                solver_element_id: rigid_id,
+                edge_id,
+                i_in,
+                i_out,
+                i_in_start: start.0,
+                i_out_start: start.1,
+                i_t_start: start.2,
+                i_in_end: end.0,
+                i_out_end: end.1,
+                i_t_end: end.2,
+                is_bend: false,
+                in_plane_start: start.3,
+                in_plane_end: end.3,
+            });
+        }
     }
 
     // Rigid links between pipe nodes: zero-length connectors, rigid in the held DOFs.
@@ -1654,6 +1891,13 @@ pub(crate) fn compile_network(
         }
     }
 
+    net.stress_data.validate_corrosion_allowances()?;
+    if !(opts.corrosion_allowance_m.is_finite() && opts.corrosion_allowance_m >= 0.0) {
+        return Err(format!(
+            "corrosionAllowanceM {} m: enter a finite value of 0 or more",
+            opts.corrosion_allowance_m
+        ));
+    }
     let edges = resolved_edges
         .iter()
         .enumerate()
@@ -1674,10 +1918,18 @@ pub(crate) fn compile_network(
                     1.0
                 },
                 bend_radius_m: accepted_bend_radii[idx],
+                miter: edge_miters[idx],
+                thermal_strain: re
+                    .thermal_strain
+                    .unwrap_or_else(|| re.mat.thermal_strain(net.install_temperature_c, re.temperature_c)),
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
                 sif_source,
+                corrosion_allowance_m: net
+                    .stress_data
+                    .corrosion_allowance_for(re.edge.id)
+                    .unwrap_or(opts.corrosion_allowance_m),
             }
         })
         .collect();
@@ -1704,6 +1956,8 @@ pub(crate) fn compile_network(
         }
     }
 
+    let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
+
     Ok(CompiledModel {
         sus_input,
         ope_input,
@@ -1715,16 +1969,74 @@ pub(crate) fn compile_network(
         edges,
         node_modulus_ratio,
         detected_tees,
+        unverified_sif_nodes,
         warnings,
         plan_offset: offset,
         vertical_bearings,
         spring_preloads,
         ope_without_preset,
         bend_points,
+        branch_rigid_lengths,
+        snubbers,
     })
 }
 
+/// Validates the model's snubbers and numbers their fixed nodes and connectors after every
+/// node and member of `sus_input` and `ope_input`.
+fn compile_snubbers(
+    net: &PipingNetwork,
+    sus_input: &SolverInput3D,
+    ope_input: &SolverInput3D,
+    ground_to_pipe: &mut HashMap<usize, NodeId>,
+) -> Result<Vec<CompiledSnubber>, String> {
+    let mut out = Vec::new();
+    if net.stress_data.snubbers.is_empty() {
+        return Ok(out);
+    }
+    let inputs = [sus_input, ope_input];
+    let mut next_node = inputs.iter().flat_map(|i| i.nodes.values().map(|n| n.id)).max().unwrap_or(0) + 1;
+    let mut next_member = inputs
+        .iter()
+        .flat_map(|i| i.elements.values().map(|e| e.id).chain(i.connectors.values().map(|c| c.id)))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for (&pipe, list) in &net.stress_data.snubbers {
+        if !sus_input.nodes.contains_key(&pipe.to_string()) {
+            return Err(format!("Snubber at node {pipe}: the node is not a pipe node of the stress model"));
+        }
+        for s in list {
+            let len = norm3(s.direction);
+            if !(len.is_finite() && len > 0.0) {
+                return Err(format!("Snubber at node {pipe}: give a nonzero, finite direction"));
+            }
+            let k_kn_m = s.stiffness_kn_m.unwrap_or(FITTING_RIGID_TRANS_STIFFNESS);
+            if !(k_kn_m.is_finite() && k_kn_m > 0.0) {
+                return Err(format!("Snubber at node {pipe}: stiffness {k_kn_m} kN/m must be positive and finite"));
+            }
+            out.push(CompiledSnubber {
+                pipe,
+                ground: next_node,
+                connector: next_member,
+                v: s.direction.map(|c| c / len),
+                k_kn_m,
+            });
+            ground_to_pipe.insert(next_node, pipe);
+            next_node += 1;
+            next_member += 1;
+        }
+    }
+    Ok(out)
+}
+
 impl CompiledModel {
+    /// Whether a solver element is a B31J rigid length (`branch_rigid_lengths`). It lies inside
+    /// the run pipe and carries no weight (Figure C-2-3, "Rigid element zero weight"), so the
+    /// occasional cases give it no inertia and no wind.
+    pub(crate) fn is_rigid_length(&self, solver_element_id: usize) -> bool {
+        self.branch_rigid_lengths.iter().any(|r| r.rigid_id == solver_element_id)
+    }
+
     /// Adds each spring hanger's preset load to the vertical force of an aggregated
     /// `node -> (force, moment)` reaction map of a case solved with the preset applied
     /// (SUS, OPE, hydrotest). Pure occasional cases, which carry no preset, must not use it.
@@ -1732,6 +2044,72 @@ impl CompiledModel {
         for (&nid, &preset) in &self.spring_preloads {
             map.entry(nid).or_insert(([0.0; 3], [0.0; 3])).0[2] += preset;
         }
+    }
+
+    /// `input` with the snubbers added, for an occasional or dynamic solve. Each snubber's
+    /// fixed end is placed where the pipe node stands in `anchor` (a base state that the
+    /// occasional load is added to), or at the modelled position without one, so the snubber
+    /// carries only what the solve adds to that state.
+    pub(crate) fn with_snubbers(&self, input: &SolverInput3D, anchor: Option<&AnalysisResults3D>) -> SolverInput3D {
+        let mut out = input.clone();
+        for s in &self.snubbers {
+            let Some(p) = input.nodes.get(&s.pipe.to_string()) else { continue };
+            let u = anchor
+                .and_then(|r| r.displacements.iter().find(|d| d.node_id == s.pipe))
+                .map_or([0.0; 3], |d| [d.ux, d.uy, d.uz]);
+            out.nodes.insert(
+                s.ground.to_string(),
+                SolverNode3D {
+                    id: s.ground,
+                    x: p.x - SNUBBER_ARM_M * s.v[0],
+                    y: p.y - SNUBBER_ARM_M * s.v[1],
+                    z: p.z - SNUBBER_ARM_M * s.v[2],
+                },
+            );
+            let mut sup = plain_support(s.ground, [true; 6]);
+            sup.dx = Some(u[0]);
+            sup.dy = Some(u[1]);
+            sup.dz = Some(u[2]);
+            out.supports.insert(format!("snubber-{}", s.ground), sup);
+            out.connectors.insert(
+                s.connector.to_string(),
+                ConnectorElement {
+                    id: s.connector,
+                    node_i: s.ground,
+                    node_j: s.pipe,
+                    k_axial: s.k_kn_m,
+                    k_shear: 0.0,
+                    k_moment: 0.0,
+                    k_shear_z: 0.0,
+                    k_bend_y: 0.0,
+                    k_bend_z: 0.0,
+                },
+            );
+        }
+        out
+    }
+
+    /// Removes the snubbers' fixed nodes from the displacements of a solve of
+    /// [`Self::with_snubbers`]; their reactions stay and fold onto the pipe node through
+    /// `ground_to_pipe`.
+    pub(crate) fn drop_snubber_nodes(&self, results: &mut AnalysisResults3D) {
+        if self.snubbers.is_empty() {
+            return;
+        }
+        results.displacements.retain(|d| !self.snubbers.iter().any(|s| s.ground == d.node_id));
+    }
+
+    /// Solves `input` with the snubbers added at the modelled positions (a pure occasional
+    /// load), without their fixed nodes in the displacements.
+    pub(crate) fn solve_with_snubbers(&self, input: &SolverInput3D) -> Result<AnalysisResults3D, String> {
+        let mut r = dedaliano_engine::solver::linear::solve_3d(&self.with_snubbers(input, None))?;
+        self.drop_snubber_nodes(&mut r);
+        Ok(r)
+    }
+
+    /// Pipe nodes carrying a snubber.
+    pub(crate) fn snubber_nodes(&self) -> BTreeSet<NodeId> {
+        self.snubbers.iter().map(|s| s.pipe).collect()
     }
 
     /// [`Self::add_spring_preloads`] for a reaction map of the operating state.
@@ -1742,48 +2120,127 @@ impl CompiledModel {
     }
 }
 
-/// Inserts zero-length rotational flexibility connectors for ASME B31J branch connections:
-/// lifts each branch element's end at `f.node_id` onto a twin node at the exact same coordinates
-/// and connects `f.node_id` to `twin` with rigid translation (`1e12 kN/m`) and the rotational
-/// stiffnesses `f.stiffness_knm_per_rad` about global X, Y and Z.
+/// Inserts the ASME B31J branch flexibility of each branch connection as in B31J-2017 Figure
+/// 1-6: a rigid length along the branch from the intersection point `f.node_id` to the run
+/// pipe surface (`f.surface_offset_m`), then a zero-length connector to a twin node where the
+/// branch element starts, rigid in translation (`1e12 kN/m`) with the rotational stiffnesses
+/// `f.stiffness_knm_per_rad` about global X, Y and Z. Without an offset, or when the branch
+/// element is not longer than twice the offset, the connector sits at the intersection point.
+///
+/// The rigid length is a new element (`RIGID_STIFFNESS_FACTOR` times the branch section) that
+/// carries the branch's thermal strain, so the branch keeps its length, and no weight (B31J
+/// Figure C-2-3: "rigid element, zero weight"). It runs in the branch element's direction, so
+/// the two share their local axes. Returns, per fitting, the rigid element id.
 pub(crate) fn apply_fittings(
     input: &mut SolverInput3D,
     fittings: &[FittingSpec],
     next_node_id: &mut usize,
     next_connector_id: &mut usize,
-) {
+) -> Vec<Option<usize>> {
+    let mut next_elem_id = input.elements.values().map(|e| e.id).max().unwrap_or(0) + 1;
+    let mut next_sec_id = input.sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
+    let mut rigid_ids = Vec::with_capacity(fittings.len());
     for f in fittings {
+        rigid_ids.push(None);
         let Some(at) = input.nodes.get(&f.node_id.to_string()).cloned() else {
             continue;
         };
         let elem_key = f.element_id.to_string();
-        let Some(elem) = input.elements.get_mut(&elem_key) else {
+        let Some(elem) = input.elements.get(&elem_key).cloned() else {
             continue;
         };
         if elem.node_i != f.node_id && elem.node_j != f.node_id {
             continue;
         }
+        let far = if elem.node_i == f.node_id { elem.node_j } else { elem.node_i };
+        let Some(far_at) = input.nodes.get(&far.to_string()).cloned() else {
+            continue;
+        };
+        let d = [far_at.x - at.x, far_at.y - at.y, far_at.z - at.z];
+        let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        let offset = f.surface_offset_m;
+        // The node the connector starts from: the intersection point, or the run surface.
+        let mut base = f.node_id;
+        let mut twin_at = at.clone();
+        let base_sec = input.sections.get(&elem.section_id.to_string()).cloned();
+        if let (true, Some(base_sec)) = (offset > 0.0 && len > 2.0 * offset, base_sec) {
+            let u = d.map(|c| c / len);
+            let surface = *next_node_id;
+            *next_node_id += 1;
+            twin_at = SolverNode3D {
+                id: surface,
+                x: at.x + u[0] * offset,
+                y: at.y + u[1] * offset,
+                z: at.z + u[2] * offset,
+            };
+            input.nodes.insert(surface.to_string(), twin_at.clone());
+            let sec_id = next_sec_id;
+            next_sec_id += 1;
+            input.sections.insert(
+                sec_id.to_string(),
+                SolverSection3D {
+                    id: sec_id,
+                    name: base_sec.name.as_ref().map(|n| format!("{n} (B31J rigid length)")),
+                    a: base_sec.a * RIGID_STIFFNESS_FACTOR,
+                    iy: base_sec.iy * RIGID_STIFFNESS_FACTOR,
+                    iz: base_sec.iz * RIGID_STIFFNESS_FACTOR,
+                    j: base_sec.j * RIGID_STIFFNESS_FACTOR,
+                    ..base_sec
+                },
+            );
+            let rigid_id = next_elem_id;
+            next_elem_id += 1;
+            // Same direction as the branch element, so both share their local axes.
+            let (node_i, node_j) = if elem.node_i == f.node_id {
+                (f.node_id, surface)
+            } else {
+                (surface, f.node_id)
+            };
+            input.elements.insert(
+                rigid_id.to_string(),
+                SolverElement3D {
+                    id: rigid_id,
+                    node_i,
+                    node_j,
+                    section_id: sec_id,
+                    release_my_start: false,
+                    release_my_end: false,
+                    release_mz_start: false,
+                    release_mz_end: false,
+                    release_t_start: false,
+                    release_t_end: false,
+                    ..elem.clone()
+                },
+            );
+            let thermal: Vec<SolverLoad3D> = input
+                .loads
+                .iter()
+                .filter_map(|l| match l {
+                    SolverLoad3D::Thermal(t) if t.element_id == f.element_id => {
+                        Some(SolverLoad3D::Thermal(SolverThermalLoad3D { element_id: rigid_id, ..t.clone() }))
+                    }
+                    _ => None,
+                })
+                .collect();
+            input.loads.extend(thermal);
+            *rigid_ids.last_mut().unwrap() = Some(rigid_id);
+            base = surface;
+        }
         let twin = *next_node_id;
         *next_node_id += 1;
+        let elem = input.elements.get_mut(&elem_key).expect("element looked up above");
         if elem.node_i == f.node_id {
             elem.node_i = twin;
         }
         if elem.node_j == f.node_id {
             elem.node_j = twin;
         }
-        input.nodes.insert(
-            twin.to_string(),
-            SolverNode3D {
-                id: twin,
-                x: at.x,
-                y: at.y,
-                z: at.z,
-            },
-        );
+        input.nodes.insert(twin.to_string(), SolverNode3D { id: twin, ..twin_at });
         let cid = *next_connector_id;
         *next_connector_id += 1;
-        input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, f.node_id, twin) });
+        input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, base, twin) });
     }
+    rigid_ids
 }
 
 /// Largest distance between the nodes of a [`piping_ir::NodeLink`] (a link is zero-length).
@@ -2353,6 +2810,8 @@ mod tests {
             node_id: 1,
             stiffness_knm_per_rad: stiffness,
             directional: true,
+            surface_offset_m: 0.0,
+            sif_at_intersection: false,
         };
         for axis in 0..3 {
             let mut nodes = HashMap::new();

@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stabileo Piping v2</title>
+    <title>Stabileo Piping</title>
   </head>
   <body>
     <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -15,6 +15,10 @@
         <path d="M9 7h6M9 11h6M9 15h4" />
       </symbol>
       <symbol id="icon-import" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 3v12m-4-4 4 4 4-4" /></symbol>
+      <symbol id="icon-new" viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4M12 11v6M9 14h6" /></symbol>
+      <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></symbol>
+      <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></symbol>
       <symbol id="icon-pipe" viewBox="0 0 24 24">
         <path d="M3 15h7a4 4 0 0 0 4-4V6h7M3 19h7a8 8 0 0 0 8-8V9M3 13v8M21 4v7" />
       </symbol>
@@ -56,29 +60,39 @@
       <symbol id="icon-alert" viewBox="0 0 24 24"><path d="m12 3 10 17H2L12 3Zm0 6v4m0 3v.1" /></symbol>
       <symbol id="icon-fit" viewBox="0 0 24 24"><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5" /></symbol>
     </svg>
-    <div id="app" class="app-shell">
+    <div id="app" class="app-shell" data-stage="model">
       <header class="titlebar">
         <div class="brand">
           <span class="brand-mark"
             ><svg class="ui-icon" aria-hidden="true"><use href="#icon-brand" /></svg></span
           ><span>Stabileo <strong>Piping</strong></span>
         </div>
+        <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
-          <span class="status-pill" id="engine-status" title="Rust WASM engine"
-            ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
-          >
-          <button type="button" class="title-btn" id="btn-open-mcp">
-            <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>MCP</span>
+          <button class="title-btn" id="toggle-project" aria-controls="project" aria-expanded="true" aria-label="Project explorer" title="Project explorer"><svg class="ui-icon"><use href="#icon-layers"/></svg><span>Project</span></button>
+          <button class="title-btn" id="toggle-properties" aria-controls="properties" aria-expanded="true" aria-label="Properties" title="Properties"><svg class="ui-icon"><use href="#icon-grid"/></svg><span>Properties</span></button>
+          <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>Automation</span>
           </button>
-          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-controls="inspector" aria-expanded="true">
+          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector" aria-expanded="true">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-dock" /></svg><span>Dock</span>
           </button>
         </div>
       </header>
 
+      <nav class="workspaces" aria-label="Workspaces">
+        <button data-workspace="model" aria-pressed="true">Model</button>
+        <button data-workspace="analysis" aria-pressed="false">Analysis</button>
+        <button data-workspace="results" aria-pressed="false">Results</button>
+        <button data-workspace="deliverables" aria-pressed="false">Deliverables</button>
+        <span id="workspace-hint">Ctrl / ⌘ + click pipes to edit a group</span>
+      </nav>
       <nav id="ribbon" class="ribbon" aria-label="Workbench commands">
-        <div class="ribbon-group" role="group" aria-label="Line">
+        <div class="ribbon-group" role="group" aria-label="File">
           <div class="ribbon-actions">
+            <button type="button" id="btn-new" title="Start a new line from its size, material, process data and legs" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-new" /></svg><span>New</span>
+            </button>
             <div class="toolbar-menu">
               <button
                 type="button"
@@ -95,13 +109,24 @@
                 <button type="button" data-example="loop-network" aria-pressed="false">EPANET 2-Loop</button>
               </div>
             </div>
-            <button type="button" id="btn-import" title="Import a PCF, CAESAR II or JSON file" class="ribbon-btn">
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-import" /></svg><span>Import</span>
+            <button type="button" id="btn-import" title="Open a model saved with Save (.json), or import a PCF, CAESAR II (.cii) or XML file (Ctrl+O)" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-import" /></svg><span>Open</span>
             </button>
+            <button type="button" id="btn-save" title="Save the model as JSON (Ctrl+S); import the file to continue later" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-save" /></svg><span>Save</span>
+            </button>
+            <div class="ribbon-stack">
+              <button type="button" id="btn-undo" class="ribbon-mini" title="Nothing to undo" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-undo" /></svg><span>Undo</span>
+              </button>
+              <button type="button" id="btn-redo" class="ribbon-mini" title="Nothing to redo" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-redo" /></svg><span>Redo</span>
+              </button>
+            </div>
           </div>
-          <span class="ribbon-group-label" aria-hidden="true">Line</span>
+          <span class="ribbon-group-label" aria-hidden="true">File</span>
         </div>
-        <div class="ribbon-group" role="group" aria-label="Insert">
+        <div class="ribbon-group" role="group" aria-label="Insert" data-tools="model">
           <div class="ribbon-actions">
             <button type="button" id="btn-add-pipe" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe" /></svg><span>Pipe</span></button
@@ -113,22 +138,62 @@
           </div>
           <span class="ribbon-group-label" aria-hidden="true">Insert</span>
         </div>
+        <div class="ribbon-group" role="group" aria-label="Edit" data-tools="model">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" data-dock="line"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Runs</span></button>
+            <button type="button" class="ribbon-btn" data-dock="supports"><svg class="ui-icon" aria-hidden="true"><use href="#icon-support"/></svg><span>Restraints</span></button>
+            <button type="button" class="ribbon-btn" id="btn-group" aria-pressed="false" title="Pick multiple pipe runs, or use Ctrl / Cmd + click"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Select group</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Edit</span>
+        </div>
+        <div class="ribbon-group" role="group" aria-label="Load definition" data-tools="analysis">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" data-dock="cases"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Conditions</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-open-checks"><svg class="ui-icon" aria-hidden="true"><use href="#icon-surge"/></svg><span>Occasional / Hydro</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-open-pipeline"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe"/></svg><span>Pipeline</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="solveModal"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Modal</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="auditStress"><svg class="ui-icon" aria-hidden="true"><use href="#icon-check"/></svg><span>Stress audit</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Load definition</span>
+        </div>
+        <div class="ribbon-group" role="group" aria-label="Review" data-tools="results">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" id="btn-case-stress"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Case stresses</span></button>
+            <button type="button" class="ribbon-btn" id="btn-envelope"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Envelope</span></button>
+            <button type="button" class="ribbon-btn" id="btn-pump-loads"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe"/></svg><span>Pump loads</span></button>
+            <button type="button" class="ribbon-btn" id="btn-reactions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-support"/></svg><span>Reactions</span></button>
+            <button type="button" class="ribbon-btn" id="btn-motion"><svg class="ui-icon" aria-hidden="true"><use href="#icon-route"/></svg><span>Displacements</span></button>
+            <button type="button" class="ribbon-btn" data-dock="issues"><svg class="ui-icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Issues</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Review</span>
+        </div>
+        <div class="ribbon-group" role="group" aria-label="Report package" data-tools="deliverables">
+          <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" data-invoke="btn-title-block"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Title block</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-export-html"><svg class="ui-icon" aria-hidden="true"><use href="#icon-examples"/></svg><span>Report HTML</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-export-png"><svg class="ui-icon" aria-hidden="true"><use href="#icon-cube"/></svg><span>View PNG</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="renderIsometricSvg"><svg class="ui-icon" aria-hidden="true"><use href="#icon-route"/></svg><span>Isometric</span></button>
+            <button type="button" class="ribbon-btn" data-tool-command="generateBom"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Materials</span></button>
+            <button type="button" class="ribbon-btn" data-invoke="btn-report-csv-all"><svg class="ui-icon" aria-hidden="true"><use href="#icon-export"/></svg><span>All tables CSV</span></button>
+          </div>
+          <span class="ribbon-group-label" aria-hidden="true">Report package</span>
+        </div>
         <div class="ribbon-group" role="group" aria-label="Analyze">
           <div class="ribbon-actions">
             <button type="button" id="btn-solve" class="ribbon-btn ribbon-solve">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-play" /></svg><span>Solve</span></button
             ><button type="button" id="btn-model-check" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-check" /></svg><span>Check</span></button
-            ><button type="button" id="btn-open-surge" class="ribbon-btn">
+            ><button type="button" id="btn-open-surge" data-tools="analysis" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-surge" /></svg><span>Surge</span></button
             ><button
               type="button"
-              id="btn-exact-supports"
+              id="btn-exact-supports" data-tools="model analysis"
               title="Optimize rest locations for sustained load and sag"
               class="ribbon-btn"
             >
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-support" /></svg><span>Exact supports</span></button
-            ><button type="button" id="btn-open-route" class="ribbon-btn">
+            ><button type="button" id="btn-open-route" data-tools="model" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-route" /></svg><span>Routing</span>
             </button>
             <div class="toolbar-menu">
@@ -155,6 +220,7 @@
                 <button type="button" data-network-command="analyzeMultiphase">Two-Phase Flow</button>
                 <button type="button" data-network-command="solveThermal">Thermal Analysis</button>
                 <button type="button" data-network-command="auditStress">Stress Audit</button>
+                <button type="button" data-network-command="screenFlexibilityEq16">Flexibility Screen, Eq. (16)</button>
                 <button type="button" data-network-command="checkFlangeLeakage">Flange Leakage</button>
                 <button type="button" data-network-command="checkFlangeDesign">Bolted Flange Design</button>
                 <button type="button" data-network-command="evaluateExpansionJoints">Expansion Joints</button>
@@ -162,7 +228,7 @@
                 <button type="button" data-network-command="checkVesselNozzles">Vessel Nozzle (VIII-2)</button>
               </div>
             </div>
-            <div class="toolbar-menu">
+            <div class="toolbar-menu" data-tools="model analysis">
               <button
                 type="button"
                 id="optimize-toggle"
@@ -185,9 +251,9 @@
         </div>
         <div class="ribbon-group" role="group" aria-label="Results">
           <div class="ribbon-actions">
-            <button type="button" id="btn-show-results" class="ribbon-btn">
+            <button type="button" id="btn-show-results" data-tools="model analysis" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-chart" /></svg><span>Stress</span></button
-            ><button type="button" id="btn-show-hydraulics" class="ribbon-btn">
+            ><button type="button" id="btn-show-hydraulics" data-tools="analysis results" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-surge" /></svg><span>Hydraulics</span>
             </button>
             <div class="toolbar-menu">
@@ -201,8 +267,10 @@
                 <svg class="ui-icon" aria-hidden="true"><use href="#icon-export" /></svg><span>Export</span>
               </button>
               <div id="deliverables-menu" class="toolbar-menu-panel" role="group" aria-label="Export" hidden>
+                <button type="button" id="btn-title-block" title="Project, client, document number, revision and sign-offs printed at the top of the reports">Title block…</button>
                 <button type="button" id="btn-export-md">Report .md</button>
                 <button type="button" id="btn-export-html" title="The same report as a printable HTML page (open it and use the browser's Save as PDF)">Report .html</button>
+                <button type="button" id="btn-export-png" title="The 3D view as it is now, with its tags and a caption, for a report or an e-mail">View image .png</button>
                 <button type="button" data-network-command="renderIsometricSvg">Isometric SVG</button>
                 <button type="button" data-network-command="generateBom">BOM</button>
                 <button type="button" data-network-command="exportPcf">Export PCF</button>
@@ -217,12 +285,52 @@
       <input type="file" id="file-upload" accept=".pcf,.cii,.xml,.json,application/json,application/xml,text/xml,text/plain" hidden />
 
       <main class="workspace" id="workspace">
+        <aside id="project" class="work-panel" aria-label="Project explorer">
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
+          <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
+          <div id="project-tree"></div>
+          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg>Fit model</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
+        </aside>
+        <aside id="properties" class="work-panel" aria-label="Properties">
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
+          <div class="property-scroll">
+            <div id="run-selection" hidden></div>
+            <div id="selection-readout"></div>
+            <div id="project-overview"></div>
+            <div class="selection-pane">
+              <section class="card">
+                <div class="card-head">
+                  <h2 id="editor-title">Selection</h2>
+                  <select id="quick-select" class="select-compact" aria-label="Select element"></select>
+                </div>
+                <div id="editor-body" class="editor-body">
+                  <p class="empty-hint">Select a run or point to inspect and edit its properties.</p>
+                </div>
+              </section>
+            </div>
+          </div>
+        </aside>
         <section class="viewport-pane" aria-label="3D piping viewport">
-          <div class="viewport-stage" id="viewport-stage"></div>
-          <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
           <div class="viewport-heading">
-            <div class="viewport-kicker"><span class="view-indicator"></span> 3D VIEWPORT</div>
-            <h1 id="network-title">Loading line…</h1>
+            <div id="stress-review" role="group" aria-label="Runs ranked by utilization" hidden>
+              <button id="review-prev" aria-label="Previous ranked run" title="Previous ranked run">‹</button>
+              <button id="review-focus" title="Select and zoom to this run"></button>
+              <button id="review-next" aria-label="Next ranked run" title="Next ranked run">›</button>
+            </div>
+            <div class="seg-group" role="group" aria-label="3D viewport color mode">
+              <button type="button" class="seg-btn mode-btn active" data-mode="model">Model</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="stress">B31.3</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="displacement" title="Resultant displacement of the selected case">Displ.</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="property" title="Colour the runs by an input property, to review the model before solving">Input</button>
+              <select id="color-property" class="select-compact" aria-label="Input property to colour by" hidden>
+                <option value="dn">Size</option>
+                <option value="schedule">Schedule</option>
+                <option value="material">Material</option>
+                <option value="insulation">Insulation</option>
+              </select>
+            </div>
             <button type="button" id="solve-status" class="solve-status">
               <span class="status-dot"></span><span id="solve-status-text" aria-live="polite">Loading…</span>
             </button>
@@ -236,11 +344,15 @@
               <input type="range" id="deform-scale" min="0" max="4" step="0.01" value="2" aria-label="Deformation scale factor" />
               <output id="deform-scale-value" for="deform-scale">×1</output>
               <button type="button" class="cam-btn" id="btn-deform-auto" title="Automatic scale factor">Auto</button>
+              <button type="button" class="cam-btn" id="btn-deform-animate" aria-pressed="false" title="Animate between the undeformed and the deformed shape (A)">Animate</button>
             </span>
           </div>
           </div>
           <div class="viewport-controls">
             <div class="hud-pill camera-rail" role="group" aria-label="Camera presets">
+              <button type="button" class="cam-btn" id="btn-projection" aria-pressed="true" title="Switch between parallel and perspective projection">Ortho</button>
+              <span class="cam-divider" aria-hidden="true"></span>
+              <button type="button" class="cam-btn" data-preset="plant" title="Plant overview (R)">Plant</button>
               <button type="button" class="cam-btn" data-preset="iso" title="Isometric view">Iso</button>
               <button type="button" class="cam-btn" data-preset="top" title="Top plan view">Top</button>
               <button type="button" class="cam-btn" data-preset="front" title="Front elevation (looking +Y)">Front</button>
@@ -263,8 +375,15 @@
               >
                 Zoom sel.
               </button>
+              <button type="button" class="cam-btn" id="btn-measure" aria-pressed="false" aria-controls="measure-panel"
+                title="Measure between undeformed model nodes (M)">Measure</button>
+              <button type="button" class="cam-btn" id="btn-isolate" aria-pressed="false"
+                title="Isolate (I): dim everything but the selection and its neighbours, or the runs matching the explorer filter">Isolate</button>
               <span class="cam-divider" aria-hidden="true"></span>
               <button type="button" class="cam-btn active" data-render-style="solid" aria-pressed="true" title="Solid (volume) rendering">Solid</button>
+              <button type="button" class="cam-btn" data-render-style="edges" aria-pressed="false" title="Shaded surfaces with outlines and sharp edges">Edges</button>
+              <button type="button" class="cam-btn" data-render-style="wireframe" aria-pressed="false" title="Wireframe without insulation">Wire</button>
+              <button type="button" class="cam-btn" data-render-style="xray" aria-pressed="false" title="See supports through pipe walls and insulation">X-ray</button>
               <button type="button" class="cam-btn" data-render-style="centerline" aria-pressed="false" title="Single-line (centreline) rendering">Line</button>
               <span class="cam-divider" aria-hidden="true"></span>
               <button
@@ -279,11 +398,17 @@
               <details class="display-menu" id="display-menu">
                 <summary class="cam-btn" title="What the viewport shows">Display</summary>
                 <div class="display-menu-panel hud-pill" role="group" aria-label="Display options">
+                  <label><input type="checkbox" data-display="drafting" checked /> CAD background &amp; finishes</label>
+                  <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
                   <label><input type="checkbox" data-display="nodeNumbers" checked /> Node numbers</label>
                   <label><input type="checkbox" data-display="elementNumbers" /> Element numbers</label>
                   <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
                   <label><input type="checkbox" data-display="lineLabels" /> Line labels (OD × wall, material)</label>
                   <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
+                  <label><input type="checkbox" data-display="supportTags" /> Support tags</label>
+                  <label><input type="checkbox" data-display="stressTags" checked /> Highest utilization (B31.3)</label>
+                  <label><input type="checkbox" data-display="grid" checked /> Ground grid</label>
+                  <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
                   <label><input type="checkbox" data-display="shadows" checked /> Shadows</label>
                 </div>
@@ -299,23 +424,65 @@
                 Supports
               </button>
             </div>
-            <div class="seg-group" role="group" aria-label="3D viewport color mode">
-              <button type="button" class="seg-btn mode-btn active" data-mode="model">Model</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="stress">B31.3</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
-              <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
+          </div>
+          <div id="measure-panel" role="group" aria-label="Measure undeformed node coordinates" hidden>
+            <div class="measure-controls">
+              <strong title="Straight distances between model coordinates, not developed pipe lengths. Bends use theoretical intersections.">Node coordinates · undeformed</strong>
+              <label>A <select id="measure-a" class="select-compact"></select></label>
+              <label>B <select id="measure-b" class="select-compact"></select></label>
+              <label>C <select id="measure-c" class="select-compact"></select></label>
+              <button type="button" id="measure-clear" class="cam-btn">Clear</button>
+              <button type="button" id="measure-close" class="cam-btn" title="Exit measurement (Esc)">Done</button>
+            </div>
+            <output id="measure-output" aria-live="polite"></output>
+          </div>
+          <div class="model-frame">
+            <div class="viewport-stage" id="viewport-stage"></div>
+            <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+            <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span></div>
+            <div id="drawing-scale" title="Scale in the viewing plane"></div>
+            <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
+            <div class="support-legend hud-pill" id="support-legend" hidden></div>
+            <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
+            <div class="legend-pill hud-pill" id="color-legend" hidden></div>
+            <details class="viewport-help">
+              <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
+              <div class="hud-pill viewport-help-text">
+                <p>Drag to orbit · right-drag to pan · scroll to zoom · click a triad axis to look along it · drop a model file to import.</p>
+                <table class="shortcut-table">
+                  <tbody>
+                    <tr><td><kbd>F5</kbd> <kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Solve</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Check the model</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> <kbd>Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>Z</kbd></td><td>Undo · redo</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the model</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
+                    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
+                    <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
+                    <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
+                    <tr><td><kbd>Delete</kbd></td><td>Delete the selected run, or remove the selected point</td></tr>
+                    <tr><td><kbd>I</kbd></td><td>Isolate the selection (or the filtered runs); again to show all</td></tr>
+                    <tr><td><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + click</td><td>Select a group of pipe runs</td></tr>
+                    <tr><td><kbd>M</kbd> / <kbd>Esc</kbd></td><td>Measure node distances and angle / exit</td></tr>
+                    <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
+                    <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
+                    <tr><td><kbd>D</kbd> <kbd>A</kbd></td><td>Deformed shape · animate it</td></tr>
+                    <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Previous · next run by utilization</td></tr>
+                    <tr><td><kbd>?</kbd></td><td>This panel</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+            <div class="toast-stack" aria-live="polite" aria-atomic="false">
+              <div id="autosave-warning" class="storage-notice warn" hidden>
+                <strong>Autosave paused</strong>
+                <span class="toast-msg" id="autosave-reason"></span>
+                <button type="button" class="toast-action" id="download-recovery" hidden>Download original</button>
+                <button type="button" class="toast-action" id="resume-autosave" hidden>Replace original…</button>
+              </div>
+              <div id="toast-stack"></div>
             </div>
           </div>
-          <div class="support-legend hud-pill" id="support-legend" hidden></div>
-          <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
-          <div class="legend-pill hud-pill" id="color-legend" hidden></div>
-          <details class="viewport-help">
-            <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
-            <div class="hud-pill viewport-help-text">
-              Drag to orbit · Right-drag to pan · Scroll to zoom · Click an axis of the triad to look along it · F zooms to the selection · Drop a model file to import
-            </div>
-          </details>
-          <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
         </section>
 
         <aside id="inspector" class="inspector" aria-label="Piping data dock">
@@ -461,17 +628,6 @@
                     </div>
                   </div>
                 </section>
-                <div class="selection-pane">
-                  <section class="card">
-                    <div class="card-head">
-                      <h2 id="editor-title">Selection</h2>
-                      <select id="quick-select" class="select-compact" aria-label="Select element"></select>
-                    </div>
-                    <div id="editor-body" class="editor-body">
-                      <p class="empty-hint">Select a run or point to inspect and edit its properties.</p>
-                    </div>
-                  </section>
-                </div>
               </div>
             </div>
             <div class="tab-pane" id="tab-supports" role="tabpanel" aria-labelledby="tab-button-supports" hidden>
@@ -540,10 +696,15 @@
                           <th scope="col" class="num">Temperature (°C)</th>
                           <th scope="col" class="num">Pressure (bar g)</th>
                           <th scope="col" class="num">Cycles</th>
+                          <th scope="col"><span class="sr-only">Remove</span></th>
                         </tr>
                       </thead>
                       <tbody></tbody>
                     </table>
+                  </div>
+                  <div class="card-foot">
+                    <button type="button" class="btn btn-xs" id="btn-add-condition" title="Add an operating condition (start-up, upset, cold standby…); the engine builds its load cases">Add condition</button>
+                    <span class="meta-label">Each condition adds its own operating and expansion cases.</span>
                   </div>
                 </section>
                 <section class="card load-cases-card" id="load-cases-card">
@@ -570,7 +731,7 @@
                 </section>
                 <section class="card">
                   <div class="card-head">
-                    <h2>Primary condition settings</h2>
+                    <h2>Design data</h2>
                     <button type="button" class="btn btn-xs" id="btn-hydraulic-fluid">Hydraulic fluid</button>
                   </div>
                   <p class="basic-loads" id="hydraulic-fluid-name"></p>
@@ -587,6 +748,10 @@
                       <span>T<sub>inst</sub> (°C)</span>
                       <input type="number" id="op-install" step="1" value="21" />
                     </label>
+                    <label class="field" title="Wall allowance c of ASME B31.3 §304.1.1 for the whole line: corrosion and erosion plus mechanical allowances. Runs imported with their own value keep it.">
+                      <span>CA (mm)</span>
+                      <input type="number" id="op-corrosion" step="0.5" min="0" value="0" />
+                    </label>
                   </div>
                 </section>
               </div>
@@ -597,15 +762,24 @@
                   <h2 id="result-heading">ASME B31.3 results</h2>
                   <div class="sub-pills" role="group" aria-label="Result tables">
                     <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
+                    <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
                     <button type="button" class="sub-pill" data-result-grid="reports" aria-pressed="false">Reports</button>
                     <button type="button" class="sub-pill" data-result-grid="hydraulics" aria-pressed="false">Hydraulics</button>
                   </div>
                 </div>
                 <p id="results-unavailable" class="empty-hint">Solve the line to update results.</p>
                 <div id="result-data" hidden>
+                  <div id="stress-context">
+                    <div class="sub-pills" role="group" aria-label="Stress scope">
+                      <button type="button" class="sub-pill active" data-stress-scope="case" aria-pressed="true">Active case</button>
+                      <button type="button" class="sub-pill" data-stress-scope="envelope" aria-pressed="false" title="Combined sustained and expansion checks across conditions">Envelope</button>
+                    </div>
+                    <span id="scope-peak"></span>
+                    <button type="button" id="governing-case" hidden></button>
+                  </div>
                   <p class="result-verdict" id="stress-verdict" aria-live="polite"></p>
                   <section id="stress-result-grid">
-                    <div class="table-wrap">
+                    <div class="table-wrap" id="envelope-summary" hidden>
                       <table class="data-table" id="stress-summary">
                         <thead>
                           <tr>
@@ -619,20 +793,37 @@
                     </div>
                     <section class="card">
                       <div class="card-head">
-                        <h2>Element stresses</h2>
+                        <h2 id="stress-grid-name">Element stresses</h2>
+                        <div class="table-filter" role="group" aria-label="Filter element stresses">
+                          <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
+                          <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
+                          <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
+                          <button type="button" class="seg-btn" data-stress-filter="sif" hidden>Review SIFs</button>
+                          <button type="button" class="seg-btn" data-stress-sort aria-pressed="false" title="Sort by governing ratio">Sort by ratio</button>
+                        </div>
                         <span class="meta-label" id="stress-meta"></span>
                       </div>
                       <div class="table-wrap">
-                        <table class="data-table" id="stress-table">
+                        <table class="data-table compliance" id="stress-table">
                           <thead>
+                            <tr class="group-row">
+                              <th></th>
+                              <th class="num group" colspan="3">Sustained · §302.3.5(c)</th>
+                              <th class="num group" colspan="3">Displacement range · §302.3.5(d)</th>
+                              <th colspan="4"></th>
+                            </tr>
                             <tr>
-                              <th>Edge</th>
+                              <th>Run</th>
                               <th class="num">S<sub>L</sub> (MPa)</th>
+                              <th class="num">S<sub>h</sub> (MPa)</th>
+                              <th class="num">S<sub>L</sub>/S<sub>h</sub></th>
                               <th class="num">S<sub>E</sub> (MPa)</th>
                               <th class="num">S<sub>A</sub> (MPa)</th>
-                              <th class="num">k</th>
-                              <th class="num">Ratio</th>
-                              <th class="center">Pressure check</th>
+                              <th class="num">S<sub>E</sub>/S<sub>A</sub></th>
+                              <th class="num" title="In-plane / out-of-plane stress intensification factors">i<sub>i</sub> / i<sub>o</sub></th>
+                              <th class="num" title="Flexibility factor">k</th>
+                              <th>Governing</th>
+                              <th class="center">Wall</th>
                             </tr>
                           </thead>
                           <tbody></tbody>
@@ -640,6 +831,7 @@
                       </div>
                     </section>
                   </section>
+                  <section id="pump-result-grid" hidden></section>
                   <section id="reports-result-grid" hidden>
                     <div class="report-toolbar">
                       <label class="field-inline">
@@ -769,43 +961,47 @@
                   <h2>Append pipe</h2>
                   <button type="button" class="icon-close" data-close-tool aria-label="Close pipe tool">×</button>
                 </div>
-                <form id="add-pipe-form" class="disclosure-body">
-                  <div class="form-grid-2">
+                <form id="add-pipe-form" class="disclosure-body append-form">
+                  <div class="append-grid">
                     <label class="field">
-                      <span>From Node</span>
+                      <span>From node</span>
                       <select id="add-from-node"></select>
                     </label>
                     <label class="field">
-                      <span>New Node Name</span>
+                      <span>New node name</span>
                       <input type="text" id="add-node-name" placeholder="e.g. Elbow-12" />
                     </label>
+                    <div class="direction-pad" role="group" aria-label="Direction">
+                      <span class="meta-label">Direction</span>
+                      <button type="button" class="btn btn-xs" data-dir="1,0,0">+X</button>
+                      <button type="button" class="btn btn-xs" data-dir="-1,0,0">−X</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,1,0">+Y</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,-1,0">−Y</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,0,1">+Z up</button>
+                      <button type="button" class="btn btn-xs" data-dir="0,0,-1">−Z down</button>
+                    </div>
                   </div>
-                  <div class="form-grid-3">
-                    <label class="field"><span>ΔX (m)</span><input type="number" id="add-dx" step="0.5" value="3.0" /></label>
-                    <label class="field"><span>ΔY (m)</span><input type="number" id="add-dy" step="0.5" value="0.0" /></label>
-                    <label class="field"><span>ΔZ (m)</span><input type="number" id="add-dz" step="0.5" value="0.0" /></label>
-                  </div>
-                  <div class="form-grid-3">
-                    <label class="field"
-                      ><span>DN</span
-                      ><select id="add-dn"></select
-                    ></label>
-                    <label class="field"
-                      ><span>Schedule</span
-                      ><select id="add-schedule"></select
-                    ></label>
+                  <div class="append-grid">
+                    <label class="field"><span>ΔX (m)</span><input type="number" id="add-dx" step="any" value="3.0" /></label>
+                    <label class="field"><span>ΔY (m)</span><input type="number" id="add-dy" step="any" value="0.0" /></label>
+                    <label class="field"><span>ΔZ (m)</span><input type="number" id="add-dz" step="any" value="0.0" /></label>
+                    <label class="field"><span>DN</span><select id="add-dn"></select></label>
+                    <label class="field"><span>Schedule</span><select id="add-schedule"></select></label>
                     <label class="field">
-                      <span>Support</span>
+                      <span>End support</span>
                       <select id="add-support">
-                        <option value="free">Free</option>
-                        <option value="rest" selected>Rest</option>
+                        <option value="free" selected>Free</option>
+                        <option value="rest">Rest</option>
                         <option value="guide">Guide</option>
                         <option value="lineStop">Line Stop</option>
                         <option value="anchor">Anchor</option>
                       </select>
                     </label>
                   </div>
-                  <button type="submit" class="btn btn-primary btn-sm full-width">Append Pipe &amp; Solve</button>
+                  <div class="append-foot">
+                    <label class="check-row"><input type="checkbox" id="add-elbow" checked /> Long-radius elbow where the line turns</label>
+                    <button type="submit" class="btn btn-primary btn-sm">Append pipe &amp; solve</button>
+                  </div>
                 </form>
               </section>
               <section class="dock-tool" id="add-obstacle-tool" hidden>
@@ -817,18 +1013,18 @@
                   <div class="form-grid-2">
                     <label class="field"><span>Name</span><input type="text" id="obs-name" value="Equipment Box" /></label>
                     <label class="field"
-                      ><span>Margin (m)</span><input type="number" id="obs-margin" step="0.05" min="0" value="0.2"
+                      ><span>Margin (m)</span><input type="number" id="obs-margin" step="any" min="0" value="0.2"
                     /></label>
                   </div>
                   <div class="form-grid-3">
-                    <label class="field"><span>Min X</span><input type="number" id="obs-min-x" step="0.5" value="8.0" /></label>
-                    <label class="field"><span>Min Y</span><input type="number" id="obs-min-y" step="0.5" value="-1.0" /></label>
-                    <label class="field"><span>Min Z</span><input type="number" id="obs-min-z" step="0.5" value="0.0" /></label>
+                    <label class="field"><span>Min X</span><input type="number" id="obs-min-x" step="any" value="8.0" /></label>
+                    <label class="field"><span>Min Y</span><input type="number" id="obs-min-y" step="any" value="-1.0" /></label>
+                    <label class="field"><span>Min Z</span><input type="number" id="obs-min-z" step="any" value="0.0" /></label>
                   </div>
                   <div class="form-grid-3">
-                    <label class="field"><span>Max X</span><input type="number" id="obs-max-x" step="0.5" value="10.0" /></label>
-                    <label class="field"><span>Max Y</span><input type="number" id="obs-max-y" step="0.5" value="1.0" /></label>
-                    <label class="field"><span>Max Z</span><input type="number" id="obs-max-z" step="0.5" value="4.0" /></label>
+                    <label class="field"><span>Max X</span><input type="number" id="obs-max-x" step="any" value="10.0" /></label>
+                    <label class="field"><span>Max Y</span><input type="number" id="obs-max-y" step="any" value="1.0" /></label>
+                    <label class="field"><span>Max Z</span><input type="number" id="obs-max-z" step="any" value="4.0" /></label>
                   </div>
                   <button type="submit" class="btn btn-primary btn-sm full-width">Add Obstacle &amp; Check Clearance</button>
                 </form>
@@ -857,30 +1053,30 @@
                     <fieldset class="coord-fieldset">
                       <legend>Start Nozzle [X, Y, Z] (m)</legend>
                       <div class="form-grid-3">
-                        <input type="number" id="rt-sx" step="0.5" value="0" aria-label="Start X" />
-                        <input type="number" id="rt-sy" step="0.5" value="0" aria-label="Start Y" />
-                        <input type="number" id="rt-sz" step="0.5" value="1.5" aria-label="Start Z" />
+                        <input type="number" id="rt-sx" step="any" value="0" aria-label="Start X" />
+                        <input type="number" id="rt-sy" step="any" value="0" aria-label="Start Y" />
+                        <input type="number" id="rt-sz" step="any" value="1.5" aria-label="Start Z" />
                       </div>
                     </fieldset>
                     <fieldset class="coord-fieldset">
                       <legend>End Nozzle [X, Y, Z] (m)</legend>
                       <div class="form-grid-3">
-                        <input type="number" id="rt-ex" step="0.5" value="18" aria-label="End X" />
-                        <input type="number" id="rt-ey" step="0.5" value="4" aria-label="End Y" />
-                        <input type="number" id="rt-ez" step="0.5" value="2.5" aria-label="End Z" />
+                        <input type="number" id="rt-ex" step="any" value="18" aria-label="End X" />
+                        <input type="number" id="rt-ey" step="any" value="4" aria-label="End Y" />
+                        <input type="number" id="rt-ez" step="any" value="2.5" aria-label="End Z" />
                       </div>
                     </fieldset>
                   </div>
 
                   <div class="form-grid-4">
                     <label class="field"
-                      ><span>Rack Z (m)</span><input type="number" id="rt-rack-z" step="0.5" value="5.0"
+                      ><span>Rack Z (m)</span><input type="number" id="rt-rack-z" step="any" value="5.0"
                     /></label>
                     <label class="field"
-                      ><span>Clearance (m)</span><input type="number" id="rt-clearance" step="0.01" min="0.02" value="0.20"
+                      ><span>Clearance (m)</span><input type="number" id="rt-clearance" step="any" min="0.02" value="0.20"
                     /></label>
                     <label class="field"
-                      ><span>Bend Penalty (m)</span><input type="number" id="rt-bend" step="0.5" min="0" value="1.5"
+                      ><span>Bend Penalty (m)</span><input type="number" id="rt-bend" step="any" min="0" value="1.5"
                     /></label>
                     <label class="field check-field">
                       <input type="checkbox" id="rt-auto-supports" checked />
@@ -889,15 +1085,15 @@
                   </div>
 
                   <div class="form-grid-4">
-                    <label class="field"><span>Temp (°C)</span><input type="number" id="rt-temp" step="5" value="120" /></label>
+                    <label class="field"><span>Temp (°C)</span><input type="number" id="rt-temp" step="any" value="120" /></label>
                     <label class="field"
-                      ><span>Pressure (bar g)</span><input type="number" id="rt-press" step="0.5" value="10"
+                      ><span>Pressure (bar g)</span><input type="number" id="rt-press" step="any" value="10"
                     /></label>
                     <label class="field"
-                      ><span>Supply Head (m)</span><input type="number" id="rt-head" step="1" value="45"
+                      ><span>Supply Head (m)</span><input type="number" id="rt-head" step="any" value="45"
                     /></label>
                     <label class="field"
-                      ><span>Demand (m³/h)</span><input type="number" id="rt-demand" step="5" value="120"
+                      ><span>Demand (m³/h)</span><input type="number" id="rt-demand" step="any" value="120"
                     /></label>
                   </div>
 
@@ -964,11 +1160,15 @@
       </main>
 
       <footer class="statusbar" aria-label="Line status">
+        <span class="status-pill" id="engine-status" title="Analysis engine (runs locally in the browser)"
+          ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
+        >
         <span id="status-counts"></span>
         <span class="status-code">ASME B31.3</span>
         <button type="button" class="status-units" id="btn-units" title="Display units for result tables and reports (display only; the engine works in SI)"
           ><strong id="units-name">SI</strong><span class="unit-detail" id="units-detail"> · m / mm · kN · kN·m · MPa · bar · °C</span></button
         >
+        <span id="status-max" class="status-max" hidden></span>
         <span id="status-selection">No selection</span>
       </footer>
 
@@ -981,6 +1181,100 @@
           <div class="modal-foot">
             <button class="btn" type="button" id="process-hydraulics-cancel">Cancel</button>
             <button class="btn btn-primary" type="submit" id="process-hydraulics-save">Apply</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog class="modal-card process-hydraulics-dialog small-dialog" id="valve-dialog" aria-labelledby="valve-title">
+        <form id="valve-form">
+          <div class="modal-head"><h2 id="valve-title">Insert valve</h2></div>
+          <div class="modal-body">
+            <div class="form-grid-2">
+              <label class="field"><span>Type</span><select id="valve-type">
+                <option value="gate">Gate</option><option value="globe">Globe</option>
+                <option value="ball">Ball</option><option value="check">Check (swing)</option></select></label>
+              <label class="field"><span>Pressure class</span><select id="valve-class">
+                <option value="150">150</option><option value="300">300</option><option value="600">600</option></select></label>
+            </div>
+            <p class="empty-hint">Centred on the run. Face-to-face length from ASME B16.10 and mass from the component catalog; the loss is the Hooper fitting of that valve type.</p>
+          </div>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="valve-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Insert</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog class="modal-card process-hydraulics-dialog" id="report-info-dialog" aria-labelledby="ri-title">
+        <form id="ri-form">
+          <div class="modal-head"><h2 id="ri-title">Report title block</h2></div>
+          <div class="modal-body"><div class="form-grid-2" id="ri-fields"></div>
+            <p class="empty-hint">Printed under the report heading in the Markdown and HTML exports, and saved with the model file.</p></div>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="ri-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Apply</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog class="modal-card new-model-dialog" id="new-model-dialog" aria-labelledby="nm-title">
+        <form id="nm-form">
+          <div class="modal-head"><h2 id="nm-title">New line</h2></div>
+          <div class="modal-body nm-body">
+            <section class="nm-section">
+              <h3>Line</h3>
+              <label class="field"><span>Name</span><input type="text" id="nm-name" value="New line" /></label>
+              <div class="form-grid-3">
+                <label class="field span-2"><span>Material (ASME B31.3)</span><select id="nm-material"></select></label>
+                <label class="field"><span>Insulation (mm)</span><input type="number" id="nm-ins" min="0" step="any" value="0" /></label>
+              </div>
+              <div class="form-grid-3">
+                <label class="field"><span>Size</span><select id="nm-dn"></select></label>
+                <label class="field"><span>Schedule</span><select id="nm-schedule"></select></label>
+                <label class="field" title="Wall allowance c of ASME B31.3 §304.1.1: corrosion and erosion plus mechanical allowances (thread or groove depth). It is taken off the nominal wall for the sustained stress and added to the pressure-design thickness."><span>Corrosion allow. (mm)</span><input type="number" id="nm-corrosion" min="0" step="any" value="0" /></label>
+              </div>
+              <h3>Process</h3>
+              <div class="form-grid-2">
+                <label class="field"><span>Fluid</span><select id="nm-fluid"></select></label>
+                <label class="field"><span>Design flow (m³/h)</span><input type="number" id="nm-flow" min="0" step="any" value="50" /></label>
+              </div>
+              <div class="form-grid-3">
+                <label class="field"><span>Design temp. (°C)</span><input type="number" id="nm-temp" step="any" value="60" /></label>
+                <label class="field"><span>Design pressure (bar g)</span><input type="number" id="nm-press" min="0" step="any" value="10" /></label>
+                <label class="field"><span>Installation (°C)</span><input type="number" id="nm-install" step="any" value="21" /></label>
+              </div>
+            </section>
+            <section class="nm-section">
+              <h3>Geometry</h3>
+              <div class="form-grid-3">
+                <label class="field"><span>Start X (m)</span><input type="number" id="nm-x0" step="any" value="0" /></label>
+                <label class="field"><span>Start Y (m)</span><input type="number" id="nm-y0" step="any" value="0" /></label>
+                <label class="field"><span>Start Z (m)</span><input type="number" id="nm-z0" step="any" value="0" /></label>
+              </div>
+              <div class="nm-legs-wrap">
+                <table class="data-table nm-legs-table">
+                  <thead><tr><th scope="col">Leg</th><th scope="col">ΔX (m)</th><th scope="col">ΔY (m)</th><th scope="col">ΔZ (m)</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+                  <tbody id="nm-legs"></tbody>
+                </table>
+              </div>
+              <div class="nm-legs-foot">
+                <button type="button" class="btn btn-xs" id="nm-add-leg">Add leg</button>
+                <span class="meta-label" id="nm-summary"></span>
+              </div>
+              <svg class="nm-preview" id="nm-preview" role="img" aria-label="Isometric preview of the legs"></svg>
+              <p class="empty-hint">Z is up. Press Enter in the last row to add the next leg.</p>
+              <div class="form-grid-2">
+                <label class="field"><span>Start support</span><select id="nm-start-support"><option value="anchor" selected>Anchor</option><option value="free">Free</option></select></label>
+                <label class="field"><span>End support</span><select id="nm-end-support"><option value="anchor" selected>Anchor</option><option value="free">Free</option></select></label>
+              </div>
+              <label class="check-row"><input type="checkbox" id="nm-elbows" checked /> Long-radius elbow at every change of direction (ASME B16.9)</label>
+              <label class="check-row"><input type="checkbox" id="nm-place-supports" checked /> Place intermediate supports at the suggested spans</label>
+            </section>
+          </div>
+          <p class="process-hydraulics-error" id="nm-error" role="alert"></p>
+          <div class="modal-foot">
+            <button class="btn" type="button" id="nm-cancel">Cancel</button>
+            <button class="btn btn-primary" type="submit">Create &amp; solve</button>
           </div>
         </form>
       </dialog>

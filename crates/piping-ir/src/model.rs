@@ -600,6 +600,23 @@ pub struct StressModelData {
     /// Pump geometry for the API 610 nozzle-load check, keyed by pump edge ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub pumps: BTreeMap<EdgeId, PumpGeometry>,
+    /// Miter bends, keyed by the edge that carries the bend's `bend_radius_m` (the one
+    /// entering the corner). The bend is then made of mitered straight pieces, not a smooth
+    /// bend: its `bend_radius_m` is the effective radius R1 of ASME B31.3 Figure 304.2.3.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub miter_bends: BTreeMap<EdgeId, MiterBend>,
+    /// Snubbers at pipe nodes, any number per node and in addition to the node's support.
+    /// A snubber holds the pipe along its axis under the occasional loads (seismic, wind,
+    /// slug, other occasional forces) and in the modal and response spectrum analyses, and
+    /// lets it move freely under the slow ones: weight, pressure, thermal expansion and
+    /// imposed movements (sustained, operating, expansion and hydrotest cases).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub snubbers: BTreeMap<NodeId, Vec<Snubber>>,
+    /// Wall allowance `c` (m) of the line: corrosion, erosion and mechanical allowances
+    /// (ASME B31.3 §304.1.1). It applies to every edge whose section carries no value of its
+    /// own, and takes the place of `StressOptions::corrosion_allowance_m`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub corrosion_allowance_m: Option<f64>,
 }
 
 /// Where a pump's centre and shaft are (API 610 12th ed. Annex F.3 and Figures 21–25): the
@@ -618,6 +635,25 @@ pub struct PumpGeometry {
     pub shaft_axis: Option<[f64; 3]>,
 }
 
+/// A miter bend made of `joints` miter joints (ASME B31.3 §304.2.3, Figure 304.2.3). The
+/// whole change in direction is shared equally among the joints, so each joint turns the
+/// pipe by α = 2θ, θ being the angle of the miter cut. One joint is a single miter bend.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MiterBend {
+    pub joints: u32,
+}
+
+/// A snubber along `direction` (global axes, any length; its sign does not matter). Without
+/// `stiffness_kn_m` it is rigid.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snubber {
+    pub direction: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness_kn_m: Option<f64>,
+}
+
 /// A rigid connection between nodes `a` and `b` in the DOFs `dofs` holds, in global order
 /// `[X, Y, Z, RX, RY, RZ]`.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
@@ -629,18 +665,73 @@ pub struct NodeLink {
 }
 
 impl StressModelData {
+    /// Wall allowance `c` (m) the model gives an edge: its section's value, else the line's.
+    /// `None` leaves the analysis option in force.
+    pub fn corrosion_allowance_for(&self, edge: EdgeId) -> Option<f64> {
+        self.sections
+            .get(&edge)
+            .and_then(|s| s.corrosion_allowance_m)
+            .or(self.corrosion_allowance_m)
+    }
+
+    /// Rejects a line or section wall allowance that is negative or not finite, rather than
+    /// letting it fall back to zero unseen.
+    pub fn validate_corrosion_allowances(&self) -> Result<(), String> {
+        let valid = |c: f64| c.is_finite() && c >= 0.0;
+        if let Some(c) = self.corrosion_allowance_m.filter(|&c| !valid(c)) {
+            return Err(format!("Line corrosion allowance {c} m: enter a finite value of 0 or more"));
+        }
+        for (edge, section) in &self.sections {
+            if let Some(c) = section.corrosion_allowance_m.filter(|&c| !valid(c)) {
+                return Err(format!("Run E{edge} corrosion allowance {c} m: enter a finite value of 0 or more"));
+            }
+        }
+        Ok(())
+    }
+
+    /// Gives the pieces of `edge`, in order with their share of its length, the edge's section
+    /// and case data. A bend sits at the `to` end, so its data and miter joints go to the last
+    /// piece. Without this a new piece falls back to the catalogue wall and no allowance.
+    pub fn split_edge(&mut self, edge: EdgeId, pieces: &[(EdgeId, f64)]) {
+        let Some(&(last, _)) = pieces.last() else { return };
+        // A new id may still have data left by an edge that is gone.
+        for &(id, _) in pieces.iter().filter(|&&(id, _)| id != edge) {
+            self.sections.remove(&id);
+            self.miter_bends.remove(&id);
+            for case in self.cases.values_mut() {
+                case.edges.remove(&id);
+            }
+        }
+        if let Some(section) = self.sections.remove(&edge) {
+            for &(id, share) in pieces {
+                let mut own = section;
+                own.rigid_mass_kg = section.rigid_mass_kg.map(|m| m * share);
+                if id != last {
+                    own.bend_flanged_ends = 0;
+                    own.bend_flexibility_factor = None;
+                }
+                self.sections.insert(id, own);
+            }
+        }
+        for case in self.cases.values_mut() {
+            if let Some(&values) = case.edges.get(&edge) {
+                case.edges.extend(pieces.iter().map(|&(id, _)| (id, values)));
+            }
+        }
+        if let Some(miter) = self.miter_bends.remove(&edge) {
+            self.miter_bends.insert(last, miter);
+        }
+    }
+
+    /// The edge is one chord of an imported bend arc, which must not be split.
+    pub fn is_arc_piece(&self, edge: EdgeId) -> bool {
+        self.sections.get(&edge).is_some_and(|s| s.bend_arc.is_some())
+    }
+
+    /// Nothing set: the network serializes without `stressData`. Compared with the default as
+    /// a whole, so a field added later cannot be dropped by forgetting it here.
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty()
-            && self.cases.is_empty()
-            && self.branches.is_empty()
-            && self.guide_stops.is_empty()
-            && self.fixed_dofs.is_empty()
-            && self.one_way_dofs.is_empty()
-            && self.joints.is_empty()
-            && self.cii_reducer_midpoints.is_empty()
-            && self.cii_bends.is_empty()
-            && self.node_links.is_empty()
-            && self.pumps.is_empty()
+        *self == Self::default()
     }
 }
 
@@ -668,7 +759,8 @@ pub struct StressSection {
     pub od_m: f64,
     /// As-entered wall thickness (m).
     pub wall_m: f64,
-    /// As-entered corrosion allowance for neutral-file exchange.
+    /// As-entered wall allowance `c` (m) of this edge; it takes precedence over the line's
+    /// [`StressModelData::corrosion_allowance_m`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub corrosion_allowance_m: Option<f64>,
     /// Density of the contents of this edge (kg/m³), including zero for empty pipe.

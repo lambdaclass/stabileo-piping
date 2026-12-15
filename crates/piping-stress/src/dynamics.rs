@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::f64::consts::PI;
 
 use dedaliano_engine::solver::dof::DofNumbering;
-use dedaliano_engine::solver::linear::solve_3d;
+use dedaliano_engine::solver::linear::{prepare_static_3d, solve_3d, PreparedStatic3D};
 use dedaliano_engine::solver::mass_matrix::assemble_mass_matrix_3d_sparse_block;
 use dedaliano_engine::solver::modal::{solve_modal_3d, ModalResult3D};
 use dedaliano_engine::types::{
@@ -628,6 +628,17 @@ fn run_modal_on(
     if let Some(ref diag) = modal_res.finite_spectrum_diagnostic {
         warnings.push(diag.clone());
     }
+    // The engine's own modal warnings (a non-orthogonal or duplicate basis, conditioning),
+    // which the spectrum, the DLF and the participation masses all rest on.
+    let mut solver = Vec::new();
+    crate::merge_solver_diagnostics(&mut solver, "modal", &modal_res.structured_diagnostics);
+    warnings.extend(solver.iter().map(|d| format!("Modal solver: {}", d.message)));
+    if !modal_res.null_modes.is_empty() {
+        warnings.push(format!(
+            "Modal solver: {} zero-frequency mode(s): part of the model can move without straining. Check that the supports restrain it.",
+            modal_res.null_modes.len()
+        ));
+    }
 
     Ok((compiled, solver_input, densities, modal_res, warnings))
 }
@@ -639,7 +650,8 @@ fn build_modal_solver_input(
     compiled: &CompiledModel,
     opts: &ModalOptions,
 ) -> Result<(SolverInput3D, HashMap<String, f64>), String> {
-    let mut solver_input = compiled.sus_input.clone();
+    // Snubbers lock under vibration: the modal model holds them.
+    let mut solver_input = compiled.with_snubbers(&compiled.sus_input, None);
     solver_input.loads.clear();
     solver_input.masses.line.clear();
 
@@ -656,7 +668,28 @@ fn build_modal_solver_input(
     let mut scaled_materials: HashMap<(usize, u64), usize> = HashMap::new();
     let mut next_material_id = solver_input.materials.values().map(|m| m.id).max().unwrap_or(0) + 1;
 
+    // The B31J rigid lengths from a branch's intersection point to the run surface carry no
+    // mass (B31J-2017 Figure C-2-3: "rigid element, zero weight"); the run elements carry it.
+    let rigid_lengths: std::collections::HashSet<usize> =
+        compiled.branch_rigid_lengths.iter().map(|r| r.rigid_id).collect();
+    if !rigid_lengths.is_empty() {
+        let massless = next_material_id;
+        next_material_id += 1;
+        for &id in &rigid_lengths {
+            if let Some(e) = solver_input.elements.get_mut(&id.to_string()) {
+                if let Some(base) = solver_input.materials.get(&e.material_id.to_string()).cloned() {
+                    solver_input.materials.insert(massless.to_string(), SolverMaterial { id: massless, ..base });
+                    e.material_id = massless;
+                }
+            }
+        }
+        densities.insert(massless.to_string(), 0.0);
+    }
+
     for em in &compiled.elements {
+        if rigid_lengths.contains(&em.solver_element_id) {
+            continue;
+        }
         let elem_key = em.solver_element_id.to_string();
         let Some(solver_elem) = solver_input.elements.get(&elem_key).cloned() else {
             continue;
@@ -911,6 +944,8 @@ pub(crate) fn solve_response_spectrum_occasional_with(
     let dof_num = DofNumbering::build_3d(&solver_input);
     let n = dof_num.n_total;
     let mass = assemble_mass_matrix_3d_sparse_block(&solver_input, &dof_num, &densities, n);
+    // One factorization of the stiffness serves every mode's inertia load.
+    let prepared = prepare_static_3d(&solver_input)?;
     let mut per_mode: Vec<AnalysisResults3D> = Vec::with_capacity(raw_modal.modes.len());
     for mode in &raw_modal.modes {
         let accel = sa_of(mode.period) * spectrum.scale_factor * GRAVITY;
@@ -927,7 +962,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         // Restrained DOFs carry inertia too (consistent-mass coupling M_rf·φ); loading them
         // sends it straight into the support, so the reaction matches M_eff·S_a.
         let m_phi = mass.sym_mat_vec(&phi);
-        let res = modal_static_response(&solver_input, &dof_num, &m_phi, gamma_d * accel)?;
+        let res = modal_static_response(&prepared, &dof_num, &m_phi, gamma_d * accel)?;
         per_mode.push(res);
     }
 
@@ -973,7 +1008,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         &compiled,
         &sus_results,
         &contact_sus,
-        &occ,
+        std::slice::from_ref(&occ),
         net,
         opts,
         "Response spectrum".into(),
@@ -1009,9 +1044,10 @@ fn combine_modal_responses(
     }
 }
 
-// Recover internal forces for a prescribed multiple of M phi.
+/// Static response to the nodal load `factor`·M·φ, with members, reactions and displacements
+/// in id order.
 fn modal_static_response(
-    solver_input: &SolverInput3D,
+    prepared: &PreparedStatic3D,
     dof_num: &DofNumbering,
     m_phi: &[f64],
     factor: f64,
@@ -1022,8 +1058,7 @@ fn modal_static_response(
             .get(&(node, k))
             .map_or(0.0, |&idx| factor * m_phi[idx])
     };
-    let mut input = solver_input.clone();
-    input.loads = dof_num
+    let loads: Vec<SolverLoad3D> = dof_num
         .node_order
         .iter()
         .map(|&node| {
@@ -1043,7 +1078,7 @@ fn modal_static_response(
             _ => true,
         })
         .collect();
-    let mut res = solve_3d(&input)?;
+    let mut res = prepared.solve_loads(&loads)?;
     res.element_forces.sort_by_key(|f| f.element_id);
     res.reactions.sort_by_key(|r| r.node_id);
     res.displacements.sort_by_key(|d| d.node_id);

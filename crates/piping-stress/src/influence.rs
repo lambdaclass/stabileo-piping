@@ -10,7 +10,7 @@
 use std::collections::HashMap;
 use std::f64::consts::PI;
 
-use dedaliano_engine::solver::linear::solve_3d;
+use dedaliano_engine::solver::linear::{prepare_static_3d, solve_3d};
 use dedaliano_engine::types::{AnalysisResults3D, SolverLoad3D, SolverNodalLoad3D};
 use piping_ir::{EdgeId, EdgeKind, NodeId, OperatingCondition, PipingNetwork, SupportKind};
 use serde::{Deserialize, Serialize};
@@ -151,10 +151,11 @@ pub fn sustained_influence(
     for sup in unloaded.supports.values_mut() {
         (sup.dx, sup.dy, sup.dz, sup.drx, sup.dry, sup.drz) = (None, None, None, None, None, None);
     }
+    // One factorization of the stiffness serves every unit load.
+    let prepared = prepare_static_3d(&unloaded).map_err(InfluenceError::Model)?;
     let mut unit = Vec::with_capacity(candidates.len());
     for &id in candidates {
-        let mut input = unloaded.clone();
-        input.loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
+        let load = SolverLoad3D::Nodal(SolverNodalLoad3D {
             node_id: id,
             fx: 0.0,
             fy: 0.0,
@@ -163,8 +164,8 @@ pub fn sustained_influence(
             my: 0.0,
             mz: 0.0,
             bw: None,
-        }));
-        unit.push(solve_3d(&input).map_err(InfluenceError::Model)?);
+        });
+        unit.push(prepared.solve_loads(&[load]).map_err(InfluenceError::Model)?);
     }
 
     let forces = |r: &AnalysisResults3D| -> HashMap<usize, [f64; 8]> {
@@ -194,7 +195,7 @@ pub fn sustained_influence(
             && net.edge(edge_meta.edge_id).is_some_and(|e| matches!(e.kind, EdgeKind::Pump { .. }));
         let casing = if is_rigid_pump { RIGID_STIFFNESS_FACTOR } else { 1.0 };
         let od = edge_meta.dims.od_m;
-        let t_corr = edge_meta.dims.wall_m - linear.corrosion_allowance_m.max(0.0);
+        let t_corr = edge_meta.dims.wall_m - edge_meta.corrosion_allowance_m;
         if !(t_corr > 1e-6 && 2.0 * t_corr < od) {
             return Err(InfluenceError::Model(format!("Edge {}: corrosion allowance exceeds the wall", edge_meta.edge_id)));
         }

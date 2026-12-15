@@ -338,7 +338,7 @@ fn ranges_between_conditions_consider_both_sustained_references() {
     cold.temperature_c = -20.0;
     two.conditions.push(cold);
     let res = solve_stress(&two, &contact()).unwrap();
-    let mut single = |id: &str| {
+    let single = |id: &str| {
         let mut n = two.clone();
         n.conditions.retain(|c| c.id == id);
         solve_stress(&n, &contact()).unwrap()
@@ -453,4 +453,169 @@ fn occasional_check_takes_sustained_stress_over_both_support_states() {
     let inst1 = installed.edges.iter().find(|e| e.edge_id == 1).unwrap().sl_mpa;
     assert!((sl(&occ_lin, 1) - inst1).abs() < 1e-9 * inst1);
     assert!(sl(&occ, 1) > 1.5 * sl(&occ_lin, 1), "held state at the anchor");
+}
+
+/// §302.3.5(d), S_L of eq. (1b): "the maximum value of sustained stress, considering all support
+/// conditions". A hot condition lifts the run off the rest and raises S_L; the allowable S_A of
+/// the warm conditions, and of the range between them, takes that S_L too, while each
+/// condition's own S_L check (§302.3.5(c), against its S_h) stays its own.
+#[test]
+fn allowable_range_takes_the_sustained_stress_of_every_support_condition() {
+    let cond = |id: &str, t: f64| OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c: t,
+        pressure_pa: 1_000_000.0,
+        cycles: 7_000,
+    };
+    let solve = |conds: Vec<OperatingCondition>| {
+        let mut net = riser_line(SupportKind::Rest { friction: 0.0 });
+        net.conditions = conds;
+        solve_stress(&net, &contact()).unwrap()
+    };
+    let w1 = solve(vec![cond("W1", 40.0)]);
+    let warm = solve(vec![cond("W1", 40.0), cond("W2", 60.0)]);
+    let all = solve(vec![cond("W1", 40.0), cond("W2", 60.0), cond("HOT", 250.0)]);
+
+    let in_cond = |r: &piping_stress::StressResult, c: &str, e: usize| {
+        let cs = r.condition_stresses.iter().find(|cs| cs.condition_id == c).unwrap();
+        let e = cs.edges.iter().find(|x| x.edge_id == e).unwrap();
+        (e.sl_mpa, e.sa_mpa)
+    };
+    let in_range = |r: &piping_stress::StressResult, from: &str, to: &str, e: usize| {
+        let cr = r
+            .condition_ranges
+            .iter()
+            .find(|cr| cr.from_condition == from && cr.to_condition == to)
+            .unwrap();
+        cr.edges.iter().find(|x| x.edge_id == e).unwrap().sa_mpa
+    };
+
+    // Hot, the run next to the first anchor carries the span the rest no longer holds.
+    assert!(in_cond(&all, "HOT", 1).0 > 1.5 * in_cond(&all, "W1", 1).0);
+    for edge in w1.edges.iter().map(|e| e.edge_id) {
+        // Without a support changing state, the warm conditions share one S_L.
+        let sa_single = w1.edges.iter().find(|e| e.edge_id == edge).unwrap().sa_mpa;
+        assert!((in_cond(&warm, "W1", edge).1 - sa_single).abs() < 1e-6 * sa_single, "E{edge}");
+        // A further condition never raises an allowable, and the S_L check stays per condition.
+        for c in ["W1", "W2"] {
+            let (sl_warm, sa_warm) = in_cond(&warm, c, edge);
+            let (sl_all, sa_all) = in_cond(&all, c, edge);
+            assert!(sa_all <= sa_warm + 1e-9, "{c} E{edge}: {sa_all} > {sa_warm}");
+            assert!((sl_all - sl_warm).abs() < 1e-9 * sl_warm.max(1.0), "{c} E{edge}");
+        }
+        assert!(in_range(&all, "W1", "W2", edge) <= in_range(&warm, "W1", "W2", edge) + 1e-9);
+    }
+    // On the run next to the anchor the warm allowables lose about 20 MPa.
+    assert!(in_cond(&warm, "W1", 1).1 - in_cond(&all, "W1", 1).1 > 15.0);
+    assert!(in_range(&warm, "W1", "W2", 1) - in_range(&all, "W1", "W2", 1) > 15.0);
+    // The certified ratio bound still covers the ratio with the lower allowables.
+    for e in &all.edges {
+        let ub = e.governing_ratio_upper_bound.expect("certified bound");
+        assert!(ub >= e.governing_ratio, "E{}: {ub} < {}", e.edge_id, e.governing_ratio);
+    }
+}
+
+/// §319.2.3(b): the displacement stress range is between two positions of the line, each with
+/// its sustained loads. When a support lifts off in one condition and not in the other, the
+/// range between them must keep the movement of the lift-off: the B31J S_E of eq. (17) is a norm
+/// of the force range, so at every end the range between W1 and HOT is at least HOT's range
+/// from the installed state less W1's, and so per edge.
+#[test]
+fn range_between_conditions_keeps_the_movement_of_a_lift_off() {
+    let cond = |id: &str, t: f64| OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c: t,
+        pressure_pa: 1_000_000.0,
+        cycles: 7_000,
+    };
+    let mut net = riser_line(SupportKind::Rest { friction: 0.0 });
+    net.conditions = vec![cond("W1", 40.0), cond("HOT", 250.0)];
+    let r = solve_stress(&net, &contact()).unwrap();
+
+    let se = |c: &str, e: usize| {
+        let cs = r.condition_stresses.iter().find(|cs| cs.condition_id == c).unwrap();
+        cs.edges.iter().find(|x| x.edge_id == e).unwrap().se_mpa
+    };
+    let range = r
+        .condition_ranges
+        .iter()
+        .find(|cr| cr.from_condition == "W1" && cr.to_condition == "HOT")
+        .unwrap();
+    // The rest lifts off in HOT only.
+    let hot = r.condition_stresses.iter().find(|cs| cs.condition_id == "HOT").unwrap();
+    assert!(hot.edges.iter().any(|e| e.sl_support_state.is_some()));
+    for e in &range.edges {
+        let floor = se("HOT", e.edge_id) - se("W1", e.edge_id);
+        assert!(
+            e.se_mpa >= floor - 1e-9 * se("HOT", e.edge_id),
+            "E{}: range {} below HOT {} less W1 {}",
+            e.edge_id,
+            e.se_mpa,
+            se("HOT", e.edge_id),
+            se("W1", e.edge_id)
+        );
+    }
+    // Where the riser takes the growth, the range is most of HOT's own.
+    assert!(range.edges.iter().find(|e| e.edge_id == 14).unwrap().se_mpa > 0.8 * se("HOT", 14));
+}
+
+/// ASME B31.4-2012 §401.3: "the most critical combination of sustained, occasional,
+/// construction, and transient loads that can be expected to occur shall be considered". Over
+/// the rest the installed state governs the sustained longitudinal stress (the B31.3 S_L of
+/// edge 10 above), at the anchor the held state. The B31.4 check takes both; B31.8-2014 §833
+/// has no such clause for onshore piping and keeps the held state.
+#[test]
+fn b31_4_sustained_stress_takes_both_support_states() {
+    use piping_stress::pipeline_codes::{PipelineCheckOptions, PipelineCode};
+    let with_code = |opts: StressOptions, code: PipelineCode| StressOptions {
+        pipeline_code: Some(PipelineCheckOptions::new(code)),
+        ..opts
+    };
+    let sustained = |res: &piping_stress::StressResult, id: usize| {
+        res.pipeline
+            .as_ref()
+            .expect("pipeline result")
+            .edges
+            .iter()
+            .find(|e| e.edge_id == id)
+            .expect("edge")
+            .sustained_longitudinal_mpa
+    };
+    let net = riser_line(SupportKind::Rest { friction: 0.0 });
+    let linear = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+    let b31_4 = solve_stress(&net, &with_code(contact(), PipelineCode::B31_4)).unwrap();
+    let installed = solve_stress(&net, &with_code(linear, PipelineCode::B31_4)).unwrap();
+    let held = solve_stress(
+        &riser_line(SupportKind::Free),
+        &with_code(StressOptions { use_nonlinear_contact: false, ..StressOptions::default() }, PipelineCode::B31_4),
+    )
+    .unwrap();
+    assert!(
+        sustained(&installed, 10) > 1.2 * sustained(&held, 10),
+        "test premise: over the rest the installed state governs ({} vs {})",
+        sustained(&installed, 10),
+        sustained(&held, 10)
+    );
+    let (got, want) = (sustained(&b31_4, 10), sustained(&installed, 10));
+    assert!((got - want).abs() < TOL * want, "B31.4 edge 10: {got} MPa, installed state {want}");
+    let (got, want) = (sustained(&b31_4, 1), sustained(&held, 1));
+    assert!((got - want).abs() < TOL * want, "B31.4 edge 1: {got} MPa, held state {want}");
+
+    let b31_8 = solve_stress(
+        &net,
+        &with_code(contact(), PipelineCode::B31_8 { location_class: Default::default() }),
+    )
+    .unwrap();
+    let b31_8_held = solve_stress(
+        &riser_line(SupportKind::Free),
+        &with_code(
+            StressOptions { use_nonlinear_contact: false, ..StressOptions::default() },
+            PipelineCode::B31_8 { location_class: Default::default() },
+        ),
+    )
+    .unwrap();
+    let (got, want) = (sustained(&b31_8, 10), sustained(&b31_8_held, 10));
+    assert!((got - want).abs() < TOL * want, "B31.8 keeps the held state: {got} MPa against {want}");
 }

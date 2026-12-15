@@ -19,9 +19,12 @@ pub struct SupportPeak {
     pub moment_knm: [f64; 3],
 }
 
+/// A viscous device between a pipe node and ground: force −c·sign(v)·max(|v| − v₀, 0) along
+/// `axis`. Not the model's snubbers ([`piping_ir::Snubber`]), which lock rigidly and are part
+/// of the modal stiffness here too.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct Snubber {
+pub struct Damper {
     pub node_id: NodeId,
     pub axis: [f64; 3],
     pub damping_ns_m: f64,
@@ -48,7 +51,7 @@ pub struct History {
     pub times_s: Vec<f64>,
     pub max_displacement_m: Vec<f64>,
     /// Signed force on the pipe, in input order, sampled at step midpoints.
-    pub snubber_forces_n: Vec<Vec<f64>>,
+    pub damper_forces_n: Vec<Vec<f64>>,
     pub warnings: Vec<String>,
 }
 fn dot(x: &[f64], y: &[f64]) -> f64 {
@@ -104,8 +107,11 @@ fn advance(
             break;
         }
     }
-    Err("Transient snubber solve failed; reduce the time step or check device coefficients".into())
+    Err("Transient damper solve failed; reduce the time step or check device coefficients".into())
 }
+
+/// Largest φᵢᵀMφⱼ between two unit-mass modes accepted as orthogonal.
+const MAX_MODE_COUPLING: f64 = 1e-3;
 
 pub fn solve(
     net: &PipingNetwork,
@@ -114,7 +120,7 @@ pub fn solve(
     modal: &ModalOptions,
     t: &[f64],
     legs: &[LegHistory],
-    snubbers: &[Snubber],
+    dampers: &[Damper],
 ) -> Result<History, String> {
     if t.len() < 2
         || t[0] != 0.
@@ -130,6 +136,7 @@ pub fn solve(
     summarize_modal(&raw, modal, &mut warnings);
     let dofs = DofNumbering::build_3d(&input);
     let mass = assemble_mass_matrix_3d_sparse_block(&input, &dofs, &rho, dofs.n_total);
+    let prepared = prepare_static_3d(&input)?;
     let n = raw.modes.len();
     if n == 0 {
         return Err("No transient modes".into());
@@ -149,6 +156,7 @@ pub fn solve(
     let mut w = Vec::new();
     let mut basis = Vec::new();
     let mut mass_shapes = Vec::new();
+    let mut phis: Vec<Vec<f64>> = Vec::new();
     for (i, m) in raw.modes.iter().enumerate() {
         let mut phi = vec![0.; dofs.n_total];
         for d in &m.displacements {
@@ -168,11 +176,27 @@ pub fn solve(
             *x /= scale;
         }
         basis.push(modal_static_response(
-            &input,
+            &prepared,
             &dofs,
             &m_phi,
             m.omega.powi(2),
         )?);
+        for x in &mut phi {
+            *x /= scale;
+        }
+        // Superposition needs M-orthogonal modes; a duplicate would count twice. `scale` sets
+        // φᵀMφ to 1/1000 in tonnes.
+        for (j, other) in phis.iter().enumerate() {
+            let coupling = 1000. * dot(other, &m_phi).abs();
+            if coupling > MAX_MODE_COUPLING {
+                return Err(format!(
+                    "Transient modes {} and {} are not orthogonal (normalized mass product {coupling:.1e}); their superposition would be wrong",
+                    j + 1,
+                    i + 1
+                ));
+            }
+        }
+        phis.push(phi);
         mass_shapes.push(m_phi);
         w.push(m.omega);
         for d in &m.displacements {
@@ -194,17 +218,17 @@ pub fn solve(
             .collect())
     };
     let mut devices = vec![];
-    for s in snubbers {
+    for s in dampers {
         if !s.damping_ns_m.is_finite()
             || s.damping_ns_m <= 0.
             || !s.deadband_m_s.is_finite()
             || s.deadband_m_s < 0.
         {
-            return Err("Invalid snubber coefficient or deadband".into());
+            return Err("Invalid damper coefficient or deadband".into());
         }
         let b = project(s.node_id, s.axis)?;
         if b.iter().all(|x| *x == 0.) {
-            warnings.push(format!("Snubber at node {} has no motion along its axis in the retained modes. Check constraints and mode count.", s.node_id));
+            warnings.push(format!("Damper at node {} has no motion along its axis in the retained modes. Check constraints and mode count.", s.node_id));
         }
         devices.push(Device {
             b,
@@ -257,7 +281,7 @@ pub fn solve(
             &compiled,
             &sus,
             &contact,
-            state,
+            std::slice::from_ref(state),
             net,
             opts,
             DEFAULT_OCCASIONAL_K_FACTOR,
@@ -338,7 +362,7 @@ pub fn solve(
                 );
             }
         }
-        for ((s, d), f) in snubbers.iter().zip(&devices).zip(&forces) {
+        for ((s, d), f) in dampers.iter().zip(&devices).zip(&forces) {
             add(s.node_id, s.axis, *f);
             for (load, projection) in p.iter_mut().zip(&d.b) {
                 *load += projection * f;
@@ -424,7 +448,7 @@ pub fn solve(
     if max_step * w.iter().copied().fold(0., f64::max) > 2. * PI / 20. {
         warnings.push("Fewer than 20 samples per shortest retained period. Refine the hydraulic time grid and check convergence.".into());
     }
-    warnings.push("Linear supports, viscous snubbers with velocity deadband. Forces sampled at interval midpoints. Static occasional stresses exclude transient response.".into());
+    warnings.push("Linear supports, viscous dampers with velocity deadband. Forces sampled at interval midpoints. Static occasional stresses exclude transient response.".into());
     Ok(History {
         edge_peaks,
         governing_ratio: ratios,
@@ -434,7 +458,7 @@ pub fn solve(
         frequencies_hz: w.iter().map(|o| o / (2. * PI)).collect(),
         times_s: t.to_vec(),
         max_displacement_m: peaks,
-        snubber_forces_n: reactions,
+        damper_forces_n: reactions,
         warnings,
     })
 }

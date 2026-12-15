@@ -341,6 +341,7 @@ pub fn solve_cirsoc_wind(
     let loads = compiled
         .elements
         .iter()
+        .filter(|meta| !compiled.is_rigid_length(meta.solver_element_id))
         .filter_map(|meta| {
             let pipe = pipe_loads.get(&meta.edge_id)?;
             let element = compiled
@@ -361,8 +362,10 @@ pub fn solve_cirsoc_wind(
     let sus = solve_3d(&compiled.sus_input)?;
     let mut warnings = compiled.warnings.clone();
     let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    let contact = crate::occasional::ContactOccasional::prepare(net, cond, opts, &compiled, &mut warnings)?;
     let stress = evaluate_occasional_with_sus(
         &compiled,
+        contact.as_ref(),
         &sus,
         &contact_sus,
         net,

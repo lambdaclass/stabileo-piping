@@ -1,0 +1,144 @@
+import type { PipingNetwork, PipingBundle } from "./types";
+import { parseReportInfo, type ReportInfo } from "./report-info.ts";
+
+/** Source assumptions belong to the model, not to any particular solve. */
+export type ImportNotes = Pick<PipingBundle, "importFormat" | "importWarnings">;
+
+export function importNotes(source: ImportNotes): ImportNotes {
+  const importFormat = typeof source.importFormat === "string" ? source.importFormat : undefined;
+  const importWarnings = Array.isArray(source.importWarnings)
+    ? source.importWarnings.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
+  return importWarnings.length ? { importFormat, importWarnings } : {};
+}
+
+/** One accepted state of the model: the network as JSON and what changed to reach it. */
+export interface HistoryEntry {
+  snapshot: string;
+  label: string;
+  notes: ImportNotes;
+}
+
+/** Linear undo/redo stack of model states. */
+export class ModelHistory {
+  private entries: HistoryEntry[] = [];
+  private index = -1;
+
+  constructor(private readonly limit = 100) {}
+
+  reset(snapshot: string, notes: ImportNotes): void {
+    this.entries = [{ snapshot, label: "Open model", notes }];
+    this.index = 0;
+  }
+
+  /** Records a new state; returns false when it equals the current one. */
+  record(snapshot: string, label: string, notes: ImportNotes): boolean {
+    if (this.index >= 0 && this.entries[this.index].snapshot === snapshot) return false;
+    this.entries.splice(this.index + 1);
+    this.entries.push({ snapshot, label, notes });
+    if (this.entries.length > this.limit) this.entries.shift();
+    this.index = this.entries.length - 1;
+    return true;
+  }
+
+  get current(): HistoryEntry | undefined {
+    return this.entries[this.index];
+  }
+
+  /** The state to go back to and the change being undone. */
+  undo(): { entry: HistoryEntry; undone: string } | null {
+    if (this.index <= 0) return null;
+    const undone = this.entries[this.index].label;
+    this.index -= 1;
+    return { entry: this.entries[this.index], undone };
+  }
+
+  redo(): HistoryEntry | null {
+    if (this.index >= this.entries.length - 1) return null;
+    this.index += 1;
+    return this.entries[this.index];
+  }
+
+  get undoLabel(): string | null {
+    return this.index > 0 ? this.entries[this.index].label : null;
+  }
+
+  get redoLabel(): string | null {
+    return this.index < this.entries.length - 1 ? this.entries[this.index + 1].label : null;
+  }
+}
+
+export function snapshotNetwork(network: PipingNetwork): string {
+  return JSON.stringify(network);
+}
+
+/** Short description of what changed between two model states, e.g. "Add E18" or "Edit E3". */
+export function describeChange(before: PipingNetwork, after: PipingNetwork): string {
+  const diff = <T extends { id: number | string }>(a: T[], b: T[], prefix: string) => {
+    const old = new Map(a.map((x) => [x.id, JSON.stringify(x)]));
+    const now = new Map(b.map((x) => [x.id, JSON.stringify(x)]));
+    const added = [...now.keys()].filter((id) => !old.has(id)).map((id) => `${prefix}${id}`);
+    const removed = [...old.keys()].filter((id) => !now.has(id)).map((id) => `${prefix}${id}`);
+    const edited = [...now.keys()].filter((id) => old.has(id) && old.get(id) !== now.get(id)).map((id) => `${prefix}${id}`);
+    return { added, removed, edited };
+  };
+  const list = (ids: string[]) => (ids.length <= 2 ? ids.join(", ") : `${ids.length} items`);
+  const edges = diff(before.edges, after.edges, "E");
+  const nodes = diff(before.nodes, after.nodes, "N");
+  const obstacles = diff(before.obstacles, after.obstacles, "");
+  const supported = (n: PipingNetwork) => n.nodes.filter((x) => x.support.kind !== "free").length;
+  const newSupports = supported(after) - supported(before);
+  if (newSupports > 1) return `Place ${newSupports} supports`;
+  if (edges.added.length) return `Add ${list(edges.added)}`;
+  if (edges.removed.length) return `Delete ${list(edges.removed)}`;
+  if (obstacles.added.length) return `Add obstacle ${list(obstacles.added)}`;
+  if (obstacles.removed.length) return `Delete obstacle ${list(obstacles.removed)}`;
+  if (nodes.added.length) return `Add ${list(nodes.added)}`;
+  if (nodes.removed.length) return `Delete ${list(nodes.removed)}`;
+  const touched = [...edges.edited, ...nodes.edited];
+  if (touched.length === 1 && nodes.edited.length === 1) {
+    // One point changed: say which part of it, when it is only its support.
+    const id = Number(nodes.edited[0].slice(1));
+    const [b, a] = [before, after].map((n) => n.nodes.find((x) => x.id === id));
+    const { support: sb, ...restB } = b ?? ({} as never);
+    const { support: sa, ...restA } = a ?? ({} as never);
+    if (JSON.stringify(restB) === JSON.stringify(restA) && JSON.stringify(sb) !== JSON.stringify(sa)) return `Edit support ${nodes.edited[0]}`;
+  }
+  if (touched.length) return `Edit ${list(touched)}`;
+  if (obstacles.edited.length) return `Edit obstacle ${list(obstacles.edited)}`;
+  if (JSON.stringify(before.conditions) !== JSON.stringify(after.conditions)) return "Edit operating conditions";
+  if (JSON.stringify(before.fluid) !== JSON.stringify(after.fluid)) return "Edit fluid";
+  if (JSON.stringify(before.stressData?.branches ?? {}) !== JSON.stringify(after.stressData?.branches ?? {})) return "Edit branch connection";
+  if ((before.stressData?.corrosionAllowanceM ?? 0) !== (after.stressData?.corrosionAllowanceM ?? 0)) return "Edit corrosion allowance";
+  return "Edit model";
+}
+
+const AUTOSAVE_KEY = "stabileo-piping.autosave.v1";
+
+export interface AutosavedModel extends ImportNotes {
+  savedAt: string;
+  network: PipingNetwork;
+  reportInfo?: ReportInfo;
+}
+
+export function writeAutosave(network: PipingNetwork, notes: ImportNotes, reportInfo?: ReportInfo): boolean {
+  try {
+    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network, reportInfo, ...notes }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export function readAutosave(): string | null {
+  return localStorage.getItem(AUTOSAVE_KEY);
+}
+
+export function parseAutosave(raw: string): AutosavedModel | null {
+  try {
+    const parsed = JSON.parse(raw) as Partial<AutosavedModel>;
+    if (!parsed.network || !Array.isArray(parsed.network.edges) || !Array.isArray(parsed.network.nodes)) return null;
+    return { ...importNotes(parsed), savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };
+  } catch {
+    return null;
+  }
+}

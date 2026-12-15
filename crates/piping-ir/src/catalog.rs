@@ -2079,6 +2079,33 @@ impl MaterialSpec {
         self.allowable_mpa(temp_c)
     }
 
+    /// T_cr of ASME B31.3-2022 Table 302.3.5 General Note (b), °C: 25 °C below the temperature
+    /// at which BPVC II-D Table 1A takes the allowable stresses from time-dependent properties
+    /// (its Notes T1–T9, 2015 edition). A grade with several Table 1A lines takes the highest
+    /// such temperature, so that fewer temperatures count as elevated:
+    /// carbon steels T1 (370 °C); A335 P22 and P5 T4 (480 °C); P11 and P9 T5 (510 °C); P91 T7
+    /// (565 °C); TP304 T7/T8 (595 °C); TP304L T4/T5 (510 °C); TP316 T7–T9 (620 °C); TP321 T7
+    /// (565 °C); TP347 T6/T7 (565 °C). `None` for TP316L (no T note up to its 454 °C limit),
+    /// API 5L grades (not in II-D) and `Custom` grades.
+    pub fn creep_onset_tcr_c(&self) -> Option<f64> {
+        use MaterialGrade as G;
+        let txx = match self.grade {
+            G::A106GrB | G::A106GrC | G::A53GrB | G::A333Gr6 => 370.0,
+            G::A335P22 | G::A335P5 => 480.0,
+            G::A335P11 | G::A335P9 | G::A312Tp304L => 510.0,
+            G::A335P91 | G::A312Tp321 | G::A312Tp347 => 565.0,
+            G::A312Tp304 => 595.0,
+            G::A312Tp316 => 620.0,
+            G::A312Tp316L | G::Api5LGrB | G::Api5LX52 | G::Custom => return None,
+        };
+        Some(txx - 25.0)
+    }
+
+    /// Whether the grade is an austenitic stainless steel.
+    pub fn is_austenitic(&self) -> bool {
+        grade_meta(self.grade).is_some_and(|m| matches!(m.family, AlloyFamily::Austenitic))
+    }
+
     /// Weld joint strength reduction factor W of ASME B31.3-2022 Table 302.3.5 for a
     /// longitudinal or spiral seam at component temperature `temp_c`, interpolated linearly
     /// (General Note (e)) and 1.0 below the tabulated range (General Note (a)). `None` where

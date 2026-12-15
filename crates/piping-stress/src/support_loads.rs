@@ -326,7 +326,7 @@ fn solve(
         let r = solve_contact_3d(&ContactInput3D {
             solver: input.clone(),
             gap_elements: gaps.to_vec(),
-            max_iter: Some(60),
+            max_iter: Some(crate::support_contact::contact_max_iter(gaps.len())),
             tolerance: Some(1e-7),
             max_flips: Some(6),
             initial_state: Some(initial),
@@ -997,6 +997,15 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
             return Err(format!(
                 "sheet of condition {} is not of the same network and supports as condition {}",
                 s.condition_id, first.condition_id
+            ));
+        }
+        if let Some(r) = s.supports.iter().find(|r| r.loads.len() != s.cases.len()) {
+            return Err(format!(
+                "sheet of condition {} has {} loads for {} cases at support node {}",
+                s.condition_id,
+                r.loads.len(),
+                s.cases.len(),
+                r.node_id
             ));
         }
     }

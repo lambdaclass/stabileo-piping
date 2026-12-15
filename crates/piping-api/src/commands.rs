@@ -81,6 +81,16 @@ pub enum Command {
     Validate { network: PipingNetwork },
     /// Browse fluid models, fittings and illustrative pump curves.
     HydraulicCatalogs,
+    /// List the built-in pipe materials with their allowable-stress data.
+    MaterialCatalog,
+    /// Face-to-face length (ASME B16.10) and tabulated mass of a flanged valve.
+    LookupValve {
+        #[serde(rename = "valveType")]
+        valve_type: piping_ir::catalog::ValveType,
+        #[serde(rename = "pressureClass")]
+        pressure_class: u16,
+        dn: u32,
+    },
     /// Evaluate a liquid model at the given temperature and absolute pressure.
     EvaluateFluidProperties {
         model: FluidModel,
@@ -225,6 +235,12 @@ pub enum Command {
         condition_index: Option<usize>,
         #[serde(rename = "loadCase", alias = "load_case")]
         load_case: OccasionalLoadCase,
+        #[serde(default)]
+        options: Option<StressOptions>,
+    },
+    /// ASME B31.3 §319.4.1(c) empirical flexibility screen, eq. (16), per operating condition.
+    ScreenFlexibilityEq16 {
+        network: PipingNetwork,
         #[serde(default)]
         options: Option<StressOptions>,
     },
@@ -551,6 +567,19 @@ fn provenance_occasional() -> CodeProvenance {
     }
 }
 
+fn provenance_eq16() -> CodeProvenance {
+    CodeProvenance {
+        standard: "ASME B31.3".into(),
+        edition: "2022".into(),
+        clause: "§319.4.1(c), eq. (16), footnote 8".into(),
+        scope: "Empirical flexibility screen D·y/(L − U)² ≤ K1 = 208 000·S_A/E_a (S_A by eq. (1a)) for a line of uniform size and one material between two anchors with no intermediate restraints, branches or free ends. y is the free thermal growth between the anchors along the line plus their relative movement; L is the centreline developed length with bends as arcs.".into(),
+        exclusions: vec![
+            "The service-record and comparison exemptions of §319.4.1(a) and (b) are judgements the program cannot make.".into(),
+            "Footnote 8: no general proof that eq. (16) is accurate or conservative; not applicable under severe cyclic conditions (the model does not record the service); no assurance on terminal reactions.".into(),
+        ],
+    }
+}
+
 fn provenance_hydrotest() -> CodeProvenance {
     CodeProvenance {
         standard: "ASME B31.3".into(),
@@ -736,10 +765,13 @@ pub struct SurgeStressCheck {
     /// natural frequencies, enveloped over the modes and never below 1.
     #[serde(default)]
     pub compute_dlf: bool,
+    /// Integrate the piping's modal response to the leg thrusts in time; returned as
+    /// `structuralHistory`, apart from the static check.
     #[serde(default)]
     pub time_history: bool,
+    /// Viscous dampers of the time history. The model's own snubbers act rigidly in it.
     #[serde(default)]
-    pub snubbers: Vec<piping_stress::dynamics::transient::Snubber>,
+    pub dampers: Vec<piping_stress::dynamics::transient::Damper>,
     /// Damping ratio of that oscillator (default 0.03).
     #[serde(default = "default_surge_damping")]
     pub damping: f64,
@@ -796,7 +828,7 @@ fn surge_with_stress(
     let steady = solve_hydraulics(network, hydraulic_options)?;
     let compute_dlf = stress.is_some_and(|c| c.compute_dlf);
     let mut run_options = options.clone();
-    let transient = stress.filter(|c| c.time_history || !c.snubbers.is_empty());
+    let transient = stress.filter(|c| c.time_history || !c.dampers.is_empty());
     run_options.record_leg_forces |= compute_dlf || transient.is_some();
     let mut surge = if transient.is_some() {
         piping_hydraulics::surge::analyze_structural_surge(network, &steady, event, &run_options)?
@@ -819,7 +851,7 @@ fn surge_with_stress(
         history = Some(transient::solve(
             network, &select_condition(network, check.condition_index)?,
             &check.options.clone().unwrap_or_default(), &modal,
-            &surge.leg_force_times_s, &legs, &check.snubbers,
+            &surge.leg_force_times_s, &legs, &check.dampers,
         )?);
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
@@ -932,7 +964,7 @@ fn provenance_surge() -> CodeProvenance {
         exclusions: vec![
             "Unsteady friction, fluid-structure interaction, gas release (DGCM), four-quadrant pump characteristics (reverse flow and rotation; the check valve keeps the pump in the first quadrant, and the torque curve is a linear assumption, not the pump's Suter data), riser inertia and gas dissolution are not modelled (surge tanks are open standpipes with an optional symmetric orifice loss; air vessels follow p·V^n = constant; air valves admit and expel air freely, or through finite orifices with an isothermal pocket, without float dynamics). DVCM peaks after multiple cavity collapses are grid-sensitive and must be reviewed.".into(),
             "The §302.2.4 allowance also requires the owner's approval and the duration limits of (a)-(c); only the pressure magnitude is checked.".into(),
-            "Structural time history projects simultaneous incremental end thrusts onto a truncated linear modal basis. Viscous snubbers have a velocity deadband. Verify mode count and time step for stresses, reactions and device forces. The stress estimate excludes transient hoop stress, device lock-up and two-way interaction.".into(),
+            "Structural time history projects simultaneous incremental end thrusts onto a truncated linear modal basis. Viscous dampers have a velocity deadband; the model's snubbers act as rigid springs. Verify mode count and time step for stresses, reactions and device forces. The stress estimate excludes transient hoop stress, device lock-up and two-way interaction.".into(),
             "The separate static DLF check applies all leg peaks at once. Peak signs and timing can change the governing response. The factor is either fixed (2 by default) or, with computeDlf, each leg's peak response of a damped single-degree-of-freedom oscillator to its own force history (exact piecewise-linear recurrence, Chopra §5.2), enveloped over the piping's natural frequencies and floored at 1; that is a response-spectrum bound per leg, not a coupled time-history analysis, and modal participation, support gaps and friction are not modelled.".into(),
         ],
     }
@@ -1341,6 +1373,31 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "materialCatalog",
+                "description": "List the built-in ASME B31.3 pipe materials (carbon, low-temperature, chrome-moly and austenitic stainless grades). Each entry has a key and a MaterialSpec ready to place in network.materials; allowable stresses at temperature come from the grade.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "command": { "type": "string", "const": "materialCatalog" } },
+                    "required": ["command"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "lookupValve",
+                "description": "Face-to-face length (ASME B16.10; ANSI/ISA-75.08.01 for control valves) and tabulated cast-steel mass of a flanged valve by type, pressure class and DN. Errors when the combination is not tabulated.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "lookupValve" },
+                        "valveType": { "type": "string", "enum": ["gate", "globe", "ball", "check", "control"] },
+                        "pressureClass": { "type": "integer", "enum": [150, 300, 600] },
+                        "dn": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["command", "valveType", "pressureClass", "dn"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "evaluateFluidProperties",
                 "description": "Evaluate liquid density, dynamic viscosity, saturation pressure and cp. Returns model validity warnings, including when a correlation boundary is used.",
                 "inputSchema": {
@@ -1456,7 +1513,7 @@ pub fn describe_tools() -> Value {
                             "properties": {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
                                 "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check." },
-                                "snubbers": { "type": "array", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
+                                "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
                                     "dampingNsM": {"type":"number","exclusiveMinimum":0},
@@ -1796,6 +1853,21 @@ pub fn describe_tools() -> Value {
                         "options": stress_options_schema
                     },
                     "required": ["command", "network", "loadCase"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "screenFlexibilityEq16",
+                "description": "Screen each operating condition by ASME B31.3 §319.4.1(c) eq. (16), D·y/(L − U)² ≤ 208 000·S_A/E_a, for a line of uniform size between two anchors with no intermediate restraints. Returns the terms, the verdict, why the screen does not apply when it does not, and the footnote 8 cautions. The screen does not replace the formal analysis.",
+                "provenance": provenance_eq16(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "screenFlexibilityEq16" },
+                        "network": network_schema,
+                        "options": stress_options_schema
+                    },
+                    "required": ["command", "network"],
                     "additionalProperties": false
                 }
             },
@@ -2428,7 +2500,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "auditStress",
-                "description": "Solve ASME B31.3 stress and run a strict engineering sign-off completeness audit returning verdict (pass | fail | incomplete), signable flag, and open issue diagnostics.",
+                "description": "Solve ASME B31.3 stress and run a strict engineering sign-off completeness audit returning verdict (pass | fail | incomplete), signable flag, and open issue diagnostics. Material temperature violations fail the audit. Sign-off requires a passing solve and a certified stress ratio upper bound at or below 1.0; missing certification or an inconclusive bound alone yields incomplete.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -2488,6 +2560,23 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::HydraulicCatalogs => CommandResponse::Ok {
             data: json!({ "fluids": fluid_catalog(), "fittings": fitting_catalog(), "pumps": pump_catalog() }),
         },
+        Command::MaterialCatalog => CommandResponse::Ok {
+            data: json!({
+                "materials": piping_ir::MaterialSpec::all_standard()
+                    .into_iter()
+                    .map(|spec| json!({ "key": serde_json::to_value(spec.grade).unwrap_or(Value::Null), "spec": spec }))
+                    .collect::<Vec<_>>(),
+            }),
+        },
+        Command::LookupValve { valve_type, pressure_class, dn } => {
+            match piping_ir::catalog::lookup_valve(valve_type, pressure_class, dn, None) {
+                Some(entry) => CommandResponse::Ok { data: json!(entry) },
+                None => CommandResponse::Error {
+                    message: format!("No {valve_type:?} valve of class {pressure_class} and DN{dn} in the catalog."),
+                    details: None,
+                },
+            }
+        }
         Command::EvaluateFluidProperties { model, temperature_c, pressure_abs_pa } =>
             from_result(model.evaluate(temperature_c, pressure_abs_pa)),
         Command::SolveHydraulics { network, options } => {
@@ -2814,6 +2903,14 @@ pub fn execute(cmd: Command) -> CommandResponse {
             },
             Err(message) => CommandResponse::Error { message, details: None },
         },
+        Command::ScreenFlexibilityEq16 { network, options } => {
+            match piping_stress::screening::screen_eq16(&network, &options.unwrap_or_default()) {
+                Ok(conditions) => CommandResponse::Ok {
+                    data: json!({ "conditions": conditions, "provenance": provenance_eq16() }),
+                },
+                Err(message) => CommandResponse::Error { message, details: None },
+            }
+        }
         Command::SolveHydrotest {
             network,
             test_pressure_pa,

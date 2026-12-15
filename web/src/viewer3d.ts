@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { NodeMeasure } from "./viewer-measure.ts";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
@@ -43,8 +44,13 @@ import {
   type ValveStyle,
 } from "./viewer-components.ts";
 
-export type ViewColorMode = "model" | "stress" | "velocity" | "head";
-export type CameraPreset = "iso" | "top" | "front" | "right" | "fit";
+export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property";
+/** Input property the "property" colour mode paints, one colour per distinct value. */
+export type ColorProperty = "dn" | "schedule" | "material" | "insulation";
+
+/** Categorical colours for input properties, distinct from the result scales. */
+const PROPERTY_COLORS = ["#2f6db5", "#e08a1e", "#2a9d6f", "#c2255c", "#7b5cc4", "#8a6d3b", "#1aa3b8", "#6b7a8f", "#b5a22f", "#d4669b"];
+export type CameraPreset = "plant" | "iso" | "top" | "front" | "right" | "fit";
 
 export interface ColorBand {
   label: string;
@@ -115,6 +121,11 @@ export function headColor(head: number, minHead: number, maxHead: number): strin
 }
 
 /** Support symbol colours and names, shared by the 3D symbols and the legend. */
+const BRANCH_LABELS: Record<string, string> = {
+  weldingTee: "welding tee", reinforcedTee: "reinforced tee", fabricatedTee: "fabricated tee",
+  extrudedOutlet: "extruded outlet", contourInsert: "contour insert", weldedOnFitting: "welded-on fitting",
+};
+
 export const SUPPORT_SYMBOLS: readonly { kind: Exclude<SupportKind["kind"], "free">; label: string; detail: string; color: string }[] = [
   { kind: "anchor", label: "Anchor", detail: "ANC · all 6 DOF", color: "#b42318" },
   { kind: "rest", label: "Rest", detail: "+Z one-way, lifts off", color: "#2f9e44" },
@@ -124,8 +135,32 @@ export const SUPPORT_SYMBOLS: readonly { kind: Exclude<SupportKind["kind"], "fre
   { kind: "flexible", label: "Flexible support", detail: "6-DOF springs", color: "#0c8599" },
 ];
 
+/** Small 2D glyph per support type for the legend, in the type's 3D colour. */
+export function supportGlyph(kind: string, color: string): string {
+  const pipe = (cy: number) => `<circle cx="12" cy="${cy}" r="4" fill="none" stroke="#5b6773" stroke-width="1.6"/>`;
+  const line = (d: string, w = 2) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"/>`;
+  const head = (x: number, y: number) => `<circle cx="${x}" cy="${y}" r="1.7" fill="${color}"/>`;
+  const body: Record<string, string> = {
+    anchor: `${pipe(8)}<rect x="5" y="13" width="14" height="7" fill="${color}"/>${`<path d="M5 13l14 7M19 13L5 20" stroke="#fff" stroke-width="1.1"/>`}`,
+    rest: `${pipe(8)}${line("M12 12v7M7 20h10")}${line("M20 20v-8", 1.6)}${head(20, 12)}`,
+    guide: `${pipe(8)}${line("M5 3v10M19 3v10M12 12v7M7 20h10")}`,
+    lineStop: `${pipe(8)}${line("M9 3v10M15 3v10M12 12v7M7 20h10")}${line("M2 8h4", 1.6)}${head(6, 8)}${line("M22 8h-4", 1.6)}${head(18, 8)}`,
+    spring: `${pipe(17)}${line("M6 2h12M12 2v2", 1.6)}${line("M12 4l-3 1 6 1.2-6 1.2 6 1.2-6 1.2 3 1v2", 1.4)}`,
+    flexible: `${pipe(7)}${line("M12 11l-3 1 6 1.2-6 1.2 6 1.2-3 1v2M7 20h10", 1.4)}${line("M1 7l1.2-3 1.2 6 1.2-6 1.2 6 1.2-3", 1.4)}`,
+  };
+  return `<svg viewBox="0 0 24 24" aria-hidden="true">${body[kind] ?? ""}</svg>`;
+}
 const SUPPORT_COLOR = new Map(SUPPORT_SYMBOLS.map((s) => [s.kind, new THREE.Color(s.color).getHex()]));
+// Drafting palette applies only to model finishes, never to analysis result colours.
+const CAD_FINISH = new Map<number, number>([
+  [HEX.pipe, 0x56c6ef], [0x46607c, 0x64d9ff], [HEX.insulation, 0x7edaff],
+  [HEX.valveBody, 0xffaa30], [HEX.handwheel, 0xff703f], [HEX.flange, 0xffbf51],
+  [HEX.pumpCasing, 0x27d4b1], [HEX.motor, 0x6796c6], [HEX.baseplate, 0x859cb0],
+  [HEX.supportPlate, 0x95a8bb], [HEX.post, 0x8fa8bb], [HEX.weld, 0x225275],
+  [0xb42318, 0xff5948], [0x2f9e44, 0x42df8a], [0x1c7ed6, 0x6c9cff], [0x7048e8, 0xbe96ff],
+]);
 const COLOR_DEFORMED = 0xc2255c;
+const DEFORM_PERIOD_MS = 2400;
 const GHOST_OPACITY = 0.22;
 const COLOR_NO_RESULT = 0xaab0b6;
 const COLOR_OBSTACLE_FILL = 0x94a3b8;
@@ -137,11 +172,16 @@ const COLOR_CENTERLINE_NODE = 0x1e3a5f;
 
 /** What the viewport draws. Mirrors the display menu of CAESAR II / AutoPIPE. */
 export interface ViewerDisplayOptions {
-  /** Solid (volume) or single-line (centreline) rendering. */
-  style: "solid" | "centerline";
+  style: "solid" | "edges" | "wireframe" | "xray" | "centerline";
+  orthographic: boolean;
+  drafting: boolean;
   nodeNumbers: boolean;
   elementNumbers: boolean;
   supports: boolean;
+  supportTags: boolean;
+  stressTags: boolean;
+  grid: boolean;
+  obstacles: boolean;
   /** Element lengths. */
   dimensions: boolean;
   /** OD × wall and material of each element. */
@@ -152,9 +192,15 @@ export interface ViewerDisplayOptions {
 
 export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   style: "solid",
+  orthographic: true,
+  drafting: true,
   nodeNumbers: true,
   elementNumbers: false,
   supports: true,
+  supportTags: false,
+  stressTags: true,
+  grid: true,
+  obstacles: true,
   dimensions: false,
   lineLabels: false,
   insulation: true,
@@ -170,7 +216,7 @@ function niceFloor(v: number): number {
 }
 
 export interface Viewer3DCallbacks {
-  onSelect: (target: SelectionTarget) => void;
+  onSelect: (target: SelectionTarget, extend?: boolean) => void;
 }
 
 /** ASME B36.10M / B36.19M DN (mm) to outside diameter (m). */
@@ -318,8 +364,8 @@ function createBackdropTexture(): THREE.CanvasTexture {
   const ctx = canvas.getContext("2d");
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    grad.addColorStop(0, "#f7f9fc");
-    grad.addColorStop(1, "#dfe6ee");
+    grad.addColorStop(0, "#f8fafb");
+    grad.addColorStop(1, "#e3e9ed");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -376,11 +422,12 @@ interface EdgeGeom {
   endTrim: number;
 }
 
-type LabelCategory = "node" | "element" | "dimension" | "line" | "load" | "equipment";
+type LabelCategory = "obstacle" | "support" | "stress" | "node" | "element" | "dimension" | "line" | "load" | "equipment";
 
 interface LabelEntry {
   anchor: THREE.Vector3;
   el: HTMLButtonElement;
+  leader?: HTMLDivElement;
   key: string;
   category: LabelCategory;
   priority: number;
@@ -406,6 +453,8 @@ interface ObstacleVisual {
 interface CameraAnimation {
   startTime: number;
   durationMs: number;
+  fromZoom: number;
+  toZoom: number;
   fromPos: THREE.Vector3;
   toPos: THREE.Vector3;
   fromTarget: THREE.Vector3;
@@ -439,12 +488,15 @@ interface CenterlineRange {
 
 export class PipingViewer3D {
   private readonly stage: HTMLElement;
+  public readonly measure: NodeMeasure;
   private readonly gizmoCanvas: HTMLCanvasElement;
   private readonly tooltip: HTMLElement;
   private readonly callbacks: Viewer3DCallbacks;
 
   private readonly scene: THREE.Scene;
-  private readonly camera: THREE.PerspectiveCamera;
+  private camera: THREE.PerspectiveCamera | THREE.OrthographicCamera;
+  private readonly scaleBar = document.getElementById("drawing-scale")!;
+  private readonly viewLabel = document.getElementById("drawing-view")!;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly controls: OrbitControls;
   private readonly backdropTexture: THREE.CanvasTexture;
@@ -466,6 +518,9 @@ export class PipingViewer3D {
   // Shared, persistent materials of the batched meshes.
   private readonly matMetal: THREE.MeshStandardMaterial;
   private readonly matPaint: THREE.MeshStandardMaterial;
+  private readonly matSupport: THREE.MeshStandardMaterial;
+  private readonly matCrease = new THREE.LineBasicMaterial({ color: 0x23394b, transparent: true, opacity: 0.7, depthWrite: false });
+  private readonly rim = { value: 0 };
   private readonly matInsulation: THREE.MeshStandardMaterial;
   private readonly matAnnotation: THREE.MeshBasicMaterial;
   private readonly matDeformed: THREE.MeshStandardMaterial;
@@ -481,6 +536,7 @@ export class PipingViewer3D {
   private readonly labelsOverlay: HTMLDivElement;
   private readonly selectionCard: HTMLDivElement;
   private labelEntries: LabelEntry[] = [];
+  private stressTags: [number,number][] = [];
   private display: ViewerDisplayOptions = { ...DEFAULT_DISPLAY };
   private labelsDirty = true;
   private nextLabelLayout = 0;
@@ -495,12 +551,24 @@ export class PipingViewer3D {
   private readonly tmpBox = new THREE.Box3();
 
   private bundle: PipingBundle | null = null;
+  private knownNodeIds: Set<number> | null = null;
   private resultsAvailable = true;
   private lookup: BundleLookup | null = null;
   private edgeGeoms = new Map<number, EdgeGeom>();
   private valveStyles = new Map<number, ValveStyle>();
   private colorMode: ViewColorMode = "stress";
+  private caseDisp: Map<number, number> | null = null;
+  private colorProperty: ColorProperty = "dn";
+  private propertyColors = new Map<string, string>();
+  private dispMaxMm = 0;
   private selection: SelectionTarget = null;
+  private groupedRuns = new Set<string>();
+
+  public setGroupedRuns(ids: Set<number>): void {
+    this.groupedRuns = new Set([...ids].map(id => `edge:${id}`));
+    this.recolorAll();
+    this.labelsDirty = true;
+  }
   private headRange: [number, number] = [0, 100];
   private renderedBends = 0;
   private vesselNozzles: VesselNozzleInput[] = [];
@@ -510,6 +578,9 @@ export class PipingViewer3D {
   private deformPoints: CasePoint[] | null = null;
   private deformScale = 1;
   private readonly deformedGroup = new THREE.Group();
+  private deformAnimated = false;
+  /** Vertex positions of the deformed mesh at zero and full scale, interpolated each frame. */
+  private deformAnim: { base: Float32Array; target: Float32Array; attr: THREE.BufferAttribute; start: number } | null = null;
 
   private obstacleVisuals = new Map<string, ObstacleVisual>();
   private highlightedObstacle: ObstacleVisual | null = null;
@@ -553,6 +624,9 @@ export class PipingViewer3D {
   private readonly gizmoMat3 = new THREE.Matrix3();
   private readonly tmpColor = new THREE.Color();
   private readonly selColor = new THREE.Color(COLOR_SELECTION);
+  private readonly ghostColor = new THREE.Color(0xe6eaee);
+  /** Parts kept in full colour while the rest is dimmed ("node:3", "edge:7"); null shows all. */
+  private isolated: Set<string> | null = null;
 
   constructor(
     stage: HTMLElement,
@@ -569,10 +643,10 @@ export class PipingViewer3D {
     this.backdropTexture = createBackdropTexture();
     this.scene.background = this.backdropTexture;
 
-    // Z-up perspective camera with a narrow lens (near-isometric look of piping programs).
+    // Z-up; the orthographic camera uses a one-metre frustum height before zoom.
     this.viewWidth = Math.max(1, stage.clientWidth || 800);
     this.viewHeight = Math.max(1, stage.clientHeight || 600);
-    this.camera = new THREE.PerspectiveCamera(24, this.viewWidth / this.viewHeight, 0.05, 5000);
+    this.camera = this.makeCamera();
     this.camera.up.set(0, 0, 1);
     this.camera.position.set(16, -18, 13);
 
@@ -621,11 +695,12 @@ export class PipingViewer3D {
       zIndex: "4",
     });
     stage.insertBefore(this.labelsOverlay, canvas.nextSibling);
+    this.measure = new NodeMeasure(stage);
 
     this.selectionCard = document.createElement("div");
     this.selectionCard.className = "viewer-selection-card";
     this.selectionCard.hidden = true;
-    (stage.parentElement ?? stage).appendChild(this.selectionCard);
+    (document.getElementById("selection-readout") ?? stage.parentElement ?? stage).appendChild(this.selectionCard);
 
     // Lighting: sky/ground hemisphere, a key light with soft shadows and a cool fill.
     const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x8d98a4, 0.85);
@@ -656,6 +731,20 @@ export class PipingViewer3D {
 
     this.matMetal = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.5, roughness: 0.36 });
     this.matPaint = new THREE.MeshStandardMaterial({ vertexColors: true, metalness: 0.12, roughness: 0.52 });
+    // Independent finishes keep supports readable when the pipe wall is transparent.
+    this.matSupport = this.matPaint.clone();
+    for (const mat of [this.matMetal, this.matPaint, this.matSupport]) {
+      // Crease edges alone miss the silhouette of a smooth cylinder or bend.
+      mat.onBeforeCompile = shader => {
+        shader.uniforms.rimStrength = this.rim;
+        shader.fragmentShader = "uniform float rimStrength;\n" + shader.fragmentShader.replace(
+          "#include <opaque_fragment>",
+          `float facing = abs(dot(normal, normalize(vViewPosition)));
+           outgoingLight *= 1.0 - rimStrength * (1.0 - smoothstep(0.0, 0.42, facing));
+           #include <opaque_fragment>`,
+        );
+      };
+    }
     this.matInsulation = new THREE.MeshStandardMaterial({
       vertexColors: true,
       metalness: 0.0,
@@ -670,7 +759,7 @@ export class PipingViewer3D {
     this.matCenterline.resolution.set(this.viewWidth, this.viewHeight);
     this.matNodeDots = new THREE.PointsMaterial({ color: COLOR_CENTERLINE_NODE, size: 5, sizeAttenuation: false });
     this.sharedMaterials = new Set<THREE.Material>([
-      this.matMetal, this.matPaint, this.matInsulation, this.matAnnotation, this.matDeformed, this.matCenterline, this.matNodeDots,
+      this.matMetal, this.matPaint, this.matSupport, this.matCrease, this.matInsulation, this.matAnnotation, this.matDeformed, this.matCenterline, this.matNodeDots,
     ]);
 
     this.scene.add(this.gridGroup);
@@ -728,6 +817,14 @@ export class PipingViewer3D {
   // ---------------------------------------------------------------------------
 
   public setBundle(bundle: PipingBundle, preserveCamera = false, resultsAvailable = true): void {
+    // The caller may have edited the previous network in place, so the ids seen last time are
+    // kept apart rather than read from the old bundle.
+    const previous = this.knownNodeIds;
+    this.knownNodeIds = new Set(bundle.network.nodes.map((n) => n.id));
+    this.measure.setNodes(bundle.network.nodes, preserveCamera);
+    const added = bundle.network.nodes.filter((n) => previous && !previous.has(n.id));
+    // New geometry is never drawn ghosted: an edit that adds points ends the isolation.
+    if (added.length) this.isolated = null;
     this.bundle = bundle;
     this.resultsAvailable = resultsAvailable;
     this.lookup = this.buildLookup(bundle);
@@ -739,15 +836,93 @@ export class PipingViewer3D {
     this.hideTooltip();
 
     if (!preserveCamera) {
-      this.applyCameraPreset("iso", false);
+      this.isolated = null;
+      this.applyCameraPreset("plant", false);
     } else {
       this.updateCameraClipAndLimits();
+      // Geometry just drawn off screen (an appended leg, say) is reframed into view, keeping
+      // the view direction; edits that only change existing geometry leave the camera alone.
+      if (added.some((n) => !this.inView(vec3ToThree(n.position)))) this.applyCameraPreset("fit", true);
     }
     this.applySelectionHighlight();
   }
 
+  /**
+   * The current view as a PNG: the 3D frame with the visible tags drawn over it (they are HTML
+   * on top of the canvas) and a caption strip along the bottom.
+   */
+  public async captureImage(caption: string, legend?: { title: string; items: { color: string; label: string }[] }): Promise<Blob> {
+    this.renderer.render(this.scene, this.camera);
+    const gl = this.renderer.domElement;
+    const ratio = gl.width / Math.max(1, gl.clientWidth);
+    const line = Math.round(26 * ratio);
+    const dimension = this.measure.caption;
+    const strip = (1 + (legend?.items.length ? 1 : 0) + (dimension ? 1 : 0)) * line;
+    const out = document.createElement("canvas");
+    out.width = gl.width;
+    out.height = gl.height + strip;
+    const ctx = out.getContext("2d")!;
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, out.width, out.height);
+    ctx.drawImage(gl, 0, 0);
+    const origin = gl.getBoundingClientRect();
+    for (const el of this.labelsOverlay.querySelectorAll<HTMLElement>(".viewer-label")) {
+      const style = getComputedStyle(el);
+      if (el.hidden || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+      const r = el.getBoundingClientRect();
+      if (r.width === 0 || r.right < origin.left || r.left > origin.right || r.bottom < origin.top || r.top > origin.bottom) continue;
+      const [x, y, w, h] = [(r.left - origin.left) * ratio, (r.top - origin.top) * ratio, r.width * ratio, r.height * ratio];
+      ctx.fillStyle = style.backgroundColor;
+      ctx.strokeStyle = style.borderTopColor;
+      ctx.lineWidth = Math.max(1, parseFloat(style.borderTopWidth) * ratio);
+      ctx.beginPath();
+      ctx.roundRect(x, y, w, h, parseFloat(style.borderTopLeftRadius) * ratio || 0);
+      ctx.fill();
+      if (parseFloat(style.borderTopWidth) > 0) ctx.stroke();
+      ctx.fillStyle = style.color;
+      ctx.font = `${style.fontWeight} ${parseFloat(style.fontSize) * ratio}px ${style.fontFamily}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText(el.textContent ?? "", x + w / 2, y + h / 2 + 0.5 * ratio);
+    }
+    this.measure.capture(ctx, this.camera, gl.width, gl.height);
+    ctx.fillStyle = "#f4f6f8";
+    ctx.fillRect(0, gl.height, out.width, strip);
+    ctx.fillStyle = "#33424d";
+    ctx.font = `500 ${12 * ratio}px system-ui, sans-serif`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    let x = 10 * ratio;
+    if (legend?.items.length) {
+      const y = gl.height + line / 2;
+      ctx.font = `600 ${12 * ratio}px system-ui, sans-serif`;
+      ctx.fillText(legend.title, x, y);
+      x += ctx.measureText(legend.title).width + 14 * ratio;
+      ctx.font = `500 ${11 * ratio}px system-ui, sans-serif`;
+      for (const item of legend.items) {
+        ctx.fillStyle = item.color;
+        ctx.fillRect(x, y - 5 * ratio, 14 * ratio, 10 * ratio);
+        ctx.fillStyle = "#33424d";
+        ctx.fillText(item.label, x + 18 * ratio, y);
+        x += 18 * ratio + ctx.measureText(item.label).width + 14 * ratio;
+      }
+      x = 10 * ratio;
+    }
+    ctx.font = `500 ${12 * ratio}px system-ui, sans-serif`;
+    if (dimension) ctx.fillText(dimension, x, gl.height + strip - 1.5 * line, Math.max(1, gl.width - 2 * x));
+    ctx.fillText(caption, x, gl.height + strip - line / 2);
+    return await new Promise<Blob>((resolve, reject) =>
+      out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The browser could not encode the image."))), "image/png"));
+  }
+
+  private inView(point: THREE.Vector3): boolean {
+    const p = point.clone().project(this.camera);
+    return p.z < 1 && Math.abs(p.x) <= 0.95 && Math.abs(p.y) <= 0.95;
+  }
+
   public setResultsAvailable(available: boolean): void {
     this.resultsAvailable = available;
+    this.labelsDirty = true;
     if (!available) this.hideTooltip();
     this.renderSelectionCard();
   }
@@ -761,6 +936,71 @@ export class PipingViewer3D {
    * Stress ratios of the selected load case for the B31.3 colour mode, by edge id.
    * `null` falls back to the governing (enveloped) ratio of each edge.
    */
+  /** Resultant translation of the selected case per run (mm, worst end or bend point). */
+  public setCaseDisplacements(points: CasePoint[] | null): void {
+    this.caseDisp = null;
+    this.dispMaxMm = 0;
+    if (points?.length && this.bundle) {
+      const byNode = new Map<number, number>();
+      for (const p of points) {
+        const mm = vec3ToThree(p.disp.translationM).length() * 1000;
+        byNode.set(p.nodeId, Math.max(byNode.get(p.nodeId) ?? 0, mm));
+      }
+      this.caseDisp = new Map();
+      for (const e of this.bundle.network.edges) {
+        const a = byNode.get(e.from);
+        const b = byNode.get(e.to);
+        if (a === undefined && b === undefined) continue;
+        const mm = Math.max(a ?? 0, b ?? 0);
+        this.caseDisp.set(e.id, mm);
+        this.dispMaxMm = Math.max(this.dispMaxMm, mm);
+      }
+    }
+    if (this.colorMode === "displacement") this.applyColorMode();
+  }
+
+  public setColorProperty(key: ColorProperty): void {
+    this.colorProperty = key;
+    if (this.colorMode === "property") this.applyColorMode();
+  }
+
+  /** Value of the coloured input property for a run, as shown in the legend. */
+  private propertyValue(edge: PipingEdge): string {
+    switch (this.colorProperty) {
+      case "dn": return `DN${edge.kind.dn}`;
+      case "schedule": return `Sch ${edge.kind.schedule}`;
+      case "material": return this.bundle?.network.materials[edge.material]?.name ?? edge.material;
+      case "insulation": {
+        const mm = edge.kind.kind === "pipe" ? Math.round((edge.kind.insulationThicknessM ?? 0) * 1000) : 0;
+        return mm > 0 ? `${mm} mm` : "None";
+      }
+    }
+  }
+
+  /** Legend of the property colours: each distinct value, its colour and how many runs have it. */
+  public propertyLegend(): { label: string; color: string; count: number }[] {
+    if (!this.bundle) return [];
+    const counts = new Map<string, number>();
+    for (const edge of this.bundle.network.edges) {
+      const value = this.propertyValue(edge);
+      counts.set(value, (counts.get(value) ?? 0) + 1);
+    }
+    return [...this.propertyColors].map(([label, color]) => ({ label, color, count: counts.get(label) ?? 0 }));
+  }
+
+  private rebuildPropertyColors(): void {
+    this.propertyColors.clear();
+    if (!this.bundle) return;
+    const values = [...new Set(this.bundle.network.edges.map((e) => this.propertyValue(e)))];
+    const numeric = (s: string) => Number(s.replace(/[^\d.]/g, "")) || 0;
+    values.sort((a, b) => numeric(a) - numeric(b) || a.localeCompare(b));
+    values.forEach((value, i) => this.propertyColors.set(value, PROPERTY_COLORS[i % PROPERTY_COLORS.length]));
+  }
+
+  public getDisplacementMaxMm(): number {
+    return this.dispMaxMm;
+  }
+
   public setCaseRatios(ratios: Map<number, number> | null): void {
     this.caseRatios = ratios;
     this.applyColorMode();
@@ -779,6 +1019,13 @@ export class PipingViewer3D {
   }
 
   /** Scale at which the largest translation of `points` draws as about 8 % of the model size. */
+  /** Animates the deformed shape between the undeformed and the scaled position. */
+  public setDeformedAnimation(on: boolean): void {
+    if (this.deformAnimated === on) return;
+    this.deformAnimated = on;
+    this.rebuildDeformed();
+  }
+
   public autoDeformScale(points: CasePoint[] | null): number {
     const max = (points ?? []).reduce((m, p) => Math.max(m, Math.hypot(...p.disp.translationM)), 0);
     return max > 1e-12 ? Math.max(1, niceFloor((0.08 * this.boundsDiag) / max)) : 1;
@@ -804,13 +1051,21 @@ export class PipingViewer3D {
   }
 
   public setDisplayOptions(options: Partial<ViewerDisplayOptions>): void {
+    const previous = this.display;
     this.display = { ...this.display, ...options };
-    this.applyDisplayOptions();
+    if (previous.orthographic !== this.display.orthographic) this.switchProjection();
+    if (previous.drafting !== this.display.drafting && this.bundle) {
+      this.rebuildScene();
+      this.applySelectionHighlight();
+    } else {
+      this.applyDisplayOptions();
+    }
   }
 
   /** Formats element lengths and diameters in the callouts (display units). */
   public setFormatters(length: (m: number) => string, diameter: (m: number) => string, diameterUnit: string): void {
     this.lengthFormatter = length;
+    this.measure.setFormatter(length);
     this.diameterFormatter = diameter;
     this.diameterUnit = diameterUnit;
     if (this.bundle) {
@@ -833,7 +1088,7 @@ export class PipingViewer3D {
   }
 
   public resetView(): void {
-    this.applyCameraPreset("iso", true);
+    this.applyCameraPreset("plant", true);
   }
 
   public focusNode(id: number): void {
@@ -844,8 +1099,45 @@ export class PipingViewer3D {
     this.focusTarget({ kind: "edge", id });
   }
 
+  /**
+   * Dims everything but `keys` ("edge:7", "node:3") and frames what is left; null shows all again.
+   */
+  public setIsolation(keys: Set<string> | null): void {
+    this.isolated = keys && keys.size ? keys : null;
+    this.recolorAll();
+    this.labelsDirty = true;
+    if (!this.isolated) return;
+    const bounds = new THREE.Box3();
+    for (const key of this.isolated) {
+      const b = this.targetBounds.get(key);
+      if (b) bounds.union(b);
+      const [kind, id] = key.split(":");
+      const g = kind === "edge" ? this.edgeGeoms.get(Number(id)) : undefined;
+      if (g) bounds.expandByPoint(g.a).expandByPoint(g.b);
+    }
+    if (bounds.isEmpty()) return;
+    bounds.expandByScalar(Math.max(bounds.getSize(new THREE.Vector3()).length() * 0.08, 0.2));
+    this.framingPreset = null;
+    this.framePoints(this.boxCorners(bounds), this.currentViewDirection(), true);
+  }
+
+  public get isIsolated(): boolean {
+    return this.isolated !== null;
+  }
+
   /** Frames the current selection; returns false when nothing is selected. */
   public zoomToSelection(): boolean {
+    if (this.groupedRuns.size) {
+      const bounds = new THREE.Box3();
+      for (const key of this.groupedRuns) {
+        const box = this.targetBounds.get(key);
+        if (box) bounds.union(box);
+      }
+      if (bounds.isEmpty()) return false;
+      this.framingPreset = null;
+      this.framePoints(this.boxCorners(bounds.expandByScalar(0.2)), this.currentViewDirection(), true);
+      return true;
+    }
     if (!this.selection) return false;
     this.focusTarget(this.selection);
     return true;
@@ -866,7 +1158,12 @@ export class PipingViewer3D {
     if (width === this.viewWidth && height === this.viewHeight) return;
     this.viewWidth = width;
     this.viewHeight = height;
-    this.camera.aspect = width / height;
+    if (this.camera instanceof THREE.OrthographicCamera) {
+      this.camera.right = width / height / 2;
+      this.camera.left = -this.camera.right;
+    } else {
+      this.camera.aspect = width / height;
+    }
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
@@ -902,6 +1199,7 @@ export class PipingViewer3D {
     this.envTexture.dispose();
     this.renderer.dispose();
 
+    this.measure.dispose();
     this.labelsOverlay.remove();
     this.selectionCard.remove();
     canvas.remove();
@@ -1072,10 +1370,38 @@ export class PipingViewer3D {
     this.shadowGround.position.set(this.boundsCenter.x, this.boundsCenter.y, this.boundsMinZ - 0.005);
   }
 
+  private makeCamera(): THREE.OrthographicCamera | THREE.PerspectiveCamera {
+    const aspect = this.viewWidth / this.viewHeight;
+    return this.display.orthographic
+      ? new THREE.OrthographicCamera(-aspect / 2, aspect / 2, 0.5, -0.5, 0.01, 5000)
+      : new THREE.PerspectiveCamera(24, aspect, 0.05, 5000);
+  }
+
+  /** Preserve the visible height at the orbit target when changing projection. */
+  private switchProjection(): void {
+    const old = this.camera;
+    const dir = this.currentViewDirection();
+    const height = old instanceof THREE.OrthographicCamera ? 1 / old.zoom
+      : 2 * old.position.distanceTo(this.controls.target) * Math.tan(THREE.MathUtils.degToRad(old.fov / 2));
+    this.cameraAnim = null;
+    const next = this.makeCamera();
+    next.up.copy(old.up);
+    if (next instanceof THREE.OrthographicCamera) next.zoom = 1 / height;
+    const distance = next instanceof THREE.OrthographicCamera ? this.boundsDiag * 2
+      : height / (2 * Math.tan(THREE.MathUtils.degToRad(next.fov / 2)));
+    next.position.copy(this.controls.target).addScaledVector(dir, distance);
+    next.lookAt(this.controls.target);
+    this.controls.object = this.camera = next;
+    this.updateCameraClipAndLimits();
+    this.controls.update();
+  }
+
   private updateCameraClipAndLimits(): void {
     this.camera.near = Math.max(this.boundsDiag * 0.001, 0.01);
     this.camera.far = Math.max(this.boundsDiag * 30, 2500);
     this.camera.updateProjectionMatrix();
+    this.controls.minZoom = 1 / (this.boundsDiag * 12);
+    this.controls.maxZoom = 100;
     this.controls.minDistance = Math.max(this.boundsDiag * 0.01, 0.15);
     this.controls.maxDistance = Math.max(this.boundsDiag * 12, 600);
   }
@@ -1103,6 +1429,7 @@ export class PipingViewer3D {
   }
 
   private computeFitDistance(points: readonly THREE.Vector3[], target: THREE.Vector3, dir: THREE.Vector3): number {
+    if (this.camera instanceof THREE.OrthographicCamera) return this.boundsDiag * 2;
     const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
     const vTan = Math.tan(halfFovRad) * (this.viewWidth < 600 ? 0.66 : 0.77);
     const hTan = Math.tan(halfFovRad) * this.camera.aspect * 0.88;
@@ -1170,9 +1497,12 @@ export class PipingViewer3D {
       case "fit":
         dir = this.currentViewDirection();
         break;
+      case "plant":
+        dir = new THREE.Vector3(0.58, -1, 0.66).normalize();
+        break;
       case "iso":
       default:
-        dir = new THREE.Vector3(0.72, -0.82, 0.56).normalize();
+        dir = new THREE.Vector3(1, -1, 1).normalize();
         break;
     }
     this.viewAlong(dir, animate);
@@ -1190,12 +1520,17 @@ export class PipingViewer3D {
     const projected = new THREE.Box3();
     const coords = new THREE.Vector3();
     for (const point of points) projected.expandByPoint(coords.set(point.dot(right), point.dot(up), point.dot(dir)));
+    const span = projected.getSize(new THREE.Vector3());
+    const height = Math.max(span.y / 0.82, span.x * this.viewHeight / this.viewWidth / 0.89, 0.1);
+    const zoom = this.camera instanceof THREE.OrthographicCamera ? 1 / height : 1;
     projected.getCenter(coords);
     const target = right.multiplyScalar(coords.x).addScaledVector(up, coords.y).addScaledVector(dir, coords.z);
     const desiredPos = target.clone().addScaledVector(dir, this.computeFitDistance(points, target, dir));
 
     if (!animate) {
       this.cameraAnim = null;
+      this.camera.zoom = zoom;
+      this.camera.updateProjectionMatrix();
       this.camera.position.copy(desiredPos);
       this.controls.target.copy(target);
       this.camera.lookAt(target);
@@ -1207,6 +1542,8 @@ export class PipingViewer3D {
     this.cameraAnim = {
       startTime: performance.now(),
       durationMs: 260,
+      fromZoom: this.camera.zoom,
+      toZoom: zoom,
       fromPos: this.camera.position.clone(),
       toPos: desiredPos,
       fromTarget: this.controls.target.clone(),
@@ -1225,6 +1562,15 @@ export class PipingViewer3D {
       const ratio = this.caseRatios ? this.caseRatios.get(edgeId) : this.lookup.stress.get(edgeId)?.governingRatio;
       return ratio === undefined || !Number.isFinite(ratio) ? COLOR_NO_RESULT : new THREE.Color(stressRatioColor(ratio)).getHex();
     }
+    if (this.colorMode === "property") {
+      const edge = this.lookup.edges.get(edgeId);
+      const color = edge ? this.propertyColors.get(this.propertyValue(edge)) : undefined;
+      return color ? new THREE.Color(color).getHex() : COLOR_NO_RESULT;
+    }
+    if (this.colorMode === "displacement") {
+      const mm = this.caseDisp?.get(edgeId);
+      return mm === undefined ? COLOR_NO_RESULT : new THREE.Color(headColor(mm, 0, Math.max(this.dispMaxMm, 1e-9))).getHex();
+    }
     const edge = this.lookup.edges.get(edgeId);
     if (!edge) return COLOR_NO_RESULT;
     if (this.colorMode === "velocity") {
@@ -1237,17 +1583,23 @@ export class PipingViewer3D {
   }
 
   private recolorAll(): void {
+    if (this.colorMode === "property") this.rebuildPropertyColors();
     const cache = new Map<number, number | null>();
     const mapped = (id: number) => {
       if (!cache.has(id)) cache.set(id, this.mappedEdgeHex(id));
       return cache.get(id) ?? null;
     };
+    const cad = this.display.drafting;
     const selKey = targetKey(this.selection);
     const resolve = (pc: PartColor, key: string | null): THREE.Color => {
       const c = this.tmpColor;
-      if (pc.kind === "fixed") c.setHex(pc.hex);
-      else c.setHex(mapped(pc.edgeId) ?? pc.modelHex);
-      if (selKey && key === selKey) c.lerp(this.selColor, 0.55);
+      if (pc.kind === "fixed") c.setHex(cad ? CAD_FINISH.get(pc.hex) ?? pc.hex : pc.hex);
+      else c.setHex(mapped(pc.edgeId) ?? (cad ? CAD_FINISH.get(pc.modelHex) ?? pc.modelHex : pc.modelHex));
+      if (key && (key === selKey || this.groupedRuns.has(key))) {
+        // Retain the contour colour in result modes, especially for overstressed runs.
+        c.lerp(this.selColor, this.colorMode === "model" && cad ? 0.9 : 0.35);
+      }
+      if (this.isolated && !(key && (this.isolated.has(key) || this.groupedRuns.has(key)))) c.lerp(this.ghostColor, cad ? 0.96 : 0.82);
       return c;
     };
     for (const batch of this.batches) batch.recolor(resolve);
@@ -1294,13 +1646,20 @@ export class PipingViewer3D {
   }
 
   private applyDisplayOptions(): void {
-    const solid = this.display.style === "solid";
+    const solid = this.display.style !== "centerline";
+    const cad = this.display.drafting;
+    this.stage.parentElement?.classList.toggle("drafting", cad);
+    this.labelsOverlay.classList.toggle("show-constraints", this.display.supports);
+    this.scene.background = cad ? new THREE.Color(0x18232f) : this.backdropTexture;
+    this.matNodeDots.color.setHex(cad ? 0xf2faff : COLOR_CENTERLINE_NODE);
+    this.ghostColor.setHex(cad ? 0x101922 : 0xe6eaee);
     this.solidGroup.visible = solid;
-    this.insulationGroup.visible = solid && this.display.insulation;
+    this.insulationGroup.visible = solid && this.display.style !== "wireframe" && this.display.insulation;
     this.centerlineGroup.visible = !solid;
     this.supportGroup.visible = this.display.supports;
-    this.keyLight.castShadow = this.display.shadows && solid;
-    this.shadowGround.visible = this.display.shadows && solid;
+    this.gridGroup.visible = this.display.grid;
+    this.obstacleGroup.visible = this.display.obstacles;
+    this.syncFinishes();
     this.labelsOverlay.style.display = "block";
     this.labelsDirty = true;
   }
@@ -1371,7 +1730,7 @@ export class PipingViewer3D {
     const batchMetal = new MeshBatch(this.matMetal);
     const batchPaint = new MeshBatch(this.matPaint);
     const batchInsulation = new MeshBatch(this.matInsulation);
-    const batchSupport = new MeshBatch(this.matPaint);
+    const batchSupport = new MeshBatch(this.matSupport);
     const batchGlyph = new MeshBatch(this.matPaint);
     const batchAnnotation = new MeshBatch(this.matAnnotation);
     const batchFlow = new MeshBatch(this.matPaint);
@@ -1764,10 +2123,15 @@ export class PipingViewer3D {
       if (node.support.kind !== "free") {
         buildSupport(sink, node.support.kind, at, tangent, r, this.boundsMinZ, maxPost(r), SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44, key);
         const frame = makeFrame(at, new THREE.Vector3(tangent.x, tangent.y, 0).lengthSq() > 1e-5 ? new THREE.Vector3(tangent.x, tangent.y, 0) : new THREE.Vector3(1, 0, 0));
+        // An anchor has a foot, not a post to grade. A ground-height hit box would
+        // intercept clicks on the entire vertical pipe immediately below that anchor.
+        const depth = node.support.kind === "anchor" ? 2.5 * r : node.support.kind === "spring" ? 1.2 * r
+          : node.support.kind === "flexible" ? 3.4 * r : Math.min(maxPost(r) + 1.6 * r, Math.max(3.6 * r, at.z - this.boundsMinZ));
         this.pickPrims.push({
           kind: "obb",
           inv: frame.invert(),
-          box: new THREE.Box3(new THREE.Vector3(-r * 1.6, -r * 1.8, -Math.min(maxPost(r), at.z - this.boundsMinZ + r)), new THREE.Vector3(r * 1.6, r * 1.8, node.support.kind === "spring" ? r * 6 : r * 1.4)),
+          box: new THREE.Box3(new THREE.Vector3(-r * 1.6, -r * 1.8, -depth),
+            new THREE.Vector3(r * 1.6, r * 1.8, node.support.kind === "spring" ? r * 6 : r * 1.4)),
           target,
         });
       }
@@ -1891,42 +2255,69 @@ export class PipingViewer3D {
   // Deformed shape
   // ---------------------------------------------------------------------------
 
-  /** Ghosts (or restores) every material of the undeformed model. */
-  private setModelGhosted(ghost: boolean): void {
-    const mats = new Set<THREE.Material>();
-    for (const group of [this.solidGroup, this.insulationGroup, this.supportGroup, this.centerlineGroup, this.annotationGroup]) {
-      group.traverse((obj) => {
-        const m = (obj as { material?: THREE.Material | THREE.Material[] }).material;
-        for (const mat of Array.isArray(m) ? m : m ? [m] : []) mats.add(mat);
-      });
+  /** Compose view style and deformation without storing temporary state on materials. */
+  private syncFinishes(): void {
+    const { style, shadows } = this.display;
+    const ghost = this.deformPoints !== null;
+    const outlined = style === "edges" && !ghost;
+    const xray = style === "xray" && !ghost;
+    this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
+    this.matMetal.metalness = this.display.drafting ? 0.19 : 0.5;
+    this.keyLight.castShadow = this.shadowGround.visible = !ghost && shadows && (style === "solid" || outlined);
+    const opacity = (mat: THREE.Material, value: number, writeDepth = true) => {
+      if (mat.transparent !== (value < 1)) mat.needsUpdate = true;
+      mat.transparent = value < 1;
+      mat.opacity = value;
+      mat.depthWrite = writeDepth && !mat.transparent;
+    };
+    for (const mat of [this.matMetal, this.matPaint, this.matSupport]) {
+      mat.wireframe = style === "wireframe";
+      mat.polygonOffset = outlined;
+      mat.polygonOffsetFactor = mat.polygonOffsetUnits = 1;
+      opacity(mat, ghost ? GHOST_OPACITY : xray && mat !== this.matSupport ? 0.3 : 1);
     }
-    for (const mat of mats) {
-      const ud = mat.userData as { ghostBase?: { opacity: number; transparent: boolean; depthWrite: boolean } };
-      if (ghost) {
-        if (!ud.ghostBase) ud.ghostBase = { opacity: mat.opacity, transparent: mat.transparent, depthWrite: mat.depthWrite };
-        mat.transparent = true;
-        mat.opacity = Math.min(ud.ghostBase.opacity, GHOST_OPACITY);
-        mat.depthWrite = false;
-      } else if (ud.ghostBase) {
-        mat.opacity = ud.ghostBase.opacity;
-        mat.transparent = ud.ghostBase.transparent;
-        mat.depthWrite = ud.ghostBase.depthWrite;
-        delete ud.ghostBase;
+    opacity(this.matInsulation, ghost ? GHOST_OPACITY : xray ? 0.09 : this.display.drafting ? 0.22 : 0.34, false);
+    for (const mat of [this.matCenterline, this.matNodeDots, this.matAnnotation]) opacity(mat, ghost ? GHOST_OPACITY : 1);
+    // Allocate only on first use, per batch rather than per part. The parent mesh owns the lines.
+    for (const group of [this.solidGroup, this.supportGroup]) {
+      for (const mesh of group.children) {
+        if (!(mesh instanceof THREE.Mesh)) continue;
+        let lines = mesh.getObjectByName("creases");
+        if (outlined && !lines) {
+          lines = new THREE.LineSegments(new THREE.EdgesGeometry(mesh.geometry, 35), this.matCrease);
+          lines.name = "creases";
+          mesh.add(lines);
+        }
+        if (lines) lines.visible = outlined;
       }
-      mat.needsUpdate = true;
     }
-    this.keyLight.castShadow = !ghost && this.display.shadows && this.display.style === "solid";
   }
 
   private rebuildDeformed(): void {
     disposeObjectTree(this.deformedGroup, this.sharedMaterials);
+    this.deformAnim = null;
     const points = this.deformPoints;
     if (!points || !this.bundle || !this.lookup) {
-      this.setModelGhosted(false);
+      this.syncFinishes();
       return;
     }
-    this.setModelGhosted(true);
-    const scale = this.deformScale;
+    this.syncFinishes();
+    const mesh = this.buildDeformedMesh(points, this.deformScale);
+    if (!mesh) return;
+    this.deformedGroup.add(mesh);
+    if (!this.deformAnimated) return;
+    // Same tessellation at zero scale gives the same vertex count, so the frames only interpolate.
+    const rest = this.buildDeformedMesh(points, 0);
+    const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
+    const base = rest?.geometry.getAttribute("position").array;
+    if (rest) rest.geometry.dispose();
+    if (!base || base.length !== attr.array.length) return;
+    mesh.frustumCulled = false;
+    this.deformAnim = { base: Float32Array.from(base), target: Float32Array.from(attr.array), attr, start: performance.now() };
+  }
+
+  private buildDeformedMesh(points: CasePoint[], scale: number): THREE.Mesh | null {
+    if (!this.bundle || !this.lookup) return null;
     const plain = new Map<number, CasePoint>();
     const bends = new Map<number, Partial<Record<"near" | "mid" | "far", CasePoint>>>();
     for (const p of points) {
@@ -1998,24 +2389,22 @@ export class PipingViewer3D {
       batch.add(g, null, color, null);
     }
     const mesh = batch.build(false);
-    if (mesh) {
-      batch.recolor((pc) => this.tmpColor.setHex(pc.kind === "fixed" ? pc.hex : COLOR_DEFORMED));
-      this.deformedGroup.add(mesh);
-    }
+    if (mesh) batch.recolor((pc) => this.tmpColor.setHex(pc.kind === "fixed" ? pc.hex : COLOR_DEFORMED));
+    return mesh;
   }
 
   private buildGroundGrid(): void {
     const step = niceGridStep(this.boundsSpanXY);
-    const halfSpan = Math.max(this.boundsSpanXY * 0.95, step * 7);
-    const halfSteps = Math.max(6, Math.min(28, Math.ceil(halfSpan / step)));
+    const halfSpan = Math.max(this.boundsSpanXY * (this.display.drafting ? 2.4 : 0.95), step * 7);
+    const halfSteps = Math.max(6, Math.min(80, Math.ceil(halfSpan / step)));
     const extent = halfSteps * step;
 
     const cx = Math.round(this.boundsCenter.x / step) * step;
     const cy = Math.round(this.boundsCenter.y / step) * step;
     const z = this.boundsMinZ - 0.01;
 
-    const minorColor = new THREE.Color("#cfd8e3");
-    const majorColor = new THREE.Color("#b6c2cf");
+    const minorColor = new THREE.Color(this.display.drafting ? "#354655" : "#cfd8e3");
+    const majorColor = new THREE.Color(this.display.drafting ? "#526674" : "#b6c2cf");
 
     const positions: number[] = [];
     const colors: number[] = [];
@@ -2037,7 +2426,7 @@ export class PipingViewer3D {
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.Float32BufferAttribute(positions, 3));
     geo.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.46, depthWrite: false });
+    const mat = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: this.display.drafting ? 0.34 : 0.46, depthWrite: false });
     this.gridGroup.add(new THREE.LineSegments(geo, mat));
   }
 
@@ -2125,6 +2514,11 @@ export class PipingViewer3D {
     if (!this.lookup || !this.bundle) return;
     const { nodes, edges, materials } = this.bundle.network;
 
+    const radiusAt = new Map<number,number>();
+    for (const edge of edges) {
+      const r = (this.edgeGeoms.get(edge.id)?.od ?? 0.1) / 2;
+      for (const id of [edge.from,edge.to]) radiusAt.set(id,Math.max(radiusAt.get(id) ?? 0.05,r));
+    }
     const adjacentToEquipment = new Set(edges
       .filter((edge) => edge.kind.kind !== "pipe")
       .flatMap((edge) => [edge.from, edge.to]));
@@ -2135,10 +2529,18 @@ export class PipingViewer3D {
       const showByDefault = nodes.length <= 30 || priority === 3 ||
         (nodes.length <= 200 && (priority > 1 || adjacentToEquipment.has(node.id)));
       const anchor = (elbows.get(node.id)?.midpoint ?? vec3ToThree(node.position)).clone();
-      const r = Math.max(0.05, ...edges.filter((e) => e.from === node.id || e.to === node.id).map((e) => (this.edgeGeoms.get(e.id)?.od ?? 0.1) / 2));
+      const r = radiusAt.get(node.id) ?? 0.05;
       anchor.z += r * 1.6;
       const target = { kind: "node", id: node.id } as const;
-      this.addLabel(`${node.id}`, target, anchor, "node", priority, showByDefault, node.name);
+      const nodeLabel = this.addLabel(`${node.id}`, target, anchor, "node", priority, showByDefault, node.name);
+      if (node.support.kind !== "free") nodeLabel.el.dataset.support = node.support.kind;
+      const symbol = SUPPORT_SYMBOLS.find(s => s.kind === node.support.kind);
+      if (symbol) {
+        const at = anchor.clone().addScaledVector(WORLD_Z, -r * 1.6);
+        const entry = this.addLabel(`N${node.id} · ${symbol.label}`, target, at, "support", 3, true, symbol.detail);
+        entry.el.insertAdjacentHTML("afterbegin", supportGlyph(symbol.kind, symbol.color));
+        entry.el.style.setProperty("--tag-color", symbol.color);
+      }
       const load = loads.get(node.id);
       if (load) this.addLabel(load.text, target, load.anchor, "load", 3, true);
       if (node.hydraulic.kind === "reservoir") {
@@ -2159,9 +2561,9 @@ export class PipingViewer3D {
       const mid = g.arc ? g.arc.getPoint(0.5) : g.a.clone().lerp(g.b, 0.5);
       const r = g.od / 2;
       if (edge.kind.kind === "pump") {
-        this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, target, mid.clone().addScaledVector(WORLD_Z, r * 5), "equipment", 3, true);
+        this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, target, mid, "equipment", 4, true);
       } else if (edge.kind.kind === "valve" && edge.name?.trim() && this.valveStyles.get(edge.id) !== "rigid") {
-        this.addLabel(edge.name.trim(), target, mid.clone().addScaledVector(WORLD_Z, r * 6), "equipment", 2, true);
+        this.addLabel(edge.name.trim(), target, mid, "equipment", 4, true);
       }
       this.addLabel(`E${edge.id}`, target, mid.clone().addScaledVector(WORLD_Z, r * 1.8), "element", 1, true);
       const side = new THREE.Vector3().crossVectors(g.dir, WORLD_Z);
@@ -2173,7 +2575,36 @@ export class PipingViewer3D {
       this.addLabel(`Ø${this.diameterFormatter(g.od)}${wall} · ${mat?.grade || mat?.name || edge.material}`, target,
         mid.clone().addScaledVector(side, -r * 2.2).addScaledVector(WORLD_Z, r * 1.2), "line", 1, true);
     }
+    for (const obs of this.bundle.network.obstacles) {
+      const top = vec3ToThree(obs.min).lerp(vec3ToThree(obs.max), 0.5);
+      top.z = obs.max[2];
+      this.addLabel(obs.name || obs.id, { kind: "obstacle", id: obs.id }, top, "obstacle", 1, true);
+    }
+    this.appendStressTags();
     this.labelsDirty = true;
+  }
+
+  public setStressTags(tags: [number, number][]): void {
+    this.stressTags = tags;
+    this.labelEntries = this.labelEntries.filter(entry => {
+      if (entry.category !== "stress") return true;
+      entry.el.remove();
+      entry.leader?.remove();
+      return false;
+    });
+    this.appendStressTags();
+    this.labelsDirty = true;
+  }
+
+  private appendStressTags(): void {
+    for (const [id,ratio] of this.stressTags) {
+      const g = this.edgeGeoms.get(id);
+      if (!g) continue;
+      const at = g.arc ? g.arc.getPoint(0.5) : g.a.clone().lerp(g.b,0.5);
+      const entry = this.addLabel(`E${id} · ${(ratio*100).toFixed(1)}%`, {kind:"edge",id}, at, "stress", 5, true);
+      entry.el.style.setProperty("--tag-color",stressRatioColor(ratio));
+      entry.el.classList.toggle("over",ratio>1);
+    }
   }
 
   private addLabel(
@@ -2184,19 +2615,33 @@ export class PipingViewer3D {
     priority: number,
     showByDefault: boolean,
     description?: string,
-  ): void {
+  ): LabelEntry {
     const el = document.createElement("button");
     el.type = "button";
     el.className = `viewer-label ${category}${priority === 3 && category === "node" ? " equipment" : ""}`;
     el.textContent = text;
     el.title = description ? `${text} · ${description}` : text;
-    el.addEventListener("click", () => this.callbacks.onSelect(target));
+    el.addEventListener("click", ev => {
+      if (!this.measure.active) this.callbacks.onSelect(target, ev.ctrlKey || ev.metaKey);
+      else if (target.kind === "node") this.measure.pick(target.id);
+    });
     this.labelsOverlay.appendChild(el);
-    this.labelEntries.push({ anchor, el, key: `${target.kind}:${target.id}`, category, priority, showByDefault, width: 0, height: 0 });
+    const entry: LabelEntry = { anchor, el, key: `${target.kind}:${target.id}`, category, priority, showByDefault, width: 0, height: 0 };
+    if (category === "support" || category === "stress" || (category === "equipment" && target.kind === "edge")) {
+      entry.leader = document.createElement("div");
+      entry.leader.className = `tag-leader ${category}-leader`;
+      entry.leader.hidden = true;
+      this.labelsOverlay.appendChild(entry.leader);
+    }
+    this.labelEntries.push(entry);
+    return entry;
   }
 
   private categoryVisible(category: LabelCategory): boolean {
     switch (category) {
+      case "obstacle": return this.display.obstacles;
+      case "support": return this.display.supports && this.display.supportTags;
+      case "stress": return this.resultsAvailable && this.colorMode === "stress" && this.display.stressTags;
       case "node":
         return this.display.nodeNumbers;
       case "element":
@@ -2217,7 +2662,7 @@ export class PipingViewer3D {
     const origin = this.stage.getBoundingClientRect();
     const rects: LabelRect[] = [];
     for (const el of host.querySelectorAll<HTMLElement>(
-      ".viewport-heading > *, .viewport-controls > *, #axis-gizmo, .legend-pill, .support-legend, .viewport-help > summary, .viewer-selection-card",
+      ".viewport-heading > *, .viewport-controls > *, .drawing-info, #drawing-scale, #btn-maximize, #axis-gizmo, .legend-pill, .support-legend, .viewport-help > summary, .viewer-selection-card",
     )) {
       if (el.hidden || el.offsetParent === null) continue;
       const r = el.getBoundingClientRect();
@@ -2227,20 +2672,60 @@ export class PipingViewer3D {
     return rects;
   }
 
+  private updateDrawingInfo(): void {
+    const ortho = this.camera instanceof THREE.OrthographicCamera;
+    const dir = this.currentViewDirection();
+    const view = dir.z > 0.99999 ? "TOP" : dir.x > 0.99999 ? "RIGHT" : dir.y < -0.99999 ? "FRONT"
+      : dir.distanceTo(new THREE.Vector3(0.58, -1, 0.66).normalize()) < 0.001 ? "PLANT"
+      : dir.distanceTo(new THREE.Vector3(1, -1, 1).normalize()) < 0.001 ? "SE ISO" : "CUSTOM";
+    for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-preset]")) {
+      const on = (view === "SE ISO" ? "iso" : view.toLowerCase()) === btn.dataset.preset;
+      if (btn.classList.contains("active") !== on) btn.classList.toggle("active", on);
+    }
+    const label = `${view}  /  ${ortho ? "ORTHO" : "PERSPECTIVE"}`;
+    if (this.viewLabel.textContent !== label) this.viewLabel.textContent = label;
+    this.scaleBar.hidden = !ortho;
+    if (ortho) {
+      const pixelsPerMetre = this.camera.zoom * this.viewHeight;
+      const length = niceFloor(115 / pixelsPerMetre);
+      this.scaleBar.style.width = `${length * pixelsPerMetre}px`;
+      this.scaleBar.textContent = this.lengthFormatter(length);
+    }
+  }
+
   private updateLabelsProjection(): void {
     if (!this.labelEntries.length) return;
     const selectedKey = targetKey(this.selection);
     const interactionRank = (entry: LabelEntry) => entry.key === selectedKey ? 2 : entry.key === this.hoveredKey ? 1 : 0;
     const priority = (entry: LabelEntry) => entry.priority + interactionRank(entry) * 4;
+    const taggedNodes = new Set(this.display.supportTags && this.display.supports
+      ? this.labelEntries.filter(e => e.category === "support").map(e => e.key) : []);
     const ordered = [...this.labelEntries].sort((a, b) => priority(b) - priority(a) || interactionRank(b) - interactionRank(a));
     const placed: LabelRect[] = this.hudRects();
     const halfW = this.viewWidth / 2;
     const halfH = this.viewHeight / 2;
     const margin = 3;
+    // Reserve space around equipment and run axes before placing tags on small drawings.
+    const occupied: LabelRect[] = [];
+    if (this.edgeGeoms.size <= 100) {
+      for (const g of this.edgeGeoms.values()) {
+        const a = g.a.clone().project(this.camera), b = g.b.clone().project(this.camera);
+        if (Math.abs(a.z) > 1 || Math.abs(b.z) > 1) continue;
+        const dx = (b.x - a.x) * halfW, dy = (a.y - b.y) * halfH;
+        const count = Math.min(64, Math.max(1, Math.ceil(Math.hypot(dx, dy) / 12)));
+        const radius = g.edge.kind.kind === "pipe" ? 4 : 13;
+        for (let i = 0; i <= count; i++) {
+          occupied.push({ x: (a.x + 1) * halfW + dx * i / count - radius,
+            y: (1 - a.y) * halfH + dy * i / count - radius, width: 2 * radius, height: 2 * radius });
+        }
+      }
+    }
 
     for (const entry of ordered) {
       const highlighted = interactionRank(entry) > 0;
-      const visible = this.categoryVisible(entry.category);
+      const visible = this.categoryVisible(entry.category) && !(entry.category === "node" && taggedNodes.has(entry.key))
+        && (!this.isolated || this.isolated.has(entry.key));
+      if (entry.leader) entry.leader.hidden = true;
       let placement: LabelRect | undefined;
       if (visible) {
         this.projVec.copy(entry.anchor).project(this.camera);
@@ -2254,17 +2739,37 @@ export class PipingViewer3D {
           const { width, height } = entry;
           const xCenter = sx - width / 2;
           const yCenter = sy - height / 2;
-          const candidates = [[xCenter, sy - height - 4], [sx + 6, yCenter], [sx - width - 6, yCenter]];
+          const candidates = entry.leader ? [] : [[xCenter, sy - height - 6], [sx + 10, yCenter], [sx - width - 10, yCenter],
+            [sx + 9, sy - height - 7], [sx - width - 9, sy - height - 7], [xCenter, sy + 11]];
+          if (entry.leader) {
+            const sign = entry.category === "support" || entry.category === "equipment" && sy > halfH ? 1 : -1;
+            for (const offset of [36, 54, 78]) {
+              for (const dir of [sign,-sign]) {
+                const y = yCenter + dir * offset;
+                candidates.push([sx+22,y],[sx-width-22,y],[xCenter,y]);
+              }
+            }
+          }
           if (highlighted || entry.priority === 3) candidates.push([xCenter, sy + 6]);
           if (highlighted) candidates.push([xCenter, sy - 2 * height - 10], [xCenter, sy + height + 12]);
-          for (const [left, top] of candidates) {
+          // Prefer a clear leader over a label that masks a fitting.
+          const overlaps = (left: number, top: number, rect: LabelRect) =>
+            left < rect.x + rect.width + margin && left + width + margin > rect.x &&
+            top < rect.y + rect.height + margin && top + height + margin > rect.y;
+          const clear = candidates.filter(([x,y]) => !occupied.some(rect => overlaps(x,y,rect)));
+          for (const [left, top] of [...clear, ...candidates]) {
             if (left < margin || left + width > this.viewWidth - margin ||
                 top < margin || top + height > this.viewHeight - margin) continue;
-            const intersects = placed.some((rect) =>
-              left < rect.x + rect.width + margin && left + width + margin > rect.x &&
-              top < rect.y + rect.height + margin && top + height + margin > rect.y);
+            const intersects = placed.some(rect => overlaps(left,top,rect));
             if (intersects) continue;
             placement = { x: left, y: top, width, height };
+            if (entry.leader) {
+              const dx = Math.min(left+width,Math.max(left,sx)) - sx;
+              const dy = Math.min(top+height,Math.max(top,sy)) - sy;
+              entry.leader.style.width = `${Math.hypot(dx,dy)}px`;
+              entry.leader.style.transform = `translate(${sx}px,${sy}px) rotate(${Math.atan2(dy,dx)}rad)`;
+              entry.leader.hidden = false;
+            }
             placed.push(placement);
             break;
           }
@@ -2306,7 +2811,7 @@ export class PipingViewer3D {
 
     ctx.beginPath();
     ctx.arc(cx, cy, radius, 0, Math.PI * 2);
-    ctx.fillStyle = "rgba(255, 255, 255, 0.78)";
+    ctx.fillStyle = this.display.drafting ? "#101b26bb" : "rgba(255, 255, 255, 0.78)";
     ctx.fill();
     ctx.lineWidth = 1;
     ctx.strokeStyle = "rgba(100, 116, 139, 0.3)";
@@ -2353,7 +2858,7 @@ export class PipingViewer3D {
         ctx.arc(tx, ty, 4, 0, Math.PI * 2);
         ctx.lineWidth = 1.4;
         ctx.strokeStyle = axis.color;
-        ctx.fillStyle = "rgba(255,255,255,0.9)";
+        ctx.fillStyle = this.display.drafting ? "#1a2b3d" : "rgba(255,255,255,0.9)";
         ctx.fill();
         ctx.stroke();
       }
@@ -2399,8 +2904,9 @@ export class PipingViewer3D {
     const hit = new THREE.Vector3();
     let best: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
     let bestObstacle: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
-    const solid = this.display.style === "solid";
+    const solid = this.display.style !== "centerline";
     for (const prim of this.pickPrims) {
+      if (!this.display.obstacles && prim.target.kind === "obstacle") continue;
       if (!this.display.supports && prim.target.kind === "node" && prim.kind === "obb") continue;
       let t = Infinity;
       if (prim.kind === "seg") {
@@ -2446,6 +2952,13 @@ export class PipingViewer3D {
       }
       return;
     }
+    if (this.measure.active) {
+      const node = this.measure.nearest(ev, this.camera);
+      this.renderer.domElement.style.cursor = node === undefined ? "crosshair" : "pointer";
+      if (node === undefined) this.hideTooltip();
+      else this.showTargetTooltip(ev, { kind: "node", id: node });
+      return;
+    }
     const hit = this.raycastPointer(ev);
     const key = targetKey(hit);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
@@ -2463,9 +2976,13 @@ export class PipingViewer3D {
     this.pointerDownButton = -1;
     this.isPointerDragging = false;
     if (!wasClick) return;
-    const hit = this.raycastPointer(ev);
     this.hideTooltip();
-    this.callbacks.onSelect(hit);
+    if (this.measure.active) {
+      const id = this.measure.nearest(ev, this.camera);
+      if (id !== undefined) this.measure.pick(id);
+      return;
+    }
+    this.callbacks.onSelect(this.raycastPointer(ev), ev.ctrlKey || ev.metaKey);
   }
 
   private handlePointerLeave(): void {
@@ -2497,8 +3014,8 @@ export class PipingViewer3D {
       if (g) rows.push(["Length", len(g.len)]);
       const mat = this.bundle.network.materials[edge.material];
       rows.push(["Size", `DN${edge.kind.dn} Sch ${edge.kind.schedule}`]);
-      if (g) rows.push(["OD × wall", `${dia(g.od)}${g.wall !== undefined ? ` × ${dia(g.wall)}` : ""} ${this.diameterUnit}`]);
-      if (detailed) rows.push(["Material", mat ? `${mat.name}${mat.grade ? ` ${mat.grade}` : ""}` : edge.material]);
+      if (g) rows.push([g.wall === undefined ? "OD" : "OD × wall", `${dia(g.od)}${g.wall !== undefined ? ` × ${dia(g.wall)}` : ""} ${this.diameterUnit}`]);
+      if (detailed) rows.push(["Material", mat?.name ?? edge.material]);
       if (g && g.insulation > 0) rows.push(["Insulation", `${dia(g.insulation)} ${this.diameterUnit}`]);
       if (edge.kind.kind === "pipe") {
         const r = edge.kind.bendRadiusM ?? g?.section?.bendArc?.radiusM;
@@ -2521,14 +3038,15 @@ export class PipingViewer3D {
         if (detailed) rows.push(["Design point", `${(edge.kind.curve.designFlowM3S * 3600).toFixed(1)} m³/h @ ${edge.kind.curve.designHeadM.toFixed(1)} m`]);
       }
       if (hEdge) {
-        rows.push(["Q / v", `${(hEdge.flowM3S * 3600).toFixed(1)} m³/h · ${hEdge.velocityMS.toFixed(2)} m/s`]);
-        if (detailed) rows.push(["Head loss", `${hEdge.headLossM.toFixed(2)} m`]);
+        const fixedNoNegZero = (v: number, d: number) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d);
+        rows.push(["Q / v", `${fixedNoNegZero(hEdge.flowM3S * 3600, 1)} m³/h · ${fixedNoNegZero(hEdge.velocityMS, 2)} m/s`]);
+        if (detailed) rows.push(["Head loss", `${fixedNoNegZero(hEdge.headLossM, 2)} m`]);
       }
       if (sEdge) {
-        rows.push(["B31.3 SL / SE", `${sEdge.slMpa.toFixed(1)} / ${sEdge.seMpa.toFixed(1)} MPa`]);
+        rows.push(["Envelope SL / SE", `${sEdge.slMpa.toFixed(1)} / ${sEdge.seMpa.toFixed(1)} MPa`]);
         if (detailed) rows.push(["k / SIF in·out", `${sEdge.flexibilityFactorK.toFixed(2)} / ${sEdge.sifInPlane.toFixed(2)}·${sEdge.sifOutPlane.toFixed(2)}`]);
-        const caseRatio = this.caseRatios?.get(edge.id);
-        rows.push([this.caseRatios ? "Ratio (case)" : "Ratio (governing)", `${((caseRatio ?? sEdge.governingRatio) * 100).toFixed(1)} %`]);
+        const ratio = this.caseRatios ? this.caseRatios.get(edge.id) : sEdge.governingRatio;
+        rows.push([this.caseRatios ? "Ratio (case)" : "Ratio (governing)", ratio === undefined ? "—" : `${(ratio * 100).toFixed(1)} %`]);
       }
       if (pump) {
         rows.push([
@@ -2551,9 +3069,14 @@ export class PipingViewer3D {
       const branch = this.bundle.network.stressData?.branches?.[String(node.id)];
       const joint = this.bundle.network.stressData?.joints?.[String(node.id)];
       const fitting = this.pendingElbows.has(node.id) ? "Bend"
-        : branch ? `Branch: ${branch}` : inc.length >= 3 ? "Intersection" : joint ? `Joint: ${joint}` : inc.length === 1 ? "End" : "Point";
+        : branch ? `Branch: ${BRANCH_LABELS[branch] ?? branch}` : inc.length >= 3 ? "Branch (type not declared)" : joint ? `Joint: ${joint}` : inc.length === 1 ? "End" : "Point";
       const support = SUPPORT_SYMBOLS.find((s) => s.kind === node.support.kind)?.label ?? "Free";
-      const subtitle = `${fitting} · ${support}`;
+      // Two pipes of different size meeting in line: the solver takes a concentric reducer there
+      // (ASME B31J-2017 Table 1-1, 3.1), so the card says so.
+      const sizes = inc.map((e) => (e.kind.kind === "pipe" ? e.kind.dn : undefined));
+      const reducer = inc.length === 2 && sizes.every((dn) => dn !== undefined) && sizes[0] !== sizes[1]
+        ? `Reducer DN${Math.max(sizes[0]!, sizes[1]!)} × DN${Math.min(sizes[0]!, sizes[1]!)}` : "";
+      const subtitle = `${reducer ? `${fitting === "Point" ? "" : `${fitting} + `}${reducer}` : fitting} · ${support}`;
       rows.push(["X, Y, Z", `${len(node.position[0])}, ${len(node.position[1])}, ${len(node.position[2])}`.replace(/ m,/g, ",")]);
       if (node.hydraulic.kind !== "junction") rows.push(["Hydraulic", node.hydraulic.kind]);
       if (hNode) rows.push(["Head / P", `${hNode.totalHeadM.toFixed(2)} m · ${(hNode.pressurePa / 1e5).toFixed(2)} bar`]);
@@ -2628,15 +3151,27 @@ export class PipingViewer3D {
       const elapsed = now - this.cameraAnim.startTime;
       const t = Math.min(1, elapsed / this.cameraAnim.durationMs);
       const ease = 1 - Math.pow(1 - t, 3);
+      this.camera.zoom = THREE.MathUtils.lerp(this.cameraAnim.fromZoom, this.cameraAnim.toZoom, ease);
+      this.camera.updateProjectionMatrix();
       this.camera.position.lerpVectors(this.cameraAnim.fromPos, this.cameraAnim.toPos, ease);
       this.controls.target.lerpVectors(this.cameraAnim.fromTarget, this.cameraAnim.toTarget, ease);
       if (t >= 1) this.cameraAnim = null;
     }
 
+    if (this.deformAnim) {
+      const { base, target, attr, start } = this.deformAnim;
+      const f = 0.5 - 0.5 * Math.cos(((now - start) / DEFORM_PERIOD_MS) * 2 * Math.PI);
+      const out = attr.array as Float32Array;
+      for (let i = 0; i < out.length; i++) out[i] = base[i] + f * (target[i] - base[i]);
+      attr.needsUpdate = true;
+    }
+
     this.controls.update();
     this.renderer.render(this.scene, this.camera);
     this.renderAxisGizmo();
+    this.measure.draw(this.camera, this.labelsDirty);
     if (this.labelsDirty && now >= this.nextLabelLayout) {
+      this.updateDrawingInfo();
       this.updateLabelsProjection();
       this.labelsDirty = false;
       this.nextLabelLayout = now + 40;

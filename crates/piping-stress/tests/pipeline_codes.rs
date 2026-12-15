@@ -317,6 +317,11 @@ fn occasional_lateral_load_uses_the_pipeline_limits() {
     let res =
         &check_pipeline_occasional(&net, &linear(), &opts, std::slice::from_ref(&case)).unwrap()[0];
     assert!(res.verified && res.passed);
+    // The same linear solve as the B31.3 occasional case, so the same displacements.
+    assert_eq!(res.condition_displacements.len(), 1);
+    assert_eq!(res.condition_displacements[0].condition_id, "OPE");
+    assert!(!occ.displacements.is_empty());
+    assert_eq!(res.condition_displacements[0].displacements, occ.displacements);
     let worst = res
         .edges
         .iter()
@@ -476,6 +481,42 @@ fn a_rest_that_lifts_off_leaves_the_occasional_case_unverified() {
     let down = OccasionalLoadCase::nodal_thrust("Small", tip, [0.0, 0.0, -2_000.0]);
     let res = &check_pipeline_occasional(&net, &linear(), &opts, &[down]).unwrap()[0];
     assert!(res.verified && res.lifted_rests.is_empty());
+}
+
+/// With the one-way supports modelled (the default), the case is solved again with the rest
+/// free to lift: SUS + OCC is then the bare cantilever, so the occasional part at the anchor
+/// is the cantilever's w·L²/2 − P·L less the propped cantilever's w·L²/8, which the linear
+/// solve (the rest takes all of P) puts at zero.
+#[test]
+fn a_rest_that_lifts_off_is_solved_free_to_lift_when_contact_is_on() {
+    let mut net = line();
+    for (i, n) in net.nodes.iter_mut().enumerate() {
+        n.support = match i {
+            0 => SupportKind::Anchor,
+            i if i == SEGMENTS => SupportKind::Rest { friction: 0.0 },
+            _ => SupportKind::Free,
+        };
+    }
+    let tip = net.nodes[SEGMENTS].id;
+    let p = 30.0;
+    let case = OccasionalLoadCase::nodal_thrust("Uplift", tip, [0.0, 0.0, p * 1000.0]);
+    let opts = PipelineCheckOptions::new(PipelineCode::B31_4);
+    let res = &check_pipeline_occasional(&net, &StressOptions::default(), &opts, &[case]).unwrap()[0];
+    assert!(res.verified && res.lifted_rests.is_empty(), "{res:?}");
+    assert!(res.warnings.iter().any(|w| w.contains("lift off")), "{:?}", res.warnings);
+
+    let dims = lookup_pipe(DN, SCHEDULE).unwrap();
+    let (od, t) = (dims.od_m, dims.wall_m);
+    let id = od - 2.0 * t;
+    let mat = &net.materials["x52"];
+    let area = PI / 4.0 * (od * od - id * id);
+    let w = (mat.density_kg_m3 * area + net.fluid.density_kg_m3 * PI / 4.0 * id * id) * GRAVITY / 1000.0;
+    let z = PI * (od.powi(4) - id.powi(4)) / (32.0 * od);
+    let m_occ = p * LENGTH - 3.0 / 8.0 * w * LENGTH * LENGTH;
+    let want = m_occ / z / 1000.0;
+    let anchor = res.edges.iter().find(|e| e.edge_id == 1).unwrap();
+    // The contact solve holds the anchor and the seated rest by penalty springs: 1e-4.
+    assert!(rel(anchor.occasional_mpa, want) < 1e-4, "{} vs {want}", anchor.occasional_mpa);
 }
 
 /// Guides and line stops on a horizontal run bear on the steel from above like a rest, so

@@ -343,11 +343,12 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                         stress_case.movements.insert(*node, *m);
                     }
                 }
+                // The edge temperature farthest from installation: a cold case is cold.
                 let temperature_c = stress_case
                     .edges
                     .values()
                     .map(|e| e.temperature_c)
-                    .fold(install, f64::max);
+                    .fold(install, |a, t| if (t - install).abs() > (a - install).abs() { t } else { a });
                 let pressure_pa = stress_case
                     .edges
                     .values()
@@ -1082,7 +1083,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     opts.bend_sustained_index_is_sif = edition_2022;
     if corrosion_mm > 0.0 {
         notes.push(format!(
-            "corrosion allowance {:.2} mm applied to every element (largest in the file)",
+            "corrosion allowance: each element's own from the file; elements without one take {:.2} mm, the largest in the file",
             corrosion_mm * 1000.0
         ));
     }

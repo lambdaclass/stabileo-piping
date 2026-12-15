@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use piping_ir::{
-    EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind, ValveCharacteristic,
+    BranchType, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind, ValveCharacteristic,
     ValveFlowCoeff, ValveType,
 };
 use piping_optimize::CoupledEvaluation;
@@ -42,6 +42,11 @@ pub fn render_markdown_report_with(
     let _ = writeln!(out, "**Network:** {}  ", net.name);
     let _ = writeln!(out, "**IR Schema Version:** {}  ", net.version);
     let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval));
+    if !eval.stress.unverified_sif_nodes.is_empty() {
+        let nodes = eval.stress.unverified_sif_nodes.iter()
+            .map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(out, "**Unverified stress intensification factors:** {nodes}. Review junction geometry and factors before sign-off.  ");
+    }
     let _ = writeln!(out, "**Certification:** {}  ", certification_label(eval));
     let _ = writeln!(
         out,
@@ -74,6 +79,11 @@ struct CertificationGap {
 /// computed, since it sets the stress temperatures), and the stress solve with a certified
 /// bound on the stress ratio. That covers floating-point solver error only, never modeling
 /// error, and says nothing about whether the design passes: that is the design check.
+/// `E13, E14, E15` for the report text.
+fn edge_ids(ids: &[piping_ir::EdgeId]) -> String {
+    ids.iter().map(|id| format!("E{id}")).collect::<Vec<_>>().join(", ")
+}
+
 fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
     let mut gaps = Vec::new();
     let mut gap = |reason: &str, detail: Option<String>| {
@@ -140,12 +150,25 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
     gaps
 }
 
+fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
+    if !passed {
+        "FAIL"
+    } else if !eval.stress.unverified_sif_nodes.is_empty() {
+        "INCOMPLETE"
+    } else {
+        "PASS"
+    }
+}
+
 fn design_check_label(eval: &CoupledEvaluation) -> String {
     let review = eval
         .issues
         .iter()
         .filter(|i| i.severity == piping_optimize::IssueSeverity::Warn)
         .count();
+    if eval.feasible && !eval.stress.unverified_sif_nodes.is_empty() {
+        return "INCOMPLETE (numerical constraints met; verify junction SIFs before sign-off)".into();
+    }
     if eval.feasible {
         format!(
             "PASS (every constraint of the coupled evaluation is met; {review} engineering review item(s))"
@@ -666,9 +689,10 @@ fn write_thermal_section(
             "none".to_string()
         } else {
             format!(
-                "{} edge(s) {:?}",
+                "{} {} ({})",
                 th.burn_hazard_edges.len(),
-                th.burn_hazard_edges
+                if th.burn_hazard_edges.len() == 1 { "run" } else { "runs" },
+                edge_ids(&th.burn_hazard_edges)
             )
         }
     );
@@ -818,6 +842,86 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     }
 }
 
+/// Inputs of the stress model that are not geometry or sizes: concentrated loads, imposed
+/// support movements and declared branch connections. Omitted when there are none.
+fn write_applied_loads(out: &mut String, net: &PipingNetwork, node_names: &BTreeMap<NodeId, String>) {
+    let name = |id: NodeId| node_names.get(&id).cloned().unwrap_or_else(|| format!("N{id}"));
+    let loaded: Vec<_> = net
+        .nodes
+        .iter()
+        .filter(|n| n.external_load_kn.is_some_and(|l| l.iter().any(|v| *v != 0.0)))
+        .collect();
+    let moved: Vec<_> = net
+        .nodes
+        .iter()
+        .filter(|n| n.imposed_displacement_m.is_some_and(|d| d.iter().any(|v| *v != 0.0)))
+        .collect();
+    let branches = &net.stress_data.branches;
+    if loaded.is_empty() && moved.is_empty() && branches.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "### Applied Loads, Imposed Movements & Branch Connections");
+    let _ = writeln!(out);
+    if !loaded.is_empty() {
+        let _ = writeln!(out, "Concentrated loads, applied in the sustained and operating cases:");
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Node | FX (kN) | FY (kN) | FZ (kN) | MX (kN·m) | MY (kN·m) | MZ (kN·m) |");
+        let _ = writeln!(out, "|---|---:|---:|---:|---:|---:|---:|");
+        for n in &loaded {
+            let l = n.external_load_kn.unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "| {} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} | {:.2} |",
+                name(n.id), l[0], l[1], l[2], l[3], l[4], l[5]
+            );
+        }
+        let _ = writeln!(out);
+    }
+    if !moved.is_empty() {
+        let _ = writeln!(
+            out,
+            "Imposed movements (e.g. equipment nozzle growth), applied in the operating case on the directions the support restrains:"
+        );
+        let _ = writeln!(out);
+        let _ = writeln!(out, "| Node | Support | DX (mm) | DY (mm) | DZ (mm) |");
+        let _ = writeln!(out, "|---|---|---:|---:|---:|");
+        for n in &moved {
+            let d = n.imposed_displacement_m.unwrap_or_default();
+            let support = match n.support {
+                SupportKind::Free => "Free (movement not applied)",
+                SupportKind::Anchor => "Anchor",
+                SupportKind::Rest { .. } => "Rest",
+                SupportKind::Guide { .. } => "Guide",
+                SupportKind::LineStop { .. } => "Line stop",
+                SupportKind::Spring { .. } => "Spring",
+                SupportKind::Flexible { .. } => "Flexible",
+            };
+            let _ = writeln!(
+                out,
+                "| {} | {} | {:.1} | {:.1} | {:.1} |",
+                name(n.id), support, d[0] * 1000.0, d[1] * 1000.0, d[2] * 1000.0
+            );
+        }
+        let _ = writeln!(out);
+    }
+    if !branches.is_empty() {
+        let _ = writeln!(out, "Declared branch connections (ASME B31J-2017 Table 1-1):");
+        let _ = writeln!(out);
+        for (id, kind) in branches {
+            let label = match kind {
+                BranchType::WeldingTee => "2.1 Welding tee meeting ASME B16.9",
+                BranchType::ReinforcedTee => "2.2 Reinforced fabricated tee",
+                BranchType::FabricatedTee => "2.3 Fabricated tee",
+                BranchType::ExtrudedOutlet => "2.4 Extruded outlet",
+                BranchType::ContourInsert => "2.5 Welded-in contour insert",
+                BranchType::WeldedOnFitting => "2.6 Integrally reinforced branch welded-on fitting",
+            };
+            let _ = writeln!(out, "- {}: {label}", name(*id));
+        }
+        let _ = writeln!(out);
+    }
+}
+
 fn write_stress_section(
     out: &mut String,
     net: &PipingNetwork,
@@ -839,7 +943,7 @@ fn write_stress_section(
         } else {
             "NOT CONVERGED"
         },
-        if stress.passed { "PASS" } else { "FAIL" },
+        check_status(stress.converged && stress.passed, eval),
         if stress.used_nonlinear_contact {
             "Nonlinear gap/friction contact"
         } else {
@@ -879,7 +983,30 @@ fn write_stress_section(
             stress.max_ratio, ub
         );
     }
+    // The allowance c the check used, read back from the pressure design (tm = t + c).
+    let mut allowances: Vec<f64> = stress
+        .edges
+        .iter()
+        .filter_map(|e| e.pressure_design.as_ref().map(|pd| ((pd.tm_m - pd.t_m) * 1e5).round() / 100.0))
+        .collect();
+    allowances.sort_by(f64::total_cmp);
+    allowances.dedup();
+    let allowance_text = match allowances.as_slice() {
+        [] => None,
+        [c] if *c <= 0.0 => Some("none (c = 0): S_L section moduli and the pressure-design thickness use the full nominal wall".to_string()),
+        [c] => Some(format!("c = {c} mm on every run with a pressure design, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)")),
+        many => Some(format!(
+            "c from {} to {} mm, per run as entered, taken off the nominal wall for the S_L section moduli (§320.1) and added to t (§304.1.1)",
+            many[0],
+            many[many.len() - 1]
+        )),
+    };
+    if let Some(text) = allowance_text {
+        let _ = writeln!(out, "- **Wall Allowance (corrosion, erosion, mechanical):** {text}");
+    }
     let _ = writeln!(out);
+
+    write_applied_loads(out, net, node_names);
 
     // ASME B31.3 SL / SE / SA Stress Table
     let _ = writeln!(out, "### ASME B31.3 Stress Summary ($S_L$, $S_E$, $S_A$)");
@@ -899,10 +1026,11 @@ fn write_stress_section(
         let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
         if let Some(es) = stress_edge_map.get(&edge.id) {
             let wall = if es.pressure_thickness_ok { "OK" } else { "FAIL" };
-            let status = if es.pressure_thickness_ok && es.governing_ratio <= 1.0 {
-                "PASS"
-            } else {
-                "FAIL"
+            let passed = es.wall_and_temperature_ok() && es.governing_ratio <= 1.0;
+            let status = match stress.sif_check(edge, passed) {
+                Some(true) => "PASS",
+                Some(false) => "FAIL",
+                None => "INCOMPLETE (SIF)",
             };
             let _ = writeln!(
                 out,
@@ -1002,6 +1130,35 @@ fn write_stress_section(
         }
         let _ = writeln!(out);
     }
+    write_solver_diagnostics(out, stress);
+}
+
+/// The structural solver's own warnings: first those that put its numbers in doubt, then the
+/// notes, one line per kind with how many times it came up.
+fn write_solver_diagnostics(out: &mut String, stress: &piping_stress::StressResult) {
+    if stress.solver_diagnostics.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "**Structural Solver Diagnostics:**");
+    for d in stress.solver_diagnostics.iter().filter(|d| d.needs_review()) {
+        let _ = writeln!(out, "- **Review before sign-off:** {}", d.summary());
+    }
+    for d in stress.solver_diagnostics.iter().filter(|d| d.is_caution()) {
+        let _ = writeln!(out, "- **Caution:** {}", d.summary());
+    }
+    let mut notes: Vec<(String, usize, &str)> = Vec::new();
+    for d in stress.solver_diagnostics.iter().filter(|d| !d.needs_review() && !d.is_caution()) {
+        let kind = d.known_issue_id().unwrap_or(&d.code).to_string();
+        match notes.iter_mut().find(|n| n.0 == kind) {
+            Some(n) => n.1 += 1,
+            None => notes.push((kind, 1, &d.message)),
+        }
+    }
+    for (kind, count, first) in notes {
+        let more = if count > 1 { format!(" ({count} like this)") } else { String::new() };
+        let _ = writeln!(out, "- Note, {kind}{more}: {first}");
+    }
+    let _ = writeln!(out);
 }
 
 /// Nodal displacement table: SUS (installed), OPE and EXP = OPE - SUS translations, and OPE
@@ -1093,9 +1250,10 @@ fn write_clearance_section(
             "PASS (all horizontal spans within limits)".into()
         } else {
             format!(
-                "FAIL ({} long-span edge(s): {:?})",
+                "FAIL ({} long {}: {})",
                 eval.long_span_edges.len(),
-                eval.long_span_edges
+                if eval.long_span_edges.len() == 1 { "span" } else { "spans" },
+                edge_ids(&eval.long_span_edges)
             )
         }
     );
@@ -1157,11 +1315,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(
         out,
         "| ASME B31.3 Stress & Wall Thickness | {} |",
-        if eval.stress.converged && eval.stress.passed {
-            "PASS"
-        } else {
-            "FAIL"
-        }
+        check_status(eval.stress.converged && eval.stress.passed, eval)
     );
     let _ = writeln!(
         out,
@@ -1198,7 +1352,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(
         out,
         "| **Overall Coupled Evaluation** | **{}**, {} |",
-        if eval.feasible { "PASS" } else { "FAIL" },
+        check_status(eval.feasible, eval),
         if gaps.is_empty() {
             "CERTIFIED"
         } else {
@@ -1369,6 +1523,30 @@ fn support_kind_label(kind: &SupportKind) -> &'static str {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_report_lists_applied_loads_movements_and_branch_types() {
+        let mut net = crate::pump_to_vessel_example();
+        let anchor = net.nodes.iter().position(|n| n.support == piping_ir::SupportKind::Anchor).unwrap();
+        net.nodes[anchor].imposed_displacement_m = Some([0.0, 0.025, 0.0]);
+        let free = net.nodes.iter().position(|n| n.support == piping_ir::SupportKind::Free).unwrap();
+        net.nodes[free].external_load_kn = Some([0.0, 0.0, -5.5, 0.0, 0.0, 0.0]);
+        let free_id = net.nodes[free].id;
+        net.stress_data.branches.insert(free_id, piping_ir::BranchType::WeldingTee);
+        let cmd = serde_json::json!({ "command": "generateReport", "network": net }).to_string();
+        let out: serde_json::Value = serde_json::from_str(&crate::execute_json(&cmd)).unwrap();
+        let md = out["data"]["markdown"].as_str().or(out["markdown"].as_str()).unwrap_or_default().to_string();
+        let section = &md[md.find("### Applied Loads, Imposed Movements & Branch Connections").expect("section")..];
+        assert!(section.contains("-5.50"), "{section}");
+        assert!(section.contains("| Anchor | 0.0 | 25.0 | 0.0 |"), "{section}");
+        assert!(section.contains("2.1 Welding tee meeting ASME B16.9"), "{section}");
+        // The wall allowance the check used is stated, also when there is none.
+        assert!(md.contains("**Wall Allowance (corrosion, erosion, mechanical):** none (c = 0)"), "{md}");
+        // The solver's own notes are listed, one line per kind, none of them blocking here.
+        let solver = &md[md.find("**Structural Solver Diagnostics:**").expect("solver section")..];
+        assert!(solver.contains("- Note, SP-17"), "{solver}");
+        assert!(!solver.contains("Review before sign-off"), "{solver}");
+    }
+
     use super::*;
     use crate::examples::pump_to_vessel_example;
     use piping_optimize::{evaluate_coupled, CoupledConstraints};
@@ -1479,6 +1657,28 @@ mod tests {
             "{overall}"
         );
         assert!(!overall.contains("NOT CERTIFIED"), "{overall}");
+    }
+
+    #[test]
+    fn unverified_sif_blocks_design_pass_but_never_hides_failure() {
+        let (net, mut eval) = feasible_eval();
+        let edge = &net.edges[0];
+        eval.stress.unverified_sif_nodes.insert(edge.from);
+        eval.stress.passed = true;
+        let md = render_markdown_report(&net, &eval);
+        for prefix in ["**Design Check:**", "| **Overall Coupled Evaluation** |", "| ASME B31.3 Stress & Wall Thickness |", "- **Solver Status:**"] {
+            assert!(line_starting(&md, prefix).contains("INCOMPLETE"), "{prefix}");
+        }
+        assert!(md.contains(&format!("**Unverified stress intensification factors:** N{}", edge.from)));
+        assert!(md.contains("INCOMPLETE (SIF)"));
+        assert_eq!(eval.stress.sif_check(edge, false), Some(false));
+        assert_eq!(eval.stress.sif_check(edge, true), None);
+        eval.feasible = false;
+        eval.stress.passed = false;
+        let failed = render_markdown_report(&net, &eval);
+        assert!(line_starting(&failed, "**Design Check:**").contains("FAIL"));
+        assert!(line_starting(&failed, "- **Solver Status:**").contains("FAIL"));
+        assert!(failed.contains("**Unverified stress intensification factors:**"));
     }
 
     #[test]

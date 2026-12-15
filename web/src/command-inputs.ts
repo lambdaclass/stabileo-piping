@@ -92,6 +92,7 @@ export function commandInputs(
     case "exportPcf":
     case "exportCii":
     case "auditStress":
+    case "screenFlexibilityEq16":
       return () => ({ command });
     case "renderIsometricSvg": {
       const colors = select("Color by", [["model", "Model"], ["stress", "B31.3 stress ratio"]]);

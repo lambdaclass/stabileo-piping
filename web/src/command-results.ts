@@ -15,6 +15,7 @@ export const COMMAND_TITLES: Record<NetworkCommand, string> = {
   solveSlugOccasional: "Liquid Slug Impact",
   solveThermal: "Thermal Analysis",
   auditStress: "Stress Audit",
+  screenFlexibilityEq16: "Flexibility Screen, Eq. (16)",
   checkFlangeLeakage: "Flange Leakage",
   checkFlangeDesign: "Bolted Flange Design",
   evaluateExpansionJoints: "Expansion Joints",
@@ -98,6 +99,11 @@ function resultTable(out: HTMLElement, headers: string[], data: string[][], nume
 
 function verdict(value: unknown): string {
   return value === true ? "Pass" : value === false ? "Fail" : "Unevaluated";
+}
+
+/** Verdict of a B31.3 occasional case; one within its allowable but not verified is neither. */
+function occasionalVerdict(data: RecordData): string {
+  return data.verified === false && Number(field(data, "governingRatio")) <= 1 ? "Unverified" : verdict(data.passed);
 }
 
 function resultSummary(out: HTMLElement, status: string, text: string): void {
@@ -243,7 +249,8 @@ function renderAudit(out: HTMLElement, data: RecordData): void {
   const review: string[] = [];
   for (const issue of rows(audit.issues)) {
     if (typeof issue.message !== "string") continue;
-    const group = issue.kind === "pressureThicknessFailed" || issue.kind === "api610Failed" ? failures : review;
+    const group = issue.kind === "temperatureOutOfRange" || issue.kind === "pressureThicknessFailed" || issue.kind === "api610Failed"
+      ? failures : review;
     group.push(issue.message);
   }
   for (const edge of rows(record(data.stress).edges)) {
@@ -623,17 +630,15 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
     ["Retained modes", String((h.frequenciesHz as number[]).length)],
     ["Peak motion", `${cell(displacement[u], 3)} mm at ${cell(times[u], 5)} s`],
     ["Peak SUS + transient use", `${cell(ratios[r], 2)}% at ${cell(times[r], 5)} s`],
+    [`Peak use with ${h.reducedModes} modes`, typeof h.reducedPeakRatio === "number" ? cell(h.reducedPeakRatio, 2, 100) + "%" : "—"],
   ]);
-  if (typeof h.reducedPeakRatio === "number") {
-    labeledValues(out, [[`Peak use with ${h.reducedModes} modes (sensitivity check)`, cell(h.reducedPeakRatio, 2, 100) + "%"]]);
-  }
   renderWarnings(out, h.warnings);
   surgeChart(out, times, [{ label: "Largest nodal displacement", values: displacement }], "mm");
   surgeChart(out, times, [{ label: "Governing stress utilization", values: ratios }], "%");
   const mid = times.slice(1).map((t,i) => (times[i] + t) / 2);
-  (h.snubberForcesN as number[][]).forEach((forces,i) => {
+  (h.damperForcesN as number[][]).forEach((forces,i) => {
     const j = peak(forces);
-    surgeChart(out, mid, [{ label: `Snubber ${i+1} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
+    surgeChart(out, mid, [{ label: `Damper ${i+1} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
   });
   setText(out, "h4", "Peak combined stress by edge", "surge-subtitle");
   resultTable(out, ["Edge","t (s)","SUS (MPa)","Transient (MPa)","Total (MPa)","Limit (MPa)","Use (%)"],
@@ -653,10 +658,10 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
   const occ = record(field(data, "occasionalStress"));
   if (Object.keys(occ).length) {
     const ratio = field(occ, "governingRatio");
-    const pass = occ.passed === true;
+    const status = occasionalVerdict(occ);
     const line = document.createElement("p");
     line.className = "result-summary";
-    setText(line, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+    setText(line, "strong", status, `verdict-badge ${status === "Pass" ? "pass" : status === "Fail" ? "fail" : "incomplete"}`);
     line.append(
       ` Static DLF · B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
         `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together.`,
@@ -701,7 +706,7 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
 }
 
 function renderOccasional(out: HTMLElement, data: RecordData): void {
-  resultSummary(out, verdict(data.passed), cell(field(data, "caseName")));
+  resultSummary(out, occasionalVerdict(data), cell(field(data, "caseName")));
   labeledValues(out, [
     ["Governing ratio (%)", cell(field(data, "governingRatio"), 1, 100)],
     ["Peak combined displacement (mm)", cell(field(data, "maxDisplacementM"), 2, 1000)],
@@ -711,7 +716,52 @@ function renderOccasional(out: HTMLElement, data: RecordData): void {
   resultTable(out, ["Edge", "Sustained (MPa)", "Occasional (MPa)", "Combined (MPa)", "Allowable (MPa)", "Use (%)", "Check"],
     edges.map((edge) => [cell(field(edge, "edgeId"), 0), cell(field(edge, "slMpa")), cell(field(edge, "sOccMpa")),
       cell(field(edge, "totalStressMpa")), cell(field(edge, "allowableMpa")), cell(edge.ratio, 1, 100), verdict(edge.passed)]), [0, 1, 2, 3, 4, 5]);
+  const moves = rows(data.displacements)
+    .map((d) => ({ d, size: Math.hypot(...(numbers(field(record(d.combined), "translationM")))) }))
+    .sort((a, b) => b.size - a.size)
+    .slice(0, 10);
+  if (moves.length) {
+    setText(out, "h4", "Largest combined displacements");
+    resultTable(out, ["Node", "Point", "DX (mm)", "DY (mm)", "DZ (mm)", "Total (mm)", "Occasional (mm)"],
+      moves.map(({ d, size }) => {
+        const t = numbers(field(record(d.combined), "translationM"));
+        const occ = Math.hypot(...numbers(field(record(d.occ), "translationM")));
+        return [cell(field(d, "nodeId"), 0), cell(field(d, "bendPoint") ?? "node"), ...t.map((v) => cell(v, 2, 1000)),
+          cell(size, 2, 1000), cell(occ, 2, 1000)];
+      }), [2, 3, 4, 5, 6]);
+  }
   renderWarnings(out, data.warnings);
+}
+
+function numbers(value: unknown): number[] {
+  return Array.isArray(value) ? value.map(Number) : [];
+}
+
+function renderEq16(out: HTMLElement, data: RecordData): void {
+  setText(out, "p", "ASME B31.3 §319.4.1(c): D·y/(L − U)² ≤ 208 000·S_A/E_a. The screen only tells whether the exemption would apply; the formal analysis is still run.", "result-summary");
+  for (const c of rows(data.conditions)) {
+    const reasons = field(c, "notApplicable");
+    const notApplicable = Array.isArray(reasons) ? reasons : [];
+    const status = c.pass === true ? "PASS" : c.pass === false ? "FAIL" : "N/A";
+    resultSummary(out, status, `Condition ${cell(field(c, "conditionId"))}`);
+    if (notApplicable.length) {
+      const list = document.createElement("ul");
+      for (const why of notApplicable) setText(list, "li", cell(why));
+      out.append(list);
+      continue;
+    }
+    labeledValues(out, [
+      ["D (mm)", cell(field(c, "dMm"), 1)],
+      ["y (mm)", cell(field(c, "yMm"), 2)],
+      ["L, developed length (m)", cell(field(c, "developedLengthM"), 3)],
+      ["U, anchor distance (m)", cell(field(c, "anchorDistanceM"), 3)],
+      ["S_A (MPa)", cell(field(c, "saMpa"), 1)],
+      ["E_a (MPa)", cell(field(c, "eaMpa"), 0)],
+      ["D·y/(L − U)², (mm/m)²", cell(field(c, "lhs"), 2)],
+      ["K1 = 208 000·S_A/E_a, (mm/m)²", cell(field(c, "k1"), 2)],
+    ]);
+    renderWarnings(out, field(c, "cautions"));
+  }
 }
 
 function renderSpectrum(out: HTMLElement, data: RecordData): void {
@@ -736,7 +786,8 @@ function renderSlug(out: HTMLElement, data: RecordData): void {
     setText(out, "p", "No pipe bends produced a slug load for these inputs.", "empty-hint");
     return;
   }
-  resultSummary(out, verdict(data.passed), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
+  const unverified = rows(field(data, "bendCases")).some((item) => item.verified === false);
+  resultSummary(out, occasionalVerdict({ ...data, verified: !unverified }), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
   const cases = rows(field(data, "bendCases"));
   resultTable(out, ["Bend node", "Incoming edge", "Outgoing edge", "Speed (m/s)", "Force (kN)", "Stress use (%)"],
     bends.map((bend, index) => [cell(field(bend, "nodeId"), 0), cell(field(bend, "incomingEdgeId"), 0),
@@ -985,6 +1036,9 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       break;
     case "auditStress":
       renderAudit(out, data);
+      break;
+    case "screenFlexibilityEq16":
+      renderEq16(out, data);
       break;
     case "solveWindAsce7":
     case "solveSeismicAsce7":

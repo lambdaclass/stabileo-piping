@@ -113,6 +113,11 @@ pub struct EvaluationIssue {
     pub edge_id: Option<EdgeId>,
 }
 
+/// `E13, E14, E15` for an issue message.
+fn edge_list(ids: &[piping_ir::EdgeId]) -> String {
+    ids.iter().map(|id| format!("E{id}")).collect::<Vec<_>>().join(", ")
+}
+
 /// Runs coupled hydraulic, optional 1D thermal heat-transfer, mechanical stress,
 /// 3D clearance, and ASME B31.1 support-span checks on `net`, returning full solver
 /// results, estimated capital cost, and all violations.
@@ -151,13 +156,13 @@ pub fn evaluate_coupled(
     let mut issues = Issues::default();
 
     if !hydraulics.converged {
-        issues.fail("hydraulics", "hydraulic solver did not converge".to_string());
+        issues.fail("hydraulics", "The hydraulic solution did not converge.".to_string());
     }
     if !hydraulics.certificate.certified {
         issues.fail(
             "hydraulics",
             format!(
-                "hydraulic certificate failed (mass residual {:.3e} m3/s, energy residual {:.3e} m)",
+                "The hydraulic balance is not certified: mass residual {:.3e} m³/s, energy residual {:.3e} m.",
                 hydraulics.certificate.max_mass_residual_m3_s,
                 hydraulics.certificate.max_energy_residual_m
             ),
@@ -170,16 +175,26 @@ pub fn evaluate_coupled(
     let stress = solve_stress(net, &stress_opts)?;
 
     if !stress.converged {
-        issues.fail("stress", "stress solver did not converge".to_string());
+        issues.fail("stress", "The stress solution did not converge.".to_string());
     }
     if stress.max_ratio > constraints.max_stress_ratio + 1e-9 {
-        issues.fail(
-            "stress",
-            format!(
-                "stress ratio {:.3} exceeds limit {:.3}",
-                stress.max_ratio, constraints.max_stress_ratio
-            ),
-        );
+        let governing = stress
+            .edges
+            .iter()
+            // The first of equal ratios, as the stress summary reports it.
+            .min_by(|a, b| b.governing_ratio.total_cmp(&a.governing_ratio))
+            .map(|e| e.edge_id);
+        let at = governing.map_or(String::new(), |id| format!(" at E{id}"));
+        issues
+            .fail(
+                "stress",
+                format!(
+                    "Code stress utilization of {:.1}%{at} exceeds the {:.0}% design limit.",
+                    stress.max_ratio * 100.0,
+                    constraints.max_stress_ratio * 100.0
+                ),
+            )
+            .edge_id = governing;
     }
     if let Some(ub) = stress.certificate.max_ratio_upper_bound {
         if let Some((severity, message)) =
@@ -194,7 +209,7 @@ pub fn evaluate_coupled(
                 .fail(
                     "stress",
                     format!(
-                        "edge {} fails minimum pressure wall thickness check",
+                        "E{}: the wall is thinner than the B31.3 §304 pressure design thickness.",
                         edge_stress.edge_id
                     ),
                 )
@@ -205,7 +220,7 @@ pub fn evaluate_coupled(
                 .fail(
                     "stress",
                     format!(
-                        "edge {} runs outside the Table A-1M temperature limits of its material",
+                        "E{}: the design temperature is outside the B31.3 Table A-1M limits of its material.",
                         edge_stress.edge_id
                     ),
                 )
@@ -214,12 +229,16 @@ pub fn evaluate_coupled(
     }
     for pump in &stress.pump_checks {
         let edge_id = pump.edge_id.or_else(|| pump_edge_id(net, &pump.label));
-        let ratio = pump.ratio.map_or("n/a".to_string(), |r| format!("{r:.3}"));
+        let ratio = pump.ratio.map_or("not evaluated".to_string(), |r| format!("{:.0}%", r * 100.0));
+        let basis = match pump.basis {
+            piping_stress::api610::Api610Basis::Table5 => "Table 5",
+            piping_stress::api610::Api610Basis::AnnexF => "Annex F",
+        };
         let issue = match pump.passed {
             Some(false) => {
                 let message = format!(
-                    "pump '{}' fails API 610 nozzle loads (ratio {ratio}, basis {:?})",
-                    pump.label, pump.basis
+                    "{}: API 610 nozzle loads at {ratio} of the {basis} allowables.",
+                    pump.label
                 );
                 if constraints.enforce_api610 {
                     issues.fail("api610", message)
@@ -232,7 +251,7 @@ pub fn evaluate_coupled(
                 // feasibility too, or a nozzle resized out of Table 5 would dodge the check.
                 let why = pump.diagnostics.first().map_or(String::new(), |d| format!(": {d}"));
                 let message = format!(
-                    "pump '{}': API 610 nozzle loads could not be evaluated{why}",
+                    "{}: the API 610 nozzle loads could not be evaluated{why}.",
                     pump.label
                 );
                 if constraints.enforce_api610 {
@@ -244,7 +263,7 @@ pub fn evaluate_coupled(
             Some(true) if pump.requires_purchaser_approval => issues.warn(
                 "api610",
                 format!(
-                    "pump '{}' exceeds API 610 Table 5 and passes only under Annex F (ratio {ratio}); purchaser approval required",
+                    "{}: exceeds API 610 Table 5 and passes only under Annex F ({ratio}); purchaser approval is required.",
                     pump.label
                 ),
             ),
@@ -270,6 +289,27 @@ pub fn evaluate_coupled(
         };
         issues.warn(source, w.clone()).node_id = leading_node_id(w);
     }
+    // The structural solver's own diagnostics: those that put its numbers in doubt need a
+    // review; the rest are notes, one line per kind.
+    let mut notes: Vec<(String, usize, String)> = Vec::new();
+    for d in &stress.solver_diagnostics {
+        if d.needs_review() || d.is_caution() {
+            issues.warn("solver", d.summary());
+            continue;
+        }
+        let kind = d.known_issue_id().unwrap_or(&d.code).to_string();
+        match notes.iter_mut().find(|n| n.0 == kind) {
+            Some(n) => n.1 += 1,
+            None => notes.push((kind, 1, d.message.clone())),
+        }
+    }
+    for (_, count, first) in notes {
+        let message = match count {
+            1 => first,
+            n => format!("{first} (and {} more like it)", n - 1),
+        };
+        issues.push(IssueSeverity::Info, "solver", message);
+    }
 
     let max_velocity_m_s = hydraulics
         .edges
@@ -290,7 +330,7 @@ pub fn evaluate_coupled(
         issues.fail(
             "hydraulics",
             format!(
-                "max velocity {:.2} m/s exceeds limit {:.2} m/s",
+                "The peak velocity of {:.2} m/s exceeds the {:.2} m/s limit.",
                 max_velocity_m_s, constraints.max_velocity_m_s
             ),
         );
@@ -299,8 +339,9 @@ pub fn evaluate_coupled(
         issues.fail(
             "hydraulics",
             format!(
-                "min pressure {:.0} Pa below limit {:.0} Pa",
-                min_pressure_pa, constraints.min_pressure_pa
+                "The minimum pressure of {:.1} kPa is below the {:.1} kPa limit.",
+                min_pressure_pa / 1000.0,
+                constraints.min_pressure_pa / 1000.0
             ),
         );
     }
@@ -312,7 +353,7 @@ pub fn evaluate_coupled(
                         .fail(
                             "hydraulics",
                             format!(
-                                "pump edge {} has negative NPSH margin ({:.2} m)",
+                                "E{}: the NPSH margin is negative ({:.2} m).",
                                 edge_hyd.edge_id, margin
                             ),
                         )
@@ -326,8 +367,11 @@ pub fn evaluate_coupled(
         issues.fail(
             "clearance",
             format!(
-                "{} clearance collision(s) (min clearance {:.3} m < {:.3} m)",
-                clearance.collision_count, clearance.min_clearance_m, constraints.min_clearance_m
+                "{} clearance {}: the minimum clearance of {:.0} mm is below {:.0} mm.",
+                clearance.collision_count,
+                if clearance.collision_count == 1 { "clash" } else { "clashes" },
+                clearance.min_clearance_m * 1000.0,
+                constraints.min_clearance_m * 1000.0
             ),
         );
     }
@@ -336,9 +380,10 @@ pub fn evaluate_coupled(
         let issue = issues.fail(
             "supports",
             format!(
-                "{} edge(s) exceed maximum horizontal support span: {:?}",
+                "{} {} the suggested maximum horizontal support span: {}.",
                 long_spans.len(),
-                long_spans
+                if long_spans.len() == 1 { "run exceeds" } else { "runs exceed" },
+                edge_list(&long_spans)
             ),
         );
         if long_spans.len() == 1 {
@@ -431,13 +476,17 @@ fn evaluate_thermal(
             evaluation.uncertified_conditions.push(cond.id.clone());
         }
         let message = |message: String| match reported_condition {
-            Some(cond) => format!("condition '{}': {message}", cond.id),
+            // The name the user gave, with the id when they differ: "Condition Upset (OPE2): …".
+            Some(cond) if !cond.name.trim().is_empty() && cond.name != cond.id => {
+                format!("Condition {} ({}): {message}", cond.name, cond.id)
+            }
+            Some(cond) => format!("Condition {}: {message}", cond.id),
             None => message,
         };
         if !th.converged {
             issues.fail(
                 "thermal",
-                message("thermal solver did not converge".to_string()),
+                message("The thermal solution did not converge.".to_string()),
             );
         }
         // Without enforcement the thermal solver's own warning already reports the hazard.
@@ -445,9 +494,10 @@ fn evaluate_thermal(
             issues.fail(
                 "thermal",
                 message(format!(
-                    "{} edge(s) exceed safe outer-surface touch temperature limit: {:?}",
+                    "{} {} the safe outer-surface touch temperature: {}.",
                     th.burn_hazard_edges.len(),
-                    th.burn_hazard_edges
+                    if th.burn_hazard_edges.len() == 1 { "run exceeds" } else { "runs exceed" },
+                    edge_list(&th.burn_hazard_edges)
                 )),
             );
         }
@@ -767,7 +817,7 @@ mod tests {
         assert!(eval
             .violations
             .iter()
-            .any(|v| v.starts_with("stress ratio")));
+            .any(|v| v.starts_with("Code stress utilization")));
     }
 
     #[test]
