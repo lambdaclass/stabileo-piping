@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `b7d28544d6585b7b87071d99c15e1690bf586e53` with uncommitted changes |
+| Source revision | `9a4775730fa41e28f886782a94c71db650c34a6f` with uncommitted changes |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -59,7 +59,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | Suite | Class | Tests passed | Known disagreements | Quantities compared | Inside tolerance |
 |---|---|---:|---:|---:|---:|
 | [analytical_benchmarks](#analytical-benchmarks) | analytical | 15 / 15 | 0 | 358 | 358 |
-| [friction_rests](#friction-rests) | analytical | 2 / 2 | 0 | 26 | 26 |
+| [friction_rests](#friction-rests) | analytical | 2 / 2 | 0 | 33 | 33 |
 | [multi_condition](#multi-condition) | analytical | 5 / 5 | 0 | 7 | 7 |
 | [pipeline_codes](#pipeline-codes) | analytical | 24 / 24 | 0 | 31 | 31 |
 | [vessel_nozzles](#vessel-nozzles) | analytical | 2 / 2 | 0 | 5 | 5 |
@@ -84,7 +84,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **180 / 180** | **3** | **1508** | **1496** |
+| **Total** | | **180 / 180** | **3** | **1515** | **1503** |
 
 All 180 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
@@ -553,7 +553,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 #### 5.2 Friction on a straight heated line (`friction_rests`)
 
 - **Source:** `crates/piping-stress/tests/friction_rests.rs`
-- **Referent:** Exact solution of a bar that grows over Coulomb friction supports: the compression steps by μN at each sliding rest up to EA·α·ΔT, where the line locks. The normal loads are those of the solution, checked against the weight of the line.
+- **Referent:** Exact solution of a bar that grows over Coulomb friction supports: the compression steps by μN at each sliding rest up to EA·α·ΔT, where the line locks. The normal loads are those of a continuous beam, from the three-moment equation.
 - **Reproduce:** `cargo test --release -p piping-stress --test friction_rests -- --nocapture`
 
 | Test | What it checks | Result |
@@ -561,43 +561,50 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `every_rest_slides_away_from_the_anchor` | Anchored at x = 0 and hot enough for every rest to slide: the anchor takes μ times the weight on the rests. | pass |
 | `the_middle_of_a_long_line_locks` | Free at both ends with a small temperature rise: the ends slide and the middle is locked at the fully restrained force. A rest that sticks is a stiff spring in the engine, not a rigid point, so the rests next to the sliding zone share what is left of that force: their sum is compared, and that the pipe moves only a few micrometres there. | pass |
 
-<details><summary><code>every_rest_slides_away_from_the_anchor</code>: 18 quantities, 18 inside tolerance</summary>
+<details><summary><code>every_rest_slides_away_from_the_anchor</code>: 26 quantities, 26 inside tolerance</summary>
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| weight on the supports [kN] | 18.3878 | 18.3878 | 0 | 0 | rel 1e-6 | yes |
-| friction at node 2, all sliding [kN] | -0.689333 | -0.689333 | 1.11022e-16 | 1.6e-16 | rel 0.1% | yes |
-| friction at node 3, all sliding [kN] | -0.689519 | -0.689519 | 2.22045e-16 | 3.2e-16 | rel 0.1% | yes |
-| friction at node 4, all sliding [kN] | -0.689987 | -0.689987 | 1.11022e-16 | 1.6e-16 | rel 0.1% | yes |
-| friction at node 5, all sliding [kN] | -0.687786 | -0.687786 | -1.11022e-16 | 1.6e-16 | rel 0.1% | yes |
-| friction at node 6, all sliding [kN] | -0.696139 | -0.696139 | 4.44089e-16 | 6.4e-16 | rel 0.1% | yes |
-| friction at node 7, all sliding [kN] | -0.664869 | -0.664869 | -4.44089e-16 | 6.7e-16 | rel 0.1% | yes |
-| friction at node 8, all sliding [kN] | -0.781834 | -0.781834 | 0 | 0 | rel 0.1% | yes |
-| friction at node 9, all sliding [kN] | -0.271949 | -0.271949 | 0 | 0 | rel 0.1% | yes |
-| anchor Fx, all sliding [kN] | 5.17142 | 5.17142 | -5.53335e-13 | 1.1e-13 | rel 0.1% | yes |
-| dx at node 2, all sliding [mm] | 7.16409 | 7.16409 | 1.77636e-15 | 2.5e-16 | rel 0.1% | yes |
-| dx at node 3, all sliding [mm] | 14.3330 | 14.3330 | 1.77636e-15 | 1.2e-16 | rel 0.1% | yes |
-| dx at node 4, all sliding [mm] | 21.5066 | 21.5066 | -3.55271e-15 | 1.7e-16 | rel 0.1% | yes |
-| dx at node 5, all sliding [mm] | 28.6851 | 28.6851 | -7.10543e-15 | 2.5e-16 | rel 0.1% | yes |
-| dx at node 6, all sliding [mm] | 35.8683 | 35.8683 | -1.42109e-14 | 4.0e-16 | rel 0.1% | yes |
-| dx at node 7, all sliding [mm] | 43.0564 | 43.0564 | -1.42109e-14 | 3.3e-16 | rel 0.1% | yes |
-| dx at node 8, all sliding [mm] | 50.2491 | 50.2491 | -2.13163e-14 | 4.2e-16 | rel 0.1% | yes |
-| dx at node 9, all sliding [mm] | 57.4472 | 57.4472 | -2.13163e-14 | 3.7e-16 | rel 0.1% | yes |
+| weight on node 1 [kN] | 1.14921 | 1.14976 | 5.49979e-4 | 0.048% | rel 0.1% | yes |
+| weight on node 2 [kN] | 2.29860 | 2.29778 | -8.21375e-4 | 0.036% | rel 0.1% | yes |
+| weight on node 3 [kN] | 2.29805 | 2.29840 | 3.47377e-4 | 0.015% | rel 0.1% | yes |
+| weight on node 4 [kN] | 2.30006 | 2.29996 | -1.06545e-4 | 4.6e-5 | rel 0.1% | yes |
+| weight on node 5 [kN] | 2.29255 | 2.29262 | 6.80202e-5 | 3.0e-5 | rel 0.1% | yes |
+| weight on node 6 [kN] | 2.32059 | 2.32046 | -1.23269e-4 | 5.3e-5 | rel 0.1% | yes |
+| weight on node 7 [kN] | 2.21597 | 2.21623 | 2.66369e-4 | 0.012% | rel 0.1% | yes |
+| weight on node 8 [kN] | 2.60641 | 2.60611 | -3.00248e-4 | 0.012% | rel 0.1% | yes |
+| weight on node 9 [kN] | 0.906376 | 0.906495 | 1.19691e-4 | 0.013% | rel 0.1% | yes |
+| friction at node 2, all sliding [kN] | -0.689580 | -0.689333 | 2.46412e-4 | 0.036% | rel 0.1% | yes |
+| friction at node 3, all sliding [kN] | -0.689415 | -0.689519 | -1.04213e-4 | 0.015% | rel 0.1% | yes |
+| friction at node 4, all sliding [kN] | -0.690019 | -0.689987 | 3.19636e-5 | 4.6e-5 | rel 0.1% | yes |
+| friction at node 5, all sliding [kN] | -0.687766 | -0.687786 | -2.04061e-5 | 3.0e-5 | rel 0.1% | yes |
+| friction at node 6, all sliding [kN] | -0.696176 | -0.696139 | 3.69808e-5 | 5.3e-5 | rel 0.1% | yes |
+| friction at node 7, all sliding [kN] | -0.664790 | -0.664869 | -7.99108e-5 | 0.012% | rel 0.1% | yes |
+| friction at node 8, all sliding [kN] | -0.781924 | -0.781834 | 9.00744e-5 | 0.012% | rel 0.1% | yes |
+| friction at node 9, all sliding [kN] | -0.271913 | -0.271949 | -3.59074e-5 | 0.013% | rel 0.1% | yes |
+| anchor Fx, all sliding [kN] | 5.17158 | 5.17142 | -1.64994e-4 | 3.2e-5 | rel 0.1% | yes |
+| dx at node 2, all sliding [mm] | 7.16409 | 7.16409 | 1.14565e-6 | 1.6e-7 | rel 0.1% | yes |
+| dx at node 3, all sliding [mm] | 14.3330 | 14.3330 | 5.80310e-7 | 4.0e-8 | rel 0.1% | yes |
+| dx at node 4, all sliding [mm] | 21.5066 | 21.5066 | 7.38585e-7 | 3.4e-8 | rel 0.1% | yes |
+| dx at node 5, all sliding [mm] | 28.6851 | 28.6851 | 6.74919e-7 | 2.4e-8 | rel 0.1% | yes |
+| dx at node 6, all sliding [mm] | 35.8683 | 35.8683 | 7.52944e-7 | 2.1e-8 | rel 0.1% | yes |
+| dx at node 7, all sliding [mm] | 43.0564 | 43.0564 | 5.74190e-7 | 1.3e-8 | rel 0.1% | yes |
+| dx at node 8, all sliding [mm] | 50.2491 | 50.2491 | 9.50302e-7 | 1.9e-8 | rel 0.1% | yes |
+| dx at node 9, all sliding [mm] | 57.4472 | 57.4472 | 7.00977e-7 | 1.2e-8 | rel 0.1% | yes |
 
 </details>
 
-<details><summary><code>the_middle_of_a_long_line_locks</code>: 8 quantities, 8 inside tolerance</summary>
+<details><summary><code>the_middle_of_a_long_line_locks</code>: 7 quantities, 7 inside tolerance</summary>
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| weight on the supports, long line [kN] | 68.9543 | 68.9543 | -1.42109e-14 | 2.1e-16 | rel 1e-6 | yes |
-| friction at sliding node 1, long line [kN] | 0.271949 | 0.271949 | -5.55112e-17 | 2.0e-16 | rel 0.1% | yes |
-| friction at sliding node 2, long line [kN] | 0.781834 | 0.781834 | -1.11022e-16 | 1.4e-16 | rel 0.1% | yes |
-| friction at sliding node 3, long line [kN] | 0.664869 | 0.664869 | 1.11022e-16 | 1.7e-16 | rel 0.1% | yes |
-| friction at sliding node 4, long line [kN] | 0.696141 | 0.696141 | 3.33067e-16 | 4.8e-16 | rel 0.1% | yes |
-| friction at sliding node 5, long line [kN] | 0.687779 | 0.687779 | 1.11022e-16 | 1.6e-16 | rel 0.1% | yes |
-| friction at sliding node 6, long line [kN] | 0.690015 | 0.690015 | 0 | 0 | rel 0.1% | yes |
-| force on the stuck rests, long line [kN] | 0.527962 | 0.527897 | -6.41644e-5 | 0.012% | rel 1% | yes |
+| friction at sliding node 1, long line [kN] | 0.271913 | 0.271949 | 3.58857e-5 | 0.013% | rel 0.1% | yes |
+| friction at sliding node 2, long line [kN] | 0.781924 | 0.781834 | -8.99440e-5 | 0.012% | rel 0.1% | yes |
+| friction at sliding node 3, long line [kN] | 0.664790 | 0.664869 | 7.93880e-5 | 0.012% | rel 0.1% | yes |
+| friction at sliding node 4, long line [kN] | 0.696176 | 0.696141 | -3.50163e-5 | 5.0e-5 | rel 0.1% | yes |
+| friction at sliding node 5, long line [kN] | 0.687766 | 0.687779 | 1.30569e-5 | 1.9e-5 | rel 0.1% | yes |
+| friction at sliding node 6, long line [kN] | 0.690019 | 0.690015 | -4.47876e-6 | 6.5e-6 | rel 0.1% | yes |
+| force on the stuck rests, long line [kN] | 0.527960 | 0.527897 | -6.30560e-5 | 0.012% | rel 1% | yes |
 
 </details>
 
@@ -3055,7 +3062,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout b7d28544d6585b7b87071d99c15e1690bf586e53
+git checkout 9a4775730fa41e28f886782a94c71db650c34a6f
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
