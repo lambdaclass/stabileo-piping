@@ -1739,6 +1739,7 @@ pub(crate) fn contact_sustained_cases(
     let contact_opts = StressOptions {
         use_nonlinear_contact: true,
         certify_linear: false,
+        span_mesh_hz: compiled.span_mesh_hz,
         ..opts.clone()
     };
     let (res, sol) = crate::check::solve_condition(net, cond, &contact_opts)?;

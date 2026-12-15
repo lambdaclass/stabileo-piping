@@ -47,7 +47,7 @@ Member forces are recovered from Kφ = ω²Mφ on the free degrees of freedom. R
 - The pipe's motion does not act back on the fluid.
 - Residual flexibility and missing mass of the truncated modes are not included, so a leg's axial force away from the retained modes can be underestimated.
 - Hoop stress from the transient pressure is not included; the hydraulic result checks pressure separately.
-- A warning is given below 20 steps per shortest retained period. It does not detect a coarse hydraulic grid: in the `pump-to-vessel` example the peak utilization is 3.03 with 4 minimum reaches (the default of the command), 2.69 with 16 (the default of the web form) and 2.72 with 64. For a real model, raise the modes and the reaches independently until the quantities of interest settle.
+- A warning is given below 20 steps per shortest retained period. It does not detect a coarse hydraulic grid: in the `pump-to-vessel` example (valve 11 closing in 0.05 s, 0.5 s, 20 modes, 3 % damping, no dampers) the peak utilization is 2.85 with 4 minimum reaches (the default of the command), 2.52 with 16 (the default of the web form) and 2.55 with 64. For a real model, raise the modes and the reaches independently until the quantities of interest settle.
 - Modes that are not orthogonal in the mass matrix are refused, since superposing them would count motion twice.
 
 ## Verification
