@@ -1842,6 +1842,12 @@ class PipingWorkbenchApp {
     }
   }
 
+  private occasionalBadge(r: OccasionalStressResult): string {
+    return r.verified === false && r.governingRatio <= 1
+      ? `<span class="verdict-badge incomplete" title="Solved with the one-way supports held both ways; see the warnings.">INCOMPLETE</span>`
+      : this.stressBadge(r.passed);
+  }
+
   private stressBadge(passed: boolean): string {
     const pending = this.bundle.evaluation.stress.unverifiedSifNodes;
     const verdict = stressVerdict(passed, pending);
@@ -1874,7 +1880,7 @@ class PipingWorkbenchApp {
       <div class="check-card">
         <div class="check-card-head">
           <h3>Occasional — ${escapeHtml(r.caseName)}</h3>
-          ${this.stressBadge(r.passed)}
+          ${this.occasionalBadge(r)}
         </div>
         <div class="kv-grid">
           <div class="kv-item"><span>Governing Ratio</span><strong>${(r.governingRatio * 100).toFixed(1)}%</strong></div>
