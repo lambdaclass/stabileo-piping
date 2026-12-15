@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `a1c3579a1ee84f75a700e33053679cd4e86f5e69` with uncommitted changes |
+| Source revision | `9306ef0e4cecf53d18c089e1ed3a1b330038620a` with uncommitted changes |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -69,10 +69,11 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [miter_bends](#miter-bends) | code formula | 6 / 6 | 0 | 10 | 10 |
 | [occasional_displacements](#occasional-displacements) | consistency | 3 / 3 | 0 | 1 | 1 |
+| [modal_span_mesh](#modal-span-mesh) | analytical | 2 / 2 | 0 | 32 | 32 |
 | [snubbers](#snubbers) | analytical | 6 / 6 | 0 | 3 | 3 |
 | [eq16_screen](#eq16-screen) | code formula | 5 / 5 | 0 | 6 | 6 |
 | [occasional_elevated_temperature](#occasional-elevated-temperature) | code formula | 4 / 4 | 0 | 5 | 5 |
-| [cirsoc](#cirsoc) | code formula | 8 / 8 | 0 | 95 | 95 |
+| [cirsoc](#cirsoc) | code formula | 8 / 8 | 0 | 101 | 101 |
 | [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 4 / 4 | 0 | 5 | 5 |
 | [appendix_s](#appendix-s) | published example | 16 / 16 | 0 | 67 | 67 |
 | [flange_design](#flange-design) | published example | 4 / 4 | 0 | 42 | 42 |
@@ -82,9 +83,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **175 / 175** | **3** | **1435** | **1423** |
+| **Total** | | **177 / 177** | **3** | **1473** | **1461** |
 
-All 175 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 177 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -725,9 +726,61 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="modal-span-mesh"></a>
+
+#### 5.6 Natural frequencies of a span drawn as one pipe (`modal_span_mesh`)
+
+- **Source:** `crates/piping-stress/tests/modal_span_mesh.rs`
+- **Referent:** Bending frequencies of a uniform Euler–Bernoulli beam, f = (βL)²/(2πL²)·√(EI/m), cantilever and fixed–fixed, for the same 12 m pipe drawn as one and as three pipes.
+- **Reproduce:** `cargo test --release -p piping-stress --test modal_span_mesh -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `bending_frequencies_do_not_depend_on_how_the_span_is_drawn` | — | pass |
+| `spectrum_stresses_do_not_depend_on_how_the_span_is_drawn` | The member forces, the sustained stress and the support reactions of a spectrum run come from the divided model and are reported per edge and node of the network. | pass |
+
+<details><summary><code>bending_frequencies_do_not_depend_on_how_the_span_is_drawn</code>: 32 quantities, 32 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| cantilever drawn with 1 pipes, bending frequency 1 [Hz] | 0.873784 | 0.873784 | 3.59563e-7 | 4.1e-7 | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 1 [Hz] | 0.873784 | 0.873784 | 3.59563e-7 | 4.1e-7 | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 2 [Hz] | 5.47591 | 5.47600 | 8.79106e-5 | 1.6e-5 | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 2 [Hz] | 5.47591 | 5.47600 | 8.79106e-5 | 1.6e-5 | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 3 [Hz] | 15.3327 | 15.3346 | 0.00190457 | 0.012% | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 3 [Hz] | 15.3327 | 15.3346 | 0.00190457 | 0.012% | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 4 [Hz] | 30.0460 | 30.0601 | 0.0140829 | 0.047% | rel 0.5% | yes |
+| cantilever drawn with 1 pipes, bending frequency 4 [Hz] | 30.0460 | 30.0601 | 0.0140829 | 0.047% | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 1 [Hz] | 0.873784 | 0.873784 | 3.59548e-7 | 4.1e-7 | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 1 [Hz] | 0.873784 | 0.873784 | 3.59548e-7 | 4.1e-7 | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 2 [Hz] | 5.47591 | 5.47600 | 8.79106e-5 | 1.6e-5 | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 2 [Hz] | 5.47591 | 5.47600 | 8.79106e-5 | 1.6e-5 | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 3 [Hz] | 15.3327 | 15.3346 | 0.00190457 | 0.012% | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 3 [Hz] | 15.3327 | 15.3346 | 0.00190457 | 0.012% | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 4 [Hz] | 30.0460 | 30.0601 | 0.0140829 | 0.047% | rel 0.5% | yes |
+| cantilever drawn with 3 pipes, bending frequency 4 [Hz] | 30.0460 | 30.0601 | 0.0140829 | 0.047% | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 1 [Hz] | 5.56011 | 5.56016 | 5.02333e-5 | 9.0e-6 | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 1 [Hz] | 5.56011 | 5.56016 | 5.02333e-5 | 9.0e-6 | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 2 [Hz] | 15.3266 | 15.3277 | 0.00104682 | 6.8e-5 | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 2 [Hz] | 15.3266 | 15.3277 | 0.00104682 | 6.8e-5 | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 3 [Hz] | 30.0464 | 30.0542 | 0.00782708 | 0.026% | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 3 [Hz] | 30.0464 | 30.0542 | 0.00782708 | 0.026% | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 4 [Hz] | 49.6682 | 49.7031 | 0.0349857 | 0.070% | rel 0.5% | yes |
+| fixed-fixed drawn with 1 pipes, bending frequency 4 [Hz] | 49.6682 | 49.7031 | 0.0349857 | 0.070% | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 1 [Hz] | 5.56011 | 5.56014 | 3.81302e-5 | 6.9e-6 | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 1 [Hz] | 5.56011 | 5.56014 | 3.81302e-5 | 6.9e-6 | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 2 [Hz] | 15.3266 | 15.3274 | 7.95046e-4 | 5.2e-5 | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 2 [Hz] | 15.3266 | 15.3274 | 7.95046e-4 | 5.2e-5 | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 3 [Hz] | 30.0464 | 30.0523 | 0.00595042 | 0.020% | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 3 [Hz] | 30.0464 | 30.0523 | 0.00595042 | 0.020% | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 4 [Hz] | 49.6682 | 49.6948 | 0.0266334 | 0.054% | rel 0.5% | yes |
+| fixed-fixed drawn with 3 pipes, bending frequency 4 [Hz] | 49.6682 | 49.6948 | 0.0266334 | 0.054% | rel 0.5% | yes |
+
+</details>
+
 <a id="snubbers"></a>
 
-#### 5.6 Snubbers in the occasional and modal solves (`snubbers`)
+#### 5.7 Snubbers in the occasional and modal solves (`snubbers`)
 
 - **Source:** `crates/piping-stress/tests/snubbers.rs`
 - **Referent:** Closed-form beam solutions: a fixed-fixed beam propped at midspan is two fixed-fixed halves under a uniform load (end moment w·L²/48, prop w·L/2), and its first mode is the free beam's antisymmetric one, two fixed-pinned halves (β·L/2 = 3.9266 against β·L = 4.7300).
@@ -763,7 +816,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="b313-allowables"></a>
 
-#### 5.7 ASME B31.3-2022 allowables (`b313_allowables`)
+#### 5.8 ASME B31.3-2022 allowables (`b313_allowables`)
 
 - **Source:** `crates/piping-stress/tests/b313_allowables.rs`
 - **Referent:** ASME B31.3-2022 §302.3.5 eqs. (1a)–(1c) (cycle factor f, f_m, 138 MPa limit on S_c and S_h), §302.3.6(a) occasional limit, Table A-1M minimum temperatures.
@@ -860,7 +913,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="sustained-support-conditions"></a>
 
-#### 5.8 S_L over all support conditions (`sustained_support_conditions`)
+#### 5.9 S_L over all support conditions (`sustained_support_conditions`)
 
 - **Source:** `crates/piping-stress/tests/sustained_support_conditions.rs`
 - **Referent:** ASME B31.3-2022 §302.3.5(d) definition of S_L (maximum over all support conditions) and Appendix S, Example 2, Table S302.6.2 support scenarios; installed-state solve as independent reference.
@@ -953,7 +1006,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="flanged-bends"></a>
 
-#### 5.9 B31J flanged-bend factor c (`flanged_bends`)
+#### 5.10 B31J flanged-bend factor c (`flanged_bends`)
 
 - **Source:** `crates/piping-stress/tests/flanged_bends.rs`
 - **Referent:** ASME B31J-2017 Table 1-1 item 1.1 and Note (2), Figure 1-5: c = h^(1/6) (one end) and h^(1/3) (both ends) on k, i_i and i_o, evaluated independently of the compiler.
@@ -1043,7 +1096,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="miter-bends"></a>
 
-#### 5.10 Miter bends: B31J factors and B31.3 pressure design (`miter_bends`)
+#### 5.11 Miter bends: B31J factors and B31.3 pressure design (`miter_bends`)
 
 - **Source:** `crates/piping-stress/tests/miter_bends.rs`
 - **Referent:** ASME B31J-2017 Table 1-1 items 1.2 and 1.3 with Notes (4) and (5), and ASME B31.3-2022 §304.2.3 eqs. (4a), (4b), (4c) and (5), evaluated by hand in the test.
@@ -1098,7 +1151,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="eq16-screen"></a>
 
-#### 5.11 Empirical flexibility screen, eq. (16) (`eq16_screen`)
+#### 5.12 Empirical flexibility screen, eq. (16) (`eq16_screen`)
 
 - **Source:** `crates/piping-stress/tests/eq16_screen.rs`
 - **Referent:** ASME B31.3-2022 §319.4.1(c) and eq. (16), D·y/(L − U)² ≤ 208 000·S_A/E_a with S_A by eq. (1a), evaluated by hand in the test on L-shaped lines.
@@ -1141,7 +1194,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="occasional-elevated-temperature"></a>
 
-#### 5.12 Occasional allowable in Elevated Temperature Fluid Service (`occasional_elevated_temperature`)
+#### 5.13 Occasional allowable in Elevated Temperature Fluid Service (`occasional_elevated_temperature`)
 
 - **Source:** `crates/piping-stress/tests/occasional_elevated_temperature.rs`
 - **Referent:** ASME B31.3-2022 §302.3.6(a)(2)(-a), (-b): the lower of SRF·0.9·S_y(T) (SRF 1.0 austenitic, 0.8 others) and 4·S_h, at or above T_cr of Table 302.3.5 General Note (b) from BPVC II-D (2015) Table 1A Notes T1–T9; evaluated by hand in the test.
@@ -1189,7 +1242,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="cirsoc"></a>
 
-#### 5.13 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
+#### 5.14 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
 
 - **Source:** `crates/piping-stress/tests/cirsoc.rs`
 - **Referent:** INPRES-CIRSOC 103-2018 Parte I (Tables, Chapter 10 item 13 ductile piping a_p = 2.5, R_p = 6.0, spectrum branches) and CIRSOC 102-2025 (velocity pressure, Annex I drag), evaluated by hand in the test; ASCE 7 regression.
@@ -1230,7 +1283,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
-<details><summary><code>seismic_spectrum_branches_and_modal_path</code>: 20 quantities, 20 inside tolerance</summary>
+<details><summary><code>seismic_spectrum_branches_and_modal_path</code>: 26 quantities, 26 inside tolerance</summary>
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
@@ -1246,10 +1299,16 @@ Suites whose tests compare through assertions without the recording helpers appe
 | value checked at cirsoc.rs:225 | 1.22366 | 1.22366 | 3.73257e-13 | 3.1e-13 | 1e-8·max(\|D\|, 1) | yes |
 | value checked at cirsoc.rs:249 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 | value checked at cirsoc.rs:249 | 0.925000 | 0.925000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:249 | 0.465380 | 0.465380 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:249 | 0.465380 | 0.465380 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:249 | 0.408441 | 0.408441 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:249 | 0.393840 | 0.393840 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.520663 | 0.520663 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.520663 | 0.520663 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.423796 | 0.423796 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.423796 | 0.423796 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.412344 | 0.412344 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.397433 | 0.397433 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.397433 | 0.397433 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.396261 | 0.396261 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.386569 | 0.386569 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:249 | 0.386569 | 0.386569 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 | value checked at cirsoc.rs:259 | 0.400000 | 0.400000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 | value checked at cirsoc.rs:260 | 0.700000 | 0.700000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 | value checked at cirsoc.rs:261 | 1.00000 | 1.00000 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
@@ -1338,8 +1397,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| value checked at cirsoc.rs:510 | 2.48092 | 2.48092 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
-| value checked at cirsoc.rs:511 | 0.0181224 | 0.0181224 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:510 | 2.53678 | 2.53678 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
+| value checked at cirsoc.rs:511 | 0.0182363 | 0.0182363 | 0 | 0 | 1e-8·max(\|D\|, 1) | yes |
 
 </details>
 
@@ -1347,7 +1406,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="external-pressure"></a>
 
-#### 5.14 External pressure, UG-28(c) (`external_pressure`)
+#### 5.15 External pressure, UG-28(c) (`external_pressure`)
 
 - **Source:** `crates/piping-stress/tests/external_pressure.rs`
 - **Referent:** ASME PTB-4-2013 Example E4.4.1 (VIII-1 solution): cylinder under external pressure by UG-28(c) with Section II Part D Figure G and chart CS-2; values read off the charts by the example.
@@ -1372,7 +1431,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="appendix-s"></a>
 
-#### 5.15 ASME B31.3 Appendix S worked examples (`appendix_s`)
+#### 5.16 ASME B31.3 Appendix S worked examples (`appendix_s`)
 
 - **Source:** `crates/piping-stress/tests/appendix_s.rs`
 - **Referent:** ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).
@@ -1543,7 +1602,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="flange-design"></a>
 
-#### 5.16 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
+#### 5.17 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
 
 - **Source:** `crates/piping-stress/tests/flange_design.rs`
 - **Referent:** ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).
@@ -1621,7 +1680,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="multiphase-reference"></a>
 
-#### 5.17 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
+#### 5.18 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/multiphase_reference.rs`
 - **Referent:** Brill & Mukherjee, Multiphase Flow in Wells, Example 4.7 (vertical pressure gradient), single-phase limits against Darcy–Weisbach, flow-map boundaries and mass conservation along a path.
@@ -1722,7 +1781,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="caesar-tutorial-a"></a>
 
-#### 5.18 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
+#### 5.19 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
 
 - **Source:** `crates/piping-stress/tests/caesar_tutorial_a.rs`
 - **Referent:** CAESAR II output listings of Tutorial A (Hexagon, Applications Guide 15.1): hanger table, CASE 3 (OPE) and CASE 4 (SUS) displacements, restraint summary, CASE 4 (SUS) stresses, CASE 5 (EXP) stress summary. The model is rebuilt from the published input; the module documentation of the test lists every modelling difference.
@@ -2044,7 +2103,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="nrc-benchmarks"></a>
 
-#### 5.19 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
+#### 5.20 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
 
 - **Source:** `crates/piping-stress/tests/nrc_benchmarks.rs`
 - **Referent:** Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.
@@ -2247,7 +2306,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="calculix-references"></a>
 
-#### 5.20 Own models solved with CalculiX 2.24 (`calculix_references`)
+#### 5.21 Own models solved with CalculiX 2.24 (`calculix_references`)
 
 - **Source:** `crates/piping-stress/tests/calculix_references.rs`
 - **Referent:** CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both.
@@ -2257,7 +2316,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 |---|---|---|
 | `line_on_spring_hangers` | — | pass |
 | `line_on_one_way_rests` | The hot anchor lifts the line off its last rest. | pass |
-| `natural_frequencies` | The modal analysis takes the spans as drawn, so the line is given a node every metre. | pass |
+| `natural_frequencies` | Drawn with one pipe per span, up to 5 m long: the modal analysis divides them. | pass |
 | `elbow_flexibility_lies_between_the_two_b31j_factors` | B31J gives two flexibility factors for a 90° elbow: 1.65/h (Table 1-1, the default) and 1.3/h (Note (3)). Both are fits, so the solid model is not expected to match either: the check is that it lies between them, which makes the default the more flexible bend and Note (3) the stiffer one. The same holds with the pressure correction of Note (4). | pass |
 
 <details><summary><code>line_on_spring_hangers</code>: 78 quantities, 78 inside tolerance</summary>
@@ -2434,14 +2493,14 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| frequency of mode 1 [Hz] | 0.858262 | 0.857560 | -7.02707e-4 | 0.082% | rel 0.5% | yes |
-| frequency of mode 2 [Hz] | 1.05598 | 1.05455 | -0.00143676 | 0.136% | rel 0.5% | yes |
-| frequency of mode 3 [Hz] | 1.38523 | 1.38391 | -0.00131926 | 0.095% | rel 0.5% | yes |
-| frequency of mode 4 [Hz] | 2.43402 | 2.43022 | -0.00379487 | 0.156% | rel 0.5% | yes |
-| frequency of mode 5 [Hz] | 3.00399 | 2.99976 | -0.00422920 | 0.141% | rel 0.5% | yes |
-| frequency of mode 6 [Hz] | 7.13620 | 7.13581 | -3.94562e-4 | 5.5e-5 | rel 0.5% | yes |
-| frequency of mode 7 [Hz] | 7.17342 | 7.17308 | -3.36427e-4 | 4.7e-5 | rel 0.5% | yes |
-| frequency of mode 8 [Hz] | 9.48888 | 9.49058 | 0.00169600 | 0.018% | rel 0.5% | yes |
+| frequency of mode 1 [Hz] | 0.858262 | 0.857561 | -7.01127e-4 | 0.082% | rel 0.5% | yes |
+| frequency of mode 2 [Hz] | 1.05598 | 1.05455 | -0.00143338 | 0.136% | rel 0.5% | yes |
+| frequency of mode 3 [Hz] | 1.38523 | 1.38392 | -0.00130755 | 0.094% | rel 0.5% | yes |
+| frequency of mode 4 [Hz] | 2.43402 | 2.43029 | -0.00372657 | 0.153% | rel 0.5% | yes |
+| frequency of mode 5 [Hz] | 3.00399 | 2.99986 | -0.00412915 | 0.137% | rel 0.5% | yes |
+| frequency of mode 6 [Hz] | 7.13620 | 7.13695 | 7.52413e-4 | 0.011% | rel 0.5% | yes |
+| frequency of mode 7 [Hz] | 7.17342 | 7.17424 | 8.19711e-4 | 0.011% | rel 0.5% | yes |
+| frequency of mode 8 [Hz] | 9.48888 | 9.49373 | 0.00484697 | 0.051% | rel 0.5% | yes |
 
 </details>
 
@@ -2478,7 +2537,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-reference"></a>
 
-#### 5.21 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.22 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -2585,7 +2644,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="occasional-displacements"></a>
 
-#### 5.22 Nodal displacements of the occasional cases (`occasional_displacements`)
+#### 5.23 Nodal displacements of the occasional cases (`occasional_displacements`)
 
 - **Source:** `crates/piping-stress/tests/occasional_displacements.rs`
 - **Referent:** Symmetry of the load: a 1 g lateral acceleration on a straight run between anchors is its weight turned by 90°, so the midspan sways by exactly its sag under weight.
@@ -2607,7 +2666,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.23 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.24 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2641,7 +2700,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-benchmarks"></a>
 
-#### 5.24 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.25 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2817,7 +2876,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 
 - ASCE 7 (the ASCE 7 text has not been checked): at grade, 7-22 divides by R_μ = 1.3; oblique wind uses sin θ. `direction_xy` of the ASCE 7 seismic case is now taken as a direction only and normalized, as the CIRSOC seismic case already did; before, `[1, 1]` raised F_p by 41 %.
 - API 610 (12th ed., checked against the text): the Table 5 limits depend on the pump axes of Figures 21–25 (X along the shaft, Z vertical) and Annex F.1.2(c) on the pump centre C of F.3 (shaft centreline in the vertical plane through the pedestals). `stressData.pumps` (`centerM`, `shaftAxis`) gives them. Without them the check infers both, with a warning: for an end-suction, top-discharge layout (one nozzle pipe horizontal, the other vertical) the shaft along the horizontal nozzle and C on its centreline below the vertical nozzle, which is Annex F Example 1A's geometry; otherwise the horizontal flange-to-flange direction and the flange midpoint, which for most layouts is not the pump's. Not implemented: Annex F.2 (vertical in-line pumps supported by the piping, 41 MPa principal stress in Schedule 40 nozzles), §6.5's doubled side-nozzle allowables for vertical in-line pumps not anchored to the foundation, and vendor allowables for non-steel casings or nozzles above DN 400 (reported as outside Table 5).
-- The modal analysis takes each straight pipe as one element between network nodes. The frequencies of modes that bend within a span come out high: the second bending frequency of a 12 m DN 150 cantilever drawn as one pipe is 8.65 Hz instead of 5.48, and one pipe between two anchors has no modes at all. The response spectrum and the surge load factors and time history use those modes. Split the long spans (a node every few metres) before a dynamic analysis.
+- The dynamic analyses divide the straight pipes until the highest mode they solve has two elements per half bending wave, which leaves its frequency at most 0.4 % high. Bends keep their eight chords and other members are not divided. Regression tests: `tests/modal_span_mesh.rs`, `tests/calculix_references.rs`.
 - `solveResponseSpectrum` returns displacements and base shear only. `solveResponseSpectrumOccasional` adds member end forces, support reactions and the B31.3 §302.3.6 check: each mode is solved statically under its inertia load Γ·S_a·M·φ (M the consistent mass of the modal solve) and every component is combined by CQC or SRSS, so the combined values are magnitudes without sign; combined reactions add the spectral magnitude in the sense of the sustained reaction. Still missing: a missing-mass (residual rigid) term, so the response of the modes not solved is dropped and the 90 % participation check of the modal summary must pass; one direction per run (the user combines directions); no SAM. The inertia load includes the consistent-mass coupling of restrained nodes, so the reaction matches M_eff·S_a. Regression test: `tests/response_spectrum.rs` (uniform cantilever, first-mode base shear and moment in closed form within 0.002 %).
 - The structural time history of `analyzeSurge` (`timeHistory`) keeps supports linear, adds no residual flexibility or missing mass for the truncated modes, and leaves out the hoop stress of the transient pressure. Its edge `passed` flags compare a modal estimate with the occasional allowable. Its network response has not been compared with an independent program. See `docs/surge-time-history.md`.
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional results carry them (`OccasionalStressResult::displacements`: sustained, occasional and combined; where the case was also solved with one-way supports free to lift, each point takes the solve with its largest combined translation, and a response spectrum gives magnitudes), and so do hydrotest results (`HydrotestResult::displacements`) and the pipeline-code occasional results, per condition (`PipelineOccasionalResult::condition_displacements`); the web viewer has a displacement table but no deformed-shape view.
@@ -2924,7 +2983,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout a1c3579a1ee84f75a700e33053679cd4e86f5e69
+git checkout 9306ef0e4cecf53d18c089e1ed3a1b330038620a
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
