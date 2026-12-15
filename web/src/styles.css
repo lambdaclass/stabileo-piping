@@ -1720,7 +1720,8 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid 
 .data-table.compliance td.ratio-cell { color: var(--text-muted); }
 .data-table.compliance td.ratio-cell.governs { color: var(--text); font-weight: 700; background: #fff8dc; }
 .data-table.compliance td.ratio-cell.over { color: var(--fail); }
-.data-table.compliance tr.row-fail td { background: #fdf1f1; }
+.data-table.compliance tr.row-fail td,
+#support-preview-table tr.row-fail td { background: #fdf1f1; }
 .data-table.compliance tr.row-fail td.ratio-cell.governs { background: #fbe3e3; }
 .data-table.compliance td.governing { white-space: nowrap; }
 .ratio-bar { display: inline-block; width: 64px; height: 7px; margin-right: 7px; vertical-align: middle; border-radius: 2px; background: #e8eef5; overflow: hidden; }
@@ -1936,7 +1937,8 @@ button.status-units strong { color: #ffffff; padding: 0 5px; border-radius: 2px;
   display: none;
 }
 
-#hydraulics-pumps-table .text-fail {
+#hydraulics-pumps-table .text-fail,
+#support-preview-table .text-fail {
   color: var(--fail);
   font-weight: 600;
 }
@@ -2037,3 +2039,4 @@ dialog.modal-card:not([open]) { display: none; }
 .kv-grid { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 6px 0 10px; }
 .kv-item { display: flex; gap: 6px; }
 .kv-item span { color: var(--muted, #5b6b76); }
+.preview-moves, .preview-failures { margin: 4px 0 10px; padding-left: 18px; }
