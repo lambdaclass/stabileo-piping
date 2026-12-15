@@ -1724,9 +1724,13 @@ class PipingWorkbenchApp {
   }
 
   private async runExactSupports(): Promise<void> {
+    // One run at a time: two would share the same preview dialog.
+    const button = byId<HTMLButtonElement>("btn-exact-supports");
+    if (button.disabled) return;
+    button.disabled = true;
     this.toast("ok", "Exact Supports", "Branch and bound on the sustained model…");
     try {
-      const network = this.bundle.network;
+      const network = structuredClone(this.bundle.network);
       // Solved again: an edit may still be waiting for its live solve.
       const current = (await engine.evaluate(network)).bundle;
       const passedBefore = current.evaluation.overallPass;
@@ -1735,7 +1739,9 @@ class PipingWorkbenchApp {
         this.toast("ok", "Exact Supports", "The current supports were kept.");
         return;
       }
-      if (this.bundle.network !== network) {
+      // By content: the pending live solve replaces the network object without changing the line.
+      const now = JSON.stringify(this.bundle.network);
+      if (now !== JSON.stringify(network) && now !== JSON.stringify(current.network)) {
         this.toast("warn", "Exact Supports", "The line changed while the layout was reviewed; run it again.");
         return;
       }
@@ -1764,6 +1770,8 @@ class PipingWorkbenchApp {
       } else {
         this.toast("fail", "Exact Supports", message);
       }
+    } finally {
+      button.disabled = false;
     }
   }
 
