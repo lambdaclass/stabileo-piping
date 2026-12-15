@@ -1,3 +1,5 @@
+import { pruneStressData } from "./stress-data";
+
 export type Vec3 = [number, number, number];
 
 export const STANDARD_DNS = [
@@ -1204,7 +1206,10 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   };
   const stressDataRaw = netRaw.stressData ?? netRaw.stress_data;
   if (stressDataRaw && typeof stressDataRaw === "object" && !Array.isArray(stressDataRaw)) {
-    network.stressData = stressDataRaw as StressModelData;
+    // Files saved before runs were pruned on deletion can carry data of runs and points that
+    // are gone, which the next run or point given the same id would take.
+    network.stressData = structuredClone(stressDataRaw) as StressModelData;
+    pruneStressData(network);
   }
 
   if (network.nodes.length === 0) {

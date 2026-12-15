@@ -15,8 +15,10 @@ async function openWithData(t) {
   const run = network.edges.filter(e => e.kind.kind === 'pipe' && e.kind.bend_radius_m)
     .sort((a, b) => length(b) - length(a))[0].id;
   const condition = network.conditions[0].id;
+  // The data of a run that is gone, as files saved by earlier builds can carry.
+  const gone = Math.max(...network.edges.map(e => e.id)) + 1;
   network.stressData = {
-    sections: { [run]: section },
+    sections: { [run]: section, [gone]: { ...section, wallM: 0.002 } },
     miterBends: { [run]: { joints: 3 } },
     cases: { [condition]: { edges: { [run]: values } } },
   };
@@ -25,7 +27,7 @@ async function openWithData(t) {
   });
   await page.waitForFunction(() => document.querySelector('#toast-host, .toast')?.textContent?.length);
   const before = (await save(page)).network;
-  assert.equal(before.stressData.sections[run].wallM, section.wallM);
+  assert.deepEqual(Object.keys(before.stressData.sections), [String(run)]);
   const next = Math.max(...before.edges.map(e => e.id)) + 1;
   const select = async id => {
     await page.click('#tab-button-line');

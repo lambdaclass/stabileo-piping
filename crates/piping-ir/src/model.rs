@@ -694,6 +694,14 @@ impl StressModelData {
     /// piece. Without this a new piece falls back to the catalogue wall and no allowance.
     pub fn split_edge(&mut self, edge: EdgeId, pieces: &[(EdgeId, f64)]) {
         let Some(&(last, _)) = pieces.last() else { return };
+        // A new id may still have data left by an edge that is gone.
+        for &(id, _) in pieces.iter().filter(|&&(id, _)| id != edge) {
+            self.sections.remove(&id);
+            self.miter_bends.remove(&id);
+            for case in self.cases.values_mut() {
+                case.edges.remove(&id);
+            }
+        }
         if let Some(section) = self.sections.remove(&edge) {
             for &(id, share) in pieces {
                 let mut own = section;
