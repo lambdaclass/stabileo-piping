@@ -1780,9 +1780,8 @@ pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -
             let h = 19.0;
             let [fx, fy] = place_label(&mut taken, anchor, w, h);
             ratios_svg.push(format!(
-                r##"<g class="iso-ratio" {attr} data-ratio="{r3}"><path d="M{ax} {ay}L{cx} {cy}" stroke="#666666" stroke-width="0.8"/><rect x="{fx}" y="{fy}" width="{w}" height="{h}" rx="3" fill="#ffffff" stroke="{col}" stroke-width="2.2"/><text x="{tx}" y="{ty}" font-size="11.5" font-weight="bold" fill="{ink}">{txt}</text></g>"##,
+                r##"<g class="iso-ratio" {attr} data-ratio="{r:.3}"><path d="M{ax} {ay}L{cx} {cy}" stroke="#666666" stroke-width="0.8"/><rect x="{fx}" y="{fy}" width="{w}" height="{h}" rx="3" fill="#ffffff" stroke="{col}" stroke-width="2.2"/><text x="{tx}" y="{ty}" font-size="11.5" font-weight="bold" fill="{ink}">{txt}</text></g>"##,
                 attr = attr,
-                r3 = format!("{:.3}", r),
                 ax = fmt(anchor[0]),
                 ay = fmt(anchor[1]),
                 cx = fmt(fx + w * 0.5),

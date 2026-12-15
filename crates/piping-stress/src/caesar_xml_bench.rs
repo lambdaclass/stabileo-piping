@@ -1057,8 +1057,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     net.conditions = plan.conditions.clone();
     net.stress_data.cases = plan.cases.clone();
     notes.extend(plan.notes.iter().cloned());
-    let mut opts = StressOptions::default();
-    opts.corrosion_allowance_m = corrosion_mm;
+    let mut opts = StressOptions { corrosion_allowance_m: corrosion_mm, ..Default::default() };
     // CAESAR II's choices where the Code leaves one, read back from its output:
     // * S_A by eq. (1a): BM1 and BM3, the only models with EXP cases, print f(1.25 Sc + 0.25 Sh).
     // * Under B31.3-2022 its bends take k = 1.3/h (B31J Table 1-1 Note (3); the k backed out

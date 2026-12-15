@@ -18,3 +18,6 @@ piping-stress.workspace = true
 piping-optimize.workspace = true
 piping-interop = { workspace = true }
 dedaliano-engine = { workspace = true }
+
+[lints]
+workspace = true

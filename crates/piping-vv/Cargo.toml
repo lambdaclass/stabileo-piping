@@ -8,3 +8,6 @@ description = "Verification & validation records of the benchmark tests and the 
 [dependencies]
 serde.workspace = true
 serde_json.workspace = true
+
+[lints]
+workspace = true

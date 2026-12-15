@@ -18,3 +18,6 @@ piping-api = { path = "../piping-api" }
 serde = { workspace = true }
 serde_json = { workspace = true }
 wasm-bindgen = "0.2"
+
+[lints]
+workspace = true

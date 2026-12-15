@@ -68,7 +68,9 @@ pub enum HydraulicNodeKind {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[derive(Default)]
 pub enum SupportKind {
+    #[default]
     Free,
     Anchor,
     Rest {
@@ -110,11 +112,6 @@ pub enum SupportKind {
     },
 }
 
-impl Default for SupportKind {
-    fn default() -> Self {
-        Self::Free
-    }
-}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]

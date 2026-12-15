@@ -721,7 +721,7 @@ fn merge_axis_coords(pinned_raw: &[f64], candidates_raw: &[f64]) -> Vec<f64> {
     for v in pinned {
         if pinned_dedup
             .last()
-            .map_or(true, |&prev: &f64| (v - prev).abs() > 1e-9)
+            .is_none_or(|&prev: &f64| (v - prev).abs() > 1e-9)
         {
             pinned_dedup.push(v);
         }
@@ -733,7 +733,7 @@ fn merge_axis_coords(pinned_raw: &[f64], candidates_raw: &[f64]) -> Vec<f64> {
     for v in cand {
         if cand_dedup
             .last()
-            .map_or(true, |&prev: &f64| (v - prev).abs() > COORD_DEDUP_TOL_M)
+            .is_none_or(|&prev: &f64| (v - prev).abs() > COORD_DEDUP_TOL_M)
         {
             cand_dedup.push(v);
         }
@@ -838,7 +838,7 @@ fn run_astar(
                 }
             }
 
-            let is_turn = curr_dir.map_or(false, |d| d != next_dir);
+            let is_turn = curr_dir.is_some_and(|d| d != next_dir);
             if is_turn && enforce_min_interior_leg && !curr.state.can_turn {
                 continue;
             }
@@ -924,7 +924,7 @@ fn run_astar(
 
             if best_g
                 .get(&next_key)
-                .map_or(true, |&prev_g| new_g < prev_g - 1e-12)
+                .is_none_or(|&prev_g| new_g < prev_g - 1e-12)
             {
                 best_g.insert(next_key, new_g);
                 came_from.insert(next_key, curr.state);
