@@ -906,7 +906,8 @@ fn surge_with_stress(
     if transient.is_some() && dlf == 0.0 && !compute_dlf {
         return Ok(data);
     }
-    if !(dlf.is_finite() && dlf > 0.0) {
+    // With computed factors the fixed one is not used.
+    if !compute_dlf && !(dlf.is_finite() && dlf > 0.0) {
         return Err(format!("dynamicLoadFactor must be positive and finite, got {dlf}"));
     }
     let cond = select_condition(network, check.condition_index)?;

@@ -39,7 +39,7 @@ The method of characteristics gives, for each leg, the thrusts −A·Δp at its 
 
 The modal equations start from rest and are integrated with the implicit midpoint rule. The damper force is solved together with the midpoint velocity; an error is returned if that iteration does not converge. At an elbow, the corner is represented by the middle of the arc.
 
-Member forces are recovered from Kφ = ω²Mφ on the free degrees of freedom. Reactions add the projected excitation on the restrained degrees of freedom and subtract the load applied directly to them.
+Member forces are recovered from Kφ = ω²Mφ on the free degrees of freedom. Reactions add the projected excitation on the restrained degrees of freedom and subtract the load applied directly to them. Like the stresses, they come from the elastic member forces: the modal damping force is not added.
 
 ## Limits
 
