@@ -60,10 +60,10 @@ which is what makes it possible to pass pipe support loads to a Stabileo structu
 
 ## Checked, in numbers
 
-- **517** tests pass. **10** more are kept but ignored: 6 are known disagreements with a published
-  reference (ASME B31.3 Appendix S, CAESAR II Tutorial A, one NRC problem), with the reason
-  written in each test and their numbers printed in the V&V manual; 4 need local files.
-- **993** benchmark comparisons in [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md), from 14 suites:
+- **613** tests pass. **7** more are kept but ignored: 3 are known disagreements with a published
+  reference (two of CAESAR II Tutorial A, one NRC problem), with the reason written in each test
+  and their numbers printed in the V&V manual; 4 need local files.
+- **1247** benchmark comparisons in [`docs/VV_MANUAL.md`](docs/VV_MANUAL.md), from 23 suites:
   closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, the NRC piping benchmark
   problems, EPANET 2.2 and others. Each one lists its reference, computed value, error and
   tolerance. The manual is generated from the tests and is not a certification.
@@ -77,8 +77,9 @@ Requirements: Rust (stable) and Node.js. For the browser build, also the
 `wasm32-unknown-unknown` target and `wasm-bindgen-cli`.
 
 ```bash
-# Run the test suite
+# Run the test suite and the lints (CI runs both, and the web tests, on every pull request)
 cargo test --workspace --release
+cargo clippy --workspace --release --all-targets -- -D warnings
 
 # Solve a built-in example and write the calculation report as HTML
 cargo run -p piping-api --bin piping-cli -- --example pump-to-vessel --report-html > report.html
