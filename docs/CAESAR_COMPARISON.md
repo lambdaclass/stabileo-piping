@@ -28,12 +28,20 @@ The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtain
 |---|---:|---|---|---|
 | A | 15 | L3 · 0.925 mm | L5 expansion · 1.747 MPa | Treating a candidate as a reducer increases the difference. |
 | B | 57 | L3 · 0.420 mm | L4 sustained · 2.896 MPa | Expansion stress missing from the comparison. |
-| C | 48 | L3 · 1.649 mm | L8 expansion · 0.943 MPa | The harness retried without B31J tee fittings after a conditioning failure. |
+| C | 48 | L3 · 19.800 mm | L8 expansion · 75.576 MPa | Both B31J fittings active. The XML leaves their branch types unspecified. |
 | D | 185 | L2 · 2.381 mm | L21 expansion · 100.785 MPa | The XML omits reducer definitions. Investigate run 20280–20290. |
 | E | 378 | L2 · 2,228.414 mm | L10 expansion · 6,533.988 MPa | Exclude this comparison from acceptance. The imposed lift causes large rotations at bilinear restraints modeled only with initial stiffness. |
 | F | 265 | L2 · 10.804 mm | L9 expansion · 33.487 MPa | Compare restraint behavior and friction separately. |
 
 The harness also skips unsupported terms such as WW+HP, omits unmatched points and uses some reference results to infer modeling choices. See [known limitations](KNOWN_ISSUES.md) for input assumptions. Original XML files remain local.
+
+### Model C and tee sensitivity
+
+The earlier result (1.649 mm on L3 and 0.943 MPa on L8) came from an automatic retry with the tee fittings disabled. That option changed the model. The harness now propagates solver errors. The six paired imports converged with their fitting settings intact.
+
+The structural compiler now uses 2.5 × 10¹¹ kN/m for the translational penalty of a B31J tee connector. The other node links, snubbers, rotational properties and numerical rejection thresholds are unchanged. This applies to every model using these tee connectors. A component test applies 1000 kN on each global axis and checks 4 nm of connector slip. In a separate two-condition input-only solve of C, doubling the penalty changed individual operating translation components by at most 0.00155 mm and operating reaction components by less than 0.000024 kN and 0.000064 kN·m. This checks sensitivity to the penalty only.
+
+The largest paired differences with the default branch assumptions occur at node 80 for L3 translation and run 35–85 for L8 expansion stress. Explicitly assigning both junctions (35 and 40) as welding tees gives differences of 3.730 mm and 13.029 MPa. Assigning both as welded-on fittings gives 7.485 mm and 75.238 MPa. These alternatives are sensitivity studies. Obtain the actual connection types, code edition, geometry and source SIF settings before adopting either. The default remains unchanged for unspecified branch types.
 
 ### Reducer sensitivity
 
@@ -55,18 +63,26 @@ The selective run moves both maxima to 22100–22110. The ranking changes with t
 
 Use **Open** on a CAESAR II XML input. Each candidate starts unchecked. Review source node pairs, end diameters, projected length and offset type. Cancel or press Escape to keep the previous project. The workbench records the selected and retained pairs in import warnings. Reopen the original XML to make a different selection. For the command API, use `"reducerElements":[[20280,20290]]` with `importCaesarXml`. Reversed, duplicate or unmatched pairs are rejected. Keep `inferB169Reducers` off for selective imports.
 
-The following browser runs used the imported input alone. The separate XML comparison harness above also reads reference outputs, reconstructs load cases and can retry a model with different fitting settings.
+The following browser runs used the imported input alone. The separate XML comparison harness above also reads reference outputs, reconstructs load cases and takes explicit overrides for sensitivity runs.
 
 | Model | Elements in view | Browser outcome |
 |---|---:|---|
 | A | 15 | Coupled results with issues. Kept the proposed reducer as pipe. |
 | B | 57 | Coupled results with issues. |
-| C | 48 | Geometry only. The matrix conditioning check failed at nodes 383–386. The browser retains the original tee model. |
+| C | 48 | Coupled solve completed with both tees active. Stress and wall checks fail. |
 | D | 186 | Coupled results with issues. The selected reducer adds one midpoint and one analysis edge to the 185-edge model. |
-| E | 378 | Geometry only. A hydraulic component containing node 10 has no fixed head. |
-| F | 265 | Geometry only. A hydraulic component containing node 50 has no fixed head. |
+| E | 378 | Stress-only review available. The hydraulic circuit containing node 10 lacks a fixed head. |
+| F | 265 | Stress-only review available. The hydraulic circuit containing node 50 lacks a fixed head. |
 
 **Geometry only** is available after network validation succeeds and the coupled solve fails. The project remains navigable. Open Issues for the solver error, circuits missing a pressure reference and original import warnings. A structural connection does not supply hydraulic head. Save writes the inputs and import notes without an evaluation or report. Reopening attempts the solve again. Invalid topology or dimensions that fail validation still block import.
+
+### Structural review for E and F
+
+For a validated CII import with a failed coupled solve and a missing hydraulic reference, open **Issues → Run stress only**. A cancellable worker runs `solveStress` using the temperatures and pressures supplied by the model. Select a peak or restraint row to locate its node or run. The envelope includes ranges between conditions. The individual condition peaks may therefore be lower. The review leaves hydraulic outputs and coupled exports disabled. Editing the model, solving again or reopening the project discards the review.
+
+Reimport the original XML or CII to populate `stressData.bilinearStops` in projects saved before this update. A historical warning string alone cannot restore the source fields. Each new entry retains the global DOF, Fy and second stiffness. Translation uses kN and kN/m. Rotation uses kN·m and kN·m/rad. The solver still uses the initial restraint throughout. `bilinearScreens` retains the absolute installed sustained and operating nodal reactions before the reporting modulus and cold-spring adjustments. Each condition and optional frictionless repeat has its own rows. A missing threshold or reaction yields a null comparison. The reaction is a nodal resultant and can include other restraints at the node. The screen does not model redistribution, unloading or large rotations.
+
+With the original XML inputs and default import choices, E reached or exceeded the input threshold in 8 of 30 stop/condition checks and F in 6 of 15. All rows had both reactions and a positive threshold. These counts refer to individual axes and conditions, not distinct physical joints. The first operating condition of E produced a rotation vector of approximately 91 degrees in the small-displacement model. Treat the resulting loads as diagnostic only. A small cantilever test checks that a 2 kN·m end torque reaches a 1.5 kN·m threshold even when the scaled reported reaction falls below it. The stress verdict, engineering audit and coupled feasibility check block sign-off while these initial-slope approximations remain. Verification requires independent force–rotation curves, unloading cases and a large-rotation reference solution with the same imposed movements.
 
 **Display** can hide collision rings for inspection. The issues stay in the model. The optional minimum stroke of 2.4 pixels in solid orthographic views switches off during measurement, sectioning and fading. It affects neither pipe diameters nor model coordinates. Split CII reducers with compatible straight adjacent axes use a tapered display shell. Each half retains its analysis edge and uses the larger end radius for conservative path screening. The drawing supplies no manufacturer geometry or cone-angle verification.
 
@@ -79,14 +95,15 @@ cargo test --release --locked -p piping-stress --test caesar_tutorial_a
 cargo test --release --locked -p piping-stress --test caesar_tutorial_a -- --include-ignored --nocapture --test-threads=1
 ```
 
-For the local XML study, point CAESAR_XML_DIR at the root containing the matching exports. For the sensitivity run, point it at the subset containing models A–D.
+For the local XML study, point CAESAR_XML_DIR at the root containing the matching exports. For the reducer sensitivity run, point it at the subset containing models A–D.
 
 ```sh
 export CAESAR_XML_DIR=/path/to/paired-exports
 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+CAESAR_XML_MATCH=BM3 CAESAR_XML_BRANCHES='{"35":"weldingTee","40":"weldingTee"}' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_INFER_REDUCERS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_MATCH='<model D file name>' CAESAR_XML_REDUCER_ELEMENTS='[[20280,20290]]' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 (cd web && node --test tests/caesar-review.test.mjs)
 ```
 
-The next comparison should isolate one eccentric reducer and one bilinear swivel in small, independently specified models. Compare displacements and end forces before stress factors. Keep a separate list of omitted terms, unmatched nodes and fallback solutions.
+Next, compare one eccentric reducer and one bilinear swivel against independent reference solutions, including the post-yield branch of the swivel. Compare displacements and end forces before stress factors. Keep a separate list of omitted terms, unmatched nodes and fallback solutions.
