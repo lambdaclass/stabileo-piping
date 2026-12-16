@@ -65,3 +65,28 @@ test('section planes contain rotated corners and reject points beyond either end
   assert.ok(!volume.contains(new Vector3(9.1,0,2)));
   assert.ok(!volume.contains(new Vector3(8,-3.1,2)));
 });
+
+test('visibility and orbit preserve inputs and a selection window groups pipes', async t=>{
+  const page=await open(t);
+  const before=await save(page);
+  await page.selectOption('#quick-select','edge:4');
+  await page.click('#view-tools summary');
+  await page.click('#view-pivot');
+  await page.click('[data-vis=fade]');
+  assert.match(await page.innerText('#view-message'),/1 faded/);
+  await page.click('[data-vis=only]');
+  assert.match(await page.innerText('#view-message'),/16 hidden/);
+  await page.click('[data-vis=all]');
+  await page.click('#view-tools-close');
+  await page.click('[data-preset=plant]');
+  await page.waitForTimeout(500);
+  const {x,y,width,height}=await page.locator('#viewport-stage').boundingBox();
+  await page.keyboard.down('Shift');
+  await page.mouse.move(x+5,y+5);
+  await page.mouse.down();
+  await page.mouse.move(x+width-10,y+height-10,{steps:4});
+  await page.mouse.up();
+  await page.keyboard.up('Shift');
+  assert.ok(await page.isVisible('#run-selection'));
+  assert.deepEqual((await save(page)).network,before.network);
+});

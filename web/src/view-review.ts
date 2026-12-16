@@ -53,6 +53,15 @@ export class ViewReview {
       viewer.setViewPreset("pipes");
       status("Cut cleared.");
     };
+    for (const mode of ["hide","only","fade","all"] as const) {
+      document.querySelector<HTMLButtonElement>(`[data-vis="${mode}"]`)!.onclick = () => {
+        if (!viewer.visibility(mode)) return status("Select a run or equipment first.");
+        sync();
+        const state = viewer.captureView();
+        status(`${state.hidden.length} hidden · ${state.faded.length} faded`);
+      };
+    }
+    el("view-pivot").onclick = () => status(viewer.pivotSelection() ? "Orbit centred on selection." : "Select an object first.");
     el("view-back").onclick = () => {
       status(viewer.previousCamera() ? "Previous camera." : "No earlier camera.");
       sync();

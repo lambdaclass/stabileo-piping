@@ -447,3 +447,4 @@
 #cut-fields span {text-align:center;}
 #cut-fields[hidden] + div {display:none;}
 #view-message {font-size:11px; color:#415d70;}
+.pick-window { pointer-events:none; position:absolute; border:1px solid #28e6ef; background:#18d1de24; z-index:5; }

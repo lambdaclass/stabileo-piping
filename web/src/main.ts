@@ -468,6 +468,12 @@ class PipingWorkbenchApp {
     const tooltipEl = byId<HTMLElement>("hover-tooltip");
 
     this.viewer = new PipingViewer3D(stageEl, gizmoCanvas, tooltipEl, {
+      onWindow: ids => {
+        if (this.solveState !== "solved") return;
+        if (ids.length && byId("app").dataset.stage !== "model") this.goToWorkspace("model");
+        if (ids.length && this.selection) this.handleSelect(null, false, true);
+        this.runs.select(ids);
+      },
       onSelect: (target, extend) => {
         if (target?.kind === "edge" && (extend || this.groupPicking)) this.pickRun(target.id);
         else this.handleSelect(target, true);

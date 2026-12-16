@@ -58,6 +58,8 @@ export interface DrawingView {
   box?: CutBox;
   isolated: string[];
   reference: string;
+  hidden: number[];
+  faded: number[];
 }
 
 export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property";
@@ -239,6 +241,7 @@ function niceFloor(v: number): number {
 }
 
 export interface Viewer3DCallbacks {
+  onWindow: (ids: number[]) => void;
   onSelect: (target: SelectionTarget, extend?: boolean) => void;
 }
 
@@ -823,7 +826,14 @@ export class PipingViewer3D {
     this.onPointerMoveBound = (ev) => this.handlePointerMove(ev);
     this.onPointerUpBound = (ev) => this.handlePointerUp(ev);
     this.onPointerLeaveBound = () => this.handlePointerLeave();
-    this.onContextMenuBound = (ev) => ev.preventDefault();
+    this.bindWindowSelection(canvas);
+    this.onContextMenuBound = ev => {
+      ev.preventDefault();
+      if (Math.hypot(ev.clientX-this.pointerDownPos.x, ev.clientY-this.pointerDownPos.y)>5) return;
+      const hit = this.raycastPointer(ev);
+      if (hit) this.callbacks.onSelect(hit);
+      (document.getElementById("view-tools") as HTMLDetailsElement).open = true;
+    };
     this.onControlsStartBound = () => {
       this.rememberPose();
       this.cameraAnim = null;
@@ -1127,6 +1137,109 @@ export class PipingViewer3D {
     }
   }
 
+  private hiddenEdges = new Set<number>();
+  private fadedEdges = new Set<number>();
+  private hiddenNodes = new Set<number>();
+
+  private refreshVisibility(): void {
+    const visibleNodes = new Set<number>();
+    this.hiddenNodes.clear();
+    for (const e of this.bundle?.network.edges ?? []) {
+      const ids = this.hiddenEdges.has(e.id) ? this.hiddenNodes : visibleNodes;
+      ids.add(e.from).add(e.to);
+    }
+    for (const id of visibleNodes) this.hiddenNodes.delete(id);
+    this.rebuildScene();
+    this.applySelectionHighlight();
+    this.labelsDirty = true;
+  }
+
+  private hiddenKey(key: string | null): boolean {
+    if (key?.startsWith("edge:")) return this.hiddenEdges.has(Number(key.slice(5)));
+    return !!key?.startsWith("node:") && this.hiddenNodes.has(Number(key.slice(5)));
+  }
+
+  public visibility(mode: "hide" | "only" | "fade" | "all"): boolean {
+    const ids = this.groupedRuns.size ? [...this.groupedRuns].map(k => Number(k.slice(5)))
+      : this.selection?.kind === "edge" ? [this.selection.id] : [];
+    if (mode !== "all" && !ids.length) return false;
+    if (mode === "all" || mode === "only") {
+      this.hiddenEdges.clear();
+      this.fadedEdges.clear();
+      this.isolated = null;
+      if (mode === "only") {
+        const keep = new Set(ids);
+        for (const e of this.bundle?.network.edges ?? []) if (!keep.has(e.id)) this.hiddenEdges.add(e.id);
+      }
+    } else for (const id of ids) {
+      if (mode === "hide") this.hiddenEdges.add(id);
+      else if (!this.fadedEdges.delete(id)) this.fadedEdges.add(id);
+    }
+    this.refreshVisibility();
+    if (mode === "only") this.frameElements(new Set(ids.map(id => "edge:" + id)));
+    return true;
+  }
+
+  public pivotSelection(): boolean {
+    const box = this.selectionBox(0);
+    if (!box) return false;
+    this.rememberPose();
+    this.cameraAnim = null;
+    this.framingPreset = null;
+    const offset = new THREE.Vector3(...box.center).sub(this.controls.target);
+    this.camera.position.add(offset);
+    this.controls.target.add(offset);
+    this.controls.update();
+    this.labelsDirty = true;
+    return true;
+  }
+
+  private bindWindowSelection(canvas: HTMLCanvasElement): void {
+    const selector = document.createElement("div");
+    selector.className = "pick-window";
+    let start: {x: number; y: number; id: number} | null = null;
+    canvas.addEventListener("pointerdown", e => {
+      if (e.button !== 0 || !e.shiftKey || this.measure.active || start) return;
+      e.stopImmediatePropagation();
+      canvas.setPointerCapture(e.pointerId);
+      start = {x:e.clientX, y:e.clientY, id:e.pointerId};
+      canvas.parentElement!.append(selector);
+      this.hideTooltip();
+    }, true);
+    canvas.addEventListener("pointermove", e => {
+      if (!start || start.id !== e.pointerId) return;
+      e.stopImmediatePropagation();
+      const rect = canvas.getBoundingClientRect();
+      Object.assign(selector.style, {
+        left: Math.min(start.x,e.clientX)-rect.left+"px", top: Math.min(start.y,e.clientY)-rect.top+"px",
+        width: Math.abs(start.x-e.clientX)+"px", height: Math.abs(start.y-e.clientY)+"px",
+      });
+    }, true);
+    const finish = (e: PointerEvent) => {
+      if (!start || start.id !== e.pointerId) return;
+      e.stopImmediatePropagation();
+      const {x,y} = start;
+      start = null;
+      selector.remove();
+      if (e.type !== "pointerup") return;
+      const rect = canvas.getBoundingClientRect();
+      const ids: number[] = [];
+      for (const g of this.edgeGeoms.values()) {
+        if (g.edge.kind.kind !== "pipe" || this.hiddenEdges.has(g.edge.id)) continue;
+        const inside = [g.a,g.b].every(p => {
+          if (this.section && !this.section.contains(p)) return false;
+          const q = p.clone().project(this.camera);
+          const u = rect.left + (q.x+1)*rect.width/2, v = rect.top + (1-q.y)*rect.height/2;
+          return Math.abs(q.z)<=1 && u>=Math.min(x,e.clientX) && u<=Math.max(x,e.clientX)
+            && v>=Math.min(y,e.clientY) && v<=Math.max(y,e.clientY);
+        });
+        if (inside) ids.push(g.edge.id);
+      }
+      this.callbacks.onWindow(ids);
+    };
+    for (const name of ["pointerup","pointercancel","lostpointercapture"] as const) canvas.addEventListener(name, finish, true);
+  }
+
   private section?: SectionVolume;
   private readonly cameraHistory: CameraPose[] = [];
 
@@ -1169,6 +1282,7 @@ export class PipingViewer3D {
     return {
       pose: this.capturePose(), display: this.getDisplayOptions(),
       box: this.section?.box, isolated: [...(this.isolated ?? [])],
+      hidden: [...this.hiddenEdges], faded: [...this.fadedEdges],
       reference: this.structure?.visible ? document.getElementById("structure-caption")?.textContent ?? "" : "",
     };
   }
@@ -1179,7 +1293,10 @@ export class PipingViewer3D {
       || !Number.isFinite(view.pose.zoom) || view.pose.zoom <= 0 || !Array.isArray(view.isolated)) throw new Error("Invalid camera");
     this.rememberPose();
     this.isolated = view.isolated.length ? new Set(view.isolated) : null;
+    this.hiddenEdges = new Set(view.hidden ?? []);
+    this.fadedEdges = new Set(view.faded ?? []);
     this.setDisplayOptions(view.display);
+    this.refreshVisibility();
     this.setCut(volume?.box);
     this.restorePose(view.pose);
     this.recolorAll();
@@ -1219,6 +1336,9 @@ export class PipingViewer3D {
   public resetReview(): void {
     this.setCut();
     this.cameraHistory.length = 0;
+    this.hiddenEdges.clear();
+    this.fadedEdges.clear();
+    this.hiddenNodes.clear();
   }
 
   public setViewPreset(preset: CameraPreset): void {
@@ -1932,6 +2052,8 @@ export class PipingViewer3D {
 
     // Batches: one draw call per finish.
     const batchMetal = new MeshBatch(this.matMetal);
+    const glass = () => new MeshBatch(new THREE.MeshStandardMaterial({vertexColors:true, transparent:true, opacity:0.22, depthWrite:false}));
+    const faded = this.fadedEdges.size ? [glass(),glass()] : [];
     const batchPaint = new MeshBatch(this.matPaint);
     const batchInsulation = new MeshBatch(this.matInsulation);
     const batchSupport = new MeshBatch(this.matSupport);
@@ -1952,6 +2074,7 @@ export class PipingViewer3D {
     const tmpBox = this.tmpBox;
     const sink: PartSink = {
       add: (finish, geo, frame, color, key) => {
+        if (this.hiddenKey(key)) { geo.dispose(); return; }
         if (key && finish !== "glyph" && finish !== "annotation") {
           geo.computeBoundingBox();
           if (geo.boundingBox) {
@@ -1962,7 +2085,9 @@ export class PipingViewer3D {
             else bounds.set(key, tmpBox.clone());
           }
         }
-        byFinish[finish].add(geo, frame, color, key);
+        if (key?.startsWith("edge:") && this.fadedEdges.has(Number(key.slice(5))) && finish !== "glyph") {
+          faded[finish === "insulation" ? 1 : 0].add(geo, frame, color, key);
+        } else byFinish[finish].add(geo, frame, color, key);
       },
     };
 
@@ -2305,6 +2430,7 @@ export class PipingViewer3D {
 
       this.pickPrims.push({ kind: "sphere", c: at.clone(), r: r * 1.45, target });
 
+      if (this.hiddenNodes.has(node.id)) continue;
       const components = formatLoadComponents(node.externalLoadKn);
       if (components.length && node.externalLoadKn) {
         const anchor = this.buildPointLoad(node.externalLoadKn, at, r, batchAnnotation);
@@ -2368,6 +2494,7 @@ export class PipingViewer3D {
 
     // 7. Flow arrows (velocity / head modes).
     for (const g of geoms.values()) {
+      if (this.hiddenEdges.has(g.edge.id)) continue;
       const hEdge = lookup.hydEdges.get(g.edge.id);
       const r = g.od / 2;
       if (!hEdge || Math.abs(hEdge.flowM3S) <= 1e-8 || g.len <= r * 2.2) continue;
@@ -2396,6 +2523,10 @@ export class PipingViewer3D {
         this.batches.push(batch);
       }
     };
+    for (const [i,batch] of faded.entries()) {
+      if (batch.isEmpty) batch.material.dispose();
+      else place(batch, i ? this.insulationGroup : this.solidGroup, false);
+    }
     place(batchMetal, this.solidGroup, true);
     place(batchPaint, this.solidGroup, true);
     place(batchInsulation, this.insulationGroup, false);
@@ -2415,6 +2546,7 @@ export class PipingViewer3D {
   /** Clearance hit: red rings around the element (a sleeve would hide the pipe). */
   private addCollisionMarker(batch: MeshBatch, g: EdgeGeom, ts: number, te: number): void {
     const r = g.od / 2 + g.insulation;
+    if (this.hiddenEdges.has(g.edge.id)) return;
     const len = g.len - ts - te;
     if (len <= 1e-4) return;
     const n = Math.max(2, Math.min(9, Math.round(len / Math.max(g.od * 4, 0.05))));
@@ -2434,6 +2566,7 @@ export class PipingViewer3D {
     const positions: number[] = [];
     const ranges: CenterlineRange[] = [];
     const push = (edgeId: number, pts: THREE.Vector3[]) => {
+      if (this.hiddenEdges.has(edgeId)) return;
       const start = positions.length / 3;
       for (let i = 0; i < pts.length - 1; i++) {
         positions.push(pts[i].x, pts[i].y, pts[i].z, pts[i + 1].x, pts[i + 1].y, pts[i + 1].z);
@@ -2473,6 +2606,7 @@ export class PipingViewer3D {
 
     const dots: number[] = [];
     for (const node of this.bundle.network.nodes) {
+      if (this.hiddenNodes.has(node.id)) continue;
       const at = elbows.get(node.id)?.midpoint ?? vec3ToThree(node.position);
       dots.push(at.x, at.y, at.z);
     }
@@ -2576,6 +2710,7 @@ export class PipingViewer3D {
       const a = this.lookup.nodes.get(edge.from);
       const b = this.lookup.nodes.get(edge.to);
       if (!a || !b) continue;
+      if (this.hiddenEdges.has(edge.id)) continue;
       const pa = endPoint(edge.from, vec3ToThree(b.position));
       const pb = endPoint(edge.to, vec3ToThree(a.position));
       if (!pa || !pb) continue;
@@ -2604,7 +2739,7 @@ export class PipingViewer3D {
       batch.add(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 24, tubeRadius(edge.kind.dn, this.edgeGeoms.get(edge.id)?.od), 10, false), null, color, null);
     }
     for (const [nodeId, b] of bends) {
-      if (!b.near || !b.mid || !b.far) continue;
+      if (this.hiddenNodes.has(nodeId) || !b.near || !b.mid || !b.far) continue;
       const near = deformed(b.near);
       const mid = deformed(b.mid);
       const far = deformed(b.far);
@@ -2961,7 +3096,7 @@ export class PipingViewer3D {
     const nodeAnchors: { x: number; y: number }[] = [];
     for (const entry of ordered) {
       const highlighted = interactionRank(entry) > 0;
-      const visible = (!this.section || this.section.contains(entry.anchor)) && this.categoryVisible(entry.category)
+      const visible = !this.hiddenKey(entry.key) && (!this.section || this.section.contains(entry.anchor)) && this.categoryVisible(entry.category)
         && (entry.category !== "support" || taggedNodes.has(entry.key))
         && !(entry.category === "node" && taggedNodes.has(entry.key))
         && (!this.isolated || this.isolated.has(entry.key));
@@ -3135,7 +3270,7 @@ export class PipingViewer3D {
   // Picking, Tooltip & Selection Card
   // ---------------------------------------------------------------------------
 
-  private raycastPointer(ev: PointerEvent): SelectionTarget {
+  private raycastPointer(ev: MouseEvent): SelectionTarget {
     if (this.pickPrims.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
@@ -3150,6 +3285,7 @@ export class PipingViewer3D {
     let bestObstacle: { t: number; target: Exclude<SelectionTarget, null> } | null = null;
     const solid = this.display.style !== "centerline";
     for (const prim of this.pickPrims) {
+      if (this.hiddenKey(targetKey(prim.target))) continue;
       if (!this.display.obstacles && prim.target.kind === "obstacle") continue;
       if (!this.display.supports && prim.target.kind === "node" && prim.kind === "obb") continue;
       let t = Infinity;

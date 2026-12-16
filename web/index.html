@@ -494,7 +494,9 @@
                 <div><label>Margin <input type="number" id="cut-margin" min="0" step="0.1" value="0.3"></label><button id="cut-selection">Box selection</button></div>
                 <section id="cut-fields" hidden><div>Axes<span>X</span><span>Y</span><span>Z</span></div></section>
                 <div><button id="cut-apply">Apply</button><button id="cut-fit">Fit box</button><button id="cut-clear">Clear cut</button></div>
-                <header>Camera<button id="view-back">Previous</button></header>
+                <header>Runs · Shift-drag to select</header>
+                <div><button data-vis="hide">Hide</button><button data-vis="only">Only</button><button data-vis="fade">Fade</button><button data-vis="all">Show all</button></div>
+                <header>Camera<button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
                 <div><input id="view-name" aria-label="View name" placeholder="Name this view" maxlength="64"><button id="view-save">Save view</button></div>
                 <div><select id="saved-views" aria-label="Saved views"></select><button id="view-open">Open</button><button id="view-delete">Delete</button></div>
                 <output id="view-message"></output>
@@ -519,6 +521,8 @@
                     <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
                     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
                     <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
+                    <tr><td><kbd>Shift</kbd> + drag</td><td>Select pipes with both ends in the window</td></tr>
+                    <tr><td>Right click</td><td>Pick and open Views</td></tr>
                     <tr><td><kbd>Z</kbd></td><td>Focus drawing · restore workspace</td></tr>
                     <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
                     <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
