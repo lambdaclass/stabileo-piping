@@ -71,6 +71,13 @@ import {
   type ViewerDisplayOptions,
 } from "./viewer3d.ts";
 
+function layerPreset(name: string): Partial<ViewerDisplayOptions> {
+  return {
+    nodeNumbers: name === "nodes", equipmentTags: name !== "clean", supportTags: name === "supports",
+    dimensions: false, lineLabels: false, elementNumbers: false, supports: true, stressTags: name !== "clean",
+  };
+}
+
 const DOCK_TABS = ["line", "supports", "cases", "results", "issues", "tool"] as const;
 type DockTab = typeof DOCK_TABS[number];
 type DockTool = "add-pipe" | "add-obstacle" | "route" | "checks" | "command";
@@ -431,6 +438,8 @@ class PipingWorkbenchApp {
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
   private showSupportLegend = false;
+  private supportDetail = false;
+  private supportFilter: SupportKind["kind"] | "all" = "all";
   private rankedRuns: [number, number][] = [];
   private stressFilter: "all" | "near" | "fail" | "sif" = "all";
   private stressSortByRatio = true;
@@ -550,6 +559,10 @@ class PipingWorkbenchApp {
 
   private setPanel(panel: "project" | "properties", open: boolean): void {
     if (open && window.innerWidth < 1000) this.setPanel(panel === "project" ? "properties" : "project", false);
+    if (panel === "properties" && !open && this.showSupportLegend && innerWidth >= 1140 && !document.fullscreenElement) {
+      this.showSupportLegend = false;
+      this.renderSupportLegend();
+    }
     byId(panel).hidden = !open;
     byId("toggle-" + panel).setAttribute("aria-expanded", String(open));
   }
@@ -660,7 +673,10 @@ class PipingWorkbenchApp {
       byId(panel).querySelector<HTMLButtonElement>("[data-close]")!.onclick = () => this.setPanel(panel, false);
       const narrow = matchMedia(panel === "project" ? "(max-width: 999px)" : "(max-width: 1139px)");
       this.setPanel(panel, !narrow.matches);
-      narrow.onchange = () => this.setPanel(panel, !narrow.matches);
+      narrow.onchange = () => {
+        this.setPanel(panel, !narrow.matches);
+        if (panel === "properties" && this.showSupportLegend) this.renderSupportLegend();
+      };
     }
     document.querySelectorAll<HTMLButtonElement>("[data-stress-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -727,6 +743,7 @@ class PipingWorkbenchApp {
     document.addEventListener("fullscreenchange", () => {
       const full = document.fullscreenElement === pane;
       maximize.setAttribute("aria-pressed", String(full));
+      this.renderSupportLegend();
       maximize.title = full ? "Exit full screen (Esc)" : "Full screen drawing";
     });
     byId("btn-projection").addEventListener("click", () => {
@@ -757,11 +774,21 @@ class PipingWorkbenchApp {
         this.syncDisplayControls();
       });
     });
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layers]")) {
+      button.onclick = () => {
+        this.viewer.setDisplayOptions(layerPreset(button.dataset.layers!));
+        this.syncDisplayControls();
+      };
+    }
     document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
       input.addEventListener("change", () => {
         const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
         if (!key || key === "style") return;
         this.viewer.setDisplayOptions({ [key]: input.checked });
+        if (key === "supports" && !input.checked && this.showSupportLegend) {
+          this.showSupportLegend = false;
+          this.renderSupportLegend();
+        }
         if (key === "nodeNumbers") this.showLabels = input.checked;
         this.syncDisplayControls();
       });
@@ -2798,6 +2825,7 @@ class PipingWorkbenchApp {
     this.renderIssues(issues);
     if (!hasResults) this.refreshProject();
     this.setMode(this.mode, false);
+    if (this.showSupportLegend) this.renderSupportLegend();
     this.renderReviewContext();
   }
 
@@ -3115,6 +3143,14 @@ class PipingWorkbenchApp {
     });
     byId<HTMLButtonElement>("btn-support-legend").addEventListener("click", () => {
       this.showSupportLegend = !this.showSupportLegend;
+      if (this.showSupportLegend) {
+        this.supportFilter = "all";
+        this.supportDetail = false;
+        if (!document.fullscreenElement && innerWidth >= 1140) this.setPanel("properties", true);
+        byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
+        this.viewer.setDisplayOptions({ supports: true });
+        this.syncDisplayControls();
+      }
       this.renderSupportLegend();
     });
     byId<HTMLButtonElement>("btn-units").addEventListener("click", () => {
@@ -3125,6 +3161,7 @@ class PipingWorkbenchApp {
         // Display preference only.
       }
       this.renderUnitsStatus();
+      this.renderSupportLegend();
       this.applyViewerUnits();
       this.renderPumps();
       if (["solved", "preview"].includes(this.solveState)) this.renderStressTables();
@@ -3199,19 +3236,99 @@ class PipingWorkbenchApp {
     byId("units-detail").textContent = ` · ${this.units.describe()}`;
   }
 
+  private focusSupport(id: number): void {
+    this.setLayout("drawing");
+    this.viewer.resize();
+    if (this.supportDetail) this.viewer.focusSupportDetail(id);
+    else this.viewer.focusNode(id);
+  }
+
   private renderSupportLegend(): void {
     const el = byId<HTMLElement>("support-legend");
     const button = byId<HTMLButtonElement>("btn-support-legend");
     button.classList.toggle("active", this.showSupportLegend);
     button.setAttribute("aria-pressed", String(this.showSupportLegend));
     el.hidden = !this.showSupportLegend;
-    if (el.hidden) return;
-    const present = new Set(this.bundle.network.nodes.map((n) => n.support.kind));
-    el.innerHTML = `<span class="legend-title">Supports</span>${SUPPORT_SYMBOLS.map((s) => `
-      <span class="support-legend-item"${present.has(s.kind) ? "" : ' style="opacity:.45"'}>${supportGlyph(s.kind, s.color)}
-        <span><strong>${escapeHtml(s.label)}</strong> · ${escapeHtml(s.detail)}</span></span>`).join("")}
-      ${this.viewer.hasDeformedShape ? `<span class="support-legend-item"><span class="legend-deformed"></span><span>Deformed (×${this.deformScale})</span></span>
-      <span class="support-legend-item"><span class="legend-ghost"></span><span>Undeformed</span></span>` : ""}`;
+    if (el.hidden) {
+      this.viewer.setSupportTagFilter("all");
+      return;
+    }
+    const floating = !!document.fullscreenElement || innerWidth < 1140;
+    const host = document.querySelector(floating ? ".model-frame" : "#properties .property-scroll")!;
+    if (el.parentElement !== host) host.prepend(el);
+    const nodes = this.bundle.network.nodes.filter(n => n.support.kind !== "free");
+    const selected = this.selection;
+    const node = nodes.find(n => selected?.kind === "node" && n.id === selected.id);
+    if (this.supportFilter !== "all" && (!nodes.some(n => n.support.kind === this.supportFilter)
+      || (node && node.support.kind !== this.supportFilter))) this.supportFilter = "all";
+    this.viewer.setSupportTagFilter(this.supportFilter);
+    const group = nodes.filter(n => this.supportFilter === "all" || n.support.kind === this.supportFilter);
+    const index = node ? group.indexOf(node) : -1;
+    const symbol = SUPPORT_SYMBOLS.find(s => s.kind === node?.support.kind);
+    const lc = ["solved", "preview"].includes(this.solveState) ? this.selectedCase() : undefined;
+    const reaction = lc?.reactions?.find(r => r.nodeId === node?.id);
+    const available = node && lc && !reaction ? this.caseSet.cases.filter(c => c.reactions?.some(r => r.nodeId === node.id)) : [];
+    const display = this.viewer.getDisplayOptions();
+    const u = this.units;
+    const components = (values: number[], quantity: "force" | "moment") =>
+      `<tr><th>${u.label(quantity)}</th>${values.map(v => `<td>${u.fmt(quantity, v)}</td>`).join("")}</tr>`;
+    const filters = SUPPORT_SYMBOLS.map(s => {
+      const count = nodes.filter(n => n.support.kind === s.kind).length;
+      return `<button data-kind="${s.kind}" title="${escapeHtml(s.detail)}" aria-pressed="${this.supportFilter === s.kind}" ${count ? "" : "disabled"}>
+        ${supportGlyph(s.kind, s.color)}${escapeHtml(s.label)}<b>${count}</b></button>`;
+    });
+    el.innerHTML = `<header>Supports · ${nodes.length}
+      <button data-tags aria-pressed="${display.supports && display.supportTags}">Tags</button>
+      <button aria-label="Close support review">×</button></header>
+      <div class="support-types">${filters.join("")}</div>
+      ${nodes.length ? `<div class="support-step">
+        <button data-step="-1" aria-label="Previous support">‹</button>
+        <button data-kind="all" aria-pressed="${this.supportFilter === "all"}">All</button>
+        <button data-step="0" title="Focus support">${node ? "N" + node.id + " · " + (index + 1) + " / " + group.length : "Find first"}</button>
+        <button data-step="1" aria-label="Next support">›</button></div>` : ""}
+      ${symbol ? `<div class="support-step">
+        <button data-view="detail">Detail</button><button data-view="post">Support</button><button data-view="line">Full line</button>
+      </div><p><b>${symbol.label}</b> · ${symbol.detail}</p>
+        <p>Reactions · ${lc ? escapeHtml(lc.name + " " + lc.type) : "Solve to update"}</p>
+        ${reaction ? `<table aria-label="Support reaction components"><thead><tr><th>Global</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
+          <tbody>${components(reaction.forceKn, "force")}${components(reaction.momentKnm, "moment")}</tbody></table>`
+          : lc ? `<p>${escapeHtml(lc.reactionsNA ?? "No reaction for this support.")}</p>` : ""}` : ""}
+      ${available.length ? `<label class="support-case">Show reactions
+        <select aria-label="Switch to case with reactions"><option value="">Choose case</option>
+        ${available.map(c => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name + " " + c.type)}</option>`).join("")}</select></label>` : ""}
+      ${this.viewer.hasDeformedShape ? `<p><span class="legend-deformed"></span> Deformed ×${this.deformScale} · <span class="legend-ghost"></span> Undeformed</p>` : ""}
+      <small>Support geometry is schematic.</small>`;
+    el.querySelector<HTMLButtonElement>("header button:last-child")!.onclick = () => button.click();
+    el.querySelector<HTMLButtonElement>("[data-tags]")!.onclick = () => {
+      const d = this.viewer.getDisplayOptions();
+      this.viewer.setDisplayOptions({ supports: true, supportTags: !(d.supports && d.supportTags) });
+      this.syncDisplayControls();
+    };
+    const chooser = el.querySelector("select");
+    if (chooser) chooser.onchange = () => { if (chooser.value) this.selectCase(chooser.value); };
+    for (const button of el.querySelectorAll<HTMLButtonElement>("[data-view]")) {
+      button.onclick = () => {
+        if (!node) return;
+        if (button.dataset.view === "line") return this.viewer.resetView();
+        this.supportDetail = button.dataset.view === "detail";
+        this.focusSupport(node.id);
+      };
+    }
+    for (const control of el.querySelectorAll<HTMLButtonElement>("[data-kind], [data-step]")) {
+      control.onclick = () => {
+        if (control.dataset.kind) this.supportFilter = control.dataset.kind as typeof this.supportFilter;
+        const candidates = nodes.filter(n => this.supportFilter === "all" || n.support.kind === this.supportFilter);
+        const step = Number(control.dataset.step ?? 0);
+        const current = node ? candidates.indexOf(node) : -1;
+        const next = current < 0 ? (step < 0 ? candidates.length - 1 : 0) : (current + step + candidates.length) % candidates.length;
+        const target = candidates[next];
+        if (!target) return;
+        this.handleSelect({kind: "node", id: target.id}, true);
+        this.focusSupport(target.id);
+        const selector = control.dataset.kind ? `[data-kind="${control.dataset.kind}"]` : `[data-step="${step}"]`;
+        el.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true});
+      };
+    }
   }
 
   private recordOccasional(command: NetworkCommand, data: unknown): void {
@@ -5050,6 +5167,14 @@ class PipingWorkbenchApp {
       const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
       if (key && key !== "style") input.checked = d[key];
     });
+    this.showLabels = d.nodeNumbers;
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layers]")) {
+      const preset = layerPreset(button.dataset.layers!);
+      const matches = Object.entries(preset).every(([key, value]) => d[key as keyof ViewerDisplayOptions] === value);
+      button.setAttribute("aria-pressed", String(matches));
+    }
+    const tags = document.querySelector<HTMLButtonElement>("#support-legend [data-tags]");
+    tags?.setAttribute("aria-pressed", String(d.supportTags && d.supports));
     const labels = byId<HTMLButtonElement>("btn-toggle-labels");
     labels.classList.toggle("active", d.nodeNumbers);
     labels.setAttribute("aria-pressed", String(d.nodeNumbers));
@@ -5058,6 +5183,10 @@ class PipingWorkbenchApp {
   private handleSelect(target: SelectionTarget, reveal = false, keepGroup = false): void {
     if (!keepGroup) this.setGroupPicking(false);
     this.selection = target;
+    if (this.showSupportLegend) {
+      if (target && target.kind !== "node") this.showSupportLegend = false;
+      this.renderSupportLegend();
+    }
     if (this.dockTab === "results" && this.resultGrid === "pumps" && target?.kind === "edge"
         && byId("pump-result-grid").dataset.pump !== String(target.id)
         && this.bundle.evaluation.stress.pumpChecks?.some(p => p.edgeId === target.id)) {

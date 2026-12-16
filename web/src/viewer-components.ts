@@ -24,7 +24,7 @@ import {
   type PartColor,
 } from "./viewer-parts.ts";
 
-export type Finish = "metal" | "paint" | "insulation" | "support" | "glyph" | "annotation";
+export type Finish = "metal" | "paint" | "insulation" | "support" | "direction" | "glyph" | "annotation";
 
 export interface PartSink {
   add(finish: Finish, geo: THREE.BufferGeometry, frame: THREE.Matrix4 | null, color: PartColor, key: string | null): void;
@@ -549,7 +549,7 @@ export const SUPPORT_POST_HEX = HEX.post;
 
 /**
  * Support symbol at `anchor`; local +X follows the pipe's horizontal heading, +Z is up.
- * `colorHex` is the support kind colour. Returns the symbol's height below and above the axis.
+ * `colorHex` is the support kind colour. Geometry is schematic and does not define structural dimensions.
  */
 export function buildSupport(
   sink: PartSink,
@@ -570,11 +570,19 @@ export function buildSupport(
   const add = (geo: THREE.BufferGeometry, color: PartColor = sym) => sink.add("support", geo, frame, color, key);
   const arrow = (tip: THREE.Vector3, dir: THREE.Vector3, len = r * 1.4) => {
     const d = dir.clone().normalize();
-    const g = new THREE.ConeGeometry(len * 0.38, len, 14);
-    g.translate(0, -len / 2, 0); // tip at origin
-    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d));
-    g.translate(tip.x, tip.y, tip.z);
-    add(g);
+    const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+    const head = new THREE.ConeGeometry(len * 0.24, len * 0.48, 12).translate(0, -len * 0.24, 0);
+    const stem = new THREE.CylinderGeometry(len * 0.08, len * 0.08, len * 0.52, 8).translate(0, -len * 0.74, 0);
+    for (const piece of [head, stem]) {
+      piece.applyQuaternion(orientation).translate(tip.x, tip.y, tip.z);
+      sink.add("direction", piece, frame, sym, key);
+    }
+  };
+  const holdDowns = (z: number) => {
+    for (const x of [-1.16, 1.16]) for (const y of [-1.16, 1.16]) {
+      add(cylZ(0.19*r, 0.19*r, z, z+0.06*r, 12, x*r, y*r), post);
+      add(cylZ(0.145*r, 0.145*r, z+0.06*r, z+0.22*r, 6, x*r, y*r), fixed(HEX.bolt));
+    }
   };
   const stanchion = (top: number) => {
     const above = anchor.z - groundZ + top;
@@ -584,30 +592,46 @@ export function buildSupport(
     add(box(r * 0.14, r * 1.2, postH, 0, 0, z), post);
     for (const side of [-1, 1]) add(box(r * 1.2, r * 0.15, postH, 0, side * r * 0.6, z), post);
     add(box(r * 2.5, r * 3.4, r * 0.22, 0, 0, top - r * 0.11), plateC);
-    add(box(r * 3.2, r * 3.2, r * 0.25, 0, 0, top - postH + r * 0.125), plateC);
+    const foot = top - postH + r * 0.25;
+    add(box(r * 3.2, r * 3.2, r * 0.25, 0, 0, foot - r * 0.125), plateC);
+    holdDowns(foot);
+    // Pair of tapered web stiffeners above the sole plate.
+    for (const side of [-1, 1]) {
+      const profile = new THREE.Shape();
+      profile.moveTo(0, 0);
+      profile.lineTo(side * r, 0);
+      profile.lineTo(0, Math.min(1.8*r, postH*0.6));
+      profile.closePath();
+      const rib = new THREE.ExtrudeGeometry(profile, { depth: r*0.14, bevelEnabled: false });
+      rib.rotateX(Math.PI / 2);
+      rib.translate(side*r*0.07, r*0.07, foot);
+      add(rib, post);
+    }
   };
   const coil = (axis: "x" | "y" | "z", at: THREE.Vector3, radius: number, turns: number, pitch: number) => {
-    for (let i = 0; i < turns; i++) {
-      const g = new THREE.TorusGeometry(radius, radius * 0.13, 8, 18);
-      const off = (i - (turns - 1) / 2) * pitch;
-      if (axis === "x") g.rotateY(Math.PI / 2);
-      if (axis === "y") g.rotateX(Math.PI / 2);
-      g.translate(at.x + (axis === "x" ? off : 0), at.y + (axis === "y" ? off : 0), at.z + (axis === "z" ? off : 0));
-      add(g);
-    }
+    const points = Array.from({ length: turns * 12 + 1 }, (_, i) => {
+      const angle = i * Math.PI / 6;
+      return new THREE.Vector3(radius * Math.cos(angle), radius * Math.sin(angle), (i / 12 - turns / 2) * pitch);
+    });
+    const spring = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), turns * 12, radius * 0.13, 6);
+    if (axis === "x") spring.rotateY(Math.PI / 2);
+    if (axis === "y") spring.rotateX(Math.PI / 2);
+    spring.translate(at.x, at.y, at.z);
+    add(spring);
   };
 
   if (kind === "anchor") {
-    add(box(r * 1.9, r * 2.4, r * 2.4));
-    for (const sy of [-1, 1]) add(box(r * 0.3, r * 0.3, r * 1.4, 0, sy * r * 1.05, -r * 1.6));
-    add(box(r * 3.2, r * 3.2, r * 0.3, 0, 0, -r * 2.35), plateC);
-    // Hatch on the plate.
-    for (const a of [Math.PI / 4, -Math.PI / 4]) {
-      const bar = box(r * 4.2, r * 0.16, r * 0.12, 0, 0, -r * 2.15);
-      bar.rotateZ(a);
-      bar.translate(0, 0, 0);
-      add(bar);
+    // On a riser the collar follows the pipe; a horizontal sleeve reads as a branch.
+    if (horiz.lengthSq() < 1e-5) {
+      add(cylZ(r * 1.16, r * 1.16, -r * 0.95, r * 0.95, 24));
+      for (const z of [-0.76, 0.76]) add(ringZ(r * 1.16, r * 0.095, z * r), plateC);
+    } else {
+      add(cylX(r * 1.16, r * 1.16, -r * 0.95, r * 0.95, 24));
+      for (const x of [-0.76, 0.76]) add(ringX(r * 1.16, r * 0.095, x * r), plateC);
     }
+    for (const side of [-1, 1]) add(box(r * 1.4, r * 0.18, r * 1.8, 0, side * r * 0.98, -r * 1.3));
+    add(box(r * 3.2, r * 3.2, r * 0.3, 0, 0, -r * 2.35), plateC);
+    holdDowns(-r * 2.2);
   } else if (kind === "rest") {
     add(box(r * 2.4, r * 2.6, r * 0.4, 0, 0, -r * 1.2));
     for (const side of [-1, 1]) add(box(r * 2.1, r * 0.18, r * 0.45, 0, side * r * 0.85, -r * 0.84));

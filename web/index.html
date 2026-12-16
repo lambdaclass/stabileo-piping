@@ -295,6 +295,7 @@
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div class="property-scroll">
             <div id="run-selection" hidden></div>
+            <section id="support-legend" aria-label="Support review" hidden></section>
             <section id="review-context" aria-live="polite" hidden></section>
             <div id="selection-readout"></div>
             <div id="project-overview"></div>
@@ -399,15 +400,25 @@
               <details class="display-menu" id="display-menu">
                 <summary class="cam-btn" title="What the viewport shows">Display</summary>
                 <div class="display-menu-panel hud-pill" role="group" aria-label="Display options">
+                  <div class="layer-presets" role="group" aria-label="Drawing layers">
+                    <button data-layers="clean" title="Remove annotations for a clean equipment view">Clean</button>
+                    <button data-layers="nodes" title="Show node numbers and equipment">Nodes</button>
+                    <button data-layers="supports" title="Show support tags and equipment">Supports</button>
+                  </div>
+                  <strong>View</strong>
                   <label><input type="checkbox" data-display="drafting" checked /> CAD background &amp; finishes</label>
                   <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
+                  <strong>Labels</strong>
+                  <label><input type="checkbox" data-display="equipmentTags" checked /> Equipment names</label>
                   <label><input type="checkbox" data-display="nodeNumbers" checked /> Node numbers</label>
                   <label><input type="checkbox" data-display="elementNumbers" /> Element numbers</label>
                   <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
                   <label><input type="checkbox" data-display="lineLabels" /> Line labels (OD × wall, material)</label>
-                  <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
                   <label><input type="checkbox" data-display="supportTags" /> Support tags</label>
                   <label><input type="checkbox" data-display="stressTags" checked /> Highest utilization (B31.3)</label>
+                  <strong>Model</strong>
+                  <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
+                  <label><input type="checkbox" data-display="restraintArrows" /> Restraint directions</label>
                   <label><input type="checkbox" data-display="grid" checked /> Ground grid</label>
                   <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
@@ -420,7 +431,7 @@
                 id="btn-support-legend"
                 aria-pressed="false"
                 aria-controls="support-legend"
-                title="Support symbol legend"
+                title="Find supports and inspect reactions"
               >
                 Supports
               </button>
@@ -443,7 +454,6 @@
             <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span></div>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
-            <div class="support-legend hud-pill" id="support-legend" hidden></div>
             <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
             <div class="legend-pill hud-pill" id="color-legend" hidden></div>
             <details class="viewport-help">
