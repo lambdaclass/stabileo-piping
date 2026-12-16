@@ -1,3 +1,4 @@
+import { parseCatalog, type VisualCatalog } from "./catalog.ts";
 import { relativeMotion } from "./spatial.ts";
 import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
@@ -523,6 +524,7 @@ class PipingWorkbenchApp {
     this.bindEvents();
     this.clearance=new ClearanceReview(this.viewer,this.units);
     this.bindStructure();
+    this.bindCatalog();
     this.setLayout("drawing");
     this.setSolveState("loading");
     this.viewer.setShowLabels(this.showLabels);
@@ -1917,6 +1919,7 @@ class PipingWorkbenchApp {
       if (showResults) this.showResults("stress");
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
+      this.validateCatalog(this.bundle.network);
       this.viewer.setBundle(this.bundle, true, false);
       this.clearance.reset(this.bundle.network);
       this.renderInputGrids();
@@ -2742,6 +2745,8 @@ class PipingWorkbenchApp {
     if (this.historyResetPending) {
       this.setDrawingFocus(false);
       this.clearStructure();
+      this.catalogRead++;
+      if(this.catalog) this.applyCatalog();
       byId<HTMLSelectElement>("deform-compare").value = "";
       this.band = undefined;
       this.nozzleMode = "off";
@@ -2787,6 +2792,7 @@ class PipingWorkbenchApp {
 
     this.viewer.setSelection(this.selection);
     if (!preserveCamera) this.viewer.setVesselNozzles([]);
+    this.validateCatalog(bundle.network);
     this.viewer.setBundle(bundle, preserveCamera);
     this.clearance.reset(bundle.network);
     const isolate = byId<HTMLButtonElement>("btn-isolate");
@@ -3646,7 +3652,7 @@ class PipingWorkbenchApp {
 
   private refreshProject(): void {
     const ready = this.solveState === "solved" || this.solveState === "preview";
-    this.explorer.update(this.bundle.network, ready ? this.caseSet.cases : [], supportLabel);
+    this.explorer.update(this.bundle.network, ready ? this.caseSet.cases : [], supportLabel, new Map(this.catalog?.lines.map(l=>[l.edge,l.system+" / "+l.line])));
     this.renderProjectOverview();
   }
 
@@ -3858,6 +3864,68 @@ class PipingWorkbenchApp {
     if (this.reportCase === ALL_CASES) return this.caseSet.cases.map((c) => c.key);
     if (this.reportCase === SELECTED_CASE) return this.selectedCaseKey ? [this.selectedCaseKey] : [];
     return [this.reportCase];
+  }
+
+  private catalog?:VisualCatalog;
+  private catalogRead=0;
+  private applyCatalog(data?:VisualCatalog) {
+    this.catalogRead++;
+    this.catalog=data;
+    this.clearance.clear();
+    this.viewer.setCatalog(data);
+    byId("catalog-status").textContent=data ? [data.spec,data.source,data.revision,data.valves.length+" valves",
+      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments","Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
+    this.refreshProject();
+    this.renderReviewContext();
+  }
+
+  private bindCatalog() {
+    const input=byId<HTMLInputElement>("catalog-file");
+    byId("catalog-open").onclick=()=>input.click();
+    byId("catalog-clear").onclick=()=>this.applyCatalog();
+    byId("catalog-template").onclick=()=>{
+      const template={spec:"",source:"",revision:"",
+        lines:this.bundle.network.edges.map(e=>({edge:e.id,dn:e.kind.dn,system:"",line:""})),
+        valves:this.bundle.network.edges.filter(e=>e.kind.kind==="valve").map(e=>({edge:e.id,dn:e.kind.dn,
+          pressureClass:"",family:"",actuator:"",connection:"",faceM:null})), accessories:[],reducers:[]};
+      downloadText("visual-catalog.json",JSON.stringify(template,null,2),"application/json");
+    };
+    input.onchange=async()=>{
+      const file=input.files?.[0];
+      input.value="";
+      if(!file) return;
+      const rev=++this.catalogRead;
+      try {
+        const text=await file.text();
+        if(rev!==this.catalogRead) return;
+        const data=JSON.parse(text);
+        if(Array.isArray(data?.valves)) {
+          for(const v of data.valves) {
+            if(v && typeof v==="object") delete v.native;
+            if(v?.faceM!=="native") continue;
+            if(!["gate","globe","check","ball","control"].includes(v.family) ||
+              !["150","300","600"].includes(v.pressureClass) || !Number.isInteger(v.dn))
+              throw Error("Invalid native catalog lookup.");
+            const entry=await engine.lookupValve(v.family,Number(v.pressureClass),v.dn);
+            if(rev!==this.catalogRead) return;
+            v.faceM=entry.lengthM;
+            v.native=true;
+          }
+        }
+        this.applyCatalog(parseCatalog(JSON.stringify(data),this.bundle.network));
+      } catch(error) {
+        if(rev===this.catalogRead) byId("catalog-status").textContent="Rejected · "+String(error)+(this.catalog?" · retained "+this.catalog.spec:"");
+      }
+    };
+  }
+
+  private validateCatalog(net:PipingNetwork) {
+    if(!this.catalog) return;
+    try { parseCatalog(JSON.stringify(this.catalog),net); }
+    catch {
+      this.applyCatalog();
+      byId("catalog-status").textContent="Catalog removed after incompatible network change.";
+    }
   }
 
   private bindStructure(): void {

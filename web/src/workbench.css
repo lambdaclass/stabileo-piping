@@ -468,3 +468,7 @@
 .rack-motion summary {cursor:pointer; color:#00717a;}
 .rack-motion div {display:flex; gap:3px;}
 .rack-motion input {min-width:0; width:33%; padding:3px; font:inherit;}
+#visibility-flag {color:#fff; background:#256870; padding:1px 4px; border-radius:3px;}
+.view-panel output {display:block; line-height:1.45; overflow-wrap:anywhere;}
+#view-message:not(:empty) {position:sticky; bottom:-8px; margin:5px -8px -8px; background:#e6f5f4; padding:5px 8px; border-top:var(--rule);}
+#catalog-status {font-size:11px;}

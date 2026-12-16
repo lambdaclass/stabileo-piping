@@ -121,3 +121,21 @@ test('stress band filters table and ranking, nozzle vectors show the governing c
   await page.selectOption('[aria-label="Pump arrows"]','moment');
   assert.match(await page.innerText('.pump-vectors'),/kN·m .*OPE1/);
 });
+
+test('orientation cube restores an earlier camera and hidden runs leave no measure snaps',async t=>{
+ const p=await open(t);
+ await p.click('[data-preset=top]');
+ await p.waitForTimeout(500);
+ const cube=p.locator('#axis-gizmo'), rect=await cube.boundingBox();
+ await cube.click({position:{x:rect.width*.7,y:rect.height*.7}});
+ await p.waitForTimeout(500);
+ await p.selectOption('#quick-select','edge:4');
+ await p.click('#view-tools summary');
+ await p.click('#view-back');
+ assert.match(await p.innerText('#view-message'),/Previous camera/);
+ await p.click('[data-vis=only]');
+ await p.click('#view-tools-close');
+ assert.match(await p.innerText('#visibility-flag'),/16 hidden/);
+ await p.click('#btn-measure');
+ assert.deepEqual(await p.locator('#measure-panel select').first().locator('option').allTextContents(),['—','N4','N5']);
+});

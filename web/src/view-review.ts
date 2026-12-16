@@ -79,8 +79,9 @@ export class ViewReview {
       try { viewer.restoreView(view); } catch { return status("This view is invalid."); }
       this.renderBox();
       sync();
-      status(view.reference !== viewer.captureView().reference
-        ? "Structure differs. Load the original reference separately." : "View restored.");
+      const current=viewer.captureView();
+      const warnings=[view.reference!==current.reference && "Structure differs.",view.catalog!==current.catalog && "Catalog differs."].filter(Boolean);
+      status(warnings.length ? warnings.join(" ")+" Load the original reference separately." : "View restored.");
     };
     el("view-delete").onclick = () => {
       this.views.delete(this.list.value);

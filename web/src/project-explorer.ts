@@ -85,14 +85,14 @@ export class ProjectExplorer {
       .map((i) => Number((i.target as { id: number }).id));
   }
 
-  update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string) {
+  update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string, lines:Map<number,string>=new Map()) {
     const pipes: Entry[] = [], equipment: Entry[] = [], supports: Entry[] = [], points: Entry[] = [];
     const selectedFamily = this.family.value;
     this.families.clear();
     for (const e of network.edges) {
       // Group by actual tag tokens, never infer an engineering line ID from connectivity.
       const token = e.name?.trim().match(/^([^_./ -]+)[_./ -]/)?.[1]?.toUpperCase();
-      this.families.set(e.id, token || "#");
+      this.families.set(e.id, lines.size ? (lines.get(e.id) ?? "#") : token || "#");
       const pipe = e.kind.kind === "pipe";
       (pipe ? pipes : equipment).push({
         target: { kind: "edge", id: e.id }, code: `E${e.id}`,
@@ -101,7 +101,8 @@ export class ProjectExplorer {
       });
     }
     const families = [...new Set(this.families.values())].sort();
-    this.family.replaceChildren(new Option("All tag families", ""),
+    this.family.title=lines.size ? "Systems and lines declared in the visual catalog" : "Tag prefixes before a separator";
+    this.family.replaceChildren(new Option(lines.size ? "All systems / lines" : "All tag families", ""),
       ...families.map(name => new Option(name === "#" ? "Unassigned" : name, name)));
     this.family.value = families.includes(selectedFamily) ? selectedFamily : "";
     for (const n of network.nodes) {
