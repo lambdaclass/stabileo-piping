@@ -2260,8 +2260,56 @@ mod tests {
     }
 
     #[test]
+    fn path_reseating_friction_opposes_return_after_lift_off() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net.stress_data.cases.entry("OPE1".into()).or_default().loads
+            .insert(2, [0., 1., 0.5, 0., 0., 0.]);
+        net.nodes[1].support = SupportKind::Rest { friction: 0. };
+        let free = review_load_path(&net, "OPE1", 4, 1).unwrap().steps[1].max_shift_m;
+        net.nodes[1].support = SupportKind::Rest { friction: 0.35 };
+        for n in [4, 8, 16] {
+            let path = review_load_path(&net, "OPE1", n, 1).unwrap();
+            let back = &path.steps[2 * n - n / 4];
+            assert_eq!(path.steps[n].closed_gaps, 0);
+            assert!(path.steps[n / 4].max_shift_m < free);
+            assert_eq!(back.sliding_gaps, 1);
+            assert!(back.max_shift_m > free);
+        }
+    }
+
+    #[test]
+    fn path_guide_first_contact_does_not_recover_free_tangential_travel() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net.nodes[1].position = [0., 0., 2.];
+        net.nodes[1].support = SupportKind::Guide { clearance_m: 0.022, friction: 0.3 };
+        net.stress_data.cases.entry("OPE1".into()).or_default().loads
+            .insert(2, [10., 2., 0., 0., 0., 0.]);
+        let h = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        assert_eq!(h.steps[2].closed_gaps, 0);
+        assert_eq!(h.steps[3].closed_gaps, 1);
+        // At half load the free travel ratio y/x is 2/10.
+        let free_y = h.steps[2].max_shift_m / 26f64.sqrt();
+        assert!(h.steps[3].max_shift_m >= 0.022_f64.hypot(free_y) - 1e-6);
+    }
+
+    #[test]
+    fn path_very_stiff_stops_do_not_chatter_on_reversal() {
+        for dof in [0, 3] {
+            let net = restrained_axis(dof, Some(1e12), 100., 3.);
+            let h = review_load_path(&net, "OPE1", 6, 2).unwrap();
+            for step in h.steps {
+                assert!((step.stops[0].reaction + 3. * step.factor).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
     fn path_stop_linear_limit_imposed_travel_and_invalid_inputs() {
-        let mut net = restrained_axis(3, Some(100.), 100., 3.);
+        let mut net = restrained_axis(3, Some(49.), 49., 3.);
         let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
         assert!(h
             .steps
@@ -2288,6 +2336,7 @@ mod tests {
     fn path_rotation_cantilever_approaches_circular_arc() {
         let mut net = straight_anchored(100);
         net.conditions[0].temperature_c = net.install_temperature_c;
+        assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err().contains("pressure strain"));
         net.conditions[0].pressure_pa = 0.;
         let model =
             compiler::compile_network(&net, &net.conditions[0], &StressOptions::default()).unwrap();

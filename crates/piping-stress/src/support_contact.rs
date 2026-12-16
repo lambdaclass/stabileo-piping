@@ -1758,6 +1758,14 @@ pub(crate) fn solve_contact_step(
                             second.map_or(st.offset_2[gi], |b| rel(gi, b, &u) - st.slip_2[gi] * e),
                         )
                     }
+                    // A detached pipe is free to travel along both tangents.
+                    // Start the next history step at its last open position,
+                    // including ground motion. Independent static solves keep
+                    // their existing contact-state convention.
+                    (Some(a), false) if previous.is_some() && !st.closed[gi] && !held_flag[gi] => (
+                        rel(gi, a, &u),
+                        second.map_or(st.offset_2[gi], |b| rel(gi, b, &u)),
+                    ),
                     _ => (st.offset[gi], st.offset_2[gi]),
                 };
                 GapStateEntry {

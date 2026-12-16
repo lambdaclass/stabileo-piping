@@ -51,13 +51,19 @@ pub fn review_large_rotation(
     let mut model = compile_network(
         net,
         condition(net, condition_id)?,
-        &StressOptions::default(),
+        // Compile pressure strain for the capability check, even though
+        // conventional stress runs leave Bourdon elongation off by default.
+        &StressOptions {
+            enable_bourdon: true,
+            ..StressOptions::default()
+        },
     )?;
     let frame = &model.ope_input;
     let mut excluded = vec![];
     if frame
         .loads
         .iter()
+        .chain(&model.sus_input.loads)
         .any(|f| matches!(f, SolverLoad3D::Thermal(_)))
     {
         excluded.push("thermal or pressure strain");

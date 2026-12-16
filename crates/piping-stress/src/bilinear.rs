@@ -19,6 +19,7 @@ struct Stop {
     node: NodeId,
     dof: usize,
     fy: f64,
+    k1: Option<f64>,
     k2: f64,
     // Zero for a perfectly held axis up to Fy.
     knee: f64,
@@ -91,14 +92,14 @@ fn stops(net: &PipingNetwork, input: &mut ContactInput3D) -> Result<Vec<Stop>, S
             if imposed.is_some() {
                 return Err(err("prescribed axis"));
             }
-            let knee = if *fixed
+            let k1 = if *fixed
                 && net
                     .stress_data
                     .fixed_dofs
                     .get(&node)
                     .is_some_and(|a| a[dof])
             {
-                0.0
+                None
             } else {
                 let k1 = spring
                     .filter(|v| !*fixed && v.is_finite() && *v > 0.0)
@@ -106,15 +107,17 @@ fn stops(net: &PipingNetwork, input: &mut ContactInput3D) -> Result<Vec<Stop>, S
                 if k2 > k1 {
                     return Err(err("second stiffness exceeds the initial stiffness"));
                 }
-                fy / k1
+                Some(k1)
             };
-            if !knee.is_finite() || !k2.is_finite() || k2 < 0.0 {
+            let knee = k1.map_or(0., |k| fy / k);
+            if (k1.is_some() && knee == 0.) || !knee.is_finite() || !k2.is_finite() || k2 < 0.0 {
                 return Err(err("invalid displacement at yield or second stiffness"));
             }
             stops.push(Stop {
                 node,
                 dof,
                 fy,
+                k1,
                 k2,
                 knee,
             });
@@ -126,7 +129,8 @@ fn stops(net: &PipingNetwork, input: &mut ContactInput3D) -> Result<Vec<Stop>, S
 impl Stop {
     // With the K2 tangent assembled, the remaining restoring load is constant.
     fn offset(&self, branch: i8) -> f64 {
-        -f64::from(branch) * (self.fy - self.k2 * self.knee)
+        let limit = self.k1.map_or(self.fy, |k| (k - self.k2) * self.knee);
+        -f64::from(branch) * limit
     }
 
     fn assemble(&self, input: &mut ContactInput3D, branch: i8, prior: f64) {
@@ -149,7 +153,7 @@ impl Stop {
             *imposed = Some(prior);
             return;
         } else {
-            (self.fy / self.knee - self.k2) * prior
+            (self.k1.unwrap() - self.k2) * prior
         };
         let [fx, fy, fz, mx, my, mz] = load;
         input
@@ -202,7 +206,7 @@ impl Stop {
         }
         let travel = u - prior;
         let force = if branch == 0 {
-            -self.k2 * prior - (self.fy / self.knee) * travel
+            -self.k2 * prior - self.k1.unwrap() * travel
         } else {
             self.offset(branch) - self.k2 * u
         };
@@ -228,13 +232,18 @@ impl Stop {
             }
         };
         *reaction(r, self.dof) = force;
+        // Subtraction loses precision when a stiff slider unloads around
+        // a large residual. A relative tolerance on the knee alone can
+        // flip a held axis back into a rejected sliding branch forever.
+        let roundoff = 64. * f64::EPSILON * (u.abs() + prior.abs());
+        let band = self.knee * YIELD_TOL + roundoff;
         Ok(if branch == 0 {
-            if travel.abs() > self.knee * (1.0 + YIELD_TOL) && self.offset(1) < 0.0 {
+            if travel.abs() > self.knee + band && self.k1 != Some(self.k2) {
                 travel.signum() as i8
             } else {
                 0
             }
-        } else if f64::from(branch) * travel >= self.knee {
+        } else if f64::from(branch) * travel >= self.knee - band.min(self.knee) {
             branch
         } else {
             0

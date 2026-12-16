@@ -189,7 +189,10 @@ pub fn review_load_path(
     let mut baseline = BTreeMap::new();
     let mut steps = vec![];
     let mut warnings = model.warnings.clone();
-    warnings.push("Diagnostic cycles only. Linear frame geometry, fixed condition properties and kinematic hardening at grounded stops. No design approval.".into());
+    warnings.push("Diagnostic cycles only. Linear frame geometry, fixed condition properties, pressure elongation off and kinematic hardening at grounded stops. No design approval.".into());
+    if !model.gap_elements.is_empty() {
+        warnings.push("Contact depends on step size. Open gaps track the last free tangential position. Refine steps per leg and compare residuals at the same nodes.".into());
+    }
     for index in 0..=2 * steps_per_leg * cycles {
         let phase = index % (2 * steps_per_leg);
         let factor = phase.min(2 * steps_per_leg - phase) as f64 / steps_per_leg as f64;
@@ -241,7 +244,8 @@ pub fn review_load_path(
                 .ok_or("Missing stop reaction")?;
             let branch = branches[i];
             if branch != 0 {
-                let slip = travel - f64::from(branch) * s.knee;
+                let sign = f64::from(branch);
+                let slip = prior[i] + sign * (sign * (travel - prior[i]) - s.knee).max(0.);
                 loss[i] += (-s.offset(1)).max(0.) * (slip - prior[i]).abs();
                 prior[i] = slip;
             }
