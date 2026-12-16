@@ -128,6 +128,12 @@
 [data-theme=dark] #catalog-editor :is(label,small) { color:var(--text-muted); }
 [data-theme=dark] #catalog-editor :is(nav button[aria-pressed=true],button:hover:enabled) { color:var(--active); background:var(--accent-soft); }
 [data-theme=dark] #catalog-editor [type=submit] { background:#076977; color:white; }
+[data-theme=dark] #run-selection dl { background:var(--bg-subtle); }
+[data-theme=dark] #run-selection :is(dt,p) { color:var(--text-muted); }
+[data-theme=dark] #run-selection dd { color:var(--text); }
+[data-theme=dark] #run-selection .run-list button { background:var(--accent-soft); color:var(--active); }
+[data-theme=dark] #rack-review :is(header,footer,#rack-count) { background:var(--bg-subtle); color:var(--text); }
+[data-theme=dark] #rack-review #rack-pairs button:is(:hover,[aria-pressed=true]) { background:var(--accent-soft); color:var(--active); }
 [data-theme=dark] #catalog-editor output { color:var(--fail); }
 [data-theme=dark] #app :is(.ribbon-menu,.view-panel,.menu-list,.modal,.dialog,.tool-card) :is(label,h2,h3,h4,p,small,summary) { color:var(--text-muted); }
 [data-theme=dark] #app .ribbon .ribbon-actions :is(button,summary):not(:hover,:focus-visible,.ribbon-solve) { border-color:transparent; }
