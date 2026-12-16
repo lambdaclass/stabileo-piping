@@ -30,6 +30,7 @@ export class MeshBatch {
   private normals: number[] = [];
   private indices: number[] = [];
   private ranges: PartRange[] = [];
+  private byKey = new Map<string,PartRange[]>();
   private vertexCount = 0;
   private colorAttr: THREE.BufferAttribute | null = null;
   public mesh: THREE.Mesh | null = null;
@@ -78,7 +79,12 @@ export class MeshBatch {
     if (last && last.targetKey === targetKey && sameColor(last.color, color) && last.start + last.count === base) {
       last.count += pos.count;
     } else {
-      this.ranges.push({ start: base, count: pos.count, color, targetKey });
+      const range = {start:base, count:pos.count, color, targetKey};
+      this.ranges.push(range);
+      if (targetKey) {
+        if (!this.byKey.has(targetKey)) this.byKey.set(targetKey,[]);
+        this.byKey.get(targetKey)!.push(range);
+      }
     }
     geo.dispose();
   }
@@ -105,11 +111,13 @@ export class MeshBatch {
   }
 
   /** Rewrites the colour of every part. `resolve` returns a linear-space colour. */
-  public recolor(resolve: (color: PartColor, targetKey: string | null) => THREE.Color): void {
+  public recolor(resolve: (color: PartColor, targetKey: string | null) => THREE.Color, keys?: string[]): void {
     const attr = this.colorAttr;
     if (!attr) return;
     const arr = attr.array as Float32Array;
-    for (const range of this.ranges) {
+    const ranges = keys ? keys.flatMap(k=>this.byKey.get(k) ?? []) : this.ranges;
+    if (!ranges.length) return;
+    for (const range of ranges) {
       const c = resolve(range.color, range.targetKey);
       for (let v = range.start, end = range.start + range.count; v < end; v++) {
         arr[v * 3] = c.r;
@@ -332,7 +340,16 @@ export function flangeJoint(pipeOd: number, x: number, hubLeft: boolean, hubRigh
 
 /** Thin weld bead ring around a pipe of radius r at local x. */
 export function weldBead(r: number, x: number): THREE.BufferGeometry {
-  return ringX(r * 1.004, Math.max(r * 0.035, 0.0015), x, 32);
+  // Flatten the crown axially and vary it slightly around the seam.
+  const bead = ringX(r * 1.004, Math.max(r * 0.035, 0.0015), 0, 48);
+  const pos = bead.getAttribute("position");
+  for (let i = 0; i < pos.count; i++) {
+    const y = pos.getY(i), z = pos.getZ(i);
+    const k = 1 + 0.004 * Math.cos(16 * Math.atan2(z,y));
+    pos.setXYZ(i,x + pos.getX(i) * 1.45,y*k,z*k);
+  }
+  bead.computeVertexNormals();
+  return bead;
 }
 
 /** Points along a circular arc (for single-line elbows and pick primitives). */

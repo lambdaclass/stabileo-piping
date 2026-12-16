@@ -1,4 +1,4 @@
-import type { DrawingView, PipingViewer3D } from "./viewer3d.ts";
+import type { ColorProperty, DrawingView, PipingViewer3D } from "./viewer3d.ts";
 import type { CutBox } from "./section-box.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
 import type { Units } from "./units.ts";
@@ -12,7 +12,7 @@ export class ViewReview {
   private readonly list = el("saved-views") as HTMLSelectElement;
   private factor = 1;
 
-  constructor(private viewer: PipingViewer3D, sync: () => void) {
+  constructor(private viewer: PipingViewer3D, sync: (property?: ColorProperty) => void) {
     const status = (message: string) => { el("view-message").textContent = message; };
     const fields = el("cut-fields");
     for (const [key, label] of [["center","Centre"],["size","Size"],["degrees","Rotate °"]]) {
@@ -78,7 +78,7 @@ export class ViewReview {
       if (!view) return;
       try { viewer.restoreView(view); } catch { return status("This view is invalid."); }
       this.renderBox();
-      sync();
+      sync(view.property);
       const current=viewer.captureView();
       const warnings=[view.reference!==current.reference && "Structure differs.",view.catalog!==current.catalog && "Catalog differs."].filter(Boolean);
       status(warnings.length ? warnings.join(" ")+" Load the original reference separately." : "View restored.");

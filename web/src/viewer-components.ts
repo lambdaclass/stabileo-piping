@@ -103,6 +103,16 @@ export function addFlangeJoint(sink: PartSink, frame: THREE.Matrix4, od: number,
   for (const g of j.metal) sink.add("metal", g, frame, fixed(HEX.flange), key);
   for (const g of j.bolts) sink.add("metal", g, frame, fixed(HEX.bolt), key);
   for (const g of j.gasket) sink.add("paint", g, frame, fixed(HEX.gasket), key);
+  // Machined outer lips and a weld at each pipe-side neck.
+  if (seg >= 20) {
+    const dims = flangeDims(od);
+    for (const side of [-1,1]) {
+      const rim = x + side * (dims.gap / 2 + dims.thickness * .86);
+      sink.add("metal",ringX(dims.od * .498,dims.thickness * .047,rim,seg),frame,fixed(HEX.weld),key);
+      if (side < 0 ? hubLeft : hubRight)
+        sink.add("metal",weldBead(od * .505,x + side * j.halfWidth),frame,fixed(HEX.weld),key);
+    }
+  }
   return j.halfWidth;
 }
 
@@ -190,9 +200,14 @@ export function buildValve(
 
   // Bonnet studs and packing gland are schematic, scaled to the body.
   const bonnet = (radius: number, z: number) => {
+    if (seg >= 20) sink.add("metal",ringZ(radius*.992, .018*radius,z,seg),frame,fixed(HEX.gasket),key);
     for (let i = 0; i < 8; i++) {
       const a = (i + 0.5) * Math.PI / 4;
       const x = radius * 0.85 * Math.cos(a), y = radius * 0.85 * Math.sin(a);
+      if (seg >= 20) {
+        sink.add("metal",cylZ(radius*.118,radius*.118,z,z+radius*.022,12,x,y),frame,fixed(HEX.flange),key);
+        sink.add("metal",cylZ(radius*.054,radius*.054,z+radius*.11,z+radius*.15,10,x,y),frame,fixed(HEX.flange),key);
+      }
       sink.add("metal", cylZ(radius * 0.09, radius * 0.09, z, z + radius * 0.11, 6, x, y), frame, fixed(HEX.bolt), key);
     }
   };
@@ -694,6 +709,7 @@ export function buildSupport(
   const holdDowns = (z: number) => {
     for (const x of [-1.16, 1.16]) for (const y of [-1.16, 1.16]) {
       add(cylZ(0.19*r, 0.19*r, z, z+0.06*r, 12, x*r, y*r), post);
+      add(cylZ(.085*r,.085*r,z+.22*r,z+.31*r,10,x*r,y*r),post);
       add(cylZ(0.145*r, 0.145*r, z+0.06*r, z+0.22*r, 6, x*r, y*r), fixed(HEX.bolt));
     }
   };
@@ -709,6 +725,11 @@ export function buildSupport(
     const foot = top - postH + r * 0.25;
     add(box(r * 3.2, r * 3.2, r * 0.25, 0, 0, foot - r * 0.125), plateC);
     holdDowns(foot);
+    // Fillets at the bearing plate and the two flanges of the post.
+    for (const side of [-1,1]) {
+      for (const level of [foot+.035*r, top-.255*r])
+        add(cylX(.044*r,.044*r,-.6*r,.6*r,8).translate(0,side*.68*r,level),fixed(HEX.weld));
+    }
     // Pair of tapered web stiffeners above the sole plate.
     for (const side of [-1, 1]) {
       const profile = new THREE.Shape();

@@ -1,3 +1,4 @@
+import { FlowMarkers, type FlowMarker } from "./flow-markers.ts";
 import {signature} from "./view-signature.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 export { getPipeOdM } from "./pipe-od.ts";
@@ -67,6 +68,8 @@ export interface DrawingView {
   display: ViewerDisplayOptions;
   box?: CutBox;
   isolated: string[];
+  isolationName?: string;
+  property?: ColorProperty;
   reference: string;
   catalog?:string;
   hidden: number[];
@@ -210,6 +213,7 @@ const COLOR_CENTERLINE_NODE = 0x1e3a5f;
 export interface ViewerDisplayOptions {
   style: "solid" | "edges" | "wireframe" | "xray" | "centerline";
   orthographic: boolean;
+  flow: boolean;
   drafting: boolean;
   finish: "studio" | "cad" | "paper";
   equipmentTags: boolean;
@@ -233,6 +237,7 @@ export interface ViewerDisplayOptions {
 export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   style: "solid",
   orthographic: true,
+  flow: false,
   drafting: true,
   finish: "studio",
   equipmentTags: true,
@@ -261,6 +266,7 @@ function niceFloor(v: number): number {
 
 export interface Viewer3DCallbacks {
   onWindow: (ids: number[]) => void;
+  onContext: (event:MouseEvent, target: SelectionTarget) => void;
   onSelect: (target: SelectionTarget, extend?: boolean) => void;
 }
 
@@ -390,6 +396,7 @@ function disposeObjectTree(root: THREE.Object3D, keep?: ReadonlySet<THREE.Materi
   const materials = new Set<THREE.Material>();
   root.traverse((obj) => {
     const mesh = obj as THREE.Mesh;
+    if (mesh instanceof THREE.InstancedMesh) mesh.dispose();
     if (mesh.geometry) geometries.add(mesh.geometry);
     const mat = mesh.material;
     for (const m of Array.isArray(mat) ? mat : mat ? [mat] : []) {
@@ -527,6 +534,7 @@ export class PipingViewer3D {
   private readonly centerlineGroup = new THREE.Group();
   private readonly annotationGroup = new THREE.Group();
   private readonly obstacleGroup = new THREE.Group();
+  private arrows?: FlowMarkers;
   private readonly flowArrowsGroup = new THREE.Group();
 
   // Shared, persistent materials of the batched meshes.
@@ -661,6 +669,7 @@ export class PipingViewer3D {
   private readonly projVec = new THREE.Vector3();
   private readonly gizmoMat3 = new THREE.Matrix3();
   private readonly tmpColor = new THREE.Color();
+  private readonly hoverColor = new THREE.Color(0x4cf1e4);
   private readonly selColor = new THREE.Color(COLOR_SELECTION);
   private readonly ghostColor = new THREE.Color(0xe6eaee);
   /** Parts kept in full colour while the rest is dimmed ("node:3", "edge:7"); null shows all. */
@@ -836,8 +845,8 @@ export class PipingViewer3D {
       ev.preventDefault();
       if (Math.hypot(ev.clientX-this.pointerDownPos.x, ev.clientY-this.pointerDownPos.y)>5) return;
       const hit = this.raycastPointer(ev);
-      if (hit) this.callbacks.onSelect(hit);
-      (document.getElementById("view-tools") as HTMLDetailsElement).open = true;
+      this.handlePointerLeave();
+      this.callbacks.onContext(ev, hit);
     };
     this.onControlsStartBound = () => {
       this.rememberPose();
@@ -876,20 +885,19 @@ export class PipingViewer3D {
     this.measure.setNodes(bundle.network.nodes, preserveCamera);
     const added = bundle.network.nodes.filter((n) => previous && !previous.has(n.id));
     // New geometry is never drawn ghosted: an edit that adds points ends the isolation.
-    if (added.length) this.isolated = null;
+    if (added.length || !preserveCamera) this.isolated = null;
     this.bundle = bundle;
     this.syncHiddenNodes();
     this.resultsAvailable = resultsAvailable;
     this.lookup = this.buildLookup(bundle);
     this.headRange = this.computeHeadRange(bundle);
     this.computeBounds(bundle);
+    this.hoveredKey = null;
     this.rebuildScene();
     this.modelPoints = this.getModelFitPoints();
-    this.hoveredKey = null;
     this.hideTooltip();
 
     if (!preserveCamera) {
-      this.isolated = null;
       this.applyCameraPreset("plant", false);
     } else {
       this.updateCameraClipAndLimits();
@@ -905,20 +913,66 @@ export class PipingViewer3D {
    * on top of the canvas) and a caption strip along the bottom.
    */
   public async captureImage(caption: string, legend?: { title: string; items: { color: string; label: string }[] }): Promise<Blob> {
+    const previous = this.renderer.getPixelRatio();
+    const scale = Math.min(2,4096/Math.max(this.viewWidth,this.viewHeight));
+    let out: HTMLCanvasElement;
+    try {
+      // Re-render at export resolution, without changing CSS size, camera or fit.
+      this.renderer.setPixelRatio(scale);
+      this.camera.updateMatrixWorld();
+      this.updateLabelsProjection();
+      out = this.composeSheet(caption, legend);
+    } finally {
+      this.renderer.setPixelRatio(previous);
+      this.renderer.render(this.scene,this.camera);
+    }
+    return await new Promise<Blob>((resolve, reject) =>
+      out.toBlob(blob => blob ? resolve(blob) : reject(new Error("The browser could not encode the image.")), "image/png"));
+  }
+
+  private composeSheet(caption: string, legend?: { title: string; items: { color: string; label: string }[] }) {
+    if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
     this.renderer.render(this.scene, this.camera);
     const gl = this.renderer.domElement;
     const ratio = gl.width / Math.max(1, gl.clientWidth);
     const line = Math.round(26 * ratio);
     const dimension = this.measure.caption;
-    const strip = (1 + (legend?.items.length ? 1 : 0) + (dimension ? 1 : 0)) * line;
     const out = document.createElement("canvas");
+    const ctx = out.getContext("2d")!;
+    const margin = 10*ratio, right = gl.width-margin;
+    const items: {x:number; row:number; label:string; color:string}[] = [];
+    let x = margin, row = 0;
+    const title = legend?.items.length ? legend.title : "";
+    if (title) {
+      ctx.font = `600 ${12*ratio}px system-ui, sans-serif`;
+      x += ctx.measureText(title).width + 14*ratio;
+      ctx.font = `500 ${11*ratio}px system-ui, sans-serif`;
+      for (const item of legend!.items) {
+        const width = ctx.measureText(item.label).width + 32*ratio;
+        if (x>margin && x+width>right) { x=margin; row++; }
+        items.push({...item,x,row});
+        x += width;
+      }
+    }
+    const strip = (1 + (items.length ? row+1 : 0) + (dimension ? 1 : 0)) * line;
+    if (gl.height+strip>16384 || gl.width*(gl.height+strip)>32e6) throw new Error("Too many legend entries. Choose a shorter legend and try again.");
     out.width = gl.width;
     out.height = gl.height + strip;
-    const ctx = out.getContext("2d")!;
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, out.width, out.height);
     ctx.drawImage(gl, 0, 0);
     const origin = gl.getBoundingClientRect();
+    for (const leader of this.labelsOverlay.querySelectorAll<HTMLElement>(".tag-leader:not([hidden])")) {
+      const style = getComputedStyle(leader);
+      const m = new DOMMatrix(style.transform);
+      ctx.beginPath();
+      ctx.strokeStyle = style.backgroundColor;
+      ctx.lineWidth = ratio;
+      ctx.moveTo(m.e*ratio,m.f*ratio);
+      const w = parseFloat(style.width);
+      ctx.lineTo((m.e+m.a*w)*ratio,(m.f+m.b*w)*ratio);
+      ctx.stroke();
+    }
     for (const el of this.labelsOverlay.querySelectorAll<HTMLElement>(".viewer-label")) {
       const style = getComputedStyle(el);
       if (el.hidden || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
@@ -945,27 +999,21 @@ export class PipingViewer3D {
     ctx.font = `500 ${12 * ratio}px system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    let x = 10 * ratio;
-    if (legend?.items.length) {
-      const y = gl.height + line / 2;
-      ctx.font = `600 ${12 * ratio}px system-ui, sans-serif`;
-      ctx.fillText(legend.title, x, y);
-      x += ctx.measureText(legend.title).width + 14 * ratio;
-      ctx.font = `500 ${11 * ratio}px system-ui, sans-serif`;
-      for (const item of legend.items) {
-        ctx.fillStyle = item.color;
-        ctx.fillRect(x, y - 5 * ratio, 14 * ratio, 10 * ratio);
-        ctx.fillStyle = "#33424d";
-        ctx.fillText(item.label, x + 18 * ratio, y);
-        x += 18 * ratio + ctx.measureText(item.label).width + 14 * ratio;
-      }
-      x = 10 * ratio;
+    const available = Math.max(1,right-margin);
+    ctx.font = `600 ${12*ratio}px system-ui, sans-serif`;
+    ctx.fillText(title,margin,gl.height + line/2,available);
+    ctx.font = `500 ${11*ratio}px system-ui, sans-serif`;
+    for (const {x,row,label,color} of items) {
+      const y = gl.height + (row+.5)*line;
+      ctx.fillStyle=color;
+      ctx.fillRect(x,y-5*ratio,14*ratio,10*ratio);
+      ctx.fillStyle="#33424d";
+      ctx.fillText(label,x+18*ratio,y,Math.max(1,right-x-18*ratio));
     }
-    ctx.font = `500 ${12 * ratio}px system-ui, sans-serif`;
-    if (dimension) ctx.fillText(dimension, x, gl.height + strip - 1.5 * line, Math.max(1, gl.width - 2 * x));
-    ctx.fillText(caption, x, gl.height + strip - line / 2);
-    return await new Promise<Blob>((resolve, reject) =>
-      out.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("The browser could not encode the image."))), "image/png"));
+    ctx.font = `500 ${12*ratio}px system-ui, sans-serif`;
+    if (dimension) ctx.fillText(dimension, margin, out.height-1.5*line,available);
+    ctx.fillText(caption,margin,out.height-line/2,available);
+    return out;
   }
 
   private inView(point: THREE.Vector3): boolean {
@@ -975,6 +1023,7 @@ export class PipingViewer3D {
 
   public setResultsAvailable(available: boolean): void {
     this.resultsAvailable = available;
+    this.syncFlow();
     this.labelsDirty = true;
     if (!available) { this.hideTooltip(); this.showNozzle(); }
     this.renderSelectionCard();
@@ -1329,6 +1378,8 @@ export class PipingViewer3D {
       box: this.section?.box, isolated: [...(this.isolated ?? [])],
       hidden: [...this.hiddenEdges], faded: [...this.fadedEdges],
       catalog: this.catalogSignature,
+      isolationName: this.isolated ? this.isolationName : undefined,
+      property: this.colorMode === "property" ? this.colorProperty : undefined,
       reference: this.structure?.visible ? signature([
         this.structure.dataSignature, this.structure.matrixWorld.elements,
         document.getElementById("structure-caption")?.textContent,
@@ -1341,6 +1392,7 @@ export class PipingViewer3D {
     if (![view.pose.eye, view.pose.target].every(v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))
       || !Number.isFinite(view.pose.zoom) || view.pose.zoom <= 0 || !Array.isArray(view.isolated)) throw new Error("Invalid camera");
     this.rememberPose();
+    this.isolationName = view.isolationName || "Selection";
     this.isolated = view.isolated.length ? new Set(view.isolated) : null;
     this.hiddenEdges = new Set(view.hidden ?? []);
     this.fadedEdges = new Set(view.faded ?? []);
@@ -1495,7 +1547,10 @@ export class PipingViewer3D {
   /**
    * Dims everything but `keys` ("edge:7", "node:3") and frames what is left; null shows all again.
    */
-  public setIsolation(keys: Set<string> | null): void {
+  public isolationName = "Selection";
+  public setIsolation(keys: Set<string> | null, name = "Selection"): void {
+    this.isolationName = name;
+    this.arrows?.invalidate();
     this.isolated = keys && keys.size ? keys : null;
     this.recolorAll();
     this.labelsDirty = true;
@@ -2009,8 +2064,8 @@ export class PipingViewer3D {
     return new THREE.Color(headColor((hA + hB) * 0.5, this.headRange[0], this.headRange[1])).getHex();
   }
 
-  private recolorAll(): void {
-    if (this.colorMode === "property") this.rebuildPropertyColors();
+  private recolorAll(keys?: string[]): void {
+    if (!keys && this.colorMode === "property") this.rebuildPropertyColors();
     const cache = new Map<number, number | null>();
     const mapped = (id: number) => {
       if (!cache.has(id)) cache.set(id, this.mappedEdgeHex(id));
@@ -2030,6 +2085,10 @@ export class PipingViewer3D {
           : this.colorMode === "model" && cad ? 0.9 : 0.35;
         c.lerp(this.selColor, tint);
       }
+      if (key && key === this.hoveredKey && key !== selKey && !this.groupedRuns.has(key)) {
+        if (this.colorMode === "model") c.lerp(this.hoverColor, pc.kind === "fixed" ? .28 : .68);
+        else c.multiplyScalar(1.28);
+      }
       if (this.stressBand && this.colorMode === "stress" && key?.startsWith("edge:")) {
         const id = Number(key.slice(5));
         const ratio = this.caseRatios ? this.caseRatios.get(id) : this.lookup?.stress.get(id)?.governingRatio;
@@ -2038,7 +2097,8 @@ export class PipingViewer3D {
       if (this.isolated && !(key && (this.isolated.has(key) || this.groupedRuns.has(key)))) c.lerp(this.ghostColor, cad ? 0.96 : 0.82);
       return c;
     };
-    for (const batch of this.batches) batch.recolor(resolve);
+    for (const batch of this.batches) batch.recolor(resolve, keys);
+    if (keys && this.display.style !== "centerline") return;
     // Single-line view: one colour per element.
     if (this.centerlineGeo && this.centerlineColors) {
       const arr = this.centerlineColors;
@@ -2054,10 +2114,16 @@ export class PipingViewer3D {
     }
   }
 
+  private syncFlow(): void {
+    const hydraulic = this.colorMode === "velocity" || this.colorMode === "head";
+    this.flowArrowsGroup.visible = this.resultsAvailable && !this.deformPoints &&
+      (hydraulic || (this.display.flow && (this.colorMode === "model" || this.colorMode === "property")));
+  }
+
   private applyColorMode(): void {
     if (!this.bundle) return;
     this.recolorAll();
-    this.flowArrowsGroup.visible = this.colorMode === "velocity" || this.colorMode === "head";
+    this.syncFlow();
   }
 
   private applySelectionHighlight(): void {
@@ -2177,7 +2243,7 @@ export class PipingViewer3D {
     const batchDirections = new MeshBatch(this.matPaint);
     const batchGlyph = new MeshBatch(this.matPaint);
     const batchAnnotation = new MeshBatch(this.matAnnotation);
-    const batchFlow = new MeshBatch(this.matPaint);
+    const markers: FlowMarker[] = [];
     const byFinish: Record<Finish, MeshBatch> = {
       metal: batchMetal,
       paint: batchPaint,
@@ -2687,16 +2753,19 @@ export class PipingViewer3D {
       if (this.hiddenEdges.has(g.edge.id)) continue;
       const hEdge = lookup.hydEdges.get(g.edge.id);
       const r = g.od / 2;
-      if (!hEdge || Math.abs(hEdge.flowM3S) <= 1e-8 || g.len <= r * 2.2) continue;
-      const flowDir = g.dir.clone().multiplyScalar(hEdge.flowM3S >= 0 ? 1 : -1);
-      const pos = g.a.clone().lerp(g.b, 0.5);
-      if (g.edge.kind.kind !== "pipe") pos.addScaledVector(Math.abs(g.dir.dot(WORLD_Z)) > 0.9 ? WORLD_Y : WORLD_Z, r * 4);
-      const len = Math.min(g.len * 0.34, Math.max(r * 3.1, this.boundsDiag * 0.018));
-      const rad = Math.max(r * 1.25, len * 0.36);
-      const cone = new THREE.ConeGeometry(rad, len, 14);
-      cone.applyQuaternion(makeYAlignedQuaternion(flowDir));
-      cone.translate(pos.x, pos.y, pos.z);
-      batchFlow.add(cone, null, fixed(0x0f172a), null);
+      if (g.edge.kind.kind !== "pipe" || !hEdge || !Number.isFinite(hEdge.flowM3S) || Math.abs(hEdge.flowM3S) <= 1e-8 || g.len <= r * 2.2) continue;
+      const sign = hEdge.flowM3S >= 0 ? 1 : -1;
+      const span = g.len - g.startTrim - g.endTrim;
+      if (span < 3 * r) continue;
+      const len = Math.min(span * .36, Math.max(r * 3.4, this.boundsDiag * .019));
+
+      const count = g.arc ? 1 : Math.min(4, Math.max(1, Math.floor(span / (len * 9))));
+      for (let i=0; i<count; i++) {
+        const t = (i + .5) / count;
+        const dir = (g.arc ? g.arc.getTangent(t) : g.dir.clone()).multiplyScalar(sign);
+        const pos = g.arc ? g.arc.getPoint(t) : g.a.clone().addScaledVector(g.dir,g.startTrim + span*t);
+        markers.push({key:"edge:"+g.edge.id,point:pos,tangent:dir,radius:r+g.insulation,spacing:span/count});
+      }
     }
 
     // 8. Single-line (centreline) geometry.
@@ -2724,13 +2793,14 @@ export class PipingViewer3D {
     place(batchDirections, this.directionGroup, false);
     place(batchGlyph, this.centerlineGroup, false);
     place(batchAnnotation, this.annotationGroup, false);
-    place(batchFlow, this.flowArrowsGroup, false);
+    this.arrows = markers.length ? new FlowMarkers(markers) : undefined;
+    if (this.arrows) this.flowArrowsGroup.add(this.arrows);
 
     if(this.activeNozzle) this.showNozzle(...this.activeNozzle);
     this.buildLabels(loads, elbows);
     this.applyDisplayOptions();
     this.recolorAll();
-    this.flowArrowsGroup.visible = this.colorMode === "velocity" || this.colorMode === "head";
+    this.syncFlow();
     this.rebuildDeformed();
   }
 
@@ -2812,12 +2882,18 @@ export class PipingViewer3D {
 
   /** Compose view style and deformation without storing temporary state on materials. */
   private syncFinishes(): void {
+    this.syncFlow();
     const { style, shadows } = this.display;
     const ghost = this.deformPoints !== null;
     const outlined = style === "edges" && !ghost;
     const xray = style === "xray" && !ghost;
     const studio = this.display.finish === "studio" && this.colorMode === "model";
-    this.scene.environmentIntensity = studio ? 0.82 : 0.62;
+    this.scene.environmentIntensity = studio ? .88 : .62;
+    this.keyLight.shadow.radius = studio ? 4 : 3;
+    (this.shadowGround.material as THREE.ShadowMaterial).opacity = studio ? .32 : .24;
+    for (const group of [this.solidGroup,this.supportGroup]) {
+      for (const mesh of group.children) mesh.receiveShadow = studio && shadows && mesh.castShadow;
+    }
     this.matMetal.roughness = studio ? 0.30 : 0.36;
     this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
     this.matMetal.metalness = studio ? 0.62 : this.display.drafting ? 0.38 : 0.5;
@@ -3235,7 +3311,7 @@ export class PipingViewer3D {
     const origin = this.stage.getBoundingClientRect();
     const rects: LabelRect[] = [];
     for (const el of host.querySelectorAll<HTMLElement>(
-      ".viewport-heading > *, .viewport-controls > *, .drawing-info, #drawing-scale, #btn-maximize, #axis-gizmo, .legend-pill, #support-legend, .viewport-help > summary, .viewer-selection-card",
+      ".viewport-heading > *, .viewport-controls > *, .drawing-info, #isolation-note, #drawing-scale, #btn-maximize, #axis-gizmo, .legend-pill, #support-legend, .viewport-help > summary, .viewer-selection-card",
     )) {
       if (el.hidden || el.offsetParent === null) continue;
       const r = el.getBoundingClientRect();
@@ -3274,7 +3350,16 @@ export class PipingViewer3D {
     const taggedNodes = new Set(this.display.supportTags && this.display.supports
       ? this.labelEntries.filter(e => e.category === "support"
         && (this.supportTagFilter === "all" || e.supportKind === this.supportTagFilter)).map(e => e.key) : []);
-    const ordered = [...this.labelEntries].sort((a, b) => priority(b) - priority(a) || interactionRank(b) - interactionRank(a));
+    // Skip hidden categories before sorting, and bound automatic label density
+    // on large models. Selected and hovered entries always get first choice.
+    const dense = this.edgeGeoms.size > 250;
+    const budget = Math.max(24, Math.floor(this.viewWidth*this.viewHeight/4800));
+    const ordered = this.labelEntries.filter(entry => {
+      if (this.categoryVisible(entry.category)) return true;
+      if (entry.el.style.visibility !== "hidden") entry.el.style.visibility = "hidden";
+      if (entry.leader) entry.leader.hidden = true;
+      return false;
+    }).sort((a, b) => priority(b) - priority(a) || interactionRank(b) - interactionRank(a));
     const placed: LabelRect[] = this.hudRects();
     const halfW = this.viewWidth / 2;
     const halfH = this.viewHeight / 2;
@@ -3288,7 +3373,7 @@ export class PipingViewer3D {
       const key = "edge:" + id;
       if (this.hiddenKey(key)) return;
       const projected = new THREE.Box3().setFromPoints(corners.map(p => p.project(this.camera)));
-      if (projected.min.z < -1 || projected.max.z > 1) return;
+      if (projected.min.z < -1 || projected.max.z > 1 || projected.max.x < -1 || projected.min.x > 1 || projected.max.y < -1 || projected.min.y > 1) return;
       const rect = {
         x: (projected.min.x + 1) * halfW, y: (1 - projected.max.y) * halfH,
         width: (projected.max.x - projected.min.x) * halfW,
@@ -3321,7 +3406,7 @@ export class PipingViewer3D {
     const nodeAnchors: { x: number; y: number }[] = [];
     for (const entry of ordered) {
       const highlighted = interactionRank(entry) > 0;
-      const visible = !this.hiddenKey(entry.key) && (!this.section || this.section.contains(entry.anchor)) && this.categoryVisible(entry.category)
+      const visible = (!dense || highlighted || placed.length < budget) && !this.hiddenKey(entry.key) && (!this.section || this.section.contains(entry.anchor))
         && (entry.category !== "support" || taggedNodes.has(entry.key))
         && !(entry.category === "node" && taggedNodes.has(entry.key))
         && (!this.isolated || this.isolated.has(entry.key));
@@ -3388,7 +3473,8 @@ export class PipingViewer3D {
           }
         }
       }
-      entry.el.style.visibility = placement ? "visible" : "hidden";
+      const visibility = placement ? "visible" : "hidden";
+      if (entry.el.style.visibility !== visibility) entry.el.style.visibility = visibility;
       entry.el.classList.toggle("highlighted", highlighted);
       if (placement) entry.el.style.transform = `translate3d(${placement.x.toFixed(1)}px, ${placement.y.toFixed(1)}px, 0)`;
     }
@@ -3546,6 +3632,7 @@ export class PipingViewer3D {
       return;
     }
     if (this.measure.active) {
+      if (this.hoveredKey !== null) this.handlePointerLeave();
       const node = this.measure.nearest(ev, this.camera);
       this.renderer.domElement.style.cursor = node === undefined ? "crosshair" : "pointer";
       if (node === undefined) this.hideTooltip();
@@ -3556,7 +3643,9 @@ export class PipingViewer3D {
     const key = targetKey(hit);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
     if (this.hoveredKey !== key) {
+      const previous = this.hoveredKey;
       this.hoveredKey = key;
+      this.recolorAll([previous,key].filter((k): k is string=>k!==null));
       this.labelsDirty = true;
     }
     if (hit && key !== targetKey(this.selection)) this.showTargetTooltip(ev, hit);
@@ -3579,8 +3668,12 @@ export class PipingViewer3D {
   }
 
   private handlePointerLeave(): void {
-    if (this.hoveredKey !== null) this.labelsDirty = true;
-    this.hoveredKey = null;
+    if (this.hoveredKey !== null) {
+      const previous = this.hoveredKey;
+      this.hoveredKey = null;
+      this.recolorAll([previous]);
+      this.labelsDirty = true;
+    }
     this.hideTooltip();
     this.renderer.domElement.style.cursor = "grab";
   }
@@ -3790,6 +3883,7 @@ export class PipingViewer3D {
     }
 
     this.controls.update();
+    if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
     this.renderer.render(this.scene, this.camera);
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);

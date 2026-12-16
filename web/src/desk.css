@@ -1,0 +1,137 @@
+/* Command surfaces are shared with the viewport and the model browser. */
+#commands, #model-actions {
+  background:var(--bg-surface); color:var(--text); border:var(--rule);
+  box-shadow:0 12px 36px #05162645; border-radius:6px;
+  padding:0; font:13px var(--font-sans);
+}
+#commands { margin:12vh auto auto; width:min(480px,94vw); }
+#commands::backdrop { background:#04152166; }
+#command-query { width:100%; border:none; outline:none; border-bottom:2px solid var(--active); padding:14px; font:500 15px var(--font-sans); color:inherit; background:transparent; }
+#command-list { max-height:48vh; overflow:auto; padding:6px; }
+#commands footer { padding:10px 14px; font-size:11px; border-top:var(--rule); color:var(--text-muted); }
+#model-actions { position:fixed; inset:auto; margin:0; padding:4px; width:min(212px,90vw); max-height:95vh; overflow:auto; }
+#model-actions strong { display:block; padding:8px; color:var(--active); border-bottom:var(--rule); overflow-wrap:anywhere; }
+:is(#commands,#model-actions) button { display:flex; gap:20px; width:100%; justify-content:space-between; padding:8px 10px; border:none; border-radius:3px; text-align:left; cursor:pointer; background:transparent; color:inherit; font:inherit; overflow-wrap:anywhere; }
+#commands small { color:var(--text-muted); }
+:is(#commands,#model-actions) button:is(:focus-visible,:hover,[aria-selected=true]) { background:var(--accent-soft); color:var(--active); outline:none; }
+#isolation-note { position:absolute; top:9px; left:50%; transform:translateX(-50%); z-index:6; cursor:pointer;
+  white-space:pre; text-overflow:ellipsis; overflow:hidden; max-width:46%; font:600 12px var(--font-sans);
+  border:1px solid #66c9ce; color:#e3ffff; background:#075968; padding:5px 10px; border-radius:4px; }
+#isolation-note:hover { background:#007b88; }
+.ui-icon { stroke-width:1.75; }
+.titlebar-tools .title-btn { border-radius:4px; }
+#open-commands { color:#dceff5; border:1px solid #456071; }
+#toggle-theme[aria-pressed=true] { color:#75e0e2; }
+.ribbon .ribbon-btn { border-radius:4px; }
+.ribbon .ribbon-btn:hover:enabled { box-shadow:inset 0 0 0 1px #85b9c6; }
+@media(min-width:1300px) and (max-width:1499px) and (max-height:900px) {
+  #ribbon :is(#btn-pump-loads,#btn-place-supports,#btn-exact-supports,#btn-case-stress,#btn-reactions,#btn-motion) .ui-icon { display:block; }
+}
+#project-tree summary { font-size:12px; font-weight:600; }
+#project-tree summary small { font-size:10px; background:var(--bg-subtle); border-radius:3px; padding:1px 4px; }
+#project-tree button[data-symbol] { padding-left:20px; }
+#project-tree button[data-symbol] span:first-child { min-width:39px; margin-right:4px; font-size:10.5px; }
+#project-tree button[data-symbol] svg { vertical-align:-2px; height:13px; width:13px; margin-right:4px; color:#517f93; }
+#project-tree button[data-symbol=pump] svg { color:#009d8a; }
+#project-tree button[data-symbol=valve] svg { color:#bd7415; }
+#project-tree button.current { box-shadow:inset 3px 0 #079ba8; }
+#selection-readout .viewer-selection-card { padding:0; }
+#selection-readout .sel-head { padding:9px 10px; margin:0; background:var(--bg-subtle); border-bottom:var(--rule); overflow-wrap:anywhere; }
+#selection-readout .sel-title { font-size:13px; color:var(--active); }
+#selection-readout .sel-sub { margin-top:2px; font-size:11px; }
+#selection-readout .tt-row { margin:0; padding:4px 10px; line-height:1.25; align-items:baseline; border-color:var(--border); }
+#selection-readout .tt-row strong { font-size:11.5px; font-weight:550; font-variant-numeric:tabular-nums; max-width:64%; overflow-wrap:anywhere; }
+#selection-readout .tt-row[data-info=results] { background:var(--bg-subtle); }
+#selection-readout .tt-row:hover { background:var(--accent-soft); }
+
+/* Keep the 3D background, exported sheet and engineering swatches independent of the desk theme. */
+:root[data-theme=dark] {
+  color-scheme:dark;
+  --bg-surface:#172530; --bg-subtle:#1c2d39; --bg-inspector:#15222c; --bg-canvas:#111b25; --bg-hover:#284457;
+  --border:#2f4555; --border-strong:#466174; --rule:1px solid var(--border);
+  --text:#e2edf4; --text-muted:#afc4d3; --text-faint:#95aebb; --tool-ink:#d9e8ef;
+  --accent:#59cfdd; --accent-soft:#184958; --accent-hover:#84e0eb; --accent-border:#328596; --active:#72deea;
+  --ok:#77e2b2; --ok-bg:#123f36; --warn:#ffd28d; --warn-bg:#4b361e; --fail:#ff9985; --fail-bg:#4d2829;
+}
+[data-theme=dark] :is(.titlebar,.workspaces,.statusbar) { background:#0e1c27; }
+[data-theme=dark] :is(.workspace,#project,#properties,.inspector,.ribbon,.viewport-controls,.dock-bar,.inspector-tabs,
+  .project-search,.project-footer,#selection-readout .viewer-selection-card,#project-overview dl,#project-overview button,
+  #structure-panel,.display-menu-panel,.view-panel,#workspace-menu,#catalog-editor,#support-legend,#rack-review,.modal,
+  #review-context,#load-inspector,.data-table td,.ribbon-menu,.dock-heading,.inspector-body,.editor-section) {
+  color:var(--text); background-color:var(--bg-surface); border-color:var(--border);
+}
+[data-theme=dark] :is(.panel-heading,.viewport-heading,#project-overview h3,.data-table th,.inspector-tab,
+  .workspaces button[aria-pressed=true],.dock-layout,#properties.compact-overview,.dock-toolbar,.tab-heading,
+  #review-context h3,#load-inspector h3,.view-panel summary,.support-step,.ribbon-group-label) {
+  color:var(--text); background-color:var(--bg-subtle); border-color:var(--border);
+}
+[data-theme=dark] :is(#project-tree,#project-overview,.ribbon,.viewport-controls,.viewport-heading,#inspector-sections,
+  .project-footer,#properties,#structure-panel,.dock-bar,.inspector,#workspace-menu,#catalog-editor,#support-legend,#rack-review)
+  :is(button,summary,span,small,dt,dd,label,strong,h2,h3,h4,div,section,td,th) { border-color:var(--border); }
+[data-theme=dark] :is(#project-tree button,#project-tree summary,.ribbon-btn,.ribbon-mini,.project-footer button,.cam-btn,
+  .seg-btn,.display-menu-panel summary,#properties #line-summary,#inspector-sections button,.panel-heading button,
+  .inspector-tab,.dock-layout button,.view-panel,.project-search input,#project-overview .finding span,#structure-panel summary) { color:var(--text); }
+[data-theme=dark] :is(.ribbon-btn,.ribbon-mini,.panel-heading,#project-tree summary) .ui-icon { color:#87cadf; }
+[data-theme=dark] :is(#project-tree button span:first-child,#project-tree small,.ribbon-group-label,.display-menu-panel strong,
+  #structure-status,#layout-note,#project-overview dt,.dock-heading small,.case-hud label,.line-filter label) { color:var(--text-muted); }
+[data-theme=dark] :is(input:not([type=checkbox],[type=radio],[type=range]),select,textarea,.line-filter button,.layer-presets button,
+  .view-panel button,#support-legend button,#workspace-menu button,#structure-panel button,.sel-actions button,.dock-layout button,
+  #catalog-editor button,.btn:not(.btn-primary),#rack-review button,.display-menu-panel,.seg-group) {
+  background-color:#203442; color:var(--text); border-color:#405a6a;
+}
+[data-theme=dark] :is(#project-tree button.current,#project-tree button:hover,#project-tree summary:hover,
+  .ribbon-btn:hover:enabled,.ribbon-mini:hover,.cam-btn:hover,.cam-btn.active,.seg-btn.active,.project-footer button:hover,
+  .layer-presets button[aria-pressed=true],#inspector-sections button[aria-pressed=true],.inspector-tab.active,
+  .dock-layout button[aria-pressed=true],.display-menu-panel label:hover,#project-overview button:hover,#workspace-menu button:hover,
+  .view-panel button:hover,.data-table tr:hover td) { background:var(--accent-soft); color:var(--active); }
+[data-theme=dark] :is(#project-tree button.current span,#project-tree button.current small) { color:var(--active); }
+[data-theme=dark] :is(#review-slot #project-overview h3,.solve-status:has(.status-dot.fail)) { color:var(--fail); background:var(--fail-bg); }
+[data-theme=dark] :is(#project-overview .finding strong,#project-tree small.over) { color:var(--fail); }
+[data-theme=dark] :is(.itab,.case-hud label,#structure-panel summary,.inspector-resize,.itab .count,.case-label) { background:var(--bg-subtle); color:var(--text-muted); }
+[data-theme=dark] :is(.itab.active,#btn-projection,.cam-btn[aria-pressed=true]) { background:var(--accent-soft); color:var(--active); }
+[data-theme=dark] .ribbon .ribbon-btn:not(:hover,:focus-visible,.ribbon-solve) { border-color:transparent; }
+[data-theme=dark] #project-tree details[open]::before { border-color:var(--border-strong); }
+[data-theme=dark] #project-tree details[open] button::before { border-color:var(--border-strong); }
+[data-theme=dark] #app :is(.pump-review,.pump-review .pr-strip,.pump-review th,.pump-review td,.pump-review small,
+ .pump-views,#review-context dt,.case-hud label,.data-table :is(td,th),.data-table tr,.data-table tr td:first-child,
+ .tab-pane,.line-layout,.data-table input,.data-table select,.stress-context,.report-toolbar,.support-detail,.case-summary,
+ .load-case,.support-summary,.load-inspector,.dock-heading,.itab span,.itab b,.result-switch) {
+  color:var(--text); background-color:var(--bg-surface); border-color:var(--border);
+}
+[data-theme=dark] #app :is(.pump-review .pr-bar,.pump-review thead th,.pump-review th[scope=rowgroup],
+ .pump-review .pr-ratios td,.data-table th,.pump-review .pr-bar button,#review-context button,
+ #load-inspector dt,.data-table tbody tr td:first-child,.review-summary,.report-header) {
+  background-color:var(--bg-subtle); color:var(--text-muted);
+}
+[data-theme=dark] #app :is(.pump-review .pr-over,.pump-review .pr-ratios td.pr-over,.data-table tr.row-fail td,.data-table td.fail) {
+  color:var(--fail); background:var(--fail-bg);
+}
+[data-theme=dark] #app :is(.pump-review .pr-ok,.data-table td.pass) { color:var(--ok); background:var(--ok-bg); }
+[data-theme=dark] #app :is(.pump-review .pr-warn,.data-table tr.group-picked td,#project-tree button.group-picked) { color:var(--warn); background:var(--warn-bg); }
+[data-theme=dark] #app :is(#tab-line .data-table tr.selected td,.data-table tr.selected td,.data-table tr:hover td,
+ #display-menu[open] > summary,#review-context button:hover,.data-table tr.case-selected td) {
+  background-color:var(--accent-soft); color:var(--active);
+}
+[data-theme=dark] #app :is(.pump-views button, #review-context button,.case-hud label,.data-table td button) { color:var(--active); }
+[data-theme=dark] .data-table td button { background-color:transparent; }
+[data-theme=dark] .ribbon .ribbon-actions button:not(:hover,:focus-visible,.ribbon-solve) { border-color:transparent; }
+[data-theme=dark] .itab.active { box-shadow:inset 0 -2px 0 var(--accent); }
+[data-theme=dark] .project-search input::placeholder { color:#a1baca; }
+[data-theme=dark] #app :is(#stress-review,#stress-context,#support-legend header,.pump-vectors,#load-inspector h4,
+ #load-inspector th,#properties[data-section] .sel-head,.view-panel h3,.run-selection,.project-search,.toolbar-menu) {
+  background:var(--bg-subtle); color:var(--text); border-color:var(--border);
+}
+[data-theme=dark] #app :is(#review-context dt,#load-inspector p,.case-hud-label,#scope-peak,#stress-review button,.data-table td small) { color:var(--text-muted); }
+[data-theme=dark] #app :is(#review-focus.over,#scope-peak.over,#stress-review #review-focus.over) { color:var(--fail); background:var(--fail-bg); }
+[data-theme=dark] #catalog-editor :is(label,small) { color:var(--text-muted); }
+[data-theme=dark] #catalog-editor :is(nav button[aria-pressed=true],button:hover:enabled) { color:var(--active); background:var(--accent-soft); }
+[data-theme=dark] #catalog-editor [type=submit] { background:#076977; color:white; }
+[data-theme=dark] #catalog-editor output { color:var(--fail); }
+[data-theme=dark] #app :is(.ribbon-menu,.view-panel,.menu-list,.modal,.dialog,.tool-card) :is(label,h2,h3,h4,p,small,summary) { color:var(--text-muted); }
+[data-theme=dark] #app .ribbon .ribbon-actions :is(button,summary):not(:hover,:focus-visible,.ribbon-solve) { border-color:transparent; }
+[data-theme=dark] .ribbon .ribbon-btn.ribbon-solve { background:#007884; color:white; }
+@media(max-width:680px) {
+  .titlebar-tools { gap:0; }
+  #open-commands,#toggle-theme { padding-inline:2px; }
+  #isolation-note { top:54px; max-width:76%; }
+}

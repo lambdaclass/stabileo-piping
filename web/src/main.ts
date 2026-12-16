@@ -10,13 +10,15 @@ import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStres
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
+import "./desk.css";
+import {bindWorkbenchTools, openContextMenu, type Action} from "./workbench-tools.ts";
 import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
 import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
 import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, withTitleBlock, type ReportInfo } from "./report-info.ts";
-import { ModelHistory, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
+import { ModelHistory, type HistoryEntry, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
@@ -480,6 +482,7 @@ class PipingWorkbenchApp {
     const tooltipEl = byId<HTMLElement>("hover-tooltip");
 
     this.viewer = new PipingViewer3D(stageEl, gizmoCanvas, tooltipEl, {
+      onContext: (ev, target) => this.contextActions(ev,target),
       onWindow: ids => {
         if (this.solveState !== "solved") return;
         if (ids.length && byId("app").dataset.stage !== "model") this.goToWorkspace("model");
@@ -491,11 +494,15 @@ class PipingWorkbenchApp {
         else this.handleSelect(target, true);
       },
     });
-    this.viewReview = new ViewReview(this.viewer, () => {
+    this.viewReview = new ViewReview(this.viewer, property => {
+      const selector = byId<HTMLSelectElement>("color-property");
+      if (property && [...selector.options].some(option => option.value === property)) {
+        selector.value = property;
+        this.viewer.setColorProperty(property);
+        this.setMode("property");
+      }
       this.syncDisplayControls();
-      const active = this.viewer.isIsolated;
-      byId("btn-isolate").setAttribute("aria-pressed", String(active));
-      byId("btn-isolate").classList.toggle("active", active);
+      this.syncIsolation();
     });
     // Dev-only handle for browser automation (screenshots, FPS); Vite strips it from builds.
     if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
@@ -527,6 +534,19 @@ class PipingWorkbenchApp {
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
 
     this.bindEvents();
+    bindWorkbenchTools();
+    byId("isolation-note").onclick = () => {
+      this.viewer.setIsolation(null);
+      this.syncIsolation();
+      this.viewer.setViewPreset("pipes");
+    };
+    byId("project-tree").oncontextmenu = ev => {
+      const row = (ev.target as HTMLElement).closest<HTMLElement>("[data-target]");
+      const [kind,id] = row?.dataset.target?.split(":") ?? [];
+      if (kind !== "edge" && kind !== "node") return;
+      ev.preventDefault();
+      this.contextActions(ev,{kind,id:Number(id)});
+    };
     byId("line-summary").onclick=()=>{ this.pinOverview=true; this.syncOverview(); };
     this.clearance=new ClearanceReview(this.viewer,this.units,id=>this.handleSelect({kind:"edge",id},true));
     this.bindStructure();
@@ -1246,7 +1266,12 @@ class PipingWorkbenchApp {
   }
 
   private handleShortcut(e: KeyboardEvent): void {
-    if (byId("workspace-menu").matches(":popover-open")) return;
+    if (document.querySelector("dialog[open], #model-actions:popover-open, #workspace-menu:popover-open")) return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector(".modal-backdrop:not([hidden])")) {
+      e.preventDefault();
+      byId("open-commands").click();
+      return;
+    }
     if (e.key === "Escape") {
       if (this.viewer.measure.active) this.viewer.measure.setActive(false);
       this.setGroupPicking(false);
@@ -1982,6 +2007,7 @@ class PipingWorkbenchApp {
       const message = err instanceof Error ? err.message : String(err);
       this.validateCatalog(this.bundle.network);
       this.viewer.setBundle(this.bundle, true, false);
+      this.syncIsolation();
       this.clearance.reset(this.bundle.network);
       this.renderInputGrids();
       this.renderStatusCounts();
@@ -2808,6 +2834,7 @@ class PipingWorkbenchApp {
       this.pinOverview=false;
       this.clearStructure();
       this.catalogRead++;
+      this.catalogHistory = new WeakMap();
       if(this.catalog) this.applyCatalog();
       byId<HTMLSelectElement>("deform-compare").value = "";
       this.band = undefined;
@@ -2857,10 +2884,12 @@ class PipingWorkbenchApp {
     if (!preserveCamera) this.viewer.setVesselNozzles([]);
     this.validateCatalog(bundle.network);
     this.viewer.setBundle(bundle, preserveCamera);
+    if (this.restoringHistory && !this.catalog && this.history.current?.snapshot === snapshotNetwork(bundle.network)) {
+      const previous = this.catalogHistory.get(this.history.current);
+      if (previous) this.applyCatalog(previous, true);
+    }
     this.clearance.reset(bundle.network);
-    const isolate = byId<HTMLButtonElement>("btn-isolate");
-    isolate.setAttribute("aria-pressed", String(this.viewer.isIsolated));
-    isolate.classList.toggle("active", this.viewer.isIsolated);
+    this.syncIsolation();
     byId<HTMLButtonElement>("btn-zoom-selection").disabled = !this.selection;
 
     this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
@@ -2921,6 +2950,7 @@ class PipingWorkbenchApp {
       const before = this.history.current;
       this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model", importNotes(this.bundle));
     }
+    this.rememberCatalog();
     this.autosave(network);
     this.syncHistoryButtons();
   }
@@ -3967,9 +3997,16 @@ class PipingWorkbenchApp {
 
   private catalog?:VisualCatalog;
   private catalogRead=0;
-  private applyCatalog(data?:VisualCatalog) {
+  // Only the exact history entry can recover a removed catalog. Reused IDs are insufficient.
+  private catalogHistory = new WeakMap<HistoryEntry,VisualCatalog>();
+  private rememberCatalog() {
+    if (this.catalog && this.history.current) this.catalogHistory.set(this.history.current,this.catalog);
+  }
+  private applyCatalog(data?:VisualCatalog, automatic=false) {
+    if (!automatic) this.catalogHistory = new WeakMap();
     this.catalogRead++;
     this.catalog=data;
+    if (data && this.history.current?.snapshot === snapshotNetwork(this.bundle.network)) this.rememberCatalog();
     this.clearance.clear();
     this.viewer.setCatalog(data);
     if (this.mode === "property") this.renderLegend();
@@ -4040,7 +4077,7 @@ class PipingWorkbenchApp {
     if(!this.catalog) return;
     try { parseCatalog(JSON.stringify(this.catalog),net); }
     catch {
-      this.applyCatalog();
+      this.applyCatalog(undefined, true);
       byId("catalog-status").textContent="Catalog removed after incompatible network change.";
     }
   }
@@ -4308,7 +4345,10 @@ class PipingWorkbenchApp {
           ${groups.map((c,i) => `<button data-property-group="${i}" title="Isolate ${escapeHtml(c.label)}" class="legend-item"><span class="swatch" style="background:${c.color}"></span>${escapeHtml(c.label)}<span class="legend-count">${c.ids.length}</span></button>`).join("")}
         </span>`;
       for (const button of legendEl.querySelectorAll<HTMLButtonElement>("[data-property-group]")) {
-        button.onclick = () => this.toggleIsolation(groups[Number(button.dataset.propertyGroup)].ids);
+        button.onclick = () => {
+          const group = groups[Number(button.dataset.propertyGroup)];
+          this.toggleIsolation(group.ids, group.label);
+        };
       }
       return;
     }
@@ -5887,12 +5927,50 @@ ${svg.slice(svg.indexOf("<svg"))}
    * Isolates the runs matching the explorer filter, or else the selection with its neighbours
    * (a run with its two ends, a point with the runs that meet there); a second call shows all.
    */
-  private toggleIsolation(group?: number[]): void {
-    const button = byId<HTMLButtonElement>("btn-isolate");
+  private contextActions(event: MouseEvent, target: SelectionTarget) {
+    if (target) this.handleSelect(target,true);
+    const actions: Action[] = [];
+    const edge = target?.kind === "edge" ? this.bundle.network.edges.find(e=>e.id === target.id) : undefined;
+    const inspect = (tab: string) => {
+      this.setDrawingFocus(false);
+      this.setPanel("properties",true);
+      document.querySelector<HTMLButtonElement>('[data-inspect="'+tab+'"]')!.click();
+    };
+    if (target) {
+      actions.push(["Zoom to selection",()=>this.viewer.zoomToSelection()],["Orbit around selection",()=>this.viewer.pivotSelection()]);
+      if (edge) {
+        if (edge.kind.kind === "pump") actions.push(["Pump loads · API 610",()=>{ this.setDrawingFocus(false); this.showResults("pumps"); }]);
+        if (edge.kind.kind === "pipe") actions.push(["Add to pipe group",()=>this.pickRun(edge.id)]);
+        if (edge.kind.kind === "valve") actions.push(["Edit valve catalog",()=>byId("project-catalog").click()]);
+        actions.push(["Isolate "+(edge.name || "E"+edge.id),()=>this.toggleIsolation([edge.id],edge.name || "E"+edge.id)]);
+        for (const [mode,label] of [["hide","Hide"],["fade","Fade"],["only","Show only"]]) {
+          actions.push([label,()=>document.querySelector<HTMLButtonElement>('[data-vis="'+mode+'"]')!.click()]);
+        }
+      }
+      if (target.kind === "node") actions.push(["Inspect loads",()=>inspect("loads")]);
+      actions.push(["Properties",()=>inspect("all")]);
+    }
+    actions.push(["Show all and fit",()=>{
+      document.querySelector<HTMLButtonElement>('[data-vis=all]')!.click();
+      this.viewer.setViewPreset("pipes");
+    }],["Views and sections",()=>{ byId<HTMLDetailsElement>("view-tools").open = true; }]);
+    openContextMenu(event, edge?.name || (target ? target.kind+" "+target.id : "Drawing"), actions);
+  }
+
+  private syncIsolation() {
+    const button = byId("btn-isolate");
+    const active = this.viewer.isIsolated;
+    button.setAttribute("aria-pressed", String(active));
+    button.classList.toggle("active",active);
+    const note = byId("isolation-note");
+    note.hidden = !active;
+    note.textContent = "Isolated · " + this.viewer.isolationName + "   ×";
+  }
+
+  private toggleIsolation(group?: number[], label?: string): void {
     if (!group && this.viewer.isIsolated) {
       this.viewer.setIsolation(null);
-      button.setAttribute("aria-pressed", "false");
-      button.classList.remove("active");
+      this.syncIsolation();
       return;
     }
     const net = this.bundle.network;
@@ -5915,9 +5993,9 @@ ${svg.slice(svg.indexOf("<svg"))}
       this.toast("warn", "Isolate", "Select a run or a point, or type a filter in the explorer (a tag, ID or DN), then press I.");
       return;
     }
-    this.viewer.setIsolation(keys);
-    button.setAttribute("aria-pressed", "true");
-    button.classList.add("active");
+    const filterName = [byId<HTMLSelectElement>("project-line").value, byId<HTMLInputElement>("project-filter").value.trim()].filter(Boolean).join(" · ");
+    this.viewer.setIsolation(keys,label ?? (filterName || (sel?.kind === "edge" ? edges.get(sel.id)?.name || "E"+sel.id : "N"+sel?.id)));
+    this.syncIsolation();
   }
 
   private async exportViewImage(): Promise<void> {
@@ -5925,7 +6003,8 @@ ${svg.slice(svg.indexOf("<svg"))}
       const lc = this.selectedCase();
       const context = this.mode === "stress" && this.scope === "envelope" ? this.stressBasis()
         : lc ? `${lc.name} ${lc.type} · ${caseCombination(lc)}` : "";
-      const parts = [this.bundle.network.name, context, this.colorModeCaption(), localToday()];
+      const parts = [this.bundle.network.name, context, this.colorModeCaption(),
+        this.viewer.isIsolated ? "Isolated · "+this.viewer.isolationName : "", localToday()];
       // The colour legend under the view, read from the one on screen.
       const legendEl = byId<HTMLElement>("color-legend");
       const legend = legendEl.hidden ? undefined : {

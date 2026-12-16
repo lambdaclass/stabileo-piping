@@ -1,0 +1,87 @@
+// Visual review of the desktop and contextual commands on a notebook.
+import {test} from 'node:test';
+import {open,save} from './workbench.mjs';
+import {mkdir} from 'node:fs/promises';
+
+test('desktop walkthrough',async t=>{
+  const page = await open(t);
+  const dir='../thoughts/industrial-viewer-5';
+  await mkdir(dir,{recursive:true});
+  await page.setViewportSize({width:1356,height:691});
+  const shot=async name=>{
+    await page.mouse.move(1,1);
+    await page.waitForTimeout(560);
+    await page.screenshot({path:dir+'/'+name+'.png'});
+  };
+  await shot('desk');
+  await page.click('#toggle-theme');
+  await shot('dark');
+  await page.keyboard.press('Control+k');
+  await page.fill('#command-query','camera');
+  await shot('commands');
+  await page.keyboard.press('Escape');
+  await page.selectOption('#quick-select','edge:4');
+  await page.click('#btn-zoom-selection');
+  await shot('pump-dark');
+  await page.locator('#project-tree [data-edge="4"]').first().click({button:'right'});
+  await shot('context');
+  await page.keyboard.press('Escape');
+  await page.click('[data-workspace=results]');
+  await shot('stress-dark');
+  await page.click('[data-result-grid=pumps]');
+  await shot('loads-dark');
+  await page.click('[data-workspace=model]');
+  await page.click('#project-fit');
+  await page.click('#display-menu summary');
+  await shot('display-dark');
+  await page.click('#display-menu summary');
+  await page.click('#layout-menu-button');
+  await page.click('#layout-default');
+  await page.selectOption('#quick-select','');
+  await page.click('#structure-panel summary');
+  await page.click('#structure-demo');
+  await page.click('#structure-fit');
+  await page.click('#toggle-focus');
+  await page.click('#display-menu summary');
+  await page.check('[data-display=flow]');
+  await page.click('#display-menu summary');
+  await shot('flow-rack');
+  await page.click('#display-menu summary');
+  await page.uncheck('[data-display=flow]');
+  await page.click('#display-menu summary');
+  await shot('bronze-rack');
+  await page.click('#toggle-focus');
+  await page.selectOption('#quick-select','edge:11');
+  await page.click('#btn-zoom-selection');
+  await page.click('#toggle-focus');
+  await shot('valve-detail');
+  await page.click('#toggle-focus');
+  await page.click('[data-inspect=edit]');
+  await shot('editor-dark');
+  await page.click('#project-catalog');
+  await shot('catalog-dark');
+});
+
+test('review a catalog line and export a long legend',async t=>{
+  const page = await open(t);
+  const dir='../thoughts/industrial-viewer-5';
+  await mkdir(dir,{recursive:true});
+  await page.setViewportSize({width:1356,height:691});
+  const {network}=await save(page);
+  const lines=network.edges.map(({id,kind})=>({edge:id,dn:kind.dn,system:'CW',
+    line:[3,4,7].includes(id)?'Pump A':('Area 12 · Header '+id)}));
+  const catalog={spec:'Visual example',revision:'1',source:'Fixture',lines};
+  await page.setInputFiles('#catalog-file',{name:'demo.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(catalog))});
+  await page.waitForFunction(()=>document.querySelector('#catalog-status').textContent.includes('17 line assignments'));
+  await page.click('#layout-menu-button');
+  await page.click('#layout-wide');
+  await page.click('[data-mode=property]');
+  await page.selectOption('#color-property','line');
+  await page.waitForTimeout(3000);
+  const [file]=await Promise.all([page.waitForEvent('download'),page.locator('#btn-export-png').evaluate(b=>b.click())]);
+  await file.saveAs(dir+'/full-legend.png');
+  await page.locator('[data-property-group]').filter({hasText:'Pump A'}).click();
+  await page.mouse.move(0,0);
+  await page.waitForTimeout(4000);
+  await page.screenshot({path:dir+'/isolated.png'});
+});
