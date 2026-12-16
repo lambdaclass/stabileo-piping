@@ -1,9 +1,12 @@
+import {envelopeParts} from "./catalog.ts";
+import type {Envelope} from "./envelopes.ts";
+import {findingState,type RackReview} from "./rack-report.ts";
 import {signature} from "./view-signature.ts";
 import {scanRack,type RackFinding} from "./rack-scan.ts";
 import type { PipingViewer3D } from "./viewer3d.ts";
 import type { StructuralLayer } from "./structure.ts";
 import type { Units } from "./units.ts";
-import type { PipingNetwork } from "./types.ts";
+import type { PipingNetwork, SelectionTarget } from "./types.ts";
 import { between, clearance, status } from "./spatial.ts";
 
 const el=(id:string)=>document.getElementById(id)!;
@@ -42,23 +45,58 @@ export class ClearanceReview {
   private valveCount=0;
   private review=el("rack-review");
   private margin=el("rack-margin") as HTMLInputElement;
+  private compact=el("rack-compact") as HTMLButtonElement;
+  private report=el("rack-report") as HTMLButtonElement;
+  private issues=el("rack-issues") as HTMLInputElement;
+  private volumes:Envelope[]=[];
+  private active?:Envelope;
+  private outlines=el("rack-outlines") as HTMLInputElement;
+  private drawVolumes() {
+    this.viewer.showEnvelopes(this.outlines.checked ? this.volumes : [],this.active);
+  }
+  private resetVolumes() {
+    delete this.review.dataset.compact;
+    this.compact.disabled=true;
+    this.compact.onclick=null;
+    for(const key of ["rack-prev","rack-next","rack-expand"]) el(key).onclick=null;
+    el("rack-current").textContent="";
+    this.report.disabled=true;
+    this.report.onclick=null;
+    el("rack-filter").hidden=true;
+    this.issues.onchange=null;
+    this.volumes=[];
+    this.active=undefined;
+    this.drawVolumes();
+    el("rack-volumes").hidden=true;
+  }
   private scope=select("rack-scope");
   private insulated=el("rack-insulated") as HTMLInputElement;
   private member=select("rack-member");
   private a=select("path-a");
   private b=select("path-b");
   private note=el("path-note");
-  constructor(private viewer:PipingViewer3D,private units:Units,private selectRun:(id:number)=>void) {
+  constructor(private viewer:PipingViewer3D,private units:Units,private selectRun:(target:SelectionTarget)=>void,
+    private exportReport:(scan:RackReview,layer:StructuralLayer)=>void) {
+    this.outlines.onchange=()=>this.drawVolumes();
+    el("rack-edit").onclick=()=>{
+      const part=this.active?.spec.part;
+      if(this.active) this.selectRun({kind:this.active.spec.anchor,id:this.active.spec.id});
+      el("project-catalog").click();
+      document.querySelector<HTMLButtonElement>('#catalog-editor [data-section="envelopes"]')?.click();
+      const select=document.querySelector<HTMLSelectElement>('#catalog-editor [name=part]');
+      if(part && select) { select.value=part; select.dispatchEvent(new Event("change")); }
+    };
     this.member.onchange=()=>this.inspect(true);
     el("rack-check").onclick=()=>{
       (el("view-tools") as HTMLDetailsElement).open=false;
       this.review.hidden=false;
       void this.scan();
     };
-    el("rack-close").onclick=()=>this.clear();
+    el("rack-close").onclick=el("rack-stop").onclick=()=>this.clear();
     el("rack-run").onclick=()=>void this.scan();
     this.scope.onchange=this.margin.oninput=this.insulated.onchange=()=>{
-      this.insulated.disabled=this.scope.value==="rims";
+      this.insulated.disabled=["rims","volumes"].includes(this.scope.value);
+      this.resetVolumes();
       this.revision++;
       el("rack-count").textContent="Settings changed · scan again";
       el("rack-pairs").replaceChildren();
@@ -101,6 +139,7 @@ export class ClearanceReview {
     };
   }
   clear() {
+    this.resetVolumes();
     this.revision++;
     this.review.hidden=true;
     el("rack-pairs").replaceChildren();
@@ -155,58 +194,122 @@ export class ClearanceReview {
     list.replaceChildren();
     this.viewer.markDistance();
     this.note.hidden=true;
+    this.resetVolumes();
     if(!layer?.visible) { summary.textContent="Show a structural reference first."; return; }
-    const includeRims=this.scope.value!=="pipes";
+    const includeRims=["all","rims"].includes(this.scope.value);
     const rims=includeRims ? this.viewer.rackRims() : undefined;
-    const ids=this.scope.value==="rims" ? [] : Array.from(this.a.options,o=>Number(o.value));
+    const includePipes=["all","pipes"].includes(this.scope.value);
+    const ids=includePipes ? Array.from(this.a.options,o=>Number(o.value)) : [];
     const nPipes=ids.length;
     if(rims) for(const edge of rims.keys()) ids.push(edge);
-    if(!ids.length) {
-      summary.textContent=this.scope.value==="rims" ? "No dimensioned rims. Select a manual valve in Visual catalog and enter its handwheel dimensions." : "No comparable geometry.";
-      return;
-    }
     const margin=this.margin.valueAsNumber/this.units.value("displacement",1);
     const unit=this.units.label("displacement");
-    summary.textContent="Checking "+ids.length+" items…";
     try {
-      const result=await scanRack(layer,ids,id=>rims?.get(id) ?? this.viewer.runPath(id),margin,this.insulated.checked,done=>{
+      if(["all","volumes"].includes(this.scope.value)) this.volumes=this.viewer.rackEnvelopes();
+      const total=ids.length+this.volumes.length;
+      el("rack-volumes").hidden=!this.volumes.length && this.scope.value!=="volumes";
+      if(!total) {
+        summary.textContent=this.scope.value==="rims" ? "No dimensioned rims. Select a manual valve in Visual catalog and enter its handwheel dimensions."
+          : this.scope.value==="volumes" ? "No component envelopes. Use Edit dimensions to add one." : "No comparable geometry.";
+        return;
+      }
+      summary.textContent="Checking "+total+" items…";
+      const omittedPipes:number[]=[];
+      const insulation=includePipes && this.insulated.checked;
+      const result=await scanRack(layer,ids,id=>{
+        const path=rims?.get(id) ?? this.viewer.runPath(id);
+        if(!path) omittedPipes.push(id);
+        return path;
+      },margin,insulation,done=>{
         if(revision!==this.revision) return false;
-        summary.textContent="Checking "+done+" / "+ids.length+" items…";
+        summary.textContent="Checking "+done+" / "+total+" items…";
         return true;
-      });
+      },this.volumes);
       if(!result || revision!==this.revision) return;
       const {findings,omitted}=result;
       const skipped=layer.axes+layer.skipped;
       const count=(n:number,label:string)=>n+" "+label+(n===1?"":"s");
-      const scope=[nPipes && count(nPipes-omitted,"pipe"), rims?.size && count(rims.size,"rim")].filter(Boolean).join(" + ");
+      const scope=[nPipes && count(nPipes-omitted,"pipe"), rims?.size && count(rims.size,"rim"),this.volumes.length && count(this.volumes.length,"envelope")].filter(Boolean).join(" + ");
       summary.textContent=count(findings.length,"pair")+" · "+scope+" × "+count(layer.profiles,"profile")+
         (skipped+omitted ? " · "+(skipped+omitted)+" omitted" : "")+
         (rims && this.valveCount ? " · "+rims.size+"/"+this.valveCount+" valves with rim data" : "");
-      if(!layer.profiles || ids.length===omitted) { summary.textContent+=" · No comparable geometry"; return; }
+      if(!layer.profiles || total===omitted) { summary.textContent+=" · No comparable geometry"; return; }
+      const excluded=new Set(omittedPipes);
+      const scan={scope:this.scope.value,marginM:margin,insulation,omittedPipes,
+        pipes:ids.slice(0,nPipes).filter(id=>!excluded.has(id)),rims:Array.from(rims?.keys() ?? []),findings};
+      this.report.disabled=false;
+      this.report.onclick=()=>{ if(this.revision===revision) this.exportReport(scan,layer); };
       const fmt=(v:number)=>this.units.fmt("displacement",v)+" "+unit;
+      const target=(item:RackFinding)=>item.edge!==undefined ? "E"+item.edge : "N"+item.volume!.spec.id;
+      let current=-1;
       const focus=(item:RackFinding)=>{
-        this.selectRun(item.edge);
+        current=rows.indexOf(item);
+        const name=item.volume ? envelopeParts[item.volume.spec.part] : item.rimError!==undefined ? "Rim" : "Pipe";
+        const compact=this.review.dataset.compact==="true";
+        const brief=el("rack-current");
+        brief.textContent=(current+1)+"/"+rows.length+" · "+name+" "+target(item)+" / M"+item.member+
+          " · "+(item.overlap ? "Overlap" : fmt(item.gap));
+        brief.dataset.state=findingState(item);
+        this.selectRun(item.edge!==undefined ? {kind:"edge",id:item.edge} : {kind:"node",id:item.volume!.spec.id});
+        this.active=item.volume;
+        this.drawVolumes();
         this.viewer.resize();
         this.member.value=String(item.member);
         this.inspect(false);
         this.viewer.markDistance(item.hit);
-        this.viewer.frameMember([item.hit.a,item.hit.b],item.rimError===undefined ? .44 : .28);
+        const margin=item.volume ? .31 : item.rimError===undefined ? .44 : .28;
+        this.viewer.frameMember([item.hit.a,item.hit.b],margin,compact?0:this.review.offsetWidth+12);
         const view=this.viewer.captureView();
-        const detail=item.rimError!==undefined
+        const detail=item.volume
+          ? envelopeParts[item.volume.spec.part]+" · "+(item.overlap ? "Envelope overlap" : "Gap ≈ "+fmt(item.gap))
+          : item.rimError!==undefined
           ? "Rim gap ≈ "+fmt(item.gap)+" · arc error ≈ "+this.units.fmt("displacement",item.rimError,4)+" "+unit
           : "Steel "+fmt(item.bare)+" · Insulated "+fmt(item.insulated);
-        this.note.textContent="E"+item.edge+" / M"+item.member+" · "+detail+
-          "\nOriginal · approximate · "+(view.hidden.includes(item.edge)?"element hidden":view.box?"section active":"all profiles");
+        const v=item.volume?.spec;
+        const size=v ? (v.shape==="box" ? v.sizeM.map(n=>this.units.fmt("displacement",n,1)).join(" × ")+" "+unit
+          : "Ø"+fmt(v.diameterM)+" × "+fmt(v.lengthM)) : "";
+        this.note.textContent=target(item)+" / M"+item.member+" · "+detail+(size?" · "+size:"")+
+          "\nOriginal · approximate · "+(item.edge!==undefined && view.hidden.includes(item.edge)?"element hidden":view.box?"section active":"all profiles");
         this.note.hidden=false;
       };
+      const flagged=findings.filter(f=>findingState(f)!=="Clear");
+      let rows=findings;
+      const step=(delta:number)=>{
+        if(rows.length) focus(rows[(current+delta+rows.length)%rows.length]);
+      };
+      this.compact.onclick=()=>{
+        this.review.dataset.compact="true";
+        step(current<0?1:0);
+        el("rack-next").focus();
+      };
+      el("rack-prev").onclick=()=>step(-1);
+      el("rack-next").onclick=()=>step(1);
+      el("rack-expand").onclick=()=>{
+        delete this.review.dataset.compact;
+        if(current<0) return;
+        while(list.children.length<=current+1) {
+          const more=list.querySelector<HTMLButtonElement>("[data-more]");
+          if(!more) break;
+          more.click();
+        }
+        const button=list.children[current] as HTMLButtonElement;
+        button.click();
+        button.focus({preventScroll:true});
+        button.scrollIntoView({block:"nearest"});
+      };
       const append=(start:number)=>{
-        for(const item of findings.slice(start,start+60)) {
+        for(const item of rows.slice(start,start+60)) {
           const button=document.createElement("button");
           const rim=item.rimError!==undefined;
-          const state=item.rimError!==undefined && Math.abs(item.gap)<=item.rimError+1e-6 ? "Review" : status(item.gap);
-          button.dataset.part=rim?"rim":"pipe";
+          const state=findingState(item);
+          button.dataset.part=item.volume?.spec.part ?? (rim?"rim":"pipe");
           button.dataset.state=state;
-          button.innerHTML='<b>'+(rim?'Rim · ':'')+'E'+item.edge+' / M'+item.member+'</b><span>'+state+'</span><strong>'+fmt(item.gap)+'</strong>';
+          const label=document.createElement("b"), verdict=document.createElement("span"), value=document.createElement("strong");
+          const prefix=item.volume ? envelopeParts[item.volume.spec.part]+" · " : rim ? "Rim · " : "";
+          label.textContent=prefix+target(item)+" / M"+item.member;
+          verdict.textContent=state;
+          value.textContent=item.overlap ? "—" : fmt(item.gap);
+          button.append(label,verdict,value);
           button.onclick=()=>{
             list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed","false");
             button.setAttribute("aria-pressed","true");
@@ -214,14 +317,30 @@ export class ClearanceReview {
           };
           list.append(button);
         }
-        if(start+60<findings.length) {
+        if(start+60<rows.length) {
           const more=document.createElement("button");
+          more.dataset.more="";
           more.textContent="More pairs…";
           more.onclick=()=>{more.remove();append(start+60);};
           list.append(more);
         }
       };
-      append(0);
+      el("rack-filter").hidden=!findings.length;
+      this.issues.checked=false;
+      const filter=()=>{
+        rows=this.issues.checked ? flagged : findings;
+        current=-1;
+        this.compact.disabled=!rows.length;
+        el("rack-total").textContent=rows.length+" / "+findings.length;
+        list.replaceChildren();
+        this.active=undefined;
+        this.viewer.markDistance();
+        this.note.hidden=true;
+        this.drawVolumes();
+        append(0);
+      };
+      this.issues.onchange=filter;
+      filter();
     } catch(err) {
       if(revision===this.revision) summary.textContent=String(err);
     }

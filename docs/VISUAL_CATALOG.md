@@ -46,6 +46,23 @@ Los tres textos de cabecera son obligatorios. Las listas son opcionales, con al 
 
 El giro `rollDeg` es opcional, vale cero por defecto y admite de −360° a 360°. Sigue la regla de la mano derecha alrededor del eje From → To. A cero grados, el vástago sigue la proyección de +Z sobre el plano normal al tramo. Para tramos casi verticales se proyecta +Y cuando el valor absoluto de la componente Z de la dirección unitaria supera 0,94. Si faltan dimensiones, conservar **schematic**. [Ejemplo y alcance del barrido](INDUSTRIAL_VIEWER_6.md).
 
+### Envolventes de revisión
+
+Abrir **Catalog → Envelope** para indicar el volumen ocupado por una pieza. Cada fila de `envelopes` tiene una combinación única de anclaje, identificador y componente. Un mismo equipo admite varias piezas. Al cambiar el componente en el editor se recupera la fila guardada de esa pieza. Aplicar los cambios antes de pasar a otra fila. Las dimensiones del editor están en mm y las del JSON en m. La fuente y revisión de cabecera corresponden al conjunto del catálogo.
+
+| Campo | Convención |
+|---|---|
+| `anchor`, `id` | En `node`, usar la posición del nodo de la red y ejes globales. En `edge`, el origen es el punto medio entre los dos nodos y X sigue From → To. Se usa la misma referencia de Z que para el volante a cero grados. El giro del volante no se hereda. Para un tramo de curva el origen corresponde a la cuerda. |
+| `edgeKind`, `dn` | Obligatorios para `edge`. Se rechaza un anclaje que ya no coincide con el tipo o DN del tramo. |
+| `part` | `body`, `inletFlange`, `outletFlange`, `bonnet`, `stem`, `actuator`, `motor`, `coupling`, `equipment`, `base`, `support`, `instrument` o `accessory`. El nombre identifica la pieza. Las medidas y la posición se declaran explícitamente. |
+| `shape` | `box` requiere `sizeM` con las tres dimensiones completas. `cylinderX`, `cylinderY` y `cylinderZ` requieren `diameterM` y `lengthM`. El sufijo indica el eje inicial del cilindro. |
+| `offsetM` | Coordenadas del centro respecto del anclaje, en sus ejes. Cada componente admite valores entre −1000 y 1000 m. |
+| `rotationDeg` | Giros en grados alrededor del centro, primero X, luego Y y por último Z en los ejes fijos del anclaje. Cada valor debe estar entre −360 y 360. El giro de un accesorio visual se declara por separado. |
+
+[Ejemplo de válvula](examples/component-check.json) · [Ejemplo de soporte e instrumento](examples/accessory-check.json) · [Interpretación del informe](INDUSTRIAL_VIEWER_6.md)
+
+### Otras asignaciones
+
 **Objetos nodales.** Se admiten `gauge`, `transmitter`, `flowmeter`, `tank`, `vessel`, `exchanger`, `blindFlange`, `uBolt`, `trunnion`, `constantHanger` y `variableHanger`. Una brida ciega requiere un extremo de tubo. Los herrajes requieren un apoyo y los colgantes requieren un resorte declarado. El tipo de colgante es una indicación visual. El modelo analítico conserva su ley de resorte original.
 
 **Reducciones.** Una fila de ejemplo es `{"edge":2,"family":"eccentric","axis":[1,0,0],"inletOdM":0.1683,"outletOdM":0.1143}`. El desplazamiento lateral de los centros en este ejemplo debe ser de 0,027 m. La dirección del desplazamiento fija la orientación. La alternativa es `concentric`. La herramienta de separación por diámetro constante excluye estos tramos.

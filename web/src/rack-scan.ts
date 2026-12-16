@@ -1,9 +1,12 @@
 import {Box3,Vector3} from "three";
 import {clearance,type RunPath,type Approach} from "./spatial.ts";
+import {envelopeGap,type Envelope} from "./envelopes.ts";
 import type {StructuralLayer} from "./structure.ts";
 
 export interface RackFinding {
-  edge:number;
+  edge?:number;
+  volume?:Envelope;
+  overlap?:boolean;
   rimError?:number;
   member:number;
   hit:Approach;
@@ -35,7 +38,7 @@ function *candidates(branch:Branch,box:Box3):Generator<number> {
 }
 
 export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:number)=>(RunPath & {chordError?:number})|undefined,
-  margin:number, insulation:boolean, progress:(done:number)=>boolean) {
+  margin:number, insulation:boolean, progress:(done:number)=>boolean, volumes:Envelope[]=[]) {
   if(!Number.isFinite(margin)||margin<0) throw Error("Use a non-negative review distance.");
   const index=tree(layer.memberBoxes());
   const findings:RackFinding[]=[];
@@ -58,6 +61,24 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
       if(gap<=threshold) findings.push({edge,member,hit,gap,rimError:run.chordError,...gaps});
     }
   }
-  findings.sort((a,b)=>a.gap-b.gap || a.edge-b.edge || a.member-b.member);
+  for(const [i,volume] of volumes.entries()) {
+    const threshold=margin+volume.error+1e-6;
+    for(const member of candidates(index,volume.bounds.clone().expandByScalar(threshold))) {
+      if(performance.now()-last>18) {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        if(!progress(ids.length+i)) return;
+        last=performance.now();
+      }
+      const surface=layer.surface(member);
+      if(!surface) continue;
+      const pair=envelopeGap(volume,surface.triangles,surface.contains);
+      if(!pair || pair.hit.distance>threshold) continue;
+      const gap=pair.hit.distance;
+      const edge=volume.spec.anchor==="edge" ? volume.spec.id : undefined;
+      findings.push({edge,member,volume,...pair,gap,bare:gap,insulated:gap});
+    }
+  }
+  findings.sort((a,b)=>Number(!!b.overlap)-Number(!!a.overlap) || a.gap-b.gap ||
+    (a.edge??a.volume!.spec.id)-(b.edge??b.volume!.spec.id) || a.member-b.member);
   return {findings,omitted};
 }

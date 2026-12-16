@@ -1,6 +1,6 @@
 import { getPipeOdM } from "./pipe-od.ts";
 import { Vector3 } from "three";
-import type { PipingEdge, PipingNetwork } from "./types.ts";
+import type { PipingEdge, PipingNetwork, Vec3 } from "./types.ts";
 
 export const valveFamilies=["gate","globe","ball","butterfly","check","control"] as const;
 export const nodeFamilies=["blindFlange","gauge","transmitter","flowmeter","tank","vessel","exchanger","uBolt","trunnion","constantHanger","variableHanger"] as const;
@@ -37,7 +37,23 @@ export interface ReducerSpec {
   outletOdM:number;
   axis:[number,number,number];
 }
+export const envelopeParts = {
+  body:"Body", inletFlange:"Inlet flange", outletFlange:"Outlet flange", actuator:"Actuator",
+  stem:"Stem", equipment:"Equipment", support:"Support", instrument:"Instrument", accessory:"Accessory",
+  bonnet:"Bonnet", coupling:"Coupling", motor:"Motor", base:"Base"
+} as const;
+export type EnvelopeSpec = {
+  anchor:"edge"|"node";
+  id:number;
+  dn?:number;
+  edgeKind?:string;
+  part:keyof typeof envelopeParts;
+  offsetM:Vec3;
+  rotationDeg:Vec3;
+} & ({shape:"box"; sizeM:Vec3} | {shape:"cylinderX"|"cylinderY"|"cylinderZ"; diameterM:number; lengthM:number});
+
 export interface VisualCatalog {
+  envelopes:EnvelopeSpec[];
   reducers:ReducerSpec[];
   spec:string;
   source:string;
@@ -53,11 +69,27 @@ function dimension(v:number) { return Number.isFinite(v) && v>=0.0001 && v<=1000
 export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
   const data=JSON.parse(text);
   if(!data || ![data.spec,data.source,data.revision].every(validText)) throw Error("Expected spec, source and revision.");
-  const {valves=[],accessories=[],lines=[],reducers=[]}=data;
-  if(![valves,accessories,lines,reducers].every(Array.isArray) || !(reducers.length+valves.length+accessories.length+lines.length))
-    throw Error("Expected valves, accessories or lines.");
+  const {valves=[],accessories=[],lines=[],reducers=[],envelopes=[]}=data;
+  if(![valves,accessories,lines,reducers,envelopes].every(Array.isArray) || !(envelopes.length+reducers.length+valves.length+accessories.length+lines.length))
+    throw Error("Expected at least one catalog assignment.");
   const nodes=new Map(net.nodes.map(n=>[n.id,n]));
   const edges=new Map(net.edges.map(e=>[e.id,e]));
+  const volumes=new Set<string>();
+  const triple=(a:unknown,valid:(n:number)=>boolean)=>Array.isArray(a) && a.length===3 && a.every(valid);
+  for(const v of envelopes as EnvelopeSpec[]) {
+    if(!v || !Number.isInteger(v.id) || !["node","edge"].includes(v.anchor) ||
+       typeof v.part!=="string" || !Object.hasOwn(envelopeParts,v.part)) throw Error("Invalid envelope anchor or part.");
+    const key=v.anchor+":"+v.id+":"+v.part;
+    const e=edges.get(v.id);
+    if(v.anchor==="edge" ? !e || e.kind.dn!==v.dn || e.kind.kind!==v.edgeKind ||
+      new Vector3(...nodes.get(e.from)!.position).distanceTo(new Vector3(...nodes.get(e.to)!.position))<1e-5
+      : !nodes.has(v.id)) throw Error(key+" · missing anchor, changed type, DN or zero-length edge.");
+    if(volumes.has(key)) throw Error(key+" · duplicate envelope.");
+    volumes.add(key);
+    if(!triple(v.offsetM,n=>Number.isFinite(n) && Math.abs(n)<=1000) || !triple(v.rotationDeg,n=>Number.isFinite(n) && Math.abs(n)<=360) ||
+      !(v.shape==="box" ? triple(v.sizeM,dimension) : ["cylinderX","cylinderY","cylinderZ"].includes(v.shape)
+        && dimension(v.diameterM) && dimension(v.lengthM))) throw Error(key+" · invalid envelope dimensions, position or rotation.");
+  }
   const assigned=new Set<number>(), tags=new Set<string>();
   for(const row of lines as LineSpec[]) {
     if(!row || !edges.has(row.edge) || edges.get(row.edge)?.kind.dn!==row.dn || assigned.has(row.edge) ||
@@ -125,7 +157,7 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
     anchors.add(item.node);
     tags.add(item.tag);
   }
-  return {spec:data.spec,source:data.source,revision:data.revision,valves,accessories,lines,reducers};
+  return {spec:data.spec,source:data.source,revision:data.revision,valves,accessories,lines,reducers,envelopes};
 }
 
 // A hydraulic loss has no pressure class or actuator. Only use the family when

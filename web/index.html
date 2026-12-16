@@ -546,12 +546,20 @@
             </details>
             <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
             <section id="rack-review" aria-label="Rack clearance review" hidden>
-              <header>Rack clearances <button id="rack-close" aria-label="Close clearance review">×</button></header>
+              <header>Rack clearances <button id="rack-report" title="Export all pairs and settings in metres" disabled>Export JSON</button><button id="rack-compact" disabled aria-label="Compact review" title="Step through pairs on the drawing">Compact</button><button id="rack-close" aria-label="Close clearance review">×</button></header>
+              <div id="rack-step">
+                <button id="rack-prev" aria-label="Previous pair">‹</button>
+                <output id="rack-current" aria-live="polite"></output>
+                <button id="rack-next" aria-label="Next pair">›</button>
+                <button id="rack-expand" title="Show review list" aria-label="Show review list">List</button>
+                <button id="rack-stop" aria-label="Close compact review">×</button>
+              </div>
               <label class="scan-scope">Check
                 <select id="rack-scope">
-                  <option value="all">Pipes + declared rims</option>
+                  <option value="all">All declared geometry</option>
                   <option value="pipes">Pipes only</option>
                   <option value="rims">Handwheel rims only</option>
+                  <option value="volumes">Component envelopes</option>
                 </select>
               </label>
               <div class="scan-controls">
@@ -559,9 +567,11 @@
                 <label><input id="rack-insulated" type="checkbox" checked> Insulation</label>
                 <button id="rack-run">Scan</button>
               </div>
+              <div id="rack-volumes" hidden><label><input type="checkbox" id="rack-outlines" checked> Show envelopes</label><button id="rack-edit">Edit dimensions…</button></div>
               <output id="rack-count" role="status"></output>
+              <div id="rack-filter" hidden><label><input type="checkbox" id="rack-issues"> Overlap, contact &amp; review</label><span id="rack-total"></span></div>
               <div id="rack-pairs"></div>
-              <footer>Original geometry, including hidden items. Pipe insulation is optional. Valve bodies, spokes and other fittings are excluded.</footer>
+              <footer>Original model, including hidden items. Only pipes, declared rims and envelopes. Verify envelope overlaps on the component drawing.</footer>
             </section>
             <output id="path-note" hidden></output>
             <button id="isolation-note" hidden title="Restore full model"></button>

@@ -174,16 +174,16 @@ export class StructuralLayer extends THREE.Group {
     return result;
   }
 
-  approach(path:RunPath,id:number): Approach | undefined {
+  surface(id:number) {
     const part=this.parts.get(id);
     if (!part) return;
     const {mesh,index}=part;
     const m=new THREE.Matrix4();
     mesh.getMatrixAt(index,m);
     m.premultiply(this.matrixWorld);
-    // A whole run can be embedded without ever intersecting a triangle.
-    const local=path.points[0].clone().applyMatrix4(m.clone().invert());
-    if(local.z>0 && local.z<1) {
+    const contains=(p:THREE.Vector3)=>{
+      const local=p.clone().applyMatrix4(m.clone().invert());
+      if(local.z<=0 || local.z>=1) return false;
       const shape=(mesh.geometry as THREE.ExtrudeGeometry).parameters.shapes as THREE.Shape;
       const inside=(ring:THREE.Vector2[])=>{
         let result=false;
@@ -194,16 +194,26 @@ export class StructuralLayer extends THREE.Group {
         return result;
       };
       const rings=shape.extractPoints(10);
-      if(inside(rings.shape) && !rings.holes.some(inside))
-        return {a:path.points[0],b:path.points[0],distance:0};
-    }
+      return inside(rings.shape) && !rings.holes.some(inside);
+    };
     const attr=mesh.geometry.getAttribute("position");
     const point=(i:number)=>new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(m);
-    let best:Approach|undefined;
+    const triangles:THREE.Triangle[]=[];
     // ExtrudeGeometry is non-indexed. Test both the caps and the profile walls.
     for (let i=0;i<attr.count;i+=3) {
       const tri=new THREE.Triangle(point(i),point(i+1),point(i+2));
-      if (!tri.getArea()) continue;
+      if (tri.getArea()) triangles.push(tri);
+    }
+    return {triangles,contains};
+  }
+
+  approach(path:RunPath,id:number): Approach | undefined {
+    const surface=this.surface(id);
+    if(!surface) return;
+    // A whole run can be embedded without ever intersecting a triangle.
+    if(surface.contains(path.points[0])) return {a:path.points[0],b:path.points[0],distance:0};
+    let best:Approach|undefined;
+    for(const tri of surface.triangles) {
       for (let j=1;j<path.points.length;j++) {
         const hit=face(path.points[j-1],path.points[j],tri);
         if (!best || best.distance>hit.distance) best=hit;

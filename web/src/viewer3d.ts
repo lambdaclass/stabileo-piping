@@ -3,6 +3,7 @@ import {signature} from "./view-signature.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 export { getPipeOdM } from "./pipe-od.ts";
 import { miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
+import {envelope,envelopeMesh,type Envelope} from "./envelopes.ts";
 import { catalogValve, accessory, valveFrame, rimPath } from "./catalog-parts.ts";
 import { fittingFamily, type LineSpec, type VisualCatalog } from "./catalog.ts";
 import type { RunPath, Approach } from "./spatial.ts";
@@ -1484,6 +1485,59 @@ export class PipingViewer3D {
     this.framePoints(this.boxCorners(box), view, true);
   }
 
+  private envelopeLayer?: THREE.Group;
+
+  public rackEnvelopes():Envelope[] {
+    return (this.catalog?.envelopes ?? []).map(spec=>{
+      if(spec.anchor==="node") {
+        const node=this.lookup?.nodes.get(spec.id);
+        if(!node) throw Error("Missing envelope node N"+spec.id);
+        return envelope(spec,new THREE.Matrix4().setPosition(vec3ToThree(node.position)));
+      }
+      const g=this.edgeGeoms.get(spec.id);
+      if(!g) throw Error("Missing envelope edge E"+spec.id);
+      return envelope(spec,makeFrame(g.a.clone().lerp(g.b,.5),g.dir));
+    });
+  }
+
+  private shownVolumes?:Envelope[];
+  private envelopeMaterials=new Map<Envelope,[THREE.MeshBasicMaterial,THREE.LineBasicMaterial]>();
+  private activeVolume?:Envelope;
+  public showEnvelopes(volumes:Envelope[]=[],selected?:Envelope) {
+    if(this.shownVolumes!==volumes) {
+      if(this.envelopeLayer) {
+        this.envelopeLayer.removeFromParent();
+        disposeObjectTree(this.envelopeLayer);
+        this.envelopeLayer=undefined;
+      }
+      this.envelopeMaterials.clear();
+      this.activeVolume=undefined;
+      this.shownVolumes=volumes;
+      if(!volumes.length) return;
+      const group=this.envelopeLayer=new THREE.Group();
+      for(const volume of volumes) {
+        const geo=envelopeMesh(volume);
+        const fill=new THREE.MeshBasicMaterial({color:0x37e5ee,transparent:true,
+          opacity:.12,depthWrite:false,side:THREE.DoubleSide});
+        const line=new THREE.LineBasicMaterial({color:0x37e5ee,depthTest:false,depthWrite:false,transparent:true,opacity:.7});
+        const edges=new THREE.LineSegments(new THREE.EdgesGeometry(geo,12),line);
+        edges.renderOrder=95;
+        this.envelopeMaterials.set(volume,[fill,line]);
+        group.add(new THREE.Mesh(geo,fill),edges);
+      }
+      this.scene.add(group);
+    }
+    for(const v of [this.activeVolume,selected]) {
+      const materials=v && this.envelopeMaterials.get(v);
+      if(!materials) continue;
+      const active=v===selected;
+      for(const mat of materials) mat.color.setHex(active ? 0xffb642 : 0x37e5ee);
+      materials[0].opacity=active ? .25 : .12;
+      materials[1].opacity=active ? 1 : .7;
+    }
+    this.activeVolume=selected;
+  }
+
   private dimension?: THREE.Group;
 
   public markDistance(hit?:Approach) {
@@ -1508,8 +1562,9 @@ export class PipingViewer3D {
     this.scene.add(this.dimension);
   }
 
-  public frameMember(points: THREE.Vector3[],margin=.25) {
-    this.framePoints(this.boxCorners(new THREE.Box3().setFromPoints(points).expandByScalar(margin)),this.currentViewDirection(),true);
+  public frameMember(points: THREE.Vector3[],margin=.25,panelWidth=0) {
+    this.framingPreset=null;
+    this.framePoints(this.boxCorners(new THREE.Box3().setFromPoints(points).expandByScalar(margin)),this.currentViewDirection(),true,panelWidth);
   }
 
   public rackRims() {
@@ -1692,6 +1747,7 @@ export class PipingViewer3D {
     this.renderer.dispose();
 
     this.markDistance();
+    this.showEnvelopes();
     this.measure.dispose();
     this.labelsOverlay.remove();
     this.selectionCard.remove();
@@ -2018,7 +2074,7 @@ export class PipingViewer3D {
     this.framePoints(includeStructure && layer?.visible && !layer.bounds.isEmpty() ? [...points, ...this.boxCorners(layer.bounds)] : points, dir, animate);
   }
 
-  private framePoints(points: THREE.Vector3[], dir: THREE.Vector3, animate: boolean): void {
+  private framePoints(points: THREE.Vector3[], dir: THREE.Vector3, animate: boolean, panelWidth=0): void {
     if (animate) this.rememberPose();
     const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
     const up = new THREE.Vector3().crossVectors(dir, right);
@@ -2026,9 +2082,11 @@ export class PipingViewer3D {
     const coords = new THREE.Vector3();
     for (const point of points) projected.expandByPoint(coords.set(point.dot(right), point.dot(up), point.dot(dir)));
     const span = projected.getSize(new THREE.Vector3());
-    const height = Math.max(span.y / 0.82, span.x * this.viewHeight / this.viewWidth / 0.89, 0.1);
+    const inset=Math.min(panelWidth,this.viewWidth*.55);
+    const height = Math.max(span.y / 0.82, span.x * this.viewHeight / (this.viewWidth-inset) / 0.89, 0.1);
     const zoom = this.camera instanceof THREE.OrthographicCamera ? 1 / height : 1;
     projected.getCenter(coords);
+    if(inset) coords.x+=height*inset/(2*this.viewHeight);
     const target = right.multiplyScalar(coords.x).addScaledVector(up, coords.y).addScaledVector(dir, coords.z);
     const desiredPos = target.clone().addScaledVector(dir, this.computeFitDistance(points, target, dir));
 

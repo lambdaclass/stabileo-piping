@@ -1,0 +1,13 @@
+{
+  "spec": "Support and instrument",
+  "source": "Synthetic demo",
+  "revision": "B",
+  "accessories": [
+    {"node": 12, "tag": "TR-12", "family": "trunnion", "diameterM": 0.14, "heightM": 0.32},
+    {"node": 11, "tag": "PG-11", "family": "gauge", "diameterM": 0.20, "heightM": 0.39}
+  ],
+  "envelopes": [
+    {"anchor":"node","id":12,"part":"support","shape":"box","sizeM":[0.22,0.22,0.34],"offsetM":[0,0,-0.16],"rotationDeg":[0,0,15]},
+    {"anchor":"node","id":11,"part":"instrument","shape":"cylinderY","diameterM":0.20,"lengthM":0.12,"offsetM":[0,0,0.39],"rotationDeg":[0,0,0]}
+  ]
+}

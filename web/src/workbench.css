@@ -599,3 +599,32 @@
   #catalog-editor .wheel-fields:not([hidden]) { row-gap:5px; padding:6px; }
   #catalog-editor footer { padding-top:6px; }
 }
+
+#rack-volumes:not([hidden]) { display:flex; justify-content:space-between; align-items:center; padding:3px 9px 7px; font-size:11px; }
+#rack-volumes label { display:flex; gap:4px; align-items:center; }
+#rack-volumes button { color:var(--active); font-weight:600; }
+#rack-pairs button b { text-align:left; }
+#rack-pairs button strong { white-space:nowrap; }
+#catalog-editor nav button { font-size:11px; }
+#catalog-editor .envelope-help, #catalog-editor .envelope-coords { grid-column:1/-1; }
+#catalog-editor .envelope-help { border-left:3px solid var(--active); padding:4px 8px; background:var(--bg-subtle); }
+#catalog-editor .envelope-coords { padding:5px 8px 8px; min-width:0; border:var(--rule); border-radius:4px; }
+#catalog-editor .envelope-coords:not([hidden]) { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; }
+#catalog-editor .envelope-coords legend { color:var(--active); font-weight:600; }
+#catalog-editor .envelope-coords label { display:flex; align-items:center; }
+#catalog-editor form:has(.envelope-help) { padding:10px 12px; gap:8px; }
+#rack-review #rack-report { margin-left:auto; font-size:11px; font-weight:600; padding:4px 6px; color:var(--active); border:var(--rule); border-radius:3px; }
+#rack-report:disabled { opacity:.45; cursor:default; }
+#rack-filter:not([hidden]) { display:flex; justify-content:space-between; align-items:center; gap:6px; padding:5px 9px; border-bottom:var(--rule); font-size:11px; }
+#rack-filter label { display:flex; align-items:center; gap:4px; }
+#rack-total { color:var(--text-muted);font:11px var(--font-mono); }
+#rack-review #rack-compact { padding:4px; color:var(--active); font-weight:600; font-size:11px; }
+#rack-review #rack-compact:disabled { opacity:.45; cursor:default; }
+#rack-review:not([data-compact]) #rack-step, #rack-review[data-compact] > :not(#rack-step) { display:none; }
+#rack-review[data-compact] { top:45px; width:min(390px,calc(100% - 20px)); border-left:3px solid var(--active); }
+#rack-step { display:flex; align-items:center; gap:4px; padding:3px 6px; }
+#rack-step button { font-weight:600; font-size:18px; min-width:24px; padding:2px; border-radius:3px; color:var(--active); }
+#rack-step #rack-expand { font-size:12px; padding:4px; }
+#rack-step button:hover { background:var(--accent-soft); }
+#rack-current { flex:1; font:600 11px/1.35 var(--font-mono); text-align:center; }
+#rack-current[data-state=Overlap] { color:var(--fail); }

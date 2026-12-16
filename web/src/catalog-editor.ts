@@ -1,9 +1,9 @@
-import { nodeFamilies, valveFamilies, type VisualCatalog } from "./catalog.ts";
+import { envelopeParts, nodeFamilies, valveFamilies, type VisualCatalog } from "./catalog.ts";
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
 
-type Section = "valves" | "lines" | "accessories" | "reducers";
+type Section = "valves" | "lines" | "accessories" | "reducers" | "envelopes";
 const sections: Record<Section, string> = {
-  valves: "Valve", accessories: "Accessory", reducers: "Reducer", lines: "Line"
+  valves: "Valve", accessories: "Accessory", reducers: "Reducer", lines: "Line", envelopes:"Envelope"
 };
 
 export function catalogFile(data: VisualCatalog) {
@@ -69,12 +69,61 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
   let section: Section = selection?.kind === "node" ? "accessories" : selected?.kind.kind === "valve" ? "valves"
     : current?.reducers.some(v => v.edge === selected?.id) ? "reducers" : "lines";
   const mm = (n?: number) => n === undefined ? undefined : Number((n*1000).toPrecision(12));
-  const findRow = (key: Section, id: number) => current?.[key].find(r => ("node" in r ? r.node : r.edge) === id);
-  function populate() {
+  const findRow = (key: Exclude<Section,"envelopes">, id: number) => current?.[key].find(r => ("node" in r ? r.node : r.edge) === id);
+  function envelopeFields(part?: string) {
+    const [anchor,raw]=target.value.split(":");
+    const rows=current?.envelopes.filter(e=>e.anchor===anchor && e.id===Number(raw)) ?? [];
+    const selected=part ?? rows[0]?.part ?? (anchor==="node"?"support":"body");
+    const row=rows.find(e=>e.part===selected);
+    remove.disabled=!row;
+    const parts=choice("Component","part",Object.keys(envelopeParts),selected);
+    for(const option of parts.options) {
+      const key=option.value as keyof typeof envelopeParts;
+      option.textContent=(rows.some(e=>e.part===key)?"✓ ":"")+envelopeParts[key];
+    }
+    parts.onchange=()=>populate(parts.value);
+    const shape=choice("Envelope","shape",["box","cylinderX","cylinderY","cylinderZ"],row?.shape ?? "box");
+    const desc=document.createElement("small");
+    desc.className="envelope-help";
+    desc.textContent=anchor==="node" ? "Centre offsets from the node in global XYZ." :
+      "Centre offsets from the edge midpoint. X follows From → To. Z points up or toward Y on vertical edges.";
+    fields.append(desc);
+    const triple=(label:string,key:string,values?:number[],angle=false)=>{
+      const group=document.createElement("fieldset");
+      group.className="envelope-coords";
+      const legend=document.createElement("legend");
+      legend.textContent=label;
+      group.append(legend);
+      for(const [i,axis] of ["X","Y","Z"].entries()) {
+        const n=values?.[i];
+        field(axis,key+axis,angle?n:mm(n),true,group);
+      }
+      fields.append(group);
+      return group;
+    };
+    const size=triple("Box dimensions (mm)","size",row?.shape==="box"?row.sizeM:undefined);
+    const dia=field("Outside Ø (mm)","diameter",mm(row && row.shape!=="box"?row.diameterM:undefined),true);
+    const length=field("Axial length (mm)","length",mm(row && row.shape!=="box"?row.lengthM:undefined),true);
+    triple("Centre offsets (mm)","offset",row?.offsetM ?? [0,0,0]);
+    triple("Rotation X → Y → Z (°)","angle",row?.rotationDeg ?? [0,0,0],true);
+    const sync=()=>{
+      size.hidden=size.disabled=shape.value!=="box";
+      for(const input of [dia,length]) input.parentElement!.hidden=input.disabled=shape.value==="box";
+    };
+    shape.onchange=sync;
+    sync();
+  }
+
+  function populate(part?:string) {
     fields.replaceChildren();
     error.textContent = "";
+    if(section==="envelopes" && target.value) {
+      submit.disabled=false;
+      envelopeFields(part);
+      return;
+    }
     const id = Number(target.value);
-    remove.disabled = !target.value || !findRow(section,id);
+    remove.disabled = !target.value || section==="envelopes" || !findRow(section,id);
     submit.disabled = !target.value;
     if (!target.value) { error.textContent = "No compatible targets in this network."; return; }
     if (section === "valves") {
@@ -127,11 +176,22 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
   }
   let lastEdge = selected?.id;
   let lastNode = selection?.kind === "node" ? selection.id : undefined;
+  let lastAnchor=selection?.kind==="node" ? "node" : "edge";
   function show(key: Section) {
     section = key;
     for (const b of form.querySelectorAll("nav button")) b.setAttribute("aria-pressed",String(b.textContent === sections[key]));
     target.replaceChildren();
-    function add(id: number, label: string) {
+    if(key==="envelopes") {
+      const marked=new Set(current?.envelopes.map(v=>v.anchor+":"+v.id));
+      const entry=(value:string,label:string)=>target.add(new Option((marked.has(value)?"✓ ":"")+label,value));
+      for(const e of network.edges) entry("edge:"+e.id,"E"+e.id+" · "+(e.name || e.kind.kind)+" · DN"+e.kind.dn);
+      for(const n of network.nodes) entry("node:"+n.id,"N"+n.id+" · "+(n.name || n.hydraulic.kind));
+      const value=lastAnchor+":"+(lastAnchor==="node"?lastNode:lastEdge);
+      if(Array.from(target.options).some(o=>o.value===value)) target.value=value;
+      populate();
+      return;
+    }
+    const add=(id: number, label: string)=>{
       target.add(new Option((findRow(key,id) ? "✓ " : "") + label,String(id)));
     }
     if (key === "accessories") {
@@ -148,26 +208,40 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = sections[key];
+    b.dataset.section=key;
     b.onclick = () => show(key);
     form.querySelector("nav")!.append(b);
   }
   target.onchange = () => {
-    if (section === "accessories") lastNode = Number(target.value);
-    else lastEdge = Number(target.value);
+    lastAnchor=section==="envelopes" ? target.value.split(":")[0] : section==="accessories" ? "node" : "edge";
+    const id=Number(target.value.split(":").at(-1));
+    if(lastAnchor==="node") lastNode=id;
+    else lastEdge=id;
     populate();
   };
   async function commit(deleting: boolean) {
     const f = new FormData(form);
     const val = (name: string) => String(f.get(name) ?? "").trim();
     const num = (name: string) => Number(val(name));
-    const id = num("target");
+    const id=Number(val("target").split(":").at(-1));
+    const anchor=section==="accessories" || val("target").startsWith("node:") ? "node" : "edge";
     const edge = {edge:id,dn:network.edges.find(e => e.id === id)?.kind.dn};
-    const data = current ? catalogFile(current) : {spec:"",source:"",revision:"",lines:[],accessories:[],valves:[],reducers:[]};
-    const remaining: unknown[] = data[section].filter(r => ("node" in r ? r.node : r.edge) !== id);
+    const data = current ? catalogFile(current) : {spec:"",source:"",revision:"",lines:[],accessories:[],valves:[],reducers:[],envelopes:[]};
+    const remaining: unknown[] = data[section].filter(r => "anchor" in r ?
+      r.anchor!==anchor || r.id!==id || r.part!==val("part") : ("node" in r ? r.node : r.edge) !== id);
     if (!deleting) {
       Object.assign(data,{spec:val("spec"),source:val("source"),revision:val("revision")});
       const family = val("family");
       switch (section) {
+        case "envelopes": {
+          const shape=val("shape");
+          const triple=(name:string,scale=1000)=>["X","Y","Z"].map(axis=>num(name+axis)/scale);
+          const kind=network.edges.find(e=>e.id===id)?.kind;
+          remaining.push({anchor,id,...(anchor==="edge"?{dn:kind?.dn,edgeKind:kind?.kind}:{}),
+            part:val("part"),shape,offsetM:triple("offset"),rotationDeg:triple("angle",1),
+            ...(shape==="box"?{sizeM:triple("size")}:{diameterM:num("diameter")/1000,lengthM:num("length")/1000})});
+          break;
+        }
         case "lines": remaining.push({...edge,system:val("system"),line:val("line")}); break;
         case "valves": remaining.push({...edge,family,pressureClass:val("pressureClass"),actuator:val("actuator") || "none",
           ...(val("wheel")==="dimensioned" ? {handwheel:{odM:num("wheelOD")/1000,heightM:num("wheelHeight")/1000,
@@ -180,10 +254,10 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       }
     }
     Object.assign(data,{[section]:remaining});
-    const empty = !data.lines.length && !data.accessories.length && !data.valves.length && !data.reducers.length;
+    const empty = !data.lines.length && !data.accessories.length && !data.valves.length && !data.reducers.length && !data.envelopes.length;
     dialog.inert = true;
     try {
-      await apply(empty ? undefined : data,{kind:section === "accessories" ? "node" : "edge",id});
+      await apply(empty ? undefined : data,{kind:anchor,id});
       dialog.close();
     } catch (e) {
       error.textContent = e instanceof Error ? e.message : String(e);
