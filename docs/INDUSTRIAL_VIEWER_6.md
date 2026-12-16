@@ -64,3 +64,12 @@ npm run build
 node --test --test-concurrency=2 tests/*.test.mjs
 node --test tests/component-screens.mjs tests/viewer6-screens.mjs
 ```
+
+## Alcance de las pruebas estructurales
+
+Los [tres casos de rack](../crates/piping-stress/src/lib.rs) se ejecutan desde la raíz con `cargo test --release --locked -p piping-stress --lib rack_`. Al caso axial se suman dos referencias analíticas lineales.
+
+- **Voladizo de 3 m con seis resortes distintos.** En dos inclinaciones se calcula la respuesta libre `q` a fuerzas y momentos en los seis ejes. Al agregar los resortes y aplicar además la carga `Kq`, debe recuperarse esa respuesta. Se resta la corrida sin carga puntual para cancelar el peso propio.
+- **Unión de un caño de 4 m y una barra inclinada de 3 m.** Se vinculan los dos extremos coincidentes y se calculan las cargas necesarias para cada traslación o giro independiente mediante la rigidez analítica de ambas barras. Se comparan los movimientos a ambos lados de la unión y las fuerzas y momentos en los dos anclajes.
+
+Estos ensayos usan modelos construidos en las pruebas. Falta contrastar un rack de varios apoyos con una referencia estructural externa antes de automatizar la transferencia de rigideces desde la estructura.
