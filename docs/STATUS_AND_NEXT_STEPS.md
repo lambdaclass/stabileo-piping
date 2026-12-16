@@ -1,0 +1,273 @@
+# Stabileo Piping | Status and next steps
+
+**Engineering snapshot · 16 December 2026**
+
+The workbench can solve and review a piping network locally in the browser. It is ready for demonstrations, model review and reproducible engineering comparisons. Project acceptance still requires independent checks of inputs, assumptions and results. A passing test suite does not establish code compliance.
+
+## Where each change lives
+
+| Scope | State | What is available |
+|---|---|---|
+| LambdaClass main · `6bc7b62` | Integrated through [#65](https://github.com/lambdaclass/stabileo-piping/pull/65) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6 clearance review |
+| [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Reviewed, awaiting merge | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
+| `feat/core-1-transient-verification` · `3a9897c` | Local, based on main | Structural history verification and dynamic mesh warnings. Separate from #66. |
+| Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
+
+These are parallel changes. Do not assume that a checkout of one branch contains the other. No CI configuration was added.
+
+## What works and where to be careful
+
+| Area | Available today | Remaining work |
+|---|---|---|
+| Model and workbench | 3D navigation, focus, sections, visibility, saved views, dimensions, line and equipment explorer, property editing, keyboard commands, undo and report tools | Full project revision comparison, broader batch editing, detachable workspaces and more direct CAD manipulation |
+| Equipment | Pumps, drives, valves, handwheels, instruments, supports, insulation and editable catalog dimensions | Manufacturer geometry, part provenance and controlled imports. A rendered part can have no analysis or clearance geometry. |
+| Hydraulics | Network solution, pumps, valves, NPSH, flow and head views, surge events and pressure histories | Wider validation of complex transients and large industrial networks |
+| Stress and supports | B31.3 sustained, expansion and occasional checks, contact, friction, support reactions, SIF diagnostics and audit tools. Partial B31.4/B31.8 checks | Resolve reference discrepancies and audit changing pressure, contact and code applicability. Preserve explicit limitations when inputs are missing. |
+| Dynamics | Modal, response spectrum, load factors, transient response, damping and deformed views | Independent network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
+| Equipment loads | Pump nozzle review and local vessel shell analysis | Check vertical pump axes and warnings. Validate nozzle flexibility against an independent shell model. |
+| Rack integration | Structural reference, support load export, displacement comparison, clearance review and analytical coupling tests | Independent multi-support benchmark before automatic stiffness transfer, coupled iteration or joint optimization |
+| Clearance | Viewer 6 checks the rack. Viewer 7 checks declared paths, rims, boxes and cylinders against each other, with filters and JSON evidence. | Validate coverage, exclusions, omitted parts and geometry uncertainty. Positive distance still needs comparison with the project minimum. |
+| Deliverables | Reports, print, isometrics, material lists, support loads, PCF and CAESAR II exchange | Verify downstream round trips, improve dimensioning, weld and spool schedules, fabrication drawings, revision quantities and IFC/DXF workflows |
+
+## Vessel scope
+
+A drawn vessel provides context. A hydraulic boundary supplies head or demand. A mechanical nozzle calculation requires an explicit node, vessel geometry, pressure, shell allowable and nozzle definition. The three roles are independent.
+
+The vessel command uses piping reactions and an elastic shell model for a radial nozzle on a cylinder. It can feed six diagonal stiffnesses back into the stress solve. Review the local membrane and membrane-plus-bending checks for each load case. The neck is rigid. Pressure uses the unpierced shell membrane stress. Reinforcement, opening stress concentration, fatigue, detailed neck stress and whole-vessel qualification remain outside this check. The supplied comparison covers one synthetic connection.
+
+## What the demonstrations prove
+
+- **Delta 01** contains 33 nodes and 33 elements, two pumps, two distribution lines, three schematic vessels and a 17-member rack. Follow the pump drive and valve details, inspect flow, then open Clashes. The synthetic actuator and instrument envelopes intersect. The other reported pair has 25.85 mm of insulated clearance at the default settings. Keep the reported stress and equipment issues visible. This is a diagnostic exercise.
+- **Delta 02** contains 12 nodes and 11 elements including a thermal expansion loop. The reference model compares V-302 at node 12 with a fixed restraint and shell flexibility. The controlling local ratios are 40.90% and 40.73% respectively. Six pipe runs exceed the suggested support spacing. Six pipe runs exceed the suggested support spacing. This comparison does not qualify either vessel or the entire line. The embedded report is a snapshot. Recalculate after editing.
+
+## Verification and open risks
+
+- The core branch passed 630 Rust tests with 7 ignored and 90 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances.
+- [Known issues](KNOWN_ISSUES.md) includes unresolved assumptions and applicability limits. Three benchmark cases remain outside tolerance, covering CAESAR II Tutorial A expansion stress at node 10, its tee SIF comparison, and NRC NRG4 bending stress at node 6 against EPIPE. Reproduce with the same editions, geometry and restraint states before changing formulas or tolerances.
+- **Local core only.** [Structural time history](surge-time-history.md) now retains numerical peaks and blocks edge passes on sustained contact fallback, span refinement limits, detected modal sensitivity or coarse sampling. Missing verification metadata requires recalculation. A clean diagnostic cannot prove convergence.
+- Check the B31.3 expansion range when operating pressures differ. Compare the current difference of two operating-minus-sustained responses against a documented independent reference including support-state changes.
+- **Rack and piping review.** Scan the undeformed geometry. Check omitted edges, insulation, joint exclusions, profile shape and catalog coverage before interpreting a row. A faceted CHS cavity may conservatively report overlap at very small positive gaps. The nominal pipe envelope through a tee does not include every reinforcement or fitting protrusion.
+
+## Recommended sequence
+
+| Priority | Next change | Evidence required to close it |
+|---|---|---|
+| P0 | Integrate the reviewed #66 changes | Preserve the regression tests for welded tees, rotated coplanar solids, true contact and both editors. Check very large survey coordinates for conservative false overlaps. |
+| P0 | Review the local core separately | Exercise failed contact and mesh caps through the public API and browser. Compare increasing modes and smaller time steps. Confirm a diagnostic never becomes a passing edge. |
+| P0 | Audit engineering verdicts | Resolve pressure-range assumptions and the three benchmark differences, check vertical pump diagnostics and document every accepted exception. |
+| P1 | Validate equipment and rack interaction | Compare independent shell and multi-support models. Record directions, units, loads, displacements, force balance and stiffness coupling before automating feedback. |
+| P1 | Validate scale and coverage | Run representative large models. Record solve time, memory, viewport responsiveness, missed components, false negatives and export consistency. |
+| P2 | Expand deliverables and authoring | Prioritize traceable dimensions and parts, support and nozzle schedules, revision comparison and downstream file acceptance with real reviewers. |
+
+## Reproducing the checks
+
+Run commands on the intended branch. Rebuild the browser engine after changing branches so the UI and solver agree. Use a Rust toolchain with the WebAssembly target, wasm-pack, Node and Chromium.
+
+```sh
+cargo test --workspace --release --locked --no-fail-fast
+cargo clippy --release --locked -p piping-stress -p piping-api --tests -- -D warnings
+cargo test --release --locked -p piping-stress --test vessel_nozzles
+cd web
+npm ci
+npm run build:wasm
+npm run build
+npx playwright install chromium
+npm test
+```
+
+See the [workbench tracker](WORKBENCH_TRACKER.md), [Viewer 6 scope](INDUSTRIAL_VIEWER_6.md) and [validation manual](VV_MANUAL.md) for implementation history and test fixtures.
+
+## Full feature roadmap
+
+The 127 entries follow the original list, including repeated review items. Ready means available within the stated scope. Partial marks a narrower workflow. Open marks proposed work. PR 66 is reviewed and unmerged. Local denotes experimental changes. Priorities describe result integrity (P0), validation and integration (P1), productivity and deliverables (P2), and visual detail or dependent work (P3).
+
+
+### 01 · Workspace and model review
+
+The daily review workflow is in place. Keep project dependencies visible when restoring views or handing files to another engineer.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 001 | Focus mode | Ready | P2 | Press Z to expand the drawing and restore the previous layout. |
+| 002 | System and line explorer | Ready | P2 | Group by catalog assignment, with tag prefixes as a fallback. |
+| 003 | Tabbed inspector | Ready | P2 | Review properties, geometry, loads and results for a selection. |
+| 004 | Camera, view cube and orbit | Ready | P2 | Use faces, edges, corners, pivot controls and camera history. |
+| 005 | 3D sections | Ready | P2 | Move, resize and rotate the section box. |
+| 006 | Hide, isolate and fade | Ready | P2 | Control individual parts and groups, then restore visibility. |
+| 007 | Saved views | Ready | P2 | Restore camera, layers, cuts and colors. Load the catalog and rack separately. |
+| 008 | Persistent dimensions | Ready | P2 | Measure in the model and retain dimensions locally. |
+| 009 | Pump assemblies | Ready | P2 | Inspect the motor, coupling, pump and baseplate. |
+| 010 | Valves and actuators | Ready | P2 | Inspect the body, flanges, drive and handwheel. |
+| 011 | Instruments and equipment | Ready | P2 | Attach schematic equipment to declared nodes. |
+| 012 | Visual catalog | Ready | P2 | Edit assignments and dimensions and export the catalog. |
+| 013 | Support representation | Ready | P2 | Inspect restraint types and support hardware. |
+| 014 | Stabileo reference | Ready | P2 | Place the steel structure in the piping coordinate system. |
+| 015 | Deformed shapes | Ready | P2 | Overlay two compatible cases in one camera. |
+| 016 | Nozzle forces and moments | Ready | P1 | Review load components and their governing condition. |
+| 017 | Load transfer to steel | Partial | P1 | Verify the exported sheet end to end in the receiving application. |
+| 018 | Complete clash coverage | Partial | P1 | Add verified solid geometry beyond profiles, paths, rims and envelopes. |
+| 019 | Manufacturer dimensions | Partial | P1 | Compare traceable catalog revisions with supplier drawings. |
+| 020 | Structural coupling | Partial | P1 | Validate multi-support response before automatic feedback. |
+
+### 02 · Rendering and equipment
+
+Keep dimensions and provenance separate from appearance. A detailed model may still use simplified geometry in a calculation.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 021 | Metallic materials | Partial | P3 | Calibrate Studio roughness and reflectivity against reference materials. |
+| 022 | Steel and painted finishes | Partial | P3 | Separate stainless, carbon, galvanized and painted surfaces. |
+| 023 | Shadows and occlusion | Partial | P3 | Add ambient occlusion to the existing contact shadows. |
+| 024 | Studio lighting | Partial | P3 | Expose light direction, intensity and environment controls. |
+| 025 | Antialiasing | Partial | P3 | Compare edge quality and GPU cost at different display scales. |
+| 026 | Technical outlines | Ready | P3 | Use edge and line modes for a clearer technical view. |
+| 027 | Insulation and cladding | Ready | P2 | Display the declared thickness and outer jacket. |
+| 028 | Welds and joints | Ready | P2 | Show schematic joints at component connections. |
+| 029 | Configurable colors | Partial | P2 | Add fluid and full specification palettes to system and material colors. |
+| 030 | White drawing mode | Ready | P3 | Use Paper for a light technical drawing and image export. |
+| 031 | Pump orientation | Partial | P1 | Validate a distinct vertical-shaft family and its nozzle directions. |
+| 032 | Double-suction pumps | Open | P2 | Add split-case geometry and its connection layout. |
+| 033 | Motors and couplings | Partial | P2 | Use full vendor dimensions beyond the current nominal envelopes. |
+| 034 | Compressors | Open | P3 | Add equipment families with explicit nozzle locations and orientations. |
+| 035 | Shell-and-tube exchangers | Partial | P2 | Extend the shell and supports with heads, bundles and nozzles. |
+| 036 | Horizontal and vertical vessels | Partial | P2 | Add internals and full vessel families to the schematic nozzle view. |
+| 037 | Tanks and access | Partial | P3 | Add platforms, stairs, ladders and parametric connections. |
+| 038 | Y and basket strainers | Open | P2 | Model body dimensions, flow orientation and maintenance space. |
+| 039 | Expansion joints and bellows | Open | P2 | Represent bellows, ties and allowable travel in 3D. |
+| 040 | Safety and relief valves | Ready | P2 | Review the available valve family and its hydraulic function. |
+| 041 | STEP or GLB attachments | Open | P2 | Link vendor geometry to an equipment tag and placement. |
+
+### 03 · Supports and CAD editing
+
+Start with support geometry that affects clearance and movement. Editing tools need to preserve connectivity, section properties and load definitions.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 042 | Editable pipe shoes | Partial | P2 | Expose shoe width, height, length and attachment details. |
+| 043 | Clamps and U-bolts | Partial | P2 | Expand the existing U-bolt, plate and nut geometry into clamp families. |
+| 044 | Baseplates and gussets | Ready | P2 | Inspect schematic plates, stiffeners and gussets. |
+| 045 | Lateral guides | Partial | P1 | Drive the drawn clearance from the gap used in the calculation. |
+| 046 | Axial stops | Partial | P1 | Show the actual gap at the stop in the 3D model. |
+| 047 | Variable and constant springs | Partial | P2 | Show travel and remaining stroke by operating condition. |
+| 048 | Articulated hangers | Partial | P2 | Add pins, clevises and articulated rod ends. |
+| 049 | Relative support movement | Partial | P1 | Display compatible rack and piping displacements at each support. |
+| 050 | Parametric support library | Partial | P2 | Save and reuse complete assemblies with dimensions and revisions. |
+| 051 | Support IDs and drawings | Partial | P2 | Generate individual fabrication sheets from tagged supports. |
+| 052 | Snapping | Partial | P2 | Extend node snaps to centers, faces and intersections. |
+| 053 | XYZ manipulator | Open | P2 | Move connected equipment with constrained handles and a preview. |
+| 054 | Direct length editing | Partial | P2 | Let users edit a 3D dimension as well as table coordinate deltas. |
+| 055 | Multiple selection | Ready | P2 | Use window selection, groups and selection-based actions. |
+| 056 | Assembly transforms | Open | P2 | Copy, move, rotate and mirror groups with explicit connection rules. |
+| 057 | Custom work planes | Open | P3 | Set an origin and axes for local modeling. |
+| 058 | Four synchronized views | Open | P3 | Show plan, front, side and 3D with shared selection. |
+| 059 | Filled section cuts | Open | P3 | Cap clipped solids and distinguish materials on cut faces. |
+| 060 | Technical annotations | Partial | P2 | Store notes, leaders and markup with the project. |
+| 061 | First-person navigation | Open | P3 | Walk through the plant and inspect access routes. |
+
+### 04 · Workbench productivity
+
+Prioritize changes that speed up repeated engineering work. Existing shortcuts, layouts and context menus provide the baseline.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 062 | Resizable and detachable panels | Partial | P2 | Allow independent panel windows beyond the current resizing and compact overlays. |
+| 063 | Custom workspace layouts | Ready | P2 | Save panel arrangements and restore them for different tasks. |
+| 064 | Component context menus | Ready | P2 | Use actions specific to the selected pipe, device or support. |
+| 065 | Floating property bar | Open | P2 | Edit key fields near a selection while keeping the model visible. |
+| 066 | Spreadsheet-style editing | Partial | P2 | Add rectangular paste, fill and range validation to editable tables and grouped material changes. |
+| 067 | Keyboard commands | Ready | P2 | Find actions in the command palette and use the assigned shortcuts. |
+| 068 | Hierarchical model tree | Ready | P2 | Navigate equipment, systems, lines, supports and cases. |
+| 069 | Model change history | Partial | P2 | Retain an auditable change log across sessions in addition to undo, redo and autosave. |
+| 070 | Revision comparison | Open | P2 | Show added, changed and removed geometry, inputs and results. |
+| 071 | Dark theme | Ready | P3 | Use the dark workbench while keeping printed reports independent of the screen theme. |
+| 072 | Toolbar customization | Partial | P3 | Let users choose and reorder pinned commands. |
+| 073 | Multiple monitors | Open | P3 | Allow coordinated windows for the model, editor and results. |
+
+### 05 · Results and post-processing
+
+Make the governing case, units, sign convention and scale visible wherever an engineer compares two results.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 074 | Thermal deformation animation | Ready | P2 | Play a selected displacement field with automatic or manual scale. |
+| 075 | Mode shape animation | Open | P2 | Animate a selected eigenvector with frequency and normalization. |
+| 076 | Water hammer playback | Partial | P2 | Synchronize pressure histories with a time cursor in the model. |
+| 077 | Pressure wave propagation | Open | P2 | Show wave fronts, reflections and travel time along each line. |
+| 078 | Member force diagrams | Partial | P2 | Plot signed forces along a run alongside current element values. |
+| 079 | Bending and torsion diagrams | Open | P2 | Show local-axis moment components, extrema and discontinuities. |
+| 080 | Temperature maps | Open | P2 | Color the thermal field by case with units and range. |
+| 081 | Velocity and direction | Ready | P2 | Read the velocity legend and follow flow arrows. |
+| 082 | Side-by-side cases | Partial | P2 | Add synchronized result views and signed differences to the current deformation overlay. |
+| 083 | Scaled support reactions | Partial | P2 | Extend the nozzle vectors to support forces with a shared scale. |
+| 084 | Critical regions | Ready | P1 | Navigate ranked issues, highlighted elements and governing cases. |
+| 085 | Support lift-off | Partial | P1 | Highlight contact changes in the scene as well as in the support sheet. |
+| 086 | Gap opening and closing | Open | P2 | Animate gap states only where the analysis provides the history. |
+| 087 | Node history plots | Partial | P2 | Open time series directly from any node with available results. |
+
+### 06 · Integration with Stabileo Structure
+
+The critical test is a round trip from reactions to structural response and back to the piping model. Verify units, axes, sign and load case at every transfer.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 088 | Import a reference structure | Ready | P1 | Load a structural model and review its placement. |
+| 089 | Steel profiles | Ready | P1 | Inspect supported sections, orientation and member identity. |
+| 090 | Piping load export | Partial | P1 | Check category, sign, moments and placement in the receiving application. |
+| 091 | Node displacement comparison | Ready | P1 | Compare compatible nodes and cases after transforming vectors. |
+| 092 | Pipe-to-rack clashes | Ready | P1 | Review profiles, insulation, approximation bounds and declared envelopes. |
+| 093 | Pipe-to-pipe clashes | PR 66 | P1 | Viewer 7 adds automatic scans, reversible joint exclusions and JSON evidence. |
+| 094 | Equipment and accessory clashes | PR 66 | P1 | Rack envelopes are integrated. Viewer 7 adds component pairs. Verify vendor solid coverage separately. |
+| 095 | Automatic support links | Partial | P1 | Persist geometric matches and flag moved or ambiguous targets. |
+| 096 | Rack stiffness per support | Open | P1 | Extract restraint response for each attachment in a common frame. |
+| 097 | 6 by 6 stiffness transfer | Open | P1 | Preserve translation, rotation, units and off-diagonal coupling terms. |
+| 098 | Iterative coupled solution | Open | P1 | Track equilibrium, displacement residuals and convergence across supports. |
+| 099 | Member verification | Open | P2 | Check structural member capacity under the transferred load combinations. |
+| 100 | Joint optimization | Open | P3 | Compare rack sections and support layouts after validating the coupled solution. |
+
+### 07 · Core reliability and review findings
+
+Treat a failed or inconclusive solve as a review condition. Retain the numerical estimate and record why it cannot support a pass.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 101 | CAESAR II and EPIPE differences | Partial | P0 | Reproduce Tutorial A expansion and tee factors, then NRG4 node 6 bending. |
+| 102 | Incorrect passing results | Partial | P0 | Audit varying pressure, changed support states, unsupported SIFs and stale results. |
+| 103 | Time-history verification | Local | P0 | Exercise sustained contact fallback, modal sensitivity and coarse time steps through the public API. |
+| 104 | Dynamic mesh warnings | Local | P0 | Verify warnings for the 64-element and 10 kHz refinement limits. |
+| 105 | Vertical pumps under API 610 | Partial | P1 | Validate vertical shaft inputs, axis handling and applicable limits. |
+| 106 | Independent CalculiX checks | Partial | P1 | Extend component references to support interaction and full dynamic networks. |
+| 107 | Industrial model size | Partial | P1 | Create a repeatable end-to-end benchmark across representative large models. |
+| 108 | Performance and memory | Partial | P2 | Measure solver time, peak memory, frame latency and export cost. |
+| 109 | Result traceability | Partial | P1 | Link each reported value to input revision, units, load case and assumptions. |
+| 110 | Reproducible validation manual | Ready | P1 | Regenerate the manual from benchmark tests and preserve exceptions. |
+
+### 08 · Engineering deliverables
+
+Keep a drawing, the material quantities and the calculation report tied to the same model revision. Check downstream files in the receiving tools.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 111 | Automatic isometrics | Partial | P2 | Validate complex multi-sheet fabrication drawings beyond the current SVG output. |
+| 112 | Automatic dimensioning | Ready | P2 | Use the dimensions and elevations generated for the isometric. |
+| 113 | Weld numbering | Open | P2 | Maintain unique weld IDs across drawing revisions. |
+| 114 | Spool breakdown | Open | P2 | Define shop and field boundaries and issue a spool schedule. |
+| 115 | Material quantities and weights | Ready | P2 | Export the bill of materials and check the basis of reported weights. |
+| 116 | Support schedules | Ready | P1 | Review loads, support types, locations and applicable cases. |
+| 117 | Nozzle load schedules | Partial | P1 | Consolidate pump and vessel loads in one exportable equipment schedule. |
+| 118 | Custom calculation reports | Partial | P2 | Expand project headers and case selection into reusable templates. |
+| 119 | DXF export | Open | P2 | Preserve layers, units, dimensions and drawing scale in CAD. |
+| 120 | IFC exchange | Open | P3 | Preserve object identifiers, placement and system membership. |
+| 121 | Model views in report PDFs | Partial | P2 | Compose named 3D views directly into engineering reports alongside tables. |
+| 122 | Revision quantity changes | Open | P2 | Reconcile quantities and weights between two project revisions. |
+
+### 09 · Follow-up from engineering reviews
+
+Retain these checks as regression targets even where the original defect has been addressed.
+
+| ID | Feature | Status | Priority | Scope or next step |
+|---|---|---|---|---|
+| 123 | Recover a catalog on undo | Ready | P1 | Restore a compatible catalog in the same history. Loading a replacement catalog starts a new catalog history. |
+| 124 | Incomplete rack placement | Ready | P1 | Suspend measurement while placement inputs are incomplete. |
+| 125 | Vertical pump warnings | Open | P1 | Distinguish a vertical shaft from a missing or invalid axis. |
+| 126 | Unverified dynamic results | Local | P0 | Propagate the status through edge peaks, the API, the workbench and reports. |
+| 127 | Saved view documentation | Ready | P2 | Record the catalog content and rack placement checks used when restoring a view. |

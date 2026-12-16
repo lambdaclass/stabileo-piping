@@ -39,10 +39,12 @@ which is what makes it possible to pass pipe support loads to a Stabileo structu
 
 ## What works today
 
+See the [engineering status and feature roadmap](docs/STATUS_AND_NEXT_STEPS.md) for the current scope, validation limits and priorities.
+
 | Area | Status | What it does |
 |------|--------|--------------|
 | **Pipe stress, ASME B31.3** | Available, under audit | Sustained, expansion and occasional stresses (S_L, S_E, S_A), B31J flexibility and SIFs, one-way supports with friction, spring hangers, multiple operating conditions, modal and response-spectrum cases. |
-| **Pipelines, B31.4 / B31.8** | Partial | Restrained and unrestrained checks on the same model, using the public 2002/2003 editions. |
+| **Pipelines, B31.4 / B31.8** | Partial | Restrained and unrestrained checks on the same model, using B31.4-2012 and B31.8-2014. |
 | **Equipment and components** | Available | API 610 pump nozzle loads, vessel nozzle loads on a shell model with ASME VIII-2 stress limits, flange design (ASME VIII-1 Appendix 2, PCC-1 bolt assembly). |
 | **Hydraulics** | Available | Pipe networks with pumps, control and relief valves and NPSH (checked against EPANET 2.2), a fluid library (IAPWS water, seawater, glycols, hydrocarbons), two-K fittings, two-phase pressure drop and water hammer by the method of characteristics. |
 | **CAESAR II interoperability** | Available | Import of `.cii` neutral files and CAESAR II XML input exports, and export of `.cii` (v14). Exported files have not been opened in CAESAR II. |
