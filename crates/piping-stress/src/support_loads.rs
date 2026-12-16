@@ -999,6 +999,15 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
                 s.condition_id, first.condition_id
             ));
         }
+        if let Some(r) = s.supports.iter().find(|r| r.loads.len() != s.cases.len()) {
+            return Err(format!(
+                "sheet of condition {} has {} loads for {} cases at support node {}",
+                s.condition_id,
+                r.loads.len(),
+                s.cases.len(),
+                r.node_id
+            ));
+        }
     }
     let mut cases: Vec<EnvelopeCase> = Vec::new();
     for (ci, s) in sheets.iter().enumerate() {

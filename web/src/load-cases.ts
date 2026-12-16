@@ -467,6 +467,7 @@ export function parseOccasional(data: unknown, fallbackName: string): Occasional
     caseName: typeof r.caseName === "string" ? r.caseName : fallbackName,
     kFactor: num(r.kFactor) || 1.33,
     passed: r.passed === true,
+    verified: r.verified !== false,
     governingRatio: num(r.governingRatio),
     maxDisplacementM: num(r.maxDisplacementM),
     maxOccDisplacementM: num(r.maxOccDisplacementM),

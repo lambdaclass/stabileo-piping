@@ -101,6 +101,11 @@ function verdict(value: unknown): string {
   return value === true ? "Pass" : value === false ? "Fail" : "Unevaluated";
 }
 
+/** Verdict of a B31.3 occasional case; one within its allowable but not verified is neither. */
+function occasionalVerdict(data: RecordData): string {
+  return data.verified === false && Number(field(data, "governingRatio")) <= 1 ? "Unverified" : verdict(data.passed);
+}
+
 function resultSummary(out: HTMLElement, status: string, text: string): void {
   const summary = document.createElement("div");
   summary.className = "audit-summary";
@@ -606,10 +611,10 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
   const occ = record(field(data, "occasionalStress"));
   if (Object.keys(occ).length) {
     const ratio = field(occ, "governingRatio");
-    const pass = occ.passed === true;
+    const status = occasionalVerdict(occ);
     const line = document.createElement("p");
     line.className = "result-summary";
-    setText(line, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+    setText(line, "strong", status, `verdict-badge ${status === "Pass" ? "pass" : status === "Fail" ? "fail" : "incomplete"}`);
     line.append(
       ` B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
         `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together (conservative).`,
@@ -654,7 +659,7 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
 }
 
 function renderOccasional(out: HTMLElement, data: RecordData): void {
-  resultSummary(out, verdict(data.passed), cell(field(data, "caseName")));
+  resultSummary(out, occasionalVerdict(data), cell(field(data, "caseName")));
   labeledValues(out, [
     ["Governing ratio (%)", cell(field(data, "governingRatio"), 1, 100)],
     ["Peak combined displacement (mm)", cell(field(data, "maxDisplacementM"), 2, 1000)],
@@ -734,7 +739,8 @@ function renderSlug(out: HTMLElement, data: RecordData): void {
     setText(out, "p", "No pipe bends produced a slug load for these inputs.", "empty-hint");
     return;
   }
-  resultSummary(out, verdict(data.passed), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
+  const unverified = rows(field(data, "bendCases")).some((item) => item.verified === false);
+  resultSummary(out, occasionalVerdict({ ...data, verified: !unverified }), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
   const cases = rows(field(data, "bendCases"));
   resultTable(out, ["Bend node", "Incoming edge", "Outgoing edge", "Speed (m/s)", "Force (kN)", "Stress use (%)"],
     bends.map((bend, index) => [cell(field(bend, "nodeId"), 0), cell(field(bend, "incomingEdgeId"), 0),

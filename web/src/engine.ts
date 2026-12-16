@@ -671,6 +671,7 @@ export class PipingEngine {
         caseName: typeof raw.caseName === "string" ? raw.caseName : caseName,
         kFactor: typeof raw.kFactor === "number" ? raw.kFactor : kFactor,
         passed: Boolean(raw.passed),
+        verified: raw.verified !== false,
         governingRatio: typeof raw.governingRatio === "number" ? raw.governingRatio : 0,
         maxDisplacementM: typeof raw.maxDisplacementM === "number" ? raw.maxDisplacementM : 0,
         maxOccDisplacementM:
@@ -680,6 +681,7 @@ export class PipingEngine {
         warnings: Array.isArray(raw.warnings)
           ? raw.warnings.filter((w): w is string => typeof w === "string")
           : [],
+        ...(typeof raw.networkFingerprint === "string" ? { networkFingerprint: raw.networkFingerprint } : {}),
       },
       solveMs,
     };

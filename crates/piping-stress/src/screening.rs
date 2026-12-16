@@ -84,7 +84,10 @@ fn screen_condition(net: &PipingNetwork, cond: &OperatingCondition, opts: &Stres
     let restraints: Vec<NodeId> = net
         .nodes
         .iter()
-        .filter(|n| !matches!(n.support, SupportKind::Free | SupportKind::Anchor))
+        .filter(|n| {
+            !matches!(n.support, SupportKind::Free | SupportKind::Anchor)
+                || net.stress_data.node_links.iter().any(|l| l.a == n.id || l.b == n.id)
+        })
         .map(|n| n.id)
         .collect();
     if anchors.len() != 2 {

@@ -148,7 +148,12 @@ pub struct OccasionalDisplacementResult {
 pub struct OccasionalStressResult {
     pub case_name: String,
     pub k_factor: f64,
+    /// Every edge within its allowable and the case [`Self::verified`].
     pub passed: bool,
+    /// False when the model has one-way supports and the solves that let them lift could not
+    /// be made: the stresses are those of the linear solve, with a warning.
+    #[serde(default = "verified_by_default")]
+    pub verified: bool,
     pub governing_ratio: f64,
     /// Maximum nodal displacement magnitude under combined `SUS + OCC` loading (m).
     pub max_displacement_m: f64,
@@ -164,6 +169,10 @@ pub struct OccasionalStressResult {
     /// the support load sheet can refuse a result from another (or an edited) model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_fingerprint: Option<String>,
+}
+
+fn verified_by_default() -> bool {
+    true
 }
 
 /// Stable fingerprint (FNV-1a 64, hex) of everything in a network that changes a solve:
@@ -1751,7 +1760,7 @@ pub(crate) fn contact_sustained_cases(
         m
     };
     if !res.converged || members(&sol.compiled) != members(compiled) {
-        let msg = "The sustained case with one-way supports did not converge or does not map onto the occasional model; S_L of the occasional check is from the linear sustained case only (supports held bilaterally).".to_string();
+        let msg = format!("{SUSTAINED_FALLBACK}; S_L of the occasional check is from the linear sustained case only (supports held bilaterally).");
         if !warnings.contains(&msg) {
             warnings.push(msg);
         }
@@ -1978,8 +1987,16 @@ fn contact_solve(
     })
 }
 
+/// Openings of the warnings of a case whose contact solves could not be made. Its linear
+/// solve holds every rest down, which can understate S_L or S_occ, so the case is not
+/// verified ([`OccasionalStressResult::verified`]).
+const LINEAR_FALLBACK: &str =
+    "The occasional case was solved with the one-way supports held both ways (linear)";
+const SUSTAINED_FALLBACK: &str =
+    "The sustained case with one-way supports did not converge or does not map onto the occasional model";
+
 fn linear_fallback(warnings: &mut Vec<String>, why: &str) {
-    let msg = format!("The occasional case was solved with the one-way supports held both ways (linear): {why}.");
+    let msg = format!("{LINEAR_FALLBACK}: {why}.");
     if !warnings.contains(&msg) {
         warnings.push(msg);
     }
@@ -2297,12 +2314,16 @@ pub(crate) fn evaluate_occasional_results(
             .fold(0.0_f64, f64::max)
     };
     let displacements = occasional_displacements(net, compiled, sus_results, occ_list, unsigned_occ);
-    let passed = edge_results.iter().all(|e| e.passed);
+    let verified = !warnings
+        .iter()
+        .any(|w| w.starts_with(LINEAR_FALLBACK) || w.starts_with(SUSTAINED_FALLBACK));
+    let passed = verified && edge_results.iter().all(|e| e.passed);
 
     Ok(OccasionalStressResult {
         case_name,
         k_factor,
         passed,
+        verified,
         governing_ratio,
         max_displacement_m,
         max_occ_displacement_m,
@@ -2585,6 +2606,27 @@ mod tests {
             expect(9.0 * w)
         );
         assert!(contact.warnings.iter().any(|m| m.contains("node(s) [3] lift off")), "{:?}", contact.warnings);
+    }
+
+    #[test]
+    fn a_case_whose_contact_solves_fail_is_not_verified() {
+        let net = anchored_span_with_mid_rest();
+        let opts = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+        let compiled = compile_network(&net, &net.conditions[0], &opts).unwrap();
+        let sus = solve_3d(&compiled.sus_input).unwrap();
+        let mut warnings = Vec::new();
+        let occ = OccasionalLoadCase::seismic("Vertical 0.1 g", [0.0, 0.0, 0.1]);
+        let loads = occasional_loads(&compiled, &net, &occ, &mut warnings).unwrap();
+        let eval = |w: Vec<String>| {
+            evaluate_occasional_with_sus(&compiled, None, &sus, &[], &net, &opts, "c".into(), 1.33, loads.clone(), w)
+                .unwrap()
+        };
+        let plain = eval(warnings.clone());
+        assert!(plain.verified && plain.passed);
+        linear_fallback(&mut warnings, "the SUS + OCC contact solve did not converge");
+        let fallback = eval(warnings);
+        assert!(fallback.edges.iter().all(|e| e.passed));
+        assert!(!fallback.verified && !fallback.passed);
     }
 
     #[test]

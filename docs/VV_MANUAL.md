@@ -13,11 +13,11 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `54e86757c92659a90ccd3d812316deb28bad1e4f` |
+| Source revision | `71fffc931c40cb723a1c80f86f5fb9c00e33ac9d` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
-| Generated on | 2026-12-14 |
+| Generated on | 2026-12-15 |
 
 The source revision is the commit the tests were run on. A commit that only updates this file is therefore one commit later than the revision above.
 
@@ -2597,6 +2597,7 @@ Conservative simplifications:
 - Eq. (23c) takes I_t = 1.00 in the absence of more applicable data; the checks use max(0.75·i_t, 1). Footnote 9 cites B31J Table 1-1 General Note (d) as such data. In B31J-2017 that note lets the directional sustained factor be taken as the component SIF for sketches 1.1, 1.3, 2.1 and 2.2, and for closely spaced miters (1.2) as the smaller of 0.75·i and √i (times t/T when t/T > 1), never below 1. With `bend_sustained_index_is_sif` every miter takes I = i, which for item 1.2 is above the General Note (d) value. The note is optional ("can be taken", and footnote 9 says "may"); the checks keep the B31.3 defaults for I_i and I_o, and max(0.75·i_t, 1) is never below the B31.3 I_t = 1.00. Taking I = i under General Note (d) would raise the sustained stresses of bends and tees.
 - Eq. (23d): S_a is taken from |N| + P·A_f instead of |N + P·A_f|. For a line with an expansion joint that does not carry the pressure thrust, F_a is the designer's (§320.2); the checks always add P·A_f.
 - Minimum temperatures: Note (2) of Table 323.2.2A (X/L grades of API 5L PSL 1 normalized or quenched and tempered may use curve B) and the reduction of Figure 323.2.2B for low stress ratios are not applied. Walls over 76.2 mm keep the 76.2 mm value.
+- B31.3 occasional cases whose solves with the one-way supports free to lift could not be made (a contact solve that does not converge, or a mesh that does not map onto the linear one) keep the linear solve, which holds every rest down and can understate S_L or S_occ. They are reported with `verified: false` and never as passed, with a warning. With nonlinear contact turned off in the options, the case is linear by choice and stays verified.
 - §302.3.6(a)(2), the alternative occasional allowable for Elevated Temperature Fluid Service, is opt-in (`StressOptions::occasional_elevated_temperature_service`): the user states that the line is in that service and that its occasional loads last no more than 10 h over its life, since (-c), the Appendix V creep usage limit for longer loads, is not evaluated. It applies edge by edge at or above T_cr, taken from the BPVC II-D (2015) Table 1A time-dependent notes, the highest onset where a grade has several lines; TP316L, API 5L and `Custom` grades have no T_cr and keep k·S_h. It needs S_y(T) from Table Y-1, which in the 2015 edition stops at 525 °C, so TP304, TP316, TP321, TP347 and P91 (T_cr 540–595 °C) never get it, with a warning. The SRF is the Code's default (1.0 austenitic, 0.8 otherwise); no material-specific data are used.
 - B31J-2017 optional reductions are not applied: bend Note (3) (k = 1.3/h for 90° bends of matching wall), Note (6) (k and i ÷ 1.26 for sketches 2.1 and 2.5 with r_x ≥ d_o/8 and T_c ≥ 1.5T), Note (8) (× 0.7 and the effective t′, d′ of Figure 1-3), Note (10) (size-on-size i_ob × 0.75 at D/T < 40, r/r_p = 0.85 when r_p is unknown; the code takes r/r_p = 1), and the lateral-branch allowance after Note (7).
 
@@ -2676,7 +2677,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 54e86757c92659a90ccd3d812316deb28bad1e4f
+git checkout 71fffc931c40cb723a1c80f86f5fb9c00e33ac9d
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```

@@ -1,4 +1,5 @@
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
+import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStressData } from "./stress-data";
 import "./styles.css";
 import "./workbench.css";
 import { renderPumpReview } from "./pump-review.ts";
@@ -1842,6 +1843,12 @@ class PipingWorkbenchApp {
     }
   }
 
+  private occasionalBadge(r: OccasionalStressResult): string {
+    return r.verified === false && r.governingRatio <= 1
+      ? `<span class="verdict-badge incomplete" title="Solved with the one-way supports held both ways; see the warnings.">INCOMPLETE</span>`
+      : this.stressBadge(r.passed);
+  }
+
   private stressBadge(passed: boolean): string {
     const pending = this.bundle.evaluation.stress.unverifiedSifNodes;
     const verdict = stressVerdict(passed, pending);
@@ -1874,7 +1881,7 @@ class PipingWorkbenchApp {
       <div class="check-card">
         <div class="check-card-head">
           <h3>Occasional — ${escapeHtml(r.caseName)}</h3>
-          ${this.stressBadge(r.passed)}
+          ${this.occasionalBadge(r)}
         </div>
         <div class="kv-grid">
           <div class="kv-item"><span>Governing Ratio</span><strong>${(r.governingRatio * 100).toFixed(1)}%</strong></div>
@@ -4127,10 +4134,7 @@ class PipingWorkbenchApp {
           if (meeting < 3) delete branches[key];
         }
       }
-      // Snubbers and miter joints go with their point or run.
-      const snubbers = current.stressData?.snubbers;
-      if (snubbers) for (const key of Object.keys(snubbers)) if (!used.has(Number(key))) delete snubbers[key];
-      if (current.stressData?.miterBends) delete current.stressData.miterBends[String(edgeId)];
+      pruneStressData(current);
       this.selection = null;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
@@ -4206,6 +4210,8 @@ class PipingWorkbenchApp {
     edge.kind.minorLossK = (edge.kind.minorLossK ?? 0) * mid;
     edge.kind.bendRadiusM = undefined;
     edge.to = n1;
+    const pipe = 1 - 2 * half;
+    splitStressData(net, edgeId, [[edgeId, (mid - half) / pipe], [e3, (1 - mid - half) / pipe]], e2);
     net.edges.splice(index + 1, 0, valve, after);
     this.selection = { kind: "edge", id: e2 };
     this.renderedEditorKey = "";
@@ -4291,15 +4297,10 @@ class PipingWorkbenchApp {
     // A run carries the bend at its own `to` end: keep the one at a far end, if any.
     const bendAtFar = (e: PipingEdge) => (e.to !== nodeId && e.kind.kind === "pipe" ? e.kind.bendRadiusM : undefined);
     if (bendAtFar(e1) && bendAtFar(e2)) return refuse("lies between two bends that cannot both be kept on one run.");
+    if (isArcPiece(net, e1.id) || isArcPiece(net, e2.id)) return refuse("is a station of an elbow arc.");
+    if (!sameStressData(net, e1.id, e2.id)) return refuse("joins runs of different wall, allowance, contents or design conditions.");
     const [from, to, bend] = bendAtFar(e1) ? [b, a, bendAtFar(e1)] : [a, b, bendAtFar(e2)];
-    // A miter bend's joints follow the bend onto the joined run.
-    const miters = net.stressData?.miterBends;
-    if (miters) {
-      const kept = miters[String(bendAtFar(e1) ? e1.id : e2.id)];
-      delete miters[String(e1.id)];
-      delete miters[String(e2.id)];
-      if (bend && kept) miters[String(e1.id)] = kept;
-    }
+    joinStressData(net, e1.id, e2.id, bend ? (bendAtFar(e1) ? e1.id : e2.id) : undefined);
     e1.from = from;
     e1.to = to;
     k1.bendRadiusM = bend;
@@ -4308,6 +4309,7 @@ class PipingWorkbenchApp {
     if (fittings.length) e1.hydraulicData = { ...e1.hydraulicData, fittings };
     net.edges = net.edges.filter((e) => e.id !== e2.id);
     net.nodes = net.nodes.filter((n) => n.id !== nodeId);
+    pruneStressData(net);
     this.selection = { kind: "edge", id: e1.id };
     this.renderedEditorKey = "";
     void this.resolveCurrentNetwork(true);
@@ -4348,6 +4350,7 @@ class PipingWorkbenchApp {
     const a = net.nodes.find((n) => n.id === edge.from)!;
     const b = net.nodes.find((n) => n.id === edge.to)!;
     const length = Math.hypot(...b.position.map((v, k) => v - a.position[k]));
+    if (isArcPiece(net, edge.id)) return `E${edge.id} is part of an elbow arc and cannot be split.`;
     if (!Number.isFinite(atM)) return "Enter the distance from the start of the run, in metres.";
     const [startElbow, endElbow] = [this.elbowSetback(a.id, edge), this.elbowSetback(b.id, edge)];
     const lo = startElbow + halfWidthM + 0.05;
@@ -4387,12 +4390,8 @@ class PipingWorkbenchApp {
     });
     const second: PipingEdge = structuredClone(edge);
     second.id = newEdgeId;
-    // The bend at the run's far end moves to the second piece, and so do its miter joints.
-    const miters = net.stressData?.miterBends;
-    if (miters?.[String(edgeId)]) {
-      miters[String(newEdgeId)] = miters[String(edgeId)];
-      delete miters[String(edgeId)];
-    }
+    // The bend at the run's far end moves to the second piece.
+    splitStressData(net, edgeId, [[edgeId, frac], [newEdgeId, 1 - frac]]);
     second.from = nodeId;
     second.name = edge.name ? nextPieceName(net, edge.name) : undefined;
     if (second.hydraulicData?.fittings) second.hydraulicData.fittings = [];

@@ -636,6 +636,8 @@ export interface OccasionalStressResult {
   caseName: string;
   kFactor: number;
   passed: boolean;
+  /** False when the solves with the one-way supports free to lift could not be made. */
+  verified?: boolean;
   governingRatio: number;
   maxDisplacementM: number;
   maxOccDisplacementM: number;

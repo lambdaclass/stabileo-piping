@@ -638,5 +638,8 @@ fn envelope_takes_each_component_from_its_governing_condition() {
     let mut other = sheets[1].clone();
     other.supports.pop();
     assert!(support_load_envelope(&[sheets[0].clone(), other]).is_err());
+    let mut short = sheets[1].clone();
+    short.supports[0].loads.pop();
+    assert!(support_load_envelope(&[sheets[0].clone(), short]).unwrap_err().contains("loads for"));
     assert!(support_load_envelope(&[]).is_err());
 }

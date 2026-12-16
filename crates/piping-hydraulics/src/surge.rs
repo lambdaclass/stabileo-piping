@@ -2395,7 +2395,13 @@ fn compile(
                     Some(ctrl) => {
                         // The steady state's open resistance: minor loss plus Cv/Kv at the
                         // throttle opening, as the GGA solve used.
-                        let open_r = ctrl.open_resistance(*minor_loss_k, a).filter(|r| *r > 0.0);
+                        // `None` is a shut valve; a lossless one takes the floor of a plain valve.
+                        let open_r = ctrl
+                            .open_resistance(*minor_loss_k, a)
+                            .map(|r| if r > 0.0 { r } else { k / (2.0 * GRAVITY * a * a) });
+                        if *open && ctrl.open_resistance(*minor_loss_k, a) == Some(0.0) {
+                            zero_k_valves.push(edge.id);
+                        }
                         let status = steady
                             .edges
                             .iter()
@@ -3576,6 +3582,41 @@ mod tests {
         }
         assert!(res.assumptions.iter().any(|a| a.contains("[4]") && a.contains("steady-state opening")), "{:?}", res.assumptions);
         assert!(res.assumptions.iter().any(|a| a.contains("[6]") && a.contains("flow reverses")), "{:?}", res.assumptions);
+    }
+
+    #[test]
+    fn a_lossless_throttle_valve_is_open_in_surge() {
+        // K = 0 and no Cv/Kv: the GGA solve lets it pass freely, so the transient must not
+        // start with it shut. Same record as a plain valve with K = 0.
+        let line = |mid: PipingEdge| {
+            network(
+                vec![
+                    node(1, 0.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 60.0 }),
+                    node(2, 300.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(3, 300.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(4, 600.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(5, 600.5, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 10.0 }),
+                ],
+                vec![pipe(1, 1, 2, 4.5e-5), mid, pipe(3, 3, 4, 4.5e-5), valve(4, 4, 5, 5.0)],
+            )
+        };
+        let run = |net: &PipingNetwork| {
+            let steady = solve_hydraulics(net, &HydraulicOptions::default()).unwrap();
+            analyze_surge(
+                net,
+                &steady,
+                &SurgeEvent::ValveClosure { edge_id: 4, closure_time_s: 0.5, exponent: 1.0, start_time_s: 0.0 },
+                &SurgeOptions { duration_s: Some(3.0), ..Default::default() },
+            )
+            .unwrap()
+        };
+        let throttle = run(&line(controlled(2, 2, 3, 0.0, piping_ir::ValveControl::default())));
+        let plain = run(&line(valve(2, 2, 3, 0.0)));
+        for (t, p) in throttle.nodes.iter().zip(&plain.nodes) {
+            assert!((t.max_head_m - p.max_head_m).abs() < 1e-6, "node {}: {} against {}", t.node_id, t.max_head_m, p.max_head_m);
+            assert!((t.min_head_m - p.min_head_m).abs() < 1e-6, "node {}: {} against {}", t.node_id, t.min_head_m, p.min_head_m);
+        }
+        assert!(throttle.assumptions.iter().any(|a| a.contains("Open valve(s) [2]")), "{:?}", throttle.assumptions);
     }
 
     #[test]

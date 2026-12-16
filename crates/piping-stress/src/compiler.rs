@@ -576,6 +576,14 @@ pub(crate) fn compile_network(
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
     let mut edge_sif_source: Vec<SifSource> = vec![SifSource::StraightPipe; resolved_edges.len()];
     let mut edge_miters: Vec<Option<MiterMeta>> = vec![None; resolved_edges.len()];
+    for &id in net.stress_data.miter_bends.keys() {
+        let bend = resolved_edges.iter().find(|re| re.edge.id == id).and_then(|re| re.bend_radius_m);
+        if bend.is_none_or(|r| r <= 0.0) {
+            warnings.push(format!(
+                "Miter bend on edge {id}: the edge has no bend radius, so its miter joints are ignored."
+            ));
+        }
+    }
 
     for (&corner_id, connected) in &node_edges {
         // Check whether any incoming pipe at this corner requests a bend radius.

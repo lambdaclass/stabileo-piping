@@ -156,6 +156,12 @@ fn the_screen_does_not_apply_outside_its_scope() {
     let r = &screen_eq16(&rest, &opts).unwrap()[0];
     assert!(r.pass.is_none() && r.not_applicable.iter().any(|w| w.contains("intermediate restraints")), "{r:?}");
 
+    // A node link restrains a free node.
+    let mut net = l_line(6.0, 6.0, None);
+    net.stress_data.node_links.push(piping_ir::NodeLink { a: 2, b: 1, dofs: [true, false, false, false, false, false] });
+    let r = screen_eq16(&net, &StressOptions::default()).unwrap().remove(0);
+    assert!(r.pass.is_none() && r.not_applicable.iter().any(|w| w.contains("intermediate restraints")), "{r:?}");
+
     let mut three = l_line(6.0, 4.0, None);
     three.nodes[1].support = SupportKind::Anchor;
     let r = &screen_eq16(&three, &opts).unwrap()[0];
