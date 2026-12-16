@@ -4,9 +4,16 @@
 
 Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://github.com/lambdaclass/stabileo-piping/pull/64) en `dbe76af` tras la segunda revisión de `bb2ea9c` y 77 pruebas web locales aprobadas. Las versiones anteriores conservan sus referencias de desarrollo.
 
+## Estado del listado en LambdaClass
+
+- [PR 62](https://github.com/lambdaclass/stabileo-piping/pull/62) · Integrado en `876cb62`. Incluye 28 entregas de Workbench 3.0 y seis de Viewer 4.0. STR-05 cubre solo el ensayo axial. El trabajo restante se sigue en IV4-08.
+- [PR 64](https://github.com/lambdaclass/stabileo-piping/pull/64) · Integrado en `dbe76af`. Incluye nueve entregas de Workbench 4.0 y once de Viewer 5.0.
+- [PR 65](https://github.com/lambdaclass/stabileo-piping/pull/65) · En revisión. Incluye las seis entregas de Viewer 6.0, WB4-10 y dos ensayos de IV4-08.
+- IV4-07 tiene dos etapas posteriores al PR 65. Viewer 7.0 compara componentes de piping entre sí. Para Viewer 8.0 queda el contraste con geometría de fabricante. IV4-08 y STR-05 comparten un objetivo independiente, validar la interacción con un rack de varios apoyos.
+
 ## Industrial Viewer 6.0
 
-Rama local `feat/industrial-viewer-6-clearances` sobre `dbe76af`. [Guía y ejemplo reproducible](INDUSTRIAL_VIEWER_6.md) · [Pruebas de aros](../web/tests/handwheel.test.mjs) · [Recorrido visual](../web/tests/viewer6-screens.mjs)
+Rama `feat/industrial-viewer-6-clearances` sobre `dbe76af`. [Guía y ejemplo reproducible](INDUSTRIAL_VIEWER_6.md) · [Pruebas de aros](../web/tests/handwheel.test.mjs) · [Recorrido visual](../web/tests/viewer6-screens.mjs)
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
@@ -77,12 +84,12 @@ Cada fila representa una entrega comprobable. Conservar su ID en los commits y a
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
-| IV4-01 | En rama · `8544f2e` | Área de dibujo e inspector de cargas | 1108 × 480 al abrir y 1356 × 571 en Focus sobre una ventana de 1356 × 691. Los valores del inspector cambian con el caso y las unidades. |
-| IV4-02 | En rama · `8544f2e` | Vista del accionamiento y conexiones | Se conservan el origen analítico y los dos centros de cara. Las tangentes coinciden con los ejes de boquilla. |
-| IV4-03 | En rama · `f81ad88` | Barrido de separaciones entre tubos y perfiles | Revisión de 14 recorridos y 17 perfiles en el ejemplo, con y sin aislación. Alcance limitado al diámetro barrido de los tramos. |
-| IV4-04 | En rama · `40209fd` | Cotas locales recuperables | Recarga, recálculo, borrado y rechazo sin la referencia estructural correspondiente. |
-| IV4-05 | En rama · `e9ed6a4` | Editor de catálogo y árbol de sistemas | Edición de válvula, instrumento y línea, rechazo de una longitud excesiva, exportación de consulta nativa y conservación de la red. |
-| IV4-06 | En rama · `8694e9f` | Desplazamientos nodales de rack por caso | Comparación con ingreso manual y rechazo de filas repetidas o archivos de otra revisión, condición, unidad o ubicación. |
+| IV4-01 | Integrado · `8544f2e` | Área de dibujo e inspector de cargas | 1108 × 480 al abrir y 1356 × 571 en Focus sobre una ventana de 1356 × 691. Los valores del inspector cambian con el caso y las unidades. |
+| IV4-02 | Integrado · `8544f2e` | Vista del accionamiento y conexiones | Se conservan el origen analítico y los dos centros de cara. Las tangentes coinciden con los ejes de boquilla. |
+| IV4-03 | Integrado · `f81ad88` | Barrido de separaciones entre tubos y perfiles | Revisión de 14 recorridos y 17 perfiles en el ejemplo, con y sin aislación. Alcance limitado al diámetro barrido de los tramos. |
+| IV4-04 | Integrado · `40209fd` | Cotas locales recuperables | Recarga, recálculo, borrado y rechazo sin la referencia estructural correspondiente. |
+| IV4-05 | Integrado · `e9ed6a4` | Editor de catálogo y árbol de sistemas | Edición de válvula, instrumento y línea, rechazo de una longitud excesiva, exportación de consulta nativa y conservación de la red. |
+| IV4-06 | Integrado · `8694e9f` | Desplazamientos nodales de rack por caso | Comparación con ingreso manual y rechazo de filas repetidas o archivos de otra revisión, condición, unidad o ubicación. |
 | IV4-07 | Parcial · IV6-01 a IV6-06 | Interferencias con componentes completos | Las envolventes se comprueban contra el rack. Falta validar sólidos de fabricante y comparar componentes entre sí. |
 | IV4-08 | En curso · `b104fa1`, `b00c524` | Interacción estructural multiaxial | Voladizo con seis resortes y unión con barra inclinada verificados. Falta la comparación externa de varios apoyos. |
 
@@ -90,35 +97,35 @@ Cada fila representa una entrega comprobable. Conservar su ID en los commits y a
 
 | ID | Estado | Entrega | Criterio para cerrar |
 |---|---|---|---|
-| WB-01 | En rama · `5bef087` | Focus reversible | Superar 70 % del área a 1356 × 691. Restaurar la distribución, el caso y la red sin cambios por alternar la vista. |
-| WB-02 | En rama · `720483b` | Barras por contexto | A 1356 × 691, acceder a cámara, medición, capas, selección y caso sin recortes. Verificar Model y Results con ambos paneles abiertos. |
-| WB-03 | En rama · `720483b` | Inspector por pestañas | Ver tag, caso y resultado sin desplazar el editor. Conservar cambios al navegar entre propiedades, geometría y cargas. |
-| WB-04 | En rama · `720483b` + `a51d17d` | Árbol por sistema y línea | Localizar por tag, ID y DN y aislar un grupo. Mantener accesibles objetos sin línea. |
-| CAD-01 | En rama · `d455ab5` | Caja de corte alrededor de selección | Encuadrar una bomba y recortar también el rack. Ningún objeto cortado intercepta clics ni deja etiquetas huérfanas. Restablecer todo. |
-| CAD-02 | En rama · `d455ab5` | Control de corte | Editar posición, rotación y dimensiones en unidades activas. Verificar ambas proyecciones. |
-| CAD-03 | En rama · `728b1c5` + `a51d17d` | Órbita, cubo e historial | Elegir pivote y volver a una cámara previa sin alterar el historial de edición. |
-| CAD-04 | En rama · `728b1c5` | Visibilidad y selección | Seleccionar por ventana, ocultar, aislar y atenuar con menú contextual. Recuperar todos los elementos con una acción. |
-| CAD-05 | En rama · `d455ab5` | Vistas guardadas | Reabrir cámara, proyección, corte y capas por nombre. Informar referencias externas faltantes. |
-| EQ-01 | En rama · `adde4d1` | Centro y eje de bomba | Seguir los datos de Rust a la web y de vuelta al archivo. Identificar origen declarado o inferido en un ejemplo girado. |
-| EQ-02 | En rama · `adde4d1` + `a51d17d` | Boquillas y conexiones | Comprobar caras superior, lateral y axial contra los datos de revisión. Conservar las coordenadas de las conexiones. |
-| EQ-03 | En rama · `adde4d1` | Conjunto de bomba | Revisar voluta, motor, guarda, pedestal y base en vista general y detalle. Identificar proporciones estimadas. |
-| SUP-01 | En rama · `21a644b` + `a51d17d` | Herrajes de soporte | Distinguir apoyo, guía, tope, colgante y anclaje sin confundir herraje con restricción calculada. |
-| SUP-02 | En rama · `21a644b` | Contacto y juego | Comparar símbolos y valores con las hojas de carga en dos condiciones. Indicar falta de datos o de convergencia. |
-| SUP-03 | En rama · `21a644b` + `a51d17d` | Resortes y amortiguadores | Revisar orientación y tipo contra la definición de cada dispositivo. |
-| VIS-01 | En rama · `21a644b` | Utilización interactiva | Filtrar por intervalo y navegar máximos. Verificar que tabla, leyenda y selección coincidan en caso y envolvente. |
-| VIS-02 | En rama · `21a644b` | Comparación de deformadas | Mostrar original, dos condiciones, unidades y amplificación explícita con cámara común. |
-| VIS-03 | En rama · `21a644b` + `380af3b` | Vectores en boquillas | Verificar seis componentes, ejes, signos y condición gobernante contra la tabla API 610 de una bomba girada. Depende de EQ-02. |
-| CAT-01 | En rama · `a51d17d` | Especificaciones y catálogo | Registrar tamaño, clase, fuente y revisión dimensional. Marcar geometría aproximada si faltan datos. |
-| CAT-02 | En rama · `a51d17d` | Válvulas, actuadores y uniones | Validar familias y dimensiones contra muestras del catálogo, incluidos cambios de DN. |
-| CAT-03 | En rama · `a51d17d` | Curvas, derivaciones y reducciones | Probar radios, segmentos y orientación excéntrica con puntos de conexión conocidos. |
-| CAT-04 | En rama · `a51d17d` | Equipos e instrumentación | Identificar instrumentos, tanques, recipientes e intercambiadores por tag y origen de datos. |
-| MED-01 | En rama · `c650ddc` | Distancias entre superficies | Distinguir distancia entre ejes, acero y aislación en un caso de separación conocida. |
-| MED-02 | En rama · `c650ddc` | Cotas y recorrido | Verificar elevación inferior y longitud desarrollada de un codo. Invalidar cotas al borrar referencias. |
-| STR-01 | En rama · `c650ddc` | Inspección del rack | Seleccionar una barra, consultar perfil y material y mostrar datos ausentes. |
-| STR-02 | En rama · `c650ddc` | Transferencia de cargas | Vincular apoyo a nodo o barra y comparar dirección, tolerancia y unidades contra la exportación. |
-| STR-03 | En rama · `c650ddc` | Interferencias con acero | Distinguir penetración, contacto y separación con y sin aislación. Informar objetos omitidos. Depende de MED-01 y STR-01. |
-| STR-04 | En rama · `c650ddc` | Desplazamientos relativos | Comparar condiciones compatibles con transformación y unidades explícitas. |
-| STR-05 | En rama · `c650ddc` | Flexibilidad del rack | Definir y validar un caso de referencia numérico independiente antes de habilitar la interacción en el cálculo. |
+| WB-01 | Integrado · `5bef087` | Focus reversible | Superar 70 % del área a 1356 × 691. Restaurar la distribución, el caso y la red sin cambios por alternar la vista. |
+| WB-02 | Integrado · `720483b` | Barras por contexto | A 1356 × 691, acceder a cámara, medición, capas, selección y caso sin recortes. Verificar Model y Results con ambos paneles abiertos. |
+| WB-03 | Integrado · `720483b` | Inspector por pestañas | Ver tag, caso y resultado sin desplazar el editor. Conservar cambios al navegar entre propiedades, geometría y cargas. |
+| WB-04 | Integrado · `720483b` + `a51d17d` | Árbol por sistema y línea | Localizar por tag, ID y DN y aislar un grupo. Mantener accesibles objetos sin línea. |
+| CAD-01 | Integrado · `d455ab5` | Caja de corte alrededor de selección | Encuadrar una bomba y recortar también el rack. Ningún objeto cortado intercepta clics ni deja etiquetas huérfanas. Restablecer todo. |
+| CAD-02 | Integrado · `d455ab5` | Control de corte | Editar posición, rotación y dimensiones en unidades activas. Verificar ambas proyecciones. |
+| CAD-03 | Integrado · `728b1c5` + `a51d17d` | Órbita, cubo e historial | Elegir pivote y volver a una cámara previa sin alterar el historial de edición. |
+| CAD-04 | Integrado · `728b1c5` | Visibilidad y selección | Seleccionar por ventana, ocultar, aislar y atenuar con menú contextual. Recuperar todos los elementos con una acción. |
+| CAD-05 | Integrado · `d455ab5` | Vistas guardadas | Reabrir cámara, proyección, corte y capas por nombre. Informar referencias externas faltantes. |
+| EQ-01 | Integrado · `adde4d1` | Centro y eje de bomba | Seguir los datos de Rust a la web y de vuelta al archivo. Identificar origen declarado o inferido en un ejemplo girado. |
+| EQ-02 | Integrado · `adde4d1` + `a51d17d` | Boquillas y conexiones | Comprobar caras superior, lateral y axial contra los datos de revisión. Conservar las coordenadas de las conexiones. |
+| EQ-03 | Integrado · `adde4d1` | Conjunto de bomba | Revisar voluta, motor, guarda, pedestal y base en vista general y detalle. Identificar proporciones estimadas. |
+| SUP-01 | Integrado · `21a644b` + `a51d17d` | Herrajes de soporte | Distinguir apoyo, guía, tope, colgante y anclaje sin confundir herraje con restricción calculada. |
+| SUP-02 | Integrado · `21a644b` | Contacto y juego | Comparar símbolos y valores con las hojas de carga en dos condiciones. Indicar falta de datos o de convergencia. |
+| SUP-03 | Integrado · `21a644b` + `a51d17d` | Resortes y amortiguadores | Revisar orientación y tipo contra la definición de cada dispositivo. |
+| VIS-01 | Integrado · `21a644b` | Utilización interactiva | Filtrar por intervalo y navegar máximos. Verificar que tabla, leyenda y selección coincidan en caso y envolvente. |
+| VIS-02 | Integrado · `21a644b` | Comparación de deformadas | Mostrar original, dos condiciones, unidades y amplificación explícita con cámara común. |
+| VIS-03 | Integrado · `21a644b` + `380af3b` | Vectores en boquillas | Verificar seis componentes, ejes, signos y condición gobernante contra la tabla API 610 de una bomba girada. Depende de EQ-02. |
+| CAT-01 | Integrado · `a51d17d` | Especificaciones y catálogo | Registrar tamaño, clase, fuente y revisión dimensional. Marcar geometría aproximada si faltan datos. |
+| CAT-02 | Integrado · `a51d17d` | Válvulas, actuadores y uniones | Validar familias y dimensiones contra muestras del catálogo, incluidos cambios de DN. |
+| CAT-03 | Integrado · `a51d17d` | Curvas, derivaciones y reducciones | Probar radios, segmentos y orientación excéntrica con puntos de conexión conocidos. |
+| CAT-04 | Integrado · `a51d17d` | Equipos e instrumentación | Identificar instrumentos, tanques, recipientes e intercambiadores por tag y origen de datos. |
+| MED-01 | Integrado · `c650ddc` | Distancias entre superficies | Distinguir distancia entre ejes, acero y aislación en un caso de separación conocida. |
+| MED-02 | Integrado · `c650ddc` | Cotas y recorrido | Verificar elevación inferior y longitud desarrollada de un codo. Invalidar cotas al borrar referencias. |
+| STR-01 | Integrado · `c650ddc` | Inspección del rack | Seleccionar una barra, consultar perfil y material y mostrar datos ausentes. |
+| STR-02 | Integrado · `c650ddc` | Transferencia de cargas | Vincular apoyo a nodo o barra y comparar dirección, tolerancia y unidades contra la exportación. |
+| STR-03 | Integrado · `c650ddc` | Interferencias con acero | Distinguir penetración, contacto y separación con y sin aislación. Informar objetos omitidos. Depende de MED-01 y STR-01. |
+| STR-04 | Integrado · `c650ddc` | Desplazamientos relativos | Comparar condiciones compatibles con transformación y unidades explícitas. |
+| STR-05 | Parcial · `c650ddc` | Flexibilidad del rack | El caso axial está integrado. IV4-08 agrega dos pruebas analíticas. Falta validar varios apoyos antes de habilitar la interacción automática. |
 
 ## Bitácora
 
