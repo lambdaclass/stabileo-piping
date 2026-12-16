@@ -221,6 +221,10 @@ test('a solved cold mechanical frame can compare 3D motion without replacing the
   await panel.getByRole('button',{name:'Compare rotations'}).click();
   await panel.getByText(/Full mechanical load/).waitFor();
   assert.match(await panel.innerText(), /Δ from linear 326.841 mm/);
+  await panel.getByLabel('Member divisions').selectOption('32');
+  await panel.getByRole('button',{name:'Compare rotations'}).click();
+  await panel.getByText(/32 divisions per straight/).waitFor();
+  assert.doesNotMatch(await panel.innerText(), /NL-3|Sparse Cholesky solver/);
   assert.equal(await p.isEnabled('#btn-export-md'),true);
   await p.click('#toggle-structural-review');
   assert.equal(await panel.locator('.issue-item').count(),0);

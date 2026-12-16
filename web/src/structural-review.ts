@@ -81,7 +81,7 @@ export class StructuralReview {
     };
     if (rotation) {
       options(this.steps,"Load increments",[4,8,16,32,64],"increments",16);
-      options(this.repeats,"Member divisions",[1,2,4,8,16],"divisions",4);
+      options(this.repeats,"Member divisions",[1,2,4,8,16,32,64],"divisions",4);
     } else {
       options(this.steps,"Steps per leg",[2,4,8,16,32],"steps / leg",4);
       options(this.repeats,"Cycle count",[1,2,3,4],"× SUS → OPE → SUS",2);

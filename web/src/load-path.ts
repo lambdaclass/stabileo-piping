@@ -21,7 +21,7 @@ type Row = (issue: Issue) => HTMLElement;
 const axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
 const mm = (m: number) => (1000*m).toFixed(3) + " mm";
 const deg = (r: number) => (180*r/Math.PI).toFixed(3) + "°";
-const number = (v: number) => Number(v.toPrecision(5)).toString();
+const number = (v: number) => Math.abs(v) < 1e-10 ? "0" : Number(v.toPrecision(5)).toString();
 
 function chord(c: Chord, row: Row) {
   return row({source:"Chord", severity:"info", edgeId:c.edgeId,

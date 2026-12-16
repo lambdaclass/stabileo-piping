@@ -2347,8 +2347,11 @@ mod tests {
         // Gravity also acts out of plane. Compare in-plane motion only.
         net.nodes[1].external_load_kn = Some([0., 0., 0., 0., 0., ei / 2.]);
         let mut last = f64::INFINITY;
-        for divisions in [4, 8, 16] {
+        for divisions in [4, 8, 16, 32] {
             let r = rotation::review_large_rotation(&net, "OPE1", 16, divisions).unwrap();
+            if divisions == 32 {
+                assert!(r.warnings.iter().all(|m| !m.contains("NL-3") && !m.contains("Sparse Cholesky solver")));
+            }
             let tip = r.nodes.iter().find(|n| n.node_id == 2).unwrap();
             let [x, y, _] = tip.translation_m;
             let err = (x - 2. * (1f64.sin() - 1.)).hypot(y - 2. * (1. - 1f64.cos()));

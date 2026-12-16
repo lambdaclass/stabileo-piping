@@ -1609,7 +1609,7 @@ pub fn describe_tools() -> Value {
                         "network": network_schema,
                         "conditionId": { "type": "string" },
                         "increments": { "type": "integer", "minimum": 1, "maximum": 64 },
-                        "divisions": { "type": "integer", "minimum": 1, "maximum": 16 }
+                        "divisions": { "type": "integer", "minimum": 1, "maximum": 64 }
                     },
                     "required": ["command", "network", "conditionId", "increments", "divisions"],
                     "additionalProperties": false

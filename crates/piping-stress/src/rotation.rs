@@ -9,7 +9,7 @@ use crate::{
 };
 use dedaliano_engine::{
     solver::{linear::solve_3d, solve_corotational_3d},
-    types::SolverLoad3D,
+    types::{Severity, SolverLoad3D},
 };
 use piping_ir::{NodeId, PipingNetwork};
 use serde::Serialize;
@@ -45,8 +45,8 @@ pub fn review_large_rotation(
     increments: usize,
     divisions: usize,
 ) -> Result<RotationReview, String> {
-    if !(1..=64).contains(&increments) || !(1..=16).contains(&divisions) {
-        return Err("Use 1–64 load increments and 1–16 divisions per straight member".into());
+    if !(1..=64).contains(&increments) || !(1..=64).contains(&divisions) {
+        return Err("Use 1–64 load increments and 1–64 divisions per straight member".into());
     }
     let mut model = compile_network(
         net,
@@ -112,7 +112,13 @@ pub fn review_large_rotation(
     let mut warnings = model.warnings.clone();
     warnings.push("3D mechanical frame review only. Compare mesh and load increments before interpreting motion. No code stresses or design approval.".into());
     for r in [&result.results, &linear] {
-        warnings.extend(r.structured_diagnostics.iter().map(|d| d.message.clone()));
+        for d in &r.structured_diagnostics {
+            match d.severity {
+                Severity::Error => return Err(d.message.clone()),
+                Severity::Warning => warnings.push(d.message.clone()),
+                Severity::Info => {}
+            }
+        }
         warnings.extend(
             r.solver_diagnostics
                 .iter()
@@ -121,6 +127,8 @@ pub fn review_large_rotation(
         );
         warnings.extend(r.diagnostics.iter().map(|d| d.message.clone()));
     }
+    warnings.sort();
+    warnings.dedup();
     let original: std::collections::BTreeSet<_> = net.nodes.iter().map(|n| n.id).collect();
     for d in &result.results.displacements {
         if !original.contains(&d.node_id) {
