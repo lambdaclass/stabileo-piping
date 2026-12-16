@@ -142,3 +142,15 @@
 .ribbon-mini .ui-icon { width: 14px; height: 14px; color: #265b77; }
 .ribbon-mini:hover:not(:disabled) { background: #e6eef3; }
 .ribbon-mini:disabled { opacity: .45; cursor: default; }
+
+/* The measurement strip stays outside the model so it never masks a pick target. */
+#measure-panel { flex: none; padding: 4px 9px 6px; font-size: 11px; background: #f0f8fa; border-bottom: 1px solid #b0d1d9; color: #185165; }
+.measure-controls, #measure-output { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 10px; }
+.measure-controls strong { margin-right: 4px; }
+.measure-controls select { width: 74px; height: 23px; }
+.measure-controls label { font-weight: 650; }
+#measure-close { margin-left: auto; background: #006579; color: white; }
+#measure-output { margin-top: 4px; min-height: 16px; font-variant-numeric: tabular-nums; }
+#measure-output span { font-family: var(--font-mono); }
+#measure-output span:first-child, #measure-output span:last-child { font-weight: 700; }
+.measure-overlay { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 5; pointer-events: none; }

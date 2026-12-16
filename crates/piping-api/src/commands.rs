@@ -81,6 +81,16 @@ pub enum Command {
     Validate { network: PipingNetwork },
     /// Browse fluid models, fittings and illustrative pump curves.
     HydraulicCatalogs,
+    /// List the built-in pipe materials with their allowable-stress data.
+    MaterialCatalog,
+    /// Face-to-face length (ASME B16.10) and tabulated mass of a flanged valve.
+    LookupValve {
+        #[serde(rename = "valveType")]
+        valve_type: piping_ir::catalog::ValveType,
+        #[serde(rename = "pressureClass")]
+        pressure_class: u16,
+        dn: u32,
+    },
     /// Evaluate a liquid model at the given temperature and absolute pressure.
     EvaluateFluidProperties {
         model: FluidModel,
@@ -1305,6 +1315,31 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "materialCatalog",
+                "description": "List the built-in ASME B31.3 pipe materials (carbon, low-temperature, chrome-moly and austenitic stainless grades). Each entry has a key and a MaterialSpec ready to place in network.materials; allowable stresses at temperature come from the grade.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": { "command": { "type": "string", "const": "materialCatalog" } },
+                    "required": ["command"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "lookupValve",
+                "description": "Face-to-face length (ASME B16.10; ANSI/ISA-75.08.01 for control valves) and tabulated cast-steel mass of a flanged valve by type, pressure class and DN. Errors when the combination is not tabulated.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "lookupValve" },
+                        "valveType": { "type": "string", "enum": ["gate", "globe", "ball", "check", "control"] },
+                        "pressureClass": { "type": "integer", "enum": [150, 300, 600] },
+                        "dn": { "type": "integer", "minimum": 1 }
+                    },
+                    "required": ["command", "valveType", "pressureClass", "dn"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "evaluateFluidProperties",
                 "description": "Evaluate liquid density, dynamic viscosity, saturation pressure and cp. Returns model validity warnings, including when a correlation boundary is used.",
                 "inputSchema": {
@@ -2445,6 +2480,23 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::HydraulicCatalogs => CommandResponse::Ok {
             data: json!({ "fluids": fluid_catalog(), "fittings": fitting_catalog(), "pumps": pump_catalog() }),
         },
+        Command::MaterialCatalog => CommandResponse::Ok {
+            data: json!({
+                "materials": piping_ir::MaterialSpec::all_standard()
+                    .into_iter()
+                    .map(|spec| json!({ "key": serde_json::to_value(spec.grade).unwrap_or(Value::Null), "spec": spec }))
+                    .collect::<Vec<_>>(),
+            }),
+        },
+        Command::LookupValve { valve_type, pressure_class, dn } => {
+            match piping_ir::catalog::lookup_valve(valve_type, pressure_class, dn, None) {
+                Some(entry) => CommandResponse::Ok { data: json!(entry) },
+                None => CommandResponse::Error {
+                    message: format!("No {valve_type:?} valve of class {pressure_class} and DN{dn} in the catalog."),
+                    details: None,
+                },
+            }
+        }
         Command::EvaluateFluidProperties { model, temperature_c, pressure_abs_pa } =>
             from_result(model.evaluate(temperature_c, pressure_abs_pa)),
         Command::SolveHydraulics { network, options } => {

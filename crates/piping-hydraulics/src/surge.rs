@@ -217,6 +217,8 @@ pub struct SurgeOptions {
     pub max_reach_steps: f64,
     /// Metal temperature for the pressure rating, °C. Default: hottest operating condition.
     pub temperature_c: Option<f64>,
+    /// Wall allowance `c` (m) for the pressure rating of runs whose model gives none (neither
+    /// a section value nor the line's `stressData.corrosionAllowanceM`).
     pub corrosion_allowance_m: f64,
     pub mill_tolerance: f64,
     /// Longitudinal weld joint factor `E` in eq. (3a) (1.0 for seamless).
@@ -1134,6 +1136,7 @@ pub fn analyze_surge(
     opts: &SurgeOptions,
 ) -> Result<SurgeResult, String> {
     validate_options(opts)?;
+    net.stress_data.validate_corrosion_allowances()?;
     if steady.edges.iter().any(|edge| edge.fluid_state.is_some())
         || net.edges.iter().any(|edge| edge.hydraulic_data.pump_curve.is_some()
             || !edge.hydraulic_data.fittings.is_empty())
@@ -2238,9 +2241,10 @@ fn rated_pressure_pa(
     wall_m: f64,
     s_mpa: f64,
     y: f64,
+    allowance_m: f64,
     opts: &SurgeOptions,
 ) -> Option<f64> {
-    let t = wall_m * (1.0 - opts.mill_tolerance) - opts.corrosion_allowance_m;
+    let t = wall_m * (1.0 - opts.mill_tolerance) - allowance_m;
     if !(t > 0.0 && s_mpa > 0.0) {
         return None;
     }
@@ -2341,6 +2345,10 @@ fn compile(
                     dims.wall_m,
                     material.allowable_mpa_for_wall(temperature_c, dims.wall_m),
                     material.y_coeff(temperature_c),
+                    // The same wall allowance the stress check uses: the run's, else the line's.
+                    net.stress_data
+                        .corrosion_allowance_for(edge.id)
+                        .unwrap_or(opts.corrosion_allowance_m),
                     opts,
                 );
                 pipes.push(Pipe {
@@ -3094,9 +3102,9 @@ mod tests {
     #[test]
     fn straight_pipe_rating_requires_thin_wall_equation_to_apply() {
         let opts = SurgeOptions { mill_tolerance: 0.0, ..Default::default() };
-        assert!(rated_pressure_pa(0.6, 0.04, 100.0, 0.4, &opts).is_some());
-        assert!(rated_pressure_pa(0.6, 0.1, 100.0, 0.4, &opts).is_none());
-        assert!(rated_pressure_pa(0.6, 0.095, 100.0, 0.7, &opts).is_none());
+        assert!(rated_pressure_pa(0.6, 0.04, 100.0, 0.4, 0.0, &opts).is_some());
+        assert!(rated_pressure_pa(0.6, 0.1, 100.0, 0.4, 0.0, &opts).is_none());
+        assert!(rated_pressure_pa(0.6, 0.095, 100.0, 0.7, 0.0, &opts).is_none());
     }
 
     use std::collections::BTreeMap;
@@ -3721,6 +3729,22 @@ mod tests {
         let rel = (node2.max_head_m - rigid).abs() / (rigid - node2.initial_head_m);
         assert!(rel < 0.10, "MOC {} vs rigid column {} (rise error {:.1} %)", node2.max_head_m, rigid, rel * 100.0);
         assert!(node2.max_head_m < node2.initial_head_m + res.joukowsky.as_ref().unwrap().head_change_m);
+    }
+
+    #[test]
+    fn the_rating_uses_the_wall_allowance_of_the_model() {
+        // The stress check takes c from the run, else the line; the surge rating must too.
+        let event = SurgeEvent::ValveClosure { edge_id: 2, closure_time_s: 2.0, exponent: 1.0, start_time_s: 0.0 };
+        let mut net = reservoir_pipe_valve(200.0, 60.0, 0.0, 1.0, 4.5e-5);
+        let bare = run(&net, event.clone(), SurgeOptions::default()).pipes[0].rated_pressure_pa.unwrap();
+        net.stress_data.corrosion_allowance_m = Some(0.003);
+        let line = run(&net, event.clone(), SurgeOptions::default()).pipes[0].rated_pressure_pa.unwrap();
+        // DN150 Sch 40: 7.11 mm × 0.875 = 6.22 mm, less 3 mm leaves about half the wall.
+        assert!(line < 0.6 * bare, "rating {line} with c = 3 mm vs {bare} without");
+        net.stress_data.corrosion_allowance_m = Some(-0.001);
+        let steady = solve_hydraulics(&net, &HydraulicOptions::default()).expect("steady");
+        let err = analyze_surge(&net, &steady, &event, &SurgeOptions::default()).unwrap_err();
+        assert!(err.contains("corrosion allowance"), "{err}");
     }
 
     #[test]

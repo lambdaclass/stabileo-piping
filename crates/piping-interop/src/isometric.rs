@@ -53,7 +53,7 @@ pub const B313_COLOR_BANDS: [(f64, &str, &str); 6] = [
 
 /// Options controlling isometric sheet metadata, stress ratio overlays, and SVG embedding.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", default)]
 pub struct IsometricSheetOptions {
     pub title: String,
     pub project: String,
@@ -502,7 +502,7 @@ fn support_label_and_detail(support: &SupportKind) -> Option<(&'static str, Stri
         SupportKind::Anchor => Some(("Anchor", String::new(), "anchor")),
         SupportKind::Rest { friction } => {
             let det = if *friction > 0.0 {
-                format!("mu = {:.2}", friction)
+                format!("μ = {:.2}", friction)
             } else {
                 String::new()
             };
@@ -514,7 +514,7 @@ fn support_label_and_detail(support: &SupportKind) -> Option<(&'static str, Stri
         } => {
             let mut parts = Vec::new();
             if *friction > 0.0 {
-                parts.push(format!("mu = {:.2}", friction));
+                parts.push(format!("μ = {:.2}", friction));
             }
             if *clearance_m > 0.0 {
                 parts.push(format!("gap {:.1} mm", clearance_m * 1000.0));
@@ -527,7 +527,7 @@ fn support_label_and_detail(support: &SupportKind) -> Option<(&'static str, Stri
         } => {
             let mut parts = Vec::new();
             if *friction > 0.0 {
-                parts.push(format!("mu = {:.2}", friction));
+                parts.push(format!("μ = {:.2}", friction));
             }
             if *clearance_m > 0.0 {
                 parts.push(format!("gap {:.1} mm", clearance_m * 1000.0));
@@ -1662,7 +1662,16 @@ pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -
             .map(|&r_idx| runs[r_idx].along)
             .unwrap_or([1.0, 0.0]);
 
-        let tag_str = format!("S{} · {}", support_tag_num[&nid], sup_name);
+        // The support's own tag (as in the model's support table), else a sheet number. A bare
+        // `N<id>` name only repeats the node bubble, so it counts as no tag.
+        let tag = node
+            .name
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty() && *t != format!("N{nid}"))
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("S{}", support_tag_num[&nid]));
+        let tag_str = format!("{tag} · {sup_name}");
         let el_str = format_elevation_m(raw_pos[&nid][2]);
         let w = text_width(&tag_str, 12.0)
             .max(text_width(&detail, 11.0))
@@ -1850,10 +1859,35 @@ pub fn render_isometric_svg(net: &PipingNetwork, opts: &IsometricSheetOptions) -
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn partial_sheet_options_keep_the_other_defaults() {
+        let options: super::IsometricSheetOptions =
+            serde_json::from_str(r#"{"client":"Client A","drawingNumber":"ISO-104"}"#).unwrap();
+        assert_eq!(options.client, "Client A");
+        assert_eq!(options.drawing_number, "ISO-104");
+        assert_eq!(options.revision, "0");
+        assert_eq!(options.title, "PIPING STRESS ISOMETRIC");
+    }
+
     use super::*;
     use piping_ir::{
         Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingNode, PumpCurve,
     };
+
+    /// A support's own tag reaches the sheet; one without a tag gets a sheet number.
+    #[test]
+    fn support_callouts_use_the_model_tags() {
+        let mut net = rich_test_network();
+        let rest = net.nodes.iter().position(|n| matches!(n.support, SupportKind::Rest { .. })).unwrap();
+        net.nodes[rest].name = Some("PS-7".into());
+        let anchor = net.nodes.iter().rposition(|n| matches!(n.support, SupportKind::Anchor)).unwrap();
+        net.nodes[anchor].name = Some(format!("N{}", net.nodes[anchor].id));
+        let svg = render_isometric_svg(&net, &IsometricSheetOptions::default());
+        assert!(svg.contains("PS-7 · Rest"), "the rest keeps its tag");
+        assert!(svg.contains("SUCTION · Anchor"), "a named anchor keeps its name");
+        assert!(!svg.contains(&format!("N{} · Anchor", net.nodes[anchor].id)), "a bare node name is not a tag");
+        assert!(svg.contains("S") && svg.contains(" · Anchor"));
+    }
 
     fn rich_test_network() -> PipingNetwork {
         let mut materials = BTreeMap::new();

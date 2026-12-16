@@ -1,5 +1,5 @@
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
-import type { LoadCase } from "./load-cases.ts";
+import { caseCombination, type LoadCase } from "./load-cases.ts";
 
 type Target = NonNullable<SelectionTarget> | { kind: "case"; id: string };
 type Entry = { target: Target; code: string; name: string; extra: string };
@@ -54,6 +54,15 @@ export class ProjectExplorer {
     };
   }
 
+  /** Runs (pipes and equipment) matching the filter box, or null when it is empty. */
+  filteredEdgeIds(): number[] | null {
+    const query = this.filter.value.trim().toLowerCase();
+    if (!query) return null;
+    return this.groups.filter(([key]) => key === "pipe" || key === "equipment")
+      .flatMap(([, label, items]) => items.filter((i) => `${label} ${i.code} ${i.name} ${i.extra}`.toLowerCase().includes(query)))
+      .map((i) => Number((i.target as { id: number }).id));
+  }
+
   update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string) {
     const pipes: Entry[] = [], equipment: Entry[] = [], supports: Entry[] = [], points: Entry[] = [];
     for (const e of network.edges) {
@@ -72,7 +81,7 @@ export class ProjectExplorer {
         name: [supportName(n.support), n.name].filter(Boolean).join(" · "), extra: n.support.kind });
     }
     this.groups = [
-      ["case", "Load cases", cases.map(c => ({target:{kind:"case", id:c.key},code:c.name,name:`${c.type} · ${c.combo}`,extra:c.description}))],
+      ["case", "Load cases", cases.map(c => ({target:{kind:"case", id:c.key},code:c.name,name:`${c.type} · ${caseCombination(c)}`,extra:c.description}))],
       ["equipment", "Pumps & valves", equipment], ["pipe", "Pipe runs", pipes],
       ["support", "Supports", supports], ["point", "Nodes", points],
       ["obstacle", "Obstacles", network.obstacles.map(o => ({target:{kind:"obstacle",id:o.id},code:o.id,name:o.name,extra:""}))],

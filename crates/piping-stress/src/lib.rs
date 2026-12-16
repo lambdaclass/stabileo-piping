@@ -27,7 +27,7 @@ mod caesar_xml_bench;
 #[cfg(test)]
 mod real_cii;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
@@ -504,6 +504,10 @@ pub struct StressCertificate {
 #[serde(rename_all = "camelCase")]
 pub struct StressResult {
     pub converged: bool,
+    /// Junctions where the automatic SIF check was skipped or used factors outside its limits.
+    /// A passing numerical check does not clear these nodes for engineering sign-off.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub passed: bool,
     pub max_sl_ratio: f64,
     pub max_se_ratio: f64,
@@ -553,6 +557,15 @@ pub struct StressResult {
     /// each pair of conditions whose structural models match, in input order.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub condition_ranges: Vec<ConditionRangeStresses>,
+}
+
+impl StressResult {
+    /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
+    pub fn sif_check(&self, edge: &piping_ir::PipingEdge, passed: bool) -> Option<bool> {
+        let pending = self.unverified_sif_nodes.contains(&edge.from)
+            || self.unverified_sif_nodes.contains(&edge.to);
+        (!passed || !pending).then_some(passed)
+    }
 }
 
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
@@ -1064,6 +1077,18 @@ mod tests {
         // Undeclared tee -> conservatively evaluated as FabricatedTee with warning + connector.
         let res_fab = solve_stress(&net, &StressOptions::default()).expect("fabricated tee solve");
         assert_eq!(res_fab.detected_tees, 1);
+        assert!(res_fab.unverified_sif_nodes.is_empty());
+
+        // A lateral is not a normal tee. Preserve the affected node across operating conditions.
+        let mut lateral = net.clone();
+        lateral.nodes[3].position = [2.0, 3.0, 0.0];
+        let mut second = lateral.conditions[0].clone();
+        second.id = "OPE2".into();
+        second.temperature_c = 80.0;
+        lateral.conditions.push(second);
+        let result = solve_stress(&lateral, &StressOptions::default()).unwrap();
+        assert_eq!(result.unverified_sif_nodes, [2].into_iter().collect());
+        assert_eq!(serde_json::to_value(&result).unwrap()["unverifiedSifNodes"], serde_json::json!([2]));
         assert!(
             res_fab.warnings.iter().any(|w| w.contains("fabricated tee")),
             "expected undeclared FabricatedTee warning: {:?}",
@@ -1851,6 +1876,65 @@ mod tests {
         let pump = &res.pump_checks[0];
         assert_eq!(pump.passed, Some(false), "test premise: the pump must fail API 610 (ratio {:?})", pump.ratio);
         assert!(!res.passed, "stress verdict passed with API 610 ratio {:?}", pump.ratio);
+    }
+
+    /// B31.3 §320.1: S_L uses the section "less allowances". An allowance entered on an edge's
+    /// section (as a CAESAR II import carries per element) counts like the global option.
+    #[test]
+    fn a_section_corrosion_allowance_reduces_the_sustained_section() {
+        let mut net = straight_anchored(150);
+        let sl = |r: &StressResult| r.edges.iter().map(|e| e.sl_mpa).fold(0.0, f64::max);
+        let bare = solve_stress(&net, &StressOptions::default()).expect("no allowance");
+        let global = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("global allowance");
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: 0.1683,
+                wall_m: 0.00711,
+                corrosion_allowance_m: Some(0.003),
+                fluid_density_kg_m3: 998.0,
+                rigid_mass_kg: None,
+                insulation_thickness_m: 0.0,
+                insulation_density_kg_m3: 0.0,
+                bend_arc: None,
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+            },
+        );
+        let per_edge = solve_stress(&net, &StressOptions::default()).expect("section allowance");
+        assert!(sl(&global) > 1.2 * sl(&bare), "{} vs {}", sl(&global), sl(&bare));
+        assert!((sl(&per_edge) - sl(&global)).abs() < 0.02 * sl(&global), "{} vs {}", sl(&per_edge), sl(&global));
+        // The section's own value wins over the global option, also when it is smaller.
+        net.stress_data.sections.get_mut(&1).unwrap().corrosion_allowance_m = Some(0.0);
+        let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("section zero");
+        assert!((sl(&zero) - sl(&bare)).abs() < 0.02 * sl(&bare), "{} vs {}", sl(&zero), sl(&bare));
+        // A negative or non-finite section value is refused, as at line level, not taken as 0.
+        for bad in [-0.001, f64::NAN] {
+            net.stress_data.sections.get_mut(&1).unwrap().corrosion_allowance_m = Some(bad);
+            let err = solve_stress(&net, &StressOptions::default()).unwrap_err();
+            assert!(err.contains("Run E1 corrosion allowance"), "{err}");
+        }
+    }
+
+    /// The line's allowance applies to every edge without one of its own, over the option.
+    #[test]
+    fn the_line_corrosion_allowance_applies_to_its_runs() {
+        let sl = |r: &StressResult| r.edges.iter().map(|e| e.sl_mpa).fold(0.0, f64::max);
+        let mut net = straight_anchored(150);
+        let bare = solve_stress(&net, &StressOptions::default()).expect("no allowance");
+        let global = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("global allowance");
+        net.stress_data.corrosion_allowance_m = Some(0.003);
+        let line = solve_stress(&net, &StressOptions::default()).expect("line allowance");
+        assert!((sl(&line) - sl(&global)).abs() < 1e-9 * sl(&global).max(1.0), "{} vs {}", sl(&line), sl(&global));
+        net.stress_data.corrosion_allowance_m = Some(0.0);
+        let zero = solve_stress(&net, &StressOptions { corrosion_allowance_m: 0.003, ..Default::default() })
+            .expect("line zero");
+        assert!((sl(&zero) - sl(&bare)).abs() < 1e-9 * sl(&bare).max(1.0));
+        net.stress_data.corrosion_allowance_m = Some(-0.001);
+        assert!(solve_stress(&net, &StressOptions::default()).is_err());
     }
 
     /// Below the Table A-1M minimum the allowable is not granted: the verdict cannot pass.

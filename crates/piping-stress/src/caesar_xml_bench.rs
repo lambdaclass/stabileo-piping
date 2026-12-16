@@ -1082,7 +1082,7 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     opts.bend_sustained_index_is_sif = edition_2022;
     if corrosion_mm > 0.0 {
         notes.push(format!(
-            "corrosion allowance {:.2} mm applied to every element (largest in the file)",
+            "corrosion allowance: each element's own from the file; elements without one take {:.2} mm, the largest in the file",
             corrosion_mm * 1000.0
         ));
     }

@@ -102,6 +102,10 @@ pub(crate) struct CompiledEdgeMeta {
     pub sif_out_plane: f64,
     /// Component that gives `sif_in_plane` / `sif_out_plane`.
     pub sif_source: SifSource,
+    /// Wall allowance `c` (m) for this edge: the as-entered value of its section (a CAESAR II
+    /// import carries one per element), else the line's `StressModelData::corrosion_allowance_m`,
+    /// else `StressOptions::corrosion_allowance_m`.
+    pub corrosion_allowance_m: f64,
 }
 
 /// Complete compiled structural problem for one operating condition.
@@ -122,6 +126,7 @@ pub(crate) struct CompiledModel {
     /// ASME B31.3 §319.5.1 reaction modulus ratio `Em / Ea` per supported pipe node.
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
     pub detected_tees: usize,
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub warnings: Vec<String>,
     /// Plan translation subtracted from every node's x, y when the model was built about the
     /// plan centre (`[0, 0]` otherwise). Positions taken from the network must have it
@@ -917,6 +922,7 @@ pub(crate) fn compile_network(
 
     // B31J tee & reducer auto-detection: per-end SIFs and branch rotational flexibility springs.
     let mut detected_tees = 0usize;
+    let mut unverified_sif_nodes = BTreeSet::new();
     let mut fitting_specs: Vec<FittingSpec> = Vec::new();
     let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
     for (idx, re) in resolved_edges.iter().enumerate() {
@@ -942,6 +948,7 @@ pub(crate) fn compile_network(
             .count();
 
         for (node_id, issue) in note7_issues(&pipe_legs, &node_coords_btree, &junctions) {
+            unverified_sif_nodes.insert(node_id);
             warnings.push(match issue {
                 Note7Issue::RunNotMaintained => format!(
                     "Node {node_id}: the run pipe changes diameter or wall within two run diameters of the branch, outside ASME B31J-2017 Table 1-1 Note (7)(e); the branch factors are applied but are not validated for this geometry."
@@ -955,6 +962,7 @@ pub(crate) fn compile_network(
         if !junctions.is_empty() {
             let sif_summary = junction_sifs(&pipe_legs, &junctions, Some(&node_coords_btree));
             for oor in &sif_summary.out_of_range {
+                unverified_sif_nodes.insert(oor.node_id);
                 warnings.push(format!(
                     "Node {}: B31J junction geometry outside formula limits ({:?}); default SIF = 1.0 applied.",
                     oor.node_id, oor.limit
@@ -1654,6 +1662,13 @@ pub(crate) fn compile_network(
         }
     }
 
+    net.stress_data.validate_corrosion_allowances()?;
+    if !(opts.corrosion_allowance_m.is_finite() && opts.corrosion_allowance_m >= 0.0) {
+        return Err(format!(
+            "corrosionAllowanceM {} m: enter a finite value of 0 or more",
+            opts.corrosion_allowance_m
+        ));
+    }
     let edges = resolved_edges
         .iter()
         .enumerate()
@@ -1678,6 +1693,10 @@ pub(crate) fn compile_network(
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
                 sif_source,
+                corrosion_allowance_m: net
+                    .stress_data
+                    .corrosion_allowance_for(re.edge.id)
+                    .unwrap_or(opts.corrosion_allowance_m),
             }
         })
         .collect();
@@ -1715,6 +1734,7 @@ pub(crate) fn compile_network(
         edges,
         node_modulus_ratio,
         detected_tees,
+        unverified_sif_nodes,
         warnings,
         plan_offset: offset,
         vertical_bearings,

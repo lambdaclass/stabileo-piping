@@ -189,7 +189,7 @@ pub fn piping_issues(src: &IssueSources) -> Vec<PipingIssue> {
         &mut out,
         PipingIssueKind::JunctionOutOfRange,
         &src.junctions_out_of_range,
-        "Branch junctions outside B31J applicability range",
+        "Junctions with unverified stress intensification factors (SIFs)",
     );
     push_ids(
         &mut out,
@@ -413,7 +413,10 @@ pub fn audit_stress_result(
     result: &crate::StressResult,
     opts: &crate::StressOptions,
 ) -> EngineeringAuditReport {
-    let mut src = IssueSources::default();
+    let mut src = IssueSources {
+        junctions_out_of_range: result.unverified_sif_nodes.iter().copied().collect(),
+        ..Default::default()
+    };
 
     if net.nodes.is_empty() {
         src.missing_inputs.push("No nodes defined".into());
@@ -813,8 +816,14 @@ mod tests {
         assert!(report_pass.signable);
         assert!(report_pass.issues.is_empty());
 
-        // 2. Overstressed edge -> Fail & not signable
         let mut fail_res = ok_res.clone();
+        fail_res.unverified_sif_nodes.insert(2);
+        let review = audit_stress_result(&net, &fail_res, &opts);
+        assert_eq!(review.verdict, PipingVerdict::Incomplete);
+        assert!(!review.signable);
+        assert_eq!(review.issues[0].kind, PipingIssueKind::JunctionOutOfRange);
+
+        // 2. An actual failure still takes precedence over the unverified junction.
         fail_res.edges[0].governing_ratio = 1.15;
         fail_res.max_ratio = 1.15;
         fail_res.passed = false;
