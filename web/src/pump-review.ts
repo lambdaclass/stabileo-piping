@@ -16,7 +16,7 @@ function add<T extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: T,
 }
 
 // Identify the solver's governing value; never infer a verdict from rounded display values.
-function criterion(p: PumpCheck): string {
+export function pumpCriterion(p: PumpCheck): string {
   if (!p.basis) return "Basis unavailable";
   const basis = p.basis === "table5" ? "Table 5" : "Annex F";
   if (p.ratio == null) return basis;
@@ -132,7 +132,7 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     condition.textContent = `Condition ${p.conditionId ?? "—"}`;
     verdict.textContent = p.passed == null ? "NOT EVALUATED" : p.passed ? "PASS" : "FAIL";
     verdict.className = p.passed == null || p.requiresPurchaserApproval ? "pr-warn" : p.passed ? "pr-ok" : "pr-over";
-    governing.textContent = `${criterion(p)} · ${ratio(p.ratio)}`;
+    governing.textContent = `${pumpCriterion(p)} · ${ratio(p.ratio)}`;
     detail.replaceChildren();
     if (p.requiresPurchaserApproval) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
     if (p.nozzles?.length || p.centre) {

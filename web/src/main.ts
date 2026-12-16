@@ -3,7 +3,8 @@ import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStres
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
-import { renderPumpReview } from "./pump-review.ts";
+import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
+import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
@@ -70,6 +71,13 @@ import {
   type ColorProperty,
   type ViewerDisplayOptions,
 } from "./viewer3d.ts";
+
+function layerPreset(name: string): Partial<ViewerDisplayOptions> {
+  return {
+    nodeNumbers: name === "nodes", equipmentTags: name !== "clean", supportTags: name === "supports",
+    dimensions: false, lineLabels: false, elementNumbers: false, supports: true, stressTags: name !== "clean",
+  };
+}
 
 const DOCK_TABS = ["line", "supports", "cases", "results", "issues", "tool"] as const;
 type DockTab = typeof DOCK_TABS[number];
@@ -379,6 +387,7 @@ class PipingWorkbenchApp {
   private mode: ViewColorMode = "model";
   private dockTab: DockTab = "line";
   private resultGrid: ResultGrid = "stress";
+  private returnRun?: number;
   private scope: "case" | "envelope" = "case";
   private readonly envelopeHead = byId<HTMLTableElement>("stress-table").tHead!.innerHTML;
   private readonly runs: RunSelection;
@@ -390,7 +399,8 @@ class PipingWorkbenchApp {
   private solveError?: string;
   private selection: SelectionTarget = null;
   private showLabels = true;
-  private inspectorCollapsed = false;
+  private layout: "drawing" | "split" | "table" = "drawing";
+  private restoreProject = false;
   private renderedEditorKey = "";
   private solveTimer: number | null = null;
   private mcpLoaded = false;
@@ -428,10 +438,15 @@ class PipingWorkbenchApp {
   /** Structural model (Stabileo model code) the support loads are attached to. */
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
+  private reference?: { layer: StructuralLayer; source: "demo" | "file" | "loads" };
+  private referenceRead = 0;
+  private loadModelRead = 0;
   private showSupportLegend = false;
+  private supportDetail = false;
+  private supportFilter: SupportKind["kind"] | "all" = "all";
   private rankedRuns: [number, number][] = [];
   private stressFilter: "all" | "near" | "fail" | "sif" = "all";
-  private stressSortByRatio = false;
+  private stressSortByRatio = true;
   private reviewIndex = 0;
 
   private readonly viewer: PipingViewer3D;
@@ -484,6 +499,8 @@ class PipingWorkbenchApp {
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
 
     this.bindEvents();
+    this.bindStructure();
+    this.setLayout("drawing");
     this.setSolveState("loading");
     this.viewer.setShowLabels(this.showLabels);
     this.applyViewerUnits();
@@ -547,6 +564,10 @@ class PipingWorkbenchApp {
 
   private setPanel(panel: "project" | "properties", open: boolean): void {
     if (open && window.innerWidth < 1000) this.setPanel(panel === "project" ? "properties" : "project", false);
+    if (panel === "properties" && !open && this.showSupportLegend && innerWidth >= 1140 && !document.fullscreenElement) {
+      this.showSupportLegend = false;
+      this.renderSupportLegend();
+    }
     byId(panel).hidden = !open;
     byId("toggle-" + panel).setAttribute("aria-expanded", String(open));
   }
@@ -573,6 +594,18 @@ class PipingWorkbenchApp {
   }
 
   private activateWorkspace(stage: Workspace): void {
+    const previous = byId("app").dataset.stage;
+    // Leave room for the drawing and its contextual inspector on laptops.
+    if (previous !== stage) {
+      if (this.layout === "table") this.setLayout("split");
+      if (stage === "results" && window.innerWidth < 1500 && !byId("project").hidden) {
+        this.restoreProject = true;
+        this.setPanel("project", false);
+      } else if (this.restoreProject) {
+        this.setPanel("project", window.innerWidth >= 1000);
+        this.restoreProject = false;
+      }
+    }
     byId("app").dataset.stage = stage;
     const hints = { model: "Ctrl / ⌘ + click pipes to edit a group", analysis: "Define conditions and review load combinations",
       results: "Review a case or the code envelope", deliverables: "Review, print and export the current model" };
@@ -599,9 +632,20 @@ class PipingWorkbenchApp {
   }
 
   private bindEvents(): void {
+    const toggle = byId("toggle-ribbon");
+    const ribbon = byId("ribbon");
+    const expand = (open: boolean) => {
+      ribbon.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.title = toggle.ariaLabel = open ? "Collapse commands" : "Show commands";
+    };
+    toggle.onclick = () => expand(ribbon.hidden);
     this.activateWorkspace("model");
     for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-workspace]")) {
-      btn.onclick = () => this.goToWorkspace(btn.dataset.workspace as Workspace);
+      btn.onclick = () => {
+        expand(true);
+        this.goToWorkspace(btn.dataset.workspace as Workspace);
+      };
     }
     for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-dock]")) {
       btn.onclick = () => this.switchTab(btn.dataset.dock as DockTab);
@@ -624,6 +668,7 @@ class PipingWorkbenchApp {
       e.stopPropagation();
       this.pickRun(Number(row.dataset.edge ?? row.dataset.selectEdge));
     }, true);
+    byId("pump-result-grid").addEventListener("change", () => this.selectReviewPump());
     byId("btn-pump-loads").onclick = () => this.showResults("pumps");
     byId("btn-case-stress").onclick = () => this.setStressScope("case");
     byId("btn-envelope").onclick = () => this.setStressScope("envelope");
@@ -644,7 +689,10 @@ class PipingWorkbenchApp {
       byId(panel).querySelector<HTMLButtonElement>("[data-close]")!.onclick = () => this.setPanel(panel, false);
       const narrow = matchMedia(panel === "project" ? "(max-width: 999px)" : "(max-width: 1139px)");
       this.setPanel(panel, !narrow.matches);
-      narrow.onchange = () => this.setPanel(panel, !narrow.matches);
+      narrow.onchange = () => {
+        this.setPanel(panel, !narrow.matches);
+        if (panel === "properties" && this.showSupportLegend) this.renderSupportLegend();
+      };
     }
     document.querySelectorAll<HTMLButtonElement>("[data-stress-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -663,7 +711,7 @@ class PipingWorkbenchApp {
     byId("review-prev").onclick = () => this.reviewRun(-1);
     byId("review-next").onclick = () => this.reviewRun(1);
     byId("review-focus").onclick = () => this.reviewRun(0);
-    byId("project-fit").onclick = () => this.viewer.resetView();
+    byId("project-fit").onclick = () => this.fitPiping();
     byId("project-issues").onclick = () => {
       this.switchTab("issues");
       if (window.innerWidth < 1000) this.setPanel("project", false);
@@ -711,6 +759,7 @@ class PipingWorkbenchApp {
     document.addEventListener("fullscreenchange", () => {
       const full = document.fullscreenElement === pane;
       maximize.setAttribute("aria-pressed", String(full));
+      this.renderSupportLegend();
       maximize.title = full ? "Exit full screen (Esc)" : "Full screen drawing";
     });
     byId("btn-projection").addEventListener("click", () => {
@@ -741,11 +790,21 @@ class PipingWorkbenchApp {
         this.syncDisplayControls();
       });
     });
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layers]")) {
+      button.onclick = () => {
+        this.viewer.setDisplayOptions(layerPreset(button.dataset.layers!));
+        this.syncDisplayControls();
+      };
+    }
     document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
       input.addEventListener("change", () => {
         const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
         if (!key || key === "style") return;
         this.viewer.setDisplayOptions({ [key]: input.checked });
+        if (key === "supports" && !input.checked && this.showSupportLegend) {
+          this.showSupportLegend = false;
+          this.renderSupportLegend();
+        }
         if (key === "nodeNumbers") this.showLabels = input.checked;
         this.syncDisplayControls();
       });
@@ -760,9 +819,11 @@ class PipingWorkbenchApp {
     this.bindLoadCaseControls();
 
     byId<HTMLButtonElement>("btn-toggle-inspector").addEventListener("click", () => {
-      this.setDockCollapsed(!this.inspectorCollapsed);
+      this.setLayout(this.layout === "drawing" ? "split" : "drawing");
     });
-
+    for (const layout of ["drawing", "split", "table"] as const) {
+      document.querySelector<HTMLButtonElement>(`[data-layout="${layout}"]`)!.onclick = () => this.setLayout(layout);
+    }
     // Topbar actions
     byId<HTMLButtonElement>("btn-import").addEventListener("click", () => byId<HTMLInputElement>("file-upload").click());
     byId<HTMLInputElement>("file-upload").addEventListener("change", (e) => {
@@ -938,7 +999,9 @@ class PipingWorkbenchApp {
     document.querySelectorAll<HTMLButtonElement>("[data-htab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const htab = btn.dataset.htab as HydraulicsSubTab | undefined;
-        if (htab) this.switchHydraulicsTab(htab);
+        if (htab === "nodes") this.setMode("head");
+        else if (htab === "edges") this.setMode("velocity");
+        else if (htab) this.switchHydraulicsTab(htab);
       });
     });
 
@@ -1256,6 +1319,7 @@ class PipingWorkbenchApp {
       if (event.button !== 0 || drag) return;
       event.preventDefault();
       drag = { id: event.pointerId, y: event.clientY, height: inspector.getBoundingClientRect().height };
+      setHeight(drag.height);
       grip.setPointerCapture(event.pointerId);
       workspace.classList.add("resizing-inspector", "custom-height");
     });
@@ -1281,10 +1345,16 @@ class PipingWorkbenchApp {
     });
   }
 
-  private setDockCollapsed(collapsed: boolean): void {
-    this.inspectorCollapsed = collapsed;
-    byId("workspace").classList.toggle("inspector-collapsed", collapsed);
+  private setLayout(layout: "drawing" | "split" | "table"): void {
+    this.layout = layout;
+    const collapsed = layout === "drawing";
+    byId("workspace").dataset.layout = layout;
+    byId("inspector-body").hidden = collapsed;
+    byId("inspector-resize").hidden = layout !== "split";
     byId("btn-toggle-inspector").setAttribute("aria-expanded", String(!collapsed));
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".dock-layout button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.layout === layout));
+    }
   }
 
   private bindDragAndDrop(): void {
@@ -1321,7 +1391,7 @@ class PipingWorkbenchApp {
   }
 
   private switchTab(tab: DockTab): void {
-    this.setDockCollapsed(false);
+    if (this.layout === "drawing") this.setLayout("split");
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
     if (tab === "cases") this.activateWorkspace("analysis");
     if (tab === "results") this.activateWorkspace(this.resultGrid === "reports" && byId("app").dataset.stage === "deliverables" ? "deliverables" : "results");
@@ -1340,6 +1410,8 @@ class PipingWorkbenchApp {
       byId(`tab-${id}`).hidden = !active;
     }
     if (tab === "line") this.revealLineSelection();
+    if (tab === "results" && this.resultGrid === "pumps") this.selectReviewPump();
+    this.renderReviewContext();
   }
 
   private switchLineGrid(grid: LineGrid): void {
@@ -1354,6 +1426,10 @@ class PipingWorkbenchApp {
   }
 
   private switchResultGrid(grid: ResultGrid): void {
+    if (grid !== this.resultGrid) {
+      this.returnRun = grid === "pumps" && this.dockTab === "results" && this.resultGrid === "stress"
+        && this.selection?.kind === "edge" ? this.selection.id : undefined;
+    }
     this.resultGrid = grid;
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-result-grid]")) {
       const active = button.dataset.resultGrid === grid;
@@ -1377,14 +1453,100 @@ class PipingWorkbenchApp {
     byId("result-heading").textContent = grid === "hydraulics" ? "Hydraulic results" : grid === "pumps" ? "API 610 · Pump loads" : grid === "reports" ? "Reports" : "ASME B31.3 results";
     this.setMode(grid === "hydraulics" ? "velocity" : grid === "pumps" ? "model" : "stress");
     if (grid === "reports") this.renderReports();
+    if (grid === "pumps" && this.dockTab === "results") this.selectReviewPump();
+    this.renderReviewContext();
+  }
+
+  private selectReviewPump(): void {
+    if (!["solved", "preview"].includes(this.solveState)) return;
+    const id = Number(byId("pump-result-grid").dataset.pump);
+    if (!this.bundle.evaluation.stress.pumpChecks?.some(p => p.edgeId === id)) return;
+    if (this.selection?.kind !== "edge" || this.selection.id !== id) this.handleSelect({kind: "edge", id});
+    this.renderReviewContext();
+  }
+
+  private renderReviewContext(): void {
+    const panel = byId("review-context");
+    panel.hidden = true;
+    panel.replaceChildren();
+    if (this.dockTab !== "results" || !["solved", "preview"].includes(this.solveState)) return;
+    const { evaluation, network } = this.bundle;
+    const selected = this.selection;
+    const row = (k: string, v: string) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`;
+    let title: string, body: string;
+    let pumpId: number | undefined;
+    if (this.resultGrid === "pumps") {
+      const key = byId("pump-result-grid").dataset.pump;
+      const pump = evaluation.stress.pumpChecks?.find(p => String(p.edgeId ?? p.label) === key);
+      pumpId = pump?.edgeId;
+      title = "API 610 · Pump review";
+      body = pump ? row("Equipment", pump.label) + row("Condition", pump.conditionId ?? "—")
+        + row("Governing", pumpCriterion(pump)) + row("Ratio / limit", (pump.ratio?.toFixed(3) ?? "—") + " / 1.000")
+        + row("Check", pump.passed == null ? "Not evaluated" : pump.passed ? "Pass" : "Fail")
+        + (pump.requiresPurchaserApproval ? row("Approval", "Purchaser required") : "")
+        : row("Checks", "None available");
+    } else if (this.resultGrid === "hydraulics") {
+      const hyd = evaluation.hydraulics;
+      title = "Hydraulics · " + network.fluid.name;
+      const e = selected?.kind === "edge" && hyd.edges.find(e => e.edgeId === selected.id);
+      const n = selected?.kind === "node" && hyd.nodes.find(n => n.nodeId === selected.id);
+      if (e) {
+        body = row("Element", "E" + e.edgeId) + row("Flow", (e.flowM3S * 3600).toFixed(1) + " m³/h")
+          + row("Velocity", e.velocityMS.toFixed(2) + " m/s") + row("Head loss", e.headLossM.toFixed(2) + " m");
+      } else if (n) {
+        body = row("Node", "N" + n.nodeId) + row("Head", n.totalHeadM.toFixed(2) + " m")
+          + row("Pressure", this.units.fmt("pressure", n.pressurePa) + " " + this.units.label("pressure"))
+          + row("Elevation (m)", (n.elevationM ?? network.nodes.find(v => v.id === n.nodeId)?.position[2])?.toFixed(2) ?? "—");
+      } else {
+        body = row("Max velocity", evaluation.maxVelocityMS.toFixed(2) + " m/s")
+          + row("Inspect", "Select a pipe or node");
+      }
+    } else return;
+    panel.innerHTML = `<h3>${escapeHtml(title)}</h3><dl>${body}</dl>`;
+    if (pumpId != null) {
+      const views = document.createElement("div");
+      views.className = "pump-views";
+      for (const view of ["Pump", "Connections", "Full line"] as const) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = view;
+        button.onclick = () => this.framePump(pumpId, view);
+        views.append(button);
+      }
+      panel.append(views);
+    }
+    const run = this.returnRun;
+    if (run != null && network.edges.some(e => e.id === run)) {
+      const back = document.createElement("button");
+      back.type = "button";
+      back.textContent = `← Back to E${run} · Stress`;
+      back.onclick = () => {
+        this.showResults("stress");
+        this.handleSelect({ kind: "edge", id: run }, true);
+        this.viewer.focusEdge(run);
+      };
+      panel.append(back);
+    }
+    panel.hidden = false;
   }
 
   private renderPumps(): void {
     if (this.resultGrid !== "pumps" || !["solved", "preview"].includes(this.solveState)) return;
-    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => {
-      this.handleSelect({ kind: "edge", id }, true);
-      this.viewer.focusEdge(id);
-    });
+    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => this.framePump(id, "Connections"));
+  }
+
+  private fitPiping(): void {
+    if (this.reference) this.viewer.setViewPreset("pipes");
+    else this.viewer.resetView();
+  }
+
+  private framePump(id: number, view: "Pump" | "Connections" | "Full line"): void {
+    if (this.selection?.kind !== "edge" || this.selection.id !== id) this.handleSelect({ kind: "edge", id }, true);
+    this.setLayout("drawing");
+    this.viewer.resize();
+    if (view === "Full line") this.fitPiping();
+    else if (view === "Connections") this.viewer.focusConnections(id);
+    else this.viewer.focusEdge(id);
   }
 
   private showResults(grid: ResultGrid): void {
@@ -1430,8 +1592,9 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("hydraulics-pumps-wrap").hidden = tab !== "pumps";
   }
 
-  private setMode(mode: ViewColorMode): void {
+  private setMode(mode: ViewColorMode, syncTable = true): void {
     this.mode = mode;
+    if (syncTable && (mode === "velocity" || mode === "head")) this.switchHydraulicsTab(mode === "velocity" ? "edges" : "nodes");
     const hasResults = this.solveState === "solved" || this.solveState === "preview";
     // Model and input-property colours need no results.
     const needsResults = (m: string | undefined) => m !== "model" && m !== "property";
@@ -2479,6 +2642,18 @@ class PipingWorkbenchApp {
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
+    if (this.historyResetPending) {
+      this.clearStructure();
+      this.loadModelRead++;
+      window.clearTimeout(this.stabileoTimer);
+      this.stabileoModel = null;
+      this.renderStabileoModelName();
+      for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
+        const input = byId<HTMLInputElement>(id);
+        input.value = input.defaultValue;
+      }
+    }
+    byId("structure-demo").hidden = !bundle.network.nodes.some(n => n.name === "RACK_MID");
     this.bundle = bundle;
     this.runs.setNetwork(bundle.network);
     this.setGroupPicking(false);
@@ -2489,6 +2664,7 @@ class PipingWorkbenchApp {
     if (!preserveCamera) {
       this.selectedCaseKey = undefined;
       this.scope = "case";
+      this.returnRun = undefined;
       delete byId("pump-result-grid").dataset.pump;
     }
 
@@ -2517,6 +2693,7 @@ class PipingWorkbenchApp {
     this.renderInputGrids();
     this.renderPumps();
     this.renderHydraulicsTables();
+    this.renderReviewContext();
     this.renderQuickSelectAndAddForm();
     this.renderSelectedEditor(preserveCamera);
     this.renderReport();
@@ -2680,7 +2857,9 @@ class PipingWorkbenchApp {
     }
     this.renderIssues(issues);
     if (!hasResults) this.refreshProject();
-    this.setMode(this.mode);
+    this.setMode(this.mode, false);
+    if (this.showSupportLegend) this.renderSupportLegend();
+    this.renderReviewContext();
   }
 
   private runModelCheck(): void {
@@ -2997,6 +3176,14 @@ class PipingWorkbenchApp {
     });
     byId<HTMLButtonElement>("btn-support-legend").addEventListener("click", () => {
       this.showSupportLegend = !this.showSupportLegend;
+      if (this.showSupportLegend) {
+        this.supportFilter = "all";
+        this.supportDetail = false;
+        if (!document.fullscreenElement && innerWidth >= 1140) this.setPanel("properties", true);
+        byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
+        this.viewer.setDisplayOptions({ supports: true });
+        this.syncDisplayControls();
+      }
       this.renderSupportLegend();
     });
     byId<HTMLButtonElement>("btn-units").addEventListener("click", () => {
@@ -3007,7 +3194,11 @@ class PipingWorkbenchApp {
         // Display preference only.
       }
       this.renderUnitsStatus();
+      this.renderSupportLegend();
       this.applyViewerUnits();
+      this.renderReviewContext();
+      this.renderHydraulicsTables();
+      this.syncTableSelection();
       this.renderPumps();
       if (["solved", "preview"].includes(this.solveState)) this.renderStressTables();
       this.renderProjectOverview();
@@ -3045,6 +3236,9 @@ class PipingWorkbenchApp {
     });
     for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
       byId<HTMLInputElement>(id).addEventListener("input", () => {
+        if (this.reference?.source === "loads") {
+          this.reference.layer.place(this.stabileoOptions()?.placement);
+        }
         window.clearTimeout(this.stabileoTimer);
         this.stabileoTimer = window.setTimeout(() => this.refreshStabileoExports(), 250);
       });
@@ -3055,12 +3249,25 @@ class PipingWorkbenchApp {
       const file = modelFile.files?.[0];
       modelFile.value = "";
       if (!file) return;
-      this.stabileoModel = { name: file.name, text: await file.text() };
+      const read = ++this.loadModelRead;
+      let text: string;
+      try {
+        text = await file.text();
+      } catch {
+        if (read === this.loadModelRead) this.toast("fail", "Support loads", "Could not read the structural model.");
+        return;
+      }
+      if (read !== this.loadModelRead) return;
+      this.stabileoModel = { name: file.name, text };
+      if (this.reference?.source === "loads") this.clearStructure();
+      if (!this.reference) this.showStructure(this.stabileoModel.text, file.name, "loads");
       this.renderStabileoModelName();
       this.refreshStabileoExports();
     });
     byId<HTMLButtonElement>("btn-stabileo-model-clear").addEventListener("click", () => {
+      this.loadModelRead++;
       this.stabileoModel = null;
+      if (this.reference?.source === "loads") this.clearStructure();
       this.renderStabileoModelName();
       this.refreshStabileoExports();
     });
@@ -3081,19 +3288,99 @@ class PipingWorkbenchApp {
     byId("units-detail").textContent = ` · ${this.units.describe()}`;
   }
 
+  private focusSupport(id: number): void {
+    this.setLayout("drawing");
+    this.viewer.resize();
+    if (this.supportDetail) this.viewer.focusSupportDetail(id);
+    else this.viewer.focusNode(id);
+  }
+
   private renderSupportLegend(): void {
     const el = byId<HTMLElement>("support-legend");
     const button = byId<HTMLButtonElement>("btn-support-legend");
     button.classList.toggle("active", this.showSupportLegend);
     button.setAttribute("aria-pressed", String(this.showSupportLegend));
     el.hidden = !this.showSupportLegend;
-    if (el.hidden) return;
-    const present = new Set(this.bundle.network.nodes.map((n) => n.support.kind));
-    el.innerHTML = `<span class="legend-title">Supports</span>${SUPPORT_SYMBOLS.map((s) => `
-      <span class="support-legend-item"${present.has(s.kind) ? "" : ' style="opacity:.45"'}>${supportGlyph(s.kind, s.color)}
-        <span><strong>${escapeHtml(s.label)}</strong> · ${escapeHtml(s.detail)}</span></span>`).join("")}
-      ${this.viewer.hasDeformedShape ? `<span class="support-legend-item"><span class="legend-deformed"></span><span>Deformed (×${this.deformScale})</span></span>
-      <span class="support-legend-item"><span class="legend-ghost"></span><span>Undeformed</span></span>` : ""}`;
+    if (el.hidden) {
+      this.viewer.setSupportTagFilter("all");
+      return;
+    }
+    const floating = !!document.fullscreenElement || innerWidth < 1140;
+    const host = document.querySelector(floating ? ".model-frame" : "#properties .property-scroll")!;
+    if (el.parentElement !== host) host.prepend(el);
+    const nodes = this.bundle.network.nodes.filter(n => n.support.kind !== "free");
+    const selected = this.selection;
+    const node = nodes.find(n => selected?.kind === "node" && n.id === selected.id);
+    if (this.supportFilter !== "all" && (!nodes.some(n => n.support.kind === this.supportFilter)
+      || (node && node.support.kind !== this.supportFilter))) this.supportFilter = "all";
+    this.viewer.setSupportTagFilter(this.supportFilter);
+    const group = nodes.filter(n => this.supportFilter === "all" || n.support.kind === this.supportFilter);
+    const index = node ? group.indexOf(node) : -1;
+    const symbol = SUPPORT_SYMBOLS.find(s => s.kind === node?.support.kind);
+    const lc = ["solved", "preview"].includes(this.solveState) ? this.selectedCase() : undefined;
+    const reaction = lc?.reactions?.find(r => r.nodeId === node?.id);
+    const available = node && lc && !reaction ? this.caseSet.cases.filter(c => c.reactions?.some(r => r.nodeId === node.id)) : [];
+    const display = this.viewer.getDisplayOptions();
+    const u = this.units;
+    const components = (values: number[], quantity: "force" | "moment") =>
+      `<tr><th>${u.label(quantity)}</th>${values.map(v => `<td>${u.fmt(quantity, v)}</td>`).join("")}</tr>`;
+    const filters = SUPPORT_SYMBOLS.map(s => {
+      const count = nodes.filter(n => n.support.kind === s.kind).length;
+      return `<button data-kind="${s.kind}" title="${escapeHtml(s.detail)}" aria-pressed="${this.supportFilter === s.kind}" ${count ? "" : "disabled"}>
+        ${supportGlyph(s.kind, s.color)}${escapeHtml(s.label)}<b>${count}</b></button>`;
+    });
+    el.innerHTML = `<header>Supports · ${nodes.length}
+      <button data-tags aria-pressed="${display.supports && display.supportTags}">Tags</button>
+      <button aria-label="Close support review">×</button></header>
+      <div class="support-types">${filters.join("")}</div>
+      ${nodes.length ? `<div class="support-step">
+        <button data-step="-1" aria-label="Previous support">‹</button>
+        <button data-kind="all" aria-pressed="${this.supportFilter === "all"}">All</button>
+        <button data-step="0" title="Focus support">${node ? "N" + node.id + " · " + (index + 1) + " / " + group.length : "Find first"}</button>
+        <button data-step="1" aria-label="Next support">›</button></div>` : ""}
+      ${symbol ? `<div class="support-step">
+        <button data-view="detail">Detail</button><button data-view="post">Support</button><button data-view="line">Full line</button>
+      </div><p><b>${symbol.label}</b> · ${symbol.detail}</p>
+        <p>Reactions · ${lc ? escapeHtml(lc.name + " " + lc.type) : "Solve to update"}</p>
+        ${reaction ? `<table aria-label="Support reaction components"><thead><tr><th>Global</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
+          <tbody>${components(reaction.forceKn, "force")}${components(reaction.momentKnm, "moment")}</tbody></table>`
+          : lc ? `<p>${escapeHtml(lc.reactionsNA ?? "No reaction for this support.")}</p>` : ""}` : ""}
+      ${available.length ? `<label class="support-case">Show reactions
+        <select aria-label="Switch to case with reactions"><option value="">Choose case</option>
+        ${available.map(c => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name + " " + c.type)}</option>`).join("")}</select></label>` : ""}
+      ${this.viewer.hasDeformedShape ? `<p><span class="legend-deformed"></span> Deformed ×${this.deformScale} · <span class="legend-ghost"></span> Undeformed</p>` : ""}
+      <small>Support geometry is schematic.</small>`;
+    el.querySelector<HTMLButtonElement>("header button:last-child")!.onclick = () => button.click();
+    el.querySelector<HTMLButtonElement>("[data-tags]")!.onclick = () => {
+      const d = this.viewer.getDisplayOptions();
+      this.viewer.setDisplayOptions({ supports: true, supportTags: !(d.supports && d.supportTags) });
+      this.syncDisplayControls();
+    };
+    const chooser = el.querySelector("select");
+    if (chooser) chooser.onchange = () => { if (chooser.value) this.selectCase(chooser.value); };
+    for (const button of el.querySelectorAll<HTMLButtonElement>("[data-view]")) {
+      button.onclick = () => {
+        if (!node) return;
+        if (button.dataset.view === "line") return this.fitPiping();
+        this.supportDetail = button.dataset.view === "detail";
+        this.focusSupport(node.id);
+      };
+    }
+    for (const control of el.querySelectorAll<HTMLButtonElement>("[data-kind], [data-step]")) {
+      control.onclick = () => {
+        if (control.dataset.kind) this.supportFilter = control.dataset.kind as typeof this.supportFilter;
+        const candidates = nodes.filter(n => this.supportFilter === "all" || n.support.kind === this.supportFilter);
+        const step = Number(control.dataset.step ?? 0);
+        const current = node ? candidates.indexOf(node) : -1;
+        const next = current < 0 ? (step < 0 ? candidates.length - 1 : 0) : (current + step + candidates.length) % candidates.length;
+        const target = candidates[next];
+        if (!target) return;
+        this.handleSelect({kind: "node", id: target.id}, true);
+        this.focusSupport(target.id);
+        const selector = control.dataset.kind ? `[data-kind="${control.dataset.kind}"]` : `[data-step="${step}"]`;
+        el.querySelector<HTMLButtonElement>(selector)?.focus({preventScroll: true});
+      };
+    }
   }
 
   private recordOccasional(command: NetworkCommand, data: unknown): void {
@@ -3391,6 +3678,91 @@ class PipingWorkbenchApp {
     if (this.reportCase === ALL_CASES) return this.caseSet.cases.map((c) => c.key);
     if (this.reportCase === SELECTED_CASE) return this.selectedCaseKey ? [this.selectedCaseKey] : [];
     return [this.reportCase];
+  }
+
+  private bindStructure(): void {
+    const input = byId<HTMLInputElement>("structure-file");
+    byId("structure-offsets").oninput = () => {
+      if (this.reference?.source !== "file") return;
+      const fields = ["ref-x", "ref-y", "ref-z", "ref-rot"].map(id => byId<HTMLInputElement>(id).valueAsNumber);
+      if (fields.every(Number.isFinite)) {
+        const [x,y,z,rotationZDeg] = fields;
+        this.reference.layer.place({translationM:[x,y,z], rotationZDeg});
+      }
+    };
+    byId("structure-open").onclick = () => input.click();
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      input.value = "";
+      if (!file) return;
+      const read = ++this.referenceRead;
+      try {
+        const text = await file.text();
+        if (read === this.referenceRead) this.showStructure(text, file.name, "file");
+      } catch {
+        this.toast("fail", "Structural reference", "Could not read the model file.");
+      }
+    };
+    byId<HTMLInputElement>("structure-fade").onchange = () => {
+      this.reference?.layer.setFaded(byId<HTMLInputElement>("structure-fade").checked);
+    };
+    byId("structure-demo").onclick = () => this.showStructure(EXAMPLE_RACK, "Demo rack", "demo");
+    byId("structure-clear").onclick = () => this.clearStructure();
+    byId("structure-fit").onclick = () => this.viewer.setViewPreset("fit");
+    byId<HTMLInputElement>("structure-visible").onchange = () => {
+      if (!this.reference) return;
+      const visible = byId<HTMLInputElement>("structure-visible").checked;
+      this.reference.layer.visible = visible;
+      byId("structure-caption").hidden = !visible;
+      byId<HTMLButtonElement>("structure-fit").disabled = !visible;
+    };
+  }
+
+  private showStructure(text: string, name: string, source: "demo" | "file" | "loads"): void {
+    try {
+      const data = engine.structuralPreview(text);
+      if (!data.members.length) throw new Error(`No straight members to display. Skipped ${data.skipped}.`);
+      const layer = new StructuralLayer(data);
+      layer.place(source === "loads" ? this.stabileoOptions()?.placement : undefined);
+      const offsets = byId<HTMLDetailsElement>("structure-offsets");
+      offsets.hidden = source !== "file";
+      offsets.open = false;
+      offsets.querySelectorAll("input").forEach(input => { input.value = "0"; });
+      this.referenceRead++;
+      this.reference = {layer, source};
+      this.viewer.setStructure(layer);
+      byId("project-fit-label").textContent = "Fit pipes";
+      byId("structure-count").textContent = String(data.members.length);
+      const counts = [
+        layer.profiles && `${layer.profiles} ${layer.profiles === 1 ? "profile" : "profiles"}`,
+        layer.axes && `${layer.axes} ${layer.axes === 1 ? "axis" : "axes"}`,
+        layer.skipped && `${layer.skipped} skipped`,
+      ].filter(Boolean);
+      byId("structure-status").textContent = [name, ...counts].join(" · ");
+      byId("structure-actions").hidden = false;
+      byId("structure-placement").hidden = source === "demo";
+      byId("structure-placement").textContent = source === "loads"
+        ? "Linked to Support loads placement. Clear removes only the drawing."
+        : "Visual reference only · not saved or used for load export.";
+      byId<HTMLInputElement>("structure-visible").checked = true;
+      byId<HTMLInputElement>("structure-fade").checked = false;
+      byId<HTMLButtonElement>("structure-fit").disabled = false;
+      byId("structure-caption").textContent = source === "demo" ? "DEMO RACK · VISUAL ONLY" : "REFERENCE · " + name;
+      byId("structure-caption").hidden = false;
+    } catch (err) {
+      this.toast("warn", "Structural reference", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private clearStructure(): void {
+    this.referenceRead++;
+    this.reference = undefined;
+    this.viewer.setStructure();
+    byId("structure-offsets").hidden = true;
+    byId("structure-actions").hidden = byId("structure-placement").hidden = byId("structure-caption").hidden = true;
+    byId("project-fit-label").textContent = "Fit model";
+    byId("structure-count").textContent = "";
+    byId("structure-status").textContent = "Reference only · not saved with piping.";
   }
 
   private renderStabileoModelName(): void {
@@ -3778,8 +4150,7 @@ class PipingWorkbenchApp {
     }
     const filter = this.stressFilter;
     const head = byId<HTMLTableElement>("stress-table").tHead!;
-    const scope = this.stressBasis();
-    byId("stress-grid-name").textContent = scope;
+
     if (this.scope === "case") {
       const lc = this.selectedCase();
       const all = lc?.stresses ?? [];
@@ -3872,6 +4243,7 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("hydraulics-meta").textContent =
       `${hyd.iterations ?? "—"} iter · v_max ${evaluation.maxVelocityMS.toFixed(2)} m/s`;
 
+    byId("hydraulic-pressure-heading").textContent = `P (${this.units.label("pressure")})`;
     const nodesBody = byId<HTMLTableElement>("hydraulics-nodes-table").tBodies[0];
     nodesBody.innerHTML = hyd.nodes
       .map((nh) => {
@@ -3884,7 +4256,7 @@ class PipingWorkbenchApp {
             <td>${this.rowButton(`N${nh.nodeId}`, name)}</td>
             <td>${escapeHtml(kind)}</td>
             <td class="num">${nh.totalHeadM.toFixed(2)}</td>
-            <td class="num">${(nh.pressurePa / 1e5).toFixed(2)}</td>
+            <td class="num">${this.units.fmt("pressure", nh.pressurePa)}</td>
             <td class="num">${z.toFixed(2)}</td>
           </tr>`;
       })
@@ -4917,6 +5289,7 @@ class PipingWorkbenchApp {
       (m) => `${u.fmt("length", m)} ${u.label("length")}`,
       (m) => u.fmt("diameter", m),
       u.label("diameter"),
+      (pa) => `${u.fmt("pressure", pa)} ${u.label("pressure")}`,
     );
   }
 
@@ -4933,6 +5306,14 @@ class PipingWorkbenchApp {
       const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
       if (key && key !== "style") input.checked = d[key];
     });
+    this.showLabels = d.nodeNumbers;
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layers]")) {
+      const preset = layerPreset(button.dataset.layers!);
+      const matches = Object.entries(preset).every(([key, value]) => d[key as keyof ViewerDisplayOptions] === value);
+      button.setAttribute("aria-pressed", String(matches));
+    }
+    const tags = document.querySelector<HTMLButtonElement>("#support-legend [data-tags]");
+    tags?.setAttribute("aria-pressed", String(d.supportTags && d.supports));
     const labels = byId<HTMLButtonElement>("btn-toggle-labels");
     labels.classList.toggle("active", d.nodeNumbers);
     labels.setAttribute("aria-pressed", String(d.nodeNumbers));
@@ -4941,6 +5322,17 @@ class PipingWorkbenchApp {
   private handleSelect(target: SelectionTarget, reveal = false, keepGroup = false): void {
     if (!keepGroup) this.setGroupPicking(false);
     this.selection = target;
+    if (this.showSupportLegend) {
+      if (target && target.kind !== "node") this.showSupportLegend = false;
+      this.renderSupportLegend();
+    }
+    if (this.dockTab === "results" && this.resultGrid === "pumps" && target?.kind === "edge"
+        && byId("pump-result-grid").dataset.pump !== String(target.id)
+        && this.bundle.evaluation.stress.pumpChecks?.some(p => p.edgeId === target.id)) {
+      byId("pump-result-grid").dataset.pump = String(target.id);
+      this.renderPumps();
+    }
+    this.renderReviewContext();
     // Picking a point while drawing makes it the start of the next leg.
     if (target?.kind === "node") this.setAppendFrom(target.id);
     if (target && window.innerWidth >= 1140) this.setPanel("properties", true);
@@ -4961,7 +5353,7 @@ class PipingWorkbenchApp {
 
   private revealLineSelection(): void {
     const selection = this.selection;
-    if (this.inspectorCollapsed || this.dockTab !== "line" || !selection || selection.kind === "obstacle") return;
+    if (this.layout === "drawing" || this.dockTab !== "line" || !selection || selection.kind === "obstacle") return;
     this.switchLineGrid(selection.kind === "node" ? "points" : "runs");
     byId("tab-line").querySelector(`tr[data-select-${selection.kind}="${selection.id}"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });

@@ -393,6 +393,11 @@ export class PipingEngine {
     }
   }
 
+  public structuralPreview(text: string): import("./structure.ts").StructuralPreview {
+    this.assertWasm("Structural reference");
+    return unwrapEnvelope(wasmApi.structural_preview_json(text)) as import("./structure.ts").StructuralPreview;
+  }
+
   public async loadExample(
     name: "pump-to-vessel" | "loop-network",
   ): Promise<TimedBundleResult> {
