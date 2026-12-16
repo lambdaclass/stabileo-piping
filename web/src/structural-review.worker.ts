@@ -60,12 +60,14 @@ function summarize(stress: Stress, firstCondition: string) {
 }
 export type StructuralSummary = ReturnType<typeof summarize>;
 
-self.onmessage = async ({data: {network, bilinearBackbone}}) => {
+self.onmessage = async ({data: request}) => {
   try {
     await initWasm();
-    const result = JSON.parse(execute_command_json(JSON.stringify({command: "solveStress", network, bilinearBackbone})));
+    const result = JSON.parse(execute_command_json(JSON.stringify(request)));
     if (result.status !== "ok") throw new Error(result.message || "Structural solve failed");
-    self.postMessage({summary: summarize(result.data, network.conditions[0]?.id ?? "DEFAULT")});
+    if (request.command === "reviewLoadPath") self.postMessage({path:result.data});
+    else if (request.command === "reviewLargeRotation") self.postMessage({rotation:result.data});
+    else self.postMessage({summary: summarize(result.data, request.network.conditions[0]?.id ?? "DEFAULT")});
   } catch (error) {
     self.postMessage({error: error instanceof Error ? error.message : String(error)});
   }

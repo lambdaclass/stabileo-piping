@@ -149,7 +149,7 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   await panel.getByText(/Bilinear stops/).click();
   const stop = panel.locator('details button.issue-item').first();
   assert.match(await stop.innerText(), /RX .*Fy 1.000 kN·m/);
-  await panel.locator('select').selectOption('backbone');
+  await panel.getByLabel('Structural analysis mode').selectOption('backbone');
   assert.equal(await panel.locator('.issue-item').count(),0);
   await panel.getByLabel('Frictionless').check();
   await panel.getByRole('button',{name:'Run stress only'}).click();
@@ -163,6 +163,27 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   const draft = await save(p);
   assert.equal(draft.evaluation,undefined);
   assert.equal(draft.network.stressData.bilinearStops[100][0].dof,3);
+  await panel.getByLabel('Structural analysis mode').selectOption('history');
+  await panel.getByLabel('Steps per leg').selectOption('2');
+  await panel.getByRole('button',{name:'Run cycles'}).click();
+  await panel.getByText('Residual',{exact:true}).waitFor();
+  await panel.getByRole('button',{name:'Expand / split'}).click();
+  assert.equal(await p.getAttribute('#workspace','data-layout'),'table');
+  assert.match(await panel.innerText(), /Step 8\/8/);
+  assert.equal(await panel.locator('svg[role=img] polyline').count(),4);
+  await panel.getByRole('button',{name:'Initial SUS',exact:true}).click();
+  assert.match(await panel.innerText(), /Step 0\/8/);
+  await panel.getByRole('button',{name:'Return SUS · 1'}).click();
+  assert.match(await panel.innerText(), /Step 4\/8/);
+  await panel.getByLabel('Load step',{exact:true}).press('ArrowRight');
+  assert.match(await panel.innerText(), /Step 5\/8/);
+  await panel.getByLabel('Structural analysis mode').selectOption('rotation');
+  assert.equal(await panel.locator('.path-review').count(),0);
+  await panel.getByRole('button',{name:'Compare rotations'}).click();
+  await panel.getByText(/3D rotation review excludes/).waitFor();
+  assert.match(await panel.innerText(), /bilinear stops/);
+  assert.equal(await p.isEnabled('#btn-export-md'),false);
+  assert.deepEqual((await save(p)).network,draft.network);
   await load(p,'Connected.xml',xml(runs.slice(0,1)));
   await title(p,'Connected');
   assert.equal(await panel.isHidden(),true);
@@ -182,4 +203,30 @@ test('review scenarios keep free axes and isolated loads without changing the pr
   assert.equal(scenario.stressData.cases.cold.frictionMultiplier,0);
   assert.equal(scenario.stressData.cases.hot.frictionMultiplier,0);
   assert.deepEqual(model,before);
+});
+
+test('a solved cold mechanical frame can compare 3D motion without replacing the coupled evaluation', async t => {
+  const p = await open(t);
+  const {network} = await save(p);
+  const edge = network.edges.find(e=>e.kind.kind==='pipe');
+  network.name = 'Cold';
+  network.edges = [{...edge,from:1,to:2}];
+  network.nodes = network.nodes.slice(0,2).map((n,i)=>({
+    ...n, id:i+1, position:[i*2,0,0], support:{kind:i?'free':'anchor'},
+    hydraulic:i?{kind:'junction',demand_m3_s:0.001}:{kind:'reservoir',total_head_m:20},
+  }));
+  network.conditions = [{...network.conditions[0],temperatureC:network.installTemperatureC,pressurePa:0}];
+  delete network.stressData;
+  await load(p,'cold.json',JSON.stringify({network}));
+  await title(p,'Cold');
+  await p.click('#tab-button-issues');
+  await p.click('#toggle-structural-review');
+  const panel = p.locator('#structural-review');
+  await panel.getByLabel('Structural analysis mode').selectOption('rotation');
+  await panel.getByRole('button',{name:'Compare rotations'}).click();
+  await panel.getByText(/Full mechanical load/).waitFor();
+  assert.match(await panel.innerText(), /Δ from linear/);
+  assert.equal(await p.isEnabled('#btn-export-md'),true);
+  await p.click('#toggle-structural-review');
+  assert.equal(await panel.locator('.issue-item').count(),0);
 });

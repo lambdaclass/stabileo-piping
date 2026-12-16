@@ -1,0 +1,169 @@
+import type { Issue } from "./types.ts";
+
+interface Chord { edgeId: number; swingRad: number; lengthChangeM: number; projectionErrorM: number }
+interface Stop {
+  nodeId: number; dof: number; travel: number; reaction: number; slip: number;
+  branch: number; dissipationKj: number;
+}
+interface Step {
+  factor: number; stops: Stop[]; closedGaps: number; slidingGaps: number;
+  maxShiftM: number; shiftNode: number; geometry?: Chord;
+}
+export interface LoadPath {
+  conditionId: string; stepsPerLeg: number; cycles: number; steps: Step[]; warnings: string[];
+}
+export interface RotationReview {
+  conditionId: string; increments: number; iterations: number; divisions: number;
+  nodes: {nodeId: number; linearM: number[]; translationM: number[]; rotationRad: number[]; differenceM: number}[];
+  geometry?: Chord; warnings: string[];
+}
+type Row = (issue: Issue) => HTMLElement;
+const axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
+const mm = (m: number) => (1000*m).toFixed(3) + " mm";
+const deg = (r: number) => (180*r/Math.PI).toFixed(3) + "°";
+const number = (v: number) => Number(v.toPrecision(5)).toString();
+
+function chord(c: Chord, row: Row) {
+  return row({source:"Chord", severity:"info", edgeId:c.edgeId,
+    message:`Largest straight chord swing ${deg(c.swingRad)} · Change in length ${mm(c.lengthChangeM)} · Projection difference ${mm(c.projectionErrorM)}`});
+}
+
+function notes(root: HTMLElement, warnings: string[], row: Row) {
+  const details = document.createElement("details");
+  const title = document.createElement("summary");
+  title.textContent = "Scope and solver notes";
+  details.append(title);
+  for (const message of new Set(warnings)) details.append(row({severity:"warn",source:"Solver",message}));
+  root.append(details);
+}
+
+export function showRotation(root: HTMLElement, r: RotationReview, row: Row) {
+  const head = document.createElement("strong");
+  head.textContent = `${r.conditionId} · Full mechanical load · ${r.increments} increments · ${r.iterations} iterations · ${r.divisions} divisions per straight member`;
+  root.append(head);
+  if (r.geometry) root.append(chord(r.geometry,row));
+  const details = document.createElement("details");
+  const title = document.createElement("summary");
+  title.textContent = "Other original frame nodes";
+  details.append(title);
+  r.nodes.forEach((n,i) => {
+    const values = n.translationM.map(mm).join(", ");
+    (i < 3 ? root : details).append(row({source:"3D frame",severity:"info",nodeId:n.nodeId,
+      message:`Δ from linear ${mm(n.differenceM)} · XYZ (${values}) · Rotation vector ${deg(Math.hypot(...n.rotationRad))}`}));
+  });
+  if (r.nodes.length > 3) root.append(details);
+  notes(root,r.warnings,row);
+}
+
+// Join only computed states. Separate legs so a reversal remains visible
+// even when repeated cycles follow the same line in opposite directions.
+function plot(path: LoadPath, axis: number, at: number) {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg","svg");
+  svg.setAttribute("viewBox","0 0 450 184");
+  svg.setAttribute("role","img");
+  const add = (tag: string, attrs: Record<string,number|string>, text = "") => {
+    const el = document.createElementNS(svg.namespaceURI,tag);
+    for (const [k,v] of Object.entries(attrs)) el.setAttribute(k,String(v));
+    el.textContent = text;
+    svg.append(el);
+  };
+  const stop = path.steps[0].stops[axis];
+  const rotary = stop && stop.dof >= 3;
+  const points = path.steps.map((step,i) => stop ?
+    [step.stops[axis].travel * (rotary ? 180/Math.PI : 1000), step.stops[axis].reaction] : [i,step.maxShiftM*1000]);
+  const xLabel = stop ? (rotary ? "Rotation (°)" : "Travel (mm)") : "Step";
+  const yLabel = stop ? (rotary ? "Reaction (kN·m)" : "Reaction (kN)") : "Peak shift (mm)";
+  svg.setAttribute("aria-label",yLabel+" vs "+xLabel);
+  const limits = (i: number) => {
+    const values = points.map(p => p[i]);
+    const min = Math.min(0,...values), max = Math.max(0,...values);
+    return [min,max === min ? min+1 : max];
+  };
+  const [left,right] = limits(0), [low,high] = limits(1);
+  const x = (v: number) => 82 + (v-left)/(right-left)*326;
+  const y = (v: number) => 145 - (v-low)/(high-low)*112;
+  const label = (x: number,y: number,text: string,anchor="middle") =>
+    add("text",{x,y,fill:"currentColor","text-anchor":anchor,"font-size":11},text);
+  label(82,16,yLabel,"start");
+  label(245,180,xLabel);
+  for (const v of [left,right]) label(x(v),162,number(v));
+  for (const v of [low,high]) label(74,y(v)+4,number(v),"end");
+  add("path",{d:`M82 ${y(0)}H408 M${x(0)} 33V145`,stroke:"currentColor",opacity:0.35});
+  const colors = ["#138da0","#db802c"];
+  for (let leg=0;leg<2*path.cycles;leg++) {
+    const start = leg*path.stepsPerLeg;
+    const line = points.slice(start,start+path.stepsPerLeg+1).map(([u,v]) => x(u)+","+y(v)).join(" ");
+    add("polyline",{points:line,fill:"none",stroke:colors[leg%2],"stroke-width":2.2,
+      "stroke-dasharray":leg%2 ? "5 3" : "none"});
+  }
+  colors.forEach((stroke,i) => {
+    add("line",{x1:260+80*i,x2:279+80*i,y1:12,y2:12,stroke,"stroke-width":2.2,"stroke-dasharray":i?"5 3":"none"});
+    label(285+80*i,16,i?"Unload":"Load","start");
+  });
+  const [a,b] = points[at];
+  add("circle",{cx:x(a),cy:y(b),r:4.5,fill:"currentColor",stroke:"white","stroke-width":1.2});
+  return svg;
+}
+
+export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
+  const {steps,stepsPerLeg: n} = path;
+  const peak = steps.reduce((best,step) => (step.geometry?.swingRad ?? 0) > (best.geometry?.swingRad ?? 0) ? step : best);
+  if (peak.geometry) {
+    root.append(row({severity:"warn",source:"Geometry",edgeId:peak.geometry.edgeId,
+      message:`Peak chord swing over all steps ${deg(peak.geometry.swingRad)} · Computed from displacements. Frame stiffness uses the original geometry.`}));
+  }
+  const box = document.createElement("div");
+  box.className = "path-review";
+  const controls = document.createElement("div");
+  const choose = document.createElement("select");
+  choose.setAttribute("aria-label","Stop axis");
+  let best = 0;
+  steps.at(-1)!.stops.forEach((s,i,all) => {
+    choose.add(new Option(`N${s.nodeId} · ${axes[s.dof]}`,String(i)));
+    if (s.dissipationKj > all[best].dissipationKj) best=i;
+  });
+  choose.hidden = !choose.length;
+  choose.value = String(best);
+  const slider = document.createElement("input");
+  slider.type = "range";
+  slider.min = "0";
+  slider.max = slider.value = String(steps.length-1);
+  slider.setAttribute("aria-label","Load step");
+  const readout = document.createElement("strong");
+  const graph = document.createElement("div");
+  const results = document.createElement("div");
+  const render = () => {
+    const i = Number(slider.value), axis = Number(choose.value);
+    const step = steps[i], s = step.stops[axis];
+    const leg = Math.floor((i-1)/n);
+    const name = i === 0 ? "Initial SUS" : `Cycle ${1+Math.floor(leg/2)} · ${leg%2 ? "Unload" : "Load"}`;
+    readout.textContent = `${name} · ${number(step.factor*100)}% · Step ${i}/${steps.length-1}`;
+    graph.replaceChildren(plot(path,axis,i));
+    const residual = i > 0 && step.factor === 0;
+    results.replaceChildren(row({severity:"info",source:residual?"Residual":"Motion",nodeId:step.shiftNode,
+      message:`Max. shift from initial SUS ${mm(step.maxShiftM)} · ${step.closedGaps} closed gaps · ${step.slidingGaps} sliding`}));
+    if (s) {
+      const motion = s.dof >= 3 ? deg : mm;
+      results.append(row({severity:"info",source:axes[s.dof],nodeId:s.nodeId,
+        message:`${s.branch ? (s.branch>0?"Positive slide":"Negative slide") : "Elastic / held"} · Travel ${motion(s.travel)} · Reaction ${number(s.reaction)} ${s.dof >= 3 ? "kN·m" : "kN"} · Slip ${motion(s.slip)} · Stop loss to date ${number(s.dissipationKj)} kJ`}));
+    }
+    if (step.geometry) results.append(chord(step.geometry,row));
+  };
+  slider.oninput = choose.onchange = render;
+  controls.append(choose,slider,readout);
+  const jumps = document.createElement("div");
+  steps.forEach((step,i) => {
+    if (i%n) return;
+    const button=document.createElement("button");
+    button.className="btn btn-xs";
+    button.type="button";
+    button.textContent = !i ? "Initial SUS" : (step.factor ? path.conditionId : "Return SUS")+" · "+Math.ceil(i/(2*n));
+    button.onclick=()=>{slider.value=String(i);render();};
+    jumps.append(button);
+  });
+  controls.append(jumps,results);
+  box.append(graph,controls);
+  root.append(box);
+  render();
+  notes(root,path.warnings,row);
+}

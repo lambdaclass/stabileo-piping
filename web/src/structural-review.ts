@@ -1,3 +1,4 @@
+import { showPath, showRotation, type LoadPath, type RotationReview } from "./load-path.ts";
 import type { StructuralSummary } from "./structural-review.worker.ts";
 import type { Issue, PipingNetwork } from "./types.ts";
 import { hasMovement, stressScenario } from "./stress-scenario.ts";
@@ -29,6 +30,9 @@ export class StructuralReview {
   private root = document.getElementById("structural-review")!;
   private action = document.createElement("button");
   private stiffness = document.createElement("select");
+  private condition = document.createElement("select");
+  private steps = document.createElement("select");
+  private repeats = document.createElement("select");
   private hold = document.createElement("input");
   private frictionless = document.createElement("input");
   private jumps = document.createElement("span");
@@ -39,9 +43,12 @@ export class StructuralReview {
     this.action.className = "btn btn-xs btn-primary";
     this.action.type = "button";
     this.status.setAttribute("role", "status");
-    this.stiffness.setAttribute("aria-label", "Bilinear restraint model");
+    this.stiffness.setAttribute("aria-label", "Structural analysis mode");
     this.stiffness.add(new Option("K1 · Initial stiffness", "initial"));
     this.stiffness.add(new Option("K1 → K2 · Static review", "backbone"));
+    this.stiffness.add(new Option("Load / unload · Linear geometry", "history"));
+    this.stiffness.add(new Option("Large rotations · Mechanical 3D", "rotation"));
+    this.condition.setAttribute("aria-label","Review condition");
     const check = (input: HTMLInputElement, text: string) => {
       const label = document.createElement("label");
       input.type = "checkbox";
@@ -50,21 +57,58 @@ export class StructuralReview {
     };
     const controls = document.createElement("div");
     controls.className = "review-controls";
-    controls.append(this.stiffness, check(this.hold, "Hold movements at zero"),
+    controls.append(this.stiffness, this.condition, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
       check(this.frictionless, "Frictionless"), this.action, this.jumps);
-    controls.onchange = () => this.clear();
+    controls.onchange = e => {
+      if (e.target === this.stiffness) this.configure();
+      this.clear();
+    };
     this.root.append(controls, this.status, this.output);
   }
 
-  reset(network?: PipingNetwork): void {
-    this.clear();
-    this.root.hidden = !network;
-    this.stiffness.hidden = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
+  private configure(): void {
+    const mode = this.stiffness.value;
+    const rotation = mode === "rotation";
+    this.condition.hidden = this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation;
+    const options = (select: HTMLSelectElement, label: string, choices: number[], suffix: string, value: number) => {
+      select.setAttribute("aria-label",label);
+      select.replaceChildren(...choices.map(n => new Option(n+" "+suffix,String(n))));
+      select.value = String(value);
+    };
+    if (rotation) {
+      options(this.steps,"Load increments",[4,8,16,32,64],"increments",16);
+      options(this.repeats,"Member divisions",[1,2,4,8,16],"divisions",4);
+    } else {
+      options(this.steps,"Steps per leg",[2,4,8,16,32],"steps / leg",4);
+      options(this.repeats,"Cycle count",[1,2,3,4],"× SUS → OPE → SUS",2);
+    }
+  }
+
+  reset(network?: PipingNetwork, collapsed = false): void {
+    const toggle = document.getElementById("toggle-structural-review")!;
+    toggle.hidden = !collapsed || !network;
+    this.root.hidden = !network || collapsed;
+    toggle.setAttribute("aria-expanded","false");
+    toggle.onclick = () => {
+      this.root.hidden = !this.root.hidden;
+      toggle.setAttribute("aria-expanded",String(!this.root.hidden));
+      if (this.root.hidden) this.clear();
+    };
+    this.condition.replaceChildren(...(network?.conditions ?? []).map(c => new Option(c.id,c.id)));
+    this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
+    this.stiffness.options[2].disabled = this.stiffness.options[3].disabled = !this.condition.length;
     this.stiffness.value = "initial";
+    this.configure();
+    this.clear();
     this.hold.checked = this.frictionless.checked = false;
     this.hold.parentElement!.hidden = !network || !hasMovement(network);
     this.frictionless.parentElement!.hidden = !network?.conditions.length;
     this.action.onclick = network ? () => this.run(network) : null;
+  }
+
+  private actionLabel(): string {
+    return this.stiffness.value === "history" ? "Run cycles"
+      : this.stiffness.value === "rotation" ? "Compare rotations" : "Run stress only";
   }
 
   private clear(): void {
@@ -73,8 +117,12 @@ export class StructuralReview {
     this.jumps.replaceChildren();
     this.output.replaceChildren();
     this.active(false);
-    this.action.textContent = "Run stress only";
-    this.status.textContent = "Use prescribed temperatures and pressures. No hydraulic results or design approval.";
+    this.action.textContent = this.actionLabel();
+    this.status.textContent = this.stiffness.value === "history"
+      ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
+      : this.stiffness.value === "rotation"
+      ? "Mechanical frame loads only. Thermal strain, prescribed movements, gaps and bilinear stops are unsupported."
+      : "Use prescribed temperatures and pressures. No hydraulic results or design approval.";
   }
 
   private run(network: PipingNetwork): void {
@@ -88,19 +136,39 @@ export class StructuralReview {
     const finish = (message: string) => {
       this.worker?.terminate();
       this.worker = undefined;
-      this.action.textContent = "Run stress only";
+      this.action.textContent = this.actionLabel();
       this.status.textContent = message;
     };
     try {
       const worker = new Worker(new URL("./structural-review.worker.ts", import.meta.url), {type:"module"});
       this.worker = worker;
       this.action.textContent = "Cancel";
-      this.status.textContent = "Solving structural cases…";
+      this.status.textContent = this.stiffness.value === "history"
+        ? `Solving ${1+2*Number(this.steps.value)*Number(this.repeats.value)} states · ${this.condition.value} · Linear geometry…`
+        : "Solving structural cases…";
       worker.onerror = () => {
         if (this.worker === worker) finish("Structural worker failed. No results available.");
       };
-      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; error?: string}>) => {
+      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
         if (this.worker !== worker) return;
+        if (data.path || data.rotation) {
+          const scope = data.path ? "Load history · Linear geometry" : "3D corotational frame";
+          finish(scope + " · Diagnostic only · No sign-off" + (this.hold.checked ? " · Movements held at zero" : "") + (this.frictionless.checked ? " · μ=0" : ""));
+          this.active(true);
+          const layout = document.createElement("button");
+          layout.className = "btn btn-xs";
+          layout.type = "button";
+          layout.textContent = "Expand / split";
+          layout.title = "Switch between the full data table and the split view";
+          layout.onclick = () => {
+            const expanded = document.getElementById("workspace")?.dataset.layout === "table";
+            document.querySelector<HTMLButtonElement>(expanded ? 'button[data-layout="split"]' : 'button[data-layout="table"]')?.click();
+          };
+          this.jumps.append(layout);
+          if (data.path) showPath(this.output,data.path,this.row);
+          if (data.rotation) showRotation(this.output,data.rotation,this.row);
+          return;
+        }
         if (!data.summary) return finish(data.error || "No structural results available.");
         finish("Structural review only · Prescribed temperatures and pressures · No hydraulics or sign-off");
         this.active(true);
@@ -109,7 +177,13 @@ export class StructuralReview {
       const scenario = stressScenario(network, {
         holdMovements: this.hold.checked, frictionless: this.frictionless.checked,
       });
-      worker.postMessage({network: toWasmNetwork(scenario), bilinearBackbone: this.stiffness.value === "backbone"});
+      const conditionId = this.condition.value;
+      const steps = Number(this.steps.value), count = Number(this.repeats.value);
+      const mode = this.stiffness.value;
+      const request = mode === "history" ? {command:"reviewLoadPath",conditionId,stepsPerLeg:steps,cycles:count}
+        : mode === "rotation" ? {command:"reviewLargeRotation",conditionId,increments:steps,divisions:count}
+        : {command:"solveStress",bilinearBackbone:mode === "backbone"};
+      worker.postMessage({...request,network:toWasmNetwork(scenario)});
     } catch (error) {
       finish(String(error));
     }

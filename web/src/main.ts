@@ -3087,7 +3087,8 @@ class PipingWorkbenchApp {
       : state === "solved" && hasIssues ? "Open issues" : "";
     const geometryOnly = state === "failed" && this.bundle.importFormat === "cii";
     const canReview = geometryOnly && engine.mode === "wasm" && issues.some(i => i.source === "Hydraulics");
-    this.structuralReview.reset(canReview ? this.bundle.network : undefined);
+    const optionalReview = state === "solved" && engine.mode === "wasm";
+    this.structuralReview.reset(canReview || optionalReview ? this.bundle.network : undefined, optionalReview);
     byId("solve-status-text").textContent = geometryOnly ? "Geometry only · Issues" : label;
     if (geometryOnly) {
       chip.title = problem ?? "Open solve error";
