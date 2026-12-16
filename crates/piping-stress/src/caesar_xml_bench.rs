@@ -35,8 +35,8 @@
 //! eq. (1a) (`CAESAR_XML_SA_EQ1B` switches to eq. (1b)), and under B31.3-2022 the 90° bend k from
 //! 1.3/h and the bend SIF as its sustained index.
 //!
-//! A model whose B31J tee fittings push it past the solver's conditioning limit is solved
-//! again with plain tee junctions (noted); `CAESAR_XML_NO_TEE_FITTINGS` does that up front.
+//! Conditioning errors fail the run. For sensitivity only, `CAESAR_XML_NO_TEE_FITTINGS`
+//! requests plain junctions and `CAESAR_XML_BRANCHES` sets explicit branch types by node.
 //! `CAESAR_XML_INFER_REDUCERS` takes elements that match an ASME B16.9 Table 11 reducer as
 //! reducers (the XML export has no reducer records; off by default, as in the importer).
 
@@ -1111,21 +1111,28 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             .collect::<Vec<_>>()
             .join("; ")
     );
+    if let Ok(raw) = std::env::var("CAESAR_XML_BRANCHES") {
+        if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
+            return Err("Cannot override branches with fittings disabled".into());
+        }
+        let overrides: std::collections::BTreeMap<piping_ir::NodeId, piping_ir::BranchType> =
+            serde_json::from_str(&raw).map_err(|e| format!("CAESAR_XML_BRANCHES: {e}"))?;
+        for (id, kind) in overrides {
+            if net.edges.iter().filter(|e| e.from == id || e.to == id).count() != 3 {
+                return Err(format!("Expected a three-leg junction at node {id}"));
+            }
+            println!("  note: sensitivity override at node {id}: {kind:?}");
+            net.stress_data.branches.insert(id, kind);
+        }
+    }
     if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
         opts.enable_tee_fittings = false;
         println!("  note: B31J tee fittings off (CAESAR_XML_NO_TEE_FITTINGS)");
     }
     let start = std::time::Instant::now();
-    let result = match solve_stress(&net, &opts) {
-        Err(e) if opts.enable_tee_fittings && e.contains("condition number") => {
-            // The rigid connectors of the B31J tee fittings can push a model past the
-            // solver's conditioning limit; solve again with plain tee junctions.
-            println!("  note: retried without B31J tee fittings after: {e}");
-            opts.enable_tee_fittings = false;
-            solve_stress(&net, &opts)?
-        }
-        r => r?,
-    };
+    // Never change the model after a conditioning failure. Plain junctions
+    // remain available as an explicitly requested sensitivity study above.
+    let result = solve_stress(&net, &opts)?;
     println!(
         "  solve: converged={} max_ratio={:.3} time={:.2}s",
         result.converged,

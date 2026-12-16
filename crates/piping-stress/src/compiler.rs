@@ -32,8 +32,13 @@ const BEND_CHORDS: usize = 8;
 /// Stiffness multiplier applied to rigidized valve and pump frame sections (`a, iy, iz, j`).
 pub const RIGID_STIFFNESS_FACTOR: f64 = 100.0;
 
-/// Zero-length connector translational rigidity (kN/m) for B31J branch rotational springs.
-const FITTING_RIGID_TRANS_STIFFNESS: f64 = 1.0e12;
+/// Penalty for snubbers and rigid DOFs on structural node links.
+const RIGID_LINK_STIFFNESS: f64 = 1.0e12;
+
+/// B31J tee translations only. Several coincident legs compound the penalty at the
+/// junction. 2.5e11 kN/m limits slip to 4 nm per 1000 kN while avoiding excessive
+/// stiffness contrast with long flexible runs. Rotations use the fitting properties.
+const TEE_TRANSLATION_KN_M: f64 = 2.5e11;
 
 /// Closed-end internal pressure (Bourdon) axial strain of a pipe, from the elastic (Lamé)
 /// solution of a closed thick-walled cylinder: the axial stress `σ_z = P·d²/(D² − d²)` (end
@@ -2173,7 +2178,7 @@ fn compile_snubbers(
             if !(len.is_finite() && len > 0.0) {
                 return Err(format!("Snubber at node {pipe}: give a nonzero, finite direction"));
             }
-            let k_kn_m = s.stiffness_kn_m.unwrap_or(FITTING_RIGID_TRANS_STIFFNESS);
+            let k_kn_m = s.stiffness_kn_m.unwrap_or(RIGID_LINK_STIFFNESS);
             if !(k_kn_m.is_finite() && k_kn_m > 0.0) {
                 return Err(format!("Snubber at node {pipe}: stiffness {k_kn_m} kN/m must be positive and finite"));
             }
@@ -2415,7 +2420,7 @@ const NODE_LINK_MAX_OFFSET_M: f64 = 1e-3;
 fn link_connector(id: usize, link: &piping_ir::NodeLink) -> ConnectorElement {
     let k = |dof: usize| {
         if link.dofs[dof] {
-            FITTING_RIGID_TRANS_STIFFNESS
+            RIGID_LINK_STIFFNESS
         } else {
             0.0
         }
@@ -2442,9 +2447,9 @@ fn fitting_connector(f: &FittingSpec, node_i: usize, node_j: usize) -> Connector
         id: 0,
         node_i,
         node_j,
-        k_axial: FITTING_RIGID_TRANS_STIFFNESS,
-        k_shear: FITTING_RIGID_TRANS_STIFFNESS,
-        k_shear_z: FITTING_RIGID_TRANS_STIFFNESS,
+        k_axial: TEE_TRANSLATION_KN_M,
+        k_shear: TEE_TRANSLATION_KN_M,
+        k_shear_z: TEE_TRANSLATION_KN_M,
         k_moment: kx,
         k_bend_y: kz,
         k_bend_z: ky,
@@ -2965,7 +2970,7 @@ mod tests {
 
     #[test]
     fn branch_connector_stiffness_acts_about_the_global_axis_it_names() {
-        // Node 1 is fixed; the branch connector joins it to a coincident node 2 loaded by a unit
+        // Node 1 is fixed; the branch connector joins it to a coincident node 2 loaded by 1000 kN and a unit
         // moment about each global axis in turn. Node 2 must rotate 1/K about that axis only.
         let stiffness = [1.0e4, 2.0e4, 5.0e4];
         let fitting = FittingSpec {
@@ -3029,9 +3034,9 @@ mod tests {
             m[axis] = 1.0;
             let loads = vec![SolverLoad3D::Nodal(SolverNodalLoad3D {
                 node_id: 2,
-                fx: 0.0,
-                fy: 0.0,
-                fz: 0.0,
+                fx: 1000.0 * m[0],
+                fy: 1000.0 * m[1],
+                fz: 1000.0 * m[2],
                 mx: m[0],
                 my: m[1],
                 mz: m[2],
@@ -3041,6 +3046,8 @@ mod tests {
             input.connectors.insert("1".into(), ConnectorElement { id: 1, ..fitting_connector(&fitting, 1, 2) });
             let res = solve_3d(&input).unwrap();
             let d = res.displacements.iter().find(|d| d.node_id == 2).unwrap();
+            let slip = [d.ux, d.uy, d.uz];
+            assert!((slip[axis] - 4e-9).abs() < 1e-15, "axis {axis}: {slip:?}");
             let rot = [d.rx, d.ry, d.rz];
             assert!(
                 (rot[axis] * stiffness[axis] - 1.0).abs() < 1e-6,
