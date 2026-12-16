@@ -156,6 +156,13 @@ const SUITES: &[Suite] = &[
         referent: "Symmetry of the load: a 1 g lateral acceleration on a straight run between anchors is its weight turned by 90°, so the midspan sways by exactly its sag under weight.",
     },
     Suite {
+        id: "modal_span_mesh",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Natural frequencies of a span drawn as one pipe",
+        referent: "Bending frequencies of a uniform Euler–Bernoulli beam, f = (βL)²/(2πL²)·√(EI/m), cantilever and fixed–fixed, for the same 12 m pipe drawn as one and as three pipes.",
+    },
+    Suite {
         id: "snubbers",
         package: "piping-stress",
         class: Class::Analytical,

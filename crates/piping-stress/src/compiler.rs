@@ -228,6 +228,8 @@ pub(crate) struct CompiledModel {
     /// `ope_input`, added by [`CompiledModel::with_snubbers`] to the occasional and dynamic
     /// solves. Their fixed nodes are in `ground_to_pipe`.
     pub snubbers: Vec<CompiledSnubber>,
+    /// [`StressOptions::span_mesh_hz`] the straight pipes were divided for.
+    pub span_mesh_hz: Option<f64>,
 }
 
 /// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
@@ -1898,7 +1900,7 @@ pub(crate) fn compile_network(
             opts.corrosion_allowance_m
         ));
     }
-    let edges = resolved_edges
+    let edges: Vec<CompiledEdgeMeta> = resolved_edges
         .iter()
         .enumerate()
         .map(|(idx, re)| {
@@ -1956,6 +1958,17 @@ pub(crate) fn compile_network(
         }
     }
 
+    if let Some(hz) = opts.span_mesh_hz {
+        divide_spans(
+            hz,
+            [&mut sus_input, &mut ope_input],
+            &mut dead_loads,
+            &mut compiled_elements,
+            &edges,
+            &mut branch_rigid_lengths,
+        );
+    }
+
     let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
 
     Ok(CompiledModel {
@@ -1978,7 +1991,141 @@ pub(crate) fn compile_network(
         bend_points,
         branch_rigid_lengths,
         snubbers,
+        span_mesh_hz: opts.span_mesh_hz,
     })
+}
+
+/// Largest phase βL of a bending wave over one element: half of a half wave. The consistent
+/// mass matrix then overestimates the frequency by (βL)⁴/1440 = 0.4 %.
+const MAX_ELEMENT_PHASE_RAD: f64 = std::f64::consts::FRAC_PI_2;
+/// Most elements a straight pipe is divided into.
+const MAX_SPAN_DIVISIONS: f64 = 64.0;
+
+/// Divides the straight pipes into elements short enough for bending waves of `hz`
+/// (β⁴ = m·ω²/EI). Each part repeats the uniform loads and the section of the whole, and only
+/// the end parts keep its SIFs. Bends already have their chords.
+fn divide_spans(
+    hz: f64,
+    mut inputs: [&mut SolverInput3D; 2],
+    dead_loads: &mut Vec<SolverLoad3D>,
+    elements: &mut Vec<CompiledElementMeta>,
+    edges: &[CompiledEdgeMeta],
+    rigid_lengths: &mut [BranchRigidLength],
+) {
+    let mut next_node = inputs.iter().flat_map(|i| i.nodes.values().map(|n| n.id)).max().unwrap_or(0) + 1;
+    let mut next_member = inputs
+        .iter()
+        .flat_map(|i| i.elements.values().map(|e| e.id).chain(i.connectors.values().map(|c| c.id)))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    let mass_t_m: HashMap<EdgeId, f64> = edges.iter().map(|e| (e.edge_id, e.weight_kn_m / GRAVITY)).collect();
+    let omega = 2.0 * std::f64::consts::PI * hz;
+
+    for idx in 0..elements.len() {
+        let meta = elements[idx].clone();
+        let id = meta.solver_element_id;
+        if meta.is_bend || rigid_lengths.iter().any(|r| r.rigid_id == id) {
+            continue;
+        }
+        let key = id.to_string();
+        let input = &*inputs[0];
+        let Some(whole) = input.elements.get(&key) else { continue };
+        let ends = [whole.node_i, whole.node_j].map(|n| input.nodes.get(&n.to_string()));
+        let (Some(a), Some(b)) = (ends[0], ends[1]) else { continue };
+        let (Some(material), Some(section)) = (
+            input.materials.get(&whole.material_id.to_string()),
+            input.sections.get(&whole.section_id.to_string()),
+        ) else {
+            continue;
+        };
+        let (a, b) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
+        let length = norm3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
+        let ei = material.e * 1000.0 * section.iy.min(section.iz);
+        let beta = (mass_t_m.get(&meta.edge_id).copied().unwrap_or(0.0) * omega * omega / ei).powf(0.25);
+        let parts = (beta * length / MAX_ELEMENT_PHASE_RAD).ceil().min(MAX_SPAN_DIVISIONS);
+        if !(parts > 1.0) {
+            continue;
+        }
+        let parts = parts as usize;
+
+        // Node and element ids of the parts; the first part keeps the id of the whole.
+        let nodes: Vec<usize> = (next_node..next_node + parts - 1).collect();
+        let ids: Vec<usize> = std::iter::once(id).chain(next_member..next_member + parts - 1).collect();
+        next_node += parts - 1;
+        next_member += parts - 1;
+        for input in &mut inputs {
+            let Some(whole) = input.elements.remove(&key) else { continue };
+            for (k, &n) in nodes.iter().enumerate() {
+                let t = (k + 1) as f64 / parts as f64;
+                let at: [f64; 3] = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t);
+                input.nodes.insert(n.to_string(), SolverNode3D { id: n, x: at[0], y: at[1], z: at[2] });
+            }
+            for (k, &part) in ids.iter().enumerate() {
+                let (first, last) = (k == 0, k + 1 == parts);
+                input.elements.insert(
+                    part.to_string(),
+                    SolverElement3D {
+                        id: part,
+                        node_i: if first { whole.node_i } else { nodes[k - 1] },
+                        node_j: if last { whole.node_j } else { nodes[k] },
+                        release_my_start: first && whole.release_my_start,
+                        release_mz_start: first && whole.release_mz_start,
+                        release_t_start: first && whole.release_t_start,
+                        release_my_end: last && whole.release_my_end,
+                        release_mz_end: last && whole.release_mz_end,
+                        release_t_end: last && whole.release_t_end,
+                        ..whole.clone()
+                    },
+                );
+            }
+            repeat_loads(&mut input.loads, &ids);
+        }
+        repeat_loads(dead_loads, &ids);
+
+        for (k, &part) in ids.iter().enumerate() {
+            let (first, last) = (k == 0, k + 1 == parts);
+            let mut m = CompiledElementMeta { solver_element_id: part, ..meta.clone() };
+            if !first {
+                (m.i_in_start, m.i_out_start, m.i_t_start, m.in_plane_start) = (1.0, 1.0, 1.0, None);
+            }
+            if !last {
+                (m.i_in_end, m.i_out_end, m.i_t_end, m.in_plane_end) = (1.0, 1.0, 1.0, None);
+            }
+            m.i_in = m.i_in_start.max(m.i_in_end);
+            m.i_out = m.i_out_start.max(m.i_out_end);
+            if first {
+                elements[idx] = m;
+            } else {
+                elements.push(m);
+            }
+        }
+        for r in rigid_lengths.iter_mut().filter(|r| r.branch_id == id && !r.at_start) {
+            r.branch_id = ids[parts - 1];
+        }
+    }
+}
+
+/// Repeats the uniform loads of element `ids[0]` on the other elements it was divided into.
+fn repeat_loads(loads: &mut Vec<SolverLoad3D>, ids: &[usize]) {
+    let whole: Vec<SolverLoad3D> = loads
+        .iter()
+        .filter(|l| match l {
+            SolverLoad3D::Distributed(q) => q.element_id == ids[0],
+            SolverLoad3D::Thermal(t) => t.element_id == ids[0],
+            _ => false,
+        })
+        .cloned()
+        .collect();
+    for &element_id in &ids[1..] {
+        loads.extend(whole.iter().map(|l| match l {
+            SolverLoad3D::Distributed(q) => {
+                SolverLoad3D::Distributed(SolverDistributedLoad3D { element_id, ..q.clone() })
+            }
+            SolverLoad3D::Thermal(t) => SolverLoad3D::Thermal(SolverThermalLoad3D { element_id, ..t.clone() }),
+            other => other.clone(),
+        }));
+    }
 }
 
 /// Validates the model's snubbers and numbers their fixed nodes and connectors after every

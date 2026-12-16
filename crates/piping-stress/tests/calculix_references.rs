@@ -182,18 +182,11 @@ fn line_on_one_way_rests() {
     assert!(moved.ope.translation_m[2] > 1e-3, "{moved:?}");
 }
 
-/// The modal analysis takes the spans as drawn, so the line is given a node every metre.
+/// Drawn with one pipe per span, up to 5 m long: the modal analysis divides them.
 #[test]
 fn natural_frequencies() {
-    let mut points = vec![POINTS[0]];
-    for pair in POINTS.windows(2) {
-        let metres = (0..3).map(|k| (pair[1][k] - pair[0][k]).abs()).sum::<f64>().round();
-        for i in 1..=metres as usize {
-            points.push(std::array::from_fn(|k| pair[0][k] + (pair[1][k] - pair[0][k]) * i as f64 / metres));
-        }
-    }
     let expected = &reference()["frame"]["modes"]["frequencyHz"];
-    let res = solve_modal_piping(&network(&points, 100, "40"), &ModalOptions::default()).expect("modes");
+    let res = solve_modal_piping(&network(&POINTS, 100, "40"), &ModalOptions::default()).expect("modes");
     for (i, f) in expected.as_array().unwrap().iter().enumerate() {
         check(
             &format!("frequency of mode {} [Hz]", i + 1),

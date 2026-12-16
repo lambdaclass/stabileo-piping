@@ -106,6 +106,11 @@ pub struct StressOptions {
     pub edge_temperatures_c_by_condition: BTreeMap<String, BTreeMap<EdgeId, f64>>,
     /// Automatically evaluate API 610 Table 5 / Annex F nozzle checks on every `EdgeKind::Pump` edge.
     pub auto_check_api610: bool,
+    /// Divide the straight pipes so that their vibration is resolved up to this frequency (Hz).
+    /// The dynamic analyses set it from the modes they compute; it is not a user input.
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub span_mesh_hz: Option<f64>,
     /// Also check the pipe against a pipeline code (ASME B31.4 or B31.8).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub pipeline_code: Option<pipeline_codes::PipelineCheckOptions>,
@@ -215,6 +220,7 @@ impl Default for StressOptions {
             edge_pressures_pa_by_condition: BTreeMap::new(),
             edge_temperatures_c_by_condition: BTreeMap::new(),
             auto_check_api610: true,
+            span_mesh_hz: None,
             pipeline_code: None,
             allowable_range_equation: AllowableRangeEquation::Eq1b,
             bend_sustained_index_is_sif: false,

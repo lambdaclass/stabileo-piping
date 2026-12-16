@@ -601,6 +601,12 @@ fn run_raw_modal(
     Ok((compiled, densities, modal_res, warnings))
 }
 
+/// Frequency the pipes are first divided for in a modal analysis, and the largest one.
+const FIRST_SPAN_MESH_HZ: f64 = 10.0;
+const MAX_SPAN_MESH_HZ: f64 = 1.0e4;
+/// Largest rise of that frequency between two solves: it halves the elements.
+const SPAN_MESH_STEP: f64 = 4.0;
+
 /// Compiles `net` at `cond` with linear supports and the given stress options and solves
 /// its modes; also returns the modal solver input the modes belong to.
 #[allow(clippy::type_complexity)]
@@ -611,16 +617,30 @@ fn run_modal_on(
     opts: &ModalOptions,
 ) -> Result<(CompiledModel, SolverInput3D, HashMap<String, f64>, ModalResult3D, Vec<String>), String> {
     validate_modal_options(opts)?;
-    let linear_opts = StressOptions {
-        use_nonlinear_contact: false,
-        certify_linear: false,
-        ..stress_opts.clone()
+    // The pipes are divided for the highest mode solved. A coarse mesh overestimates it, so the
+    // target rises by steps until it covers the modes found.
+    let mut hz = FIRST_SPAN_MESH_HZ;
+    let (compiled, solver_input, densities, modal_res) = loop {
+        let linear_opts = StressOptions {
+            use_nonlinear_contact: false,
+            certify_linear: false,
+            span_mesh_hz: Some(hz),
+            ..stress_opts.clone()
+        };
+        let compiled = compile_network(net, cond, &linear_opts)?;
+        let (solver_input, densities) = build_modal_solver_input(net, &compiled, opts)?;
+        let solved = solve_modal_3d(&solver_input, &densities, opts.num_modes);
+        let highest = match &solved {
+            Ok(r) => r.modes.iter().map(|m| m.frequency).fold(0.0, f64::max),
+            // A short pipe between two supports has no free node until it is divided.
+            Err(_) => f64::INFINITY,
+        };
+        if highest <= hz || hz >= MAX_SPAN_MESH_HZ {
+            break (compiled, solver_input, densities, solved?);
+        }
+        hz = highest.min(hz * SPAN_MESH_STEP);
     };
-    let compiled = compile_network(net, cond, &linear_opts)?;
     let mut warnings = compiled.warnings.clone();
-
-    let (solver_input, densities) = build_modal_solver_input(net, &compiled, opts)?;
-    let modal_res = solve_modal_3d(&solver_input, &densities, opts.num_modes)?;
 
     if let Some(ref diag) = modal_res.finite_spectrum_diagnostic {
         warnings.push(diag.clone());
