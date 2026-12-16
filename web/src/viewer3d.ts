@@ -330,6 +330,7 @@ class CircularArcCurve3D extends THREE.Curve<THREE.Vector3> {
     this.sweepAngle = endAngle - startAngle;
   }
 
+  public chordError(segments:number) { return this.radius*(1-Math.cos(this.sweepAngle/(2*segments))); }
   public developed() { return Math.abs(this.radius * this.sweepAngle); }
 
   public override getPoint(t: number, optionalTarget = new THREE.Vector3()): THREE.Vector3 {
@@ -1503,7 +1504,8 @@ export class PipingViewer3D {
   private shownVolumes?:Envelope[];
   private envelopeMaterials=new Map<Envelope,[THREE.MeshBasicMaterial,THREE.LineBasicMaterial]>();
   private activeVolume?:Envelope;
-  public showEnvelopes(volumes:Envelope[]=[],selected?:Envelope) {
+  private secondVolume?:Envelope;
+  public showEnvelopes(volumes:Envelope[]=[],selected?:Envelope,second?:Envelope) {
     if(this.shownVolumes!==volumes) {
       if(this.envelopeLayer) {
         this.envelopeLayer.removeFromParent();
@@ -1511,7 +1513,7 @@ export class PipingViewer3D {
         this.envelopeLayer=undefined;
       }
       this.envelopeMaterials.clear();
-      this.activeVolume=undefined;
+      this.activeVolume=this.secondVolume=undefined;
       this.shownVolumes=volumes;
       if(!volumes.length) return;
       const group=this.envelopeLayer=new THREE.Group();
@@ -1527,20 +1529,21 @@ export class PipingViewer3D {
       }
       this.scene.add(group);
     }
-    for(const v of [this.activeVolume,selected]) {
+    for(const v of [this.activeVolume,this.secondVolume,selected,second]) {
       const materials=v && this.envelopeMaterials.get(v);
       if(!materials) continue;
-      const active=v===selected;
-      for(const mat of materials) mat.color.setHex(active ? 0xffb642 : 0x37e5ee);
+      const active=v===selected || v===second;
+      for(const mat of materials) mat.color.setHex(v===selected ? 0xffb642 : v===second ? 0xff7996 : 0x37e5ee);
       materials[0].opacity=active ? .25 : .12;
       materials[1].opacity=active ? 1 : .7;
     }
     this.activeVolume=selected;
+    this.secondVolume=second;
   }
 
   private dimension?: THREE.Group;
 
-  public markDistance(hit?:Approach) {
+  public markDistance(hit?:Approach,paths:(RunPath|undefined)[]=[]) {
     if(this.dimension) {
       this.dimension.removeFromParent();
       disposeObjectTree(this.dimension);
@@ -1548,6 +1551,13 @@ export class PipingViewer3D {
     }
     if (!hit) return;
     const group=this.dimension=new THREE.Group();
+    for(const [i,path] of paths.entries()) {
+      if(!path) continue;
+      const axis=new THREE.Line(new THREE.BufferGeometry().setFromPoints(path.points),
+        new THREE.LineBasicMaterial({color:i===0?0xffb642:0xff7996,depthTest:false,transparent:true}));
+      axis.renderOrder=99;
+      group.add(axis);
+    }
     const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([hit.a,hit.b]),
       new THREE.LineBasicMaterial({color:0xffce4d,depthTest:false,transparent:true}));
     line.renderOrder=100;
@@ -1578,24 +1588,30 @@ export class PipingViewer3D {
     return paths;
   }
 
-  public runPath(id:number): RunPath | undefined {
+  public runPath(id:number): (RunPath & {arcError:number}) | undefined {
     const g=this.edgeGeoms.get(id);
     if (!g || g.edge.kind.kind!=="pipe" || this.catalog?.reducers.some(v=>v.edge===id)) return;
     const size={radius:g.od/2,insulation:g.insulation};
-    if (g.arc) return {...size,points:g.arc.getPoints(96),length:g.arc.developed()};
-    const scale=Math.min(1,g.len*0.96/(g.startTrim+g.endTrim || Infinity));
-    const points=[g.a.clone().addScaledVector(g.dir,g.startTrim*scale),g.b.clone().addScaledVector(g.dir,-g.endTrim*scale)];
-    let length=points[0].distanceTo(points[1]);
+    let arcError=0;
+    if (g.arc) return {...size,arcError:g.arc.chordError(96),points:g.arc.getPoints(96),length:g.arc.developed()};
+    // Tee and reducer cutbacks make room for drawn fittings. Keep the nominal
+    // pipe envelope up to the joint for measurements. Only bends replace a
+    // straight portion of the centreline with a different path.
+    const start=g.a.clone(), end=g.b.clone();
+    const points=[start,end];
+    let bendLength=0;
     for(const [node,first] of [[g.edge.from,true],[g.edge.to,false]] as const) {
       const bend=this.pendingElbows.get(node);
       if (!bend || (bend.edgeIn.id!==id && bend.edgeOut.id!==id)) continue;
       const endpoint=bend.edgeIn.id===id ? 0 : 1;
+      (first ? start : end).copy(endpoint===0 ? bend.tangentIn : bend.tangentOut);
       const part=bend.miter ? (endpoint===0 ? bend.miter.slice(1,(bend.miter.length+1)/2) : bend.miter.slice((bend.miter.length-1)/2,-1).reverse()) : Array.from({length:48},(_,i)=>bend.curve.getPoint(endpoint+(0.5-endpoint)*(i+1)/48));
       if (first) points.unshift(...part.reverse());
       else points.push(...part);
-      length+=(bend.miter ? pathLength(bend.miter) : bend.curve.developed())/2;
+      if(!bend.miter) arcError=Math.max(arcError,bend.curve.chordError(96));
+      bendLength+=(bend.miter ? pathLength(bend.miter) : bend.curve.developed())/2;
     }
-    return {...size,points,length};
+    return {...size,arcError,points,length:start.distanceTo(end)+bendLength};
   }
 
   public setStructure(layer?: StructuralLayer): void {
