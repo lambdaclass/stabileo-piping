@@ -1,4 +1,6 @@
-# Catálogo visual de Workbench 3.0
+# Catálogo visual de Workbench e Industrial Viewer
+
+En **Catalog**, al pie del explorador, se pueden editar asignaciones sin preparar un archivo. **Apply** actualiza el objeto elegido y conserva las demás filas. Especificación, fuente y revisión identifican el catálogo completo. Las medidas del editor se introducen en mm y las del archivo, en m. **Remove** en el editor elimina la asignación seleccionada. **Export** descarga las asignaciones aplicadas, incluidas las consultas de longitud integradas. Para conservar el catálogo hay que exportarlo antes de cambiar de proyecto o recargar.
 
 En **Views → Visual catalog → Template** se descarga una plantilla con los identificadores y DN de la red abierta. Completar solo las filas aplicables y borrar las demás. Usar **Load JSON** para incorporar el archivo y **Remove** para volver al dibujo habitual. El catálogo vive en la sesión. Conservar el JSON junto al archivo de proyecto para reabrirlo.
 

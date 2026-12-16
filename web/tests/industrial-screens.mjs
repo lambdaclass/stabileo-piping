@@ -70,3 +70,23 @@ test('catalog editor and line hierarchy',async t=>{
   await p.click('#line-isolate');
   await shot('lines');
 });
+
+test('loads and focus at notebook size',async t=>{
+  const p=await open(t);
+  await mkdir(dir,{recursive:true});
+  await p.setViewportSize({width:1356,height:691});
+  const shot=async name=>{
+    await p.waitForTimeout(650);
+    console.log(name, await p.locator('#viewport-stage').boundingBox());
+    await p.screenshot({path:dir+'/'+(process.env.SCREEN_PREFIX||'')+name+'.png'});
+  };
+  await shot('overview');
+  await p.click('#toggle-focus');
+  await shot('focus');
+  await p.click('#toggle-focus');
+  await p.selectOption('#quick-select','edge:4');
+  await p.click('#btn-zoom-selection');
+  await p.click('[data-inspect=loads]');
+  await p.selectOption('#case-select','ope:OPE1');
+  await shot('loads');
+});

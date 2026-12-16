@@ -1,8 +1,8 @@
-# Seguimiento de Workbench 3.0
+# Seguimiento de Workbench 3.0 e Industrial Viewer 4.0
 
 [Plan y referencias](WORKBENCH_3.md) · [Catálogo visual](VISUAL_CATALOG.md) · [Pruebas del visor](../web/tests/) · [Limitaciones conocidas](KNOWN_ISSUES.md)
 
-Actualizado el 16 de diciembre de 2026. La rama de trabajo es `feat/workbench-3-focus`. Las entregas en rama están disponibles localmente. Los alcances y límites de cada grupo se detallan en la bitácora.
+Actualizado el 16 de diciembre de 2026. La rama de trabajo es `feat/industrial-viewer-4`, basada en `feat/workbench-3-focus`. Las entregas en rama están disponibles localmente. Los alcances y límites de cada grupo se detallan en la bitácora.
 
 ## Cómo mantener el registro
 
@@ -16,7 +16,22 @@ Cada fila representa una entrega comprobable. Conservar su ID en los commits y a
 | Integrado | Workbench 2.0, 3D / Split / Table, cinta plegable, selección y revisión de bombas y soportes | [PR 20](https://github.com/jotabulacios/stabileo-piping-dev/pull/20) |
 | Integrado | Perfiles Stabileo de referencia, encuadre por red o conjunto, válvulas, bridas y motores esquemáticos | [PR 20](https://github.com/jotabulacios/stabileo-piping-dev/pull/20) y [pruebas de estructura](../web/tests/structure.test.mjs) |
 
-## Entregas de la nueva etapa
+## Industrial Viewer 4.0
+
+[Recorrido, pruebas y límites](INDUSTRIAL_VIEWER_4.md) · [Capturas reproducibles](../web/tests/industrial-screens.mjs)
+
+| ID | Estado | Entrega | Verificación |
+|---|---|---|---|
+| IV4-01 | En rama · `8544f2e` | Área de dibujo e inspector de cargas | 1108 × 480 al abrir y 1356 × 571 en Focus sobre una ventana de 1356 × 691. Los valores del inspector cambian con el caso y las unidades. |
+| IV4-02 | En rama · `8544f2e` | Vista del accionamiento y conexiones | Se conservan el origen analítico y los dos centros de cara. Las tangentes coinciden con los ejes de boquilla. |
+| IV4-03 | En rama · `f81ad88` | Barrido de separaciones entre tubos y perfiles | Revisión de 14 recorridos y 17 perfiles en el ejemplo, con y sin aislación. Alcance limitado al diámetro barrido de los tramos. |
+| IV4-04 | En rama · `40209fd` | Cotas locales recuperables | Recarga, recálculo, borrado y rechazo sin la referencia estructural correspondiente. |
+| IV4-05 | En rama · `e9ed6a4` | Editor de catálogo y árbol de sistemas | Edición de válvula, instrumento y línea, rechazo de una longitud excesiva, exportación de consulta nativa y conservación de la red. |
+| IV4-06 | En rama · `8694e9f` | Desplazamientos nodales de rack por caso | Comparación con ingreso manual y rechazo de filas repetidas o archivos de otra revisión, condición, unidad o ubicación. |
+| IV4-07 | Pendiente | Interferencias con componentes completos | Validar los sólidos de equipos, accesorios y herrajes con datos dimensionales trazables. |
+| IV4-08 | Pendiente | Interacción estructural multiaxial | Contrastar con un modelo de referencia independiente antes de incorporar flexibilidad al cálculo. |
+
+## Entregas de Workbench 3.0
 
 | ID | Estado | Entrega | Criterio para cerrar |
 |---|---|---|---|
@@ -107,3 +122,9 @@ node --test --test-concurrency=2 tests/*.test.mjs
 ```
 
 El build de WASM y el de Vite terminaron correctamente. Pasaron las 57 pruebas web de la ejecución completa y, por separado, la prueba adicional de la red girada de `380af3b`. Se revisaron capturas a 1356 × 691 del conjunto en Focus, de la descarga con momentos y del corte sobre la bomba. Vite advierte por el tamaño del paquete principal. `cargo fmt --all -- --check` informa diferencias en el workspace, incluidas fuentes ajenas a esta entrega. Se evitó reformatear el repositorio entero.
+
+### 16 de diciembre · Verificación de Industrial Viewer 4.0
+
+El build web terminó con la advertencia de Vite por tamaño del paquete principal. Pasaron las 64 pruebas web, sin omisiones. Se verificaron además las capturas en Chromium a 1356 × 691. La rama no modifica el motor de cálculo. Siguen vigentes las limitaciones de validación numérica documentadas en Workbench 3.0.
+
+[Área de trabajo, bombas y mediciones](../web/tests/industrial.test.mjs) · [Catálogo y sistemas](../web/tests/catalog.test.mjs) · [Comparación estructural](../web/tests/spatial.test.mjs)
