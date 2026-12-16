@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `997200d5bac3772a1c1fd07f48c57af72f12d02f` |
+| Source revision | `bf1377e1094b7c5a13daf89a1a76b6d2d96791d6` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -371,7 +371,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| tee branch S_E per B31.3 eqs. (17) and (18) | 92.0361 | 92.0361 | 1.70530e-13 | 1.9e-15 | rel 1e-8 | yes |
+| tee branch S_E per B31.3 eqs. (17) and (18) | 92.0361 | 92.0361 | 1.56319e-13 | 1.7e-15 | rel 1e-8 | yes |
 
 </details>
 
@@ -1617,12 +1617,12 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.1 node 10 anchor FX range, kN | 0 | 1.12779e-6 | 1.12779e-6 | — | abs 0.5 | yes |
-| S303.7.1 node 10 anchor MY range, kN m | 180.000 | 177.712 | -2.28779 | 1.271% | abs 10.8 | yes |
+| S303.7.1 node 10 anchor FX range, kN | 0 | 4.78287e-7 | 4.78287e-7 | — | abs 0.5 | yes |
+| S303.7.1 node 10 anchor MY range, kN m | 180.000 | 177.712 | -2.28780 | 1.271% | abs 10.8 | yes |
 | S303.7.1 node 310 anchor FX range, kN | 0 | 0 | 0 | — | abs 0.5 | yes |
-| S303.7.1 SE at node 20 tee (edge 10-20), MPa | 224.000 | 220.299 | -3.70140 | 1.652% | rel 6% | yes |
-| S303.7.1 SE at node 30 tee (edge 20-30), MPa | 110.000 | 109.725 | -0.274795 | 0.250% | rel 6% | yes |
-| S303.7.1 SE at node 40 tee (edge 20-40), MPa | 110.000 | 109.725 | -0.274793 | 0.250% | rel 6% | yes |
+| S303.7.1 SE at node 20 tee (edge 10-20), MPa | 224.000 | 220.299 | -3.70141 | 1.652% | rel 6% | yes |
+| S303.7.1 SE at node 30 tee (edge 20-30), MPa | 110.000 | 109.725 | -0.274799 | 0.250% | rel 6% | yes |
+| S303.7.1 SE at node 40 tee (edge 20-40), MPa | 110.000 | 109.725 | -0.274800 | 0.250% | rel 6% | yes |
 
 </details>
 
@@ -1635,8 +1635,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 | S303.7.2 SE of edge 12 in Case 1 vs edge 18 in Case 2, MPa | 37.0573 | 37.0573 | 0 | 0 | rel 0.1% | yes |
 | S303.7.2 SE of edge 15 in Case 1 vs edge 21 in Case 2, MPa | 37.1151 | 37.1151 | 0 | 0 | rel 0.1% | yes |
 | S303.7.2 SE of edge 16 in Case 1 vs edge 22 in Case 2, MPa | 122.814 | 122.814 | 0 | 0 | rel 0.1% | yes |
-| S303.7.3 reversal SE range of edge 1, MPa | 448.000 | 440.597 | -7.40280 | 1.652% | rel 6% | yes |
-| S303.7.3 reversal SE range of edge 2, MPa | 220.000 | 219.450 | -0.549589 | 0.250% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 1, MPa | 448.000 | 440.597 | -7.40282 | 1.652% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 2, MPa | 220.000 | 219.450 | -0.549598 | 0.250% | rel 6% | yes |
 | S303.7.3 reversal SE range of edge 16, MPa | 220.000 | 245.628 | 25.6275 | 11.649% | rel 15% | yes |
 
 </details>
@@ -1645,8 +1645,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.1 node 310 anchor MY range, kN m | 180.000 | 177.220 | -2.78022 | 1.545% | abs 10.8 | yes |
-| S303.7.1 SE at node 320 tee (edge 310-320), MPa | 224.000 | 219.775 | -4.22498 | 1.886% | rel 6% | yes |
+| S303.7.1 node 310 anchor MY range, kN m | 180.000 | 177.220 | -2.78023 | 1.545% | abs 10.8 | yes |
+| S303.7.1 SE at node 320 tee (edge 310-320), MPa | 224.000 | 219.775 | -4.22499 | 1.886% | rel 6% | yes |
 
 </details>
 
@@ -1654,12 +1654,12 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| S303.7.1 SE at node 330 tee (edge 320-330), MPa | 110.000 | 109.464 | -0.535573 | 0.487% | rel 6% | yes |
-| S303.7.1 SE at node 340 tee (edge 320-340), MPa | 110.000 | 109.464 | -0.535575 | 0.487% | rel 6% | yes |
+| S303.7.1 SE at node 330 tee (edge 320-330), MPa | 110.000 | 109.464 | -0.535579 | 0.487% | rel 6% | yes |
+| S303.7.1 SE at node 340 tee (edge 320-340), MPa | 110.000 | 109.464 | -0.535579 | 0.487% | rel 6% | yes |
 | S303.7.1 SE in the branch at nodes 110-120, MPa | 35.2000 | 37.0573 | 1.85726 | 5.276% | rel 6% | yes |
 | S303.7.1 SE in the branch at nodes 130-140, MPa | 35.2000 | 37.1151 | 1.91509 | 5.441% | rel 6% | yes |
-| S303.7.3 reversal SE range of edge 12, MPa | 70.4000 | 74.1145 | 3.71453 | 5.276% | rel 6% | yes |
-| S303.7.3 reversal SE range of edge 15, MPa | 70.4000 | 74.2302 | 3.83019 | 5.441% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 12, MPa | 70.4000 | 74.1145 | 3.71452 | 5.276% | rel 6% | yes |
+| S303.7.3 reversal SE range of edge 15, MPa | 70.4000 | 74.2302 | 3.83018 | 5.441% | rel 6% | yes |
 
 </details>
 
@@ -3034,12 +3034,12 @@ Modelling limits found while building the benchmark: a node cannot sit on an elb
 - The importer synthesizes operating cases from same-index T/P/D/F fields. Source analysis combinations, blank versus explicit zero loads and temperatures, the temperature-versus-strain cutoff, DISPLMNT unit conventions, and the P1 fallback need confirmation for other exporters. Only operating cases receive imported nodal forces and moments. Imported pressure and temperature do not change source-code provenance. The solver reports B31.3-2022 checks and B31J-2017 fitting factors.
 - ALLOWBLS is readable for inspection, but allowable stress, material identity, thermal curves and entered hot/cold elastic properties do not override the A106 Gr B stress material model. The importer warns about source corrosion allowance. The CII value is not passed to the solver's corrosion option. Mill tolerance, cladding, refractory and thermal bowing are not transferred.
 - Expansion joints, uniform loads, wind/wave data, offsets, nozzle and equipment flexibility, flange and equipment auxiliaries, and source node names are not modeled. Reducers are split into two straight, uniform sections. RIGID subtype is reported but not modeled. BEND special fitting wall and weld data are ignored, and so are the miter points of a `.cii` bend: the neutral file's field position for them is not confirmed (the XML input export names NUM_MITER and is read). The bend flexibility factor entered on a bend (KFACTOR) replaces the B31J k when it comes from an XML input export, which names the field; the neutral file's field position for it is not confirmed, so a `.cii` bend still reports it among the ignored data. The automatic bend-station marker is assumed to denote the midpoint. Bends with ambiguous adjacency or insufficient tangents can remain straight.
-- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, one-way snubbers, spring types) are unsupported. Double-acting snubbers (XSNB, YSNB, ZSNB) become `StressModelData::snubbers` along their axis, with their stiffness when it is below CAESAR II's rigid value; a gap or friction on them is dropped with a warning (`ciiSnubber`). The export writes axis-aligned snubbers back as XSNB, YSNB and ZSNB and reports any other. A double-acting bilinear restraint (X2 … RZ2) is held with its first stiffness K1 throughout (`ciiBilinear`); its yield load Fy and the stiffness K2 beyond it are not modeled, so where CAESAR II's load reaches Fy the two differ. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. A rigid, gapless X, Y, Z, RX, RY or RZ restraint whose connecting node is another, coincident pipe node becomes a link between the two nodes in that DOF (`StressModelData::node_links`, a zero-length connector; `ciiNodeLink`), which models a hinge or swivel; a piping segment reached only through such a connecting node is placed on its partner node (a connecting-node restraint couples the two nodes wherever they are, so the placement changes no result). Other connecting nodes are treated as ground. A displacement given on the off-pipe connecting node of a rigid anchor moves the anchored pipe node (`ciiDisplacementVia`); other off-pipe equipment displacements can be approximated at the element endpoint. A branch connection SIF type (codes 1–6) at a node where fewer than three pipes meet is reported (`ciiBranchWithoutBranch`) and not applied: every B31J Table 1-1 run SIF depends on the branch size d/D. Unsized hangers need further input.
+- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, one-way snubbers, spring types) are unsupported. Double-acting snubbers (XSNB, YSNB, ZSNB) become `StressModelData::snubbers` along their axis, with their stiffness when it is below CAESAR II's rigid value; a gap or friction on them is dropped with a warning (`ciiSnubber`). The export writes axis-aligned snubbers back as XSNB, YSNB and ZSNB and reports any other. A double-acting bilinear restraint (X2 … RZ2) is held with its first stiffness K1 throughout (`ciiBilinear`); the [structural review](CAESAR_COMPARISON.md#structural-review-for-e-and-f) retains Fy and K2 and flags the initial-slope approximation. The solver does not follow the post-yield branch. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. A rigid, gapless X, Y, Z, RX, RY or RZ restraint whose connecting node is another, coincident pipe node becomes a link between the two nodes in that DOF (`StressModelData::node_links`, a zero-length connector; `ciiNodeLink`), which models a hinge or swivel; a piping segment reached only through such a connecting node is placed on its partner node (a connecting-node restraint couples the two nodes wherever they are, so the placement changes no result). Other connecting nodes are treated as ground. A displacement given on the off-pipe connecting node of a rigid anchor moves the anchored pipe node (`ciiDisplacementVia`); other off-pipe equipment displacements can be approximated at the element endpoint. A branch connection SIF type (codes 1–6) at a node where fewer than three pipes meet is reported (`ciiBranchWithoutBranch`) and not applied: every B31J Table 1-1 run SIF depends on the branch size d/D. Unsized hangers need further input.
 - The ignored corpus harness runs with `CII_REAL_DIR=/path/to/files cargo test -p piping-stress --release real_cii_import_and_solve -- --ignored --nocapture`. It checks force balance of the sustained solution against the assembled model gravity. This check does not validate source weight, convergence or CAESAR parity. Some real models fail the contact convergence or stiffness conditioning checks. BM_CII comparison uses the two local reports via `pdftotext` when they are next to the source file.
 
 #### CAESAR II XML exports
 
-`piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. On three of the four models tried, after the fixes below, displacements, restraint loads and code stresses agree within about 5%, most cases within 1–3%. Three larger models (model D, 96 elements; models E and F, 287 and 244 elements with swivel joints modeled as connecting-node restraints and bilinear rotational restraints) were added on 2026-12-10; their results are below. Several jobs exported to one folder are paired by name (`<job>_INPUT.XML`, `<job>_OUTPUT.XML`).
+`piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. See the [current paired runs](CAESAR_COMPARISON.md#six-xml-models) for the results with the tee fittings kept active. Historical results with plain junctions used different assumptions. Three larger models (model D, 96 elements; models E and F, 287 and 244 elements with swivel joints modeled as connecting-node restraints and bilinear rotational restraints) were added on 2026-12-10; their results are below. Several jobs exported to one folder are paired by name (`<job>_INPUT.XML`, `<job>_OUTPUT.XML`).
 
 Where the Code leaves a choice, `StressOptions` offers CAESAR II's and the harness reads which one a run made from its output:
 
@@ -3072,7 +3072,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 997200d5bac3772a1c1fd07f48c57af72f12d02f
+git checkout bf1377e1094b7c5a13daf89a1a76b6d2d96791d6
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
