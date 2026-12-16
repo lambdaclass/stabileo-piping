@@ -446,6 +446,9 @@ class PipingWorkbenchApp {
   private supportDetail = false;
   private supportFilter: SupportKind["kind"] | "all" = "all";
   private rankedRuns: [number, number][] = [];
+  private band?: number;
+  private nozzleMode: "off" | "axes" | "force" | "moment" = "off";
+  private nozzleIndex = 0;
   private stressFilter: "all" | "near" | "fail" | "sif" = "all";
   private stressSortByRatio = true;
   private reviewIndex = 0;
@@ -675,6 +678,7 @@ class PipingWorkbenchApp {
         byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
       };
     }
+    byId("deform-compare").onchange = () => this.applyCase();
     byId("toggle-focus").onclick = () => this.setDrawingFocus(!this.drawingFocus);
     const toggle = byId("toggle-ribbon");
     const ribbon = byId("ribbon");
@@ -740,6 +744,10 @@ class PipingWorkbenchApp {
     }
     document.querySelectorAll<HTMLButtonElement>("[data-stress-filter]").forEach((btn) => {
       btn.addEventListener("click", () => {
+        this.band = undefined;
+        this.viewer.setStressBand();
+        this.syncExplorerRatios();
+        this.renderLegend();
         this.stressFilter = btn.dataset.stressFilter as "all" | "near" | "fail" | "sif";
         document.querySelectorAll("[data-stress-filter]").forEach((b) => b.classList.toggle("active", b === btn));
         this.renderStressTables();
@@ -1515,6 +1523,7 @@ class PipingWorkbenchApp {
   }
 
   private renderReviewContext(): void {
+    this.viewer.showNozzle();
     const panel = byId("review-context");
     panel.hidden = true;
     panel.replaceChildren();
@@ -1563,6 +1572,34 @@ class PipingWorkbenchApp {
         views.append(button);
       }
       panel.append(views);
+      const pump = evaluation.stress.pumpChecks?.find(p => p.edgeId === pumpId);
+      if (pump?.shaftAxis && pump.nozzles?.length === 2 && selected?.kind === "edge" && selected.id === pumpId) {
+        const tools = document.createElement("div");
+        tools.className = "pump-vectors";
+        const nozzle = pump.nozzles[this.nozzleIndex];
+        const data = nozzle.applied;
+        const moments = this.nozzleMode === "moment";
+        const q = moments ? "moment" : "force";
+        const values = moments ? [data?.mx,data?.my,data?.mz] : [data?.fx,data?.fy,data?.fz];
+        const axes = this.nozzleMode === "axes";
+        const u = this.units;
+        tools.innerHTML = `<div><select aria-label="Pump nozzle"><option>Suction</option><option>Discharge</option></select>
+          <select aria-label="Pump arrows"><option value="off">Arrows off</option><option value="axes">Local axes</option><option value="force">Forces</option><option value="moment">Moments</option></select></div>`;
+        const [port, mode] = tools.querySelectorAll("select");
+        port.selectedIndex = this.nozzleIndex;
+        mode.value = this.nozzleMode;
+        port.onchange = () => { this.nozzleIndex = port.selectedIndex; this.renderReviewContext(); };
+        mode.onchange = () => { this.nozzleMode = mode.value as "off" | "axes" | "force" | "moment"; this.renderReviewContext(); };
+        if (this.nozzleMode !== "off") {
+          this.viewer.showNozzle(pumpId,this.nozzleIndex,this.nozzleMode);
+          const labels = ["X","Y","Z"].map((a,i) => {
+            const v = values[i];
+            return `<span>${a} ${axes ? ["shaft","across","up"][i] : v == null ? "—" : u.fmt(q,v/1000)}</span>`;
+          });
+          tools.insertAdjacentHTML("beforeend",`<div>${labels.join("")}</div><small>${axes ? "Pump axes" : u.label(q) + " · directions only"} · ${escapeHtml(pump.conditionId ?? "—")}</small>`);
+        }
+        panel.append(tools);
+      }
     }
     const run = this.returnRun;
     if (run != null && network.edges.some(e => e.id === run)) {
@@ -1642,6 +1679,11 @@ class PipingWorkbenchApp {
   }
 
   private setMode(mode: ViewColorMode, syncTable = true): void {
+    if (mode !== "stress" && this.band !== undefined) {
+      this.band = undefined;
+      this.viewer.setStressBand();
+      this.renderStressTables();
+    }
     this.mode = mode;
     if (syncTable && (mode === "velocity" || mode === "head")) this.switchHydraulicsTab(mode === "velocity" ? "edges" : "nodes");
     const hasResults = this.solveState === "solved" || this.solveState === "preview";
@@ -2694,6 +2736,10 @@ class PipingWorkbenchApp {
     if (this.historyResetPending) {
       this.setDrawingFocus(false);
       this.clearStructure();
+      byId<HTMLSelectElement>("deform-compare").value = "";
+      this.band = undefined;
+      this.nozzleMode = "off";
+      this.viewer.setStressBand();
       this.viewReview.reset(bundle.network);
       this.explorer.resetFilters();
       document.querySelector<HTMLButtonElement>('[data-inspect="all"]')!.click();
@@ -3372,6 +3418,26 @@ class PipingWorkbenchApp {
     const symbol = SUPPORT_SYMBOLS.find(s => s.kind === node?.support.kind);
     const lc = ["solved", "preview"].includes(this.solveState) ? this.selectedCase() : undefined;
     const reaction = lc?.reactions?.find(r => r.nodeId === node?.id);
+    let contact = "";
+    if (node && lc && ["guide","lineStop","rest"].includes(node.support.kind)) {
+      const gap = "clearanceM" in node.support ? node.support.clearanceM : undefined;
+      if (gap !== undefined) contact += `<p>Gap · ${this.units.fmt("displacement",gap) + " " + this.units.label("displacement")}</p>`;
+      if (this.solveState === "solved" && lc.conditionId && (lc.key === "ope:"+lc.conditionId || lc.key === "sus:"+lc.conditionId)) {
+        this.ensureSupportSheets();
+        const state = this.currentSupportSheets();
+        const sheet = state?.sheets.find(s => s.conditionId === lc.conditionId);
+        const contacts = sheet?.supports.find(s => s.nodeId === node.id)?.gaps;
+        if (!contacts?.length) contact += `<p class="contact-state">${escapeHtml(state?.status ?? "No contact results")}</p>`;
+        for (const item of contacts ?? []) {
+          const f = lc.type === "OPE" ? item.operating : item.sustained;
+          const warning = !sheet?.converged || f.unsettled;
+          const label = warning ? "Unsettled" : f.status;
+          const force = (v:number) => this.units.fmt("force",v) + " " + this.units.label("force");
+          contact += `<p class="contact-state" data-state="${escapeHtml(label)}">G${item.gapId} · ${escapeHtml(label)} · ${item.normal.map(n=>+n.toFixed(2)).join(", ")}
+            ${warning || label === "n/a" ? "" : "<br>Normal " + force(f.normalKn) + " · Friction " + force(Math.hypot(...f.frictionKn))}</p>`;
+        }
+      }
+    }
     const available = node && lc && !reaction ? this.caseSet.cases.filter(c => c.reactions?.some(r => r.nodeId === node.id)) : [];
     const display = this.viewer.getDisplayOptions();
     const u = this.units;
@@ -3398,6 +3464,7 @@ class PipingWorkbenchApp {
         ${reaction ? `<table aria-label="Support reaction components"><thead><tr><th>Global</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
           <tbody>${components(reaction.forceKn, "force")}${components(reaction.momentKnm, "moment")}</tbody></table>`
           : lc ? `<p>${escapeHtml(lc.reactionsNA ?? "No reaction for this support.")}</p>` : ""}` : ""}
+      ${contact}
       ${available.length ? `<label class="support-case">Show reactions
         <select aria-label="Switch to case with reactions"><option value="">Choose case</option>
         ${available.map(c => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name + " " + c.type)}</option>`).join("")}</select></label>` : ""}
@@ -3483,6 +3550,7 @@ class PipingWorkbenchApp {
     this.explorer.setRatios(ratios);
     this.rankedRuns = Array.from(ratios).filter(([,ratio]) => Number.isFinite(ratio))
       .sort(([a,x],[b,y]) => y - x || a - b);
+    if (this.band != null) this.rankedRuns = this.rankedRuns.filter(([,r]) => stressRatioColor(r) === B313_STRESS_BANDS[this.band!].color);
     this.viewer.setStressTags(this.rankedRuns.slice(0, 3));
     this.reviewIndex = 0;
     this.syncReview();
@@ -3632,7 +3700,14 @@ class PipingWorkbenchApp {
     const points = hasResults && this.showDeformed ? lc?.displacements ?? null : null;
     if (this.deformAuto) this.deformScale = this.viewer.autoDeformScale(points ?? lc?.displacements ?? null);
     this.viewer.setDeformedScale(this.deformScale);
-    this.viewer.setDeformedShape(points);
+    const compare = byId<HTMLSelectElement>("deform-compare");
+    const alternatives = this.caseSet.cases.filter(c => c.displacements?.length && c.key !== lc?.key);
+    const other = alternatives.find(c => c.key === compare.value);
+    compare.replaceChildren(new Option("Compare…", ""), ...alternatives.map(c =>
+      new Option("◆ " + c.name + " " + c.type + " · " + caseCombination(c), c.key)));
+    compare.value = other?.key ?? "";
+    compare.classList.toggle("comparing", !!other);
+    this.viewer.setDeformedShape(points, points ? other?.displacements : null);
     const deformedButton = byId<HTMLButtonElement>("btn-deformed");
     deformedButton.setAttribute("aria-pressed", String(this.showDeformed));
     deformedButton.disabled = !lc?.displacements;
@@ -3899,7 +3974,10 @@ class PipingWorkbenchApp {
       } catch (err) {
         state.status = `Support load sheet not available: ${err instanceof Error ? err.message : String(err)}`;
       }
-      if (this.bundle === bundle) this.renderReports();
+      if (this.bundle === bundle) {
+        this.renderReports();
+        if (this.showSupportLegend) this.renderSupportLegend();
+      }
     })();
   }
 
@@ -3954,21 +4032,36 @@ class PipingWorkbenchApp {
       // AutoPIPE count them, and the governing run.
       const counts = B313_STRESS_BANDS.map(() => 0);
       const cuts = [0.2, 0.4, 0.6, 0.8, 1.0];
-      for (const [, ratio] of this.rankedRuns) {
+      const allRuns = [...this.stressRatios()].filter(([,r])=>Number.isFinite(r)).sort((a,b)=>b[1]-a[1]);
+      for (const [, ratio] of allRuns) {
         const band = cuts.findIndex((cut) => ratio <= cut);
         counts[band < 0 ? counts.length - 1 : band] += 1;
       }
-      const unchecked = this.bundle.network.edges.length - this.rankedRuns.length;
-      const top = this.rankedRuns[0];
+      const unchecked = this.bundle.network.edges.length - allRuns.length;
+      const top = allRuns[0];
       legendEl.innerHTML = `
         <span class="legend-title">B31.3 utilization · ${escapeHtml(basis)}${top ? ` <span class="legend-max${top[1] > 1 ? " over" : ""}">max ${(top[1] * 100).toFixed(1)}% at E${top[0]}</span>` : ""}</span>
         <span class="legend-items">
           ${B313_STRESS_BANDS.map(
-            (b, i) => `<span class="legend-item${counts[i] ? "" : " empty"}"><span class="swatch" style="background:${b.color}"></span>${b.label}<span class="legend-count">${counts[i]}</span></span>`,
+            (b, i) => `<button data-band="${i}" aria-pressed="${this.band === i}" title="Filter by utilization · click again to clear" class="legend-item${counts[i] ? "" : " empty"}"><span class="swatch" style="background:${b.color}"></span>${b.label}<span class="legend-count">${counts[i]}</span></button>`,
           ).join("")}
           ${unchecked > 0 ? `<span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio<span class="legend-count">${unchecked}</span></span>` : ""}
         </span>
       `;
+      for (const btn of legendEl.querySelectorAll<HTMLButtonElement>("[data-band]")) {
+        btn.onclick = () => {
+          const index = Number(btn.dataset.band);
+          this.band = this.band === index ? undefined : index;
+          this.stressFilter = "all";
+          for (const b of document.querySelectorAll<HTMLElement>("[data-stress-filter]")) {
+            b.classList.toggle("active",this.band == null && b.dataset.stressFilter === "all");
+          }
+          this.viewer.setStressBand(this.band == null ? undefined : B313_STRESS_BANDS[index].color);
+          this.syncExplorerRatios();
+          this.renderStressTables();
+          this.renderLegend();
+        };
+      }
       return;
     }
     if (this.mode === "displacement") {
@@ -4207,7 +4300,7 @@ class PipingWorkbenchApp {
     if (this.scope === "case") {
       const lc = this.selectedCase();
       const all = lc?.stresses ?? [];
-      const rows = all.filter(e => filter === "sif" ? !!review(e.edgeId) : filter === "fail" ? e.ratio > 1
+      const rows = all.filter(e => this.band != null ? stressRatioColor(e.ratio) === B313_STRESS_BANDS[this.band].color : filter === "sif" ? !!review(e.edgeId) : filter === "fail" ? e.ratio > 1
         : filter === "near" ? e.ratio >= 0.8 : true);
       if (this.stressSortByRatio) rows.sort((a,b) => b.ratio - a.ratio || a.edgeId - b.edgeId);
       const u = this.units;
@@ -4233,7 +4326,7 @@ class PipingWorkbenchApp {
     }
     head.innerHTML = this.envelopeHead;
     let elements = evaluation.stress.elements.filter((el) =>
-      filter === "sif" ? !!review(el.edgeId) : filter === "fail" ? el.governingRatio > 1 || !el.pass
+      this.band != null ? stressRatioColor(el.governingRatio) === B313_STRESS_BANDS[this.band].color : filter === "sif" ? !!review(el.edgeId) : filter === "fail" ? el.governingRatio > 1 || !el.pass
         : filter === "near" ? el.governingRatio >= 0.8 : true);
     if (this.stressSortByRatio) elements = [...elements].sort((a, b) => b.governingRatio - a.governingRatio);
     const pct = (r: number) => `${(r * 100).toFixed(1)}%`;

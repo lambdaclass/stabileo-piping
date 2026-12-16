@@ -90,3 +90,34 @@ test('visibility and orbit preserve inputs and a selection window groups pipes',
   assert.ok(await page.isVisible('#run-selection'));
   assert.deepEqual((await save(page)).network,before.network);
 });
+
+test('contact states and a second deformation stay tied to compatible cases',async t=>{
+  const page=await open(t);
+  await page.click('#btn-support-legend');
+  await page.click('#support-legend [data-kind=guide]');
+  await page.selectOption('#case-select','ope:OPE1');
+  await page.waitForSelector('#support-legend .contact-state[data-state]');
+  assert.match(await page.innerText('#support-legend'),/Gap · .*mm/);
+  await page.selectOption('#case-select','exp:OPE1');
+  assert.equal(await page.locator('.contact-state').count(),0);
+  await page.click('#btn-deformed');
+  await page.selectOption('#deform-compare','sus:OPE1');
+  assert.equal(await page.inputValue('#deform-compare'),'sus:OPE1');
+  assert.equal(await page.inputValue('#case-select'),'exp:OPE1');
+});
+
+test('stress band filters table and ranking, nozzle vectors show the governing condition',async t=>{
+  const page=await open(t);
+  await page.click('[data-workspace=results]');
+  await page.click('[data-band="5"]');
+  assert.equal(await page.locator('#stress-table tbody tr[data-select-edge]').count(),2);
+  assert.match(await page.innerText('#review-focus'),/1\/2/);
+  await page.click('[data-band="5"]');
+  assert.ok(await page.locator('#stress-table tbody tr[data-select-edge]').count()>2);
+  await page.click('[data-result-grid=pumps]');
+  await page.selectOption('[aria-label="Pump arrows"]','force');
+  assert.match(await page.innerText('.pump-vectors'),/-470.55/);
+  await page.selectOption('[aria-label="Pump nozzle"]','Discharge');
+  await page.selectOption('[aria-label="Pump arrows"]','moment');
+  assert.match(await page.innerText('.pump-vectors'),/kN·m .*OPE1/);
+});

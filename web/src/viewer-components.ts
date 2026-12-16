@@ -701,6 +701,10 @@ export function buildSupport(
     arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
   } else if (kind === "guide") {
     add(box(r * 2.0, r * 3.2, r * 0.4, 0, 0, -r * 1.2));
+    for (const side of [-1,1]) {
+      add(box(1.55*r,.07*r,1.4*r,0,side*1.27*r,-.05*r),plateC);
+      for (const x of [-.58,.58]) add(cylZ(.12*r,.12*r,.8*r,.94*r,6,x*r,side*1.45*r),fixed(HEX.bolt));
+    }
     for (const sy of [-1, 1]) {
       add(box(r * 1.6, r * 0.3, r * 2.0, 0, sy * r * 1.45, -r * 0.2));
       arrow(new THREE.Vector3(0, sy * r * 1.7, r * 1.4), new THREE.Vector3(0, -sy, 0), r * 1.1);
@@ -719,6 +723,8 @@ export function buildSupport(
     const canZ = r * 3.4;
     const canH = r * 2.4;
     add(cylZ(r * 0.85, r * 0.85, canZ, canZ + canH, 18));
+    for (const z of [canZ,canZ+canH]) add(cylZ(.93*r,.93*r,z-.1*r,z+.1*r,20), plateC);
+    for (const z of [1.3,3.05]) add(cylZ(.26*r,.26*r,z*r,(z+.23)*r,6),fixed(HEX.bolt));
     // Load scale slot on the can.
     add(box(r * 0.22, r * 0.08, canH * 0.7, 0, -r * 0.86, canZ + canH / 2), plateC);
     add(box(r * 2.8, r * 1.3, r * 0.26, 0, 0, canZ + canH + r * 0.13), plateC);
@@ -729,4 +735,16 @@ export function buildSupport(
     coil("y", new THREE.Vector3(0, -r * 1.9, -r * 1.2), r * 0.4, 3, r * 0.32);
     add(box(r * 2.6, r * 2.6, r * 0.25, 0, 0, -r * 3.2), plateC);
   }
+}
+
+/** Schematic axial damper, in the direction declared in stressData.snubbers. */
+export function buildSnubber(sink: PartSink, at: THREE.Vector3, axis: THREE.Vector3, r: number, key: string) {
+  if (axis.lengthSq() < 1e-16 || !Number.isFinite(axis.lengthSq())) return;
+  const frame = makeFrame(at,axis);
+  const add = (geo: THREE.BufferGeometry, color: number) => sink.add("support",geo,frame,fixed(color),key);
+  add(cylX(.14*r,.14*r,.8*r,3.4*r,12),HEX.flange);
+  add(cylX(.42*r,.42*r,3*r,5.8*r,20),0xe49a32);
+  for (const x of [3,5.8]) add(cylX(.47*r,.47*r,(x-.1)*r,(x+.1)*r,16),HEX.bolt);
+  add(cylX(.16*r,.16*r,5.9*r,6.5*r,12),HEX.flange);
+  add(box(.24*r,1.6*r,1.6*r,6.5*r,0,0),HEX.supportPlate);
 }

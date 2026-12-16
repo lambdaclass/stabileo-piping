@@ -1,3 +1,4 @@
+import { loadGlyphs } from "./load-glyphs.ts";
 import { pumpFrame } from "./pump-frame.ts";
 import { SectionVolume, type CutBox } from "./section-box.ts";
 import type { StructuralLayer } from "./structure.ts";
@@ -35,6 +36,7 @@ import {
   buildPump,
   buildReducer,
   buildSupport,
+  buildSnubber,
   buildTee,
   buildThreadedJoint,
   buildValve,
@@ -610,8 +612,25 @@ export class PipingViewer3D {
   // Load-case driven views
   private caseRatios: Map<number, number> | null = null;
   private deformPoints: CasePoint[] | null = null;
+  private comparePoints: CasePoint[] | null = null;
   private deformScale = 1;
   private readonly deformedGroup = new THREE.Group();
+  private readonly loadGroup = new THREE.Group();
+  private stressBand?: string;
+
+  public setStressBand(color?: string) {
+    this.stressBand = color;
+    this.recolorAll();
+  }
+
+  public showNozzle(id?: number, port = 0, mode: "axes" | "force" | "moment" = "axes"): void {
+    disposeObjectTree(this.loadGroup);
+    if (id == null || !this.resultsAvailable || this.hiddenEdges.has(id)) return;
+    const edge = this.edgeGeoms.get(id);
+    const pump = this.bundle?.evaluation.stress.pumpChecks?.find(c => c.edgeId === id);
+    const frame = edge && pumpFrame(pump, edge.a, edge.b);
+    if (frame && edge) loadGlyphs(this.loadGroup,frame,port,mode,Math.max(0.3,edge.od*3.5));
+  }
   private deformAnimated = false;
   /** Vertex positions of the deformed mesh at zero and full scale, interpolated each frame. */
   private deformAnim: { base: Float32Array; target: Float32Array; attr: THREE.BufferAttribute; start: number } | null = null;
@@ -810,7 +829,7 @@ export class PipingViewer3D {
     this.scene.add(this.annotationGroup);
     this.scene.add(this.obstacleGroup);
     this.scene.add(this.flowArrowsGroup);
-    this.scene.add(this.deformedGroup);
+    this.scene.add(this.deformedGroup, this.loadGroup);
 
     this.controls = new OrbitControls(this.camera, canvas);
     this.controls.enableDamping = true;
@@ -971,7 +990,7 @@ export class PipingViewer3D {
   public setResultsAvailable(available: boolean): void {
     this.resultsAvailable = available;
     this.labelsDirty = true;
-    if (!available) this.hideTooltip();
+    if (!available) { this.hideTooltip(); this.showNozzle(); }
     this.renderSelectionCard();
   }
 
@@ -1056,7 +1075,8 @@ export class PipingViewer3D {
   }
 
   /** Shows the deformed shape for these points (undeformed shape ghosted), or hides it. */
-  public setDeformedShape(points: CasePoint[] | null): void {
+  public setDeformedShape(points: CasePoint[] | null, comparison: CasePoint[] | null = null): void {
+    this.comparePoints = comparison;
     this.deformPoints = points && points.length ? points : null;
     this.rebuildDeformed();
   }
@@ -1524,7 +1544,7 @@ export class PipingViewer3D {
   private allGroups(): THREE.Group[] {
     return [
       this.gridGroup, this.solidGroup, this.insulationGroup, this.supportGroup, this.directionGroup, this.centerlineGroup,
-      this.annotationGroup, this.obstacleGroup, this.flowArrowsGroup,
+      this.annotationGroup, this.obstacleGroup, this.flowArrowsGroup, this.loadGroup,
     ];
   }
 
@@ -1922,6 +1942,11 @@ export class PipingViewer3D {
         const tint = pc.kind === "fixed" && (key.startsWith("edge:") || steel) ? 0.06
           : this.colorMode === "model" && cad ? 0.9 : 0.35;
         c.lerp(this.selColor, tint);
+      }
+      if (this.stressBand && this.colorMode === "stress" && key?.startsWith("edge:")) {
+        const id = Number(key.slice(5));
+        const ratio = this.caseRatios ? this.caseRatios.get(id) : this.lookup?.stress.get(id)?.governingRatio;
+        if (ratio == null || stressRatioColor(ratio) !== this.stressBand) c.lerp(this.ghostColor, .92);
       }
       if (this.isolated && !(key && (this.isolated.has(key) || this.groupedRuns.has(key)))) c.lerp(this.ghostColor, cad ? 0.96 : 0.82);
       return c;
@@ -2442,6 +2467,9 @@ export class PipingViewer3D {
       this.pickPrims.push({ kind: "sphere", c: at.clone(), r: r * 1.45, target });
 
       if (this.hiddenNodes.has(node.id)) continue;
+      for (const device of network.stressData?.snubbers?.[node.id] ?? []) {
+        buildSnubber(sink, at, vec3ToThree(device.direction), r, key);
+      }
       const components = formatLoadComponents(node.externalLoadKn);
       if (components.length && node.externalLoadKn) {
         const anchor = this.buildPointLoad(node.externalLoadKn, at, r, batchAnnotation);
@@ -2681,6 +2709,10 @@ export class PipingViewer3D {
     const mesh = this.buildDeformedMesh(points, this.deformScale);
     if (!mesh) return;
     this.deformedGroup.add(mesh);
+    if (this.comparePoints) {
+      const other = this.buildDeformedMesh(this.comparePoints, this.deformScale, 0x2ccaba);
+      if (other) this.deformedGroup.add(other);
+    }
     if (!this.deformAnimated) return;
     // Same tessellation at zero scale gives the same vertex count, so the frames only interpolate.
     const rest = this.buildDeformedMesh(points, 0);
@@ -2692,7 +2724,7 @@ export class PipingViewer3D {
     this.deformAnim = { base: Float32Array.from(base), target: Float32Array.from(attr.array), attr, start: performance.now() };
   }
 
-  private buildDeformedMesh(points: CasePoint[], scale: number): THREE.Mesh | null {
+  private buildDeformedMesh(points: CasePoint[], scale: number, tint = COLOR_DEFORMED): THREE.Mesh | null {
     if (!this.bundle || !this.lookup) return null;
     const plain = new Map<number, CasePoint>();
     const bends = new Map<number, Partial<Record<"near" | "mid" | "far", CasePoint>>>();
@@ -2714,7 +2746,7 @@ export class PipingViewer3D {
       return candidates.sort((x, y) => vec3ToThree(x.positionM).distanceTo(towards) - vec3ToThree(y.positionM).distanceTo(towards))[0];
     };
     const batch = new MeshBatch(this.matDeformed);
-    const color = fixed(COLOR_DEFORMED);
+    const color = fixed(tint);
     const tubeRadius = (dn: number, od?: number) => (od ?? getPipeOdM(dn)) * 0.25;
 
     for (const edge of this.bundle.network.edges) {
@@ -2760,6 +2792,7 @@ export class PipingViewer3D {
     }
     const markerR = Math.max(this.boundsDiag * 0.0025, 0.02);
     for (const p of points) {
+      if (this.hiddenNodes.has(p.nodeId)) continue;
       const g = new THREE.SphereGeometry(markerR, 10, 8);
       const d = deformed(p);
       g.translate(d.x, d.y, d.z);

@@ -448,3 +448,17 @@
 #cut-fields[hidden] + div {display:none;}
 #view-message {font-size:11px; color:#415d70;}
 .pick-window { pointer-events:none; position:absolute; border:1px solid #28e6ef; background:#18d1de24; z-index:5; }
+#deform-compare {max-width:128px;}
+#deform-compare.comparing {color:#07675c; border-left:4px solid #2ccaba;}
+#support-legend .contact-state {padding:4px 6px; border-left:3px solid #8799a6; background:#edf2f5; font-variant-numeric:tabular-nums;}
+#support-legend [data-state=closed] {border-color:#0d8a67; background:#e1f5ed;}
+#support-legend [data-state=open] {border-color:#ce8026; background:#fff5dc;}
+#support-legend [data-state=Unsettled] {border-color:#b43a25; background:#fee5df;}
+#color-legend [data-band] {cursor:pointer;pointer-events:auto;border:1px solid transparent;border-radius:3px;background:none;color:inherit;font:inherit;padding:2px;}
+#color-legend [data-band]:hover, #color-legend [data-band][aria-pressed=true] { border-color:currentColor; background:#4698b53d; }
+.pump-vectors {padding:6px 8px; background:#edf4f6;}
+.pump-vectors > div {display:flex; gap:5px; margin-bottom:4px;}
+.pump-vectors select {flex:1; min-width:0; font:12px var(--font-sans); border:var(--rule); padding:3px; color:inherit; background:white;}
+.pump-vectors span {flex:1; padding:3px; font:11px var(--font-mono); background:#1a2e3f; color:#fff; border-top:3px solid #ff715d;}
+.pump-vectors span:nth-child(2) {border-color:#68dc92;}
+.pump-vectors span:nth-child(3) {border-color:#64b8ff;}
