@@ -3,6 +3,7 @@ import { bindMotion } from "./rack-motion.ts";
 import { catalogFile, editCatalog } from "./catalog-editor.ts";
 import { parseCatalog, type VisualCatalog } from "./catalog.ts";
 import { relativeMotion } from "./spatial.ts";
+import { pipingReport } from "./piping-scan.ts";
 import { rackReport } from "./rack-report.ts";
 import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
@@ -553,6 +554,9 @@ class PipingWorkbenchApp {
       if(this.reference?.layer!==layer) return;
       const report=rackReport(scan,this.bundle.network,layer,this.reference.name,this.catalog);
       downloadText("rack-review.json",JSON.stringify(report,null,2),"application/json");
+    },scan=>{
+      const report=pipingReport(scan,this.bundle.network,this.catalog);
+      downloadText("piping-review.json",JSON.stringify(report,null,2),"application/json");
     });
     this.bindStructure();
     this.bindCatalog();
@@ -3029,6 +3033,7 @@ class PipingWorkbenchApp {
     const updating=state==="ready" || state==="solving" || state==="loading";
     if(updating) this.clearance.clear();
     byId<HTMLButtonElement>("rack-check").disabled=updating;
+    byId<HTMLButtonElement>("piping-check").disabled=updating;
     if (state !== "solved") this.setGroupPicking(false);
     for (const b of document.querySelectorAll<HTMLButtonElement>('[data-invoke="btn-export-html"], [data-invoke="btn-report-csv-all"]')) {
       b.disabled = state !== "solved" && state !== "preview";

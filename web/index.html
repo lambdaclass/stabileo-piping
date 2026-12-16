@@ -534,7 +534,7 @@
                 <header>Camera<button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
                 <div><input id="view-name" aria-label="View name" placeholder="Name this view" maxlength="64"><button id="view-save">Save view</button></div>
                 <div><select id="saved-views" aria-label="Saved views"></select><button id="view-open">Open</button><button id="view-delete">Delete</button></div>
-                <header>Clearance · original geometry</header>
+                <header>Clearance <button id="piping-check">Scan piping…</button></header>
                 <div><select aria-label="Pipe run" id="path-a"></select><select aria-label="Compare with" id="path-b"></select></div>
                 <div><button id="path-measure">Measure &amp; pin</button><button id="path-clear">Clear</button></div>
                 <div><select id="pin-list" aria-label="Saved measurements"></select><button id="pin-open">Recall</button><button id="pin-drop">Forget</button></div>
@@ -546,7 +546,7 @@
             </details>
             <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
             <section id="rack-review" aria-label="Rack clearance review" hidden>
-              <header>Rack clearances <button id="rack-report" title="Export all pairs and settings in metres" disabled>Export JSON</button><button id="rack-compact" disabled aria-label="Compact review" title="Step through pairs on the drawing">Compact</button><button id="rack-close" aria-label="Close clearance review">×</button></header>
+              <header><span id="clearance-title">Rack clearances</span> <button id="rack-report" title="Export all pairs and settings in metres" disabled>Export JSON</button><button id="rack-compact" disabled aria-label="Compact review" title="Step through pairs on the drawing">Compact</button><button id="rack-close" aria-label="Close clearance review">×</button></header>
               <div id="rack-step">
                 <button id="rack-prev" aria-label="Previous pair">‹</button>
                 <output id="rack-current" aria-live="polite"></output>
@@ -567,11 +567,12 @@
                 <label><input id="rack-insulated" type="checkbox" checked> Insulation</label>
                 <button id="rack-run">Scan</button>
               </div>
-              <div id="rack-volumes" hidden><label><input type="checkbox" id="rack-outlines" checked> Show envelopes</label><button id="rack-edit">Edit dimensions…</button></div>
+              <label id="joint-filter" hidden><input id="include-joints" type="checkbox"> Include connected pipes and same-anchor parts</label>
+              <div id="rack-volumes" hidden><label><input type="checkbox" id="rack-outlines" checked> Show envelopes</label><button id="rack-edit">Edit dimensions…</button><button id="piping-edit-second" hidden>Edit B…</button></div>
               <output id="rack-count" role="status"></output>
               <div id="rack-filter" hidden><label><input type="checkbox" id="rack-issues"> Overlap, contact &amp; review</label><span id="rack-total"></span></div>
               <div id="rack-pairs"></div>
-              <footer>Original model, including hidden items. Only pipes, declared rims and envelopes. Verify envelope overlaps on the component drawing.</footer>
+              <footer id="clearance-basis">Original model, including hidden items. Only pipes, declared rims and envelopes. Verify envelope overlaps on the component drawing.</footer>
             </section>
             <output id="path-note" hidden></output>
             <button id="isolation-note" hidden title="Restore full model"></button>

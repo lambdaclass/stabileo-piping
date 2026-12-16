@@ -1,6 +1,6 @@
 import {Box3, Euler, Matrix4, Plane, Triangle, Vector3 as V, Shape, ExtrudeGeometry} from "three";
 import type {EnvelopeSpec} from "./catalog.ts";
-import {face,type Approach} from "./spatial.ts";
+import {face,segments,type Approach} from "./spatial.ts";
 
 // A convex polygon extruded between two flat ends. Render and measure the same
 // polygon, and include the cylinder's omitted arc in the search tolerance.
@@ -105,4 +105,86 @@ export function envelopeGap(v:Envelope,triangles:Triangle[],contains:(p:V)=>bool
   }
   if(best) return {hit:{a:best.a.clone().applyMatrix4(v.frame),b:best.b.clone().applyMatrix4(v.frame),
     distance:best.distance},overlap:false};
+}
+
+// Clip a segment to the closed prism in its own coordinates. A segment can
+// traverse both caps even when none of the prism edges are close to its axis.
+function clipped(a:V,b:V,v:Envelope) {
+  let low=0, high=1;
+  for(const plane of v.planes) {
+    const da=plane.distanceToPoint(a), db=plane.distanceToPoint(b);
+    if(da>0 && db>0) return;
+    if(da>0) low=Math.max(low,da/(da-db));
+    if(db>0) high=Math.min(high,da/(da-db));
+    if(high<low) return;
+  }
+  return [a.clone().lerp(b,low),a.clone().lerp(b,high)];
+}
+
+// With no crossing, a minimum is either an endpoint projection or an
+// edge-to-edge minimum, including the case of a segment parallel to a face.
+function nearestOutside(a:V,b:V,v:Envelope,checkEdges=true) {
+  const endpoint=(p:V)=>{
+    const q=project(p,v);
+    return {a:p,b:q,distance:p.distanceTo(q)};
+  };
+  let best=endpoint(a);
+  const other=endpoint(b);
+  if(other.distance<best.distance) best=other;
+  if(checkEdges) for(const [c,d] of v.edges) {
+    const pair=segments(a,b,c,d);
+    if(pair.distance<best.distance) best=pair;
+  }
+  return best;
+}
+
+function world(hit:Approach,v:Envelope):Approach {
+  return {a:hit.a.clone().applyMatrix4(v.frame),b:hit.b.clone().applyMatrix4(v.frame),distance:hit.distance};
+}
+
+export function pathToEnvelope(points:V[],v:Envelope):Approach {
+  let best:Approach|undefined;
+  let a=points[0].clone().applyMatrix4(v.inverse);
+  for(const point of points.slice(1)) {
+    const b=point.clone().applyMatrix4(v.inverse);
+    const cross=clipped(a,b,v);
+    if(cross) return world({a:cross[0],b:cross[0],distance:0},v);
+    const hit=nearestOutside(a,b,v);
+    if(!best || hit.distance<best.distance) best=hit;
+    a=b;
+  }
+  if(!best) throw Error("A swept path needs at least two points.");
+  return world(best,v);
+}
+
+export function betweenEnvelopes(left:Envelope,right:Envelope) {
+  let best:Approach|undefined;
+  const shared:V[]=[];
+  // Every vertex of the convex intersection is an original vertex or an
+  // edge/face crossing. Clip both ways, including fully contained edges.
+  for(const [a,b] of [[left,right],[right,left]]) {
+    const transform=b.inverse.clone().multiply(a.frame);
+    for(const [start,end] of a.edges) {
+      const p=start.clone().applyMatrix4(transform), q=end.clone().applyMatrix4(transform);
+      const cross=clipped(p,q,b);
+      if(cross) {
+        for(const point of cross) shared.push(point.applyMatrix4(b.frame));
+      } else if(!shared.length) {
+        const hit=nearestOutside(p,q,b,a===left);
+        if(!best || hit.distance<best.distance) {
+          const pair=world(hit,b);
+          best=a===left ? pair : {a:pair.b,b:pair.a,distance:pair.distance};
+        }
+      }
+    }
+  }
+  if(!shared.length) return {hit:best!,overlap:false};
+  // The centroid is interior for positive-volume intersections, including
+  // coincident prisms whose edges all lie on each other's boundary.
+  const center=shared.reduce((sum,p)=>sum.add(p),new V()).divideScalar(shared.length);
+  const overlap=[left,right].every(v=>{
+    const p=center.clone().applyMatrix4(v.inverse);
+    return v.planes.every(plane=>plane.distanceToPoint(p)<-1e-9);
+  });
+  return {hit:{a:center,b:center,distance:0},overlap};
 }
