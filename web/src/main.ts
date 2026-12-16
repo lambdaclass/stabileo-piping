@@ -1,3 +1,5 @@
+import { relativeMotion } from "./spatial.ts";
+import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStressData } from "./stress-data";
@@ -440,6 +442,8 @@ class PipingWorkbenchApp {
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
   private reference?: { layer: StructuralLayer; source: "demo" | "file" | "loads" };
+  private clearance: ClearanceReview;
+  private exportRevision=0;
   private referenceRead = 0;
   private loadModelRead = 0;
   private showSupportLegend = false;
@@ -517,6 +521,7 @@ class PipingWorkbenchApp {
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
 
     this.bindEvents();
+    this.clearance=new ClearanceReview(this.viewer,this.units);
     this.bindStructure();
     this.setLayout("drawing");
     this.setSolveState("loading");
@@ -1913,6 +1918,7 @@ class PipingWorkbenchApp {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       this.viewer.setBundle(this.bundle, true, false);
+      this.clearance.reset(this.bundle.network);
       this.renderInputGrids();
       this.renderStatusCounts();
       this.renderQuickSelectAndAddForm();
@@ -2782,6 +2788,7 @@ class PipingWorkbenchApp {
     this.viewer.setSelection(this.selection);
     if (!preserveCamera) this.viewer.setVesselNozzles([]);
     this.viewer.setBundle(bundle, preserveCamera);
+    this.clearance.reset(bundle.network);
     const isolate = byId<HTMLButtonElement>("btn-isolate");
     isolate.setAttribute("aria-pressed", String(this.viewer.isIsolated));
     isolate.classList.toggle("active", this.viewer.isIsolated);
@@ -3338,6 +3345,11 @@ class PipingWorkbenchApp {
         if (this.reference?.source === "loads") {
           this.reference.layer.place(this.stabileoOptions()?.placement);
         }
+        this.clearance.clear();
+        this.exportRevision++;
+        const state=this.currentSupportSheets();
+        if(state) state.exports=undefined;
+        if(this.showSupportLegend) this.renderSupportLegend();
         window.clearTimeout(this.stabileoTimer);
         this.stabileoTimer = window.setTimeout(() => this.refreshStabileoExports(), 250);
       });
@@ -3443,6 +3455,45 @@ class PipingWorkbenchApp {
     const u = this.units;
     const components = (values: number[], quantity: "force" | "moment") =>
       `<tr><th>${u.label(quantity)}</th>${values.map(v => `<td>${u.fmt(quantity, v)}</td>`).join("")}</tr>`;
+    let transfer="";
+    let motion: ((el: HTMLElement)=>void) | undefined;
+    if (node && this.stabileoModel && this.solveState==="solved" && lc?.conditionId &&
+      (lc.key==="ope:"+lc.conditionId || lc.key==="sus:"+lc.conditionId)) {
+      this.ensureSupportSheets();
+      const sheets=this.currentSupportSheets();
+      const i=sheets?.sheets.findIndex(s=>s.conditionId===lc.conditionId) ?? -1;
+      const sheet=sheets?.sheets[i], out=sheets?.exports?.[i];
+      const target=out?.supports.find(s=>s.nodeId===node.id)?.target;
+      const load=sheet?.supports.find(s=>s.nodeId===node.id)?.loads[sheet.cases.findIndex(c=>c.id===lc.type)];
+      if(target && out) {
+        const length=(v:number)=>u.fmt("displacement",v)+" "+u.label("displacement");
+        const name=target.kind==="member" ? "M"+target.memberId+" @ "+length(target.aM) : target.kind==="node" ? "N"+target.modelNodeId : target.kind;
+        const angle=out.placement.rotationZDeg ?? 0;
+        const rot=(x:number,y:number,z:number)=> {
+          const a=angle*Math.PI/180;
+          return [x*Math.cos(a)-y*Math.sin(a),x*Math.sin(a)+y*Math.cos(a),z];
+        };
+        transfer='<p class="transfer">Export · '+escapeHtml(this.stabileoModel.name)+" · "+name+
+          ("distanceM" in target ? " · offset "+length(target.distanceM):"")+" · tolerance "+length(out.toleranceM)+"</p>";
+        if(load && sheet?.converged && (target.kind==="member" || target.kind==="node"))
+          transfer+='<p>Pipe on support · rack XYZ · Rz '+angle+'° · '+lc.type+' reference</p><table aria-label="Rack loads"><tbody>'+
+            components(rot(load[0],load[1],load[2]),"force")+components(rot(load[3],load[4],load[5]),"moment")+'</tbody></table>';
+        const pipe=lc.displacements?.find(d=>d.nodeId===node.id && !d.bendPoint)?.disp.translationM;
+        if(pipe && target.kind==="node" && sheet?.converged) {
+          transfer+='<details class="rack-motion"><summary>Relative motion · '+escapeHtml(lc.key)+'</summary>'+
+            '<p>Enter matching rack N'+target.modelNodeId+' displacement in rack XYZ (mm). Comparison only.</p>'+
+            '<div>'+[..."XYZ"].map(axis=>'<input type="number" step="any" aria-label="Rack '+axis+' mm" placeholder="'+axis+'">').join("")+'</div><output></output></details>';
+          motion=panel=>{
+            panel.oninput=()=>{
+              const mm=Array.from(panel.querySelectorAll("input"),input=>input.valueAsNumber);
+              panel.querySelector("output")!.textContent=mm.every(Number.isFinite) ?
+                "Pipe − rack · pipe XYZ ("+u.label("displacement")+") · "+
+                relativeMotion(pipe,mm,angle).map(v=>u.fmt("displacement",v)).join(" / ") : "";
+            };
+          };
+        }
+      }
+    }
     const filters = SUPPORT_SYMBOLS.map(s => {
       const count = nodes.filter(n => n.support.kind === s.kind).length;
       return `<button data-kind="${s.kind}" title="${escapeHtml(s.detail)}" aria-pressed="${this.supportFilter === s.kind}" ${count ? "" : "disabled"}>
@@ -3464,12 +3515,13 @@ class PipingWorkbenchApp {
         ${reaction ? `<table aria-label="Support reaction components"><thead><tr><th>Global</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
           <tbody>${components(reaction.forceKn, "force")}${components(reaction.momentKnm, "moment")}</tbody></table>`
           : lc ? `<p>${escapeHtml(lc.reactionsNA ?? "No reaction for this support.")}</p>` : ""}` : ""}
-      ${contact}
+      ${contact}${transfer}
       ${available.length ? `<label class="support-case">Show reactions
         <select aria-label="Switch to case with reactions"><option value="">Choose case</option>
         ${available.map(c => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name + " " + c.type)}</option>`).join("")}</select></label>` : ""}
       ${this.viewer.hasDeformedShape ? `<p><span class="legend-deformed"></span> Deformed ×${this.deformScale} · <span class="legend-ghost"></span> Undeformed</p>` : ""}
       <small>Support geometry is schematic.</small>`;
+    motion?.(el.querySelector<HTMLElement>(".rack-motion")!);
     el.querySelector<HTMLButtonElement>("header button:last-child")!.onclick = () => button.click();
     el.querySelector<HTMLButtonElement>("[data-tags]")!.onclick = () => {
       const d = this.viewer.getDisplayOptions();
@@ -3815,6 +3867,7 @@ class PipingWorkbenchApp {
       const fields = ["ref-x", "ref-y", "ref-z", "ref-rot"].map(id => byId<HTMLInputElement>(id).valueAsNumber);
       if (fields.every(Number.isFinite)) {
         const [x,y,z,rotationZDeg] = fields;
+        this.clearance.clear();
         this.reference.layer.place({translationM:[x,y,z], rotationZDeg});
       }
     };
@@ -3839,6 +3892,7 @@ class PipingWorkbenchApp {
     byId("structure-fit").onclick = () => this.viewer.setViewPreset("fit");
     byId<HTMLInputElement>("structure-visible").onchange = () => {
       if (!this.reference) return;
+      this.clearance.clear();
       const visible = byId<HTMLInputElement>("structure-visible").checked;
       this.reference.layer.visible = visible;
       byId("structure-caption").hidden = !visible;
@@ -3859,6 +3913,7 @@ class PipingWorkbenchApp {
       this.referenceRead++;
       this.reference = {layer, source};
       this.viewer.setStructure(layer);
+      this.clearance.reference(layer);
       byId("project-fit-label").textContent = "Fit pipes";
       byId("structure-count").textContent = String(data.members.length);
       const counts = [
@@ -3886,6 +3941,7 @@ class PipingWorkbenchApp {
     this.referenceRead++;
     this.reference = undefined;
     this.viewer.setStructure();
+    this.clearance.reference();
     byId("structure-offsets").hidden = true;
     byId("structure-actions").hidden = byId("structure-placement").hidden = byId("structure-caption").hidden = true;
     byId("project-fit-label").textContent = "Fit model";
@@ -3919,6 +3975,9 @@ class PipingWorkbenchApp {
   private refreshStabileoExports(): void {
     const state = this.currentSupportSheets();
     if (!state || !state.sheets.length) return;
+    const revision=++this.exportRevision;
+    state.exports=undefined;
+    if(this.showSupportLegend) this.renderSupportLegend();
     const options = this.stabileoOptions();
     const sheets = state.sheets;
     void (async () => {
@@ -3929,14 +3988,19 @@ class PipingWorkbenchApp {
         try {
           const exports = [];
           for (const sheet of sheets) exports.push(await engine.exportStabileoLoads(sheet, options));
+          if(revision!==this.exportRevision) return;
           state.exports = exports;
           state.exportStatus = undefined;
         } catch (err) {
+          if(revision!==this.exportRevision) return;
           state.exports = undefined;
           state.exportStatus = `Stabileo export not available: ${err instanceof Error ? err.message : String(err)}`;
         }
       }
-      if (this.currentSupportSheets() === state) this.renderReports();
+      if (this.currentSupportSheets() === state) {
+        this.renderReports();
+        if(this.showSupportLegend) this.renderSupportLegend();
+      }
     })();
   }
 
@@ -5431,6 +5495,7 @@ class PipingWorkbenchApp {
   /** Lengths and diameters in the 3D callouts and selection card follow the unit system. */
   private applyViewerUnits(): void {
     this.viewReview.setUnits(this.units);
+    this.clearance.setUnits(this.units);
     const u = this.units;
     this.viewer.setFormatters(
       (m) => `${u.fmt("length", m)} ${u.label("length")}`,

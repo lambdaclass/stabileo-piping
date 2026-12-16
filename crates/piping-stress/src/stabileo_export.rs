@@ -1013,11 +1013,13 @@ pub fn stabileo_fragment(sheet: &SupportLoadSheet, origin_m: Option<Vec3>) -> St
 pub fn structural_preview(text: &str) -> Result<serde_json::Value, String> {
     let model = parse_stabileo_model(text)?;
     let mut sections = BTreeMap::new();
+    let mut materials = BTreeMap::new();
     let mut members = Vec::new();
     let mut skipped = 0;
     let mut parsed = model.members.iter();
     for line in text.lines() {
-        let Some(keyword @ ("section" | "member")) = line.split_whitespace().next() else {
+        let Some(keyword @ ("section" | "member" | "material")) = line.split_whitespace().next()
+        else {
             continue;
         };
         let tokens = tokenize(line)?;
@@ -1032,7 +1034,7 @@ pub fn structural_preview(text: &str) -> Result<serde_json::Value, String> {
             }
             serde_json::Value::Object(data)
         };
-        if keyword == "section" {
+        if keyword == "section" || keyword == "material" {
             let Some(id) = tokens
                 .iter()
                 .skip(1)
@@ -1041,7 +1043,11 @@ pub fn structural_preview(text: &str) -> Result<serde_json::Value, String> {
             else {
                 continue;
             };
-            let section = fields(&["shape", "h", "b", "tw", "tf", "t", "rotation"]);
+            if keyword == "material" {
+                materials.insert(id, fields(&["name", "gradeId"]));
+                continue;
+            }
+            let section = fields(&["name", "shape", "h", "b", "tw", "tf", "t", "rotation"]);
             if sections.insert(id, section).is_some() {
                 return Err(format!("section {id} is defined twice"));
             }
@@ -1049,6 +1055,7 @@ pub fn structural_preview(text: &str) -> Result<serde_json::Value, String> {
             let member = parsed.next().ok_or("inconsistent member list")?;
             let attrs = fields(&[
                 "sectionId",
+                "materialId",
                 "rollAngle",
                 "localYx",
                 "localYy",
@@ -1062,11 +1069,13 @@ pub fn structural_preview(text: &str) -> Result<serde_json::Value, String> {
                 continue;
             }
             members.push(
-                serde_json::json!({"id": member.id, "start": start, "end": end, "attrs": attrs}),
+                serde_json::json!({"id": member.id, "nodeI": member.node_i, "nodeJ": member.node_j, "start": start, "end": end, "attrs": attrs}),
             );
         }
     }
-    Ok(serde_json::json!({"members": members, "sections": sections, "skipped": skipped}))
+    Ok(
+        serde_json::json!({"members": members, "sections": sections, "materials": materials, "skipped": skipped}),
+    )
 }
 
 #[cfg(test)]

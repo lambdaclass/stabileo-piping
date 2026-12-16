@@ -305,6 +305,8 @@
               <div id="structure-actions" hidden>
                 <label><input type="checkbox" id="structure-visible" checked /> Show</label>
                 <label><input type="checkbox" id="structure-fade" /> Fade</label>
+                <select id="rack-member" aria-label="Inspect structural member"></select>
+                <output id="rack-detail"></output><button id="rack-focus">Fit member</button>
                 <button id="structure-fit">Fit all</button><button id="structure-clear">Clear</button>
               </div>
               <details id="structure-offsets" hidden>
@@ -500,10 +502,14 @@
                 <header>Camera<button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
                 <div><input id="view-name" aria-label="View name" placeholder="Name this view" maxlength="64"><button id="view-save">Save view</button></div>
                 <div><select id="saved-views" aria-label="Saved views"></select><button id="view-open">Open</button><button id="view-delete">Delete</button></div>
+                <header>Clearance · original geometry</header>
+                <div><select aria-label="Pipe run" id="path-a"></select><select aria-label="Compare with" id="path-b"></select></div>
+                <div><button id="path-measure">Measure &amp; pin</button><button id="path-clear">Clear</button></div>
                 <output id="view-message"></output>
               </div>
             </details>
             <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+            <output id="path-note" hidden></output>
             <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span><span id="structure-caption" hidden></span></div>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>

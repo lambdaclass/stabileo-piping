@@ -1,3 +1,4 @@
+import type { RunPath, Approach } from "./spatial.ts";
 import { loadGlyphs } from "./load-glyphs.ts";
 import { pumpFrame } from "./pump-frame.ts";
 import { SectionVolume, type CutBox } from "./section-box.ts";
@@ -344,6 +345,8 @@ class CircularArcCurve3D extends THREE.Curve<THREE.Vector3> {
     this.startAngle = startAngle;
     this.sweepAngle = endAngle - startAngle;
   }
+
+  public developed() { return Math.abs(this.radius * this.sweepAngle); }
 
   public override getPoint(t: number, optionalTarget = new THREE.Vector3()): THREE.Vector3 {
     const theta = this.startAngle + t * this.sweepAngle;
@@ -1392,6 +1395,44 @@ export class PipingViewer3D {
     this.framePoints(this.boxCorners(box), view, true);
   }
 
+  private dimension?: THREE.Line<THREE.BufferGeometry,THREE.LineBasicMaterial>;
+
+  public markDistance(hit?:Approach) {
+    this.dimension?.removeFromParent();
+    this.dimension?.geometry.dispose();
+    this.dimension?.material.dispose();
+    this.dimension=undefined;
+    if (!hit) return;
+    this.dimension=new THREE.Line(new THREE.BufferGeometry().setFromPoints([hit.a,hit.b]),
+      new THREE.LineBasicMaterial({color:0xffbb31,depthTest:false,transparent:true}));
+    this.dimension.renderOrder=100;
+    this.scene.add(this.dimension);
+  }
+
+  public frameMember(points: THREE.Vector3[]) {
+    this.framePoints(this.boxCorners(new THREE.Box3().setFromPoints(points).expandByScalar(0.25)),this.currentViewDirection(),true);
+  }
+
+  public runPath(id:number): RunPath | undefined {
+    const g=this.edgeGeoms.get(id);
+    if (!g || g.edge.kind.kind!=="pipe") return;
+    const size={radius:g.od/2,insulation:g.insulation};
+    if (g.arc) return {...size,points:g.arc.getPoints(96),length:g.arc.developed()};
+    const scale=Math.min(1,g.len*0.96/(g.startTrim+g.endTrim || Infinity));
+    const points=[g.a.clone().addScaledVector(g.dir,g.startTrim*scale),g.b.clone().addScaledVector(g.dir,-g.endTrim*scale)];
+    let length=points[0].distanceTo(points[1]);
+    for(const [node,first] of [[g.edge.from,true],[g.edge.to,false]] as const) {
+      const bend=this.pendingElbows.get(node);
+      if (!bend || (bend.edgeIn.id!==id && bend.edgeOut.id!==id)) continue;
+      const endpoint=bend.edgeIn.id===id ? 0 : 1;
+      const part=Array.from({length:48},(_,i)=>bend.curve.getPoint(endpoint+(0.5-endpoint)*(i+1)/48));
+      if (first) points.unshift(...part.reverse());
+      else points.push(...part);
+      length+=bend.curve.developed()/2;
+    }
+    return {...size,points,length};
+  }
+
   public setStructure(layer?: StructuralLayer): void {
     if (this.structure !== layer) {
       this.structure?.dispose();
@@ -1529,6 +1570,7 @@ export class PipingViewer3D {
     this.envTexture.dispose();
     this.renderer.dispose();
 
+    this.markDistance();
     this.measure.dispose();
     this.labelsOverlay.remove();
     this.selectionCard.remove();
