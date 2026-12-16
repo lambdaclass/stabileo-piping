@@ -3,6 +3,7 @@ import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStres
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
+import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
 import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
@@ -437,6 +438,8 @@ class PipingWorkbenchApp {
   /** Structural model (Stabileo model code) the support loads are attached to. */
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
+  private reference?: { layer: StructuralLayer; source: "demo" | "file" | "loads" };
+  private referenceRead = 0;
   private showSupportLegend = false;
   private supportDetail = false;
   private supportFilter: SupportKind["kind"] | "all" = "all";
@@ -495,6 +498,7 @@ class PipingWorkbenchApp {
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
 
     this.bindEvents();
+    this.bindStructure();
     this.setLayout("drawing");
     this.setSolveState("loading");
     this.viewer.setShowLabels(this.showLabels);
@@ -695,7 +699,10 @@ class PipingWorkbenchApp {
     byId("review-prev").onclick = () => this.reviewRun(-1);
     byId("review-next").onclick = () => this.reviewRun(1);
     byId("review-focus").onclick = () => this.reviewRun(0);
-    byId("project-fit").onclick = () => this.viewer.resetView();
+    byId("project-fit").onclick = () => {
+      if (this.reference) this.viewer.setViewPreset("pipes");
+      else this.viewer.resetView();
+    };
     byId("project-issues").onclick = () => {
       this.switchTab("issues");
       if (window.innerWidth < 1000) this.setPanel("project", false);
@@ -2621,6 +2628,8 @@ class PipingWorkbenchApp {
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
+    if (this.historyResetPending) this.clearStructure();
+    byId("structure-demo").hidden = !bundle.network.nodes.some(n => n.name === "RACK_MID");
     this.bundle = bundle;
     this.runs.setNetwork(bundle.network);
     this.setGroupPicking(false);
@@ -3200,6 +3209,9 @@ class PipingWorkbenchApp {
     });
     for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
       byId<HTMLInputElement>(id).addEventListener("input", () => {
+        if (this.reference?.source === "loads") {
+          this.reference.layer.place(this.stabileoOptions()?.placement);
+        }
         window.clearTimeout(this.stabileoTimer);
         this.stabileoTimer = window.setTimeout(() => this.refreshStabileoExports(), 250);
       });
@@ -3211,11 +3223,14 @@ class PipingWorkbenchApp {
       modelFile.value = "";
       if (!file) return;
       this.stabileoModel = { name: file.name, text: await file.text() };
+      if (this.reference?.source === "loads") this.clearStructure();
+      if (!this.reference) this.showStructure(this.stabileoModel.text, file.name, "loads");
       this.renderStabileoModelName();
       this.refreshStabileoExports();
     });
     byId<HTMLButtonElement>("btn-stabileo-model-clear").addEventListener("click", () => {
       this.stabileoModel = null;
+      if (this.reference?.source === "loads") this.clearStructure();
       this.renderStabileoModelName();
       this.refreshStabileoExports();
     });
@@ -3626,6 +3641,91 @@ class PipingWorkbenchApp {
     if (this.reportCase === ALL_CASES) return this.caseSet.cases.map((c) => c.key);
     if (this.reportCase === SELECTED_CASE) return this.selectedCaseKey ? [this.selectedCaseKey] : [];
     return [this.reportCase];
+  }
+
+  private bindStructure(): void {
+    const input = byId<HTMLInputElement>("structure-file");
+    byId("structure-offsets").oninput = () => {
+      if (this.reference?.source !== "file") return;
+      const fields = ["ref-x", "ref-y", "ref-z", "ref-rot"].map(id => byId<HTMLInputElement>(id).valueAsNumber);
+      if (fields.every(Number.isFinite)) {
+        const [x,y,z,rotationZDeg] = fields;
+        this.reference.layer.place({translationM:[x,y,z], rotationZDeg});
+      }
+    };
+    byId("structure-open").onclick = () => input.click();
+    input.onchange = async () => {
+      const file = input.files?.[0];
+      input.value = "";
+      if (!file) return;
+      const read = ++this.referenceRead;
+      try {
+        const text = await file.text();
+        if (read === this.referenceRead) this.showStructure(text, file.name, "file");
+      } catch {
+        this.toast("fail", "Structural reference", "Could not read the model file.");
+      }
+    };
+    byId<HTMLInputElement>("structure-fade").onchange = () => {
+      this.reference?.layer.setFaded(byId<HTMLInputElement>("structure-fade").checked);
+    };
+    byId("structure-demo").onclick = () => this.showStructure(EXAMPLE_RACK, "Demo rack", "demo");
+    byId("structure-clear").onclick = () => this.clearStructure();
+    byId("structure-fit").onclick = () => this.viewer.setViewPreset("fit");
+    byId<HTMLInputElement>("structure-visible").onchange = () => {
+      if (!this.reference) return;
+      const visible = byId<HTMLInputElement>("structure-visible").checked;
+      this.reference.layer.visible = visible;
+      byId("structure-caption").hidden = !visible;
+      byId<HTMLButtonElement>("structure-fit").disabled = !visible;
+    };
+  }
+
+  private showStructure(text: string, name: string, source: "demo" | "file" | "loads"): void {
+    try {
+      const data = engine.structuralPreview(text);
+      if (!data.members.length) throw new Error(`No straight members to display. Skipped ${data.skipped}.`);
+      const layer = new StructuralLayer(data);
+      layer.place(source === "loads" ? this.stabileoOptions()?.placement : undefined);
+      const offsets = byId<HTMLDetailsElement>("structure-offsets");
+      offsets.hidden = source !== "file";
+      offsets.open = false;
+      offsets.querySelectorAll("input").forEach(input => { input.value = "0"; });
+      this.referenceRead++;
+      this.reference = {layer, source};
+      this.viewer.setStructure(layer);
+      byId("project-fit-label").textContent = "Fit pipes";
+      byId("structure-count").textContent = String(data.members.length);
+      const counts = [
+        layer.profiles && `${layer.profiles} ${layer.profiles === 1 ? "profile" : "profiles"}`,
+        layer.axes && `${layer.axes} ${layer.axes === 1 ? "axis" : "axes"}`,
+        layer.skipped && `${layer.skipped} skipped`,
+      ].filter(Boolean);
+      byId("structure-status").textContent = [name, ...counts].join(" · ");
+      byId("structure-actions").hidden = false;
+      byId("structure-placement").hidden = source === "demo";
+      byId("structure-placement").textContent = source === "loads"
+        ? "Linked to Support loads placement. Clear removes only the drawing."
+        : "Visual reference only · not saved or used for load export.";
+      byId<HTMLInputElement>("structure-visible").checked = true;
+      byId<HTMLInputElement>("structure-fade").checked = false;
+      byId<HTMLButtonElement>("structure-fit").disabled = false;
+      byId("structure-caption").textContent = source === "demo" ? "DEMO RACK · VISUAL ONLY" : "REFERENCE · " + name;
+      byId("structure-caption").hidden = false;
+    } catch (err) {
+      this.toast("warn", "Structural reference", err instanceof Error ? err.message : String(err));
+    }
+  }
+
+  private clearStructure(): void {
+    this.referenceRead++;
+    this.reference = undefined;
+    this.viewer.setStructure();
+    byId("structure-offsets").hidden = true;
+    byId("structure-actions").hidden = byId("structure-placement").hidden = byId("structure-caption").hidden = true;
+    byId("project-fit-label").textContent = "Fit model";
+    byId("structure-count").textContent = "";
+    byId("structure-status").textContent = "Reference only · not saved with piping.";
   }
 
   private renderStabileoModelName(): void {

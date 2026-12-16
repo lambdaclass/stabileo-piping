@@ -1,0 +1,196 @@
+import * as THREE from "three";
+import type { StabileoPlacement, Vec3 } from "./types.ts";
+
+interface Section {
+  shape?: string;
+  h?: number;
+  b?: number;
+  t?: number;
+  tw?: number;
+  tf?: number;
+  rotation?: number;
+}
+interface Member {
+  start: Vec3;
+  end: Vec3;
+  attrs: {
+    sectionId?: number;
+    rollAngle?: number;
+    localYx?: number;
+    localYy?: number;
+    localYz?: number;
+    variableSection?: unknown;
+  };
+}
+export interface StructuralPreview {
+  members: Member[];
+  sections: Record<number, Section>;
+  skipped: number;
+}
+
+// Stabileo section coordinates are local y (width) and z (depth), in metres.
+// Only use explicit dimensions. A catalogue name alone cannot define an outline.
+function outline(section: Section): THREE.Shape | undefined {
+  const {shape, b = 0, h = 0, tw = 0, tf = 0, t = 0} = section;
+  if (![b,h,tw,tf,t].every(Number.isFinite)) return;
+  const y = b / 2, z = h / 2, w = tw / 2;
+  const profile = new THREE.Shape();
+  if (shape === "CHS") {
+    const r = z || y;
+    if (!(r > t && t > 0)) return;
+    profile.absarc(0,0,r,0,Math.PI*2,false);
+    profile.holes.push(new THREE.Path().absarc(0,0,r-t,0,Math.PI*2,true));
+    return profile;
+  }
+  if (y <= 0 || z <= 0) return;
+  if ((shape === "H" || shape === "I") && w > 0 && w < y && tf > 0 && tf < z) {
+    const a = z - tf;
+    profile.moveTo(-y,-z).lineTo(y,-z).lineTo(y,-a).lineTo(w,-a)
+      .lineTo(w,a).lineTo(y,a).lineTo(y,z).lineTo(-y,z).lineTo(-y,a)
+      .lineTo(-w,a).lineTo(-w,-a).lineTo(-y,-a);
+  } else if (shape === "L" && t > 0 && t < Math.min(b,h)) {
+    profile.moveTo(-y,-z).lineTo(y,-z).lineTo(y,t-z).lineTo(t-y,t-z).lineTo(t-y,z).lineTo(-y,z);
+  } else if (shape === "U" && tw > 0 && tw < b && tf > 0 && tf < z) {
+    // Stabileo locates the channel axis on the outer web face.
+    profile.moveTo(0,-z).lineTo(b,-z).lineTo(b,tf-z).lineTo(tw,tf-z)
+      .lineTo(tw,z-tf).lineTo(b,z-tf).lineTo(b,z).lineTo(0,z);
+  } else if (shape === "T" && w > 0 && w < y && tf > 0 && tf < h) {
+    profile.moveTo(-w,-z).lineTo(w,-z).lineTo(w,z-tf).lineTo(y,z-tf)
+      .lineTo(y,z).lineTo(-y,z).lineTo(-y,z-tf).lineTo(-w,z-tf);
+  } else if (shape === "rect" || (shape === "RHS" && t > 0 && t < Math.min(y,z))) {
+    profile.moveTo(-y,-z).lineTo(y,-z).lineTo(y,z).lineTo(-y,z);
+    if (shape === "RHS") {
+      const hole = new THREE.Path();
+      hole.moveTo(t-y,t-z).lineTo(t-y,z-t).lineTo(y-t,z-t).lineTo(y-t,t-z).closePath();
+      profile.holes.push(hole);
+    }
+  } else return;
+  profile.closePath();
+  return profile;
+}
+
+function memberMatrix(member: Member, section: Section): THREE.Matrix4 | undefined {
+  const start = new THREE.Vector3(...member.start);
+  const axis = new THREE.Vector3(...member.end).sub(start);
+  const x = axis.clone().normalize();
+  const { localYx, localYy, localYz, rollAngle = 0 } = member.attrs;
+  const up = Math.abs(x.z) > 0.999 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(0,0,1);
+  const explicit = [localYx, localYy, localYz].some(v => v != null);
+  if (explicit && ![localYx, localYy, localYz].every(Number.isFinite)) return;
+  const y = explicit ? new THREE.Vector3(localYx,localYy,localYz).projectOnPlane(x) : up.cross(x);
+  const rotation = section.rotation ?? 0;
+  if (y.lengthSq() < 1e-20 || !Number.isFinite(rollAngle) || !Number.isFinite(rotation)) return;
+  y.normalize().applyAxisAngle(x, THREE.MathUtils.degToRad(rotation + rollAngle));
+  return new THREE.Matrix4().makeBasis(y, x.clone().cross(y), axis).setPosition(start);
+}
+
+/** Standalone reference layer. Never contributes to pipe picking, supports or the solver. */
+export class StructuralLayer extends THREE.Group {
+  readonly bounds = new THREE.Box3();
+  readonly profiles: number;
+  readonly axes: number;
+  readonly skipped: number;
+
+  constructor(data: StructuralPreview) {
+    super();
+    const groups = new Map<number, {shape?: THREE.Shape; matrices: THREE.Matrix4[]}>();
+    const lines: number[] = [];
+    this.skipped = data.skipped;
+    for (const member of data.members) {
+      const id = member.attrs.sectionId;
+      const sec = id != null ? data.sections[id] : undefined;
+      if (sec && id != null && !member.attrs.variableSection) {
+        let group = groups.get(id);
+        if (!group) {
+          group = {shape: outline(sec), matrices: []};
+          groups.set(id, group);
+        }
+        const matrix = group.shape && memberMatrix(member, sec);
+        if (matrix) { group.matrices.push(matrix); continue; }
+      }
+      lines.push(...member.start, ...member.end);
+    }
+    for (const {shape, matrices} of groups.values()) {
+      if (!shape || !matrices.length) continue;
+      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 10 });
+      const material = new THREE.MeshStandardMaterial({ color: 0x718599, metalness: 0.18, roughness: 0.59 });
+      const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
+      matrices.forEach((m,i) => mesh.setMatrixAt(i,m));
+      mesh.receiveShadow = true;
+      this.add(mesh);
+    }
+    this.axes = lines.length / 6;
+    this.profiles = data.members.length - this.axes;
+    if (lines.length) {
+      const geometry = new THREE.BufferGeometry();
+      geometry.setAttribute("position", new THREE.Float32BufferAttribute(lines,3));
+      this.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color:0xa2b3c4 })));
+    }
+  }
+
+  place({originM = [0,0,0], translationM = [0,0,0], rotationZDeg = 0}: StabileoPlacement = {}): void {
+    // Inverse of the piping-to-structure placement used by the load sheet.
+    this.rotation.z = -THREE.MathUtils.degToRad(rotationZDeg);
+    this.position.set(...translationM).negate().applyQuaternion(this.quaternion).add(new THREE.Vector3(...originM));
+    this.updateMatrixWorld(true);
+    this.bounds.setFromObject(this);
+  }
+
+  setFaded(faded: boolean): void {
+    for (const part of this.children) {
+      if (part instanceof THREE.Mesh || part instanceof THREE.LineSegments) {
+        part.material.transparent = faded;
+        part.material.depthWrite = !faded;
+        part.material.opacity = faded ? 0.22 : 1;
+        part.material.needsUpdate = true;
+      }
+    }
+  }
+
+  dispose(): void {
+    for (const part of this.children) {
+      if (part instanceof THREE.InstancedMesh) part.dispose();
+      if (part instanceof THREE.Mesh || part instanceof THREE.LineSegments) {
+        part.geometry.dispose();
+        part.material.dispose();
+      }
+    }
+    this.removeFromParent();
+  }
+}
+
+// Explicitly opt-in demonstration for the pump example. Never sent to the solver or load export.
+export const EXAMPLE_RACK = `stabileo-model 1
+mode 3d
+section 1 shape="H" b=0.20 h=0.20 tw=0.009 tf=0.015
+section 2 shape="I" b=0.14 h=0.24 tw=0.008 tf=0.012
+section 3 shape="RHS" b=0.08 h=0.08 t=0.006
+node 1 7 -1 0
+node 2 7 1 0
+node 3 11.5 -1 0
+node 4 11.5 1 0
+node 5 16 -1 0
+node 6 16 1 0
+node 7 7 -1 2.96
+node 8 7 1 2.96
+node 9 11.5 -1 2.96
+node 10 11.5 1 2.96
+node 11 16 -1 2.96
+node 12 16 1 2.96
+member 1 frame 1 7 sectionId=1
+member 2 frame 2 8 sectionId=1
+member 3 frame 3 9 sectionId=1
+member 4 frame 4 10 sectionId=1
+member 5 frame 5 11 sectionId=1
+member 6 frame 6 12 sectionId=1
+member 7 frame 7 8 sectionId=2
+member 8 frame 9 10 sectionId=2
+member 9 frame 11 12 sectionId=2
+member 10 frame 7 9 sectionId=2
+member 11 frame 9 11 sectionId=2
+member 12 frame 8 10 sectionId=2
+member 13 frame 10 12 sectionId=2
+member 14 truss 3 11 sectionId=3
+member 15 truss 4 12 sectionId=3
+member 16 truss 5 9 sectionId=3
+member 17 truss 6 10 sectionId=3`;

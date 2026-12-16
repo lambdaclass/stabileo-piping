@@ -367,12 +367,16 @@ export function buildPump(
   const Rm = Rc * 0.78;
   const yM1 = yG1 + Rc * 2.2;
   sink.add("paint", cylY(Rm, Rm, yG1, yM1, seg + 4), frame, fixed(HEX.motor), key);
-  for (let i = 1; i <= 5; i++) {
-    const y = yG1 + ((yM1 - yG1) * i) / 6;
-    const fin = new THREE.TorusGeometry(Rm * 1.0, Rm * 0.05, 6, seg + 4);
-    fin.rotateX(Math.PI / 2);
-    fin.translate(0, y, 0);
-    sink.add("paint", fin, frame, fixed(HEX.motor), key);
+  // Axial cooling fins on the motor barrel, with an end bell and fan cover.
+  const motorC = fixed(HEX.motor);
+  for (let i = 0; i < 18; i++) {
+    const angle = i * Math.PI / 9;
+    const rib = box(0.08*Rm, (yM1-yG1)*0.78, 0.16*Rm, 0, (yG1+yM1)/2, Rm*1.05);
+    rib.rotateY(angle);
+    sink.add("paint", rib, frame, motorC, key);
+  }
+  for (const y of [yG1, yM1]) {
+    sink.add("paint", cylY(1.08*Rm, 1.08*Rm, y-0.08*Rm, y+0.08*Rm, seg+4), frame, motorC, key);
   }
   sink.add("paint", ellipsoid(Rm * 0.92, Rm * 0.35, Rm * 0.92, 0, yM1, 0, seg), frame, fixed(HEX.motor), key);
   sink.add("paint", box(Rm * 0.7, Rm * 0.8, Rm * 0.45, 0, (yG1 + yM1) / 2, Rm + Rm * 0.2), frame, fixed(HEX.motor), key);
@@ -561,6 +565,7 @@ export function buildSupport(
   maxPost: number,
   colorHex: number,
   key: string,
+  posts: boolean,
 ): void {
   const horiz = new THREE.Vector3(tangent.x, tangent.y, 0);
   const frame = horiz.lengthSq() > 1e-5 ? makeFrame(anchor, horiz) : makeFrame(anchor, new THREE.Vector3(1, 0, 0));
@@ -585,6 +590,7 @@ export function buildSupport(
     }
   };
   const stanchion = (top: number) => {
+    if (!posts) return;
     const above = anchor.z - groundZ + top;
     const postH = THREE.MathUtils.clamp(above, r * 2.0, maxPost);
     // Schematic steel I-post, cap and sole plate. These dimensions are display-only.

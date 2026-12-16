@@ -1,3 +1,4 @@
+import type { StructuralLayer } from "./structure.ts";
 import * as THREE from "three";
 import { NodeMeasure } from "./viewer-measure.ts";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
@@ -50,7 +51,7 @@ export type ColorProperty = "dn" | "schedule" | "material" | "insulation";
 
 /** Categorical colours for input properties, distinct from the result scales. */
 const PROPERTY_COLORS = ["#2f6db5", "#e08a1e", "#2a9d6f", "#c2255c", "#7b5cc4", "#8a6d3b", "#1aa3b8", "#6b7a8f", "#b5a22f", "#d4669b"];
-export type CameraPreset = "plant" | "iso" | "top" | "front" | "right" | "fit";
+export type CameraPreset = "plant" | "iso" | "top" | "front" | "right" | "fit" | "pipes";
 
 export interface ColorBand {
   label: string;
@@ -182,6 +183,7 @@ export interface ViewerDisplayOptions {
   supports: boolean;
   supportTags: boolean;
   restraintArrows: boolean;
+  posts: boolean;
   stressTags: boolean;
   grid: boolean;
   obstacles: boolean;
@@ -203,6 +205,7 @@ export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   supports: true,
   supportTags: false,
   restraintArrows: false,
+  posts: true,
   stressTags: true,
   grid: true,
   obstacles: true,
@@ -512,6 +515,7 @@ export class PipingViewer3D {
   private readonly fillLight: THREE.DirectionalLight;
   private readonly shadowGround: THREE.Mesh;
 
+  private structure?: StructuralLayer;
   private readonly gridGroup = new THREE.Group();
   private readonly solidGroup = new THREE.Group();
   private readonly insulationGroup = new THREE.Group();
@@ -675,7 +679,9 @@ export class PipingViewer3D {
 
     // Image-based lighting: a neutral studio environment gives metal its reflections.
     const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.envTexture = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+    const studio = new RoomEnvironment();
+    this.envTexture = pmrem.fromScene(studio, 0.04).texture;
+    studio.dispose();
     pmrem.dispose();
     this.scene.environment = this.envTexture;
     this.scene.environmentIntensity = 0.62;
@@ -712,11 +718,11 @@ export class PipingViewer3D {
     (document.getElementById("selection-readout") ?? stage.parentElement ?? stage).appendChild(this.selectionCard);
 
     // Lighting: sky/ground hemisphere, a key light with soft shadows and a cool fill.
-    const hemi = new THREE.HemisphereLight(0xf4f8ff, 0x8d98a4, 0.85);
+    const hemi = new THREE.HemisphereLight(0xedf6ff, 0x9c958c, 0.72);
     hemi.position.set(0, 0, 1);
     this.scene.add(hemi);
 
-    this.keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
+    this.keyLight = new THREE.DirectionalLight(0xfff6ea, 1.8);
     this.keyLight.position.set(28, -22, 36);
     this.keyLight.castShadow = true;
     this.keyLight.shadow.mapSize.set(2048, 2048);
@@ -726,9 +732,13 @@ export class PipingViewer3D {
     this.scene.add(this.keyLight);
     this.scene.add(this.keyLight.target);
 
-    this.fillLight = new THREE.DirectionalLight(0xe8f0ff, 0.4);
+    this.fillLight = new THREE.DirectionalLight(0xe8f0ff, 0.28);
     this.fillLight.position.set(-24, 26, 18);
     this.scene.add(this.fillLight);
+    // Separate the back edges of jackets and motor housings from dark steel.
+    const back = new THREE.DirectionalLight(0xc2e1ff, 0.72);
+    back.position.set(3, 5, 2);
+    this.scene.add(back);
 
     this.shadowGround = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
@@ -1069,7 +1079,7 @@ export class PipingViewer3D {
     const previous = this.display;
     this.display = { ...this.display, ...options };
     if (previous.orthographic !== this.display.orthographic) this.switchProjection();
-    if (previous.drafting !== this.display.drafting && this.bundle) {
+    if ((previous.drafting !== this.display.drafting || previous.posts !== this.display.posts) && this.bundle) {
       this.rebuildScene();
       this.applySelectionHighlight();
     } else {
@@ -1126,6 +1136,15 @@ export class PipingViewer3D {
       if (!blocked) { view = direction; break; }
     }
     this.framePoints(this.boxCorners(box), view, true);
+  }
+
+  public setStructure(layer?: StructuralLayer): void {
+    if (this.structure !== layer) {
+      this.structure?.dispose();
+      this.structure = layer;
+      if (layer) this.scene.add(layer);
+    }
+    this.labelsDirty = true;
   }
 
   public focusNode(id: number): void {
@@ -1241,6 +1260,7 @@ export class PipingViewer3D {
     this.controls.removeEventListener("change", this.onControlsChangeBound);
     this.gizmoCanvas.removeEventListener("click", this.onGizmoClickBound);
 
+    this.structure?.dispose();
     this.controls.dispose();
     for (const g of this.allGroups()) disposeObjectTree(g, this.sharedMaterials);
     disposeObjectTree(this.deformedGroup, this.sharedMaterials);
@@ -1439,7 +1459,7 @@ export class PipingViewer3D {
     const next = this.makeCamera();
     next.up.copy(old.up);
     if (next instanceof THREE.OrthographicCamera) next.zoom = 1 / height;
-    const distance = next instanceof THREE.OrthographicCamera ? this.boundsDiag * 2
+    const distance = next instanceof THREE.OrthographicCamera ? this.viewSpan() * 2
       : height / (2 * Math.tan(THREE.MathUtils.degToRad(next.fov / 2)));
     next.position.copy(this.controls.target).addScaledVector(dir, distance);
     next.lookAt(this.controls.target);
@@ -1448,14 +1468,22 @@ export class PipingViewer3D {
     this.controls.update();
   }
 
+  private viewSpan(): number {
+    const bounds = this.structure?.visible && this.structure.bounds;
+    if (!bounds || bounds.isEmpty()) return this.boundsDiag;
+    return Math.max(this.boundsDiag, bounds.getSize(new THREE.Vector3()).length()
+      + bounds.getCenter(new THREE.Vector3()).distanceTo(this.boundsCenter));
+  }
+
   private updateCameraClipAndLimits(): void {
+    const span = this.viewSpan();
     this.camera.near = Math.max(this.boundsDiag * 0.001, 0.01);
-    this.camera.far = Math.max(this.boundsDiag * 30, 2500);
+    this.camera.far = Math.max(span * 30, 2500);
     this.camera.updateProjectionMatrix();
-    this.controls.minZoom = 1 / (this.boundsDiag * 12);
+    this.controls.minZoom = 1 / (span * 12);
     this.controls.maxZoom = 100;
     this.controls.minDistance = Math.max(this.boundsDiag * 0.01, 0.15);
-    this.controls.maxDistance = Math.max(this.boundsDiag * 12, 600);
+    this.controls.maxDistance = Math.max(span * 12, 600);
   }
 
   private getModelFitPoints(): THREE.Vector3[] {
@@ -1481,7 +1509,7 @@ export class PipingViewer3D {
   }
 
   private computeFitDistance(points: readonly THREE.Vector3[], target: THREE.Vector3, dir: THREE.Vector3): number {
-    if (this.camera instanceof THREE.OrthographicCamera) return this.boundsDiag * 2;
+    if (this.camera instanceof THREE.OrthographicCamera) return this.viewSpan() * 2;
     const halfFovRad = THREE.MathUtils.degToRad(this.camera.fov * 0.5);
     const vTan = Math.tan(halfFovRad) * (this.viewWidth < 600 ? 0.66 : 0.77);
     const hTan = Math.tan(halfFovRad) * this.camera.aspect * 0.88;
@@ -1546,6 +1574,7 @@ export class PipingViewer3D {
       case "right":
         dir = new THREE.Vector3(1, 0, 0);
         break;
+      case "pipes":
       case "fit":
         dir = this.currentViewDirection();
         break;
@@ -1557,13 +1586,14 @@ export class PipingViewer3D {
         dir = new THREE.Vector3(1, -1, 1).normalize();
         break;
     }
-    this.viewAlong(dir, animate);
+    this.viewAlong(dir, animate, preset !== "pipes");
   }
 
-  private viewAlong(dir: THREE.Vector3, animate: boolean): void {
+  private viewAlong(dir: THREE.Vector3, animate: boolean, includeStructure = true): void {
     const points = this.modelPoints.length ? this.modelPoints
       : this.boxCorners(new THREE.Box3().setFromCenterAndSize(this.boundsCenter, new THREE.Vector3(12, 12, 12)));
-    this.framePoints(points, dir, animate);
+    const layer = this.structure;
+    this.framePoints(includeStructure && layer?.visible && !layer.bounds.isEmpty() ? [...points, ...this.boxCorners(layer.bounds)] : points, dir, animate);
   }
 
   private framePoints(points: THREE.Vector3[], dir: THREE.Vector3, animate: boolean): void {
@@ -2183,12 +2213,12 @@ export class PipingViewer3D {
         const center = at.clone().addScaledVector(WORLD_Z, r * (hanger ? 2.5 : -0.8));
         const span = r * (hanger ? 8 : 5);
         this.supportDetails.set(node.id, new THREE.Box3().setFromCenterAndSize(center, new THREE.Vector3(span, span, span)));
-        buildSupport(sink, node.support.kind, at, tangent, r, this.boundsMinZ, maxPost(r), SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44, key);
+        buildSupport(sink, node.support.kind, at, tangent, r, this.boundsMinZ, maxPost(r), SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44, key, this.display.posts);
         const frame = makeFrame(at, new THREE.Vector3(tangent.x, tangent.y, 0).lengthSq() > 1e-5 ? new THREE.Vector3(tangent.x, tangent.y, 0) : new THREE.Vector3(1, 0, 0));
         // An anchor has a foot, not a post to grade. A ground-height hit box would
         // intercept clicks on the entire vertical pipe immediately below that anchor.
         const depth = node.support.kind === "anchor" ? 2.5 * r : node.support.kind === "spring" ? 1.2 * r
-          : node.support.kind === "flexible" ? 3.4 * r : Math.min(maxPost(r) + 1.6 * r, Math.max(3.6 * r, at.z - this.boundsMinZ));
+          : node.support.kind === "flexible" ? 3.4 * r : !this.display.posts ? 1.6 * r : Math.min(maxPost(r) + 1.6 * r, Math.max(3.6 * r, at.z - this.boundsMinZ));
         this.pickPrims.push({
           kind: "obb",
           inv: frame.invert(),
@@ -2325,7 +2355,8 @@ export class PipingViewer3D {
     const outlined = style === "edges" && !ghost;
     const xray = style === "xray" && !ghost;
     this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
-    this.matMetal.metalness = this.display.drafting ? 0.19 : 0.5;
+    this.matMetal.metalness = this.display.drafting ? 0.28 : 0.5;
+    this.matPaint.roughness = this.display.drafting ? 0.42 : 0.52;
     this.keyLight.castShadow = this.shadowGround.visible = !ghost && shadows && (style === "solid" || outlined);
     const opacity = (mat: THREE.Material, value: number, writeDepth = true) => {
       if (mat.transparent !== (value < 1)) mat.needsUpdate = true;
