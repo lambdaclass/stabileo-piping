@@ -8,12 +8,12 @@ Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://
 
 - [PR 62](https://github.com/lambdaclass/stabileo-piping/pull/62) · Integrado en `876cb62`. Incluye 28 entregas de Workbench 3.0 y seis de Viewer 4.0. STR-05 cubre solo el ensayo axial. El trabajo restante se sigue en IV4-08.
 - [PR 64](https://github.com/lambdaclass/stabileo-piping/pull/64) · Integrado en `dbe76af`. Incluye nueve entregas de Workbench 4.0 y once de Viewer 5.0.
-- [PR 65](https://github.com/lambdaclass/stabileo-piping/pull/65) · En revisión. Incluye las seis entregas de Viewer 6.0, WB4-10 y dos ensayos de IV4-08.
+- [PR 65](https://github.com/lambdaclass/stabileo-piping/pull/65) · Integrado en `6bc7b62`. Incluye las seis entregas de Viewer 6.0, WB4-10 y dos ensayos de IV4-08.
 - IV4-07 tiene dos etapas posteriores al PR 65. Viewer 7.0 compara componentes de piping entre sí. Para Viewer 8.0 queda el contraste con geometría de fabricante. IV4-08 y STR-05 comparten un objetivo independiente, validar la interacción con un rack de varios apoyos.
 
 ## Industrial Viewer 7.0
 
-Rama local `feat/industrial-viewer-7-piping-clearances` con la corrección `892ad38` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
+Rama `feat/industrial-viewer-7-piping-clearances` con la corrección `892ad38` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
@@ -28,17 +28,19 @@ El ejemplo sintético muestra un solape entre el actuador de E11 y el instrument
 
 ## Industrial Viewer 6.0
 
+Integrado en el [PR 65](https://github.com/lambdaclass/stabileo-piping/pull/65). Dentro de un perfil CHS, el polígono de la pared interior puede indicar un solape para una pieza con separación real menor que la desviación de arco. Verificar la cavidad circular antes de confirmar una interferencia.
+
 Rama `feat/industrial-viewer-6-clearances` sobre `dbe76af`. [Guía y ejemplo reproducible](INDUSTRIAL_VIEWER_6.md) · [Pruebas de aros](../web/tests/handwheel.test.mjs) · [Recorrido visual](../web/tests/viewer6-screens.mjs)
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
-| IV6-01 | En rama · `4d30db0` | Aro de volante manual con diámetro exterior, altura al centro, sección circular y giro | Validación, exportación, piezas verticales e inclinadas y coincidencia con el dibujo. |
-| IV6-02 | En rama · `4d30db0` | Selección de caños, aros o ambos contra el rack | Traslación y giro, cambio de aislamiento, solape de 5 mm, tangencia entre muestras y cambio de catálogo. |
-| IV6-03 | En rama · `e502659` | Editor de envolventes por pieza, tramo o nodo | Se pueden modificar por separado las dos bridas, su posición y sus dimensiones. |
-| IV6-04 | En rama · `e502659` | Cajas orientadas y cilindros con tapas planas frente a los perfiles del rack | Contacto, contención, cavidades, giro y error de discretización. El visor distingue la envolvente activa en ámbar. |
-| IV6-05 | En rama · `e502659` | Revisión compacta con foco y filtro de pares | Avance y retroceso sobre la lista filtrada y vuelta a la fila activa a 1356 × 691. |
-| IV6-06 | En rama · `e502659` | Informe JSON con geometría, unidades, ubicación, exclusiones y resultados | Conserva los pares filtrados e invalida el informe al editar los datos. Los solapes de envolventes se exportan sin profundidad. |
-| WB4-10 | En rama · `87b71c8` | Contraste del grupo y de la lista de separaciones en tema oscuro | Capturas a 1356 × 691 y reapertura del informe antes de cada PDF en la prueba de impresión. |
+| IV6-01 | Integrado · `4d30db0` | Aro de volante manual con diámetro exterior, altura al centro, sección circular y giro | Validación, exportación, piezas verticales e inclinadas y coincidencia con el dibujo. |
+| IV6-02 | Integrado · `4d30db0` | Selección de caños, aros o ambos contra el rack | Traslación y giro, cambio de aislamiento, solape de 5 mm, tangencia entre muestras y cambio de catálogo. |
+| IV6-03 | Integrado · `e502659` | Editor de envolventes por pieza, tramo o nodo | Se pueden modificar por separado las dos bridas, su posición y sus dimensiones. |
+| IV6-04 | Integrado · `e502659` | Cajas orientadas y cilindros con tapas planas frente a los perfiles del rack | Contacto, contención, cavidades, giro y error de discretización. El visor distingue la envolvente activa en ámbar. |
+| IV6-05 | Integrado · `e502659` | Revisión compacta con foco y filtro de pares | Avance y retroceso sobre la lista filtrada y vuelta a la fila activa a 1356 × 691. |
+| IV6-06 | Integrado · `e502659` | Informe JSON con geometría, unidades, ubicación, exclusiones y resultados | Conserva los pares filtrados e invalida el informe al editar los datos. Los solapes de envolventes se exportan sin profundidad. |
+| WB4-10 | Integrado · `87b71c8` | Contraste del grupo y de la lista de separaciones en tema oscuro | Capturas a 1356 × 691 y reapertura del informe antes de cada PDF en la prueba de impresión. |
 
 Verificación local de IV6 en `e502659`. Compilaron TypeScript y Vite, con un aviso de paquete superior a 500 kB. Pasaron las 87 pruebas web y tres recorridos adicionales en Chromium. Los [casos geométricos](../web/tests/envelopes.test.mjs) y las [capturas de componentes](../web/tests/component-screens.mjs) usan ejemplos ficticios. IV4-07 cubre los volúmenes declarados contra el rack. Las comparaciones entre componentes se incorporan en IV7. Falta contrastar las envolventes con sólidos de fabricante.
 
