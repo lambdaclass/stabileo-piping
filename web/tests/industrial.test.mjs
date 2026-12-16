@@ -91,3 +91,22 @@ test('pins recompute on recall, survive reload, and require the matching rack',a
   await p.click('#pin-drop');
   assert.ok(await p.isDisabled('#pin-open'));
 });
+
+test('operating-only nodal input follows the case without leaking into sustained loads',async t=>{
+  const page=await open(t);
+  const {network}=await save(page);
+  network.name='Operating load inspector';
+  network.stressData={...network.stressData,cases:{OPE1:{loads:{4:[1,2,3,4,5,6]}}}};
+  await page.setInputFiles('#file-upload',{name:'loads.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(network))});
+  await page.waitForFunction(()=>document.body.innerText.includes('Operating load inspector'));
+  await page.waitForSelector('#btn-export-md:enabled',{state:'attached'});
+  await page.selectOption('#quick-select','node:4');
+  await page.click('[data-inspect=loads]');
+  await page.selectOption('#case-select','ope:OPE1');
+  const inspector=page.locator('#load-inspector');
+  assert.match(await inspector.innerText(),/Applied · operating case[\s\S]*6\.00/);
+  assert.doesNotMatch(await inspector.innerText(),/No direct nodal load/);
+  await page.selectOption('#case-select','sus:OPE1');
+  assert.doesNotMatch(await inspector.innerText(),/Applied · operating case/);
+  assert.match(await inspector.innerText(),/No direct nodal load/);
+});

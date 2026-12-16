@@ -449,6 +449,7 @@ class PipingWorkbenchApp {
   private exportRevision=0;
   private referenceRead = 0;
   private loadModelRead = 0;
+  private readingLoadModel = false;
   private showSupportLegend = false;
   private supportDetail = false;
   private supportFilter: SupportKind["kind"] | "all" = "all";
@@ -2782,6 +2783,7 @@ class PipingWorkbenchApp {
       this.explorer.resetFilters();
       document.querySelector<HTMLButtonElement>('[data-inspect="all"]')!.click();
       this.loadModelRead++;
+      this.readingLoadModel = false;
       window.clearTimeout(this.stabileoTimer);
       this.stabileoModel = null;
       this.renderStabileoModelName();
@@ -3366,7 +3368,8 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-report-stabileo").addEventListener("click", () => {
       const slug = slugify(this.bundle.network.name);
       const state = this.currentSupportSheets();
-      (state?.sheets ?? []).forEach((sheet, i) => {
+      if (!state || !this.stabileoReady(state)) return;
+      state.sheets.forEach((sheet, i) => {
         const name = `${slug}-support-loads-${slugify(sheet.conditionId)}`;
         const e = state?.exports?.[i];
         downloadText(`${name}.stabileo.txt`, e?.fragment ?? sheet.stabileoFragment, "text/plain;charset=utf-8");
@@ -3379,11 +3382,7 @@ class PipingWorkbenchApp {
           this.reference.layer.place(this.stabileoOptions()?.placement);
         }
         this.clearance.clear();
-        this.exportRevision++;
-        const state=this.currentSupportSheets();
-        if(state) state.exports=undefined;
-        if(this.showSupportLegend) this.renderSupportLegend();
-        window.clearTimeout(this.stabileoTimer);
+        this.invalidateStabileoExports();
         this.stabileoTimer = window.setTimeout(() => this.refreshStabileoExports(), 250);
       });
     }
@@ -3394,14 +3393,21 @@ class PipingWorkbenchApp {
       modelFile.value = "";
       if (!file) return;
       const read = ++this.loadModelRead;
+      this.readingLoadModel = true;
+      this.invalidateStabileoExports();
       let text: string;
       try {
         text = await file.text();
       } catch {
-        if (read === this.loadModelRead) this.toast("fail", "Support loads", "Could not read the structural model.");
+        if (read === this.loadModelRead) {
+          this.readingLoadModel = false;
+          this.toast("fail", "Support loads", "Could not read the structural model. Previous destination retained.");
+          this.refreshStabileoExports();
+        }
         return;
       }
       if (read !== this.loadModelRead) return;
+      this.readingLoadModel = false;
       this.stabileoModel = { name: file.name, text };
       if (this.reference?.source === "loads") this.clearStructure();
       if (!this.reference) this.showStructure(this.stabileoModel.text, file.name, "loads");
@@ -3410,6 +3416,7 @@ class PipingWorkbenchApp {
     });
     byId<HTMLButtonElement>("btn-stabileo-model-clear").addEventListener("click", () => {
       this.loadModelRead++;
+      this.readingLoadModel = false;
       this.stabileoModel = null;
       if (this.reference?.source === "loads") this.clearStructure();
       this.renderStabileoModelName();
@@ -3509,7 +3516,7 @@ class PipingWorkbenchApp {
         transfer='<p class="transfer">Export · '+escapeHtml(this.stabileoModel.name)+" · "+name+
           ("distanceM" in target ? " · offset "+length(target.distanceM):"")+" · tolerance "+length(out.toleranceM)+"</p>";
         if(load && sheet?.converged && (target.kind==="member" || target.kind==="node"))
-          transfer+='<p>Pipe on support · rack XYZ · Rz '+angle+'° · '+lc.type+' reference</p><table aria-label="Rack loads"><tbody>'+
+          transfer+='<p>Pipe on support · rack XYZ · Rz '+angle+'° · '+lc.type+' raw sheet</p><table aria-label="Rack loads"><tbody>'+
             components(rot(load[0],load[1],load[2]),"force")+components(rot(load[3],load[4],load[5]),"moment")+'</tbody></table>';
         const pipe=lc.displacements?.find(d=>d.nodeId===node.id && !d.bendPoint)?.disp.translationM;
         if(pipe && target.kind==="node" && sheet?.converged) {
@@ -3544,7 +3551,7 @@ class PipingWorkbenchApp {
       ${symbol ? `<div class="support-step">
         <button data-view="detail">Detail</button><button data-view="post">Support</button><button data-view="line">Full line</button>
       </div><p><b>${symbol.label}</b> · ${symbol.detail}</p>
-        <p>Reactions · ${lc ? escapeHtml(lc.name + " " + lc.type) : "Solve to update"}</p>
+        <p>Reactions · ${lc ? escapeHtml(lc.name + " " + lc.type + (lc.type==="OPE" ? " · adjusted" : "")) : "Solve to update"}</p>
         ${reaction ? `<table aria-label="Support reaction components"><thead><tr><th>Global</th><th>X</th><th>Y</th><th>Z</th></tr></thead>
           <tbody>${components(reaction.forceKn, "force")}${components(reaction.momentKnm, "moment")}</tbody></table>`
           : lc ? `<p>${escapeHtml(lc.reactionsNA ?? "No reaction for this support.")}</p>` : ""}` : ""}
@@ -3699,12 +3706,15 @@ class PipingWorkbenchApp {
         const node=net.nodes.find(n=>n.id===id);
         if(!node) return "";
         const f=node.externalLoadKn, imposed=node.imposedDisplacementM;
+        const caseLoad=lc?.type==="OPE" && lc.conditionId ? net.stressData?.cases?.[lc.conditionId]?.loads?.[id] : undefined;
         const reaction=lc?.reactions?.find(r=>r.nodeId===id);
         const motion=lc?.displacements?.find(d=>d.nodeId===id && !d.bendPoint);
         return '<h4>N'+id+' · '+escapeHtml(node.name||supportLabel(node.support))+'</h4>'+
-          (f ? section("Applied · input",row("force",f.slice(0,3))+row("moment",f.slice(3))) : '<p>No direct nodal load</p>')+
+          (f ? section("Applied · base input",row("force",f.slice(0,3))+row("moment",f.slice(3))) : "")+
+          (caseLoad ? section("Applied · operating case",row("force",caseLoad.slice(0,3))+row("moment",caseLoad.slice(3))) : "")+
+          (!f && !caseLoad ? '<p>No direct nodal load</p>' : "")+
           (imposed?section("Imposed · input",row("displacement",imposed)):"")+
-          (reaction?section("Support on pipe",row("force",reaction.forceKn)+row("moment",reaction.momentKnm)):
+          (reaction?section(lc?.type==="OPE" ? "Support on pipe · adjusted" : "Support on pipe",row("force",reaction.forceKn)+row("moment",reaction.momentKnm)):
             '<p>'+escapeHtml(lc?.reactionsNA ?? "No reaction reported")+'</p>')+
           (motion?section("Translation",row("displacement",motion.disp.translationM)):"");
       }).join("") : '<p>Select a node or a run to inspect its ends.</p>');
@@ -4113,13 +4123,37 @@ class PipingWorkbenchApp {
     };
   }
 
+  private validStabileoPlacement(): boolean {
+    return ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"].every(id => {
+      const v = byId<HTMLInputElement>(id).valueAsNumber;
+      return Number.isFinite(v) && (id !== "stabileo-tol" || v >= 0);
+    });
+  }
+
+  private stabileoReady(state?: SupportSheets): boolean {
+    if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement() || state.exportStatus) return false;
+    return this.stabileoOptions() === null ||
+      state.sheets.every((_, i) => !!state.exports?.[i]?.fragment);
+  }
+
+  private invalidateStabileoExports(): void {
+    window.clearTimeout(this.stabileoTimer);
+    this.exportRevision++;
+    const state = this.currentSupportSheets();
+    if (state) {
+      state.exports = undefined;
+      state.exportStatus = this.validStabileoPlacement() ? "Updating Stabileo export…" : "Check the placement and tolerance.";
+    }
+    this.renderReports();
+    if (this.showSupportLegend) this.renderSupportLegend();
+  }
+
   /** Re-exports the computed sheets with the current placement and structural model (no solve). */
   private refreshStabileoExports(): void {
+    this.invalidateStabileoExports();
     const state = this.currentSupportSheets();
-    if (!state || !state.sheets.length) return;
-    const revision=++this.exportRevision;
-    state.exports=undefined;
-    if(this.showSupportLegend) this.renderSupportLegend();
+    if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement()) return;
+    const revision = this.exportRevision;
     const options = this.stabileoOptions();
     const sheets = state.sheets;
     void (async () => {
@@ -4176,7 +4210,7 @@ class PipingWorkbenchApp {
             state.envelopeStatus = `Support load envelope not available: ${err instanceof Error ? err.message : String(err)}`;
           }
         }
-        this.refreshStabileoExports();
+        if (this.currentSupportSheets() === state) this.refreshStabileoExports();
       } catch (err) {
         state.status = `Support load sheet not available: ${err instanceof Error ? err.message : String(err)}`;
       }
@@ -4196,7 +4230,7 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-report-stabileo").hidden = !sheetReport;
     byId<HTMLButtonElement>("btn-report-sheet-json").hidden = !sheetReport;
     byId("stabileo-placement").hidden = !sheetReport;
-    byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady;
+    byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady || !this.stabileoReady(this.currentSupportSheets());
     byId<HTMLButtonElement>("btn-report-sheet-json").disabled = !sheetReady;
     if (this.resultGrid !== "reports") return;
     if (sheetReport) this.ensureSupportSheets();
