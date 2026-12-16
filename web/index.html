@@ -3,7 +3,7 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Stabileo Piping v2</title>
+    <title>Stabileo Piping</title>
   </head>
   <body>
     <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
@@ -15,6 +15,9 @@
         <path d="M9 7h6M9 11h6M9 15h4" />
       </symbol>
       <symbol id="icon-import" viewBox="0 0 24 24"><path d="M3 15v5h18v-5M12 3v12m-4-4 4 4 4-4" /></symbol>
+      <symbol id="icon-save" viewBox="0 0 24 24"><path d="M5 3h11l3 3v15H5zM8 3v5h7V3M8 21v-7h8v7" /></symbol>
+      <symbol id="icon-undo" viewBox="0 0 24 24"><path d="M9 14 4 9l5-5M4 9h10a6 6 0 0 1 0 12h-3" /></symbol>
+      <symbol id="icon-redo" viewBox="0 0 24 24"><path d="m15 14 5-5-5-5M20 9H10a6 6 0 0 0 0 12h3" /></symbol>
       <symbol id="icon-pipe" viewBox="0 0 24 24">
         <path d="M3 15h7a4 4 0 0 0 4-4V6h7M3 19h7a8 8 0 0 0 8-8V9M3 13v8M21 4v7" />
       </symbol>
@@ -63,21 +66,21 @@
             ><svg class="ui-icon" aria-hidden="true"><use href="#icon-brand" /></svg></span
           ><span>Stabileo <strong>Piping</strong></span>
         </div>
+        <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
-          <span class="status-pill" id="engine-status" title="Rust WASM engine"
-            ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
-          >
-          <button type="button" class="title-btn" id="btn-open-mcp">
-            <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>MCP</span>
+          <button class="title-btn" id="toggle-project" aria-controls="project" aria-expanded="true" aria-label="Project explorer" title="Project explorer"><svg class="ui-icon"><use href="#icon-layers"/></svg><span>Project</span></button>
+          <button class="title-btn" id="toggle-properties" aria-controls="properties" aria-expanded="true" aria-label="Properties" title="Properties"><svg class="ui-icon"><use href="#icon-grid"/></svg><span>Properties</span></button>
+          <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>Automation</span>
           </button>
-          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-controls="inspector" aria-expanded="true">
+          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector" aria-expanded="true">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-dock" /></svg><span>Dock</span>
           </button>
         </div>
       </header>
 
       <nav id="ribbon" class="ribbon" aria-label="Workbench commands">
-        <div class="ribbon-group" role="group" aria-label="Line">
+        <div class="ribbon-group" role="group" aria-label="File">
           <div class="ribbon-actions">
             <div class="toolbar-menu">
               <button
@@ -98,8 +101,19 @@
             <button type="button" id="btn-import" title="Import a PCF, CAESAR II or JSON file" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-import" /></svg><span>Import</span>
             </button>
+            <button type="button" id="btn-save" title="Save the model as JSON (Ctrl+S); import the file to continue later" class="ribbon-btn">
+              <svg class="ui-icon" aria-hidden="true"><use href="#icon-save" /></svg><span>Save</span>
+            </button>
+            <div class="ribbon-stack">
+              <button type="button" id="btn-undo" class="ribbon-mini" title="Nothing to undo" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-undo" /></svg><span>Undo</span>
+              </button>
+              <button type="button" id="btn-redo" class="ribbon-mini" title="Nothing to redo" disabled>
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-redo" /></svg><span>Redo</span>
+              </button>
+            </div>
           </div>
-          <span class="ribbon-group-label" aria-hidden="true">Line</span>
+          <span class="ribbon-group-label" aria-hidden="true">File</span>
         </div>
         <div class="ribbon-group" role="group" aria-label="Insert">
           <div class="ribbon-actions">
@@ -217,12 +231,37 @@
       <input type="file" id="file-upload" accept=".pcf,.cii,.xml,.json,application/json,application/xml,text/xml,text/plain" hidden />
 
       <main class="workspace" id="workspace">
+        <aside id="project" class="work-panel" aria-label="Project explorer">
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Project explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
+          <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
+          <div id="project-tree"></div>
+          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg>Fit model</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
+        </aside>
+        <aside id="properties" class="work-panel" aria-label="Properties">
+          <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
+          <div class="property-scroll">
+            <div id="selection-readout"></div>
+            <div id="project-overview"></div>
+            <div class="selection-pane">
+              <section class="card">
+                <div class="card-head">
+                  <h2 id="editor-title">Selection</h2>
+                  <select id="quick-select" class="select-compact" aria-label="Select element"></select>
+                </div>
+                <div id="editor-body" class="editor-body">
+                  <p class="empty-hint">Select a run or point to inspect and edit its properties.</p>
+                </div>
+              </section>
+            </div>
+          </div>
+        </aside>
         <section class="viewport-pane" aria-label="3D piping viewport">
-          <div class="viewport-stage" id="viewport-stage"></div>
-          <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
           <div class="viewport-heading">
-            <div class="viewport-kicker"><span class="view-indicator"></span> 3D VIEWPORT</div>
-            <h1 id="network-title">Loading line…</h1>
+            <div id="stress-review" role="group" aria-label="Runs ranked by utilization" hidden>
+              <button id="review-prev" aria-label="Previous ranked run" title="Previous ranked run">‹</button>
+              <button id="review-focus" title="Select and zoom to this run"></button>
+              <button id="review-next" aria-label="Next ranked run" title="Next ranked run">›</button>
+            </div>
             <button type="button" id="solve-status" class="solve-status">
               <span class="status-dot"></span><span id="solve-status-text" aria-live="polite">Loading…</span>
             </button>
@@ -236,6 +275,7 @@
               <input type="range" id="deform-scale" min="0" max="4" step="0.01" value="2" aria-label="Deformation scale factor" />
               <output id="deform-scale-value" for="deform-scale">×1</output>
               <button type="button" class="cam-btn" id="btn-deform-auto" title="Automatic scale factor">Auto</button>
+              <button type="button" class="cam-btn" id="btn-deform-animate" aria-pressed="false" title="Animate between the undeformed and the deformed shape (A)">Animate</button>
             </span>
           </div>
           </div>
@@ -284,6 +324,10 @@
                   <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
                   <label><input type="checkbox" data-display="lineLabels" /> Line labels (OD × wall, material)</label>
                   <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
+                  <label><input type="checkbox" data-display="supportTags" /> Support tags</label>
+                  <label><input type="checkbox" data-display="stressTags" checked /> Highest utilization (B31.3)</label>
+                  <label><input type="checkbox" data-display="grid" checked /> Ground grid</label>
+                  <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
                   <label><input type="checkbox" data-display="shadows" checked /> Shadows</label>
                 </div>
@@ -304,18 +348,40 @@
               <button type="button" class="seg-btn mode-btn" data-mode="stress">B31.3</button>
               <button type="button" class="seg-btn mode-btn" data-mode="velocity">Velocity</button>
               <button type="button" class="seg-btn mode-btn" data-mode="head">Head</button>
+              <button type="button" class="seg-btn mode-btn" data-mode="displacement" title="Resultant displacement of the selected case">Displ.</button>
             </div>
           </div>
-          <div class="support-legend hud-pill" id="support-legend" hidden></div>
-          <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
-          <div class="legend-pill hud-pill" id="color-legend" hidden></div>
-          <details class="viewport-help">
-            <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
-            <div class="hud-pill viewport-help-text">
-              Drag to orbit · Right-drag to pan · Scroll to zoom · Click an axis of the triad to look along it · F zooms to the selection · Drop a model file to import
-            </div>
-          </details>
-          <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+          <div class="model-frame">
+            <div class="viewport-stage" id="viewport-stage"></div>
+            <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
+            <div class="support-legend hud-pill" id="support-legend" hidden></div>
+            <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
+            <div class="legend-pill hud-pill" id="color-legend" hidden></div>
+            <details class="viewport-help">
+              <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
+              <div class="hud-pill viewport-help-text">
+                <p>Drag to orbit · right-drag to pan · scroll to zoom · click a triad axis to look along it · drop a model file to import.</p>
+                <table class="shortcut-table">
+                  <tbody>
+                    <tr><td><kbd>F5</kbd> <kbd>Ctrl</kbd>+<kbd>Enter</kbd></td><td>Solve</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>E</kbd></td><td>Check the model</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>Z</kbd> <kbd>Ctrl</kbd>+<kbd>⇧</kbd>+<kbd>Z</kbd></td><td>Undo · redo</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>S</kbd></td><td>Save the model</td></tr>
+                    <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
+                    <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
+                    <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
+                    <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
+                    <tr><td><kbd>V</kbd></td><td>Solid or single-line</td></tr>
+                    <tr><td><kbd>N</kbd> <kbd>L</kbd> <kbd>S</kbd></td><td>Node numbers · lengths · support tags</td></tr>
+                    <tr><td><kbd>D</kbd> <kbd>A</kbd></td><td>Deformed shape · animate it</td></tr>
+                    <tr><td><kbd>[</kbd> <kbd>]</kbd></td><td>Previous · next run by utilization</td></tr>
+                    <tr><td><kbd>?</kbd></td><td>This panel</td></tr>
+                  </tbody>
+                </table>
+              </div>
+            </details>
+            <div class="toast-stack" id="toast-stack" aria-live="polite" aria-atomic="false"></div>
+          </div>
         </section>
 
         <aside id="inspector" class="inspector" aria-label="Piping data dock">
@@ -461,17 +527,6 @@
                     </div>
                   </div>
                 </section>
-                <div class="selection-pane">
-                  <section class="card">
-                    <div class="card-head">
-                      <h2 id="editor-title">Selection</h2>
-                      <select id="quick-select" class="select-compact" aria-label="Select element"></select>
-                    </div>
-                    <div id="editor-body" class="editor-body">
-                      <p class="empty-hint">Select a run or point to inspect and edit its properties.</p>
-                    </div>
-                  </section>
-                </div>
               </div>
             </div>
             <div class="tab-pane" id="tab-supports" role="tabpanel" aria-labelledby="tab-button-supports" hidden>
@@ -620,19 +675,35 @@
                     <section class="card">
                       <div class="card-head">
                         <h2>Element stresses</h2>
+                        <div class="table-filter" role="group" aria-label="Filter element stresses">
+                          <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
+                          <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
+                          <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
+                          <button type="button" class="seg-btn" data-stress-sort aria-pressed="false" title="Sort by governing ratio">Sort by ratio</button>
+                        </div>
                         <span class="meta-label" id="stress-meta"></span>
                       </div>
                       <div class="table-wrap">
-                        <table class="data-table" id="stress-table">
+                        <table class="data-table compliance" id="stress-table">
                           <thead>
+                            <tr class="group-row">
+                              <th></th>
+                              <th class="num group" colspan="3">Sustained · §302.3.5(c)</th>
+                              <th class="num group" colspan="3">Displacement range · §302.3.5(d)</th>
+                              <th colspan="4"></th>
+                            </tr>
                             <tr>
-                              <th>Edge</th>
+                              <th>Run</th>
                               <th class="num">S<sub>L</sub> (MPa)</th>
+                              <th class="num">S<sub>h</sub> (MPa)</th>
+                              <th class="num">S<sub>L</sub>/S<sub>h</sub></th>
                               <th class="num">S<sub>E</sub> (MPa)</th>
                               <th class="num">S<sub>A</sub> (MPa)</th>
-                              <th class="num">k</th>
-                              <th class="num">Ratio</th>
-                              <th class="center">Pressure check</th>
+                              <th class="num">S<sub>E</sub>/S<sub>A</sub></th>
+                              <th class="num" title="In-plane / out-of-plane stress intensification factors">i<sub>i</sub> / i<sub>o</sub></th>
+                              <th class="num" title="Flexibility factor">k</th>
+                              <th>Governing</th>
+                              <th class="center">Wall</th>
                             </tr>
                           </thead>
                           <tbody></tbody>
@@ -964,6 +1035,9 @@
       </main>
 
       <footer class="statusbar" aria-label="Line status">
+        <span class="status-pill" id="engine-status" title="Analysis engine (runs locally in the browser)"
+          ><span class="status-dot"></span><span id="engine-status-text">Loading…</span></span
+        >
         <span id="status-counts"></span>
         <span class="status-code">ASME B31.3</span>
         <button type="button" class="status-units" id="btn-units" title="Display units for result tables and reports (display only; the engine works in SI)"

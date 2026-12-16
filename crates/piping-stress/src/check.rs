@@ -711,8 +711,17 @@ fn evaluate_compiled_results(
             .filter(|e| e.se_support_state == Some(SustainedSupportState::Operating))
             .map(|e| e.edge_id)
             .collect();
+        let list = |ids: &[EdgeId]| {
+            if ids.is_empty() {
+                "none".to_string()
+            } else {
+                ids.iter().map(|id| format!("E{id}")).collect::<Vec<_>>().join(", ")
+            }
+        };
         warnings.push(format!(
-            "Supports change state between installation and operation: S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on edge(s) {installed_governs:?}. S_E is the larger of the ranges from the installed and from the held sustained state; the held state governs S_E on edge(s) {held_range_governs:?}. Sustained reactions are those of the installed state (as CAESAR II's sustained case); the held ones, where they differ, are in `susHeldForceKn`."
+            "Supports change state between installation and operation. S_L is the larger of the sustained case with the operating support state held and with the installed support state (ASME B31.3 §302.3.5(d)); the installed state governs S_L on {}. S_E is the larger of the ranges from the installed and from the held sustained state; the held state governs S_E on {}. Sustained reactions are those of the installed state, as in CAESAR II's sustained case; the held-state reactions are reported separately where they differ.",
+            list(&installed_governs),
+            list(&held_range_governs)
         ));
     }
     if bounds.is_some() {

@@ -74,6 +74,11 @@ struct CertificationGap {
 /// computed, since it sets the stress temperatures), and the stress solve with a certified
 /// bound on the stress ratio. That covers floating-point solver error only, never modeling
 /// error, and says nothing about whether the design passes: that is the design check.
+/// `E13, E14, E15` for the report text.
+fn edge_ids(ids: &[piping_ir::EdgeId]) -> String {
+    ids.iter().map(|id| format!("E{id}")).collect::<Vec<_>>().join(", ")
+}
+
 fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
     let mut gaps = Vec::new();
     let mut gap = |reason: &str, detail: Option<String>| {
@@ -666,9 +671,10 @@ fn write_thermal_section(
             "none".to_string()
         } else {
             format!(
-                "{} edge(s) {:?}",
+                "{} {} ({})",
                 th.burn_hazard_edges.len(),
-                th.burn_hazard_edges
+                if th.burn_hazard_edges.len() == 1 { "run" } else { "runs" },
+                edge_ids(&th.burn_hazard_edges)
             )
         }
     );
@@ -1093,9 +1099,10 @@ fn write_clearance_section(
             "PASS (all horizontal spans within limits)".into()
         } else {
             format!(
-                "FAIL ({} long-span edge(s): {:?})",
+                "FAIL ({} long {}: {})",
                 eval.long_span_edges.len(),
-                eval.long_span_edges
+                if eval.long_span_edges.len() == 1 { "span" } else { "spans" },
+                edge_ids(&eval.long_span_edges)
             )
         }
     );

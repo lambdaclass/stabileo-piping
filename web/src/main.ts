@@ -1,5 +1,8 @@
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import "./styles.css";
+import "./workbench.css";
+import { ProjectExplorer } from "./project-explorer.ts";
+import { ModelHistory, describeChange, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
@@ -48,6 +51,7 @@ import {
   VELOCITY_BANDS,
   PipingViewer3D,
   SUPPORT_SYMBOLS,
+  supportGlyph,
   headColor,
   stressRatioColor,
   type CameraPreset,
@@ -83,21 +87,15 @@ function readStoredUnits(): UnitSystem {
   }
 }
 
-/** Small 2D glyph per support type for the legend, in the type's 3D colour. */
-function supportGlyph(kind: string, color: string): string {
-  const pipe = (cy: number) => `<circle cx="12" cy="${cy}" r="4" fill="none" stroke="#5b6773" stroke-width="1.6"/>`;
-  const line = (d: string, w = 2) => `<path d="${d}" fill="none" stroke="${color}" stroke-width="${w}"/>`;
-  const head = (x: number, y: number) => `<circle cx="${x}" cy="${y}" r="1.7" fill="${color}"/>`;
-  const body: Record<string, string> = {
-    anchor: `${pipe(8)}<rect x="5" y="13" width="14" height="7" fill="${color}"/>${`<path d="M5 13l14 7M19 13L5 20" stroke="#fff" stroke-width="1.1"/>`}`,
-    rest: `${pipe(8)}${line("M12 12v7M7 20h10")}${line("M20 20v-8", 1.6)}${head(20, 12)}`,
-    guide: `${pipe(8)}${line("M5 3v10M19 3v10M12 12v7M7 20h10")}`,
-    lineStop: `${pipe(8)}${line("M9 3v10M15 3v10M12 12v7M7 20h10")}${line("M2 8h4", 1.6)}${head(6, 8)}${line("M22 8h-4", 1.6)}${head(18, 8)}`,
-    spring: `${pipe(17)}${line("M6 2h12M12 2v2", 1.6)}${line("M12 4l-3 1 6 1.2-6 1.2 6 1.2-6 1.2 3 1v2", 1.4)}`,
-    flexible: `${pipe(7)}${line("M12 11l-3 1 6 1.2-6 1.2 6 1.2-3 1v2M7 20h10", 1.4)}${line("M1 7l1.2-3 1.2 6 1.2-6 1.2 6 1.2-3", 1.4)}`,
+/** Display name of the check that raised an issue. */
+function issueSourceLabel(source: string): string {
+  const labels: Record<string, string> = {
+    stress: "B31.3", api610: "API 610", supports: "Supports", hydraulics: "Hydraulics",
+    thermal: "Thermal", contact: "Supports · contact", clearance: "Clearance",
   };
-  return `<svg viewBox="0 0 24 24" aria-hidden="true">${body[kind] ?? ""}</svg>`;
+  return labels[source.toLowerCase()] ?? source;
 }
+
 const DOCK_MIN_HEIGHT = 168;
 const DOCK_MAX_HEIGHT = 600;
 
@@ -314,6 +312,11 @@ class PipingWorkbenchApp {
   private showDeformed = false;
   private deformAuto = true;
   private deformScale = 1;
+  private deformAnimated = false;
+  private readonly history = new ModelHistory();
+  /** The next loaded bundle starts a new history (a new model, not an edit of this one). */
+  private historyResetPending = true;
+  private restoringHistory = false;
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
@@ -322,8 +325,21 @@ class PipingWorkbenchApp {
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
   private showSupportLegend = false;
+  private rankedRuns: [number, number][] = [];
+  private stressFilter: "all" | "near" | "fail" = "all";
+  private stressSortByRatio = false;
+  private reviewIndex = 0;
 
   private readonly viewer: PipingViewer3D;
+  private readonly explorer = new ProjectExplorer(target => {
+    if (target.kind === "case") {
+      this.selectCase(target.id);
+      this.switchTab("cases");
+    } else {
+      this.handleSelect(target, true);
+    }
+    if (window.innerWidth < 1000) this.setPanel("project", false);
+  }, () => this.viewer.zoomToSelection());
 
   constructor() {
     const stageEl = byId<HTMLElement>("viewport-stage");
@@ -355,8 +371,28 @@ class PipingWorkbenchApp {
     this.updateEngineStatus(0);
     if (init.mode === "wasm") void this.loadMcpCatalog();
 
+    const saved = init.mode === "wasm" ? readAutosave() : null;
+    if (saved) {
+      try {
+        const res = await engine.evaluate(saved.network);
+        this.historyResetPending = true;
+        this.loadBundle(res.bundle, false, res.solveMs);
+        this.updateExampleSelection();
+        const at = saved.savedAt ? new Date(saved.savedAt) : null;
+        const when = at && !Number.isNaN(at.getTime())
+          ? at.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "earlier";
+        this.toast("ok", "Session restored", `${saved.network.name} (autosaved ${when}).`, {
+          label: "Open the example instead",
+          run: () => void this.loadExample("pump-to-vessel"),
+        });
+        return;
+      } catch {
+        /* The autosaved model no longer solves: fall back to the example. */
+      }
+    }
     try {
       const res = await engine.loadExample("pump-to-vessel");
+      this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
       this.updateExampleSelection("pump-to-vessel");
       if (init.mode === "static") {
@@ -368,7 +404,42 @@ class PipingWorkbenchApp {
     }
   }
 
+  private setPanel(panel: "project" | "properties", open: boolean): void {
+    if (open && window.innerWidth < 1000) this.setPanel(panel === "project" ? "properties" : "project", false);
+    byId(panel).hidden = !open;
+    byId("toggle-" + panel).setAttribute("aria-expanded", String(open));
+  }
+
   private bindEvents(): void {
+    for (const panel of ["project", "properties"] as const) {
+      byId("toggle-" + panel).onclick = () => this.setPanel(panel, byId(panel).hidden);
+      byId(panel).querySelector<HTMLButtonElement>("[data-close]")!.onclick = () => this.setPanel(panel, false);
+      const narrow = matchMedia(panel === "project" ? "(max-width: 999px)" : "(max-width: 1139px)");
+      this.setPanel(panel, !narrow.matches);
+      narrow.onchange = () => this.setPanel(panel, !narrow.matches);
+    }
+    document.querySelectorAll<HTMLButtonElement>("[data-stress-filter]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this.stressFilter = btn.dataset.stressFilter as "all" | "near" | "fail";
+        document.querySelectorAll("[data-stress-filter]").forEach((b) => b.classList.toggle("active", b === btn));
+        this.renderStressTables();
+      });
+    });
+    const sortBtn = document.querySelector<HTMLButtonElement>("[data-stress-sort]");
+    if (sortBtn) sortBtn.onclick = () => {
+      this.stressSortByRatio = !this.stressSortByRatio;
+      sortBtn.classList.toggle("active", this.stressSortByRatio);
+      sortBtn.setAttribute("aria-pressed", String(this.stressSortByRatio));
+      this.renderStressTables();
+    };
+    byId("review-prev").onclick = () => this.reviewRun(-1);
+    byId("review-next").onclick = () => this.reviewRun(1);
+    byId("review-focus").onclick = () => this.reviewRun(0);
+    byId("project-fit").onclick = () => this.viewer.resetView();
+    byId("project-issues").onclick = () => {
+      this.switchTab("issues");
+      if (window.innerWidth < 1000) this.setPanel("project", false);
+    };
     this.bindToolbarMenus();
     this.bindInspectorResize();
 
@@ -460,6 +531,9 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-export-md").addEventListener("click", () => this.exportMarkdown());
     byId<HTMLButtonElement>("btn-export-html").addEventListener("click", () => this.exportHtml());
     byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
+    byId<HTMLButtonElement>("btn-save").addEventListener("click", () => this.exportJson());
+    byId<HTMLButtonElement>("btn-undo").addEventListener("click", () => this.stepHistory(-1));
+    byId<HTMLButtonElement>("btn-redo").addEventListener("click", () => this.stepHistory(1));
     document.querySelectorAll<HTMLButtonElement>("[data-network-command]").forEach((button) => {
       button.addEventListener("click", () => this.openCommandTool(button.dataset.networkCommand as NetworkCommand));
     });
@@ -616,29 +690,8 @@ class PipingWorkbenchApp {
       });
     });
 
-    // Global keyboard shortcuts (Escape closes modals, R resets view when not typing)
-    window.addEventListener("keydown", (e) => {
-      if (e.key === "Escape") {
-        document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((m) => {
-          m.hidden = true;
-        });
-      } else if (
-        (e.key === "r" || e.key === "R") &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
-      ) {
-        this.viewer.resetView();
-      } else if (
-        (e.key === "f" || e.key === "F") &&
-        !e.metaKey && !e.ctrlKey && !e.altKey &&
-        !(e.target instanceof HTMLInputElement) &&
-        !(e.target instanceof HTMLTextAreaElement) &&
-        !(e.target instanceof HTMLSelectElement)
-      ) {
-        this.viewer.zoomToSelection();
-      }
-    });
+    // Global keyboard shortcuts, listed in the viewport "?" panel (SHORTCUTS).
+    window.addEventListener("keydown", (e) => this.handleShortcut(e));
 
     // Drag & drop import
     this.bindDragAndDrop();
@@ -647,6 +700,98 @@ class PipingWorkbenchApp {
     window.addEventListener("beforeunload", () => {
       this.viewer.dispose();
     });
+  }
+
+  private handleShortcut(e: KeyboardEvent): void {
+    if (e.key === "Escape") {
+      document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((m) => {
+        m.hidden = true;
+      });
+      return;
+    }
+    const modalOpen = [...document.querySelectorAll<HTMLElement>(".modal-backdrop")].some((m) => !m.hidden);
+    if (modalOpen) return;
+    const click = (id: string) => {
+      const el = document.getElementById(id);
+      if (el instanceof HTMLButtonElement && !el.disabled) el.click();
+    };
+    const command = e.ctrlKey || e.metaKey;
+    // Commands that also work while a field has focus.
+    if (e.key === "F5" || (command && e.key === "Enter")) {
+      e.preventDefault();
+      click("btn-solve");
+      return;
+    }
+    if (command && (e.key === "s" || e.key === "S")) {
+      e.preventDefault();
+      this.exportJson();
+      return;
+    }
+    if (command && (e.key === "e" || e.key === "E")) {
+      e.preventDefault();
+      click("btn-model-check");
+      return;
+    }
+    if (command && (e.key === "f" || e.key === "F")) {
+      e.preventDefault();
+      this.setPanel("project", true);
+      byId<HTMLInputElement>("project-filter").focus();
+      return;
+    }
+    const t = e.target;
+    const typing = t instanceof HTMLInputElement || t instanceof HTMLTextAreaElement || t instanceof HTMLSelectElement
+      || (t instanceof HTMLElement && t.isContentEditable);
+    if (typing) return;
+    // Outside text fields, Ctrl+Z / Ctrl+Shift+Z / Ctrl+Y step the model history.
+    if (command && (e.key === "z" || e.key === "Z")) {
+      e.preventDefault();
+      this.stepHistory(e.shiftKey ? 1 : -1);
+      return;
+    }
+    if (command && (e.key === "y" || e.key === "Y")) {
+      e.preventDefault();
+      this.stepHistory(1);
+      return;
+    }
+    if (command || e.altKey) return;
+    const preset = (name: string) => document.querySelector<HTMLButtonElement>(`[data-preset="${name}"]`)?.click();
+    const display = (key: string) => {
+      const input = document.querySelector<HTMLInputElement>(`[data-display="${key}"]`);
+      if (!input) return;
+      input.checked = !input.checked;
+      input.dispatchEvent(new Event("change"));
+    };
+    const actions: Record<string, () => void> = {
+      r: () => this.viewer.resetView(),
+      f: () => this.viewer.zoomToSelection(),
+      "1": () => preset("iso"),
+      "2": () => preset("top"),
+      "3": () => preset("front"),
+      "4": () => preset("right"),
+      "0": () => preset("fit"),
+      v: () => {
+        const solid = this.viewer.getDisplayOptions().style === "solid";
+        document.querySelector<HTMLButtonElement>(`[data-render-style="${solid ? "centerline" : "solid"}"]`)?.click();
+      },
+      n: () => click("btn-toggle-labels"),
+      l: () => display("dimensions"),
+      s: () => display("supportTags"),
+      d: () => click("btn-deformed"),
+      a: () => {
+        if (!byId("deform-controls").hidden) click("btn-deform-animate");
+      },
+      "[": () => this.reviewRun(-1),
+      "]": () => this.reviewRun(1),
+      "?": () => {
+        const help = document.querySelector<HTMLDetailsElement>(".viewport-help");
+        if (help) help.open = !help.open;
+      },
+    };
+    const action = actions[e.key.length === 1 ? e.key.toLowerCase() : e.key];
+    if (action) {
+      e.preventDefault();
+      action();
+    }
   }
 
   private bindToolbarMenus(): void {
@@ -701,9 +846,9 @@ class PipingWorkbenchApp {
     const workspace = byId<HTMLElement>("workspace");
     const inspector = byId<HTMLElement>("inspector");
     const grip = byId<HTMLElement>("inspector-resize");
-    let height = 312;
+    let height = Math.round(Math.max(200, Math.min(300, innerHeight * 0.29)));
     const setHeight = (value: number) => {
-      const max = Math.max(DOCK_MIN_HEIGHT, Math.min(DOCK_MAX_HEIGHT, workspace.clientHeight - 200));
+      const max = Math.max(DOCK_MIN_HEIGHT, Math.min(DOCK_MAX_HEIGHT, workspace.clientHeight - 300));
       height = Math.round(Math.min(max, Math.max(DOCK_MIN_HEIGHT, value)));
       workspace.style.setProperty("--dock-height", `${height}px`);
       grip.setAttribute("aria-valuemax", String(max));
@@ -887,6 +1032,7 @@ class PipingWorkbenchApp {
       btn.disabled = !hasResults && btn.dataset.mode !== "model";
     });
     this.viewer.setColorMode(visibleMode);
+    this.syncExplorerRatios();
     this.renderLegend();
   }
 
@@ -896,10 +1042,9 @@ class PipingWorkbenchApp {
     pill.classList.toggle("live", engine.mode === "wasm");
     pill.classList.toggle("static", engine.mode !== "wasm");
     if (engine.mode === "wasm") {
-      const ms = solveMs > 0 ? `${Math.round(solveMs)} ms` : "ready";
-      txt.textContent = `WASM · ${ms}`;
+      txt.textContent = solveMs > 0 ? `Engine ready · solved in ${Math.round(solveMs)} ms` : "Engine ready";
     } else {
-      txt.textContent = "Static";
+      txt.textContent = "Engine offline · static results";
     }
   }
 
@@ -937,6 +1082,7 @@ class PipingWorkbenchApp {
       const res = await engine.loadExample(name);
       this.selection = null;
       this.renderedEditorKey = "";
+      this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
       this.updateExampleSelection(name);
     } catch (err) {
@@ -968,6 +1114,7 @@ class PipingWorkbenchApp {
     this.selection = null;
     this.renderedEditorKey = "";
     this.updateExampleSelection();
+    this.historyResetPending = true;
     this.loadBundle(res.bundle, false, res.solveMs);
     const detail = `${name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`;
     const xml = /\.xml$/i.test(name) || content.trimStart().startsWith("<");
@@ -1056,7 +1203,8 @@ class PipingWorkbenchApp {
       this.renderSelectedEditor(true);
       this.syncTableSelection();
       this.setSolveState("failed", message);
-      this.toast("fail", "Solve Failed", message);
+      this.syncHistoryButtons();
+      this.toast("fail", "Solve Failed", message, this.history.current ? { label: "Undo the edit", run: () => this.stepHistory(-1) } : undefined);
     }
   }
 
@@ -1775,12 +1923,71 @@ class PipingWorkbenchApp {
     this.renderStatusCounts();
     this.rebuildCases();
     this.syncTableSelection();
+    this.recordHistory();
+  }
+
+  /** Records the model state just loaded (a new model, an edit, or an undo/redo step) and autosaves it. */
+  private recordHistory(): void {
+    const network = this.bundle.network;
+    const snapshot = snapshotNetwork(network);
+    if (this.historyResetPending) {
+      this.history.reset(snapshot);
+      this.historyResetPending = false;
+    } else if (!this.restoringHistory) {
+      const before = this.history.current;
+      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model");
+    }
+    if (engine.mode === "wasm") writeAutosave(network);
+    this.syncHistoryButtons();
+  }
+
+  private syncHistoryButtons(): void {
+    const undo = byId<HTMLButtonElement>("btn-undo");
+    const redo = byId<HTMLButtonElement>("btn-redo");
+    const undoLabel = this.history.undoLabel;
+    const redoLabel = this.history.redoLabel;
+    const dirty = this.history.current !== undefined && this.history.current.snapshot !== snapshotNetwork(this.bundle.network);
+    undo.disabled = !undoLabel && !dirty;
+    redo.disabled = !redoLabel;
+    undo.title = dirty ? "Undo the unsolved edit (Ctrl+Z)" : undoLabel ? `Undo: ${undoLabel} (Ctrl+Z)` : "Nothing to undo";
+    redo.title = redoLabel ? `Redo: ${redoLabel} (Ctrl+Shift+Z)` : "Nothing to redo";
+  }
+
+  private stepHistory(direction: -1 | 1): void {
+    const current = this.history.current;
+    if (!current) return;
+    let snapshot: string;
+    let message: string;
+    if (direction < 0 && current.snapshot !== snapshotNetwork(this.bundle.network)) {
+      // An edit that failed to solve was never recorded: undo returns to the last solved state.
+      snapshot = current.snapshot;
+      message = "Unsolved edit";
+    } else if (direction < 0) {
+      const step = this.history.undo();
+      if (!step) return;
+      snapshot = step.entry.snapshot;
+      message = step.undone;
+    } else {
+      const entry = this.history.redo();
+      if (!entry) return;
+      snapshot = entry.snapshot;
+      message = entry.label;
+    }
+    this.restoringHistory = true;
+    this.bundle.network = JSON.parse(snapshot);
+    this.renderedEditorKey = "";
+    void this.resolveCurrentNetwork(true).finally(() => {
+      this.restoringHistory = false;
+      this.syncHistoryButtons();
+    });
+    this.toast("ok", direction < 0 ? "Undo" : "Redo", message);
   }
 
   private syncOperatingInputs(): void {
     const net = this.bundle.network;
     const cond = net.conditions[0];
     byId<HTMLElement>("network-title").textContent = net.name;
+    document.title = net.name + " · Stabileo Piping";
     const tEl = byId<HTMLInputElement>("op-temp");
     const pEl = byId<HTMLInputElement>("op-press");
     const iEl = byId<HTMLInputElement>("op-install");
@@ -1809,7 +2016,8 @@ class PipingWorkbenchApp {
     byId("solve-status-text").textContent = label;
     byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
     byId<HTMLButtonElement>("btn-export-md").disabled = !hasResults;
-    byId<HTMLButtonElement>("btn-export-json").disabled = !hasResults;
+    // The model can always be saved, also while it does not solve.
+    byId<HTMLButtonElement>("btn-export-json").disabled = false;
     byId("result-data").hidden = !hasResults;
     byId("results-unavailable").hidden = hasResults;
     byId("results-unavailable").textContent = problem ? "Solve failed. See Issues for details." : "Solve the line to update results.";
@@ -1821,10 +2029,12 @@ class PipingWorkbenchApp {
     if (!hasResults) {
       this.viewer.setDeformedShape(null);
       this.viewer.setCaseRatios(null);
+      this.viewer.setCaseDisplacements(null);
     } else if (this.caseSet.cases.length) {
       this.applyCase();
     }
     this.renderIssues(issues);
+    if (!hasResults) this.refreshProject();
     this.setMode(this.mode);
   }
 
@@ -1972,6 +2182,11 @@ class PipingWorkbenchApp {
       this.viewer.setDeformedScale(this.deformScale);
       this.syncDeformControls();
     });
+    byId<HTMLButtonElement>("btn-deform-animate").addEventListener("click", () => {
+      this.deformAnimated = !this.deformAnimated;
+      this.viewer.setDeformedAnimation(this.deformAnimated);
+      this.syncDeformControls();
+    });
     byId<HTMLButtonElement>("btn-deform-auto").addEventListener("click", () => {
       this.deformAuto = true;
       this.applyCase();
@@ -2112,12 +2327,97 @@ class PipingWorkbenchApp {
     reportCase.value = this.reportCase;
     byId("case-count").textContent = String(this.caseSet.cases.length);
     this.applyCase();
+    this.refreshProject();
+  }
+
+  private syncExplorerRatios(): void {
+    const ready = this.solveState === "solved" || this.solveState === "preview";
+    const ratios = new Map<number, number>();
+    if (ready && this.mode === "stress") {
+      const stresses = this.selectedCase()?.stresses;
+      if (stresses) {
+        for (const {edgeId, ratio} of stresses) ratios.set(edgeId, ratio);
+      } else {
+        for (const e of this.bundle.evaluation.stress.elements) ratios.set(e.edgeId, e.governingRatio);
+      }
+    }
+    this.explorer.setRatios(ratios);
+    this.rankedRuns = Array.from(ratios).filter(([,ratio]) => Number.isFinite(ratio))
+      .sort(([a,x],[b,y]) => y - x || a - b);
+    this.viewer.setStressTags(this.rankedRuns.slice(0, 3));
+    this.reviewIndex = 0;
+    this.syncReview();
+  }
+
+  private syncReview(): void {
+    const runs = this.rankedRuns;
+    byId("stress-review").hidden = !runs.length;
+    if (!runs.length) return;
+    const [id,ratio] = runs[this.reviewIndex];
+    const button = byId("review-focus");
+    button.textContent = `${this.reviewIndex+1}/${runs.length} · E${id} · ${(ratio*100).toFixed(1)}%`;
+    button.classList.toggle("over",ratio > 1);
+    button.title = `Focus E${id} · ranked by ${this.selectedCase()?.stresses ? "active case" : "code envelope"}`;
+    for (const key of ["review-prev","review-next"]) byId<HTMLButtonElement>(key).disabled = runs.length === 1;
+  }
+
+  private reviewRun(step: number): void {
+    const n = this.rankedRuns.length;
+    if (!n) return;
+    this.reviewIndex = (this.reviewIndex + step + n) % n;
+    const [id] = this.rankedRuns[this.reviewIndex];
+    this.syncReview();
+    this.handleSelect({kind:"edge",id},true);
+    this.viewer.focusEdge(id);
+  }
+
+  private refreshProject(): void {
+    const ready = this.solveState === "solved" || this.solveState === "preview";
+    this.explorer.update(this.bundle.network, ready ? this.caseSet.cases : [], supportLabel);
+    this.renderProjectOverview();
+  }
+
+  private renderProjectOverview(): void {
+    const net = this.bundle.network;
+    const ready = this.solveState === "solved" || this.solveState === "preview";
+    const lc = ready ? this.selectedCase() : undefined;
+    this.explorer.sync(this.selection, lc?.key);
+    const overview = byId("project-overview");
+    overview.hidden = !!this.selection;
+    if (this.selection) return;
+    const row = (k: string, v: string) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`;
+    const sections = new Map<string, number>();
+    for (const {kind} of net.edges) if (kind.kind === "pipe") {
+      const spec = `DN${kind.dn} · Sch ${kind.schedule}`;
+      sections.set(spec, (sections.get(spec) ?? 0) + 1);
+    }
+    const critical = lc && caseGoverning(lc);
+    const elements = this.bundle.evaluation.stress.elements;
+    const envelope = ready ? elements.reduce<(typeof elements)[number] | undefined>(
+      (best,e) => !best || e.governingRatio > best.governingRatio ? e : best, undefined) : undefined;
+    const peak = lc?.stresses ? critical : envelope && {edgeId: envelope.edgeId, ratio: envelope.governingRatio};
+    overview.innerHTML = `<h3>Model</h3><dl>${row("Design code", "ASME B31.3")}
+      ${row("Nodes", String(net.nodes.length))}${row("Components", String(net.edges.length))}
+      ${row("Supports", String(net.nodes.filter(n => n.support.kind !== "free").length))}
+      ${row("Installation", net.installTemperatureC + " °C")}</dl>
+      ${lc ? `<h3>Active case</h3><dl>${row(lc.name + " · " + lc.type, lc.combo)}${row("Check", lc.codeCheck || lc.stressStatus || "—")}</dl>` : ""}
+      ${peak ? `<h3>${critical ? "Case utilization" : "Code envelope"}</h3>
+        <button id="focus-critical" title="Locate governing run" class="critical-run ${peak.ratio>1?"over":""}">
+        <span>E${peak.edgeId} · Focus run</span><strong>${(peak.ratio*100).toFixed(1)}%</strong>
+        <i style="width:${Math.min(100,Math.max(0,peak.ratio*100))}%"></i></button>` : ""}
+      <h3>Pipe specifications</h3><dl>${Array.from(sections, ([spec,n]) => row(spec, String(n))).join("")}</dl>`;
+    if (peak) overview.querySelector<HTMLButtonElement>("#focus-critical")!.onclick = () => {
+      this.setMode("stress");
+      this.handleSelect({kind:"edge",id:peak.edgeId},true);
+      this.viewer.focusEdge(peak.edgeId);
+    };
   }
 
   private selectCase(key: string): void {
     if (!this.caseSet.cases.some((c) => c.key === key)) return;
     this.selectedCaseKey = key;
     this.applyCase();
+    this.renderProjectOverview();
   }
 
   /** Pushes the selected case to the viewport, the case tables, the legend and the reports. */
@@ -2125,7 +2425,9 @@ class PipingWorkbenchApp {
     const lc = this.selectedCase();
     const hasResults = this.solveState === "solved" || this.solveState === "preview";
     byId<HTMLSelectElement>("case-select").value = this.selectedCaseKey ?? "";
+    this.syncExplorerRatios();
     this.viewer.setCaseRatios(hasResults && lc?.stresses ? new Map(lc.stresses.map((s) => [s.edgeId, s.ratio])) : null);
+    this.viewer.setCaseDisplacements(hasResults ? lc?.displacements ?? null : null);
     const points = hasResults && this.showDeformed ? lc?.displacements ?? null : null;
     if (this.deformAuto) this.deformScale = this.viewer.autoDeformScale(points ?? lc?.displacements ?? null);
     this.viewer.setDeformedScale(this.deformScale);
@@ -2147,6 +2449,7 @@ class PipingWorkbenchApp {
     const lc = this.selectedCase();
     byId("deform-controls").hidden = !(this.showDeformed && lc?.displacements);
     byId<HTMLInputElement>("deform-scale").value = String(Math.log10(Math.max(1, this.deformScale)));
+    byId("btn-deform-animate").setAttribute("aria-pressed", String(this.deformAnimated));
     byId("deform-scale-value").textContent = `×${this.deformScale.toLocaleString("en-US")}${this.deformAuto ? " auto" : ""}`;
     if (this.showSupportLegend) this.renderSupportLegend();
   }
@@ -2346,13 +2649,43 @@ class PipingWorkbenchApp {
     if (this.mode === "stress") {
       const lc = this.selectedCase();
       const basis = lc?.stresses ? `${lc.name} ${lc.type}` : lc ? `code envelope (${lc.name} ${lc.type} has no code check)` : "code envelope";
+      // Runs per band (same cuts as stressRatioColor), as the legends of CAESAR II and
+      // AutoPIPE count them, and the governing run.
+      const counts = B313_STRESS_BANDS.map(() => 0);
+      const cuts = [0.2, 0.4, 0.6, 0.8, 1.0];
+      for (const [, ratio] of this.rankedRuns) {
+        const band = cuts.findIndex((cut) => ratio <= cut);
+        counts[band < 0 ? counts.length - 1 : band] += 1;
+      }
+      const unchecked = this.bundle.network.edges.length - this.rankedRuns.length;
+      const top = this.rankedRuns[0];
       legendEl.innerHTML = `
-        <span class="legend-title">B31.3 utilization · ${escapeHtml(basis)}</span>
+        <span class="legend-title">B31.3 utilization · ${escapeHtml(basis)}${top ? ` <span class="legend-max${top[1] > 1 ? " over" : ""}">max ${(top[1] * 100).toFixed(1)}% at E${top[0]}</span>` : ""}</span>
         <span class="legend-items">
           ${B313_STRESS_BANDS.map(
-            (b) => `<span class="legend-item"><span class="swatch" style="background:${b.color}"></span>${b.label}</span>`,
+            (b, i) => `<span class="legend-item${counts[i] ? "" : " empty"}"><span class="swatch" style="background:${b.color}"></span>${b.label}<span class="legend-count">${counts[i]}</span></span>`,
           ).join("")}
-          <span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio</span>
+          ${unchecked > 0 ? `<span class="legend-item"><span class="swatch" style="background:#8c949c"></span>No ratio<span class="legend-count">${unchecked}</span></span>` : ""}
+        </span>
+      `;
+      return;
+    }
+    if (this.mode === "displacement") {
+      const lc = this.selectedCase();
+      const maxMm = this.viewer.getDisplacementMaxMm();
+      if (!lc?.displacements?.length || maxMm <= 0) {
+        legendEl.innerHTML = `<span class="legend-title">Displacement · ${escapeHtml(lc ? `${lc.name} ${lc.type}` : "no case")}</span>
+          <span class="legend-items"><span class="legend-item">${escapeHtml(lc?.displacementsNA ?? "No displacements for this case")}</span></span>`;
+        return;
+      }
+      let top = lc.displacements[0];
+      const mag = (p: typeof top) => Math.hypot(...p.disp.translationM) * 1000;
+      for (const p of lc.displacements) if (mag(p) > mag(top)) top = p;
+      const fracs = [0, 0.25, 0.5, 0.75, 1];
+      legendEl.innerHTML = `
+        <span class="legend-title">Displacement (mm) · ${escapeHtml(`${lc.name} ${lc.type}`)} <span class="legend-max">max ${mag(top).toFixed(1)} mm at N${top.nodeId}</span></span>
+        <span class="legend-items">
+          ${fracs.map((f) => `<span class="legend-item"><span class="swatch" style="background:${headColor(maxMm * f, 0, maxMm)}"></span>${(maxMm * f).toFixed(1)}</span>`).join("")}
         </span>
       `;
       return;
@@ -2489,7 +2822,7 @@ class PipingWorkbenchApp {
       section.dataset.severity = severity;
       section.open = openSections.get(severity) ?? severity !== "info";
       const summary = document.createElement("summary");
-      summary.textContent = `${label} (${group.length})`;
+      summary.innerHTML = `<span>${label}</span><span class="issue-count">${group.length}</span>`;
       section.append(summary);
       section.append(...group.map((issue) => this.createIssueRow(issue)));
       list.append(section);
@@ -2497,14 +2830,49 @@ class PipingWorkbenchApp {
   }
 
   private createIssueRow(issue: Issue): HTMLElement {
-    const target = issueTarget(issue, this.bundle.network);
+    const network = this.bundle.network;
+    const target = issueTarget(issue, network);
     const row = target ? document.createElement("button") : document.createElement("div");
-    row.className = `issue-row ${issue.severity}`;
-    row.textContent = issue.message;
-    row.title = issue.source;
+    row.className = `issue-item ${issue.severity}`;
+    const cell = (className: string, text: string) => {
+      const span = document.createElement("span");
+      span.className = className;
+      span.textContent = text;
+      return span;
+    };
+    let element = "";
+    let message = issue.message;
+    if (target) {
+      const item = target.kind === "edge"
+        ? network.edges.find((e) => e.id === target.id)
+        : target.kind === "node" ? network.nodes.find((n) => n.id === target.id) : undefined;
+      const id = `${target.kind === "edge" ? "E" : "N"}${target.id}`;
+      element = item?.name ? `${id} · ${item.name}` : id;
+      // A message that lists several runs points at the first; say how many more.
+      const listed = issue.edgeId == null && issue.nodeId == null
+        ? new Set(issue.message.match(/\bE\d+\b/g) ?? []) : new Set<string>();
+      if (listed.size > 1) element = `${[...listed][0]} +${listed.size - 1}`;
+      // The element column names it, so drop a leading "E4:", "Node 3:", "Pump edge 4:"
+      // or "PUMP_A:" that only repeats it.
+      const lead = message.match(/^\s*(?:E\d+|N\d+|Node \d+|Pump edge \d+|[\p{L}\p{N}_.\- ]{1,40}?)\s*:\s+/u);
+      if (lead) {
+        const head = lead[0].replace(/:\s*$/, "").trim().toLowerCase();
+        const names = [id.toLowerCase(), item?.name?.toLowerCase(), `node ${target.id}`, `pump edge ${target.id}`];
+        if (names.includes(head)) message = message.slice(lead[0].length);
+      }
+    }
+    message = message.charAt(0).toUpperCase() + message.slice(1);
+    const severityLabel = { fail: "Fail", warn: "Warning", info: "Info" }[issue.severity];
+    row.append(
+      cell("issue-sev", severityLabel),
+      cell("issue-source", issueSourceLabel(issue.source)),
+      cell("issue-element", element || "—"),
+      cell("issue-message", message),
+    );
+    row.title = issue.message;
     if (row instanceof HTMLButtonElement && target) {
       row.type = "button";
-      row.title += ` · Focus ${target.kind} ${target.id}`;
+      row.title = `${issue.message}\nClick to select and frame ${element}.`;
       row.addEventListener("click", () => {
         this.handleSelect(target);
         if (target.kind === "node") this.viewer.focusNode(target.id);
@@ -2518,28 +2886,45 @@ class PipingWorkbenchApp {
     const { network, evaluation } = this.bundle;
     const edgeMap = new Map(network.edges.map((e) => [e.id, e]));
 
-    byId<HTMLElement>("stress-meta").textContent =
-      `Max ${(evaluation.stress.maxRatio * 100).toFixed(1)}% · Δmax ${(evaluation.stress.maxDisplacementM * 1000).toFixed(1)} mm`;
-
     const stressBody = byId<HTMLTableElement>("stress-table").tBodies[0];
-    stressBody.innerHTML = evaluation.stress.elements
+    const filter = this.stressFilter;
+    let elements = evaluation.stress.elements.filter((el) =>
+      filter === "fail" ? el.governingRatio > 1 || !el.pass
+        : filter === "near" ? el.governingRatio >= 0.8 : true);
+    if (this.stressSortByRatio) elements = [...elements].sort((a, b) => b.governingRatio - a.governingRatio);
+    const pct = (r: number) => `${(r * 100).toFixed(1)}%`;
+    const ratioCell = (r: number, governs: boolean, equation: string) =>
+      `<td class="num ratio-cell${governs ? " governs" : ""}${r > 1 ? " over" : ""}" title="${escapeHtml(equation)}">${pct(r)}</td>`;
+    stressBody.innerHTML = elements
       .map((el) => {
         const edge = edgeMap.get(el.edgeId);
         const label = edge?.name ?? el.label ?? `E${el.edgeId}`;
         const col = stressRatioColor(el.governingRatio);
+        const sustainedGoverns = el.sustainedRatio >= el.expansionRatio;
+        const sl = `S_L = ${el.slMpa.toFixed(1)} MPa, S_h = ${el.shMpa.toFixed(1)} MPa: S_L / S_h = ${pct(el.sustainedRatio)} (B31.3 §302.3.5(c), S_L ≤ S_h)`;
+        const se = `S_E = ${el.seMpa.toFixed(1)} MPa, S_A = ${el.saMpa.toFixed(1)} MPa: S_E / S_A = ${pct(el.expansionRatio)} (B31.3 §302.3.5(d), S_E ≤ S_A)`
+          + (el.seEquivalentCycles ? `; S_A at N = ${Math.round(el.seEquivalentCycles)} equivalent cycles` : "");
+        const width = Math.min(100, el.governingRatio * 100);
+        const failing = el.governingRatio > 1 || !el.pass;
         return `
-          <tr class="clickable" data-select-edge="${el.edgeId}">
+          <tr class="clickable${failing ? " row-fail" : ""}" data-select-edge="${el.edgeId}">
             <td>${this.rowButton(`E${el.edgeId}`, label)}</td>
             <td class="num">${el.slMpa.toFixed(1)}</td>
+            <td class="num">${el.shMpa.toFixed(1)}</td>
+            ${ratioCell(el.sustainedRatio, sustainedGoverns, sl)}
             <td class="num">${el.seMpa.toFixed(1)}</td>
-            <td class="num">${el.saMpa.toFixed(0)}</td>
+            <td class="num">${el.saMpa.toFixed(1)}</td>
+            ${ratioCell(el.expansionRatio, !sustainedGoverns, se)}
+            <td class="num">${el.sifInPlane.toFixed(2)} / ${el.sifOutPlane.toFixed(2)}</td>
             <td class="num">${el.flexibilityFactorK.toFixed(2)}</td>
-            <td class="num"><span class="ratio-value"><span class="swatch" style="background:${col}"></span>${(el.governingRatio * 100).toFixed(1)}%</span></td>
+            <td class="governing" title="${escapeHtml(sustainedGoverns ? sl : se)}"><span class="ratio-bar"><span style="width:${width}%;background:${col}"></span></span><span class="ratio-text${el.governingRatio > 1 ? " over" : ""}">${pct(el.governingRatio)}</span><span class="governing-check">${sustainedGoverns ? "SUS" : "EXP"}</span></td>
             <td class="center">${this.pressureCell(el)}</td>
           </tr>`;
       })
-      .join("");
-
+      .join("") || `<tr><td colspan="11" class="empty-hint">No runs match this filter.</td></tr>`;
+    const total = evaluation.stress.elements.length;
+    byId<HTMLElement>("stress-meta").textContent =
+      `${elements.length === total ? `${total} runs` : `${elements.length} of ${total} runs`} · max ${(evaluation.stress.maxRatio * 100).toFixed(1)}% · Δmax ${(evaluation.stress.maxDisplacementM * 1000).toFixed(1)} mm`;
   }
 
   /** Wall check cell: UG-28 margin under vacuum, otherwise the internal pressure flag. */
@@ -2673,7 +3058,7 @@ class PipingWorkbenchApp {
     const bodyEl = byId<HTMLElement>("editor-body");
 
     if (!sel) {
-      titleEl.textContent = "Selection";
+      titleEl.textContent = "Inspect";
       bodyEl.innerHTML = `<p class="empty-hint">Select a run or point to inspect and edit its properties.</p>`;
       return;
     }
@@ -3033,6 +3418,8 @@ class PipingWorkbenchApp {
     });
 
     byId<HTMLInputElement>("add-node-name").value = "";
+    // Keep drawing from the new end, as a polyline: the next leg starts where this one ended.
+    byId<HTMLSelectElement>("add-from-node").add(new Option(`N${nextNodeId} · ${nodeName}`, String(nextNodeId), true, true));
     this.selection = { kind: "edge", id: nextEdgeId };
     this.renderedEditorKey = "";
     void this.resolveCurrentNetwork(true);
@@ -3096,12 +3483,22 @@ class PipingWorkbenchApp {
 
   private handleSelect(target: SelectionTarget, reveal = false): void {
     this.selection = target;
+    // Picking a point while drawing makes it the start of the next leg.
+    if (target?.kind === "node") byId<HTMLSelectElement>("add-from-node").value = String(target.id);
+    if (target && window.innerWidth >= 1140) this.setPanel("properties", true);
+    if (target?.kind === "edge" && this.rankedRuns.length) {
+      const rank = this.rankedRuns.findIndex(([id]) => id === target.id);
+      if (rank >= 0) this.reviewIndex = rank;
+      this.syncReview();
+    }
     this.viewer.setSelection(target);
     byId<HTMLButtonElement>("btn-zoom-selection").disabled = !target;
     byId<HTMLSelectElement>("quick-select").value = target ? `${target.kind}:${target.id}` : "";
     this.renderSelectedEditor(false);
     this.syncTableSelection();
     if (reveal) this.revealLineSelection();
+    if (target) this.explorer.sync(target, this.selectedCaseKey, true);
+    byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
   }
 
   private revealLineSelection(): void {
@@ -3125,6 +3522,7 @@ class PipingWorkbenchApp {
       row.classList.toggle("selected", selected);
       row.querySelector(".row-select")?.setAttribute("aria-pressed", String(selected));
     }
+    this.renderProjectOverview();
     const status = byId("status-selection");
     const item = sel?.kind === "edge" ? this.bundle.network.edges.find((edge) => edge.id === sel.id)
       : sel?.kind === "node" ? this.bundle.network.nodes.find((node) => node.id === sel.id)
@@ -3160,7 +3558,7 @@ class PipingWorkbenchApp {
       JSON.stringify({ ...this.bundle, network: toWasmNetwork(this.bundle.network) }, null, 2),
       "application/json;charset=utf-8",
     );
-    this.toast("ok", "Exported JSON", "Downloaded PipingBundle JSON.");
+    this.toast("ok", "Model saved", `Downloaded ${slugify(this.bundle.network.name)}.json. Import it to continue later; the browser also keeps an autosave.`);
   }
 }
 

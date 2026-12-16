@@ -1065,7 +1065,7 @@ mod tests {
         let res_fab = solve_stress(&net, &StressOptions::default()).expect("fabricated tee solve");
         assert_eq!(res_fab.detected_tees, 1);
         assert!(
-            res_fab.warnings.iter().any(|w| w.contains("FabricatedTee")),
+            res_fab.warnings.iter().any(|w| w.contains("fabricated tee")),
             "expected undeclared FabricatedTee warning: {:?}",
             res_fab.warnings
         );
