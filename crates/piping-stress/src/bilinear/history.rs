@@ -1,10 +1,10 @@
 //! Quasi-static SUS → OPE → SUS cycles at the compiled condition properties.
 use super::{reaction, solve_step, stops, ContactInput3D};
 use crate::{
-    check::seated_state,
+    check::{report_points, seated_state},
     compiler::{compile_network, CompiledModel},
     support_contact::contact_max_iter,
-    StressOptions,
+    BendPoint, StressOptions,
 };
 use dedaliano_engine::types::{AnalysisResults3D, SolverInput3D, SolverLoad3D};
 use piping_ir::{NodeId, PipingNetwork};
@@ -33,8 +33,12 @@ pub struct Step {
     pub closed_gaps: usize,
     pub sliding_gaps: usize,
     pub max_shift_m: f64,
-    pub shift_node: NodeId,
+    pub shift_node: Option<NodeId>,
+    pub shift_edge: Option<usize>,
+    pub shift_bend_point: Option<BendPoint>,
+    pub shift_position_m: [f64; 3],
     pub geometry: Option<Chord>,
+    pub axial: Option<Chord>,
 }
 
 #[derive(Debug, Serialize)]
@@ -47,21 +51,65 @@ pub struct History {
     pub warnings: Vec<String>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Chord {
     pub edge_id: usize,
     pub swing_rad: f64,
     pub length_change_m: f64,
-    pub projection_error_m: f64,
+    pub projection_difference_m: f64,
+    pub original_length_m: f64,
+    pub is_bend: bool,
+    pub element_id: usize,
 }
 
-/// Exact swing between original and displaced straight chords, including
-/// rotations past 90°. This does not update the frame equilibrium.
-pub(crate) fn largest_swing(
+/// Keep generated stations selectable through their physical edge or bend
+/// corner. A solver ID is never a substitute for a network node ID.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Station {
+    pub node: Option<NodeId>,
+    pub edge: Option<usize>,
+    pub bend: Option<BendPoint>,
+    pub position: [f64; 3],
+}
+
+pub(crate) fn stations(net: &PipingNetwork, model: &CompiledModel) -> BTreeMap<usize, Station> {
+    let mut points = BTreeMap::new();
+    for (id, node, bend, position) in report_points(net, model) {
+        points.insert(
+            id,
+            Station {
+                node: Some(node),
+                edge: None,
+                bend,
+                position,
+            },
+        );
+    }
+    let [ox, oy] = model.plan_offset;
+    for meta in &model.elements {
+        let el = &model.ope_input.elements[&meta.solver_element_id.to_string()];
+        for id in [el.node_i, el.node_j] {
+            points.entry(id).or_insert_with(|| {
+                let n = &model.ope_input.nodes[&id.to_string()];
+                Station {
+                    node: None,
+                    edge: Some(meta.edge_id),
+                    bend: None,
+                    position: [n.x + ox, n.y + oy, n.z],
+                }
+            });
+        }
+    }
+    points
+}
+
+/// Exact per-element chord geometry. Keep axial change independent of
+/// swing, which can be zero even for the most extended member.
+pub(crate) fn chord_extremes(
     model: &CompiledModel,
     results: &AnalysisResults3D,
-) -> Result<Option<Chord>, String> {
+) -> Result<(Option<Chord>, Option<Chord>), String> {
     let disp: BTreeMap<_, _> = results
         .displacements
         .iter()
@@ -69,7 +117,8 @@ pub(crate) fn largest_swing(
         .collect();
     let frame = &model.ope_input;
     let mut worst: Option<Chord> = None;
-    for meta in model.elements.iter().filter(|m| !m.is_bend) {
+    let mut axial: Option<Chord> = None;
+    for meta in &model.elements {
         let e = &frame.elements[&meta.solver_element_id.to_string()];
         let a = &frame.nodes[&e.node_i.to_string()];
         let b = &frame.nodes[&e.node_j.to_string()];
@@ -91,16 +140,26 @@ pub(crate) fn largest_swing(
         {
             return Err(format!("E{}: undefined chord rotation", meta.edge_id));
         }
+        let chord = Chord {
+            edge_id: meta.edge_id,
+            element_id: e.id,
+            is_bend: meta.is_bend,
+            original_length_m: start,
+            swing_rad,
+            length_change_m: end - start,
+            projection_difference_m: (end - dot / start).max(0.),
+        };
+        if axial
+            .as_ref()
+            .is_none_or(|c| chord.length_change_m.abs() > c.length_change_m.abs())
+        {
+            axial = Some(chord);
+        }
         if worst.as_ref().is_none_or(|c| swing_rad > c.swing_rad) {
-            worst = Some(Chord {
-                edge_id: meta.edge_id,
-                swing_rad,
-                length_change_m: end - start,
-                projection_error_m: (end - dot / start).max(0.),
-            });
+            worst = Some(chord);
         }
     }
-    Ok(worst)
+    Ok((worst, axial))
 }
 
 // Superpose compiled loads, including pressure strain present at BOTH
@@ -171,6 +230,7 @@ pub fn review_load_path(
     }
     let condition = super::condition(net, condition_id)?;
     let model = compile_network(net, condition, &StressOptions::default())?;
+    let points = stations(net, &model);
     let mut input = ContactInput3D {
         solver: model.sus_input.clone(),
         gap_elements: model.gap_elements.clone(),
@@ -215,24 +275,25 @@ pub fn review_load_path(
             .map(|(&id, d)| (id, [d[0], d[1], d[2]]))
             .collect();
         let mut max_shift_m = -1.;
-        let mut shift_node = 0;
-        for n in &net.nodes {
-            let Some(d) = disp.get(&n.id) else { continue };
-            let initial = baseline.entry(n.id).or_insert(*d);
+        let mut peak = None;
+        for (&id, point) in &points {
+            let d = disp
+                .get(&id)
+                .ok_or("Missing frame displacement in load path")?;
+            let initial = baseline.entry(id).or_insert(*d);
             let change = (d[0] - initial[0])
                 .hypot(d[1] - initial[1])
                 .hypot(d[2] - initial[2]);
             if !change.is_finite() {
-                return Err(format!("N{}: invalid motion", n.id));
+                return Err(format!("Frame point {id}: invalid motion"));
             }
             if change > max_shift_m {
                 max_shift_m = change;
-                shift_node = n.id;
+                peak = Some(point);
             }
         }
-        if max_shift_m < 0. {
-            return Err("No original node displacements available".into());
-        }
+        let peak = peak.ok_or("No frame displacements available")?;
+        let (geometry, axial) = chord_extremes(&model, &out.results)?;
         let mut rows = vec![];
         for (i, s) in stops.iter().enumerate() {
             let travel = disp[&s.node][s.dof];
@@ -263,8 +324,12 @@ pub fn review_load_path(
             factor,
             stops: rows,
             max_shift_m,
-            shift_node,
-            geometry: largest_swing(&model, &out.results)?,
+            shift_node: peak.node,
+            shift_edge: peak.edge,
+            shift_bend_point: peak.bend,
+            shift_position_m: peak.position,
+            geometry,
+            axial,
             closed_gaps: out.state.gaps.iter().filter(|g| g.closed).count(),
             sliding_gaps: out
                 .state

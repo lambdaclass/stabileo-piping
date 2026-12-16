@@ -2352,7 +2352,7 @@ mod tests {
             if divisions == 32 {
                 assert!(r.warnings.iter().all(|m| !m.contains("NL-3") && !m.contains("Sparse Cholesky solver")));
             }
-            let tip = r.nodes.iter().find(|n| n.node_id == 2).unwrap();
+            let tip = r.nodes.iter().find(|n| n.node_id == Some(2)).unwrap();
             let [x, y, _] = tip.translation_m;
             let err = (x - 2. * (1f64.sin() - 1.)).hypot(y - 2. * (1. - 1f64.cos()));
             assert!(err < last, "{tip:?}, err={err} last={last}");
@@ -2360,6 +2360,203 @@ mod tests {
             last = err;
         }
         assert!(last < 0.001, "{last}");
+    }
+
+    fn cold_frame() -> PipingNetwork {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net
+    }
+
+    #[test]
+    fn rotation_refuses_unrepresented_inputs_and_frozen_connectors() {
+        let reject = |net: &PipingNetwork, why: &str| {
+            let err = rotation::review_large_rotation(net, "OPE1", 16, 4).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        let mut net = cold_frame();
+        net.conditions[0].pressure_pa = -100000.;
+        reject(&net, "pressure");
+        net = cold_frame();
+        net.nodes[1].imposed_displacement_m = Some([0., 0.25, -0.15]);
+        reject(&net, "prescribed movements");
+        net = cold_frame();
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .movements
+            .insert(2, [Some(0.2), None, None, None, None, None]);
+        reject(&net, "prescribed movements");
+        net = cold_frame();
+        net.nodes[1].support = SupportKind::Flexible {
+            k_trans_kn_m: [0.; 3],
+            k_rot_knm_rad: [100.; 3],
+        };
+        reject(&net, "rotational springs");
+        net = cold_frame();
+        net.nodes
+            .push(make_node(3, [2., 0., 0.], SupportKind::Free));
+        net.nodes
+            .push(make_node(4, [4., 0., 0.], SupportKind::Anchor));
+        net.edges.push(pipe_edge(2, 3, 4, 100, None));
+        net.stress_data.node_links.push(piping_ir::NodeLink {
+            a: 2,
+            b: 3,
+            dofs: [true; 6],
+        });
+        reject(&net, "connectors");
+        net = cold_frame();
+        net.nodes
+            .push(make_node(3, [4., 0., 0.], SupportKind::Anchor));
+        net.nodes
+            .push(make_node(4, [2., 2., 0.], SupportKind::Free));
+        net.edges.push(pipe_edge(2, 2, 3, 100, None));
+        net.edges.push(pipe_edge(3, 2, 4, 50, None));
+        reject(&net, "connectors");
+    }
+
+    #[test]
+    fn rotation_fixed_span_includes_midspan_and_keeps_snubber_ids_separate() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [12., 0., 0.];
+        net.nodes[1].support = SupportKind::Anchor;
+        net.edges[0] = pipe_edge(1, 1, 2, 25, None);
+        net.stress_data.snubbers.insert(
+            2,
+            vec![piping_ir::Snubber {
+                direction: [0., 1., 0.],
+                stiffness_kn_m: None,
+            }],
+        );
+        let frame =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8))
+                .unwrap();
+        let snubber = &frame.snubbers[0];
+        assert!(!frame
+            .ope_input
+            .nodes
+            .contains_key(&snubber.ground.to_string()));
+        assert!(!frame
+            .ope_input
+            .elements
+            .contains_key(&snubber.connector.to_string()));
+        assert!(rotation::review_large_rotation(&net, "OPE1", 16, 1).is_err());
+        let r = rotation::review_large_rotation(&net, "OPE1", 16, 8).unwrap();
+        assert_eq!(r.nodes.len(), 9);
+        let peak = &r.nodes[0];
+        assert_eq!(peak.node_id, None);
+        assert_eq!(peak.edge_id, Some(1));
+        assert_eq!(peak.position_m, [6., 0., 0.]);
+        assert!(peak.difference_m > 1e-4);
+        assert!(peak.translation_m[2] < 0.);
+        assert_eq!(r.geometry.unwrap().original_length_m, 1.5);
+    }
+
+    #[test]
+    fn rotation_and_history_track_the_trimmed_corner_and_refine_the_bend() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [4., 0., 0.];
+        net.nodes
+            .push(make_node(3, [4., 4., 0.], SupportKind::Anchor));
+        net.edges = vec![
+            pipe_edge(1, 1, 2, 50, Some(0.25)),
+            pipe_edge(2, 2, 3, 50, None),
+        ];
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .loads
+            .insert(1, [0.; 6]);
+        let mut first = 0;
+        for divisions in [8, 16] {
+            let r = rotation::review_large_rotation(&net, "OPE1", 16, divisions).unwrap();
+            assert_eq!(r.bend_elements, divisions);
+            assert!(r.nodes.len() > first);
+            first = r.nodes.len();
+            assert!(r.nodes[0].difference_m > 0.);
+            assert_eq!(
+                r.nodes
+                    .iter()
+                    .filter(|x| x.node_id == Some(2) && x.bend_point.is_some())
+                    .count(),
+                3
+            );
+        }
+        net.conditions[0].temperature_c = 80.;
+        let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
+        let peak = &h.steps[2];
+        assert!(peak.max_shift_m > 0.001);
+        assert!(peak.shift_node == Some(2) || peak.shift_edge == Some(1));
+        assert!(h.steps[4].max_shift_m < 1e-9);
+    }
+
+    #[test]
+    fn rotation_refines_an_imported_chord_on_its_circle() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [1., 1., 0.];
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: 0.1143,
+                wall_m: 0.00602,
+                corrosion_allowance_m: None,
+                fluid_density_kg_m3: 998.,
+                rigid_mass_kg: None,
+                insulation_thickness_m: 0.,
+                insulation_density_kg_m3: 0.,
+                bend_arc: Some(piping_ir::StressBendArc {
+                    radius_m: 1.,
+                    normal: [0., 0., 1.],
+                    angle_rad: Some(std::f64::consts::FRAC_PI_2),
+                }),
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+            },
+        );
+        let mut first = None;
+        for divisions in [8, 16] {
+            let r = rotation::review_large_rotation(&net, "OPE1", 8, divisions).unwrap();
+            assert_eq!(r.bend_elements, divisions);
+            assert!(r.geometry.unwrap().is_bend);
+            for n in &r.nodes {
+                let [x, y, z] = n.position_m;
+                assert!((x.hypot(y - 1.) - 1.).abs() < 1e-10 && z == 0.);
+            }
+            let tip = r
+                .nodes
+                .iter()
+                .find(|x| x.node_id == Some(2))
+                .unwrap()
+                .translation_m;
+            assert_ne!(first, Some(tip));
+            first = Some(tip);
+        }
+    }
+
+    #[test]
+    fn rotation_gravity_is_vertical_and_preserves_total_weight() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [2., 3., 4.];
+        let mut frame =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8))
+                .unwrap();
+        rotation::lump_gravity(&mut frame.ope_input).unwrap();
+        let mut fz = 0.;
+        let mut moment = 0.;
+        for f in frame.ope_input.loads {
+            let dedaliano_engine::types::SolverLoad3D::Nodal(f) = f else {
+                panic!()
+            };
+            assert!(f.fx.abs() < 1e-12 && f.fy.abs() < 1e-12);
+            assert_eq!([f.mx, f.my, f.mz], [0.; 3]);
+            fz += f.fz;
+            moment += frame.ope_input.nodes[&f.node_id.to_string()].x * f.fz;
+        }
+        assert!((fz + 29f64.sqrt() * frame.edges[0].weight_kn_m).abs() < 1e-10);
+        assert!((moment - fz).abs() < 1e-10);
     }
 
     fn straight_anchored(dn: u32) -> PipingNetwork {

@@ -153,7 +153,7 @@ pub enum Command {
         steps_per_leg: usize,
         cycles: usize,
     },
-    /// 3D corotational versus linear OPE motion for mechanical frames. Excludes thermal strain, prescribed motion, contact and bilinear stops. No design verdict.
+    /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Excludes thermal strain, prescribed motion, connectors, rotational springs, contact and bilinear stops. No design verdict.
     ReviewLargeRotation {
         network: PipingNetwork,
         #[serde(rename = "conditionId")]
@@ -1601,7 +1601,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "reviewLargeRotation",
-                "description": "3D corotational versus linear OPE motion for mechanical frames. Excludes thermal strain, prescribed motion, contact and bilinear stops. No design verdict.",
+                "description": "3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Excludes thermal strain, prescribed motion, connectors, rotational springs, contact and bilinear stops. No design verdict.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1609,7 +1609,7 @@ pub fn describe_tools() -> Value {
                         "network": network_schema,
                         "conditionId": { "type": "string" },
                         "increments": { "type": "integer", "minimum": 1, "maximum": 64 },
-                        "divisions": { "type": "integer", "minimum": 1, "maximum": 64 }
+                        "divisions": { "type": "integer", "minimum": 2, "maximum": 64 }
                     },
                     "required": ["command", "network", "conditionId", "increments", "divisions"],
                     "additionalProperties": false

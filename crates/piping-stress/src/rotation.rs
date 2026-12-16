@@ -2,14 +2,14 @@
 use crate::{
     bilinear::{
         condition,
-        history::{largest_swing, Chord},
+        history::{chord_extremes, stations, Chord},
     },
-    compiler::{compile_network, refine_frame},
-    StressOptions,
+    compiler::compile_frame,
+    BendPoint, StressOptions,
 };
 use dedaliano_engine::{
     solver::{linear::solve_3d, solve_corotational_3d},
-    types::{Severity, SolverLoad3D},
+    types::{Severity, SolverInput3D, SolverLoad3D, SolverNodalLoad3D},
 };
 use piping_ir::{NodeId, PipingNetwork};
 use serde::Serialize;
@@ -24,17 +24,60 @@ pub struct RotationReview {
     pub divisions: usize,
     pub nodes: Vec<Motion>,
     pub geometry: Option<Chord>,
+    pub axial: Option<Chord>,
+    pub bend_elements: usize,
     pub warnings: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Motion {
-    pub node_id: NodeId,
+    pub node_id: Option<NodeId>,
+    pub edge_id: Option<usize>,
+    pub bend_point: Option<BendPoint>,
+    pub position_m: [f64; 3],
     pub linear_m: [f64; 3],
     pub translation_m: [f64; 3],
     pub rotation_rad: [f64; 3],
     pub difference_m: f64,
+}
+
+/// The compiler's only distributed load is uniform gravity, in the
+/// undeformed local axes. Transfer each segment's weight to its two nodes
+/// so it stays vertical without fixed reference end couples. Both solves
+/// use this same quadrature, which converges as the mesh is refined.
+pub(crate) fn lump_gravity(frame: &mut SolverInput3D) -> Result<(), String> {
+    for load in std::mem::take(&mut frame.loads) {
+        let SolverLoad3D::Distributed(q) = &load else {
+            frame.loads.push(load);
+            continue;
+        };
+        if q.a.is_some() || q.b.is_some() || [q.q_xi, q.q_yi, q.q_zi] != [q.q_xj, q.q_yj, q.q_zj] {
+            return Err("Expected uniform full-span gravity".into());
+        }
+        let e = &frame.elements[&q.element_id.to_string()];
+        let a = &frame.nodes[&e.node_i.to_string()];
+        let b = &frame.nodes[&e.node_j.to_string()];
+        let length = (b.x - a.x).hypot(b.y - a.y).hypot(b.z - a.z);
+        let (x, y, z) = dedaliano_engine::element::compute_local_axes_3d(
+            a.x, a.y, a.z, b.x, b.y, b.z, None, None, None, None, false,
+        );
+        let [fx, fy, fz] =
+            std::array::from_fn(|i| 0.5 * length * (x[i] * q.q_xi + y[i] * q.q_yi + z[i] * q.q_zi));
+        for node_id in [e.node_i, e.node_j] {
+            frame.loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
+                node_id,
+                fx,
+                fy,
+                fz,
+                mx: 0.,
+                my: 0.,
+                mz: 0.,
+                bw: None,
+            }));
+        }
+    }
+    Ok(())
 }
 
 /// Ramp all OPE forces proportionally from zero. Never replace unsupported
@@ -45,62 +88,74 @@ pub fn review_large_rotation(
     increments: usize,
     divisions: usize,
 ) -> Result<RotationReview, String> {
-    if !(1..=64).contains(&increments) || !(1..=64).contains(&divisions) {
-        return Err("Use 1–64 load increments and 1–64 divisions per straight member".into());
+    if !(1..=64).contains(&increments) || !(2..=64).contains(&divisions) {
+        return Err("Use 1–64 load increments and 2–64 divisions per straight member".into());
     }
-    let mut model = compile_network(
-        net,
-        condition(net, condition_id)?,
-        // Compile pressure strain for the capability check, even though
-        // conventional stress runs leave Bourdon elongation off by default.
-        &StressOptions {
-            enable_bourdon: true,
-            ..StressOptions::default()
-        },
-    )?;
-    let frame = &model.ope_input;
-    let mut excluded = vec![];
-    if frame
-        .loads
-        .iter()
-        .chain(&model.sus_input.loads)
-        .any(|f| matches!(f, SolverLoad3D::Thermal(_)))
-    {
-        excluded.push("thermal or pressure strain");
-    }
-    if frame.supports.values().any(|s| {
-        [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz]
-            .into_iter()
-            .flatten()
-            .any(|v| v != 0.)
-    }) {
-        excluded.push("prescribed movements");
-    }
-    if !model.gap_elements.is_empty() {
-        excluded.push("gap or friction contact");
-    }
+    let cond = condition(net, condition_id)?;
     if net
         .stress_data
         .bilinear_stops
         .values()
         .any(|s| !s.is_empty())
     {
-        excluded.push("bilinear stops");
+        return Err("3D rotation review excludes bilinear stops. Use the linear-geometry load path to review stop history.".into());
+    }
+    let raw_motion = net.nodes.iter().any(|n| {
+        n.imposed_displacement_m
+            .is_some_and(|v| v.iter().any(|&x| x != 0.))
+    }) || net.stress_data.cases.get(condition_id).is_some_and(|case| {
+        case.movements
+            .values()
+            .flatten()
+            .flatten()
+            .any(|&x| x != 0.)
+    });
+    let mut model = compile_frame(net, cond, &StressOptions::default(), Some(divisions))?;
+    let frame = &model.ope_input;
+    let mut excluded = vec![];
+    if model
+        .edges
+        .iter()
+        .any(|e| e.pressure_pa != 0. || e.thermal_strain != 0.)
+        || frame
+            .loads
+            .iter()
+            .any(|f| matches!(f, SolverLoad3D::Thermal(_)))
+    {
+        excluded.push("thermal or pressure strain (requires zero gauge pressure on every member)");
+    }
+    if frame
+        .supports
+        .values()
+        .any(|s| [s.krx, s.kry, s.krz].into_iter().flatten().any(|k| k != 0.))
+    {
+        excluded.push("rotational springs with fixed axes");
+    }
+    if raw_motion
+        || frame.supports.values().any(|s| {
+            [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz]
+                .into_iter()
+                .flatten()
+                .any(|v| v != 0.)
+        })
+    {
+        excluded.push("prescribed movements");
+    }
+    if !model.gap_elements.is_empty() {
+        excluded.push("gap or friction contact");
     }
     if !excluded.is_empty() {
-        return Err(format!("3D rotation review excludes {}. No loads removed. Use the linear-geometry load path for this condition.",excluded.join(", ")));
+        return Err(format!(
+            "3D rotation review excludes {}. No motion comparison was computed.",
+            excluded.join(", ")
+        ));
     }
-    // The engine assembles a dense reference stiffness before sparse iterations.
-    let refined =
-        frame.nodes.len() + model.elements.iter().filter(|m| !m.is_bend).count() * (divisions - 1);
-    if refined > 600 {
-        return Err(format!("Rotation review needs up to {refined} nodes. Reduce divisions or use a smaller frame (600 node limit)."));
-    }
-    refine_frame(&mut model, divisions);
+    lump_gravity(&mut model.ope_input)?;
+    let points = stations(net, &model);
     let frame = &model.ope_input;
     let result = solve_corotational_3d(frame, 60, 1e-7, increments, false)?;
     if !result.converged || result.load_factor != 1. {
-        return Err(format!("Rotation review stopped at {:.2}% load. Partial solution withheld. Increase increments or inspect stability.",result.load_factor*100.));
+        return Err(format!("Rotation review stopped at {:.2}% load. Partial solution withheld. Check stability, member resolution and load increments.",result.load_factor*100.));
     }
     let linear = solve_3d(frame)?;
     let base: BTreeMap<_, _> = linear
@@ -110,7 +165,7 @@ pub fn review_large_rotation(
         .collect();
     let mut nodes = vec![];
     let mut warnings = model.warnings.clone();
-    warnings.push("3D mechanical frame review only. Compare mesh and load increments before interpreting motion. No code stresses or design approval.".into());
+    warnings.push("3D mechanical frame review only. Both meshes use nodal gravity. Refine the mesh and load increments independently before interpreting motion. No code stresses or design approval.".into());
     for r in [&result.results, &linear] {
         for d in &r.structured_diagnostics {
             match d.severity {
@@ -129,11 +184,10 @@ pub fn review_large_rotation(
     }
     warnings.sort();
     warnings.dedup();
-    let original: std::collections::BTreeSet<_> = net.nodes.iter().map(|n| n.id).collect();
     for d in &result.results.displacements {
-        if !original.contains(&d.node_id) {
-            continue;
-        }
+        let point = points
+            .get(&d.node_id)
+            .ok_or("Unmapped structural station")?;
         let linear_m = *base
             .get(&d.node_id)
             .ok_or("Missing linear comparison displacement")?;
@@ -144,13 +198,20 @@ pub fn review_large_rotation(
             return Err("Invalid frame displacement".into());
         }
         nodes.push(Motion {
-            node_id: d.node_id,
+            node_id: point.node,
+            edge_id: point.edge,
+            bend_point: point.bend,
+            position_m: point.position,
             linear_m,
             translation_m: [d.ux, d.uy, d.uz],
             rotation_rad: [d.rx, d.ry, d.rz],
             difference_m,
         });
     }
+    if nodes.is_empty() || nodes.len() != points.len() {
+        return Err("Incomplete set of structural stations".into());
+    }
+    let (geometry, axial) = chord_extremes(&model, &result.results)?;
     nodes.sort_by(|a, b| b.difference_m.total_cmp(&a.difference_m));
     Ok(RotationReview {
         condition_id: condition_id.into(),
@@ -158,7 +219,9 @@ pub fn review_large_rotation(
         iterations: result.iterations,
         divisions,
         nodes,
-        geometry: largest_swing(&model, &result.results)?,
+        geometry,
+        axial,
+        bend_elements: model.elements.iter().filter(|m| m.is_bend).count(),
         warnings,
     })
 }

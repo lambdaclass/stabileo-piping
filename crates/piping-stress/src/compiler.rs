@@ -323,6 +323,19 @@ pub(crate) fn compile_network(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<CompiledModel, String> {
+    compile_frame(net, cond, opts, None)
+}
+
+/// Only the mechanical review requests uniform spatial refinement. Keep
+/// imported stations intact and apply all mesh changes before snubber IDs
+/// are allocated.
+pub(crate) fn compile_frame(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    divisions: Option<usize>,
+) -> Result<CompiledModel, String> {
+    let bend_chords = divisions.map_or(BEND_CHORDS, |d| d.max(BEND_CHORDS).next_multiple_of(2));
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Piping network must contain at least one node and one edge".into());
     }
@@ -713,14 +726,14 @@ pub(crate) fn compile_network(
         let e_t_raw = sub3(r2, scale3(e_r, dot3(r2, e_r)));
         let e_t = normalize3(e_t_raw);
 
-        let mut arc_node_ids = Vec::with_capacity(BEND_CHORDS + 1);
-        for k in 0..=BEND_CHORDS {
+        let mut arc_node_ids = Vec::with_capacity(bend_chords + 1);
+        for k in 0..=bend_chords {
             let pos = if k == 0 {
                 t1
-            } else if k == BEND_CHORDS {
+            } else if k == bend_chords {
                 t2
             } else {
-                let phi = deflection * (k as f64 / BEND_CHORDS as f64);
+                let phi = deflection * (k as f64 / bend_chords as f64);
                 add3(
                     center,
                     scale3(
@@ -738,7 +751,7 @@ pub(crate) fn compile_network(
         trimmed_corners.insert(corner_id);
         bend_points.push((
             corner_id,
-            [arc_node_ids[0], arc_node_ids[BEND_CHORDS / 2], arc_node_ids[BEND_CHORDS]],
+            [arc_node_ids[0], arc_node_ids[bend_chords / 2], arc_node_ids[bend_chords]],
         ));
         let t1_id = arc_node_ids[0];
         let t2_id = *arc_node_ids.last().unwrap();
@@ -852,6 +865,49 @@ pub(crate) fn compile_network(
             i_out,
             normal: cross3(e_r, e_t),
         });
+    }
+
+    // An imported edge can be just one chord of a longer bend. Its
+    // endpoints are physical stations and its angle field describes the
+    // whole bend. Derive the angle of this piece from its chord and radius.
+    let mut arc_pieces = HashMap::new();
+    if divisions.is_some() {
+        for (idx, re) in resolved_edges.iter().enumerate() {
+            let Some(arc) = net.stress_data.sections.get(&re.edge.id).and_then(|s| s.bend_arc) else { continue };
+            if override_from[idx].is_some() || override_to[idx].is_some() {
+                return Err(format!("E{}: imported bend chord also trimmed by a bend", re.edge.id));
+            }
+            let start = node_map[&re.edge.from].position;
+            let end = node_map[&re.edge.to].position;
+            let chord = sub3(end, start);
+            let length = norm3(chord);
+            let ratio = 0.5 * length / arc.radius_m;
+            let unit = normalize3(chord);
+            if !(length > 0. && ratio > 0. && ratio <= 1. + 1e-10
+                && (norm3(arc.normal) - 1.).abs() < 1e-6 && dot3(unit, arc.normal).abs() < 1e-6) {
+                return Err(format!("E{}: invalid bend radius, chord or oriented normal", re.edge.id));
+            }
+            let angle = 2. * ratio.min(1.).asin();
+            let whole = arc.angle_rad.unwrap_or(angle);
+            if !(whole.is_finite() && whole + 1e-6 >= angle && whole <= std::f64::consts::PI + 1e-6) {
+                return Err(format!("E{}: inconsistent bend angle", re.edge.id));
+            }
+            let parts = ((bend_chords as f64 * angle / whole - 1e-8).ceil() as usize).clamp(2, bend_chords);
+            let side = normalize3(cross3(arc.normal, unit));
+            let mid = scale3(add3(start, end), 0.5);
+            let mut ids = vec![re.edge.from];
+            for k in 1..parts {
+                let t = (k as f64 / parts as f64 - 0.5) * angle;
+                let x = arc.radius_m * t.sin();
+                // Difference of cosines in a stable form for short arcs.
+                let y = -2. * arc.radius_m * (0.25 * angle + 0.5 * t).sin() * (0.25 * angle - 0.5 * t).sin();
+                extra_nodes.push((next_node_id, add3(mid, add3(scale3(unit, x), scale3(side, y)))));
+                ids.push(next_node_id);
+                next_node_id += 1;
+            }
+            ids.push(re.edge.to);
+            arc_pieces.insert(idx, ids);
+        }
     }
 
     // Build solver node map.
@@ -1077,13 +1133,19 @@ pub(crate) fn compile_network(
                     normal: arc.normal,
                 }
             });
-        push_element(ni, nj, re, arc.as_ref());
+        if let Some(ids) = arc_pieces.get(&idx) {
+            for pair in ids.windows(2) {
+                push_element(pair[0], pair[1], re, arc.as_ref());
+            }
+        } else {
+            push_element(ni, nj, re, arc.as_ref());
+        }
     }
 
-    // 8-chord bend arcs with B31J flexibility_factor and SIFs.
+    // Circular bend arcs with B31J flexibility_factor and SIFs.
     for bend in &accepted_bends {
         let re = &resolved_edges[bend.incoming_edge_idx];
-        for seg in 0..BEND_CHORDS {
+        for seg in 0..bend_chords {
             push_element(
                 bend.arc_node_ids[seg],
                 bend.arc_node_ids[seg + 1],
@@ -1983,6 +2045,22 @@ pub(crate) fn compile_network(
         }
     }
 
+    if let Some(count) = divisions {
+        // The pinned 3D solver uses linear connector axes even at finite
+        // rotations. Increasing load increments cannot correct those axes.
+        if !ope_input.connectors.is_empty() {
+            return Err("3D rotation review excludes frame connectors (including flexible tees and node links). Their axes do not follow the deformed frame.".into());
+        }
+        let spans = compiled_elements.iter().filter(|m| !m.is_bend
+            && !branch_rigid_lengths.iter().any(|r| r.rigid_id == m.solver_element_id)).count();
+        let refined = ope_input.nodes.len() + spans * (count - 1);
+        if refined > 600 {
+            return Err(format!("Rotation review needs {refined} nodes. Reduce divisions or use a smaller frame (600 node limit)."));
+        }
+        divide_spans(SpanMesh::Uniform(count), [&mut sus_input, &mut ope_input],
+            &mut dead_loads, &mut compiled_elements, &edges, &mut branch_rigid_lengths);
+    }
+
     let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
 
     Ok(CompiledModel {
@@ -2017,14 +2095,6 @@ const MAX_ELEMENT_PHASE_RAD: f64 = std::f64::consts::FRAC_PI_2;
 const MAX_SPAN_DIVISIONS: f64 = 64.0;
 
 enum SpanMesh { Dynamic(f64), Uniform(usize) }
-
-pub(crate) fn refine_frame(model: &mut CompiledModel, divisions: usize) {
-    divide_spans(
-        SpanMesh::Uniform(divisions),
-        [&mut model.sus_input, &mut model.ope_input],
-        &mut model.dead_loads, &mut model.elements, &model.edges, &mut model.branch_rigid_lengths,
-    );
-}
 
 /// Divides the straight pipes uniformly or into elements short enough for bending waves of `hz`
 /// (β⁴ = m·ω²/EI). Each part repeats the uniform loads and the section of the whole, and only
