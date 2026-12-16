@@ -36,6 +36,9 @@ export interface StructuralPreview {
   skipped: number;
 }
 
+// Three samples each ellipse with twice the requested curve segment count.
+const curveSegments=10;
+
 // Stabileo section coordinates are local y (width) and z (depth), in metres.
 // Only use explicit dimensions. A catalogue name alone cannot define an outline.
 function outline(section: Section): THREE.Shape | undefined {
@@ -101,7 +104,7 @@ export class StructuralLayer extends THREE.Group {
 
   readonly data: StructuralPreview;
   readonly dataSignature: string;
-  private readonly parts = new Map<number,{mesh:THREE.InstancedMesh;index:number}>();
+  private readonly parts = new Map<number,{mesh:THREE.InstancedMesh;index:number;matrix:THREE.Matrix4;arcError:number}>();
   constructor(data: StructuralPreview) {
     super();
     this.data=data;
@@ -123,14 +126,20 @@ export class StructuralLayer extends THREE.Group {
       }
       lines.push(...member.start, ...member.end);
     }
-    for (const {ids, shape, matrices} of groups.values()) {
+    for (const [sectionId,{ids, shape, matrices}] of groups) {
       if (!shape || !matrices.length) continue;
-      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 10 });
+      const section=data.sections[sectionId];
+      // The outer sagitta bounds both the outer and the inner polygon.
+      const radius=section.shape==="CHS" ? (section.h || section.b || 0)/2 : 0;
+      const arcError=radius*(1-Math.cos(Math.PI/(2*curveSegments)));
+      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments });
       const material = new THREE.MeshStandardMaterial({ color: 0x846e56, metalness: 0.24, roughness: 0.64 });
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
       matrices.forEach((m,i) => {
         mesh.setMatrixAt(i,m);
-        this.parts.set(ids[i],{mesh,index:i});
+        // InstancedMesh rounds translations to Float32. Keep the original
+        // matrix for measurements, particularly with survey coordinates.
+        this.parts.set(ids[i],{mesh,index:i,matrix:m,arcError});
       });
       mesh.receiveShadow = true;
       this.add(mesh);
@@ -163,13 +172,16 @@ export class StructuralLayer extends THREE.Group {
     }
   }
 
+  profileError(id:number) {
+    return this.parts.get(id)?.arcError ?? 0;
+  }
+
   memberBoxes() {
     const result=[];
-    for(const [id,{mesh,index}] of this.parts) {
-      const m=new THREE.Matrix4();
-      mesh.getMatrixAt(index,m);
+    for(const [id,{mesh,matrix,arcError}] of this.parts) {
+      const m=matrix.clone().premultiply(this.matrixWorld);
       if(!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
-      result.push({id,box:mesh.geometry.boundingBox!.clone().applyMatrix4(m.premultiply(this.matrixWorld))});
+      result.push({id,box:mesh.geometry.boundingBox!.clone().applyMatrix4(m).expandByScalar(arcError)});
     }
     return result;
   }
@@ -177,10 +189,8 @@ export class StructuralLayer extends THREE.Group {
   surface(id:number) {
     const part=this.parts.get(id);
     if (!part) return;
-    const {mesh,index}=part;
-    const m=new THREE.Matrix4();
-    mesh.getMatrixAt(index,m);
-    m.premultiply(this.matrixWorld);
+    const {mesh,matrix}=part;
+    const m=matrix.clone().premultiply(this.matrixWorld);
     const contains=(p:THREE.Vector3)=>{
       const local=p.clone().applyMatrix4(m.clone().invert());
       if(local.z<=0 || local.z>=1) return false;
@@ -193,7 +203,7 @@ export class StructuralLayer extends THREE.Group {
         }
         return result;
       };
-      const rings=shape.extractPoints(10);
+      const rings=shape.extractPoints(curveSegments);
       return inside(rings.shape) && !rings.holes.some(inside);
     };
     const attr=mesh.geometry.getAttribute("position");

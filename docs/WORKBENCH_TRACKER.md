@@ -190,3 +190,7 @@ El build web terminó con la advertencia de Vite por tamaño del paquete princip
 - CAD-05 · `076ef23`. La vista guardada advierte cuando se mueve el rack o se modifican dimensiones del catálogo aunque coincidan los nombres y revisiones. Las vistas previas que guardaban solo rótulos pueden mostrar una advertencia la primera vez que se comparan con una referencia. Volver a guardar la vista tras comprobar el conjunto permite registrar las nuevas firmas.
 
 Pasaron las tres regresiones dirigidas, 17 pruebas de Rust sobre API 610, equilibrio axial y exportación estructural y el control de Clippy para todos los destinos del workspace.
+
+### 16 de diciembre · Revisión del PR 65
+
+El barrido incluye la desviación del perfil CHS en las cajas de búsqueda, los pares, el filtro y el JSON. En la prueba de Ø508 mm a 9°, un solape real de 2 mm que se veía como 1,13 mm de separación queda en **Review** para caño, aro y envolvente, incluso con margen cero. El perfil se mide con la matriz original en doble precisión. También se comprobó la apertura del editor de volantes desde su fila y la lista de válvulas sin datos de aro en el informe. Pasaron la compilación y las 28 pruebas dirigidas de perfiles, catálogo, aros, estructura, visor industrial y medición.
