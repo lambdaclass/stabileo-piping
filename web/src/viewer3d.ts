@@ -1107,9 +1107,24 @@ export class PipingViewer3D {
     this.isolated = keys && keys.size ? keys : null;
     this.recolorAll();
     this.labelsDirty = true;
-    if (!this.isolated) return;
+    if (this.isolated) this.frameElements(this.isolated);
+  }
+
+  /** Frame the pump and the first connected elements without dimming the line. */
+  public focusConnections(id: number): void {
+    const element = this.edgeGeoms.get(id)?.edge;
+    if (!element) return;
+    const ends = new Set([element.from, element.to]);
+    const keys = new Set<string>();
+    for (const { edge } of this.edgeGeoms.values()) {
+      if (ends.has(edge.from) || ends.has(edge.to)) keys.add(`edge:${edge.id}`);
+    }
+    this.frameElements(keys);
+  }
+
+  private frameElements(keys: Set<string>): void {
     const bounds = new THREE.Box3();
-    for (const key of this.isolated) {
+    for (const key of keys) {
       const b = this.targetBounds.get(key);
       if (b) bounds.union(b);
       const [kind, id] = key.split(":");

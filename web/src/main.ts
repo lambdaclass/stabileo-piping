@@ -391,7 +391,8 @@ class PipingWorkbenchApp {
   private solveError?: string;
   private selection: SelectionTarget = null;
   private showLabels = true;
-  private inspectorCollapsed = false;
+  private layout: "drawing" | "split" | "table" = "drawing";
+  private restoreProject = false;
   private renderedEditorKey = "";
   private solveTimer: number | null = null;
   private mcpLoaded = false;
@@ -485,6 +486,7 @@ class PipingWorkbenchApp {
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
 
     this.bindEvents();
+    this.setLayout("drawing");
     this.setSolveState("loading");
     this.viewer.setShowLabels(this.showLabels);
     this.applyViewerUnits();
@@ -574,6 +576,18 @@ class PipingWorkbenchApp {
   }
 
   private activateWorkspace(stage: Workspace): void {
+    const previous = byId("app").dataset.stage;
+    // Leave room for the drawing and its contextual inspector on laptops.
+    if (previous !== stage) {
+      if (this.layout === "table") this.setLayout("split");
+      if (stage === "results" && window.innerWidth < 1500 && !byId("project").hidden) {
+        this.restoreProject = true;
+        this.setPanel("project", false);
+      } else if (this.restoreProject) {
+        this.setPanel("project", window.innerWidth >= 1000);
+        this.restoreProject = false;
+      }
+    }
     byId("app").dataset.stage = stage;
     const hints = { model: "Ctrl / ⌘ + click pipes to edit a group", analysis: "Define conditions and review load combinations",
       results: "Review a case or the code envelope", deliverables: "Review, print and export the current model" };
@@ -762,9 +776,11 @@ class PipingWorkbenchApp {
     this.bindLoadCaseControls();
 
     byId<HTMLButtonElement>("btn-toggle-inspector").addEventListener("click", () => {
-      this.setDockCollapsed(!this.inspectorCollapsed);
+      this.setLayout(this.layout === "drawing" ? "split" : "drawing");
     });
-
+    for (const layout of ["drawing", "split", "table"] as const) {
+      document.querySelector<HTMLButtonElement>(`[data-layout="${layout}"]`)!.onclick = () => this.setLayout(layout);
+    }
     // Topbar actions
     byId<HTMLButtonElement>("btn-import").addEventListener("click", () => byId<HTMLInputElement>("file-upload").click());
     byId<HTMLInputElement>("file-upload").addEventListener("change", (e) => {
@@ -1260,6 +1276,7 @@ class PipingWorkbenchApp {
       if (event.button !== 0 || drag) return;
       event.preventDefault();
       drag = { id: event.pointerId, y: event.clientY, height: inspector.getBoundingClientRect().height };
+      setHeight(drag.height);
       grip.setPointerCapture(event.pointerId);
       workspace.classList.add("resizing-inspector", "custom-height");
     });
@@ -1285,10 +1302,16 @@ class PipingWorkbenchApp {
     });
   }
 
-  private setDockCollapsed(collapsed: boolean): void {
-    this.inspectorCollapsed = collapsed;
-    byId("workspace").classList.toggle("inspector-collapsed", collapsed);
+  private setLayout(layout: "drawing" | "split" | "table"): void {
+    this.layout = layout;
+    const collapsed = layout === "drawing";
+    byId("workspace").dataset.layout = layout;
+    byId("inspector-body").hidden = collapsed;
+    byId("inspector-resize").hidden = layout !== "split";
     byId("btn-toggle-inspector").setAttribute("aria-expanded", String(!collapsed));
+    for (const button of document.querySelectorAll<HTMLButtonElement>(".dock-layout button")) {
+      button.setAttribute("aria-pressed", String(button.dataset.layout === layout));
+    }
   }
 
   private bindDragAndDrop(): void {
@@ -1325,7 +1348,7 @@ class PipingWorkbenchApp {
   }
 
   private switchTab(tab: DockTab): void {
-    this.setDockCollapsed(false);
+    if (this.layout === "drawing") this.setLayout("split");
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
     if (tab === "cases") this.activateWorkspace("analysis");
     if (tab === "results") this.activateWorkspace(this.resultGrid === "reports" && byId("app").dataset.stage === "deliverables" ? "deliverables" : "results");
@@ -1408,9 +1431,11 @@ class PipingWorkbenchApp {
     const selected = this.selection;
     const row = (k: string, v: string) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`;
     let title: string, body: string;
+    let pumpId: number | undefined;
     if (this.resultGrid === "pumps") {
       const key = byId("pump-result-grid").dataset.pump;
       const pump = evaluation.stress.pumpChecks?.find(p => String(p.edgeId ?? p.label) === key);
+      pumpId = pump?.edgeId;
       title = "API 610 · Pump review";
       body = pump ? row("Equipment", pump.label) + row("Condition", pump.conditionId ?? "—")
         + row("Governing", pumpCriterion(pump)) + row("Ratio / limit", (pump.ratio?.toFixed(3) ?? "—") + " / 1.000")
@@ -1435,6 +1460,18 @@ class PipingWorkbenchApp {
       }
     } else return;
     panel.innerHTML = `<h3>${escapeHtml(title)}</h3><dl>${body}</dl>`;
+    if (pumpId != null) {
+      const views = document.createElement("div");
+      views.className = "pump-views";
+      for (const view of ["Pump", "Connections", "Full line"] as const) {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.textContent = view;
+        button.onclick = () => this.framePump(pumpId, view);
+        views.append(button);
+      }
+      panel.append(views);
+    }
     const run = this.returnRun;
     if (run != null && network.edges.some(e => e.id === run)) {
       const back = document.createElement("button");
@@ -1452,10 +1489,16 @@ class PipingWorkbenchApp {
 
   private renderPumps(): void {
     if (this.resultGrid !== "pumps" || !["solved", "preview"].includes(this.solveState)) return;
-    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => {
-      this.handleSelect({ kind: "edge", id }, true);
-      this.viewer.focusEdge(id);
-    });
+    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => this.framePump(id, "Connections"));
+  }
+
+  private framePump(id: number, view: "Pump" | "Connections" | "Full line"): void {
+    if (this.selection?.kind !== "edge" || this.selection.id !== id) this.handleSelect({ kind: "edge", id }, true);
+    this.setLayout("drawing");
+    this.viewer.resize();
+    if (view === "Full line") this.viewer.resetView();
+    else if (view === "Connections") this.viewer.focusConnections(id);
+    else this.viewer.focusEdge(id);
   }
 
   private showResults(grid: ResultGrid): void {
@@ -5042,7 +5085,7 @@ class PipingWorkbenchApp {
 
   private revealLineSelection(): void {
     const selection = this.selection;
-    if (this.inspectorCollapsed || this.dockTab !== "line" || !selection || selection.kind === "obstacle") return;
+    if (this.layout === "drawing" || this.dockTab !== "line" || !selection || selection.kind === "obstacle") return;
     this.switchLineGrid(selection.kind === "node" ? "points" : "runs");
     byId("tab-line").querySelector(`tr[data-select-${selection.kind}="${selection.id}"]`)
       ?.scrollIntoView({ block: "nearest", inline: "nearest" });

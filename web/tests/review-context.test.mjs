@@ -12,6 +12,9 @@ test('compact review exposes governing rows and preserves line order on demand',
   const rows = page.locator('#stress-table tbody tr');
   const ids = () => rows.evaluateAll(rs => rs.slice(0, 2).map(r => r.dataset.selectEdge));
   assert.deepEqual(await ids(), ['3', '5']);
+  const canvas = await page.locator('#viewport-stage').boundingBox();
+  assert.ok(canvas.width >= 1050 && canvas.height >= 380);
+  await page.click('button[data-layout="table"]');
   const count = await rows.evaluateAll(rs => {
     const bottom = Math.min(...['#inspector-body', '#stress-result-grid .card .table-wrap']
       .map(selector => document.querySelector(selector).getBoundingClientRect().bottom));
@@ -82,4 +85,31 @@ test('critical tags stay readable around the pumps and picking a hidden node rev
   await page.selectOption('#quick-select', 'node:' + id);
   await node.waitFor({ state: 'visible' });
   assert.match(await node.getAttribute('class'), /highlighted/);
+});
+
+test('pump focus gives the drawing room and keeps table and model selections linked', async t => {
+  const page = await open(t);
+  await page.setViewportSize({ width: 1366, height: 768 });
+  const drawing = page.locator('#viewport-stage');
+  assert.ok((await drawing.boundingBox()).height >= 510);
+  await page.click('[data-workspace="results"]');
+  await page.click('[data-result-grid="pumps"]');
+  await page.click('#pump-result-grid button');
+  const box = await drawing.boundingBox();
+  assert.ok(box.width >= 1050 && box.height >= 510);
+  assert.ok(await page.isHidden('#inspector-body'));
+  assert.ok(await page.isVisible('#review-context'));
+  for (const name of ['Full line', 'Pump', 'Connections']) {
+    await page.locator('.pump-views').getByRole('button', {name, exact:true}).click();
+    assert.equal(await page.inputValue('#quick-select'), 'edge:4');
+  }
+  await page.click('#tab-button-results');
+  assert.ok(await page.isVisible('#pump-result-grid'));
+  assert.equal(await page.inputValue('#pump-result-grid select'), '4');
+  await page.click('button[data-layout="table"]');
+  assert.ok((await drawing.boundingBox()).height >= 190);
+  await page.click('button[data-layout="split"]');
+  assert.ok((await drawing.boundingBox()).height >= 380);
+  await page.click('[data-workspace="model"]');
+  assert.ok(await page.isVisible('#project'));
 });

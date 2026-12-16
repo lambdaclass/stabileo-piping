@@ -74,7 +74,7 @@
           <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>Automation</span>
           </button>
-          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector" aria-expanded="true">
+          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector-body" aria-expanded="true">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-dock" /></svg><span>Dock</span>
           </button>
         </div>
@@ -499,85 +499,98 @@
             aria-valuenow="290"
             tabindex="0"
           ></div>
-          <nav class="inspector-tabs" role="tablist" aria-label="Piping data">
-            <button
-              type="button"
-              class="itab active"
-              id="tab-button-line"
-              role="tab"
-              aria-selected="true"
-              aria-controls="tab-line"
-              tabindex="0"
-              data-tab="line"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-grid" /></svg><span>Line</span
-              ><span class="tab-count" id="line-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-supports"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-supports"
-              tabindex="-1"
-              data-tab="supports"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-support" /></svg><span>Supports</span
-              ><span class="tab-count" id="support-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-cases"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-cases"
-              tabindex="-1"
-              data-tab="cases"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-layers" /></svg><span>Cases</span
-              ><span class="tab-count" id="case-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-results"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-results"
-              tabindex="-1"
-              data-tab="results"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-chart" /></svg><span>Results</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-issues"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-issues"
-              tabindex="-1"
-              data-tab="issues"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-alert" /></svg><span>Issues</span
-              ><span class="tab-count" id="issues-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-tool"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-tool"
-              tabindex="-1"
-              data-tab="tool"
-              hidden
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span id="tool-tab-label">Tool</span>
-            </button>
-          </nav>
+          <div class="dock-bar">
+            <nav class="inspector-tabs" role="tablist" aria-label="Piping data">
+              <button
+                type="button"
+                class="itab active"
+                id="tab-button-line"
+                role="tab"
+                aria-selected="true"
+                aria-controls="tab-line"
+                tabindex="0"
+                data-tab="line"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-grid" /></svg><span>Line</span
+                ><span class="tab-count" id="line-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-supports"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-supports"
+                tabindex="-1"
+                data-tab="supports"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-support" /></svg><span>Supports</span
+                ><span class="tab-count" id="support-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-cases"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-cases"
+                tabindex="-1"
+                data-tab="cases"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-layers" /></svg><span>Cases</span
+                ><span class="tab-count" id="case-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-results"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-results"
+                tabindex="-1"
+                data-tab="results"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-chart" /></svg><span>Results</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-issues"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-issues"
+                tabindex="-1"
+                data-tab="issues"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-alert" /></svg><span>Issues</span
+                ><span class="tab-count" id="issues-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-tool"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-tool"
+                tabindex="-1"
+                data-tab="tool"
+                hidden
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span id="tool-tab-label">Tool</span>
+              </button>
+            </nav>
+            <div id="result-switch" class="sub-pills" role="group" aria-label="Result tables">
+              <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
+              <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
+              <button type="button" class="sub-pill" data-result-grid="reports" aria-pressed="false">Reports</button>
+              <button type="button" class="sub-pill" data-result-grid="hydraulics" aria-pressed="false">Hydraulics</button>
+            </div>
+            <div class="dock-layout" role="group" aria-label="Workspace layout">
+              <button data-layout="drawing" title="Maximize drawing" aria-pressed="true">3D</button>
+              <button data-layout="split" title="Show drawing and data" aria-pressed="false">Split</button>
+              <button data-layout="table" title="Enlarge data table" aria-pressed="false">Table</button>
+            </div>
+          </div>
           <div class="inspector-body" id="inspector-body">
             <div class="tab-pane" id="tab-line" role="tabpanel" aria-labelledby="tab-button-line">
               <div class="line-layout">
@@ -762,12 +775,6 @@
                 <div class="dock-heading">
                   <h2 id="result-heading">ASME B31.3 results</h2>
                   <span id="stress-meta" class="meta-label"></span>
-                  <div class="sub-pills" role="group" aria-label="Result tables">
-                    <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
-                    <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
-                    <button type="button" class="sub-pill" data-result-grid="reports" aria-pressed="false">Reports</button>
-                    <button type="button" class="sub-pill" data-result-grid="hydraulics" aria-pressed="false">Hydraulics</button>
-                  </div>
                 </div>
                 <p id="results-unavailable" class="empty-hint">Solve the line to update results.</p>
                 <div id="result-data" hidden>

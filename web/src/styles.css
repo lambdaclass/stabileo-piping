@@ -1590,7 +1590,6 @@ kbd { display: inline-block; min-width: 16px; padding: 0 4px; border: 1px solid 
   min-height: 0;
   background: white;
 }
-.workspace.inspector-collapsed .inspector { display: none; }
 .inspector-resize {
   z-index: 6;
   position: relative;
