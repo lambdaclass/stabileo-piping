@@ -295,6 +295,7 @@
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div class="property-scroll">
             <div id="run-selection" hidden></div>
+            <section id="review-context" aria-live="polite" hidden></section>
             <div id="selection-readout"></div>
             <div id="project-overview"></div>
             <div class="selection-pane">
@@ -760,6 +761,7 @@
               <section class="result-lead" id="result-lead">
                 <div class="dock-heading">
                   <h2 id="result-heading">ASME B31.3 results</h2>
+                  <span id="stress-meta" class="meta-label"></span>
                   <div class="sub-pills" role="group" aria-label="Result tables">
                     <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
                     <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
@@ -776,6 +778,13 @@
                     </div>
                     <span id="scope-peak"></span>
                     <button type="button" id="governing-case" hidden></button>
+                    <div class="table-filter" role="group" aria-label="Filter element stresses">
+                      <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
+                      <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
+                      <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
+                      <button type="button" class="seg-btn" data-stress-filter="sif" hidden>Review SIFs</button>
+                      <button type="button" class="seg-btn active" data-stress-sort aria-pressed="true" title="Sort by governing ratio">Sort by ratio</button>
+                    </div>
                   </div>
                   <p class="result-verdict" id="stress-verdict" aria-live="polite"></p>
                   <section id="stress-result-grid">
@@ -792,17 +801,6 @@
                       </table>
                     </div>
                     <section class="card">
-                      <div class="card-head">
-                        <h2 id="stress-grid-name">Element stresses</h2>
-                        <div class="table-filter" role="group" aria-label="Filter element stresses">
-                          <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
-                          <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
-                          <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
-                          <button type="button" class="seg-btn" data-stress-filter="sif" hidden>Review SIFs</button>
-                          <button type="button" class="seg-btn" data-stress-sort aria-pressed="false" title="Sort by governing ratio">Sort by ratio</button>
-                        </div>
-                        <span class="meta-label" id="stress-meta"></span>
-                      </div>
                       <div class="table-wrap">
                         <table class="data-table compliance" id="stress-table">
                           <thead>

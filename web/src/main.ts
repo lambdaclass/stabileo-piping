@@ -3,7 +3,7 @@ import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStres
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
-import { renderPumpReview } from "./pump-review.ts";
+import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
@@ -379,6 +379,7 @@ class PipingWorkbenchApp {
   private mode: ViewColorMode = "model";
   private dockTab: DockTab = "line";
   private resultGrid: ResultGrid = "stress";
+  private returnRun?: number;
   private scope: "case" | "envelope" = "case";
   private readonly envelopeHead = byId<HTMLTableElement>("stress-table").tHead!.innerHTML;
   private readonly runs: RunSelection;
@@ -431,7 +432,7 @@ class PipingWorkbenchApp {
   private showSupportLegend = false;
   private rankedRuns: [number, number][] = [];
   private stressFilter: "all" | "near" | "fail" | "sif" = "all";
-  private stressSortByRatio = false;
+  private stressSortByRatio = true;
   private reviewIndex = 0;
 
   private readonly viewer: PipingViewer3D;
@@ -624,6 +625,7 @@ class PipingWorkbenchApp {
       e.stopPropagation();
       this.pickRun(Number(row.dataset.edge ?? row.dataset.selectEdge));
     }, true);
+    byId("pump-result-grid").addEventListener("change", () => this.selectReviewPump());
     byId("btn-pump-loads").onclick = () => this.showResults("pumps");
     byId("btn-case-stress").onclick = () => this.setStressScope("case");
     byId("btn-envelope").onclick = () => this.setStressScope("envelope");
@@ -938,7 +940,9 @@ class PipingWorkbenchApp {
     document.querySelectorAll<HTMLButtonElement>("[data-htab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const htab = btn.dataset.htab as HydraulicsSubTab | undefined;
-        if (htab) this.switchHydraulicsTab(htab);
+        if (htab === "nodes") this.setMode("head");
+        else if (htab === "edges") this.setMode("velocity");
+        else if (htab) this.switchHydraulicsTab(htab);
       });
     });
 
@@ -1340,6 +1344,8 @@ class PipingWorkbenchApp {
       byId(`tab-${id}`).hidden = !active;
     }
     if (tab === "line") this.revealLineSelection();
+    if (tab === "results" && this.resultGrid === "pumps") this.selectReviewPump();
+    this.renderReviewContext();
   }
 
   private switchLineGrid(grid: LineGrid): void {
@@ -1354,6 +1360,10 @@ class PipingWorkbenchApp {
   }
 
   private switchResultGrid(grid: ResultGrid): void {
+    if (grid !== this.resultGrid) {
+      this.returnRun = grid === "pumps" && this.dockTab === "results" && this.resultGrid === "stress"
+        && this.selection?.kind === "edge" ? this.selection.id : undefined;
+    }
     this.resultGrid = grid;
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-result-grid]")) {
       const active = button.dataset.resultGrid === grid;
@@ -1377,6 +1387,67 @@ class PipingWorkbenchApp {
     byId("result-heading").textContent = grid === "hydraulics" ? "Hydraulic results" : grid === "pumps" ? "API 610 · Pump loads" : grid === "reports" ? "Reports" : "ASME B31.3 results";
     this.setMode(grid === "hydraulics" ? "velocity" : grid === "pumps" ? "model" : "stress");
     if (grid === "reports") this.renderReports();
+    if (grid === "pumps" && this.dockTab === "results") this.selectReviewPump();
+    this.renderReviewContext();
+  }
+
+  private selectReviewPump(): void {
+    if (!["solved", "preview"].includes(this.solveState)) return;
+    const id = Number(byId("pump-result-grid").dataset.pump);
+    if (!this.bundle.evaluation.stress.pumpChecks?.some(p => p.edgeId === id)) return;
+    if (this.selection?.kind !== "edge" || this.selection.id !== id) this.handleSelect({kind: "edge", id});
+    this.renderReviewContext();
+  }
+
+  private renderReviewContext(): void {
+    const panel = byId("review-context");
+    panel.hidden = true;
+    panel.replaceChildren();
+    if (this.dockTab !== "results" || !["solved", "preview"].includes(this.solveState)) return;
+    const { evaluation, network } = this.bundle;
+    const selected = this.selection;
+    const row = (k: string, v: string) => `<div><dt>${escapeHtml(k)}</dt><dd>${escapeHtml(v)}</dd></div>`;
+    let title: string, body: string;
+    if (this.resultGrid === "pumps") {
+      const key = byId("pump-result-grid").dataset.pump;
+      const pump = evaluation.stress.pumpChecks?.find(p => String(p.edgeId ?? p.label) === key);
+      title = "API 610 · Pump review";
+      body = pump ? row("Equipment", pump.label) + row("Condition", pump.conditionId ?? "—")
+        + row("Governing", pumpCriterion(pump)) + row("Ratio / limit", (pump.ratio?.toFixed(3) ?? "—") + " / 1.000")
+        + row("Check", pump.passed == null ? "Not evaluated" : pump.passed ? "Pass" : "Fail")
+        + (pump.requiresPurchaserApproval ? row("Approval", "Purchaser required") : "")
+        : row("Checks", "None available");
+    } else if (this.resultGrid === "hydraulics") {
+      const hyd = evaluation.hydraulics;
+      title = "Hydraulics · " + network.fluid.name;
+      const e = selected?.kind === "edge" && hyd.edges.find(e => e.edgeId === selected.id);
+      const n = selected?.kind === "node" && hyd.nodes.find(n => n.nodeId === selected.id);
+      if (e) {
+        body = row("Element", "E" + e.edgeId) + row("Flow", (e.flowM3S * 3600).toFixed(1) + " m³/h")
+          + row("Velocity", e.velocityMS.toFixed(2) + " m/s") + row("Head loss", e.headLossM.toFixed(2) + " m");
+      } else if (n) {
+        body = row("Node", "N" + n.nodeId) + row("Head", n.totalHeadM.toFixed(2) + " m")
+          + row("Pressure", (n.pressurePa / 1e5).toFixed(2) + " bar g")
+          + row("Elevation (m)", (n.elevationM ?? network.nodes.find(v => v.id === n.nodeId)?.position[2])?.toFixed(2) ?? "—");
+      } else {
+        body = row("Max velocity", evaluation.maxVelocityMS.toFixed(2) + " m/s")
+          + row("Inspect", "Select a pipe or node");
+      }
+    } else return;
+    panel.innerHTML = `<h3>${escapeHtml(title)}</h3><dl>${body}</dl>`;
+    const run = this.returnRun;
+    if (run != null && network.edges.some(e => e.id === run)) {
+      const back = document.createElement("button");
+      back.type = "button";
+      back.textContent = `← Back to E${run} · Stress`;
+      back.onclick = () => {
+        this.showResults("stress");
+        this.handleSelect({ kind: "edge", id: run }, true);
+        this.viewer.focusEdge(run);
+      };
+      panel.append(back);
+    }
+    panel.hidden = false;
   }
 
   private renderPumps(): void {
@@ -1430,8 +1501,9 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("hydraulics-pumps-wrap").hidden = tab !== "pumps";
   }
 
-  private setMode(mode: ViewColorMode): void {
+  private setMode(mode: ViewColorMode, syncTable = true): void {
     this.mode = mode;
+    if (syncTable && (mode === "velocity" || mode === "head")) this.switchHydraulicsTab(mode === "velocity" ? "edges" : "nodes");
     const hasResults = this.solveState === "solved" || this.solveState === "preview";
     // Model and input-property colours need no results.
     const needsResults = (m: string | undefined) => m !== "model" && m !== "property";
@@ -2489,6 +2561,7 @@ class PipingWorkbenchApp {
     if (!preserveCamera) {
       this.selectedCaseKey = undefined;
       this.scope = "case";
+      this.returnRun = undefined;
       delete byId("pump-result-grid").dataset.pump;
     }
 
@@ -2517,6 +2590,7 @@ class PipingWorkbenchApp {
     this.renderInputGrids();
     this.renderPumps();
     this.renderHydraulicsTables();
+    this.renderReviewContext();
     this.renderQuickSelectAndAddForm();
     this.renderSelectedEditor(preserveCamera);
     this.renderReport();
@@ -2680,7 +2754,8 @@ class PipingWorkbenchApp {
     }
     this.renderIssues(issues);
     if (!hasResults) this.refreshProject();
-    this.setMode(this.mode);
+    this.setMode(this.mode, false);
+    this.renderReviewContext();
   }
 
   private runModelCheck(): void {
@@ -3778,8 +3853,7 @@ class PipingWorkbenchApp {
     }
     const filter = this.stressFilter;
     const head = byId<HTMLTableElement>("stress-table").tHead!;
-    const scope = this.stressBasis();
-    byId("stress-grid-name").textContent = scope;
+
     if (this.scope === "case") {
       const lc = this.selectedCase();
       const all = lc?.stresses ?? [];
@@ -4941,6 +5015,13 @@ class PipingWorkbenchApp {
   private handleSelect(target: SelectionTarget, reveal = false, keepGroup = false): void {
     if (!keepGroup) this.setGroupPicking(false);
     this.selection = target;
+    if (this.dockTab === "results" && this.resultGrid === "pumps" && target?.kind === "edge"
+        && byId("pump-result-grid").dataset.pump !== String(target.id)
+        && this.bundle.evaluation.stress.pumpChecks?.some(p => p.edgeId === target.id)) {
+      byId("pump-result-grid").dataset.pump = String(target.id);
+      this.renderPumps();
+    }
+    this.renderReviewContext();
     // Picking a point while drawing makes it the start of the next leg.
     if (target?.kind === "node") this.setAppendFrom(target.id);
     if (target && window.innerWidth >= 1140) this.setPanel("properties", true);

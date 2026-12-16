@@ -254,3 +254,30 @@
 #app:is([data-stage=results],[data-stage=deliverables],[data-stage=analysis]) .workspace:not(.custom-height) .inspector { height:min(34vh,340px); }
 @media(max-width:1000px){ #workspace-hint { display:none; } .workspaces button { padding-inline:11px; } }
 @media(max-width:720px){ .workspaces button { padding:5px 8px; font-size:11px; } .viewport-heading { flex-wrap: wrap; } #stress-context { gap:4px; } }
+
+/* Result review keeps the active discipline above the property editor. */
+#review-context { border-bottom: 1px solid #c9d9df; }
+#review-context h3 { margin:0; padding:7px 10px; background:#deeff1; color:#075c69; font:600 12px var(--font-sans); }
+#review-context dl { margin:0; }
+#review-context dl > div { display:grid; grid-template-columns: 38% 1fr; gap:5px; padding:6px 10px; border-top:1px solid #e3eaf0; font-size:12px; }
+#review-context dt { color:#526d80; }
+#review-context dd { margin:0; font-weight:600; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+#review-context:not([hidden]) ~ #project-overview { display:none; }
+#app:has(#review-context:not([hidden])) #case-hud:not(:has([aria-pressed=true])) { display:none; }
+#result-lead:not(:has(#result-data:not([hidden]) #stress-context:not([hidden]))) #stress-meta { display:none; }
+#stress-meta { margin-right:auto; }
+#stress-context .sub-pills { margin:0; }
+#stress-context .table-filter { margin-left:auto; flex-wrap:wrap; }
+#stress-context { padding-block:2px; }
+#stress-table :is(td,th) { padding-block:3px; }
+#app[data-stage=results] .workspace:not(.custom-height) .inspector { height:min(38vh,380px); }
+@media(max-width:1350px) {
+  .ribbon .ribbon-group { padding-inline:4px; }
+  .ribbon .ribbon-btn { padding-inline:4px; min-width:46px; }
+}
+@media(max-width:1000px) {
+  #result-lead > .dock-heading { flex-wrap:wrap; }
+  #stress-meta { order:1; }
+}
+#review-context button { width:100%; text-align:left; padding:7px 10px; cursor:pointer; border:0; border-top:1px solid #c9d9df; background:#f3f9fb; color:#075c69; font:600 12px var(--font-sans); }
+#review-context button:hover { background:#deeff1; }

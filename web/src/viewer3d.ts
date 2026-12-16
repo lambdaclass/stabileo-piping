@@ -163,6 +163,7 @@ const COLOR_DEFORMED = 0xc2255c;
 const DEFORM_PERIOD_MS = 2400;
 const GHOST_OPACITY = 0.22;
 const COLOR_NO_RESULT = 0xaab0b6;
+const KEEP_OUT_OPACITY = 0.085;
 const COLOR_OBSTACLE_FILL = 0x94a3b8;
 const COLOR_OBSTACLE_EDGE = 0x64748b;
 const COLOR_COLLISION = 0xdc2626;
@@ -1596,8 +1597,10 @@ export class PipingViewer3D {
       if (pc.kind === "fixed") c.setHex(cad ? CAD_FINISH.get(pc.hex) ?? pc.hex : pc.hex);
       else c.setHex(mapped(pc.edgeId) ?? (cad ? CAD_FINISH.get(pc.modelHex) ?? pc.modelHex : pc.modelHex));
       if (key && (key === selKey || this.groupedRuns.has(key))) {
-        // Retain the contour colour in result modes, especially for overstressed runs.
-        c.lerp(this.selColor, this.colorMode === "model" && cad ? 0.9 : 0.35);
+        // Keep motor, fasteners and frame distinguishable from the selected casing.
+        const tint = pc.kind === "fixed" && key.startsWith("edge:") ? 0.06
+          : this.colorMode === "model" && cad ? 0.9 : 0.35;
+        c.lerp(this.selColor, tint);
       }
       if (this.isolated && !(key && (this.isolated.has(key) || this.groupedRuns.has(key)))) c.lerp(this.ghostColor, cad ? 0.96 : 0.82);
       return c;
@@ -1627,9 +1630,8 @@ export class PipingViewer3D {
   private applySelectionHighlight(): void {
     if (this.highlightedObstacle) {
       const prev = this.highlightedObstacle;
-      prev.fillMat.opacity = prev.colliding ? 0.28 : 0.2;
+      prev.fillMat.opacity = prev.colliding ? 0.28 : KEEP_OUT_OPACITY;
       prev.edgeMat.color.setHex(prev.colliding ? COLOR_COLLISION : COLOR_OBSTACLE_EDGE);
-      prev.edgeMat.opacity = prev.colliding ? 0.95 : 0.75;
       this.highlightedObstacle = null;
     }
     if (this.selection?.kind === "obstacle") {
@@ -1637,7 +1639,6 @@ export class PipingViewer3D {
       if (obsVis) {
         obsVis.fillMat.opacity = 0.34;
         obsVis.edgeMat.color.setHex(COLOR_SELECTION);
-        obsVis.edgeMat.opacity = 1.0;
         this.highlightedObstacle = obsVis;
       }
     }
@@ -2443,7 +2444,7 @@ export class PipingViewer3D {
     const fillMat = new THREE.MeshStandardMaterial({
       color: colliding ? COLOR_COLLISION : COLOR_OBSTACLE_FILL,
       transparent: true,
-      opacity: colliding ? 0.28 : 0.2,
+      opacity: colliding ? 0.28 : KEEP_OUT_OPACITY,
       roughness: 0.7,
       metalness: 0.05,
       depthWrite: false,
@@ -2454,12 +2455,13 @@ export class PipingViewer3D {
     const box = new THREE.Box3(vec3ToThree(obs.min), vec3ToThree(obs.max));
     this.pickPrims.push({ kind: "obb", inv: new THREE.Matrix4(), box, target: { kind: "obstacle", id: obs.id } });
 
-    const edgeMat = new THREE.LineBasicMaterial({
-      color: colliding ? COLOR_COLLISION : COLOR_OBSTACLE_EDGE,
-      transparent: true,
-      opacity: colliding ? 0.95 : 0.75,
-    });
+    // Reserved space has no physical members. Keep collision outlines solid.
+    const step = Math.min(dx, dy, dz) / 12;
+    const edgeMat = colliding
+      ? new THREE.LineBasicMaterial({ color: COLOR_COLLISION })
+      : new THREE.LineDashedMaterial({ color: COLOR_OBSTACLE_EDGE, dashSize: step, gapSize: step * 0.55 });
     const wire = new THREE.LineSegments(new THREE.EdgesGeometry(boxGeo), edgeMat);
+    if (!colliding) wire.computeLineDistances();
     wire.position.set(cx, cy, cz);
     this.obstacleGroup.add(wire);
     this.obstacleVisuals.set(obs.id, { id: obs.id, colliding, fillMat, edgeMat });
@@ -2578,7 +2580,7 @@ export class PipingViewer3D {
     for (const obs of this.bundle.network.obstacles) {
       const top = vec3ToThree(obs.min).lerp(vec3ToThree(obs.max), 0.5);
       top.z = obs.max[2];
-      this.addLabel(obs.name || obs.id, { kind: "obstacle", id: obs.id }, top, "obstacle", 1, true);
+      this.addLabel(`Keep-out · ${obs.name || obs.id}`, { kind: "obstacle", id: obs.id }, top, "obstacle", 1, true);
     }
     this.appendStressTags();
     this.labelsDirty = true;
@@ -2721,6 +2723,9 @@ export class PipingViewer3D {
       }
     }
 
+    // Suppress secondary node numbers around dense fittings. Screen-space
+    // spacing makes the numbers reappear as the user zooms in.
+    const nodeAnchors: { x: number; y: number }[] = [];
     for (const entry of ordered) {
       const highlighted = interactionRank(entry) > 0;
       const visible = this.categoryVisible(entry.category) && !(entry.category === "node" && taggedNodes.has(entry.key))
@@ -2757,7 +2762,10 @@ export class PipingViewer3D {
             left < rect.x + rect.width + margin && left + width + margin > rect.x &&
             top < rect.y + rect.height + margin && top + height + margin > rect.y;
           const clear = candidates.filter(([x,y]) => !occupied.some(rect => overlaps(x,y,rect)));
-          for (const [left, top] of [...clear, ...candidates]) {
+          const secondary = entry.category === "node" && entry.priority < 3 && !highlighted;
+          const crowded = secondary && nodeAnchors.some(p => Math.hypot(p.x - sx, p.y - sy) < 32);
+          const options = crowded ? [] : secondary ? clear : [...clear, ...candidates];
+          for (const [left, top] of options) {
             if (left < margin || left + width > this.viewWidth - margin ||
                 top < margin || top + height > this.viewHeight - margin) continue;
             const intersects = placed.some(rect => overlaps(left,top,rect));
@@ -2770,6 +2778,7 @@ export class PipingViewer3D {
               entry.leader.style.transform = `translate(${sx}px,${sy}px) rotate(${Math.atan2(dy,dx)}rad)`;
               entry.leader.hidden = false;
             }
+            if (entry.category === "node") nodeAnchors.push({ x: sx, y: sy });
             placed.push(placement);
             break;
           }

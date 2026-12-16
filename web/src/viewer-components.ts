@@ -385,7 +385,20 @@ export function buildPump(
   sink.add("paint", box(Rc * 1.1, Wc * 0.8, pedH, 0, 0, zBase + pedH / 2), frame, casing, key);
   const footH = -Rm * 0.8 - zBase;
   sink.add("paint", box(Rm * 1.5, (yM1 - yG1) * 0.7, footH, 0, (yG1 + yM1) / 2, zBase + footH / 2), frame, fixed(HEX.motor), key);
-  sink.add("paint", box(Math.max(Rc * 2.3, need * 0.6), yBase1 - yBase0, Rc * 0.18, 0, (yBase0 + yBase1) / 2, zBase - Rc * 0.09), frame, fixed(HEX.baseplate), key);
+  const baseWidth = Math.max(Rc * 2.3, need * 0.6);
+  const baseLength = yBase1 - yBase0;
+  const baseMid = (yBase0 + yBase1) / 2;
+  // Fabricated skid with longitudinal runners and corner hold-downs.
+  sink.add("paint", box(baseWidth, baseLength, Rc * 0.08, 0, baseMid, zBase - Rc * 0.04), frame, fixed(HEX.baseplate), key);
+  for (const side of [-1, 1]) {
+    const x = side * (baseWidth / 2 - Rc * 0.18);
+    sink.add("metal", box(Rc * 0.26, baseLength, Rc * 0.16, x, baseMid, zBase - Rc * 0.16), frame, fixed(HEX.supportPlate), key);
+    for (const y of [yBase0 + Rc * 0.2, yBase1 - Rc * 0.2]) {
+      const nut = cylZ(Rc * 0.095, Rc * 0.095, zBase, zBase + Rc * 0.09, 6);
+      nut.translate(x, y, 0);
+      sink.add("metal", nut, frame, fixed(HEX.bolt), key);
+    }
+  }
   return { span: need, height: Rc + Rm * 0.6 };
 }
 
