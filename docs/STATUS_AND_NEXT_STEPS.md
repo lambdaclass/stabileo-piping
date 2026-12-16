@@ -42,18 +42,18 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- The core branch passed 640 Rust tests with 7 ignored and 109 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances. A local regeneration with the updated tee connectors retained 1,503 of 1,515 quantities within tolerance across 26 suites.
+- The core branch passed 646 Rust tests with 7 ignored and 110 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances. The previous local regeneration with the updated tee connectors retained 1,503 of 1,515 quantities within tolerance across 26 suites.
 - [Known issues](KNOWN_ISSUES.md) includes unresolved assumptions and applicability limits. The [CAESAR II rerun](CAESAR_COMPARISON.md) covers Tutorial A and six local XML pairs. Three public benchmark tests remain outside tolerance, covering CAESAR II Tutorial A expansion stress at node 10, its tee SIF comparison, and NRC NRG4 bending stress at node 6 against EPIPE. Reproduce with the same editions, geometry and restraint states before changing formulas or tolerances.
 - **Local core only.** [Structural time history](surge-time-history.md) now retains numerical peaks and blocks edge passes on sustained contact fallback, span refinement limits, detected modal sensitivity or coarse sampling. Missing verification metadata requires recalculation. A clean diagnostic cannot prove convergence.
 - Check the B31.3 expansion range when operating pressures differ. Compare the current difference of two operating-minus-sustained responses against a documented independent reference including support-state changes.
-- **CAESAR II models C, E and F.** The [comparison and reproduction notes](CAESAR_COMPARISON.md#model-c-and-tee-sensitivity) separate solver conditioning from tee assumptions. In E and F use **Issues → Run stress only**. Review the initial-stiffness reactions at each stop before interpreting the peaks. Post-yield motion remains open.
+- **CAESAR II models C, E and F.** The [comparison and reproduction notes](CAESAR_COMPARISON.md#model-c-and-tee-sensitivity) separate solver conditioning from tee assumptions. In E and F use **Issues → Run stress only**. Select the [static K1 → K2 review](CAESAR_COMPARISON.md#static-bilinear-review) to inspect post-yield travel, friction and imposed movement assumptions. Large rotations and unloading history remain open.
 - **Rack and piping review.** Scan the undeformed geometry. Check omitted edges, insulation, joint exclusions, profile shape and catalog coverage before interpreting a row. A faceted CHS cavity may conservatively report overlap at very small positive gaps. The nominal pipe envelope through a tee does not include every reinforcement or fitting protrusion.
 
 ## Recommended sequence
 
 | Priority | Next change | Evidence required to close it |
 |---|---|---|
-| P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Confirm the branch types at nodes 35 and 40 in C. Check E and F against independent post-yield swivel curves and imposed movements. |
+| P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Confirm the branch types at nodes 35 and 40 in C. Validate the E and F static swivel curves against an independent large-rotation solution and check the imposed movements case by case. |
 | P0 | Review the local core separately | Retain the API, browser and CSV checks. Compare increasing mode counts and smaller time steps against an independent transient solution. |
 | P0 | Audit engineering verdicts | Resolve pressure-range assumptions and the three benchmark differences, review unsupported vertical pump cases and document every accepted exception. |
 | P1 | Validate equipment and rack interaction | Compare independent shell and multi-support models. Record directions, units, loads, displacements, force balance and stiffness coupling before automating feedback. |

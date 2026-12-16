@@ -22,7 +22,7 @@ The last three rows are diagnostic calculations from the node 5 anchor reactions
 
 ## Six XML models
 
-The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. A successful harness exit means each model contributed data. It imposes no acceptance limit. The table gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.
+The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. A successful harness exit means each model contributed data. It imposes no acceptance limit. The table uses the initial stiffness K1 throughout and gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.
 
 | Model | Imported edges | Operating translation | Stress difference | Interpretation |
 |---|---:|---|---|---|
@@ -80,9 +80,36 @@ The following browser runs used the imported input alone. The separate XML compa
 
 For a validated CII import with a failed coupled solve and a missing hydraulic reference, open **Issues → Run stress only**. A cancellable worker runs `solveStress` using the temperatures and pressures supplied by the model. Select a peak or restraint row to locate its node or run. The envelope includes ranges between conditions. The individual condition peaks may therefore be lower. The review leaves hydraulic outputs and coupled exports disabled. Editing the model, solving again or reopening the project discards the review.
 
-Reimport the original XML or CII to populate `stressData.bilinearStops` in projects saved before this update. A historical warning string alone cannot restore the source fields. Each new entry retains the global DOF, Fy and second stiffness. Translation uses kN and kN/m. Rotation uses kN·m and kN·m/rad. The solver still uses the initial restraint throughout. `bilinearScreens` retains the absolute installed sustained and operating nodal reactions before the reporting modulus and cold-spring adjustments. Each condition and optional frictionless repeat has its own rows. A missing threshold or reaction yields a null comparison. The reaction is a nodal resultant and can include other restraints at the node. The screen does not model redistribution, unloading or large rotations.
+Reimport the original XML or CII to populate `stressData.bilinearStops` in projects saved before this update. A historical warning string alone cannot restore the source fields. Each new entry retains the global DOF, Fy and second stiffness. Translation uses kN and kN/m. Rotation uses kN·m and kN·m/rad. K1 is the default for existing commands and for the initial review. `bilinearScreens` retains the absolute installed sustained and operating nodal reactions before the reporting modulus and cold-spring adjustments. Each condition and optional frictionless repeat has its own rows. A missing threshold or reaction yields a null comparison. The reaction is a nodal resultant and can include other restraints at the node. The K1 screen does not model redistribution, unloading or large rotations.
 
-With the original XML inputs and default import choices, E reached or exceeded the input threshold in 8 of 30 stop/condition checks and F in 6 of 15. All rows had both reactions and a positive threshold. These counts refer to individual axes and conditions, not distinct physical joints. The first operating condition of E produced a rotation vector of approximately 91 degrees in the small-displacement model. Treat the resulting loads as diagnostic only. A small cantilever test checks that a 2 kN·m end torque reaches a 1.5 kN·m threshold even when the scaled reported reaction falls below it. The stress verdict, engineering audit and coupled feasibility check block sign-off while these initial-slope approximations remain. Verification requires independent force–rotation curves, unloading cases and a large-rotation reference solution with the same imposed movements.
+With the original XML inputs, default import choices and K1, E reached or exceeded the input threshold in 8 of 30 stop/condition checks and F in 6 of 15. All rows had both reactions and a positive threshold. These counts refer to individual axes and conditions, not distinct physical joints. The first operating condition of E produced a rotation vector of approximately 91 degrees in the small-displacement model. Treat the resulting loads as diagnostic only. A small cantilever test checks that a 2 kN·m end torque reaches a 1.5 kN·m threshold even when the scaled reported reaction falls below it. The stress verdict, engineering audit and coupled feasibility check block sign-off while these initial-slope approximations remain. Verification requires independent force–rotation curves, unloading cases and a large-rotation reference solution with the same imposed movements.
+
+### Static bilinear review
+
+In **Issues**, choose **K1 → K2 · Static review**, then **Run stress only**. **Review stops** shows the signed translation or rotation from sustained to operating load and the unscaled reaction magnitudes. **Check geometry** locates the straight member for which the displaced chord length and its projection on the original axis differ most relative to its original length. This measures a geometric term omitted by linear kinematics. It cannot correct the displacement or bound the stress error. Bends are excluded from that particular check.
+
+The command API accepts `"bilinearBackbone": true` at the top level of `solveStress`. Each row in `bilinearScreens` then includes `backbone.sustained`, `backbone.operating` (signed m or rad) and `backbone.secondStiffness`. Both options prevent a design pass. A converged solve describes only the selected model.
+
+The static option supports individual global axes at grounded, two-way flexible restraints. Each sustained and operating solve starts from zero. For finite initial stiffness, the displacement at yield is Fy/K1. For an initially held axis it is zero. Beyond yield, the restoring load has magnitude Fy + K2 × (absolute travel − travel at yield). Each trial solves contact and friction with the current slopes and intercepts. The result includes the intercept in the support reaction. A relative band of 1e−8 around Fy handles roundoff at the transition. An unstable release, unresolvable cycle, invalid stiffness, missing Fy or failed contact iteration stops the review. The solver does not substitute a K1 answer after a failure.
+
+**Hold movements at zero** keeps prescribed axes restrained, clears their imposed travel and leaves free axes free. **Frictionless** sets the support friction multiplier to zero in every operating condition. Both are temporary alternatives. Changing a setting discards the last review and cancels running work. The stored network and its import notes are unchanged.
+
+The input-only and output-matched runs have different load definitions. E includes the 2.2 m lift in L2. F contains a 2.2 m movement in the input, but the reference L2 is W+T1+P1 without D1. Use **Hold movements at zero** for the latter sensitivity study. The paired harness also reconstructs other terms and assumptions. The workbench cannot infer the reference case from the input alone.
+
+| Paired output comparison | K1 maximum error | K1 → K2 maximum error | Matched points or runs |
+|---|---:|---:|---:|
+| E · L2 translation | 2,228.414 mm | 87.874 mm | 340 |
+| E · L2 rotation | 71.754° | 35.411° | 340 |
+| E · L10 expansion stress | 6,533.988 MPa | 145.477 MPa | 188 |
+| F · L2 translation | 10.804 mm | 10.804 mm | 318 |
+| F · L2 rotation | 0.144° | 0.090° | 318 |
+| F · L9 expansion stress | 33.487 MPa | 27.487 MPa | 192 |
+
+In the input-only browser review with K1 → K2, the largest OPE1 chord difference reached 60.5882% for E with the imposed lift. For F with movements held at zero it reached 0.0546%. The E result exposes a large geometric contribution omitted by the linear frame model. A small chord difference alone cannot establish the validity of the whole model.
+
+The largest residual for E L10 is on 2169–2170. Inspect the large rotations around 2190 and the assumed restraint axes at 2140. For F, inspect the thermal movement at 1340 and the stress range on 250–260. The two-slope study redistributes load but leaves the frame geometry linear and has no unloading or friction history between independent load cases. Neither model is validated for sign-off.
+
+Vector error is the norm of the difference of the two vectors. Their individual magnitudes are printed separately. Earlier harness output added the error magnitude to the reference when printing the predicted magnitude. The error statistic itself was unchanged. Restraints without a corresponding reaction record, including some internal CNODE links, are listed separately and excluded from reaction statistics. A missing reaction cannot be treated as a measured zero.
 
 **Display** can hide collision rings for inspection. The issues stay in the model. The optional minimum stroke of 2.4 pixels in solid orthographic views switches off during measurement, sectioning and fading. It affects neither pipe diameters nor model coordinates. Split CII reducers with compatible straight adjacent axes use a tapered display shell. Each half retains its analysis edge and uses the larger end radius for conservative path screening. The drawing supplies no manufacturer geometry or cone-angle verification.
 
@@ -100,6 +127,8 @@ For the local XML study, point CAESAR_XML_DIR at the root containing the matchin
 ```sh
 export CAESAR_XML_DIR=/path/to/paired-exports
 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+CAESAR_XML_BILINEAR=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+cargo test --release --locked -p piping-stress --lib backbone_
 CAESAR_XML_MATCH=BM3 CAESAR_XML_BRANCHES='{"35":"weldingTee","40":"weldingTee"}' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_INFER_REDUCERS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_MATCH='<model D file name>' CAESAR_XML_REDUCER_ELEMENTS='[[20280,20290]]' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
