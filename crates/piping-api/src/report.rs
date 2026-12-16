@@ -1,7 +1,10 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use piping_ir::{EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind};
+use piping_ir::{
+    EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, SupportKind, ValveCharacteristic,
+    ValveFlowCoeff, ValveType,
+};
 use piping_optimize::CoupledEvaluation;
 use piping_stress::api610::{Api610Basis, Api610Face};
 use piping_stress::nozzles::{LocalStressCategory, VesselNozzleReport};
@@ -455,6 +458,8 @@ fn write_hydraulic_section(
         }
     }
 
+    write_valve_table(out, net, &edge_hyd_map, edge_names);
+
     if !hyd.warnings.is_empty() {
         let _ = writeln!(out, "**Hydraulic Warnings:**");
         for w in &hyd.warnings {
@@ -462,6 +467,122 @@ fn write_hydraulic_section(
         }
         let _ = writeln!(out);
     }
+}
+
+/// One row per valve edge: its type and rating, the status the solver settled on, the
+/// pressure drop across it and, for control valves, the setpoint and how well it is held.
+fn write_valve_table(
+    out: &mut String,
+    net: &PipingNetwork,
+    edge_hyd: &BTreeMap<EdgeId, &piping_hydraulics::EdgeHydraulicResult>,
+    edge_names: &BTreeMap<EdgeId, String>,
+) {
+    let valves: Vec<_> = net
+        .edges
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EdgeKind::Valve {
+                open, control, ..
+            } => Some((e, *open, control.as_ref())),
+            _ => None,
+        })
+        .collect();
+    if valves.is_empty() {
+        return;
+    }
+    let _ = writeln!(out, "### Valves");
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "| Edge | Name | Type | Rating | Status | Flow (m³/h) | Δp (kPa) | Setpoint | Controlled | Residual | Equivalent Cv | Choked |"
+    );
+    let _ = writeln!(out, "|---:|---|---|---|---|---:|---:|---:|---:|---:|---:|---|");
+    let dash = || "—".to_string();
+    for (edge, open, control) in valves {
+        let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
+        let Some(er) = edge_hyd.get(&edge.id) else { continue };
+        let kind = match control.map(|c| c.valve_type) {
+            None => "Isolation (K only)",
+            Some(ValveType::Throttle) => "Throttle",
+            Some(ValveType::Prv) => "PRV",
+            Some(ValveType::Psv) => "PSV",
+            Some(ValveType::Fcv) => "FCV",
+            Some(ValveType::Check) => "Check",
+        };
+        let rating = match control {
+            Some(c) => {
+                let coeff = match c.flow_coeff {
+                    Some(ValveFlowCoeff::Cv(v)) => format!("Cv {v}"),
+                    Some(ValveFlowCoeff::Kv(v)) => format!("Kv {v}"),
+                    None => "K only".to_string(),
+                };
+                if c.valve_type == ValveType::Throttle && c.flow_coeff.is_some() {
+                    let characteristic = match c.characteristic {
+                        ValveCharacteristic::Linear => "linear".to_string(),
+                        ValveCharacteristic::EqualPercentage => format!("equal % (R = {})", c.rangeability),
+                        ValveCharacteristic::QuickOpening => "quick opening".to_string(),
+                    };
+                    format!("{coeff}, {:.0}% open, {characteristic}", 100.0 * c.opening)
+                } else {
+                    coeff
+                }
+            }
+            None => "K only".to_string(),
+        };
+        let v = er.valve.as_ref();
+        let status = match v {
+            Some(v) => format!("{:?}", v.status).to_uppercase(),
+            None if open => "OPEN".into(),
+            None => "CLOSED".into(),
+        };
+        let kpa = |p: f64| format!("{:.1}", p / 1000.0);
+        let (setpoint, controlled, residual) = match v {
+            Some(v) if v.setpoint_pa.is_some() => (
+                v.setpoint_pa.map_or_else(dash, |p| format!("{} kPa", kpa(p))),
+                v.controlled_pressure_pa.map_or_else(dash, |p| format!("{} kPa", kpa(p))),
+                v.control_residual_pa.map_or_else(dash, |p| format!("{} kPa", kpa(p))),
+            ),
+            Some(v) if v.setpoint_m3_s.is_some() => (
+                v.setpoint_m3_s.map_or_else(dash, |q| format!("{:.2} m³/h", q * 3600.0)),
+                format!("{:.2} m³/h", er.flow_m3_s * 3600.0),
+                v.control_residual_m3_s.map_or_else(dash, |q| format!("{:.3} m³/h", q * 3600.0)),
+            ),
+            _ => (dash(), dash(), dash()),
+        };
+        // A valve without control has no valve result: its drop is the edge's head loss.
+        let dp = kpa(v.map_or(er.head_loss_m * net.fluid.density_kg_m3 * piping_ir::units::GRAVITY, |v| v.dp_pa));
+        let cv = v.and_then(|v| v.equivalent_cv).map_or_else(dash, |c| format!("{c:.1}"));
+        let choked = match v.and_then(|v| v.choked) {
+            Some(true) => format!(
+                "YES (limit {} kPa)",
+                v.and_then(|v| v.choked_dp_limit_pa).map_or_else(dash, kpa)
+            ),
+            Some(false) => "no".into(),
+            None => "not checked (no F_L)".into(),
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {:.2} | {} | {} | {} | {} | {} | {} |",
+            edge.id,
+            name,
+            kind,
+            rating,
+            status,
+            er.flow_m3_s * 3600.0,
+            dp,
+            setpoint,
+            controlled,
+            residual,
+            cv,
+            choked
+        );
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "Δp is ρ·g·(H_from − H_to) across the valve. Residual: controlled value minus setpoint (about zero when ACTIVE). Cv/Kv use the incompressible, non-choked liquid relation; choked flow is only flagged when F_L is given."
+    );
+    let _ = writeln!(out);
 }
 
 fn write_thermal_section(
@@ -1436,4 +1557,38 @@ mod tests {
             .and_then(|e| e.name.clone())
             .unwrap_or_else(|| format!("E{id}"))
     }
+
+    /// The valve table lists each valve with its rating and the status and drop the solver
+    /// settled on; the drop of a throttle valve is its Kv relation plus the minor loss.
+    #[test]
+    fn valve_table_reports_rating_status_and_drop() {
+        let (mut net, _) = feasible_eval();
+        let plain = render_markdown_report(&net, &evaluate_coupled(&net, &CoupledConstraints::default()).unwrap());
+        let valves = |md: &str| md[md.find("### Valves").expect("valve section")..].to_string();
+        let row = line_starting(&valves(&plain), "| 11 | CONTROL_VALVE |").to_string();
+        assert!(row.contains("Isolation (K only)") && row.contains("OPEN"), "{row}");
+
+        let edge = net.edges.iter_mut().find(|e| e.id == 11).unwrap();
+        let EdgeKind::Valve { control, .. } = &mut edge.kind else { unreachable!() };
+        *control = Some(piping_ir::ValveControl {
+            valve_type: ValveType::Throttle,
+            flow_coeff: Some(ValveFlowCoeff::Kv(250.0)),
+            opening: 0.7,
+            characteristic: ValveCharacteristic::EqualPercentage,
+            ..Default::default()
+        });
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        let md = render_markdown_report(&net, &eval);
+        let row = line_starting(&valves(&md), "| 11 | CONTROL_VALVE |").to_string();
+        assert!(row.contains("| Throttle | Kv 250, 70% open, equal % (R = 50) | OPEN |"), "{row}");
+        assert!(row.contains("not checked (no F_L)"), "{row}");
+        let er = eval.hydraulics.edges.iter().find(|e| e.edge_id == 11).unwrap();
+        let v = er.valve.as_ref().unwrap();
+        assert!(row.contains(&format!("| {:.1} |", v.dp_pa / 1000.0)), "{row}");
+        // Kv at 70% equal-percentage opening: Kv·R^(x−1); Δp_Kv (bar) = SG·(Q[m³/h]/Kv_eff)².
+        let kv_eff = 250.0 * 50f64.powf(0.7 - 1.0);
+        let dp_kv = 1e5 * (er.flow_m3_s * 3600.0 / kv_eff).powi(2) * net.fluid.density_kg_m3 / 1000.0;
+        assert!(v.dp_pa > dp_kv, "the minor loss adds to the Kv drop: {} vs {dp_kv}", v.dp_pa);
+    }
+
 }

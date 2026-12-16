@@ -4,9 +4,9 @@ use piping_ir::{
     lookup_pipe, units::GRAVITY, EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, NodeId,
     OperatingCondition, PipingEdge, PipingNetwork, PipingNode, SupportKind,
 };
-use piping_stress::occasional::OccasionalLoadCase;
+use piping_stress::occasional::{solve_occasional, OccasionalLoadCase};
 use piping_stress::support_loads::{
-    stabileo_fragment, support_load_sheet, OccasionalKind, SheetOccasionalCase, SupportLoadSheet,
+    stabileo_fragment, support_load_envelope, support_load_sheet, OccasionalKind, SheetOccasionalCase, SupportLoadSheet,
     SupportLoadSheetOptions,
 };
 use piping_stress::{solve_stress, StressOptions};
@@ -229,10 +229,10 @@ fn wind_on_a_simply_supported_span_splits_evenly() {
     let rho = 700.0;
     let net = simply_supported_linear(l, rho);
     let opts = SupportLoadSheetOptions {
-        occasional: vec![SheetOccasionalCase {
-            kind: OccasionalKind::Wind,
-            load_case: OccasionalLoadCase::seismic("Wind +Y", [0.0, 0.1, 0.0]),
-        }],
+        occasional: vec![SheetOccasionalCase::solve(
+            OccasionalKind::Wind,
+            OccasionalLoadCase::seismic("Wind +Y", [0.0, 0.1, 0.0]),
+        )],
         ..Default::default()
     };
     let s = sheet(&net, &opts);
@@ -249,6 +249,55 @@ fn wind_on_a_simply_supported_span_splits_evenly() {
         );
         assert!(load(&s, node, "W1")[2].abs() < 1e-9);
     }
+}
+
+/// An occasional result already computed (as the web has after running a wind or seismic
+/// command) gives the same column as solving its load case in the sheet.
+#[test]
+fn a_computed_occasional_result_gives_the_same_column_as_its_load_case() {
+    let net = simply_supported_linear(6.0, 700.0);
+    let load_case = OccasionalLoadCase::seismic("Seismic +X+Y", [0.2, 0.15, 0.0]);
+    let solved = sheet(
+        &net,
+        &SupportLoadSheetOptions {
+            occasional: vec![SheetOccasionalCase::solve(OccasionalKind::Seismic, load_case.clone())],
+            ..Default::default()
+        },
+    );
+    let result = solve_occasional(&net, &net.conditions[0], &load_case, &StressOptions::default())
+        .unwrap();
+    let given = sheet(
+        &net,
+        &SupportLoadSheetOptions {
+            occasional: vec![SheetOccasionalCase::from_result(OccasionalKind::Seismic, result.clone())],
+            ..Default::default()
+        },
+    );
+    let e = given.cases.iter().find(|c| c.id == "E1").unwrap();
+    assert_eq!(e.name, "Seismic +X+Y");
+    assert_eq!(e.action_category.as_deref(), Some("seismic"));
+    for node in [1, 3] {
+        let (a, b) = (load(&solved, node, "E1"), load(&given, node, "E1"));
+        assert!(a.iter().any(|v| v.abs() > 1e-3), "{a:?}");
+        for k in 0..6 {
+            close("E column", b[k], a[k], 1e-9);
+        }
+    }
+
+    // A result whose reactions sit on nodes that are not supports here is another model's.
+    let mut foreign = result;
+    foreign.reactions[0].node_id = 2;
+    let err = support_load_sheet(
+        &net,
+        &net.conditions[0],
+        &StressOptions::default(),
+        &SupportLoadSheetOptions {
+            occasional: vec![SheetOccasionalCase::from_result(OccasionalKind::Seismic, foreign)],
+            ..Default::default()
+        },
+    )
+    .unwrap_err();
+    assert!(err.contains("not a support"), "{err}");
 }
 
 #[test]
@@ -449,4 +498,116 @@ fn a_rest_that_lifts_off_hot_breaks_the_closure_and_says_so() {
     assert!(load(&s, 3, "Af")[2].abs() < 1e-9);
     assert!(rest.closure_residual > 1.0, "{}", rest.closure_residual);
     assert!(!s.superposable);
+}
+
+/// Two equal spans: pin at node 1, a preset spring hanger at node 2, a linear roller at
+/// node 3. Locked for the test, the hanger is a rigid middle support of a two-span beam and
+/// takes `1.25·q·a` (a = span); left free, it takes its preset minus `rate·uz`.
+#[test]
+fn spring_hangers_are_locked_for_the_hydrotest_unless_asked_otherwise() {
+    let l = 12.0;
+    let a = l / 2.0;
+    let rho = 700.0;
+    let rate = 50.0;
+    let mut net = span(
+        l,
+        rho,
+        SupportKind::Flexible {
+            k_trans_kn_m: [0.0, K, K],
+            k_rot_knm_rad: [0.0; 3],
+        },
+        true,
+    );
+    let preset = 1.25 * q(&net, rho) * a;
+    net.nodes[1].support = SupportKind::Spring {
+        rate_kn_m: rate,
+        cold_load_kn: Some(preset),
+    };
+    let water = Fluid::water_20c().density_kg_m3;
+    let total = q(&net, water) * l;
+    let sum_fz = |s: &SupportLoadSheet| -> f64 { [1, 2, 3].map(|n| load(s, n, "Dt")[2]).iter().sum() };
+
+    let locked = sheet(&net, &SupportLoadSheetOptions::default());
+    close("locked hanger Dt", load(&locked, 2, "Dt")[2], -1.25 * q(&net, water) * a, 1e-4);
+    close("locked Dt total", sum_fz(&locked), -total, 1e-6);
+    assert!(locked.notes.iter().any(|n| n.contains("locked")), "{:?}", locked.notes);
+    // De is not a test case: the hanger stays free there.
+    let free_de = load(&locked, 2, "De")[2];
+    assert!((free_de + 1.25 * q(&net, 0.0) * a).abs() > 1e-3, "De {free_de}");
+
+    let free = sheet(
+        &net,
+        &SupportLoadSheetOptions {
+            springs_free_in_test: true,
+            ..Default::default()
+        },
+    );
+    close("free Dt total", sum_fz(&free), -total, 1e-6);
+    // Free, the soft hanger sags under the extra test weight and sheds it to the ends.
+    let (hanger_locked, hanger_free) = (load(&locked, 2, "Dt")[2], load(&free, 2, "Dt")[2]);
+    assert!(
+        hanger_free > hanger_locked + 0.1,
+        "free {hanger_free} vs locked {hanger_locked}"
+    );
+    assert_eq!(load(&free, 2, "De"), load(&locked, 2, "De"));
+
+    // The hydrotest stress check locks the hangers the same way, and says so.
+    let hydro = piping_stress::occasional::solve_hydrotest(&net, 1.0e6, &StressOptions::default()).unwrap();
+    assert!(hydro.warnings.iter().any(|w| w.contains("locked")), "{:?}", hydro.warnings);
+}
+
+/// Hot and cold conditions of the anchored L: the envelope's OPE max/min of each component
+/// is the larger/smaller of the two sheets, with the condition that gives it; cases common to
+/// both (Do) envelope to themselves.
+#[test]
+fn envelope_takes_each_component_from_its_governing_condition() {
+    let mut net = network(
+        &[[0.0, 0.0, 3.0], [4.0, 0.0, 3.0], [4.0, 3.0, 3.0]],
+        vec![SupportKind::Anchor, SupportKind::Free, SupportKind::Anchor],
+        150.0,
+        1000.0,
+    );
+    net.conditions.push(OperatingCondition {
+        id: "T2".into(),
+        name: "Cold".into(),
+        temperature_c: -20.0,
+        pressure_pa: 0.0,
+        cycles: 100,
+    });
+    let sheets: Vec<SupportLoadSheet> = (0..2)
+        .map(|i| {
+            support_load_sheet(&net, &net.conditions[i], &StressOptions::default(), &Default::default())
+                .unwrap()
+        })
+        .collect();
+    let env = support_load_envelope(&sheets).unwrap();
+    assert_eq!(env.conditions, ["T1", "T2"]);
+    let col = |id: &str| env.cases.iter().position(|c| c.id == id).unwrap();
+    let (ope, d_o) = (col("OPE"), col("Do"));
+    assert_eq!(env.cases[ope].conditions, [0, 1]);
+    for (row, e) in env.supports.iter().enumerate() {
+        let a = load(&sheets[0], e.node_id, "OPE");
+        let b = load(&sheets[1], e.node_id, "OPE");
+        for j in 0..6 {
+            assert_eq!(e.max[ope][j], a[j].max(b[j]));
+            assert_eq!(e.min[ope][j], a[j].min(b[j]));
+            let hot_governs_max = a[j] >= b[j];
+            assert_eq!(e.max_condition[ope][j], if hot_governs_max { 0 } else { 1 }, "row {row} comp {j}");
+        }
+        assert_eq!(e.max[d_o], load(&sheets[0], e.node_id, "Do"));
+        assert_eq!(e.min[d_o], e.max[d_o]);
+    }
+    // Hot and cold push the anchor in opposite directions along X: both signs show up, and
+    // the hot one (129 K above installation, against 41 K below) is the larger in magnitude.
+    let anchor = &env.supports[0];
+    let af = col("Af");
+    let (hi, lo) = (anchor.max[af][0], anchor.min[af][0]);
+    assert!(hi > 1.0 && lo < -1.0, "{hi} {lo}");
+    let hot = if anchor.max_condition[af][0] == 0 { hi } else { lo };
+    assert!(hot.abs() > 2.0 * hi.abs().min(lo.abs()), "hot {hot}, range {lo}..{hi}");
+
+    let mut other = sheets[1].clone();
+    other.supports.pop();
+    assert!(support_load_envelope(&[sheets[0].clone(), other]).is_err());
+    assert!(support_load_envelope(&[]).is_err());
 }

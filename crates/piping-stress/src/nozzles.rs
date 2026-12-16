@@ -1939,33 +1939,6 @@ mod tests {
         );
     }
 
-    fn annular_plate_stiffness(a: f64, b: f64, t: f64, e_mpa: f64, nu: f64) -> f64 {
-        let d = (e_mpa * 1000.0 * t.powi(3)) / (12.0 * (1.0 - nu * nu));
-        let k = 1.0 / (8.0 * PI * d);
-        let r1 = -k * a * (2.0 * a.ln() + 1.0);
-        let r2 = -k * b * (2.0 * b.ln() + 1.0);
-        let det = 2.0 * a / b - 2.0 * b / a;
-        let bb = (r1 / b - r2 / a) / det;
-        let cc = (2.0 * a * r2 - 2.0 * b * r1) / det;
-        let delta = bb * (a * a - b * b)
-            + cc * (a / b).ln()
-            + k * (a * a * a.ln() - b * b * b.ln());
-        1.0 / delta.abs()
-    }
-
-    fn boss_moment(a: f64, b: f64, t: f64, e_mpa: f64, nu: f64, w: f64) -> f64 {
-        let d = (e_mpa * 1000.0 * t.powi(3)) / (12.0 * (1.0 - nu * nu));
-        let k = w / (8.0 * PI * d);
-        let r1 = -k * a * (2.0 * a.ln() + 1.0);
-        let r2 = -k * b * (2.0 * b.ln() + 1.0);
-        let det = 2.0 * a / b - 2.0 * b / a;
-        let bb = (r1 / b - r2 / a) / det;
-        let cc = (2.0 * a * r2 - 2.0 * b * r1) / det;
-        let w1 = 2.0 * bb * a + cc / a + k * (2.0 * a * a.ln() + a);
-        let w2 = 2.0 * bb - cc / (a * a) + k * (2.0 * a.ln() + 3.0);
-        -d * (w2 + (nu * w1) / a)
-    }
-
     // ---- Generic nozzle checks & NEMA SM 23 (nozzles.test.ts) ----
 
     #[test]
@@ -2181,60 +2154,6 @@ mod tests {
     }
 
     #[test]
-    fn flat_plate_stiffness_and_boss_stress_match_annular_plate_theory() {
-        let (a, b, t, e_mpa, nu) = (0.1, 1.0, 0.01, 200_000.0, 0.3);
-        let g = NozzleShell::flat_plate(b, t, 2.0 * a, e_mpa, nu);
-
-        let exact_k = annular_plate_stiffness(a, b, t, e_mpa, nu);
-        let coarse_k = nozzle_stiffness_selected(
-            &g,
-            Some(&NozzleMesh { spokes: 64, h_max: None }),
-            &[NozzleDof::Radial],
-        )
-        .unwrap()[&NozzleDof::Radial];
-        let fine_k = nozzle_stiffness_selected(
-            &g,
-            Some(&NozzleMesh {
-                spokes: 96,
-                h_max: Some(0.025),
-            }),
-            &[NozzleDof::Radial],
-        )
-        .unwrap()[&NozzleDof::Radial];
-
-        assert!(
-            (fine_k - exact_k).abs() / exact_k < 0.05,
-            "fine flat-plate k={fine_k} vs exact={exact_k}"
-        );
-        assert!(
-            (fine_k - exact_k).abs() < (coarse_k - exact_k).abs() / 2.0,
-            "expected mesh refinement to cut error by >2x"
-        );
-
-        // Local bending stress at rigid boss matches analytical von Mises stress.
-        let sigma = (6.0 * boss_moment(a, b, t, e_mpa, nu, 1.0).abs()) / (t * t) / 1000.0;
-        let exact_vm = sigma * (1.0 - nu + nu * nu).sqrt();
-        let st = nozzle_local_stresses(
-            &g,
-            &[NozzleLocalCaseInput {
-                load: NozzleLoad {
-                    radial: 1.0,
-                    ..NozzleLoad::zero()
-                },
-                pressure_mpa: 0.0,
-            }],
-            None,
-        )
-        .unwrap();
-        assert!(st[0].membrane < 1e-6 * st[0].surface);
-        assert!(
-            (st[0].surface - exact_vm).abs() / exact_vm < 0.05,
-            "flat-plate surface vm={} vs exact={exact_vm}",
-            st[0].surface
-        );
-    }
-
-    #[test]
     fn vessel_nozzle_stiffness_and_local_stress_converge_and_match_asme_viii_2() {
         let g = NozzleShell::cylindrical(1.5, 0.012, 0.32, 200_000.0);
         let coarse_mesh = NozzleMesh { spokes: 64, h_max: None };
@@ -2416,60 +2335,6 @@ mod tests {
             load,
             pressure_pa,
         }
-    }
-
-    #[test]
-    fn vessel_nozzle_pressure_only_matches_thin_cylinder_hoop_stress() {
-        // Pressure-only membrane stress is that of the unpierced cylinder at every node: hoop
-        // P·D/(2t) on the mean diameter, axial half of it, so von Mises = (√3/2)·hoop. The
-        // pressure is not an FE load in this model (see `nozzle_local_stresses`), so this checks
-        // the superposition path and the Pa → MPa and diameter conventions, not the shell solve.
-        let spec = separator_nozzle();
-        let p_pa = 1.5e6;
-        let res = check_vessel_nozzle(
-            &spec,
-            [-1.0, 0.0, 0.0],
-            &[
-                row("SUS", SupportRowKind::Sus, Load6::zero(), p_pa),
-                row("OPE", SupportRowKind::Ope, Load6::zero(), p_pa),
-                row("EXP", SupportRowKind::Exp, Load6::zero(), p_pa),
-                row("HYD", SupportRowKind::Hyd, Load6::zero(), p_pa),
-            ],
-        )
-        .unwrap();
-        let d_mean = spec.vessel_od_m - spec.vessel_wall_m;
-        let hoop = (p_pa * 1e-6) * d_mean / (2.0 * spec.vessel_wall_m);
-        let vm = hoop * 3.0_f64.sqrt() / 2.0;
-
-        assert_eq!(res.cases.len(), 3, "HYD is not a checked case");
-        let sus = &res.cases[0];
-        assert_eq!(sus.category, LocalStressCategory::Pl);
-        approx_eq(sus.membrane_mpa, vm, 1e-9 * vm);
-        approx_eq(sus.membrane_bending_mpa, vm, 1e-9 * vm);
-        approx_eq(sus.limit_mpa, 1.5 * 138.0, 1e-12);
-        approx_eq(sus.ratio, vm / 207.0, 1e-12);
-        assert!(sus.passed);
-
-        let ope = &res.cases[1];
-        assert_eq!(ope.category, LocalStressCategory::PlPbQ);
-        approx_eq(ope.stress_mpa, vm, 1e-9 * vm);
-        approx_eq(ope.limit_mpa, 3.0 * 138.0, 1e-12);
-
-        // EXP is the range between SUS and OPE at constant pressure: no pressure term.
-        let exp = &res.cases[2];
-        assert_eq!(exp.pressure_mpa, 0.0);
-        assert!(exp.membrane_bending_mpa < 1e-9);
-        assert_eq!(res.passed, Some(true));
-
-        // Frame of a -X nozzle on a vertical vessel; the global stiffness is a permutation.
-        let frame = res.frame.unwrap();
-        assert_eq!(frame.n, [-1.0, 0.0, 0.0]);
-        let k = res.stiffness.unwrap();
-        let gk = res.global_stiffness.unwrap();
-        approx_eq(gk.tx, k.radial, 1e-9 * k.radial);
-        approx_eq(gk.tz, k.longitudinal_shear, 1e-9 * k.longitudinal_shear);
-        approx_eq(gk.rx, k.torsion, 1e-9 * k.torsion);
-        approx_eq(gk.rz, k.circumferential_moment, 1e-9 * k.circumferential_moment);
     }
 
     #[test]

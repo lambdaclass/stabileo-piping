@@ -202,6 +202,7 @@
               </button>
               <div id="deliverables-menu" class="toolbar-menu-panel" role="group" aria-label="Export" hidden>
                 <button type="button" id="btn-export-md">Report .md</button>
+                <button type="button" id="btn-export-html" title="The same report as a printable HTML page (open it and use the browser's Save as PDF)">Report .html</button>
                 <button type="button" data-network-command="renderIsometricSvg">Isometric SVG</button>
                 <button type="button" data-network-command="generateBom">BOM</button>
                 <button type="button" data-network-command="exportPcf">Export PCF</button>
@@ -213,7 +214,7 @@
           <span class="ribbon-group-label" aria-hidden="true">Results</span>
         </div>
       </nav>
-      <input type="file" id="file-upload" accept=".pcf,.cii,.json,application/json,text/plain" hidden />
+      <input type="file" id="file-upload" accept=".pcf,.cii,.xml,.json,application/json,application/xml,text/xml,text/plain" hidden />
 
       <main class="workspace" id="workspace">
         <section class="viewport-pane" aria-label="3D piping viewport">
@@ -747,6 +748,7 @@
                       <div class="row-actions">
                         <button type="button" class="btn btn-xs" id="btn-copy-md">Copy Markdown</button>
                         <button type="button" class="btn btn-xs btn-primary" id="btn-dl-md-2">Download .md</button>
+                        <button type="button" class="btn btn-xs" id="btn-dl-html-2" title="Printable HTML page of the same report (Save as PDF from the browser)">Download .html</button>
                       </div>
                       <div class="markdown-preview" id="report-preview"></div>
                     </div>

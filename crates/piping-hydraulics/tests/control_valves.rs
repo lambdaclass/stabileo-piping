@@ -419,20 +419,41 @@ fn illegal_valve_connections_and_parameters_are_errors() {
     assert!(err.contains("setpointPa"), "{err}");
 }
 
-/// Surge analysis does not model valve control: it refuses such a valve rather than
-/// treating it as a plain K valve.
+/// Surge analysis takes a valve with control: a check valve can itself be the closing
+/// valve, and the result says how check valves are modelled.
 #[test]
-fn surge_rejects_valves_with_control() {
-    let net = check_network(50.0, 10.0);
+fn surge_accepts_valves_with_control_and_states_the_model() {
+    // The check network with its two end valves replaced by 200 m pipes.
+    let mut net = check_network(50.0, 10.0);
+    for (n, x) in net.nodes.iter_mut().zip([0.0, 200.0, 200.5, 400.5]) {
+        n.position[0] = x;
+    }
+    for e in net.edges.iter_mut().filter(|e| e.id != 2) {
+        e.kind = EdgeKind::Pipe {
+            dn: 100,
+            schedule: "40".into(),
+            roughness_m: 4.5e-5,
+            minor_loss_k: 0.0,
+            bend_radius_m: None,
+            insulation_thickness_m: 0.0,
+            insulation_density_kg_m3: 0.0,
+        };
+    }
     let steady = solve(&net);
+    assert_eq!(valve_result(&steady, 2).status, ValveStatus::Open);
     let event = SurgeEvent::ValveClosure {
         edge_id: 2,
         closure_time_s: 1.0,
         exponent: 1.0,
         start_time_s: 0.0,
     };
-    let err = analyze_surge(&net, &steady, &event, &SurgeOptions::default()).unwrap_err();
-    assert!(err.contains("control"), "{err}");
+    let res = analyze_surge(&net, &steady, &event, &SurgeOptions::default()).unwrap();
+    assert!(
+        res.assumptions.iter().any(|a| a.contains("[2]") && a.contains("flow reverses")),
+        "{:?}",
+        res.assumptions
+    );
+    assert!(res.max_pressure_pa.is_finite());
 }
 
 /// A looped network where a PRV zone is also fed through a check valve from a second

@@ -16,18 +16,45 @@ const KSI: f64 = PSI * 1000.0;
 const LBF_KN: f64 = PSI * IN2 / 1000.0;
 const IN_LBF_KNM: f64 = LBF_KN * IN / 1000.0;
 
-fn check_values(actual: &[f64], published: &[f64], tolerance: f64) {
+/// Compares each value with its published counterpart (relative tolerance) and records it
+/// for the V&V manual under `labels` (quantity and unit).
+fn check_values(labels: &[&str], actual: &[f64], published: &[f64], tolerance: f64) {
     assert_eq!(actual.len(), published.len());
+    assert_eq!(labels.len(), published.len());
     let max_error = actual
         .iter()
         .zip(published)
-        .map(|(&a, &p)| {
+        .zip(labels)
+        .map(|((&a, &p), label)| {
             let error = ((a - p) / p).abs();
-            assert!(error <= tolerance, "{a} vs {p}, relative error {error}");
+            piping_vv::record(
+                env!("CARGO_CRATE_NAME"),
+                label,
+                p,
+                a,
+                piping_vv::Tol::Rel(tolerance),
+                error <= tolerance,
+            );
+            assert!(error <= tolerance, "{label}: {a} vs {p}, relative error {error}");
             error
         })
         .fold(0.0_f64, f64::max);
     println!("maximum relative error {:.5}%", max_error * 100.0);
+}
+
+/// Labels of [`stresses`], prefixed with the load state.
+fn stress_labels(state: &str) -> [String; 5] {
+    [
+        format!("{state} flange moment M_o, in·lbf"),
+        format!("{state} longitudinal hub stress S_H, psi"),
+        format!("{state} radial flange stress S_R, psi"),
+        format!("{state} tangential flange stress S_T, psi"),
+        format!("{state} rigidity index J"),
+    ]
+}
+
+fn labels(v: &[String]) -> Vec<&str> {
+    v.iter().map(String::as_str).collect()
 }
 
 fn allowables() -> (FlangeAllowables, FlangeAllowables) {
@@ -100,6 +127,17 @@ fn ptb_4_2013_e4_16_1_integral() {
     let operating = &result.operating_cases[0];
     check_values(
         &[
+            "gasket factor m",
+            "gasket seating stress y, psi",
+            "effective gasket width b, in",
+            "gasket reaction diameter G, in",
+            "operating bolt load W_m1, lbf",
+            "operating flange design bolt load W, lbf",
+            "seating bolt load W_m2, lbf",
+            "seating flange design bolt load W, lbf",
+            "required bolt area A_m, in²",
+        ],
+        &[
             result.m,
             result.y_mpa / PSI,
             result.effective_gasket_width_mm / IN,
@@ -116,11 +154,13 @@ fn ptb_4_2013_e4_16_1_integral() {
         0.001,
     );
     check_values(
+        &labels(&stress_labels("operating")),
         &stresses(&operating.checks),
         &[206634.6, 17789.3, 6153.9, 5553.8, 0.8319],
         0.001,
     );
     check_values(
+        &labels(&stress_labels("seating")),
         &stresses(&result.seating),
         &[207923.0, 17900.3, 6192.3, 5588.3, 0.7403],
         0.001,
@@ -170,6 +210,13 @@ fn ptb_4_2013_e4_16_2_loose_slip_on() {
     let operating = &result.operating_cases[0];
     check_values(
         &[
+            "effective gasket width b, in",
+            "gasket reaction diameter G, in",
+            "operating bolt load W_m1, lbf",
+            "seating bolt load W_m2, lbf",
+            "seating flange design bolt load W, lbf",
+        ],
+        &[
             result.effective_gasket_width_mm / IN,
             result.gasket_reaction_diameter_mm / IN,
             operating.wm1_kn / LBF_KN,
@@ -180,11 +227,13 @@ fn ptb_4_2013_e4_16_2_loose_slip_on() {
         0.001,
     );
     check_values(
+        &labels(&stress_labels("operating")),
         &stresses(&operating.checks),
         &[683110.5, 3866.4, 4082.0, 17286.6, 1.6399],
         0.001,
     );
     check_values(
+        &labels(&stress_labels("seating")),
         &stresses(&result.seating),
         &[936728.0, 5301.9, 5597.5, 23704.6, 1.9887],
         0.001,
@@ -225,6 +274,7 @@ fn pcc_1_2010_o_4_3_nps_3_class_300() {
     });
     let output = check_flange_design(&input, None).unwrap().pcc1.unwrap();
     check_values(
+        &["selected bolt assembly stress, ksi", "assembly bolt load (8 bolts), lbf"],
         &[
             output.selected_stress_mpa / KSI,
             output.assembly_load_kn / LBF_KN,
@@ -234,6 +284,14 @@ fn pcc_1_2010_o_4_3_nps_3_class_300() {
     );
     // The publication reports several limits to whole ksi and the torque approximately.
     check_values(
+        &[
+            "bolt stress for the gasket target stress, ksi",
+            "bolt stress limit for minimum gasket seating, ksi",
+            "bolt stress limit for minimum gasket operating stress, ksi",
+            "bolt stress limit for maximum gasket stress, ksi",
+            "bolt stress limit for flange rotation, ksi",
+            "torque per bolt, ft·lbf",
+        ],
         &[
             output.target_from_gasket_mpa / KSI,
             output.gasket_seating.limit / KSI,

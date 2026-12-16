@@ -2,7 +2,7 @@ import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import "./styles.css";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
-import { engine, networkCommandPayload, toWasmNetwork, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
+import { engine, networkCommandPayload, toWasmNetwork, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
 import { checkModelInputs, collectIssues, issueTarget } from "./issues.ts";
 import {
   buildLoadCases,
@@ -457,6 +457,7 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-open-surge").addEventListener("click", () => this.openSurgeTool());
     byId<HTMLButtonElement>("btn-open-pipeline").addEventListener("click", () => this.openPipelineTool());
     byId<HTMLButtonElement>("btn-export-md").addEventListener("click", () => this.exportMarkdown());
+    byId<HTMLButtonElement>("btn-export-html").addEventListener("click", () => this.exportHtml());
     byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
     document.querySelectorAll<HTMLButtonElement>("[data-network-command]").forEach((button) => {
       button.addEventListener("click", () => this.openCommandTool(button.dataset.networkCommand as NetworkCommand));
@@ -562,6 +563,7 @@ class PipingWorkbenchApp {
 
     // Report actions in the Edit disclosure
     byId<HTMLButtonElement>("btn-dl-md-2").addEventListener("click", () => this.exportMarkdown());
+    byId<HTMLButtonElement>("btn-dl-html-2").addEventListener("click", () => this.exportHtml());
     byId<HTMLButtonElement>("btn-copy-md").addEventListener("click", () => {
       const md = this.bundle.report ?? "";
       if (!md) return;
@@ -900,15 +902,31 @@ class PipingWorkbenchApp {
     }
   }
 
-  private toast(kind: ToastKind, title: string, message: string): void {
+  private toast(
+    kind: ToastKind,
+    title: string,
+    message: string,
+    action?: { label: string; run: () => void },
+  ): void {
     const stack = byId<HTMLElement>("toast-stack");
     const el = document.createElement("div");
     el.className = `toast ${kind}`;
     el.innerHTML = `<span class="toast-title">${escapeHtml(title)}</span><span class="toast-msg">${escapeHtml(message)}</span>`;
+    if (action) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "toast-action";
+      button.textContent = action.label;
+      button.addEventListener("click", () => {
+        el.remove();
+        action.run();
+      });
+      el.appendChild(button);
+    }
     stack.appendChild(el);
     window.setTimeout(() => {
       el.remove();
-    }, 4200);
+    }, action ? 12000 : 4200);
   }
 
   // ── Engine Actions ────────────────────────────────────────────────
@@ -938,20 +956,35 @@ class PipingWorkbenchApp {
 
   private async importFile(file: File): Promise<void> {
     try {
-      const content = await file.text();
-      const res = await engine.importText(content);
-      this.selection = null;
-      this.renderedEditorKey = "";
-      this.updateExampleSelection();
-      this.loadBundle(res.bundle, false, res.solveMs);
-      this.toast(
-        res.warnings.length > 0 ? "warn" : "ok",
-        `Imported ${res.format.toUpperCase()}`,
-        `${file.name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`,
-      );
+      await this.importContent(file.name, await file.text());
     } catch (err) {
       this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err));
     }
+  }
+
+  private async importContent(name: string, content: string, options: ImportOptions = {}): Promise<void> {
+    const res = await engine.importText(content, options);
+    this.selection = null;
+    this.renderedEditorKey = "";
+    this.updateExampleSelection();
+    this.loadBundle(res.bundle, false, res.solveMs);
+    const detail = `${name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`;
+    const xml = /\.xml$/i.test(name) || content.trimStart().startsWith("<");
+    const title = `Imported ${res.format === "cii" && xml ? "CAESAR II XML" : res.format.toUpperCase()}`;
+    // CAESAR II XML carries no reducer records; offer to read B16.9 reducer lengths as reducers.
+    if (res.warningCodes.includes("ciiXmlReducerCandidates") && !options.inferB169Reducers) {
+      this.toast("warn", title, `${detail}. Some elements match ASME B16.9 reducer lengths and were kept as pipe.`, {
+        label: "Read as reducers",
+        run: () => {
+          this.importContent(name, content, { ...options, inferB169Reducers: true }).catch((err) =>
+            this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err)),
+          );
+        },
+      });
+      return;
+    }
+    const n = res.warnings.length;
+    this.toast(n > 0 ? "warn" : "ok", title, n > 0 ? `${detail}. ${n} import warning${n === 1 ? "" : "s"}: see Issues.` : detail);
   }
 
   private async editHydraulicFluid(): Promise<void> {
@@ -2054,6 +2087,8 @@ class PipingWorkbenchApp {
     const at = this.occasionalRuns.findIndex((r) => r.source === record.source);
     if (at >= 0) this.occasionalRuns[at] = record;
     else this.occasionalRuns.push(record);
+    // The support load sheet takes its W and E columns from these runs.
+    this.supportSheets = null;
   }
 
   private selectedCase(): LoadCase | undefined {
@@ -2249,9 +2284,22 @@ class PipingWorkbenchApp {
     void (async () => {
       try {
         const sheets = [];
-        for (let i = 0; i < count; i++) sheets.push(await engine.supportLoadSheet(bundle.network, i));
+        // Pure occasional reactions use the 21 °C modulus, so a wind or seismic run of one
+        // condition is the same W or E column in every condition's sheet.
+        const occasional = this.occasionalRuns.map((run) => ({
+          kind: run.kind === "WIN" ? ("wind" as const) : ("seismic" as const),
+          result: run.result,
+        }));
+        for (let i = 0; i < count; i++) sheets.push(await engine.supportLoadSheet(bundle.network, i, occasional));
         state.sheets = sheets;
         state.status = undefined;
+        if (sheets.length > 1) {
+          try {
+            state.envelope = await engine.supportLoadEnvelope(sheets);
+          } catch (err) {
+            state.envelopeStatus = `Support load envelope not available: ${err instanceof Error ? err.message : String(err)}`;
+          }
+        }
         this.refreshStabileoExports();
       } catch (err) {
         state.status = `Support load sheet not available: ${err instanceof Error ? err.message : String(err)}`;
@@ -3079,6 +3127,20 @@ class PipingWorkbenchApp {
     const md = this.bundle.report ?? "# Engineering Report\n\nNo report generated.";
     downloadText(`${slugify(this.bundle.network.name)}-report.md`, md, "text/markdown;charset=utf-8");
     this.toast("ok", "Exported Report", "Downloaded Markdown engineering report.");
+  }
+
+  private exportHtml(): void {
+    if (!this.bundle.report) {
+      this.toast("warn", "No report", "Solve the network first: there is no calculation report to export.");
+      return;
+    }
+    try {
+      const html = engine.reportHtml(`Calculation report — ${this.bundle.network.name}`, this.bundle.report);
+      downloadText(`${slugify(this.bundle.network.name)}-report.html`, html, "text/html;charset=utf-8");
+      this.toast("ok", "Exported Report", "Downloaded the printable HTML report: open it and use the browser's Save as PDF.");
+    } catch (err) {
+      this.toast("fail", "HTML report not available", err instanceof Error ? err.message : String(err));
+    }
   }
 
   private exportJson(): void {

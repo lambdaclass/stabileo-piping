@@ -24,7 +24,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::check::aggregate_reactions;
 use crate::compiler::{compile_network, CompiledModel};
-use crate::occasional::{lifted_rests, occasional_solutions, OccasionalLoadCase};
+use crate::springs::with_springs_locked;
+use crate::occasional::{
+    lifted_rests, occasional_solutions, OccasionalLoadCase, OccasionalStressResult,
+};
 use crate::support_contact::{
     solve_contact_3d, ContactInput3D, ContactState, GapContactInfo, GapElement, GapStateEntry,
 };
@@ -73,13 +76,35 @@ pub enum OccasionalKind {
     Other,
 }
 
-/// One occasional case for the sheet.
+/// One occasional case for the sheet: a load case to solve, or the result of an occasional
+/// command already run on the same network and condition (`solveOccasional`, `solveWindAsce7`,
+/// `solveSeismicAsce7`, `solveCirsocWind`, `solveCirsocSeismic`). Give exactly one.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetOccasionalCase {
     #[serde(default)]
     pub kind: OccasionalKind,
-    pub load_case: OccasionalLoadCase,
+    /// Uniform acceleration and nodal forces, solved here like `solveOccasional`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_case: Option<OccasionalLoadCase>,
+    /// A computed occasional result: its pure occasional reactions (`occForceKn`,
+    /// `occMomentKnm`) are the column, as that command computed them (the same linear,
+    /// bilateral model). The only way to bring in loads that are not a uniform acceleration or
+    /// nodal forces, such as distributed wind.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<OccasionalStressResult>,
+}
+
+impl SheetOccasionalCase {
+    /// A load case to solve.
+    pub fn solve(kind: OccasionalKind, load_case: OccasionalLoadCase) -> Self {
+        Self { kind, load_case: Some(load_case), result: None }
+    }
+
+    /// The reactions of an occasional result already computed.
+    pub fn from_result(kind: OccasionalKind, result: OccasionalStressResult) -> Self {
+        Self { kind, load_case: None, result: Some(result) }
+    }
 }
 
 /// Options of [`support_load_sheet`].
@@ -90,6 +115,11 @@ pub struct SupportLoadSheetOptions {
     /// no hydrotest data of its own, so this is the only source.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub test_density_kg_m3: Option<f64>,
+    /// Leave the spring hangers free in `Dt` (rate and preset, as in operation). Default
+    /// `false`: each hanger is locked at its installed position for the test, as its travel
+    /// stops are meant to be, so it carries the whole test weight that reaches it.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub springs_free_in_test: bool,
     /// Wind, seismic and other occasional cases, each solved on its own. None: no `W` or `E`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub occasional: Vec<SheetOccasionalCase>,
@@ -515,12 +545,21 @@ pub fn support_load_sheet(
     let d_o_rxn = d_o.as_ref().map_or(&sus_i.rxn, |s| &s.rxn);
 
     // Empty and test-filled weight, each in its own installed state.
+    let lock_springs = !sheet.springs_free_in_test;
+    let has_springs = net
+        .nodes
+        .iter()
+        .any(|n| matches!(n.support, SupportKind::Spring { .. }));
     let dead_of = |density: f64,
                    name: &str,
                    label: &str,
+                   locked: bool,
                    warnings: &mut Vec<String>|
      -> Result<Solved, String> {
-        let net_d = with_contents(net, density, name);
+        let mut net_d = with_contents(net, density, name);
+        if locked {
+            net_d = with_springs_locked(net_d);
+        }
         let cd = compile_network(&net_d, cond, opts)?;
         solve(
             &cd,
@@ -532,8 +571,8 @@ pub fn support_load_sheet(
             warnings,
         )
     };
-    let d_e = dead_of(0.0, "Empty", "De", &mut warnings)?;
-    let d_t = dead_of(test_density, "Test medium", "Dt", &mut warnings)?;
+    let d_e = dead_of(0.0, "Empty", "De", false, &mut warnings)?;
+    let d_t = dead_of(test_density, "Test medium", "Dt", lock_springs, &mut warnings)?;
 
     // Operating, with and without friction, and the frictionless sustained in the held state.
     let ope = solve(
@@ -597,14 +636,57 @@ pub fn support_load_sheet(
     let mut occ = Vec::new();
     let (mut n_w, mut n_e, mut n_o) = (0, 0, 0);
     for oc in &sheet.occasional {
-        let sol = occasional_solutions(net, cond, &oc.load_case, opts)?;
-        for id in lifted_rests(net, &sol) {
-            warnings.push(format!(
-                "{}: the rest at node {id} lifts off under SUS ± OCC or OPE ± OCC; the linear occasional solve holds it both ways",
-                oc.load_case.name
-            ));
-        }
-        let rxn = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
+        let (name, method, rxn) = match (&oc.load_case, &oc.result) {
+            (Some(load_case), None) => {
+                let sol = occasional_solutions(net, cond, load_case, opts)?;
+                for id in lifted_rests(net, &sol) {
+                    warnings.push(format!(
+                        "{}: the rest at node {id} lifts off under SUS ± OCC or OPE ± OCC; the linear occasional solve holds it both ways",
+                        load_case.name
+                    ));
+                }
+                (
+                    load_case.name.clone(),
+                    "Pure occasional solve (no weight) with linear, bilateral supports and no friction, as solveOccasional".to_string(),
+                    aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe),
+                )
+            }
+            (None, Some(result)) => {
+                let rxn: RxnMap = result
+                    .reactions
+                    .iter()
+                    .map(|r| (r.node_id, (r.occ_force_kn, r.occ_moment_knm)))
+                    .collect();
+                for (&id, (f, m)) in &rxn {
+                    let carries = f.iter().chain(m).any(|v| v.abs() > 1e-9);
+                    if net
+                        .node(id)
+                        .is_none_or(|n| n.support == SupportKind::Free && carries)
+                    {
+                        return Err(format!(
+                            "occasional result '{}' has a reaction at node {id}, which is not a support of this network: was it computed on another model?",
+                            result.case_name
+                        ));
+                    }
+                }
+                warnings.extend(
+                    result
+                        .warnings
+                        .iter()
+                        .map(|w| format!("{}: {w}", result.case_name)),
+                );
+                (
+                    result.case_name.clone(),
+                    "Pure occasional reactions of the given occasional result (linear, bilateral supports, no friction), taken as computed".to_string(),
+                    rxn,
+                )
+            }
+            _ => {
+                return Err(
+                    "each occasional case of the sheet takes either loadCase or result".into(),
+                )
+            }
+        };
         let (id, category, action) = match oc.kind {
             OccasionalKind::Wind => {
                 n_w += 1;
@@ -620,13 +702,7 @@ pub fn support_load_sheet(
             }
         };
         occ.push((
-            case(
-                &id,
-                category,
-                &oc.load_case.name,
-                "Pure occasional solve (no weight) with linear, bilateral supports and no friction, as solveOccasional",
-                Some(action),
-            ),
+            case(&id, category, &name, &method, Some(action)),
             rxn,
         ));
     }
@@ -654,7 +730,13 @@ pub fn support_load_sheet(
             "Dt",
             SheetCategory::TestDead,
             "Test dead load (pipe + test medium + insulation)",
-            "Weight filled with the test medium and spring presets, installed support state; springs not locked",
+            if !has_springs {
+                "Weight filled with the test medium, installed support state"
+            } else if lock_springs {
+                "Weight filled with the test medium, installed support state; spring hangers locked at their installed position"
+            } else {
+                "Weight filled with the test medium and spring presets, installed support state; springs not locked"
+            },
             Some("other"),
         ),
     ];
@@ -776,11 +858,18 @@ pub fn support_load_sheet(
         notes.push("No support has friction: Ff is zero.".into());
     }
     if sheet.occasional.is_empty() {
-        notes.push("No wind or seismic case was given: W and E are omitted. Pass occasional cases to add them.".into());
+        notes.push("No wind or seismic case was given: W and E are omitted. Pass occasional cases (in the web, run a wind or seismic command) to add them.".into());
     }
     notes.push(format!(
-        "Dt uses a test medium of {test_density} kg/m³ in every pipe (default: water at 20 °C); spring hangers are not locked for the test."
+        "Dt uses a test medium of {test_density} kg/m³ in every pipe (default: water at 20 °C)."
     ));
+    if has_springs {
+        notes.push(if lock_springs {
+            "Dt: spring hangers are locked at their installed position (travel stops in), so each carries the whole test weight that reaches it. Remove the stops only after draining.".into()
+        } else {
+            "Dt: spring hangers are left free (rate and preset), as requested.".into()
+        });
+    }
     notes.push(
         "Raw reactions: ASME B31.3 §319.5.1 (1 − 2C/3)·Em/Ea is not applied to any case; each support lists that factor as operatingReactionFactor.".into(),
     );
@@ -824,5 +913,141 @@ pub fn support_load_sheet(
         test_density_kg_m3: test_density,
         notes,
         warnings,
+    })
+}
+
+/// Schema tag of [`SupportLoadEnvelope`].
+pub const SUPPORT_LOAD_ENVELOPE_SCHEMA: &str = "piping-support-load-envelope/1";
+
+/// One case (column) of the envelope: the case of that id in every sheet that has it.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopeCase {
+    pub id: String,
+    pub name: String,
+    pub reference: bool,
+    /// Indices (into `SupportLoadEnvelope::conditions`) of the sheets that have this case.
+    pub conditions: Vec<usize>,
+}
+
+/// Envelope of one support over the operating conditions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct EnvelopeSupport {
+    pub node_id: NodeId,
+    pub tag: String,
+    pub support_type: String,
+    /// Largest and smallest `[Fx, Fy, Fz, Mx, My, Mz]` per case, same order and sign as the
+    /// sheets (by the pipe on the support).
+    pub max: Vec<[f64; 6]>,
+    pub min: Vec<[f64; 6]>,
+    /// Condition index (into `SupportLoadEnvelope::conditions`) giving each `max` and `min`.
+    pub max_condition: Vec<[usize; 6]>,
+    pub min_condition: Vec<[usize; 6]>,
+}
+
+/// Support loads enveloped over the support load sheets of several operating conditions.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportLoadEnvelope {
+    /// [`SUPPORT_LOAD_ENVELOPE_SCHEMA`].
+    pub schema: String,
+    pub network_name: String,
+    /// Condition ids, in the order of the sheets.
+    pub conditions: Vec<String>,
+    pub condition_names: Vec<String>,
+    pub cases: Vec<EnvelopeCase>,
+    pub supports: Vec<EnvelopeSupport>,
+    pub notes: Vec<String>,
+}
+
+/// Envelopes support load sheets of the same network, one per operating condition: for each
+/// support, case id and component, the largest and the smallest value over the sheets that
+/// have that case, and which condition gives it.
+///
+/// The categories are enveloped one by one, so the max of `Af` and the max of `Ff` may come
+/// from different conditions; to design for one state, read the `OPE` row, which is a solved
+/// total. Nothing is added across cases.
+pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadEnvelope, String> {
+    let first = sheets
+        .first()
+        .ok_or("the envelope needs at least one support load sheet")?;
+    for s in sheets {
+        if s.schema != SUPPORT_LOAD_SHEET_SCHEMA {
+            return Err(format!(
+                "sheet of condition {} has schema {:?}, expected {SUPPORT_LOAD_SHEET_SCHEMA:?}",
+                s.condition_id, s.schema
+            ));
+        }
+        let nodes = |x: &SupportLoadSheet| x.supports.iter().map(|r| r.node_id).collect::<Vec<_>>();
+        if s.network_name != first.network_name || nodes(s) != nodes(first) {
+            return Err(format!(
+                "sheet of condition {} is not of the same network and supports as condition {}",
+                s.condition_id, first.condition_id
+            ));
+        }
+    }
+    let mut cases: Vec<EnvelopeCase> = Vec::new();
+    for (ci, s) in sheets.iter().enumerate() {
+        for lc in &s.cases {
+            match cases.iter_mut().find(|c| c.id == lc.id) {
+                Some(c) => c.conditions.push(ci),
+                None => cases.push(EnvelopeCase {
+                    id: lc.id.clone(),
+                    name: lc.name.clone(),
+                    reference: lc.reference,
+                    conditions: vec![ci],
+                }),
+            }
+        }
+    }
+    let supports = first
+        .supports
+        .iter()
+        .enumerate()
+        .map(|(row, r)| {
+            let mut e = EnvelopeSupport {
+                node_id: r.node_id,
+                tag: r.tag.clone(),
+                support_type: r.support_type.clone(),
+                max: vec![[f64::NEG_INFINITY; 6]; cases.len()],
+                min: vec![[f64::INFINITY; 6]; cases.len()],
+                max_condition: vec![[0; 6]; cases.len()],
+                min_condition: vec![[0; 6]; cases.len()],
+            };
+            for (k, case) in cases.iter().enumerate() {
+                for &ci in &case.conditions {
+                    let s = &sheets[ci];
+                    let col = s.cases.iter().position(|c| c.id == case.id).unwrap_or(0);
+                    let v = s.supports[row].loads[col];
+                    for (j, &x) in v.iter().enumerate() {
+                        if x > e.max[k][j] {
+                            e.max[k][j] = x;
+                            e.max_condition[k][j] = ci;
+                        }
+                        if x < e.min[k][j] {
+                            e.min[k][j] = x;
+                            e.min_condition[k][j] = ci;
+                        }
+                    }
+                }
+            }
+            e
+        })
+        .collect();
+    let mut notes = vec![
+        "Each case is enveloped on its own over the conditions: maxima of different cases may come from different conditions. OPE is the solved operating total of each condition.".into(),
+    ];
+    if cases.iter().any(|c| c.conditions.len() != sheets.len()) {
+        notes.push("Some cases appear in only some conditions; each is enveloped over the conditions that have it.".into());
+    }
+    Ok(SupportLoadEnvelope {
+        schema: SUPPORT_LOAD_ENVELOPE_SCHEMA.into(),
+        network_name: first.network_name.clone(),
+        conditions: sheets.iter().map(|s| s.condition_id.clone()).collect(),
+        condition_names: sheets.iter().map(|s| s.condition_name.clone()).collect(),
+        cases,
+        supports,
+        notes,
     })
 }

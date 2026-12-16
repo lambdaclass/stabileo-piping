@@ -125,6 +125,14 @@ fn sustained_stress_is_the_maximum_over_installed_and_operating_support_states()
     // Over the rest the installed state governs, at the anchor the held operating state.
     let edge = |id: usize| res.edges.iter().find(|e| e.edge_id == id).unwrap();
     let inst = |id: usize| installed.edges.iter().find(|e| e.edge_id == id).unwrap();
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "edge 10 (over the rest) S_L vs installed-state linear solve, MPa",
+        inst(10).sl_mpa,
+        edge(10).sl_mpa,
+        piping_vv::Tol::Rel(TOL),
+        (edge(10).sl_mpa - inst(10).sl_mpa).abs() < TOL * inst(10).sl_mpa,
+    );
     assert!((edge(10).sl_mpa - inst(10).sl_mpa).abs() < TOL * inst(10).sl_mpa);
     assert!(edge(1).sl_mpa > 1.5 * inst(1).sl_mpa, "held state at the anchor");
     // A certified ratio bound, when given, covers the enveloped ratio.
@@ -148,6 +156,14 @@ fn governing_support_state_and_held_reactions_are_reported() {
     assert_eq!(held[2], 0.0, "held operating state: the rest is inactive");
     let fz = r.sus_force_kn[2];
     let fz_ref = rest_reaction(&installed).sus_force_kn[2];
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "rest sustained F_z vs installed-state linear solve, kN",
+        fz_ref,
+        fz,
+        piping_vv::Tol::Rel(TOL),
+        (fz - fz_ref).abs() < TOL * fz_ref,
+    );
     assert!((fz - fz_ref).abs() < TOL * fz_ref, "{fz} vs {fz_ref}");
     // The held reactions carry the whole weight, as the installed ones do.
     let held_of = |r: &piping_stress::SupportReactionResult| r.sus_held_force_kn.unwrap_or(r.sus_force_kn);
@@ -171,6 +187,14 @@ fn without_a_state_change_there_is_one_sustained_state() {
     assert!(!res.warnings.iter().any(|w| w.contains("§302.3.5(d)")));
     let installed = installed_reference();
     for (e, i) in res.edges.iter().zip(&installed.edges) {
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} S_L at install temperature vs installed-state linear solve, MPa", e.edge_id),
+            i.sl_mpa,
+            e.sl_mpa,
+            piping_vv::Tol::Rel(TOL),
+            (e.sl_mpa - i.sl_mpa).abs() < TOL * i.sl_mpa,
+        );
         assert!((e.sl_mpa - i.sl_mpa).abs() < TOL * i.sl_mpa, "edge {}", e.edge_id);
     }
 }
@@ -219,6 +243,14 @@ fn primary_sustained_reactions_are_the_installed_state() {
         assert_eq!(r.node_id, i.node_id);
         for k in 0..3 {
             let tol = TOL * i.sus_force_kn.iter().map(|v| v.abs()).fold(1.0, f64::max);
+            piping_vv::record_with(
+                env!("CARGO_CRATE_NAME"),
+                &format!("node {} sustained F{k} vs installed-state linear solve, kN", r.node_id),
+                i.sus_force_kn[k],
+                r.sus_force_kn[k],
+                "abs 1%·max(|F_installed|, 1 kN)",
+                (r.sus_force_kn[k] - i.sus_force_kn[k]).abs() < tol,
+            );
             assert!(
                 (r.sus_force_kn[k] - i.sus_force_kn[k]).abs() < tol,
                 "node {} F{k}: {} vs installed {}",
@@ -362,6 +394,14 @@ fn displacements_of_both_sustained_states_are_reported() {
     // as the bilateral reference does not), sagging below the rest with it inactive, lifted
     // off in operation.
     let inst_ref = at(&installed, REST_NODE).sus.translation_m[2];
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "rest node sustained u_z vs installed-state linear solve, m",
+        inst_ref,
+        d.sus.translation_m[2],
+        piping_vv::Tol::Abs(1e-4),
+        (d.sus.translation_m[2] - inst_ref).abs() < 1e-4,
+    );
     assert!((d.sus.translation_m[2] - inst_ref).abs() < 1e-4, "{} vs {inst_ref}", d.sus.translation_m[2]);
     assert!(held.translation_m[2] < d.sus.translation_m[2] - 1e-4, "{held:?} vs {:?}", d.sus);
     assert!(ope > 0.0, "the rest lifts off: uz {ope}");

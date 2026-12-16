@@ -13,11 +13,11 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `56282b30dd5bde19768d8090339912358ad97572` |
+| Source revision | `69815d606b5ac8db1394d589a48f8589f5e5ab1e` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
-| Generated on | 2026-12-10 |
+| Generated on | 2026-12-11 |
 
 The source revision is the commit the tests were run on. A commit that only updates this file is therefore one commit later than the revision above.
 
@@ -61,20 +61,22 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [analytical_benchmarks](#analytical-benchmarks) | analytical | 15 / 15 | 0 | 358 | 358 |
 | [multi_condition](#multi-condition) | analytical | 4 / 4 | 0 | 3 | 3 |
 | [pipeline_codes](#pipeline-codes) | analytical | 23 / 23 | 0 | 31 | 31 |
-| [b313_allowables](#b313-allowables) | code formula | 5 / 5 | 0 | 0 | 0 |
-| [sustained_support_conditions](#sustained-support-conditions) | code formula | 9 / 9 | 0 | 0 | 0 |
+| [vessel_nozzles](#vessel-nozzles) | analytical | 2 / 2 | 0 | 5 | 5 |
+| [b313_allowables](#b313-allowables) | code formula | 5 / 5 | 0 | 14 | 14 |
+| [sustained_support_conditions](#sustained-support-conditions) | code formula | 9 / 9 | 0 | 26 | 26 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [cirsoc](#cirsoc) | code formula | 7 / 7 | 0 | 93 | 93 |
-| [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 2 / 2 | 0 | 0 | 0 |
+| [api610_nozzle_loads](#api610-nozzle-loads) | consistency | 2 / 2 | 0 | 4 | 4 |
 | [appendix_s](#appendix-s) | published example | 13 / 13 | 3 | 59 | 56 |
+| [flange_design](#flange-design) | published example | 4 / 4 | 0 | 42 | 42 |
 | [caesar_tutorial_a](#caesar-tutorial-a) | code-to-code | 11 / 11 | 2 | 207 | 196 |
 | [nrc_benchmarks](#nrc-benchmarks) | code-to-code | 6 / 6 | 1 | 136 | 135 |
-| [epanet_reference](#epanet-reference) | code-to-code | 3 / 3 | 0 | 46 | 46 |
+| [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
-| [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 0 | 0 |
-| **Total** | | **118 / 118** | **6** | **993** | **978** |
+| [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
+| **Total** | | **125 / 125** | **6** | **1186** | **1171** |
 
-All 118 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 125 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -633,11 +635,43 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="vessel-nozzles"></a>
+
+#### 5.4 Vessel nozzle shell model (`vessel_nozzles`)
+
+- **Source:** `crates/piping-stress/tests/vessel_nozzles.rs`
+- **Referent:** Kirchhoff plate theory for an annular plate clamped at the outer edge with a rigid central boss (axial stiffness and surface bending stress at the boss, solved in closed form in the test); unpierced thin cylinder under internal pressure, hoop P·D/(2t) on the mean diameter, axial half of it.
+- **Reproduce:** `cargo test --release -p piping-stress --test vessel_nozzles -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `flat_plate_stiffness_and_boss_stress_match_annular_plate_theory` | Annular plate b = 1 m, t = 10 mm, boss a = 0.1 m: the fine mesh is within 5 % of the plate solution and has less than half the error of the coarse mesh (64 spokes, about 6 % off); the boss surface stress within 5 %. | pass |
+| `vessel_nozzle_pressure_only_matches_thin_cylinder_hoop_stress` | Pressure-only membrane stress is that of the unpierced cylinder. The pressure is not an FE load in this model (see `nozzle_local_stresses`), so this checks the superposition path and the Pa → MPa and diameter conventions, not the shell solve. | pass |
+
+<details><summary><code>flat_plate_stiffness_and_boss_stress_match_annular_plate_theory</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| annular plate axial stiffness, 96 spokes h ≤ 25 mm, kN/m | 1186.69 | 1162.30 | -24.3940 | 2.056% | rel 5% | yes |
+| boss surface von Mises stress under 1 kN, MPa | 15.4970 | 14.8214 | -0.675594 | 4.360% | rel 5% | yes |
+
+</details>
+
+<details><summary><code>vessel_nozzle_pressure_only_matches_thin_cylinder_hoop_stress</code>: 3 quantities, 3 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| SUS membrane von Mises (√3/2)·P·D/(2t), MPa | 80.5404 | 80.5404 | 0 | 0 | rel 1e-9 | yes |
+| SUS membrane + bending von Mises, MPa | 80.5404 | 80.5404 | 0 | 0 | rel 1e-9 | yes |
+| OPE P_L + P_b + Q von Mises, MPa | 80.5404 | 80.5404 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
 ### Code verification: formulas and requirements of the design codes
 
 <a id="b313-allowables"></a>
 
-#### 5.4 ASME B31.3-2022 allowables (`b313_allowables`)
+#### 5.5 ASME B31.3-2022 allowables (`b313_allowables`)
 
 - **Source:** `crates/piping-stress/tests/b313_allowables.rs`
 - **Referent:** ASME B31.3-2022 §302.3.5 eqs. (1a)–(1c) (cycle factor f, f_m, 138 MPa limit on S_c and S_h), §302.3.6(a) occasional limit, Table A-1M minimum temperatures.
@@ -651,9 +685,51 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `occasional_check_uses_each_edge_temperature_and_pressure` | §302.3.6(a): the occasional limit is k·S_h at the metal temperature of the condition, and S_L is computed with the equations of §320.2. With per-edge temperatures and pressures (`edge_temperatures_c`, `edge_pressures_pa`, as the coupled evaluation passes them), both must be those of the edge, as in the sustained check, not those of the condition. | pass |
 | `minimum_temperature_of_curve_b_grades_follows_the_wall_thickness` | Table A-1M gives "B" as the minimum temperature of A106 B: curve B of Figure 323.2.2A (Table 323.2.2A), −29 °C up to 12.7 mm of nominal thickness and warmer beyond. A DN 300 Sch 80 line (17.48 mm) reaches −13 °C, so −20 °C is below its minimum; a DN 150 Sch 40 line (7.11 mm) is not. | pass |
 
+<details><summary><code>stress_range_factor_follows_eq_1c_at_high_cycles</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 S_A vs f·1.25·(Sc + Sh), f = 0.4325, MPa | 149.228 | 135.086 | -14.1411 | 9.476% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 2 S_A vs f·1.25·(Sc + Sh), f = 0.4325, MPa | 149.228 | 135.086 | -14.1411 | 9.476% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>stress_range_factor_is_capped_at_f_m</code>: 6 quantities, 6 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 S_A vs f·1.25·(Sc + Sh), f = 1.2000, MPa | 414.000 | 374.769 | -39.2314 | 9.476% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 2 S_A vs f·1.25·(Sc + Sh), f = 1.2000, MPa | 414.000 | 374.769 | -39.2314 | 9.476% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 1 S_A vs f·1.25·(Sc + Sh), f = 1.2000, MPa | 400.500 | 360.888 | -39.6118 | 9.891% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 2 S_A vs f·1.25·(Sc + Sh), f = 1.2000, MPa | 400.500 | 360.888 | -39.6118 | 9.891% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 1 S_A vs f·1.25·(Sc + Sh), f = 1.0000, MPa | 291.375 | 258.682 | -32.6928 | 11.220% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 2 S_A vs f·1.25·(Sc + Sh), f = 1.0000, MPa | 291.375 | 258.682 | -32.6928 | 11.220% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>sc_and_sh_are_limited_to_138_mpa_in_the_allowable_range</code>: 2 quantities, 2 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 S_A vs f·1.25·(Sc + Sh), f = 1.0000, MPa | 345.000 | 312.307 | -32.6928 | 9.476% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+| edge 2 S_A vs f·1.25·(Sc + Sh), f = 1.0000, MPa | 345.000 | 312.307 | -32.6928 | 9.476% | within [f·(1.25·(Sc + Sh) − S_L), f·1.25·(Sc + Sh)], rel 1e-9 | yes |
+
+</details>
+
+<details><summary><code>occasional_check_uses_each_edge_temperature_and_pressure</code>: 4 quantities, 4 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 occasional allowable vs 1.33·S_h(400 °C), MPa | 126.483 | 126.483 | 0 | 0 | abs 1.0e-9 | yes |
+| edge 1 occasional S_L vs sustained-check S_L, MPa | 68.9441 | 68.9441 | 0 | 0 | rel 1e-9 | yes |
+| edge 2 occasional allowable vs 1.33·S_h(400 °C), MPa | 126.483 | 126.483 | 0 | 0 | abs 1.0e-9 | yes |
+| edge 2 occasional S_L vs sustained-check S_L, MPa | 68.9441 | 68.9441 | 0 | 0 | rel 1e-9 | yes |
+
+</details>
+
 <a id="sustained-support-conditions"></a>
 
-#### 5.5 S_L over all support conditions (`sustained_support_conditions`)
+#### 5.6 S_L over all support conditions (`sustained_support_conditions`)
 
 - **Source:** `crates/piping-stress/tests/sustained_support_conditions.rs`
 - **Referent:** ASME B31.3-2022 §302.3.5(d) definition of S_L (maximum over all support conditions) and Appendix S, Example 2, Table S302.6.2 support scenarios; installed-state solve as independent reference.
@@ -671,9 +747,70 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `ranges_between_conditions_consider_both_sustained_references` | Between two operating conditions the range is taken with both sides held and with both installed, and the larger kept: it is never below either matched pair, and with a support changing state the envelope names the reference that governs. | pass |
 | `displacements_of_both_sustained_states_are_reported` | Nodal displacements of both sustained states: the installed one (rest seated) in `sus`, the held operating one (rest inactive) in `sus_held`, with the range from each. | pass |
 
+<details><summary><code>sustained_stress_is_the_maximum_over_installed_and_operating_support_states</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 10 (over the rest) S_L vs installed-state linear solve, MPa | 22.1588 | 22.1039 | -0.0548226 | 0.247% | rel 1% | yes |
+
+</details>
+
+<details><summary><code>governing_support_state_and_held_reactions_are_reported</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| rest sustained F_z vs installed-state linear solve, kN | 3.53131 | 3.52453 | -0.00677318 | 0.192% | rel 1% | yes |
+
+</details>
+
+<details><summary><code>without_a_state_change_there_is_one_sustained_state</code>: 14 quantities, 14 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| edge 1 S_L at install temperature vs installed-state linear solve, MPa | 30.1701 | 30.2069 | 0.0367962 | 0.122% | rel 1% | yes |
+| edge 2 S_L at install temperature vs installed-state linear solve, MPa | 16.0732 | 16.0998 | 0.0266164 | 0.166% | rel 1% | yes |
+| edge 3 S_L at install temperature vs installed-state linear solve, MPa | 12.6421 | 12.6340 | -0.00803613 | 0.064% | rel 1% | yes |
+| edge 4 S_L at install temperature vs installed-state linear solve, MPa | 16.8339 | 16.8360 | 0.00214374 | 0.013% | rel 1% | yes |
+| edge 5 S_L at install temperature vs installed-state linear solve, MPa | 17.7240 | 17.7364 | 0.0123236 | 0.070% | rel 1% | yes |
+| edge 6 S_L at install temperature vs installed-state linear solve, MPa | 17.7240 | 17.7364 | 0.0123236 | 0.070% | rel 1% | yes |
+| edge 7 S_L at install temperature vs installed-state linear solve, MPa | 15.3125 | 15.3350 | 0.0225035 | 0.147% | rel 1% | yes |
+| edge 8 S_L at install temperature vs installed-state linear solve, MPa | 9.84214 | 9.79750 | -0.0446428 | 0.454% | rel 1% | yes |
+| edge 9 S_L at install temperature vs installed-state linear solve, MPa | 22.1588 | 22.1039 | -0.0548226 | 0.247% | rel 1% | yes |
+| edge 10 S_L at install temperature vs installed-state linear solve, MPa | 22.1588 | 22.1039 | -0.0548226 | 0.247% | rel 1% | yes |
+| edge 11 S_L at install temperature vs installed-state linear solve, MPa | 12.4140 | 12.3976 | -0.0163552 | 0.132% | rel 1% | yes |
+| edge 12 S_L at install temperature vs installed-state linear solve, MPa | 7.59699 | 7.53463 | -0.0623591 | 0.821% | rel 1% | yes |
+| edge 13 S_L at install temperature vs installed-state linear solve, MPa | 7.62012 | 7.55716 | -0.0629569 | 0.826% | rel 1% | yes |
+| edge 14 S_L at install temperature vs installed-state linear solve, MPa | 5.91101 | 5.87896 | -0.0320537 | 0.542% | rel 1% | yes |
+
+</details>
+
+<details><summary><code>primary_sustained_reactions_are_the_installed_state</code>: 9 quantities, 9 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| node 1 sustained F0 vs installed-state linear solve, kN | -0.124231 | -0.121027 | 0.00320353 | 2.579% | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 1 sustained F1 vs installed-state linear solve, kN | 0 | 0 | 0 | — | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 1 sustained F2 vs installed-state linear solve, kN | 2.19257 | 2.19398 | 0.00141735 | 0.065% | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 10 sustained F0 vs installed-state linear solve, kN | 0 | 0 | 0 | — | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 10 sustained F1 vs installed-state linear solve, kN | 0 | 0 | 0 | — | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 10 sustained F2 vs installed-state linear solve, kN | 3.53131 | 3.52453 | -0.00677318 | 0.192% | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 15 sustained F0 vs installed-state linear solve, kN | 0.124231 | 0.121027 | -0.00320353 | 2.579% | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 15 sustained F1 vs installed-state linear solve, kN | 0 | 0 | 0 | — | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+| node 15 sustained F2 vs installed-state linear solve, kN | 1.63125 | 1.63661 | 0.00535583 | 0.328% | abs 1%·max(\|F_installed\|, 1 kN) | yes |
+
+</details>
+
+<details><summary><code>displacements_of_both_sustained_states_are_reported</code>: 1 quantities, 1 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| rest node sustained u_z vs installed-state linear solve, m | 0 | -1.70033e-5 | -1.70033e-5 | — | abs 1.0e-4 | yes |
+
+</details>
+
 <a id="flanged-bends"></a>
 
-#### 5.6 B31J flanged-bend factor c (`flanged_bends`)
+#### 5.7 B31J flanged-bend factor c (`flanged_bends`)
 
 - **Source:** `crates/piping-stress/tests/flanged_bends.rs`
 - **Referent:** ASME B31J-2017 Table 1-1 item 1.1 and Note (2), Figure 1-5: c = h^(1/6) (one end) and h^(1/3) (both ends) on k, i_i and i_o, evaluated independently of the compiler.
@@ -763,7 +900,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="cirsoc"></a>
 
-#### 5.7 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
+#### 5.8 CIRSOC 103-2018 seismic and CIRSOC 102-2025 wind loads (`cirsoc`)
 
 - **Source:** `crates/piping-stress/tests/cirsoc.rs`
 - **Referent:** INPRES-CIRSOC 103-2018 Parte I (Tables, Chapter 10 item 13 ductile piping a_p = 2.5, R_p = 6.0, spectrum branches) and CIRSOC 102-2025 (velocity pressure, Annex I drag), evaluated by hand in the test; ASCE 7 regression.
@@ -911,7 +1048,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="appendix-s"></a>
 
-#### 5.8 ASME B31.3 Appendix S worked examples (`appendix_s`)
+#### 5.9 ASME B31.3 Appendix S worked examples (`appendix_s`)
 
 - **Source:** `crates/piping-stress/tests/appendix_s.rs`
 - **Referent:** ASME B31.3-2022 Appendix S, Examples 1–3 (published reactions, moments and stresses), plus closed-form flexibility checks (guided cantilever, force-method L-bend, fixed–fixed beam).
@@ -1072,9 +1209,87 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="flange-design"></a>
+
+#### 5.10 Flange design (ASME VIII-1 Appendix 2) and bolted joint assembly (ASME PCC-1) (`flange_design`)
+
+- **Source:** `crates/piping-stress/tests/flange_design.rs`
+- **Referent:** ASME PTB-4-2013 worked examples E4.16.1 (integral weld-neck flange) and E4.16.2 (loose slip-on flange with hub): gasket and bolt loads, required bolt area, flange stresses and rigidity index in operation and seating; ASME PCC-1-2010 Appendix O example O-4.3 (NPS 3 Class 300): assembly bolt stress and its gasket, flange-rotation and maximum-gasket limits, torque per bolt (published to whole ksi, hence the looser band).
+- **Reproduce:** `cargo test --release -p piping-stress --test flange_design -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `ptb_4_2013_e4_16_1_integral` | ASME PTB-4-2013 E4.16.1, integral flange. | pass |
+| `ptb_4_2013_e4_16_2_loose_slip_on` | ASME PTB-4-2013 E4.16.2, loose slip-on flange with hub. | pass |
+| `pcc_1_2010_o_4_3_nps_3_class_300` | ASME PCC-1-2010 O-4.3, NPS 3 Class 300 at ambient temperature. | pass |
+| `flange_checks_use_local_cut_forces_in_each_condition` | — | pass |
+
+<details><summary><code>ptb_4_2013_e4_16_1_integral</code>: 19 quantities, 19 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| gasket factor m | 3.75000 | 3.75000 | 0 | 0 | rel 0.1% | yes |
+| gasket seating stress y, psi | 7600.00 | 7600.00 | 0 | 0 | rel 0.1% | yes |
+| effective gasket width b, in | 0.203100 | 0.203125 | 2.50000e-5 | 0.012% | rel 0.1% | yes |
+| gasket reaction diameter G, in | 29.5000 | 29.5000 | 0 | 0 | rel 0.1% | yes |
+| operating bolt load W_m1, lbf | 111330 | 111332 | 2.34636 | 2.1e-5 | rel 0.1% | yes |
+| operating flange design bolt load W, lbf | 111330 | 111332 | 2.34636 | 2.1e-5 | rel 0.1% | yes |
+| seating bolt load W_m2, lbf | 143052 | 143070 | 17.5929 | 0.012% | rel 0.1% | yes |
+| seating flange design bolt load W, lbf | 237626 | 237635 | 8.74647 | 3.7e-5 | rel 0.1% | yes |
+| required bolt area A_m, in² | 5.72210 | 5.72280 | 7.03718e-4 | 0.012% | rel 0.1% | yes |
+| operating flange moment M_o, in·lbf | 206635 | 206633 | -1.54341 | 7.5e-6 | rel 0.1% | yes |
+| operating longitudinal hub stress S_H, psi | 17789.3 | 17789.9 | 0.633156 | 3.6e-5 | rel 0.1% | yes |
+| operating radial flange stress S_R, psi | 6153.90 | 6154.55 | 0.653490 | 0.011% | rel 0.1% | yes |
+| operating tangential flange stress S_T, psi | 5553.80 | 5551.04 | -2.76175 | 0.050% | rel 0.1% | yes |
+| operating rigidity index J | 0.831900 | 0.831360 | -5.40282e-4 | 0.065% | rel 0.1% | yes |
+| seating flange moment M_o, in·lbf | 207923 | 207931 | 7.66566 | 3.7e-5 | rel 0.1% | yes |
+| seating longitudinal hub stress S_H, psi | 17900.3 | 17901.6 | 1.34993 | 7.5e-5 | rel 0.1% | yes |
+| seating radial flange stress S_R, psi | 6192.30 | 6193.20 | 0.902700 | 0.015% | rel 0.1% | yes |
+| seating tangential flange stress S_T, psi | 5588.30 | 5585.90 | -2.40248 | 0.043% | rel 0.1% | yes |
+| seating rigidity index J | 0.740300 | 0.739833 | -4.66932e-4 | 0.063% | rel 0.1% | yes |
+
+</details>
+
+<details><summary><code>ptb_4_2013_e4_16_2_loose_slip_on</code>: 15 quantities, 15 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| effective gasket width b, in | 0.353600 | 0.353553 | -4.66094e-5 | 0.013% | rel 0.1% | yes |
+| gasket reaction diameter G, in | 22.1678 | 22.1679 | 9.32188e-5 | 4.2e-6 | rel 0.1% | yes |
+| operating bolt load W_m1, lbf | 218005 | 218001 | -4.22004 | 1.9e-5 | rel 0.1% | yes |
+| seating bolt load W_m2, lbf | 61563.7 | 61555.8 | -7.85340 | 0.013% | rel 0.1% | yes |
+| seating flange design bolt load W, lbf | 387702 | 387700 | -2.11002 | 5.4e-6 | rel 0.1% | yes |
+| operating flange moment M_o, in·lbf | 683110 | 683097 | -13.7080 | 2.0e-5 | rel 0.1% | yes |
+| operating longitudinal hub stress S_H, psi | 3866.40 | 3866.33 | -0.0720929 | 1.9e-5 | rel 0.1% | yes |
+| operating radial flange stress S_R, psi | 4082.00 | 4081.74 | -0.255967 | 6.3e-5 | rel 0.1% | yes |
+| operating tangential flange stress S_T, psi | 17286.6 | 17286.3 | -0.287566 | 1.7e-5 | rel 0.1% | yes |
+| operating rigidity index J | 1.63990 | 1.63992 | 2.16039e-5 | 1.3e-5 | rel 0.1% | yes |
+| seating flange moment M_o, in·lbf | 936728 | 936705 | -23.1583 | 2.5e-5 | rel 0.1% | yes |
+| seating longitudinal hub stress S_H, psi | 5301.90 | 5301.75 | -0.150507 | 2.8e-5 | rel 0.1% | yes |
+| seating radial flange stress S_R, psi | 5597.50 | 5597.14 | -0.358506 | 6.4e-5 | rel 0.1% | yes |
+| seating tangential flange stress S_T, psi | 23704.6 | 23704.1 | -0.532373 | 2.2e-5 | rel 0.1% | yes |
+| seating rigidity index J | 1.98870 | 1.98870 | 1.60407e-6 | 8.1e-7 | rel 0.1% | yes |
+
+</details>
+
+<details><summary><code>pcc_1_2010_o_4_3_nps_3_class_300</code>: 8 quantities, 8 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| selected bolt assembly stress, ksi | 63.0000 | 63.0000 | -7.10543e-15 | 1.1e-16 | rel 1e-12 | yes |
+| assembly bolt load (8 bolts), lbf | 152158 | 152158 | -2.91038e-11 | 1.9e-16 | rel 1e-12 | yes |
+| bolt stress for the gasket target stress, ksi | 64.0000 | 64.2183 | 0.218284 | 0.341% | rel 2.5% | yes |
+| bolt stress limit for minimum gasket seating, ksi | 26.7000 | 26.7576 | 0.0576184 | 0.216% | rel 2.5% | yes |
+| bolt stress limit for minimum gasket operating stress, ksi | 24.0000 | 24.4649 | 0.464934 | 1.937% | rel 2.5% | yes |
+| bolt stress limit for maximum gasket stress, ksi | 85.0000 | 85.6244 | 0.624379 | 0.735% | rel 2.5% | yes |
+| bolt stress limit for flange rotation, ksi | 197.000 | 196.875 | -0.125000 | 0.063% | rel 2.5% | yes |
+| torque per bolt, ft·lbf | 240.000 | 237.746 | -2.25375 | 0.939% | rel 2.5% | yes |
+
+</details>
+
 <a id="multiphase-reference"></a>
 
-#### 5.9 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
+#### 5.11 Two-phase flow (Beggs & Brill, homogeneous) (`multiphase_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/multiphase_reference.rs`
 - **Referent:** Brill & Mukherjee, Multiphase Flow in Wells, Example 4.7 (vertical pressure gradient), single-phase limits against Darcy–Weisbach, flow-map boundaries and mass conservation along a path.
@@ -1175,7 +1390,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="caesar-tutorial-a"></a>
 
-#### 5.10 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
+#### 5.12 CAESAR II Applications Guide 15.1, Tutorial A (TUTOR-A) (`caesar_tutorial_a`)
 
 - **Source:** `crates/piping-stress/tests/caesar_tutorial_a.rs`
 - **Referent:** CAESAR II output listings of Tutorial A (Hexagon, Applications Guide 15.1): hanger table, CASE 3 (OPE) and CASE 4 (SUS) displacements, restraint summary, CASE 4 (SUS) stresses, CASE 5 (EXP) stress summary. The model is rebuilt from the published input; the module documentation of the test lists every modelling difference.
@@ -1497,7 +1712,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="nrc-benchmarks"></a>
 
-#### 5.11 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
+#### 5.13 US NRC piping benchmark problems (BNL-NUREG-21241-R2) (`nrc_benchmarks`)
 
 - **Source:** `crates/piping-stress/tests/nrc_benchmarks.rs`
 - **Referent:** Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.
@@ -1700,7 +1915,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-reference"></a>
 
-#### 5.12 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.14 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -1711,6 +1926,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `two_loop_gravity_matches_epanet` | — | pass |
 | `pump_to_tank_matches_epanet` | — | pass |
 | `control_valves_match_epanet` | — | pass |
+| `throttle_valves_match_epanet_tcvs` | — | pass |
 
 <details><summary><code>two_loop_gravity_matches_epanet</code>: 15 quantities, 15 inside tolerance</summary>
 
@@ -1779,11 +1995,34 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<details><summary><code>throttle_valves_match_epanet_tcvs</code>: 16 quantities, 16 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| throttle_valves N1 total head, m | 60.0000 | 60.0000 | 0 | 0 | abs 0.03 | yes |
+| throttle_valves N2 total head, m | 57.8158 | 57.8205 | 0.00467319 | 8.1e-5 | abs 0.03 | yes |
+| throttle_valves N3 total head, m | 32.8243 | 32.8177 | -0.00660106 | 0.020% | abs 0.03 | yes |
+| throttle_valves N4 total head, m | 30.7805 | 30.7806 | 1.43563e-4 | 4.7e-6 | abs 0.03 | yes |
+| throttle_valves N5 total head, m | 54.0209 | 54.0365 | 0.0156435 | 0.029% | abs 0.03 | yes |
+| throttle_valves N6 total head, m | 37.4456 | 37.4259 | -0.0197079 | 0.053% | abs 0.03 | yes |
+| throttle_valves N7 total head, m | 30.0000 | 30.0000 | 0 | 0 | abs 0.03 | yes |
+| throttle_valves N8 total head, m | 30.6594 | 30.6595 | 1.30918e-4 | 4.3e-6 | abs 0.03 | yes |
+| throttle_valves E1 flow, m³/s | 0.0292427 | 0.0292628 | 2.01528e-5 | 0.069% | rel 0.25% | yes |
+| throttle_valves E2 flow, m³/s | 0.0108698 | 0.0108716 | 1.75069e-6 | 0.016% | rel 0.25% | yes |
+| throttle_valves E3 flow, m³/s | 0.0108698 | 0.0108716 | 1.75069e-6 | 0.016% | rel 0.25% | yes |
+| throttle_valves E4 flow, m³/s | 0.0183728 | 0.0183912 | 1.84001e-5 | 0.100% | rel 0.25% | yes |
+| throttle_valves E5 flow, m³/s | 0.0183728 | 0.0183912 | 1.84001e-5 | 0.100% | rel 0.25% | yes |
+| throttle_valves E6 flow, m³/s | 0.0183728 | 0.0183912 | 1.84001e-5 | 0.100% | rel 0.25% | yes |
+| throttle_valves E7 flow, m³/s | 0.0182427 | 0.0182628 | 2.01528e-5 | 0.110% | rel 0.25% | yes |
+| throttle_valves E8 flow, m³/s | 0.00300000 | 0.00300000 | 0 | 0 | rel 0.25% | yes |
+
+</details>
+
 ### Code verification: consistency tests (V&V 10 §4.1.1.4)
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.13 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.15 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -1794,9 +2033,20 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `nozzle_loads_exclude_pump_side_weight` | Pump between two anchored nozzles; the discharge carries a 3 m horizontal cantilever and the suction carries nothing. The pump body's own weight is carried by its anchors and must not appear in either nozzle load: the suction load is zero and the discharge load equals the anchor reaction of the same cantilever without the pump. | pass |
 | `each_nozzle_is_checked_at_its_own_dn` | Suction and discharge can be different sizes and Table 5 depends on size: each nozzle is checked at its own DN. A model that omits the nozzle sizes keeps the pump's `dn` for both. | pass |
 
+<details><summary><code>nozzle_loads_exclude_pump_side_weight</code>: 4 quantities, 4 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| suction nozzle resultant force, no piping attached, N | 0 | 0 | 0 | — | abs 1e-6·F_ref (discharge reference) | yes |
+| suction nozzle resultant moment, no piping attached, N·m | 0 | 0 | 0 | — | abs 1e-6·M_ref (discharge reference) | yes |
+| discharge nozzle resultant force vs anchored-cantilever reaction, N | 1379.09 | 1379.09 | 0 | 0 | rel 1e-6 | yes |
+| discharge nozzle resultant moment vs anchored-cantilever reaction, N·m | 2068.63 | 2068.63 | 0 | 0 | rel 1e-6 | yes |
+
+</details>
+
 <a id="epanet-benchmarks"></a>
 
-#### 5.14 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.16 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -1808,6 +2058,113 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `epanet_three_reservoir_junction_both_flow_regimes_machine_precision` | — | pass |
 | `parallel_identical_pumps_branched_manifold_symmetry_curve_and_npsh` | — | pass |
 | `parallel_pumps_hot_water_detects_negative_npsh_margin_and_warns` | — | pass |
+
+<details><summary><code>todini_pilati_alperovits_shamir_two_loop_gravity_network</code>: 52 quantities, 52 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| 2-loop reservoir supply vs total demand 1120 m³/h, m³/s | 0.311111 | 0.311111 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P1 flow vs total demand 1120 m³/h, m³/s | 0.311111 | 0.311111 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop node 2 net inflow vs demand, m³/s | 0.0277778 | 0.0277778 | 1.38778e-17 | 5.0e-16 | abs 1.0e-12 | yes |
+| 2-loop node 3 net inflow vs demand, m³/s | 0.0277778 | 0.0277778 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop node 4 net inflow vs demand, m³/s | 0.0333333 | 0.0333333 | 6.93889e-18 | 2.1e-16 | abs 1.0e-12 | yes |
+| 2-loop node 5 net inflow vs demand, m³/s | 0.0750000 | 0.0750000 | -1.38778e-17 | 1.9e-16 | abs 1.0e-12 | yes |
+| 2-loop node 6 net inflow vs demand, m³/s | 0.0916667 | 0.0916667 | -1.38778e-17 | 1.5e-16 | abs 1.0e-12 | yes |
+| 2-loop node 7 net inflow vs demand, m³/s | 0.0555556 | 0.0555556 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop Loop 1 head-loss sum vs 0 (Kirchhoff), m | 0 | -1.77636e-15 | -1.77636e-15 | — | abs 1.0e-12 | yes |
+| 2-loop Loop 2 head-loss sum vs 0 (Kirchhoff), m | 0 | 1.11022e-14 | 1.11022e-14 | — | abs 1.0e-12 | yes |
+| 2-loop outer loop head-loss sum vs 0 (Kirchhoff), m | 0 | 8.88178e-15 | 8.88178e-15 | — | abs 1.0e-12 | yes |
+| 2-loop P1 Reynolds number vs independent Darcy–Weisbach, - | 825765 | 825765 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P1 friction factor vs independent Colebrook–White, - | 0.0135964 | 0.0135964 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P1 head loss vs independent Darcy–Weisbach, m | 4.36444 | 4.36444 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P1 nodal head drop vs independent Darcy–Weisbach, m | 4.36444 | 4.36444 | -1.06581e-14 | 2.4e-15 | abs 1.0e-12 | yes |
+| 2-loop P1 Colebrook–White residual vs 0, - | 0 | 0 | 0 | — | abs 1.0e-12 | yes |
+| 2-loop P2 Reynolds number vs independent Darcy–Weisbach, - | 402183 | 402183 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P2 friction factor vs independent Colebrook–White, - | 0.0151687 | 0.0151687 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P2 head loss vs independent Darcy–Weisbach, m | 3.40150 | 3.40150 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P2 nodal head drop vs independent Darcy–Weisbach, m | 3.40150 | 3.40150 | 3.99680e-15 | 1.2e-15 | abs 1.0e-12 | yes |
+| 2-loop P2 Colebrook–White residual vs 0, - | 0 | 0 | 0 | — | abs 1.0e-12 | yes |
+| 2-loop P3 Reynolds number vs independent Darcy–Weisbach, - | 591326 | 591326 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P3 friction factor vs independent Colebrook–White, - | 0.0143650 | 0.0143650 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P3 head loss vs independent Darcy–Weisbach, m | 4.66593 | 4.66593 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P3 nodal head drop vs independent Darcy–Weisbach, m | 4.66593 | 4.66593 | 1.06581e-14 | 2.3e-15 | abs 1.0e-12 | yes |
+| 2-loop P3 Colebrook–White residual vs 0, - | 0 | 0 | 0 | — | abs 1.0e-12 | yes |
+| 2-loop P4 Reynolds number vs independent Darcy–Weisbach, - | 183754 | 183754 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P4 friction factor vs independent Colebrook–White, - | 0.0171508 | 0.0171508 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P4 head loss vs independent Darcy–Weisbach, m | 1.80362 | 1.80362 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P4 nodal head drop vs independent Darcy–Weisbach, m | 1.80362 | 1.80362 | 1.99840e-15 | 1.1e-15 | abs 1.0e-12 | yes |
+| 2-loop P4 Colebrook–White residual vs 0, - | 0 | 8.88178e-16 | 8.88178e-16 | — | abs 1.0e-12 | yes |
+| 2-loop P5 Reynolds number vs independent Darcy–Weisbach, - | 408633 | 408633 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P5 friction factor vs independent Colebrook–White, - | 0.0151405 | 0.0151405 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P5 head loss vs independent Darcy–Weisbach, m | 3.50496 | 3.50496 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P5 nodal head drop vs independent Darcy–Weisbach, m | 3.50496 | 3.50496 | 9.32587e-15 | 2.7e-15 | abs 1.0e-12 | yes |
+| 2-loop P5 Colebrook–White residual vs 0, - | 0 | 0 | 0 | — | abs 1.0e-12 | yes |
+| 2-loop P6 Reynolds number vs independent Darcy–Weisbach, - | 78438.3 | 78438.3 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P6 friction factor vs independent Colebrook–White, - | 0.0197291 | 0.0197291 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P6 head loss vs independent Darcy–Weisbach, m | 0.378049 | 0.378049 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P6 nodal head drop vs independent Darcy–Weisbach, m | 0.378049 | 0.378049 | -7.21645e-16 | 1.9e-15 | abs 1.0e-12 | yes |
+| 2-loop P6 Colebrook–White residual vs 0, - | 0 | 0 | 0 | — | abs 1.0e-12 | yes |
+| 2-loop P7 Reynolds number vs independent Darcy–Weisbach, - | 325951 | 325951 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P7 friction factor vs independent Colebrook–White, - | 0.0156790 | 0.0156790 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P7 head loss vs independent Darcy–Weisbach, m | 3.06805 | 3.06805 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P7 nodal head drop vs independent Darcy–Weisbach, m | 3.06805 | 3.06805 | 1.06581e-14 | 3.5e-15 | abs 1.0e-12 | yes |
+| 2-loop P7 Colebrook–White residual vs 0, - | 0 | 8.88178e-16 | 8.88178e-16 | — | abs 1.0e-12 | yes |
+| 2-loop P8 Reynolds number vs independent Darcy–Weisbach, - | 198382 | 198382 | 0 | 0 | abs 1.0e-7 | yes |
+| 2-loop P8 friction factor vs independent Colebrook–White, - | 0.0169642 | 0.0169642 | 0 | 0 | abs 1.0e-12 | yes |
+| 2-loop P8 head loss vs independent Darcy–Weisbach, m | 2.07939 | 2.07939 | -4.44089e-16 | 2.1e-16 | abs 1.0e-12 | yes |
+| 2-loop P8 nodal head drop vs independent Darcy–Weisbach, m | 2.07939 | 2.07939 | -4.88498e-15 | 2.3e-15 | abs 1.0e-12 | yes |
+| 2-loop P8 Colebrook–White residual vs 0, - | 0 | 8.88178e-16 | 8.88178e-16 | — | abs 1.0e-12 | yes |
+| 2-loop (P2 upsized) Loop 1 head-loss sum vs 0 (Kirchhoff), m | 0 | -8.88178e-15 | -8.88178e-15 | — | abs 1.0e-12 | yes |
+
+</details>
+
+<details><summary><code>epanet_three_reservoir_junction_both_flow_regimes_machine_precision</code>: 10 quantities, 10 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| 3-reservoir H_B = 90 m: junction head vs scalar root, m | 88.7098 | 88.7098 | -1.42109e-14 | 1.6e-16 | abs 1.0e-11 | yes |
+| 3-reservoir H_B = 90 m: Q1 vs scalar root, m³/s | 0.155073 | 0.155073 | 2.77556e-17 | 1.8e-16 | abs 1.0e-12 | yes |
+| 3-reservoir H_B = 90 m: Q2 vs scalar root, m³/s | 0.0307733 | 0.0307733 | 2.77556e-17 | 9.0e-16 | abs 1.0e-12 | yes |
+| 3-reservoir H_B = 90 m: Q3 vs scalar root, m³/s | 0.185846 | 0.185846 | -2.77556e-17 | 1.5e-16 | abs 1.0e-12 | yes |
+| 3-reservoir H_B = 90 m: junction continuity Q1 + Q2 − Q3 vs 0, m³/s | 0 | 0 | 0 | — | abs 1.0e-13 | yes |
+| 3-reservoir H_B = 65 m: junction head vs scalar root, m | 74.5784 | 74.5784 | -1.42109e-14 | 1.9e-16 | abs 1.0e-11 | yes |
+| 3-reservoir H_B = 65 m: Q1 vs scalar root, m³/s | 0.236608 | 0.236608 | 5.55112e-17 | 2.3e-16 | abs 1.0e-12 | yes |
+| 3-reservoir H_B = 65 m: Q2 vs scalar root, m³/s | -0.0897358 | -0.0897358 | 0 | 0 | abs 1.0e-12 | yes |
+| 3-reservoir H_B = 65 m: Q3 vs scalar root, m³/s | 0.146872 | 0.146872 | -2.77556e-17 | 1.9e-16 | abs 1.0e-12 | yes |
+| 3-reservoir H_B = 65 m: junction continuity Q1 + Q2 − Q3 vs 0, m³/s | 0 | 0 | 0 | — | abs 1.0e-13 | yes |
+
+</details>
+
+<details><summary><code>parallel_identical_pumps_branched_manifold_symmetry_curve_and_npsh</code>: 24 quantities, 24 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| pump A edge head gain vs curve at its flow, m | 28.7781 | 28.7781 | 0 | 0 | abs 1.0e-12 | yes |
+| pump A nodal head rise vs curve at its flow, m | 28.7781 | 28.7781 | -3.55271e-15 | 1.2e-16 | abs 1.0e-11 | yes |
+| pump A NPSHa vs (p_s + p_atm − p_v)/(ρg), m | 17.4105 | 17.4105 | 0 | 0 | abs 1.0e-12 | yes |
+| pump A NPSH margin vs NPSHa − NPSHr, m | 13.4105 | 13.4105 | 0 | 0 | abs 1.0e-12 | yes |
+| pump B edge head gain vs curve at its flow, m | 28.7781 | 28.7781 | 0 | 0 | abs 1.0e-12 | yes |
+| pump B nodal head rise vs curve at its flow, m | 28.7781 | 28.7781 | -3.55271e-15 | 1.2e-16 | abs 1.0e-11 | yes |
+| pump B NPSHa vs (p_s + p_atm − p_v)/(ρg), m | 17.4105 | 17.4105 | 0 | 0 | abs 1.0e-12 | yes |
+| pump B NPSH margin vs NPSHa − NPSHr, m | 13.4105 | 13.4105 | 0 | 0 | abs 1.0e-12 | yes |
+| manifold P1 head loss vs independent Darcy–Weisbach + K, m | 0.224168 | 0.224168 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P1 nodal head drop vs independent Darcy–Weisbach + K, m | 0.224168 | 0.224168 | 1.38778e-16 | 6.2e-16 | abs 1.0e-11 | yes |
+| manifold P2 head loss vs independent Darcy–Weisbach + K, m | 0.477295 | 0.477295 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P2 nodal head drop vs independent Darcy–Weisbach + K, m | 0.477295 | 0.477295 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P4 head loss vs independent Darcy–Weisbach + K, m | 0.667611 | 0.667611 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P4 nodal head drop vs independent Darcy–Weisbach + K, m | 0.667611 | 0.667611 | -1.22125e-15 | 1.8e-15 | abs 1.0e-11 | yes |
+| manifold P5 head loss vs independent Darcy–Weisbach + K, m | 0.477295 | 0.477295 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P5 nodal head drop vs independent Darcy–Weisbach + K, m | 0.477295 | 0.477295 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P7 head loss vs independent Darcy–Weisbach + K, m | 0.667611 | 0.667611 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P7 nodal head drop vs independent Darcy–Weisbach + K, m | 0.667611 | 0.667611 | -1.22125e-15 | 1.8e-15 | abs 1.0e-11 | yes |
+| manifold P8 head loss vs independent Darcy–Weisbach + K, m | 2.51380 | 2.51380 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P8 nodal head drop vs independent Darcy–Weisbach + K, m | 2.51380 | 2.51380 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P9 head loss vs independent Darcy–Weisbach + K, m | 2.89525 | 2.89525 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P9 nodal head drop vs independent Darcy–Weisbach + K, m | 2.89525 | 2.89525 | 6.21725e-15 | 2.1e-15 | abs 1.0e-11 | yes |
+| manifold P10 head loss vs independent Darcy–Weisbach + K, m | 1.34061 | 1.34061 | 0 | 0 | abs 1.0e-11 | yes |
+| manifold P10 nodal head drop vs independent Darcy–Weisbach + K, m | 1.34061 | 1.34061 | 3.77476e-15 | 2.8e-15 | abs 1.0e-11 | yes |
+
+</details>
 
 ## 6. Known disagreements
 
@@ -1960,7 +2317,7 @@ These were claimed by the audit and found false: `Storage::step` near the air-ve
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 56282b30dd5bde19768d8090339912358ad97572
+git checkout 69815d606b5ac8db1394d589a48f8589f5e5ab1e
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```

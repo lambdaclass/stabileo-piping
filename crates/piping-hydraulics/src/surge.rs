@@ -34,6 +34,10 @@
 //!   pump trip behind a check valve, either with zero rotating inertia (which bounds the
 //!   downsurge from above) or running down on its inertia by the first-quadrant
 //!   homologous laws (`PumpInertia`).
+//! * Valves with control: a throttle valve keeps its Cv/Kv opening (the GGA open resistance);
+//!   PRV, PSV and FCV are held at their steady-state opening (ACTIVE: ζ = ΔH₀/q₀²), since
+//!   their actuators are taken as slower than the pressure wave; a check valve closes the
+//!   instant its flow reverses and reopens on forward head (no disc inertia, no slam).
 //!
 //! Results are checked against ASME B31.3 §302.2.4: the peak pressure in every pipe is
 //! compared with the internal pressure rating from eq. (3a) times the occasional variation
@@ -42,10 +46,12 @@
 use std::collections::{BTreeMap, BTreeSet, BinaryHeap, HashMap};
 
 use piping_ir::units::{ATM_PA, GRAVITY};
-use piping_ir::{lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork};
+use piping_ir::{
+    lookup_pipe, EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, ValveType,
+};
 use serde::{Deserialize, Serialize};
 
-use crate::gga::HydraulicResult;
+use crate::gga::{HydraulicResult, ValveStatus};
 
 /// Bulk modulus of water at 20 °C, Pa.
 pub const WATER_BULK_MODULUS_PA: f64 = 2.19e9;
@@ -922,9 +928,18 @@ impl Pipe {
 #[derive(Clone, Copy, PartialEq)]
 enum LumpedKind {
     /// ΔH = ζ(t)·q·|q|, ζ = ζ₀/τ²; `None` before the event means permanently closed.
-    Valve { zeta0: Option<f64> },
+    /// A check valve (`check`) closes when its flow reverses and reopens when the head
+    /// upstream exceeds the head downstream again (no inertia, no slam).
+    Valve { zeta0: Option<f64>, check: bool },
     /// H_to − H_from = H₀ − r·max(q,0)² while running.
     Pump { shutoff: f64, coeff: f64 },
+}
+
+/// Valve edges with control, for the assumptions of the result.
+#[derive(Default)]
+struct HeldValves {
+    control: Vec<EdgeId>,
+    check: Vec<EdgeId>,
 }
 
 struct Lumped {
@@ -2271,6 +2286,7 @@ fn compile(
     let mut pipes = Vec::new();
     let mut lumped = Vec::new();
     let mut zero_k_valves = Vec::new();
+    let mut held_valves = HeldValves::default();
     for edge in &net.edges {
         let from = *index.get(&edge.from).ok_or("edge references an unknown node")?;
         let to = *index.get(&edge.to).ok_or("edge references an unknown node")?;
@@ -2358,28 +2374,67 @@ fn compile(
                 control,
                 ..
             } => {
-                if control.is_some() {
-                    return Err(format!(
-                        "Valve edge {} has control (Cv/Kv, PRV, PSV, FCV or check): surge analysis models only plain open/closed valves with a minor loss K, not valve control",
-                        edge.id
-                    ));
-                }
                 let dims = lookup_pipe(*dn, schedule)
                     .ok_or_else(|| format!("Unknown valve DN{} {} on edge {}", dn, schedule, edge.id))?;
                 let a = dims.area_bore_m2;
-                if *open && *minor_loss_k < MIN_VALVE_LOSS_K {
+                if *open && *minor_loss_k < MIN_VALVE_LOSS_K && control.is_none() {
                     zero_k_valves.push(edge.id);
                 }
                 let k = minor_loss_k.max(MIN_VALVE_LOSS_K);
+                let q0 = steady_flow(steady, edge.id).unwrap_or(0.0);
+                let (zeta0, check, check_closed) = match control {
+                    None => (open.then(|| k / (2.0 * GRAVITY * a * a)), false, false),
+                    Some(ctrl) => {
+                        // The steady state's open resistance: minor loss plus Cv/Kv at the
+                        // throttle opening, as the GGA solve used.
+                        let open_r = ctrl.open_resistance(*minor_loss_k, a).filter(|r| *r > 0.0);
+                        let status = steady
+                            .edges
+                            .iter()
+                            .find(|e| e.edge_id == edge.id)
+                            .and_then(|e| e.valve.as_ref())
+                            .map(|v| v.status);
+                        match ctrl.valve_type {
+                            _ if !*open => (None, false, false),
+                            ValveType::Throttle => (open_r, false, false),
+                            ValveType::Check => {
+                                held_valves.check.push(edge.id);
+                                let r = open_r.unwrap_or(k / (2.0 * GRAVITY * a * a));
+                                (Some(r), true, status == Some(ValveStatus::Closed))
+                            }
+                            ValveType::Prv | ValveType::Psv | ValveType::Fcv => {
+                                held_valves.control.push(edge.id);
+                                match status {
+                                    Some(ValveStatus::Closed) => (None, false, false),
+                                    Some(ValveStatus::Active) => {
+                                        // Held at the opening that throttles the steady flow:
+                                        // ζ = ΔH/q² from the steady heads.
+                                        let dh = steady
+                                            .edges
+                                            .iter()
+                                            .find(|e| e.edge_id == edge.id)
+                                            .map_or(0.0, |e| e.head_loss_m);
+                                        if q0.abs() < 1e-9 || dh <= 0.0 {
+                                            return Err(format!(
+                                                "Valve edge {}: an ACTIVE control valve with no flow or no drop in the steady state cannot be held at its opening",
+                                                edge.id
+                                            ));
+                                        }
+                                        (Some(dh / (q0 * q0)), false, false)
+                                    }
+                                    _ => (open_r.or(Some(k / (2.0 * GRAVITY * a * a))), false, false),
+                                }
+                            }
+                        }
+                    }
+                };
                 lumped.push(Lumped {
                     edge_id: edge.id,
                     from,
                     to,
-                    kind: LumpedKind::Valve {
-                        zeta0: open.then(|| k / (2.0 * GRAVITY * a * a)),
-                    },
-                    q: steady_flow(steady, edge.id).unwrap_or(0.0),
-                    check_closed: false,
+                    kind: LumpedKind::Valve { zeta0, check },
+                    q: if check_closed { 0.0 } else { q0 },
+                    check_closed,
                 });
             }
             EdgeKind::Pump { curve, .. } => lumped.push(Lumped {
@@ -2397,6 +2452,18 @@ fn compile(
     }
     if pipes.is_empty() {
         return Err("Surge analysis needs at least one pipe edge".into());
+    }
+    if !held_valves.control.is_empty() {
+        assumptions.push(format!(
+            "Control valve(s) {:?} (PRV, PSV, FCV) are held at their steady-state opening during the transient: their actuators are taken as slower than the pressure wave.",
+            held_valves.control
+        ));
+    }
+    if !held_valves.check.is_empty() {
+        assumptions.push(format!(
+            "Check valve(s) {:?} close the instant their flow reverses and reopen when the upstream head exceeds the downstream head (no disc inertia, no slam).",
+            held_valves.check
+        ));
     }
     if !zero_k_valves.is_empty() {
         assumptions.push(format!(
@@ -2452,7 +2519,7 @@ fn isolated_demands(model: &Model, event_edge: EdgeId) -> Option<Vec<NodeId>> {
         adjacency[p.to].push(p.from);
     }
     for l in model.lumped.iter().filter(|l| l.edge_id != event_edge) {
-        if !matches!(l.kind, LumpedKind::Valve { zeta0: None }) {
+        if !matches!(l.kind, LumpedKind::Valve { zeta0: None, .. }) {
             adjacency[l.from].push(l.to);
             adjacency[l.to].push(l.from);
         }
@@ -2492,7 +2559,7 @@ fn check_event(model: &Model, event: &SurgeEvent) -> Result<(EdgeId, f64, f64), 
                 .find(|l| l.edge_id == edge_id)
                 .filter(|l| matches!(l.kind, LumpedKind::Valve { .. }))
                 .ok_or_else(|| format!("Edge {} is not a valve", edge_id))?;
-            if matches!(valve.kind, LumpedKind::Valve { zeta0: None }) {
+            if matches!(valve.kind, LumpedKind::Valve { zeta0: None, .. }) {
                 return Err(format!("Valve {} is already closed", edge_id));
             }
             if !(closure_time_s.is_finite() && closure_time_s >= 0.0)
@@ -2752,7 +2819,7 @@ fn solve_lumped_newton(
                     });
                 // Element law, written as r(q, H) = 0.
                 let law = match l.kind {
-                    LumpedKind::Valve { zeta0 } => {
+                    LumpedKind::Valve { zeta0, .. } if !l.check_closed => {
                         let t = if l.edge_id == event.edge_id {
                             event.tau
                         } else {
@@ -2778,6 +2845,8 @@ fn solve_lumped_newton(
                             _ => None,
                         }
                     }
+                    // A check valve that has closed on reverse flow passes nothing.
+                    LumpedKind::Valve { .. } => None,
                     LumpedKind::Pump { shutoff, coeff } => {
                         let trip = event.tripped && l.edge_id == event.edge_id;
                         // Affinity laws: a pump running down at speed ratio α keeps
@@ -2863,8 +2932,26 @@ fn solve_lumped_newton(
         for (e, l) in model.lumped.iter_mut().enumerate() {
             l.q = x[nh + e];
         }
-        // Check valve of a tripped pump.
+        // Check valves: close on reverse flow, reopen on forward head.
         let mut changed = false;
+        {
+            let heads = model.head.clone();
+            for l in model
+                .lumped
+                .iter_mut()
+                .filter(|l| matches!(l.kind, LumpedKind::Valve { check: true, .. }))
+            {
+                if !l.check_closed && l.q < 0.0 {
+                    l.check_closed = true;
+                    l.q = 0.0;
+                    changed = true;
+                } else if l.check_closed && heads[l.from] > heads[l.to] {
+                    l.check_closed = false;
+                    changed = true;
+                }
+            }
+        }
+        // Check valve of a tripped pump.
         if event.tripped {
             let heads = model.head.clone();
             for l in model
@@ -3415,6 +3502,107 @@ mod tests {
             assert!((n.min_head_m - n.initial_head_m).abs() < 1e-6, "node {} drifted down", n.node_id);
         }
         assert!(res.pass, "{:?}", res.violations);
+    }
+
+    fn controlled(id: EdgeId, from: NodeId, to: NodeId, k: f64, control: piping_ir::ValveControl) -> PipingEdge {
+        let mut e = valve(id, from, to, k);
+        if let EdgeKind::Valve { control: c, .. } = &mut e.kind {
+            *c = Some(control);
+        }
+        e
+    }
+
+    #[test]
+    fn controlled_valves_are_held_and_keep_the_steady_state() {
+        // Throttle (Kv at 50 % equal-percentage), an ACTIVE PRV and a check valve in series,
+        // with a plain valve closing after the record ends: each controlled valve enters the
+        // scheme with the resistance of the GGA state, so nothing moves.
+        use piping_ir::{ValveCharacteristic, ValveControl, ValveFlowCoeff, ValveType};
+        let net = network(
+            vec![
+                node(1, 0.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 120.0 }),
+                node(2, 300.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(3, 300.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(4, 600.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(5, 600.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(6, 900.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(7, 900.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(8, 1200.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                node(9, 1200.5, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 10.0 }),
+            ],
+            vec![
+                pipe(1, 1, 2, 4.5e-5),
+                controlled(2, 2, 3, 1.0, ValveControl {
+                    valve_type: ValveType::Throttle,
+                    flow_coeff: Some(ValveFlowCoeff::Kv(400.0)),
+                    opening: 0.5,
+                    characteristic: ValveCharacteristic::EqualPercentage,
+                    ..ValveControl::default()
+                }),
+                pipe(3, 3, 4, 4.5e-5),
+                controlled(4, 4, 5, 1.0, ValveControl {
+                    valve_type: ValveType::Prv,
+                    // ~20 m: below the 28.6 m the open valve would leave at N5.
+                    setpoint_pa: Some(2.0e5),
+                    ..ValveControl::default()
+                }),
+                pipe(5, 5, 6, 4.5e-5),
+                controlled(6, 6, 7, 1.0, ValveControl { valve_type: ValveType::Check, ..ValveControl::default() }),
+                pipe(7, 7, 8, 4.5e-5),
+                valve(8, 8, 9, 5.0),
+            ],
+        );
+        let steady = solve_hydraulics(&net, &HydraulicOptions::default()).unwrap();
+        let status = |id: EdgeId| steady.edges.iter().find(|e| e.edge_id == id).unwrap().valve.as_ref().unwrap().status;
+        assert_eq!([status(2), status(4), status(6)], [ValveStatus::Open, ValveStatus::Active, ValveStatus::Open]);
+        let res = analyze_surge(
+            &net,
+            &steady,
+            &SurgeEvent::ValveClosure { edge_id: 8, closure_time_s: 1.0, exponent: 1.0, start_time_s: 100.0 },
+            &SurgeOptions { duration_s: Some(3.0), ..Default::default() },
+        )
+        .unwrap();
+        for n in &res.nodes {
+            assert!((n.max_head_m - n.initial_head_m).abs() < 1e-6, "node {} drifted up", n.node_id);
+            assert!((n.min_head_m - n.initial_head_m).abs() < 1e-6, "node {} drifted down", n.node_id);
+        }
+        assert!(res.assumptions.iter().any(|a| a.contains("[4]") && a.contains("steady-state opening")), "{:?}", res.assumptions);
+        assert!(res.assumptions.iter().any(|a| a.contains("[6]") && a.contains("flow reverses")), "{:?}", res.assumptions);
+    }
+
+    #[test]
+    fn check_valve_traps_the_upsurge_downstream_of_it() {
+        // Reservoir → 600 m → valve E2 → 600 m → closing valve E4 → reservoir. After E4 shuts,
+        // the column between E2 and E4 rebounds toward the upstream reservoir. A plain valve
+        // at E2 lets it, and the head at N3 swings far below its steady value; a check valve
+        // closes on that reverse flow and keeps the segment packed.
+        use piping_ir::{ValveControl, ValveType};
+        let build = |check: bool| {
+            let e2 = if check {
+                controlled(2, 2, 3, 2.0, ValveControl { valve_type: ValveType::Check, ..ValveControl::default() })
+            } else {
+                valve(2, 2, 3, 2.0)
+            };
+            network(
+                vec![
+                    node(1, 0.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 100.0 }),
+                    node(2, 600.0, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(3, 600.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(4, 1200.5, 0.0, HydraulicNodeKind::Junction { demand_m3_s: 0.0 }),
+                    node(5, 1201.0, 0.0, HydraulicNodeKind::Reservoir { total_head_m: 60.0 }),
+                ],
+                vec![pipe(1, 1, 2, 4.5e-5), e2, pipe(3, 3, 4, 4.5e-5), valve(4, 4, 5, 3.0)],
+            )
+        };
+        let closure = SurgeEvent::ValveClosure { edge_id: 4, closure_time_s: 0.0, exponent: 1.0, start_time_s: 0.0 };
+        let opts = SurgeOptions { duration_s: Some(6.0), ..Default::default() };
+        let plain = run(&build(false), closure.clone(), opts.clone());
+        let check = run(&build(true), closure, opts);
+        let n3 = |r: &SurgeResult| r.nodes.iter().find(|n| n.node_id == 3).unwrap().clone();
+        let (p, c) = (n3(&plain), n3(&check));
+        assert!((p.initial_head_m - c.initial_head_m).abs() < 1e-6, "same steady state");
+        assert!(p.min_head_m < p.initial_head_m - 20.0, "plain valve: the segment drains, {p:?}");
+        assert!(c.min_head_m > p.min_head_m + 10.0, "check valve keeps it packed: {c:?} vs {p:?}");
     }
 
     #[test]

@@ -244,6 +244,19 @@ body,
   color: var(--text-muted);
 }
 
+.toast-action {
+  flex: none;
+  align-self: center;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 600;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
 /* Cards */
 .card {
   background: var(--bg-surface);

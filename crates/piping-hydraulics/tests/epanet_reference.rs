@@ -26,7 +26,8 @@ use piping_hydraulics::{solve_hydraulics, HydraulicOptions};
 use piping_ir::units::GRAVITY;
 use piping_ir::{
     lookup_pipe, EdgeId, EdgeKind, Fluid, HydraulicNodeKind, MaterialSpec, NodeId, PipingEdge,
-    PipingNetwork, PipingNode, PumpCurve, SupportKind, ValveControl, ValveType,
+    PipingNetwork, PipingNode, PumpCurve, SupportKind, ValveCharacteristic, ValveControl,
+    ValveFlowCoeff, ValveType,
 };
 
 const EPANET_VERSION: &str = "2.2.0";
@@ -35,6 +36,8 @@ const LPS_PER_M3_S: f64 = 1_000.0;
 const MM_PER_M: f64 = 1_000.0;
 // EPANET v2.2 uses VISCOS = 1.1e-5 ft²/s (types.h, input1.c), about 1e-6 m²/s.
 const EPANET_WATER_KINEMATIC_VISCOSITY_M2_S: f64 = 1.1e-5 * 0.3048 * 0.3048;
+// EPANET v2.2 minor losses use g = 32.2 ft/s² (hydcoeffs.c: 0.02517 = 8/(g·π²) in ft, s).
+const EPANET_GRAVITY_M_S2: f64 = 32.2 * 0.3048;
 
 fn node(id: NodeId, position: [f64; 3], hydraulic: HydraulicNodeKind) -> PipingNode {
     PipingNode {
@@ -242,6 +245,67 @@ fn control_valves() -> PipingNetwork {
     )
 }
 
+fn throttle_valve(
+    id: EdgeId,
+    from: NodeId,
+    to: NodeId,
+    dn: u32,
+    minor_loss_k: f64,
+    flow_coeff: Option<ValveFlowCoeff>,
+    opening: f64,
+    characteristic: ValveCharacteristic,
+) -> PipingEdge {
+    link(
+        id,
+        from,
+        to,
+        EdgeKind::Valve {
+            dn,
+            schedule: "40".into(),
+            minor_loss_k,
+            open: true,
+            mass_kg: 0.0,
+            control: Some(ValveControl {
+                valve_type: ValveType::Throttle,
+                flow_coeff,
+                opening,
+                characteristic,
+                ..ValveControl::default()
+            }),
+        },
+    )
+}
+
+/// Two parallel branches between N2 and N4, each throttled by a valve at part opening
+/// (Kv with the equal-percentage characteristic, Cv with the linear one), and a
+/// throttle valve with only its minor loss feeding the demand at N8. EPANET models each
+/// as a TCV whose loss coefficient is the valve's total open resistance.
+fn throttle_valves() -> PipingNetwork {
+    network(
+        "throttle_valves",
+        vec![
+            reservoir(1, [-150.0, 0.0, 0.0], 60.0),
+            junction(2, [0.0, 0.0, 5.0], 0.0),
+            junction(3, [2.0, 0.0, 5.0], 0.0),
+            junction(4, [120.0, 0.0, 2.0], 8.0),
+            junction(5, [0.0, 80.0, 6.0], 0.0),
+            junction(6, [2.0, 80.0, 6.0], 0.0),
+            reservoir(7, [250.0, 0.0, 0.0], 30.0),
+            junction(8, [122.0, 0.0, 2.0], 3.0),
+        ],
+        vec![
+            pipe(1, 1, 2, 150, "40", 0.5),
+            throttle_valve(2, 2, 3, 100, 2.0, Some(ValveFlowCoeff::Kv(120.0)), 0.6, ValveCharacteristic::EqualPercentage),
+            pipe(3, 3, 4, 100, "40", 0.5),
+            pipe(4, 2, 5, 100, "40", 0.5),
+            throttle_valve(5, 5, 6, 100, 0.0, Some(ValveFlowCoeff::Cv(150.0)), 0.4, ValveCharacteristic::Linear),
+            pipe(6, 6, 4, 100, "40", 0.5),
+            pipe(7, 4, 7, 150, "40", 0.5),
+            throttle_valve(8, 4, 8, 80, 6.0, None, 1.0, ValveCharacteristic::Linear),
+        ],
+    )
+}
+
 fn epanet_input(net: &PipingNetwork) -> String {
     let mut inp = format!("[TITLE]\n{}\n", net.name);
     let mut reservoirs = String::new();
@@ -341,7 +405,19 @@ fn epanet_input(net: &PipingNetwork) -> String {
                         ctrl.setpoint_m3_s.unwrap() * LPS_PER_M3_S
                     )
                     .unwrap(),
-                    ValveType::Throttle => panic!("Unsupported EPANET fixture valve: {ctrl:?}"),
+                    // A TCV's setting is its loss coefficient on the valve's velocity head
+                    // (the K column is not used): the valve's whole open resistance, the
+                    // minor loss and the Cv/Kv part, as K = r·2g·A² with EPANET's g.
+                    ValveType::Throttle => {
+                        let area = lookup_pipe(*dn, schedule).unwrap().area_bore_m2;
+                        let r = ctrl.open_resistance(*minor_loss_k, area).unwrap();
+                        writeln!(
+                            valves,
+                            "E{id} N{from} N{to} {diameter_mm:.6} TCV {:.9} 0",
+                            r * 2.0 * EPANET_GRAVITY_M_S2 * area * area
+                        )
+                        .unwrap()
+                    }
                 }
             }
             other => panic!("Unsupported EPANET fixture link: {other:?}"),
@@ -419,7 +495,7 @@ fn regenerate_epanet_references() {
 
     let dir = fixture_dir();
     fs::create_dir_all(&dir).unwrap();
-    for net in [two_loop_gravity(), pump_to_tank(), control_valves()] {
+    for net in [two_loop_gravity(), pump_to_tank(), control_valves(), throttle_valves()] {
         let inp = epanet_input(&net);
         let input_path = build_dir.join(format!("{}.inp", net.name));
         let report_path = input_path.with_extension("rpt");
@@ -599,4 +675,14 @@ fn control_valves_match_epanet() {
         ["Active", "Active", "Active", "Closed", "Open"].map(String::from)
     );
     compare_reference(net, 0.015, 0.005);
+}
+
+// Each throttle valve is an EPANET TCV with K = r·2g·A² (EPANET's g), so both programs
+// put the same loss on the same flow through it; what is left is the pipes' friction
+// factor and gravity, as above. The valves take most of the 30 m available (E2 ~25 m,
+// E5 ~16.6 m), so a ~0.1% flow shift moves the heads around them by tens of mm.
+// Allow 30 mm and 0.25% (observed maxima 19.7 mm at N6 and 0.110% at E7).
+#[test]
+fn throttle_valves_match_epanet_tcvs() {
+    compare_reference(throttle_valves(), 0.030, 0.0025);
 }

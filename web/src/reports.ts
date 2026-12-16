@@ -3,7 +3,7 @@
  * Every value comes from the engine result or the input network; units convert display only.
  */
 import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
-import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadSheet } from "./types.ts";
+import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadEnvelope, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
 
 export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "displacements" | "hangers" | "input";
@@ -62,6 +62,9 @@ function pointLabel(bendPoint: string | undefined): string {
 export interface SupportSheets {
   sheets: SupportLoadSheet[];
   status?: string;
+  /** Envelope over the conditions, when there is more than one. */
+  envelope?: SupportLoadEnvelope;
+  envelopeStatus?: string;
   /** Stabileo export of each sheet (same order), when a placement or a structural model is set. */
   exports?: StabileoExport[];
   exportStatus?: string;
@@ -137,6 +140,35 @@ function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
     empty: "No one-way supports.",
   };
   return [loads, points, cases, gaps];
+}
+
+function supportEnvelopeTable(env: SupportLoadEnvelope, u: Units): ReportTable {
+  const label = (r: SupportLoadEnvelope["supports"][number]) => (r.tag === `N${r.nodeId}` ? String(r.nodeId) : `${r.nodeId} ${r.tag}`);
+  const cond = (i: number) => env.conditions[i] ?? String(i);
+  return {
+    title: "Support load envelope — all conditions",
+    caption: `Largest and smallest value of each case and component over the conditions `
+      + `(${env.conditions.map((id, i) => `${id} = ${env.conditionNames[i] || id}`).join(", ")}). `
+      + `Governing: the condition of each component, FX to MZ. ${env.notes.join(" ")}`,
+    columns: ["Support", "Type", "Case", "Bound", u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
+      u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment"), "Governing"],
+    numeric: [4, 5, 6, 7, 8, 9],
+    rows: env.supports.flatMap((r) => env.cases.flatMap((lc, k) => {
+      const tone = lc.reference ? { tone: "muted" as const } : {};
+      const row = (bound: "max" | "min") => {
+        const v = bound === "max" ? r.max[k] : r.min[k];
+        const at = bound === "max" ? r.maxCondition[k] : r.minCondition[k];
+        return [
+          c(label(r)), c(SUPPORT_TYPE_LABEL[r.supportType] ?? r.supportType), c(lc.id, tone), c(bound, tone),
+          ...v.slice(0, 3).map((x) => c(u.fmt("force", x), tone)),
+          ...v.slice(3).map((x) => c(u.fmt("moment", x), tone)),
+          c(at.map(cond).join(" "), tone),
+        ];
+      };
+      return [row("max"), row("min")];
+    })),
+    empty: "No supports.",
+  };
 }
 
 function stabileoTargetText(t: StabileoTarget): string {
@@ -272,7 +304,12 @@ export function buildReport(
           empty: supportSheets?.status ?? "Not computed yet: open this report to compute it.",
         }];
       }
-      return sheets.flatMap((sheet, i) => {
+      const envelope: ReportTable[] = supportSheets?.envelope
+        ? [supportEnvelopeTable(supportSheets.envelope, u)]
+        : supportSheets?.envelopeStatus
+          ? [{ title: "Support load envelope", columns: ["Status"], numeric: [], rows: [], empty: supportSheets.envelopeStatus }]
+          : [];
+      return envelope.concat(sheets.flatMap((sheet, i) => {
         const tables = supportSheetTables(sheet, u);
         const e = supportSheets?.exports?.[i];
         if (e) tables.push(stabileoExportTable(sheet, e));
@@ -280,7 +317,7 @@ export function buildReport(
           tables.push({ title: "Stabileo export", columns: ["Status"], numeric: [], rows: [], empty: supportSheets.exportStatus });
         }
         return tables;
-      });
+      }));
     }
     case "displacements":
       return cases.map((lc) => ({

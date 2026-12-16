@@ -830,6 +830,50 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
         assign!(intersections, nodal.sifs, 2, "SIF&TEES");
     }
 
+    // A node link is written as one rigid X…RZ restraint per held DOF on node `a`, with `b`
+    // as its connecting node: CAESAR's hinge or swivel between coincident pipe ends, and the
+    // form the importer reads back into `node_links`. Six DOFs stay six restraints, because a
+    // type-1 anchor with a connecting node would merge the two nodes on import.
+    for link in &net.stress_data.node_links {
+        let (Some(&a), Some(&b)) = (
+            geometry.numbers.get(&link.a),
+            geometry.numbers.get(&link.b),
+        ) else {
+            return Err(format!(
+                "Node link {}-{} references a missing node.",
+                link.a, link.b
+            ));
+        };
+        let values: Vec<Restraint> = link
+            .dofs
+            .iter()
+            .enumerate()
+            .filter(|(_, held)| **held)
+            .map(|(j, _)| {
+                let mut r = restraint(a, 2 + j as u8, RIGID_STIFFNESS, 0.0, 0.0, [0.0; 3]);
+                r[5] = b as f64;
+                r
+            })
+            .collect();
+        if values.is_empty() {
+            continue;
+        }
+        let Some(owners) = geometry.owners.get(&link.a) else {
+            warnings.insert(format!(
+                "Node link {}-{} has no eligible CAESAR element and was not exported.",
+                link.a, link.b
+            ));
+            continue;
+        };
+        let Some(i) = available_owner(&restraints, owners, values.len(), 6) else {
+            return Err(format!(
+                "Insufficient RESTRANT input slots for node link {}-{}.",
+                link.a, link.b
+            ));
+        };
+        restraints[i].extend(values);
+    }
+
     let mut materials = Vec::with_capacity(count);
     let mut el = Output::new();
     el.section("ELEMENTS");

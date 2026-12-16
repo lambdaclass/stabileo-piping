@@ -61,6 +61,13 @@ pub fn describe_tools_json() -> String {
     ok_response(describe_tools())
 }
 
+/// The Markdown calculation report as one standalone printable HTML page (the CLI's
+/// `--report-html`): no scripts, no external resources; print it to PDF from a browser.
+#[wasm_bindgen]
+pub fn report_markdown_to_html(title: &str, markdown: &str) -> String {
+    piping_api::html::markdown_to_html(title, markdown)
+}
+
 /// Execute any JSON command supported by `piping-api` and return the serialized `CommandResponse`.
 #[wasm_bindgen]
 pub fn execute_command_json(raw_json: &str) -> String {
@@ -157,6 +164,24 @@ pub fn evaluate_network_json(network_json: &str, constraints_json: &str) -> Stri
 /// and `summary` for inspection.
 #[wasm_bindgen]
 pub fn import_text_and_solve_json(content: &str) -> String {
+    import_text_and_solve_with_options_json(content, "{}")
+}
+
+/// Import options for [`import_text_and_solve_with_options_json`].
+#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct ImportTextOptions {
+    /// CAESAR II XML input: read B16.9 Table 11 reducer lengths as reducers.
+    infer_b169_reducers: bool,
+}
+
+/// [`import_text_and_solve_json`] with options as JSON (`{"inferB169Reducers": bool}`).
+#[wasm_bindgen]
+pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str) -> String {
+    let options: ImportTextOptions = match serde_json::from_str(options_json) {
+        Ok(o) => o,
+        Err(err) => return err_response(format!("Invalid import options: {err}"), None),
+    };
     let trimmed = content.trim();
     if trimmed.is_empty() {
         return err_response("Input content is empty.", None);
@@ -188,7 +213,19 @@ pub fn import_text_and_solve_json(content: &str) -> String {
             }
         }
     } else {
-        match detect_and_import(content) {
+        let imported = if options.infer_b169_reducers
+            && piping_interop::caesar_xml::is_caesar_input_xml(content)
+        {
+            piping_interop::caesar_xml::import_caesar_input_xml_with(
+                content,
+                piping_interop::caesar_xml::CaesarXmlOptions {
+                    infer_b169_reducers: true,
+                },
+            )
+        } else {
+            detect_and_import(content)
+        };
+        match imported {
             Ok(res) => {
                 let fmt = match res.summary.format {
                     ImportFormat::Pcf => "pcf",

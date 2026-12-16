@@ -7,6 +7,7 @@ use piping_interop::{
     export_cii, export_pcf, generate_bom, import_cii, import_pcf, render_bom_csv, render_bom_markdown,
     render_isometric_svg, IsometricSheetOptions,
 };
+use piping_interop::caesar_xml::{import_caesar_input_xml_with, CaesarXmlOptions};
 use piping_interop::CiiExportOptions;
 use piping_ir::{validate_network, EdgeId, NodeId, OperatingCondition, PipingNetwork, Vec3};
 use piping_optimize::{
@@ -42,7 +43,9 @@ use piping_stress::springs::{
     SpringSizing, MAX_VARIABILITY,
 };
 use piping_stress::stabileo_export::{stabileo_export, StabileoExportOptions};
-use piping_stress::support_loads::{support_load_sheet, SupportLoadSheet, SupportLoadSheetOptions};
+use piping_stress::support_loads::{
+    support_load_envelope, support_load_sheet, SupportLoadSheet, SupportLoadSheetOptions,
+};
 use piping_stress::tees::{branch_factors, BranchSpec, PipeDims, TeeLimit};
 use piping_stress::{design_spring_hangers, solve_stress, StressOptions};
 use piping_thermal::{solve_thermal, ThermalOptions};
@@ -207,6 +210,13 @@ pub enum Command {
     ImportPcf { content: String },
     /// Import a CAESAR II neutral file (`.cii`) into `PipingNetwork` IR.
     ImportCii { content: String },
+    /// Import a CAESAR II XML input export into `PipingNetwork` IR.
+    ImportCaesarXml {
+        content: String,
+        /// Read elements matching ASME B16.9 Table 11 reducer lengths as reducers (off by default).
+        #[serde(default, rename = "inferB169Reducers", alias = "infer_b169_reducers")]
+        infer_b169_reducers: bool,
+    },
     /// Run ASME B31.3 §302.3.6 occasional load-case stress analysis (seismic, wind, relief thrust).
     SolveOccasional {
         network: PipingNetwork,
@@ -251,6 +261,9 @@ pub enum Command {
         #[serde(default)]
         options: StabileoExportOptions,
     },
+    /// Support loads enveloped over support load sheets already computed (`supportLoadSheet`),
+    /// one per operating condition of the same network. No solve.
+    SupportLoadEnvelope { sheets: Vec<SupportLoadSheet> },
     /// Check ASME B16.5 flange leakage using the Kellogg equivalent pressure method.
     CheckFlangeLeakage {
         #[serde(rename = "flangeClass", alias = "flange_class")]
@@ -1305,7 +1318,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "analyzeSurge",
-                "description": "Water hammer transient analysis by the method of characteristics, starting from the steady hydraulic solution. Events: valveClosure {edgeId, closureTimeS, exponent?, startTimeS?} and pumpTrip {edgeId, startTimeS?, inertia?} (check valve on reverse flow; without inertia the head drops at once, an upper bound on downsurge; with inertia {inertiaKgM2, speedRpm, efficiency?, shutoffTorqueRatio?} the pump runs down and pumpRundown reports its speed). Returns per-pipe pressure envelopes with location, per-node head extremes, head histories, the Joukowsky reference and critical time 2L/a, column separation with DVCM cavity volumes and collapses, the ASME B31.3 §302.2.4 check against 1.33 x the eq. (3a) rating, and the straight legs with their peak unbalanced force A·(Δp_end − Δp_start). With stress: {dynamicLoadFactor (2), conditionIndex, options} the leg end forces at each leg's peak, times the DLF (fixed, or per leg with computeDlf), are run as an ASME B31.3 §302.3.6 occasional load case (SUS + OCC ≤ 1.33·Sh) and returned as surgeLoadCase and occasionalStress.",
+                "description": "Water hammer transient analysis by the method of characteristics, starting from the steady hydraulic solution. Valves with control: throttle valves keep their Cv/Kv opening, PRV/PSV/FCV are held at their steady-state opening (actuators slower than the wave; listed in assumptions), check valves close on reverse flow and reopen on forward head. Events: valveClosure {edgeId, closureTimeS, exponent?, startTimeS?} and pumpTrip {edgeId, startTimeS?, inertia?} (check valve on reverse flow; without inertia the head drops at once, an upper bound on downsurge; with inertia {inertiaKgM2, speedRpm, efficiency?, shutoffTorqueRatio?} the pump runs down and pumpRundown reports its speed). Returns per-pipe pressure envelopes with location, per-node head extremes, head histories, the Joukowsky reference and critical time 2L/a, column separation with DVCM cavity volumes and collapses, the ASME B31.3 §302.2.4 check against 1.33 x the eq. (3a) rating, and the straight legs with their peak unbalanced force A·(Δp_end − Δp_start). With stress: {dynamicLoadFactor (2), conditionIndex, options} the leg end forces at each leg's peak, times the DLF (fixed, or per leg with computeDlf), are run as an ASME B31.3 §302.3.6 occasional load case (SUS + OCC ≤ 1.33·Sh) and returned as surgeLoadCase and occasionalStress.",
                 "provenance": provenance_surge(),
                 "inputSchema": {
                     "type": "object",
@@ -1634,6 +1647,33 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "importCaesarXml",
+                "description": "Import a CAESAR II XML input export into a validated PipingNetwork IR document with structured import warnings and summary. The XML carries no reducer records: by default elements are read as entered and B16.9 reducer candidates are listed in a ciiXmlReducerCandidates warning; inferB169Reducers reads them as reducers.",
+                "provenance": {
+                    "standard": "CAESAR II XML input export",
+                    "edition": "CAESAR II 14 and later",
+                    "clause": "PIPINGMODEL, PIPINGELEMENT and their restraint, bend, rigid, SIF, displacement and force children; reducer lengths from ASME B16.9 Table 11",
+                    "scope": "Maps the XML input onto the neutral-file records and imports them through the .cii path, in SI units.",
+                    "exclusions": ["Reducer records are not in the XML; inference is a heuristic on element length and the next pipe size.", "Same exclusions as importCii."]
+                },
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "importCaesarXml" },
+                        "content": {
+                            "type": "string",
+                            "description": "Raw UTF-8 text of the CAESAR II XML input export."
+                        },
+                        "inferB169Reducers": {
+                            "type": "boolean",
+                            "description": "Read elements whose length and size pair match ASME B16.9 Table 11 as concentric reducers. Default false."
+                        }
+                    },
+                    "required": ["command", "content"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "solveOccasional",
                 "description": "Evaluate ASME B31.3 §302.3.6 occasional load cases (uniform seismic/wind g-acceleration and/or nodal PSV relief thrust forces) checking S_L + S_occ <= k * S_h across all edges and reporting combined support reactions.",
                 "provenance": provenance_occasional(),
@@ -1708,16 +1748,21 @@ pub fn describe_tools() -> Value {
                             "type": "object",
                             "properties": {
                                 "testDensityKgM3": { "type": "number", "minimum": 0, "description": "Test medium density for Dt (default water at 20 °C)." },
+                                "springsFreeInTest": { "type": "boolean", "description": "Leave spring hangers free (rate and preset) in Dt. Default false: they are locked at their installed position for the test." },
                                 "occasional": {
                                     "type": "array",
-                                    "description": "Occasional cases, each { kind: wind | seismic | other, loadCase: OccasionalLoadCase (name, accelerationG [gx, gy, gz], nodalForcesN, kFactor) }. Give each direction as its own case.",
+                                    "description": "Occasional cases, each { kind: wind | seismic | other } with either loadCase: OccasionalLoadCase (name, accelerationG [gx, gy, gz], nodalForcesN, kFactor), solved by the sheet, or result: an OccasionalStressResult already computed on this same network (solveOccasional, solveWindAsce7, solveCirsocWind, solveSeismicAsce7, solveCirsocSeismic). Give each direction as its own case.",
                                     "items": {
                                         "type": "object",
                                         "properties": {
                                             "kind": { "enum": ["wind", "seismic", "other"] },
-                                            "loadCase": { "type": "object" }
+                                            "loadCase": { "type": "object" },
+                                            "result": { "type": "object" }
                                         },
-                                        "required": ["loadCase"]
+                                        "oneOf": [
+                                            { "required": ["loadCase"] },
+                                            { "required": ["result"] }
+                                        ]
                                     }
                                 }
                             },
@@ -1742,6 +1787,24 @@ pub fn describe_tools() -> Value {
                         "options": stabileo_export_schema
                     },
                     "required": ["command", "sheet"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "supportLoadEnvelope",
+                "description": "Envelope of support load sheets already computed by supportLoadSheet, one per operating condition of the same network (no solve). For each support, case id (Do, De, Dt, So, Af, Ff, W, E, OPE, SUS) and component, the largest and smallest value over the conditions that have the case, and which condition gives each. Cases are enveloped one by one, so maxima of different categories may come from different conditions; OPE is each condition's solved operating total.",
+                "provenance": provenance_support_loads(),
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "supportLoadEnvelope" },
+                        "sheets": {
+                            "type": "array",
+                            "minItems": 1,
+                            "items": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/1)." }
+                        }
+                    },
+                    "required": ["command", "sheets"],
                     "additionalProperties": false
                 }
             },
@@ -2554,6 +2617,15 @@ pub fn execute(cmd: Command) -> CommandResponse {
         },
         Command::ImportPcf { content } => from_result(import_pcf(&content)),
         Command::ImportCii { content } => from_result(import_cii(&content)),
+        Command::ImportCaesarXml {
+            content,
+            infer_b169_reducers,
+        } => from_result(import_caesar_input_xml_with(
+            &content,
+            CaesarXmlOptions {
+                infer_b169_reducers,
+            },
+        )),
         Command::SolveOccasional {
             network,
             condition_index,
@@ -2619,6 +2691,13 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 Err(message) => CommandResponse::Error { message, details: None },
             }
         }
+        Command::SupportLoadEnvelope { sheets } => match support_load_envelope(&sheets) {
+            Ok(envelope) => match serde_json::to_value(&envelope) {
+                Ok(data) => CommandResponse::Ok { data },
+                Err(e) => CommandResponse::Error { message: e.to_string(), details: None },
+            },
+            Err(message) => CommandResponse::Error { message, details: None },
+        },
         Command::ExportStabileoLoads { sheet, options } => match stabileo_export(&sheet, &options) {
             Ok(export) => match serde_json::to_value(&export) {
                 Ok(data) => CommandResponse::Ok { data },

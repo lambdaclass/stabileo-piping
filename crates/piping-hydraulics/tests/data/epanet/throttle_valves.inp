@@ -1,0 +1,57 @@
+[TITLE]
+throttle_valves
+
+[JUNCTIONS]
+; ID  elevation_m  demand_L/s
+N2 5 0
+N3 5 0
+N4 2 8
+N5 6 0
+N6 6 0
+N8 2 3
+
+[RESERVOIRS]
+; ID  head_m
+N1 60
+N7 30
+
+[PIPES]
+; ID  from  to  length_m  diameter_mm  roughness_mm  K  status
+E1 N1 N2 150.083310198 154.080000 0.045000000 0.5 Open
+E3 N3 N4 118.038129433 102.260000 0.045000000 0.5 Open
+E4 N2 N5 80.006249756 102.260000 0.045000000 0.5 Open
+E6 N6 N4 142.618371888 102.260000 0.045000000 0.5 Open
+E7 N4 N7 130.015383705 154.080000 0.045000000 0.5 Open
+
+[VALVES]
+; ID  from  to  diameter_mm  type  setting  K
+E2 N2 N3 102.260000 TCV 280.096257247 0
+E5 N5 N6 102.260000 TCV 65.022974888 0
+E8 N4 N8 77.920000 TCV 6.004839573 0
+
+[OPTIONS]
+Units LPS
+Headloss D-W
+Viscosity 0.982262457655
+Demand Model DDA
+Quality None
+Trials 100
+Accuracy 0.000001
+HeadError 0.000001
+FlowChange 0.000001
+
+[TIMES]
+Duration 0
+
+[REPORT]
+Summary No
+Nodes All
+Links All
+Demand No
+Pressure No
+Head Precision 6
+Velocity No
+Headloss No
+Flow Precision 6
+
+[END]
