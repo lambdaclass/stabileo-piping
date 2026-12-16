@@ -94,8 +94,7 @@ pub fn detect_format(content: &str) -> Option<ImportFormat> {
         if trimmed.is_empty() {
             continue;
         }
-        if raw.starts_with("#$ ") {
-            let section = raw[3..].trim();
+        if let Some(section) = raw.strip_prefix("#$ ").map(str::trim) {
             if matches!(
                 section,
                 "VERSION"

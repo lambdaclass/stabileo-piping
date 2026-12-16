@@ -455,20 +455,17 @@ fn occasional_loads(
 
 /// ASCE 7 standard edition for Chapter 13 nonstructural component seismic design.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Default)]
 pub enum Asce7Edition {
     /// ASCE 7-16 §13.3.1 eq. (13.3-1..3).
     #[serde(rename = "7-16", alias = "Asce7_16", alias = "asce7_16")]
+    #[default]
     Asce7_16,
     /// ASCE 7-22 §13.3.1 eq. (13.3-1..5).
     #[serde(rename = "7-22", alias = "Asce7_22", alias = "asce7_22")]
     Asce7_22,
 }
 
-impl Default for Asce7Edition {
-    fn default() -> Self {
-        Self::Asce7_16
-    }
-}
 
 /// ASCE 7-16 / 7-22 Chapter 13 nonstructural component seismic load specification.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -766,20 +763,17 @@ pub fn solve_asce7_seismic(
 
 /// ASCE 7-16 §26.7 terrain exposure category.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Default)]
 pub enum WindExposure {
     /// Urban/suburban areas (`alpha = 7.0`, `z_g = 365.76 m`).
     B,
     /// Open terrain with scattered obstructions (`alpha = 9.5`, `z_g = 274.32 m`).
+    #[default]
     C,
     /// Flat, unobstructed coastal/water surfaces (`alpha = 11.5`, `z_g = 213.36 m`).
     D,
 }
 
-impl Default for WindExposure {
-    fn default() -> Self {
-        Self::C
-    }
-}
 
 impl WindExposure {
     /// Returns `(alpha, z_g_m)` from ASCE 7-16 Table 26.11-1.
@@ -794,8 +788,10 @@ impl WindExposure {
 
 /// Global horizontal wind direction.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[derive(Default)]
 pub enum WindDirection {
     #[serde(rename = "+X", alias = "PlusX", alias = "plusX")]
+    #[default]
     PlusX,
     #[serde(rename = "-X", alias = "MinusX", alias = "minusX")]
     MinusX,
@@ -805,11 +801,6 @@ pub enum WindDirection {
     MinusY,
 }
 
-impl Default for WindDirection {
-    fn default() -> Self {
-        Self::PlusX
-    }
-}
 
 impl WindDirection {
     /// Unit vector in global coordinates `[x, y, z]`.

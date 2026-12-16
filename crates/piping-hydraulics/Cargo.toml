@@ -12,3 +12,6 @@ dedaliano-engine.workspace = true
 
 [dev-dependencies]
 piping-vv.workspace = true
+
+[lints]
+workspace = true

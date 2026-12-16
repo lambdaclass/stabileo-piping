@@ -30,3 +30,15 @@ piping-stress = { path = "crates/piping-stress" }
 piping-optimize = { path = "crates/piping-optimize" }
 piping-interop = { path = "crates/piping-interop" }
 piping-vv = { path = "crates/piping-vv" }
+
+# CI runs clippy with `-D warnings`. These are allowed on purpose.
+[workspace.lints.clippy]
+# `!(x > 0.0)` also rejects NaN; the suggested rewrite would not.
+neg_cmp_op_on_partial_ord = "allow"
+# Fixed-size loops over [f64; 3] and matrices read better with an index.
+needless_range_loop = "allow"
+chunks_exact_to_as_chunks = "allow"
+too_many_arguments = "allow"
+type_complexity = "allow"
+# Text decks are written line by line.
+vec_init_then_push = "allow"

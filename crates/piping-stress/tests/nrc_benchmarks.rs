@@ -48,6 +48,7 @@
 //! * Our bend discretization (8 chords instead of the exact arc) shifts frame
 //!   reactions by under 1% (measured: 0.15-0.82% on NRG4 against EPIPE with
 //!   8 chords, 0.67% with 32).
+//!
 //! Hence 3% relative on reactions, member-force resultants and the large
 //! displacement components against EPIPE / PIPDYN / CAESAR II, 4% against the
 //! analytical solution (which itself sits ~3% from EPIPE), 3% on nodal
@@ -310,9 +311,7 @@ fn build_model(
     }
     for &(id, p) in &extra_nodes {
         let sid = resolve(id, &alias);
-        if !solver_nodes.contains_key(&sid.to_string()) {
-            solver_nodes.insert(sid.to_string(), SolverNode3D { id: sid, x: p[0], y: p[1], z: p[2] });
-        }
+        solver_nodes.entry(sid.to_string()).or_insert(SolverNode3D { id: sid, x: p[0], y: p[1], z: p[2] });
     }
 
     let mut materials = HashMap::new();

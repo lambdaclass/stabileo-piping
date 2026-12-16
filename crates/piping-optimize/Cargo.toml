@@ -11,3 +11,6 @@ piping-hydraulics.workspace = true
 piping-thermal.workspace = true
 piping-stress.workspace = true
 clarabel = { version = "=0.11.1", default-features = false, features = ["serde"] }
+
+[lints]
+workspace = true

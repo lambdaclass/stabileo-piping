@@ -250,7 +250,7 @@ fn pressure_scale_to_pa(unit: &str) -> Option<f64> {
         "KPA" => Some(1_000.0),
         "BAR" | "BARG" | "BARA" => Some(100_000.0),
         "MPA" | "NMM2" => Some(1_000_000.0),
-        "PSI" | "PSIG" | "PSIA" => Some(6_894.7573),
+        "PSI" | "PSIG" | "PSIA" => Some(6_894.757_3),
         "KG/CM2" | "KGF/CM2" => Some(98_066.5),
         "ATM" => Some(101_325.0),
         _ => None,
@@ -1289,11 +1289,9 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             continue;
         }
 
-        if (t == "TEE" || t == "CROSS" || t.starts_with("TEE-")) && e1.is_some() && e2.is_some() && cp.is_some() {
+        let is_tee = t == "TEE" || t == "CROSS" || t.starts_with("TEE-");
+        if let (true, Some(p1), Some(p2), Some(pc)) = (is_tee, &e1, &e2, &cp) {
             recognized_components += 1;
-            let p1 = e1.as_ref().unwrap();
-            let p2 = e2.as_ref().unwrap();
-            let pc = cp.as_ref().unwrap();
             let d1 = resolve_dn(p1.bore_mm, r.line, &mut warnings);
             let d2 = resolve_dn(p2.bore_mm.or(p1.bore_mm), r.line, &mut warnings);
             add_edge(p1.at, pc.at, d1, None, &mut nodes, &mut edges, &alias);
@@ -1312,10 +1310,10 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             continue;
         }
 
-        if (t == "OLET" || t.starts_with("TEE-SET-ON")) && cp.is_some() {
+        if let (true, Some(pc)) = (t == "OLET" || t.starts_with("TEE-SET-ON"), &cp) {
             recognized_components += 1;
             olets.push(OletRead {
-                centre: cp.unwrap().at,
+                centre: pc.at,
                 branch: parse_keypoint(r, "BRANCH1-POINT", 0, to_m, to_mm),
                 record_type: t.to_string(),
                 line: r.line,
@@ -1337,17 +1335,9 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         }
 
         let e3 = parse_keypoint(r, "END-POINT", 2, to_m, to_mm);
-        if (is_valve_type(t) || is_inline_type(t))
-            && e1.is_some()
-            && e2.is_some()
-            && e3.is_some()
-            && cp.is_some()
-        {
+        let is_component = is_valve_type(t) || is_inline_type(t);
+        if let (true, Some(p1), Some(p2), Some(p3), Some(pc)) = (is_component, &e1, &e2, &e3, &cp) {
             recognized_components += 1;
-            let p1 = e1.unwrap();
-            let p2 = e2.unwrap();
-            let p3 = e3.unwrap();
-            let pc = cp.unwrap();
             let skey = r.skey().unwrap_or(t).to_string();
             let kg = kg_of(r);
             if kg.is_none() {
@@ -1378,13 +1368,8 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             continue;
         }
 
-        if (is_valve_type(t) || is_flange_type(t) || is_inline_type(t))
-            && e1.is_some()
-            && e2.is_some()
-        {
+        if let (true, Some(p1), Some(p2)) = (is_component || is_flange_type(t), &e1, &e2) {
             recognized_components += 1;
-            let p1 = e1.unwrap();
-            let p2 = e2.unwrap();
             let skey = r.skey().unwrap_or(t).to_string();
             let kg = kg_of(r);
             if kg.is_none() {
@@ -1399,10 +1384,8 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                 *skipped.entry(t.to_string()).or_insert(0) += 1;
                 continue;
             }
-            if is_flange_type(t) {
-                if flange_joint_from_skey(&skey).is_some() {
-                    joint_skeys.insert(skey.to_ascii_uppercase());
-                }
+            if is_flange_type(t) && flange_joint_from_skey(&skey).is_some() {
+                joint_skeys.insert(skey.to_ascii_uppercase());
             }
             let off_line = cp
                 .as_ref()
@@ -1888,8 +1871,8 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         id_of: &mut HashMap<usize, usize>,
         next_node_id: &mut usize,
     ) {
-        if !id_of.contains_key(&k) {
-            id_of.insert(k, *next_node_id);
+        if let std::collections::hash_map::Entry::Vacant(e) = id_of.entry(k) {
+            e.insert(*next_node_id);
             *next_node_id += 10;
         }
         for (idx, e) in edges.iter().enumerate() {

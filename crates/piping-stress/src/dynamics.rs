@@ -98,18 +98,15 @@ pub struct ModalAnalysisResult {
 /// Modal combination rule for response spectrum analysis.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
+#[derive(Default)]
 pub enum ModalCombinationRule {
     /// Square-Root-of-Sum-of-Squares (for well-separated modes).
     Srss,
     /// Complete Quadratic Combination (Der Kiureghian 1981; accounts for closely spaced modes).
+    #[default]
     Cqc,
 }
 
-impl Default for ModalCombinationRule {
-    fn default() -> Self {
-        Self::Cqc
-    }
-}
 
 /// Single `(period, spectral acceleration)` point on a design response spectrum.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]

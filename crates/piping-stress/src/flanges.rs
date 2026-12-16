@@ -1476,7 +1476,7 @@ mod tests {
             sh_mpa: Some(138.0),
             test_allowable_mpa: None,
         };
-        let hot = bourdon_temperatures(&[m.clone()], PressureSource::Case(7), &proj);
+        let hot = bourdon_temperatures(std::slice::from_ref(&m), PressureSource::Case(7), &proj);
         assert_close(
             hot[0].dt_uniform_c * 1.2e-5,
             pressure_strain(3000.0, 0.2, 0.01, 200_000.0, 0.3),

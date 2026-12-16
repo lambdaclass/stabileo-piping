@@ -326,7 +326,7 @@ pub fn piping_issues(src: &IssueSources) -> Vec<PipingIssue> {
 /// - Otherwise, empty results, any `None`, or any open issue yields `Incomplete`.
 /// - Only non-empty results where every check is `Some(true)` and `issues` is empty yield `Pass`.
 pub fn piping_verdict(edge_passed: &[Option<bool>], issues: &[PipingIssue]) -> PipingVerdict {
-    if edge_passed.iter().any(|&p| p == Some(false)) {
+    if edge_passed.contains(&Some(false)) {
         return PipingVerdict::Fail;
     }
     if edge_passed.is_empty()
@@ -370,10 +370,9 @@ pub fn read_contradiction(c: &str) -> Option<ParsedContradiction> {
 
     let (is_gap, after_kind) = if let Some(r) = rest.strip_prefix("gap ") {
         (true, r)
-    } else if let Some(r) = rest.strip_prefix("element ") {
-        (false, r)
     } else {
-        return None;
+        let r = rest.strip_prefix("element ")?;
+        (false, r)
     };
 
     let (target_str, after_held) = after_kind.split_once(" is held ")?;
@@ -382,14 +381,13 @@ pub fn read_contradiction(c: &str) -> Option<ParsedContradiction> {
     let (held_str, after_but) = after_held.split_once(" but ")?;
     let says_str = if let Some(s) = after_but.strip_prefix("the result says ") {
         s
-    } else if let Some(after_force) = after_but.strip_prefix("its force ") {
+    } else {
+        let after_force = after_but.strip_prefix("its force ")?;
         let (force_tok, s) = after_force.split_once(" says ")?;
         if force_tok.is_empty() || force_tok.chars().any(char::is_whitespace) {
             return None;
         }
         s
-    } else {
-        return None;
     };
 
     let held = parse_held_word(held_str)?;
@@ -776,7 +774,7 @@ mod tests {
 
         assert_eq!(piping_verdict(&[Some(true), Some(true)], &[]), PipingVerdict::Pass);
         assert_eq!(
-            piping_verdict(&[Some(true), Some(true)], &[issue.clone()]),
+            piping_verdict(&[Some(true), Some(true)], std::slice::from_ref(&issue)),
             PipingVerdict::Incomplete
         );
         assert_eq!(piping_verdict(&[Some(true), None], &[]), PipingVerdict::Incomplete);
