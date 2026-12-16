@@ -123,3 +123,39 @@ test('an eccentric imported fitting shares one mid section and keeps both face c
   assert.equal(importedTaper(a,a,b,.273,.1683,axis),undefined);
   assert.equal(importedTaper(a,mid,b,.273,.219,axis),undefined);
 });
+
+test('stress-only review is cancellable, selectable and cannot enable coupled reports', async t => {
+  const p = await open(t);
+  const runs = [[10,20,2000,0,168.275,7.11],[100,110,3000,0,168.275,7.11]];
+  const stable = xml(runs)
+    .replace('</PIPINGELEMENT><UNITS>', `<RESTRAINT NUM="2" NODE="110" TYPE="0"/>
+      <RESTRAINT NUM="3" NODE="100" TYPE="31" GAP="1" FRIC_COEF="1000"/>
+      </PIPINGELEMENT><UNITS>`);
+  await load(p,'Swivel.xml',stable);
+  await title(p,'Swivel');
+  await p.click('#solve-status');
+  const panel = p.locator('#structural-review');
+  await panel.evaluate(el => {
+    const action = el.querySelector('button');
+    action.click();
+    action.click();
+  });
+  assert.equal(await panel.locator('button').first().textContent(), 'Run stress only');
+  await panel.locator('button').first().click();
+  await p.waitForFunction(() => document.querySelector('#structural-review > button').textContent !== 'Cancel');
+  assert.match(await panel.innerText(), /Peak stress ratio/);
+  assert.match(await p.innerText('#solve-status'), /Stress only/);
+  assert.match(await panel.innerText(), /0\/1 checks at or above Fy · 0 incomplete/);
+  await panel.getByText(/Bilinear stops/).click();
+  const stop = panel.locator('details button.issue-item').first();
+  assert.match(await stop.innerText(), /RX .*Fy 1.000 kN·m/);
+  await stop.click();
+  assert.equal(await p.isEnabled('#btn-export-md'),false);
+  const draft = await save(p);
+  assert.equal(draft.evaluation,undefined);
+  assert.equal(draft.network.stressData.bilinearStops[100][0].dof,3);
+  await load(p,'Connected.xml',xml(runs.slice(0,1)));
+  await title(p,'Connected');
+  assert.equal(await panel.isHidden(),true);
+  assert.equal(await panel.locator('.issue-item').count(),0);
+});

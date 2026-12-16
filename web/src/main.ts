@@ -1,3 +1,4 @@
+import { StructuralReview } from "./structural-review.ts";
 import { reviewReducers } from "./reducer-review.ts";
 import {bindWorkbenchLayout} from "./workbench-layout.ts";
 import { bindMotion } from "./rack-motion.ts";
@@ -409,6 +410,11 @@ class PipingWorkbenchApp {
   private dockTool: DockTool | null = null;
   private solveState: SolveState = "loading";
   private solveError?: string;
+  private structuralReview = new StructuralReview(issue => this.createIssueRow(issue), visible => {
+    if (this.solveState !== "failed" || this.bundle.importFormat !== "cii") return;
+    byId("solve-status-text").textContent = visible ? "Stress only · Issues" : "Geometry only · Issues";
+    byId("engine-status-text").textContent = visible ? "Stress only · no sign-off" : "Geometry only · no coupled results";
+  });
   private selection: SelectionTarget = null;
   private showLabels = true;
   private layout: "drawing" | "split" | "table" = "drawing";
@@ -1954,7 +1960,7 @@ class PipingWorkbenchApp {
     this.historyResetPending = true;
     this.loadBundle(res.bundle, false, res.solveError ? 0 : res.solveMs, false, res.solveError);
     if (res.solveError) {
-      this.toast("warn", "Geometry only · no results", "Open Issues to review the solve error and import assumptions.");
+      this.toast("warn", "Geometry only · no coupled results", "Open Issues to review the solve error and import assumptions.");
       return;
     }
     const detail = `${name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`;
@@ -3080,10 +3086,12 @@ class PipingWorkbenchApp {
     chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
       : state === "solved" && hasIssues ? "Open issues" : "";
     const geometryOnly = state === "failed" && this.bundle.importFormat === "cii";
+    const canReview = geometryOnly && engine.mode === "wasm" && issues.some(i => i.source === "Hydraulics");
+    this.structuralReview.reset(canReview ? this.bundle.network : undefined);
     byId("solve-status-text").textContent = geometryOnly ? "Geometry only · Issues" : label;
     if (geometryOnly) {
       chip.title = problem ?? "Open solve error";
-      byId("engine-status-text").textContent = "Geometry only · no results";
+      byId("engine-status-text").textContent = "Geometry only · no coupled results";
     }
     for (const id of ["btn-report-csv", "btn-report-csv-all"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
     byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
@@ -4618,7 +4626,7 @@ class PipingWorkbenchApp {
         ? network.edges.find((e) => e.id === target.id)
         : target.kind === "node" ? network.nodes.find((n) => n.id === target.id) : undefined;
       const id = `${target.kind === "edge" ? "E" : "N"}${target.id}`;
-      element = item?.name ? `${id} · ${item.name}` : id;
+      element = item?.name && item.name !== id ? `${id} · ${item.name}` : id;
       // A message that lists several runs points at the first; say how many more.
       const listed = issue.edgeId == null && issue.nodeId == null
         ? new Set(issue.message.match(/\bE\d+\b/g) ?? []) : new Set<string>();

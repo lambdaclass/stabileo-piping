@@ -2022,3 +2022,13 @@ dialog.modal-card:not([open]) { display: none; }
 .kv-item { display: flex; gap: 6px; }
 .kv-item span { color: var(--muted, #5b6b76); }
 .preview-moves, .preview-failures { margin: 4px 0 10px; padding-left: 18px; }
+
+#structural-review {
+  font-size: 12px;
+  padding: 6px 0;
+  color: var(--text);
+}
+#structural-review > button { margin-right: 10px; }
+#structural-review > span { color: var(--warn); }
+#structural-review > div { display: grid; gap: 3px; margin-top: 6px; }
+#structural-review summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
