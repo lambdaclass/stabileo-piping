@@ -1008,6 +1008,67 @@ pub fn stabileo_fragment(sheet: &SupportLoadSheet, origin_m: Option<Vec3>) -> St
         .unwrap_or_default()
 }
 
+/// Drawing data for the optional reference layer. The same parser as load placement
+/// validates the frame and endpoints. Undefined profiles stay as axes in the viewer.
+pub fn structural_preview(text: &str) -> Result<serde_json::Value, String> {
+    let model = parse_stabileo_model(text)?;
+    let mut sections = BTreeMap::new();
+    let mut members = Vec::new();
+    let mut skipped = 0;
+    let mut parsed = model.members.iter();
+    for line in text.lines() {
+        let Some(keyword @ ("section" | "member")) = line.split_whitespace().next() else {
+            continue;
+        };
+        let tokens = tokenize(line)?;
+        let fields = |keys: &[&str]| {
+            let mut data = serde_json::Map::new();
+            for t in &tokens {
+                if let (Some(k), Some(v)) = (&t.key, &t.value) {
+                    if keys.contains(&k.as_str()) {
+                        data.insert(k.clone(), serde_json::from_str(v).unwrap_or_default());
+                    }
+                }
+            }
+            serde_json::Value::Object(data)
+        };
+        if keyword == "section" {
+            let Some(id) = tokens
+                .iter()
+                .skip(1)
+                .find(|t| t.key.is_none())
+                .and_then(|t| t.text.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            let section = fields(&["shape", "h", "b", "tw", "tf", "t", "rotation"]);
+            if sections.insert(id, section).is_some() {
+                return Err(format!("section {id} is defined twice"));
+            }
+        } else {
+            let member = parsed.next().ok_or("inconsistent member list")?;
+            let attrs = fields(&[
+                "sectionId",
+                "rollAngle",
+                "localYx",
+                "localYy",
+                "localYz",
+                "variableSection",
+            ]);
+            let start = model.nodes[&member.node_i];
+            let end = model.nodes[&member.node_j];
+            if member.not_straight || start == end {
+                skipped += 1;
+                continue;
+            }
+            members.push(
+                serde_json::json!({"id": member.id, "start": start, "end": end, "attrs": attrs}),
+            );
+        }
+    }
+    Ok(serde_json::json!({"members": members, "sections": sections, "skipped": skipped}))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

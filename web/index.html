@@ -74,7 +74,7 @@
           <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span>Automation</span>
           </button>
-          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector" aria-expanded="true">
+          <button type="button" class="title-btn" id="btn-toggle-inspector" aria-label="Toggle data dock" aria-controls="inspector-body" aria-expanded="true">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-dock" /></svg><span>Dock</span>
           </button>
         </div>
@@ -86,6 +86,7 @@
         <button data-workspace="results" aria-pressed="false">Results</button>
         <button data-workspace="deliverables" aria-pressed="false">Deliverables</button>
         <span id="workspace-hint">Ctrl / ⌘ + click pipes to edit a group</span>
+        <button id="toggle-ribbon" aria-expanded="true" aria-controls="ribbon" title="Collapse commands" aria-label="Collapse commands"><svg class="ui-icon" aria-hidden="true"><path d="m5 16 7-8 7 8"/></svg></button>
       </nav>
       <nav id="ribbon" class="ribbon" aria-label="Workbench commands">
         <div class="ribbon-group" role="group" aria-label="File">
@@ -289,12 +290,36 @@
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
           <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
           <div id="project-tree"></div>
-          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg>Fit model</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
+          <details id="structure-panel">
+            <summary>Structure <span id="structure-count"></span></summary>
+            <div class="structure-tools">
+              <div><button id="structure-open">Open Stabileo…</button><button id="structure-demo">Demo rack</button></div>
+              <output id="structure-status">Reference only · not saved with piping.</output>
+              <div id="structure-actions" hidden>
+                <label><input type="checkbox" id="structure-visible" checked /> Show</label>
+                <label><input type="checkbox" id="structure-fade" /> Fade</label>
+                <button id="structure-fit">Fit all</button><button id="structure-clear">Clear</button>
+              </div>
+              <details id="structure-offsets" hidden>
+                <summary>Pipe origin in structure</summary>
+                <div>
+                  <label>X (m)<input type="number" step="any" value="0" id="ref-x" /></label>
+                  <label>Y (m)<input type="number" step="any" value="0" id="ref-y" /></label>
+                  <label>Z (m)<input type="number" step="any" value="0" id="ref-z" /></label>
+                  <label>Rot Z (°)<input type="number" step="any" value="0" id="ref-rot" /></label>
+                </div>
+              </details>
+              <small id="structure-placement" hidden></small>
+            </div>
+          </details>
+          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg><span id="project-fit-label">Fit model</span></button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
         </aside>
         <aside id="properties" class="work-panel" aria-label="Properties">
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div class="property-scroll">
             <div id="run-selection" hidden></div>
+            <section id="support-legend" aria-label="Support review" hidden></section>
+            <section id="review-context" aria-live="polite" hidden></section>
             <div id="selection-readout"></div>
             <div id="project-overview"></div>
             <div class="selection-pane">
@@ -398,15 +423,26 @@
               <details class="display-menu" id="display-menu">
                 <summary class="cam-btn" title="What the viewport shows">Display</summary>
                 <div class="display-menu-panel hud-pill" role="group" aria-label="Display options">
+                  <div class="layer-presets" role="group" aria-label="Drawing layers">
+                    <button data-layers="clean" title="Remove annotations for a clean equipment view">Clean</button>
+                    <button data-layers="nodes" title="Show node numbers and equipment">Nodes</button>
+                    <button data-layers="supports" title="Show support tags and equipment">Supports</button>
+                  </div>
+                  <strong>View</strong>
                   <label><input type="checkbox" data-display="drafting" checked /> CAD background &amp; finishes</label>
                   <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
+                  <strong>Labels</strong>
+                  <label><input type="checkbox" data-display="equipmentTags" checked /> Equipment names</label>
                   <label><input type="checkbox" data-display="nodeNumbers" checked /> Node numbers</label>
                   <label><input type="checkbox" data-display="elementNumbers" /> Element numbers</label>
                   <label><input type="checkbox" data-display="dimensions" /> Lengths</label>
                   <label><input type="checkbox" data-display="lineLabels" /> Line labels (OD × wall, material)</label>
-                  <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
                   <label><input type="checkbox" data-display="supportTags" /> Support tags</label>
                   <label><input type="checkbox" data-display="stressTags" checked /> Highest utilization (B31.3)</label>
+                  <strong>Model</strong>
+                  <label><input type="checkbox" data-display="supports" checked /> Support symbols</label>
+                  <label><input type="checkbox" data-display="posts" checked /> Schematic support posts</label>
+                  <label><input type="checkbox" data-display="restraintArrows" /> Restraint directions</label>
                   <label><input type="checkbox" data-display="grid" checked /> Ground grid</label>
                   <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
@@ -419,7 +455,7 @@
                 id="btn-support-legend"
                 aria-pressed="false"
                 aria-controls="support-legend"
-                title="Support symbol legend"
+                title="Find supports and inspect reactions"
               >
                 Supports
               </button>
@@ -439,10 +475,9 @@
           <div class="model-frame">
             <div class="viewport-stage" id="viewport-stage"></div>
             <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
-            <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span></div>
+            <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span><span id="structure-caption" hidden></span></div>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
-            <div class="support-legend hud-pill" id="support-legend" hidden></div>
             <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
             <div class="legend-pill hud-pill" id="color-legend" hidden></div>
             <details class="viewport-help">
@@ -498,85 +533,98 @@
             aria-valuenow="290"
             tabindex="0"
           ></div>
-          <nav class="inspector-tabs" role="tablist" aria-label="Piping data">
-            <button
-              type="button"
-              class="itab active"
-              id="tab-button-line"
-              role="tab"
-              aria-selected="true"
-              aria-controls="tab-line"
-              tabindex="0"
-              data-tab="line"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-grid" /></svg><span>Line</span
-              ><span class="tab-count" id="line-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-supports"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-supports"
-              tabindex="-1"
-              data-tab="supports"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-support" /></svg><span>Supports</span
-              ><span class="tab-count" id="support-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-cases"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-cases"
-              tabindex="-1"
-              data-tab="cases"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-layers" /></svg><span>Cases</span
-              ><span class="tab-count" id="case-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-results"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-results"
-              tabindex="-1"
-              data-tab="results"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-chart" /></svg><span>Results</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-issues"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-issues"
-              tabindex="-1"
-              data-tab="issues"
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-alert" /></svg><span>Issues</span
-              ><span class="tab-count" id="issues-count">0</span>
-            </button>
-            <button
-              type="button"
-              class="itab"
-              id="tab-button-tool"
-              role="tab"
-              aria-selected="false"
-              aria-controls="tab-tool"
-              tabindex="-1"
-              data-tab="tool"
-              hidden
-            >
-              <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span id="tool-tab-label">Tool</span>
-            </button>
-          </nav>
+          <div class="dock-bar">
+            <nav class="inspector-tabs" role="tablist" aria-label="Piping data">
+              <button
+                type="button"
+                class="itab active"
+                id="tab-button-line"
+                role="tab"
+                aria-selected="true"
+                aria-controls="tab-line"
+                tabindex="0"
+                data-tab="line"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-grid" /></svg><span>Line</span
+                ><span class="tab-count" id="line-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-supports"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-supports"
+                tabindex="-1"
+                data-tab="supports"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-support" /></svg><span>Supports</span
+                ><span class="tab-count" id="support-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-cases"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-cases"
+                tabindex="-1"
+                data-tab="cases"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-layers" /></svg><span>Cases</span
+                ><span class="tab-count" id="case-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-results"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-results"
+                tabindex="-1"
+                data-tab="results"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-chart" /></svg><span>Results</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-issues"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-issues"
+                tabindex="-1"
+                data-tab="issues"
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-alert" /></svg><span>Issues</span
+                ><span class="tab-count" id="issues-count">0</span>
+              </button>
+              <button
+                type="button"
+                class="itab"
+                id="tab-button-tool"
+                role="tab"
+                aria-selected="false"
+                aria-controls="tab-tool"
+                tabindex="-1"
+                data-tab="tool"
+                hidden
+              >
+                <svg class="ui-icon" aria-hidden="true"><use href="#icon-terminal" /></svg><span id="tool-tab-label">Tool</span>
+              </button>
+            </nav>
+            <div id="result-switch" class="sub-pills" role="group" aria-label="Result tables">
+              <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
+              <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
+              <button type="button" class="sub-pill" data-result-grid="reports" aria-pressed="false">Reports</button>
+              <button type="button" class="sub-pill" data-result-grid="hydraulics" aria-pressed="false">Hydraulics</button>
+            </div>
+            <div class="dock-layout" role="group" aria-label="Workspace layout">
+              <button data-layout="drawing" title="Maximize drawing" aria-pressed="true">3D</button>
+              <button data-layout="split" title="Show drawing and data" aria-pressed="false">Split</button>
+              <button data-layout="table" title="Enlarge data table" aria-pressed="false">Table</button>
+            </div>
+          </div>
           <div class="inspector-body" id="inspector-body">
             <div class="tab-pane" id="tab-line" role="tabpanel" aria-labelledby="tab-button-line">
               <div class="line-layout">
@@ -760,12 +808,7 @@
               <section class="result-lead" id="result-lead">
                 <div class="dock-heading">
                   <h2 id="result-heading">ASME B31.3 results</h2>
-                  <div class="sub-pills" role="group" aria-label="Result tables">
-                    <button type="button" class="sub-pill active" data-result-grid="stress" aria-pressed="true">Stress</button>
-                    <button type="button" class="sub-pill" data-result-grid="pumps" aria-pressed="false">Pump loads</button>
-                    <button type="button" class="sub-pill" data-result-grid="reports" aria-pressed="false">Reports</button>
-                    <button type="button" class="sub-pill" data-result-grid="hydraulics" aria-pressed="false">Hydraulics</button>
-                  </div>
+                  <span id="stress-meta" class="meta-label"></span>
                 </div>
                 <p id="results-unavailable" class="empty-hint">Solve the line to update results.</p>
                 <div id="result-data" hidden>
@@ -776,6 +819,13 @@
                     </div>
                     <span id="scope-peak"></span>
                     <button type="button" id="governing-case" hidden></button>
+                    <div class="table-filter" role="group" aria-label="Filter element stresses">
+                      <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
+                      <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
+                      <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
+                      <button type="button" class="seg-btn" data-stress-filter="sif" hidden>Review SIFs</button>
+                      <button type="button" class="seg-btn active" data-stress-sort aria-pressed="true" title="Sort by governing ratio">Sort by ratio</button>
+                    </div>
                   </div>
                   <p class="result-verdict" id="stress-verdict" aria-live="polite"></p>
                   <section id="stress-result-grid">
@@ -792,17 +842,6 @@
                       </table>
                     </div>
                     <section class="card">
-                      <div class="card-head">
-                        <h2 id="stress-grid-name">Element stresses</h2>
-                        <div class="table-filter" role="group" aria-label="Filter element stresses">
-                          <button type="button" class="seg-btn active" data-stress-filter="all">All</button>
-                          <button type="button" class="seg-btn" data-stress-filter="near">≥ 80%</button>
-                          <button type="button" class="seg-btn" data-stress-filter="fail">Failing</button>
-                          <button type="button" class="seg-btn" data-stress-filter="sif" hidden>Review SIFs</button>
-                          <button type="button" class="seg-btn" data-stress-sort aria-pressed="false" title="Sort by governing ratio">Sort by ratio</button>
-                        </div>
-                        <span class="meta-label" id="stress-meta"></span>
-                      </div>
                       <div class="table-wrap">
                         <table class="data-table compliance" id="stress-table">
                           <thead>
@@ -858,6 +897,7 @@
                       <label class="field-inline" title="Rotation about the vertical (Z) axis, counter-clockwise seen from above, applied before the translation"><span>Rot Z (°)</span><input type="number" class="input-compact" id="stabileo-rot" step="90" value="0" /></label>
                       <label class="field-inline" title="A support this close to a structural node loads that node; this close to a frame member axis, a point load on the member"><span>Tol (mm)</span><input type="number" class="input-compact" id="stabileo-tol" step="1" min="0" value="5" /></label>
                       <button type="button" class="btn btn-xs" id="btn-stabileo-model" title="Load the Stabileo structural model as model code (stabileo-model 1, copied from its code panel) to attach each support to a node or a member">Structural model…</button>
+                      <input type="file" id="structure-file" accept=".txt,.stabileo,text/plain" hidden />
                       <input type="file" id="stabileo-model-file" accept=".txt,.stabileo,text/plain" hidden />
                       <span class="field-inline" id="stabileo-model-name"></span>
                       <button type="button" class="btn btn-xs" id="btn-stabileo-model-clear" title="Forget the structural model" hidden>Clear</button>
@@ -884,7 +924,7 @@
                               <th>Node</th>
                               <th>Kind</th>
                               <th class="num">Head (m)</th>
-                              <th class="num">P (bar g)</th>
+                              <th class="num" id="hydraulic-pressure-heading">P (bar g)</th>
                               <th class="num">Z (m)</th>
                             </tr>
                           </thead>

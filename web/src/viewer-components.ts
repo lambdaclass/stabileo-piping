@@ -24,7 +24,7 @@ import {
   type PartColor,
 } from "./viewer-parts.ts";
 
-export type Finish = "metal" | "paint" | "insulation" | "support" | "glyph" | "annotation";
+export type Finish = "metal" | "paint" | "insulation" | "support" | "direction" | "glyph" | "annotation";
 
 export interface PartSink {
   add(finish: Finish, geo: THREE.BufferGeometry, frame: THREE.Matrix4 | null, color: PartColor, key: string | null): void;
@@ -87,7 +87,7 @@ export function valveStyleOf(control: ValveType | undefined, isRigid: boolean): 
 }
 
 export const VALVE_STYLE_LABEL: Record<ValveStyle, string> = {
-  gate: "Isolation valve (gate)",
+  gate: "Valve (schematic)",
   globe: "Throttle valve (globe)",
   check: "Check valve",
   control: "Flow control valve",
@@ -187,6 +187,18 @@ export function buildValve(
   const inner = h - fd.thickness;
   sink.add("metal", cylX(r * 1.14, r * 1.14, -inner, inner, seg), frame, body, key);
 
+  // Bonnet studs and packing gland are schematic, scaled to the body.
+  const bonnet = (radius: number, z: number) => {
+    for (let i = 0; i < 8; i++) {
+      const a = (i + 0.5) * Math.PI / 4;
+      const x = radius * 0.85 * Math.cos(a), y = radius * 0.85 * Math.sin(a);
+      sink.add("metal", cylZ(radius * 0.09, radius * 0.09, z, z + radius * 0.11, 6, x, y), frame, fixed(HEX.bolt), key);
+    }
+  };
+  const gland = (z: number) => {
+    sink.add("metal", cylZ(0.42*r, 0.42*r, z, z + 0.12*r, seg), frame, fixed(HEX.flange), key);
+    sink.add("metal", cylZ(0.21*r, 0.17*r, z + 0.12*r, z + 0.28*r, 6), frame, fixed(HEX.bolt), key);
+  };
   let top = 0;
   const wheelR = 0.8 * od + 0.05;
   if (style === "gate") {
@@ -197,6 +209,8 @@ export function buildValve(
     const zBon = zb + fd.thickness * 0.8;
     const zBonTop = zBon + 1.5 * r + 0.03;
     sink.add("metal", cylZ(rB * 0.72, rB * 0.48, zBon, zBonTop, seg), frame, body, key);
+    bonnet(rB * 0.92, zBon);
+    gland(zBonTop);
     const zYoke = zBonTop + 1.3 * r + 0.05;
     for (const sy of [-1, 1]) sink.add("metal", box(rB * 0.18, rB * 0.14, zYoke - zBonTop, 0, sy * rB * 0.42, (zBonTop + zYoke) / 2), frame, body, key);
     sink.add("metal", box(rB * 0.3, rB * 1.05, rB * 0.16, 0, 0, zYoke), frame, body, key);
@@ -211,9 +225,11 @@ export function buildValve(
     const zb = rG * 0.9;
     sink.add("metal", cylZ(rG * 0.62, rG * 0.62, zb, zb + fd.thickness, seg), frame, body, key);
     const zBon = zb + fd.thickness;
+    if (style !== "regulator") bonnet(rG * 0.62, zBon);
     if (style === "globe") {
       const zBonTop = zBon + 1.0 * r + 0.03;
       sink.add("metal", cylZ(rG * 0.5, rG * 0.34, zBon, zBonTop, seg), frame, body, key);
+      gland(zBonTop);
       const zWheel = zBonTop + 0.8 * r + 0.04;
       const stemR = Math.max(0.006, 0.05 * r);
       sink.add("metal", cylZ(stemR, stemR, zBonTop, zWheel + 0.3 * r, 10), frame, fixed(HEX.flange), key);
@@ -223,13 +239,19 @@ export function buildValve(
       // Yoke and spring-diaphragm actuator dome.
       const zYoke = zBon + 1.6 * r + 0.06;
       for (const sy of [-1, 1]) sink.add("metal", box(rG * 0.16, rG * 0.14, zYoke - zBon, 0, sy * rG * 0.38, (zBon + zYoke) / 2), frame, body, key);
+      gland(zBon);
+      sink.add("metal", cylZ(0.08*r, 0.08*r, zBon, zYoke, 12), frame, fixed(HEX.flange), key);
+      const stemMid = (zBon + zYoke) / 2;
+      sink.add("metal", box(0.42*r, 0.36*r, 0.28*r, 0, 0, stemMid), frame, fixed(HEX.bolt), key);
       const rA = 0.9 * od + 0.08;
       const hA = rA * 0.62;
       const act = fixed(HEX.actuator);
       sink.add("paint", cylZ(rA * 0.28, rA, zYoke, zYoke + hA * 0.42, seg + 8), frame, act, key);
       sink.add("paint", ringZ(rA * 1.0, Math.max(rA * 0.035, 0.004), zYoke + hA * 0.42, seg + 8), frame, fixed(HEX.spring), key);
       sink.add("paint", headZ(rA, hA * 0.5, zYoke + hA * 0.42, true, seg + 8), frame, act, key);
-      // Positioner on the yoke.
+      // Mount the positioner to the yoke with a bracket and a separate cover.
+      sink.add("metal", box(rG*0.28, rG*0.25, rG*0.3, 0, rG*0.5, stemMid), frame, fixed(HEX.flange), key);
+      sink.add("metal", box(rG*0.45, rG*0.04, rG*0.5, 0, rG*0.94, stemMid), frame, fixed(HEX.bolt), key);
       sink.add("paint", box(rG * 0.5, rG * 0.35, rG * 0.55, 0, rG * 0.75, (zBon + zYoke) / 2), frame, act, key);
       top = zYoke + hA * 0.92;
     } else {
@@ -290,7 +312,8 @@ export function buildValve(
   if (opts.closed && style !== "gate" && style !== "globe") {
     sink.add("paint", ellipsoid(r * 0.35, r * 0.35, r * 0.35, 0, 0, top + r * 0.4, 12), frame, fixed(HEX.closedMarker), key);
   }
-  return { faceToFace: F, height: Math.max(top, fd.od / 2), width: Math.max(fd.od / 2, wheelR) };
+  const width = style === "control" ? (0.9 * od + 0.08) * 1.04 : wheelR * 1.08;
+  return { faceToFace: F, height: Math.max(top, fd.od / 2), width: Math.max(fd.od / 2, width) };
 }
 
 /**
@@ -367,12 +390,16 @@ export function buildPump(
   const Rm = Rc * 0.78;
   const yM1 = yG1 + Rc * 2.2;
   sink.add("paint", cylY(Rm, Rm, yG1, yM1, seg + 4), frame, fixed(HEX.motor), key);
-  for (let i = 1; i <= 5; i++) {
-    const y = yG1 + ((yM1 - yG1) * i) / 6;
-    const fin = new THREE.TorusGeometry(Rm * 1.0, Rm * 0.05, 6, seg + 4);
-    fin.rotateX(Math.PI / 2);
-    fin.translate(0, y, 0);
-    sink.add("paint", fin, frame, fixed(HEX.motor), key);
+  // Axial cooling fins on the motor barrel, with an end bell and fan cover.
+  const motorC = fixed(HEX.motor);
+  for (let i = 0; i < 18; i++) {
+    const angle = i * Math.PI / 9;
+    const rib = box(0.08*Rm, (yM1-yG1)*0.78, 0.16*Rm, 0, (yG1+yM1)/2, Rm*1.05);
+    rib.rotateY(angle);
+    sink.add("paint", rib, frame, motorC, key);
+  }
+  for (const y of [yG1, yM1]) {
+    sink.add("paint", cylY(1.08*Rm, 1.08*Rm, y-0.08*Rm, y+0.08*Rm, seg+4), frame, motorC, key);
   }
   sink.add("paint", ellipsoid(Rm * 0.92, Rm * 0.35, Rm * 0.92, 0, yM1, 0, seg), frame, fixed(HEX.motor), key);
   sink.add("paint", box(Rm * 0.7, Rm * 0.8, Rm * 0.45, 0, (yG1 + yM1) / 2, Rm + Rm * 0.2), frame, fixed(HEX.motor), key);
@@ -385,7 +412,20 @@ export function buildPump(
   sink.add("paint", box(Rc * 1.1, Wc * 0.8, pedH, 0, 0, zBase + pedH / 2), frame, casing, key);
   const footH = -Rm * 0.8 - zBase;
   sink.add("paint", box(Rm * 1.5, (yM1 - yG1) * 0.7, footH, 0, (yG1 + yM1) / 2, zBase + footH / 2), frame, fixed(HEX.motor), key);
-  sink.add("paint", box(Math.max(Rc * 2.3, need * 0.6), yBase1 - yBase0, Rc * 0.18, 0, (yBase0 + yBase1) / 2, zBase - Rc * 0.09), frame, fixed(HEX.baseplate), key);
+  const baseWidth = Math.max(Rc * 2.3, need * 0.6);
+  const baseLength = yBase1 - yBase0;
+  const baseMid = (yBase0 + yBase1) / 2;
+  // Fabricated skid with longitudinal runners and corner hold-downs.
+  sink.add("paint", box(baseWidth, baseLength, Rc * 0.08, 0, baseMid, zBase - Rc * 0.04), frame, fixed(HEX.baseplate), key);
+  for (const side of [-1, 1]) {
+    const x = side * (baseWidth / 2 - Rc * 0.18);
+    sink.add("metal", box(Rc * 0.26, baseLength, Rc * 0.16, x, baseMid, zBase - Rc * 0.16), frame, fixed(HEX.supportPlate), key);
+    for (const y of [yBase0 + Rc * 0.2, yBase1 - Rc * 0.2]) {
+      const nut = cylZ(Rc * 0.095, Rc * 0.095, zBase, zBase + Rc * 0.09, 6);
+      nut.translate(x, y, 0);
+      sink.add("metal", nut, frame, fixed(HEX.bolt), key);
+    }
+  }
   return { span: need, height: Rc + Rm * 0.6 };
 }
 
@@ -536,7 +576,7 @@ export const SUPPORT_POST_HEX = HEX.post;
 
 /**
  * Support symbol at `anchor`; local +X follows the pipe's horizontal heading, +Z is up.
- * `colorHex` is the support kind colour. Returns the symbol's height below and above the axis.
+ * `colorHex` is the support kind colour. Geometry is schematic and does not define structural dimensions.
  */
 export function buildSupport(
   sink: PartSink,
@@ -548,6 +588,7 @@ export function buildSupport(
   maxPost: number,
   colorHex: number,
   key: string,
+  posts: boolean,
 ): void {
   const horiz = new THREE.Vector3(tangent.x, tangent.y, 0);
   const frame = horiz.lengthSq() > 1e-5 ? makeFrame(anchor, horiz) : makeFrame(anchor, new THREE.Vector3(1, 0, 0));
@@ -557,13 +598,22 @@ export function buildSupport(
   const add = (geo: THREE.BufferGeometry, color: PartColor = sym) => sink.add("support", geo, frame, color, key);
   const arrow = (tip: THREE.Vector3, dir: THREE.Vector3, len = r * 1.4) => {
     const d = dir.clone().normalize();
-    const g = new THREE.ConeGeometry(len * 0.38, len, 14);
-    g.translate(0, -len / 2, 0); // tip at origin
-    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d));
-    g.translate(tip.x, tip.y, tip.z);
-    add(g);
+    const orientation = new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
+    const head = new THREE.ConeGeometry(len * 0.24, len * 0.48, 12).translate(0, -len * 0.24, 0);
+    const stem = new THREE.CylinderGeometry(len * 0.08, len * 0.08, len * 0.52, 8).translate(0, -len * 0.74, 0);
+    for (const piece of [head, stem]) {
+      piece.applyQuaternion(orientation).translate(tip.x, tip.y, tip.z);
+      sink.add("direction", piece, frame, sym, key);
+    }
+  };
+  const holdDowns = (z: number) => {
+    for (const x of [-1.16, 1.16]) for (const y of [-1.16, 1.16]) {
+      add(cylZ(0.19*r, 0.19*r, z, z+0.06*r, 12, x*r, y*r), post);
+      add(cylZ(0.145*r, 0.145*r, z+0.06*r, z+0.22*r, 6, x*r, y*r), fixed(HEX.bolt));
+    }
   };
   const stanchion = (top: number) => {
+    if (!posts) return;
     const above = anchor.z - groundZ + top;
     const postH = THREE.MathUtils.clamp(above, r * 2.0, maxPost);
     // Schematic steel I-post, cap and sole plate. These dimensions are display-only.
@@ -571,33 +621,57 @@ export function buildSupport(
     add(box(r * 0.14, r * 1.2, postH, 0, 0, z), post);
     for (const side of [-1, 1]) add(box(r * 1.2, r * 0.15, postH, 0, side * r * 0.6, z), post);
     add(box(r * 2.5, r * 3.4, r * 0.22, 0, 0, top - r * 0.11), plateC);
-    add(box(r * 3.2, r * 3.2, r * 0.25, 0, 0, top - postH + r * 0.125), plateC);
+    const foot = top - postH + r * 0.25;
+    add(box(r * 3.2, r * 3.2, r * 0.25, 0, 0, foot - r * 0.125), plateC);
+    holdDowns(foot);
+    // Pair of tapered web stiffeners above the sole plate.
+    for (const side of [-1, 1]) {
+      const profile = new THREE.Shape();
+      profile.moveTo(0, 0);
+      profile.lineTo(side * r, 0);
+      profile.lineTo(0, Math.min(1.8*r, postH*0.6));
+      profile.closePath();
+      const rib = new THREE.ExtrudeGeometry(profile, { depth: r*0.14, bevelEnabled: false });
+      rib.rotateX(Math.PI / 2);
+      rib.translate(side*r*0.07, r*0.07, foot);
+      add(rib, post);
+    }
   };
   const coil = (axis: "x" | "y" | "z", at: THREE.Vector3, radius: number, turns: number, pitch: number) => {
-    for (let i = 0; i < turns; i++) {
-      const g = new THREE.TorusGeometry(radius, radius * 0.13, 8, 18);
-      const off = (i - (turns - 1) / 2) * pitch;
-      if (axis === "x") g.rotateY(Math.PI / 2);
-      if (axis === "y") g.rotateX(Math.PI / 2);
-      g.translate(at.x + (axis === "x" ? off : 0), at.y + (axis === "y" ? off : 0), at.z + (axis === "z" ? off : 0));
-      add(g);
-    }
+    const points = Array.from({ length: turns * 12 + 1 }, (_, i) => {
+      const angle = i * Math.PI / 6;
+      return new THREE.Vector3(radius * Math.cos(angle), radius * Math.sin(angle), (i / 12 - turns / 2) * pitch);
+    });
+    const spring = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(points), turns * 12, radius * 0.13, 6);
+    if (axis === "x") spring.rotateY(Math.PI / 2);
+    if (axis === "y") spring.rotateX(Math.PI / 2);
+    spring.translate(at.x, at.y, at.z);
+    add(spring);
   };
 
   if (kind === "anchor") {
-    add(box(r * 1.9, r * 2.4, r * 2.4));
-    for (const sy of [-1, 1]) add(box(r * 0.3, r * 0.3, r * 1.4, 0, sy * r * 1.05, -r * 1.6));
-    add(box(r * 3.2, r * 3.2, r * 0.3, 0, 0, -r * 2.35), plateC);
-    // Hatch on the plate.
-    for (const a of [Math.PI / 4, -Math.PI / 4]) {
-      const bar = box(r * 4.2, r * 0.16, r * 0.12, 0, 0, -r * 2.15);
-      bar.rotateZ(a);
-      bar.translate(0, 0, 0);
-      add(bar);
+    // On a riser the collar follows the pipe; a horizontal sleeve reads as a branch.
+    if (horiz.lengthSq() < 1e-5) {
+      add(cylZ(r * 1.16, r * 1.16, -r * 0.95, r * 0.95, 24));
+      for (const z of [-0.76, 0.76]) add(ringZ(r * 1.16, r * 0.095, z * r), plateC);
+    } else {
+      add(cylX(r * 1.16, r * 1.16, -r * 0.95, r * 0.95, 24));
+      for (const x of [-0.76, 0.76]) add(ringX(r * 1.16, r * 0.095, x * r), plateC);
     }
+    for (const side of [-1, 1]) add(box(r * 1.4, r * 0.18, r * 1.8, 0, side * r * 0.98, -r * 1.3));
+    add(box(r * 3.2, r * 3.2, r * 0.3, 0, 0, -r * 2.35), plateC);
+    holdDowns(-r * 2.2);
   } else if (kind === "rest") {
     add(box(r * 2.4, r * 2.6, r * 0.4, 0, 0, -r * 1.2));
-    for (const side of [-1, 1]) add(box(r * 2.1, r * 0.18, r * 0.45, 0, side * r * 0.85, -r * 0.84));
+    // Open saddle bears on the lower arc without suggesting a hold-down clamp.
+    const saddle = new THREE.Shape();
+    saddle.absarc(0, 0, r, -Math.PI * 0.82, -Math.PI * 0.18, false);
+    saddle.absarc(0, 0, r * 1.12, -Math.PI * 0.18, -Math.PI * 0.82, true);
+    saddle.closePath();
+    const shell = new THREE.ExtrudeGeometry(saddle, { depth: r * 2.1, bevelEnabled: false, curveSegments: 12 });
+    shell.applyMatrix4(new THREE.Matrix4().makeBasis(new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1), new THREE.Vector3(1,0,0)));
+    add(shell.translate(-1.05*r, 0, 0));
+    for (const side of [-1, 1]) add(box(r * 2.0, r * 0.14, r * 0.24, 0, side * r * 0.74, -r * 0.91), plateC);
     stanchion(-r * 1.4);
     arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
   } else if (kind === "guide") {

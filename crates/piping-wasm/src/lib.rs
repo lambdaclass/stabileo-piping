@@ -648,6 +648,15 @@ pub fn check_vessel_nozzles_json(
     }))
 }
 
+/// Read structural reference geometry without modifying the piping network.
+#[wasm_bindgen]
+pub fn structural_preview_json(model: &str) -> String {
+    match piping_stress::stabileo_export::structural_preview(model) {
+        Ok(data) => ok_response(data),
+        Err(message) => err_response(message, None),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

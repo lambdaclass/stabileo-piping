@@ -413,3 +413,15 @@ fn structural_model_errors_are_reported() {
     assert!(bad("stabileo-model 1\nnode 1 0 0 0\nmember 1 frame 1 2\n").contains("node 2"));
     assert!(bad("stabileo-model 1\nnode 1 x 0 0\n").contains("line 2"));
 }
+
+#[test]
+fn structural_reference_uses_the_export_frame_and_omits_offset_members() {
+    use piping_stress::stabileo_export::structural_preview;
+    let text = format!("{RACK}\nsection 1 name=\"Test steel\" shape=\"I\" h=0.3 b=0.15 tw=0.01 tf=0.02\nmember 22 frame 10 12 offset={{}}\nmember 23 frame 11 12 rollAngle=30 sectionId=1\n");
+    let preview = structural_preview(&text).unwrap();
+    assert_eq!(preview["skipped"], 1);
+    assert_eq!(preview["sections"]["1"]["shape"], "I");
+    assert_eq!(preview["members"][2]["attrs"]["rollAngle"], 30);
+    assert_eq!(preview["members"][2]["start"][0], 6.0);
+    assert!(structural_preview("stabileo-model 1\nmode 2d").is_err());
+}
