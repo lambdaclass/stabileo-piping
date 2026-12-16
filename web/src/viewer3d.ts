@@ -24,7 +24,7 @@ import type {
   SupportReactionResult,
   Vec3,
 } from "./types.ts";
-import { MeshBatch, arcPoints, cylX, makeFrame, weldBead, type PartColor } from "./viewer-parts.ts";
+import { MeshBatch, arcPoints, cylX, flangeDims, makeFrame, weldBead, type PartColor } from "./viewer-parts.ts";
 import {
   HEX,
   VALVE_STYLE_LABEL,
@@ -155,7 +155,7 @@ const SUPPORT_COLOR = new Map(SUPPORT_SYMBOLS.map((s) => [s.kind, new THREE.Colo
 // Drafting palette applies only to model finishes, never to analysis result colours.
 const CAD_FINISH = new Map<number, number>([
   [HEX.pipe, 0x56c6ef], [0x46607c, 0x64d9ff], [HEX.insulation, 0x7edaff],
-  [HEX.valveBody, 0xffaa30], [HEX.handwheel, 0xff703f], [HEX.flange, 0xffbf51],
+  [HEX.valveBody, 0xffaa30], [HEX.handwheel, 0xff703f], [HEX.flange, 0x96aabc],
   [HEX.pumpCasing, 0x27d4b1], [HEX.motor, 0x6796c6], [HEX.baseplate, 0x859cb0],
   [HEX.supportPlate, 0x95a8bb], [HEX.post, 0x8fa8bb], [HEX.weld, 0x225275],
   [0xb42318, 0xff5948], [0x2f9e44, 0x42df8a], [0x1c7ed6, 0x6c9cff], [0x7048e8, 0xbe96ff],
@@ -552,6 +552,7 @@ export class PipingViewer3D {
   private display: ViewerDisplayOptions = { ...DEFAULT_DISPLAY };
   private labelsDirty = true;
   private nextLabelLayout = 0;
+  private pressureFormatter = (pa: number) => (pa / 1e5).toFixed(2) + " bar g";
   private lengthFormatter: (m: number) => string = (m) => `${m.toFixed(3)} m`;
   private diameterFormatter: (m: number) => string = (m) => `${(m * 1000).toFixed(1)}`;
   private diameterUnit = "mm";
@@ -559,6 +560,7 @@ export class PipingViewer3D {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private pickPrims: PickPrim[] = [];
+  private readonly valveDetails = new Map<number, THREE.Vector3[]>();
   private readonly supportDetails = new Map<number, THREE.Box3>();
   private targetBounds = new Map<string, THREE.Box3>();
   private readonly tmpBox = new THREE.Box3();
@@ -1088,7 +1090,8 @@ export class PipingViewer3D {
   }
 
   /** Formats element lengths and diameters in the callouts (display units). */
-  public setFormatters(length: (m: number) => string, diameter: (m: number) => string, diameterUnit: string): void {
+  public setFormatters(length: (m: number) => string, diameter: (m: number) => string, diameterUnit: string, pressure: (pa: number) => string): void {
+    this.pressureFormatter = pressure;
     this.lengthFormatter = length;
     this.measure.setFormatter(length);
     this.diameterFormatter = diameter;
@@ -1210,7 +1213,11 @@ export class PipingViewer3D {
       return true;
     }
     if (!this.selection) return false;
-    this.focusTarget(this.selection);
+    const detail = this.selection.kind === "edge" && this.valveDetails.get(this.selection.id);
+    if (detail && this.display.style !== "centerline") {
+      this.framingPreset = null;
+      this.framePoints(detail, this.currentViewDirection(), true);
+    } else this.focusTarget(this.selection);
     return true;
   }
 
@@ -1792,6 +1799,7 @@ export class PipingViewer3D {
     for (const g of this.allGroups()) disposeObjectTree(g, this.sharedMaterials);
     this.pickPrims = [];
     this.targetBounds.clear();
+    this.valveDetails.clear();
     this.supportDetails.clear();
     this.obstacleVisuals.clear();
     this.highlightedObstacle = null;
@@ -2097,7 +2105,14 @@ export class PipingViewer3D {
           rigidMassKg: section?.rigidMassKg,
           seg,
         });
-        this.pickPrims.push({ kind: "seg", a: g.a, b: g.b, r: Math.max(r * 1.3, built.width * 0.9), target });
+        if (style !== "rigid") {
+          const flange = flangeDims(g.od);
+          const half = built.faceToFace / 2 + flange.thickness + flange.hubLength;
+          const box = new THREE.Box3(new THREE.Vector3(-half, -built.width, -flange.od / 2),
+            new THREE.Vector3(half, built.width, built.height));
+          this.valveDetails.set(edge.id, this.boxCorners(box.expandByScalar(r * 0.6)).map(p => p.applyMatrix4(frame)));
+        }
+        this.pickPrims.push({ kind: "seg", a: g.a, b: g.b, r: r * 1.3, target });
         this.pickPrims.push({
           kind: "obb",
           inv: frame.clone().invert(),
@@ -3135,10 +3150,16 @@ export class PipingViewer3D {
         if (c) {
           if (c.flowCoeff) rows.push(["Rated", "cv" in c.flowCoeff ? `Cv ${c.flowCoeff.cv}` : `Kv ${c.flowCoeff.kv}`]);
           if (c.opening !== undefined && c.type === "throttle") rows.push(["Opening", `${(c.opening * 100).toFixed(0)} %`]);
-          if (c.setpointPa !== undefined) rows.push(["Set pressure", `${(c.setpointPa / 1e5).toFixed(2)} bar g`]);
+          if (c.setpointPa !== undefined) rows.push(["Set pressure", this.pressureFormatter(c.setpointPa)]);
           if (c.setpointM3S !== undefined) rows.push(["Set flow", `${(c.setpointM3S * 3600).toFixed(1)} m³/h`]);
         }
         if (hEdge?.valve) rows.push(["Status", hEdge.valve.status]);
+        if (hEdge && detailed && style !== "rigid") {
+          for (const id of [edge.from, edge.to]) {
+            const node = this.lookup.hydNodes.get(id);
+            if (node) rows.push(["P · Node " + id, this.pressureFormatter(node.pressurePa)]);
+          }
+        }
       }
       if (edge.kind.kind === "pump") {
         rows.push(["Nozzles", `DN${edge.kind.suctionDn ?? edge.kind.dn} → DN${edge.kind.dischargeDn ?? edge.kind.dn}`]);
@@ -3186,7 +3207,7 @@ export class PipingViewer3D {
       const subtitle = `${reducer ? `${fitting === "Point" ? "" : `${fitting} + `}${reducer}` : fitting} · ${support}`;
       rows.push(["X, Y, Z", `${len(node.position[0])}, ${len(node.position[1])}, ${len(node.position[2])}`.replace(/ m,/g, ",")]);
       if (node.hydraulic.kind !== "junction") rows.push(["Hydraulic", node.hydraulic.kind]);
-      if (hNode) rows.push(["Head / P", `${hNode.totalHeadM.toFixed(2)} m · ${(hNode.pressurePa / 1e5).toFixed(2)} bar`]);
+      if (hNode) rows.push(["Head / P", `${hNode.totalHeadM.toFixed(2)} m · ${this.pressureFormatter(hNode.pressurePa)}`]);
       if (rx) {
         const fMag = Math.hypot(rx.opeForceKn[0], rx.opeForceKn[1], rx.opeForceKn[2]);
         rows.push(["OPE |F|", `${fMag.toFixed(2)} kN`]);

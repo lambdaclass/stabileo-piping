@@ -380,3 +380,9 @@
 #structure-offsets > div { display:grid; grid-template-columns:1fr 1fr; gap:4px; padding:5px 0; }
 #structure-offsets label { display:grid; font-size:11px; min-width:0; }
 #structure-offsets input { font:12px var(--font-mono); padding:4px; border:var(--rule); width:100%; min-width:0; }
+
+#ribbon[hidden] { display:none; }
+#toggle-ribbon { padding:4px 9px; display:flex; align-items:center; }
+#toggle-ribbon .ui-icon { width:16px; height:16px; }
+#toggle-ribbon[aria-expanded=false] .ui-icon { transform:rotate(180deg); }
+@media(max-width:1000px) { #toggle-ribbon { margin-left:auto; } }

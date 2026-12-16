@@ -87,7 +87,7 @@ export function valveStyleOf(control: ValveType | undefined, isRigid: boolean): 
 }
 
 export const VALVE_STYLE_LABEL: Record<ValveStyle, string> = {
-  gate: "Isolation valve (gate)",
+  gate: "Valve (schematic)",
   globe: "Throttle valve (globe)",
   check: "Check valve",
   control: "Flow control valve",
@@ -187,6 +187,18 @@ export function buildValve(
   const inner = h - fd.thickness;
   sink.add("metal", cylX(r * 1.14, r * 1.14, -inner, inner, seg), frame, body, key);
 
+  // Bonnet studs and packing gland are schematic, scaled to the body.
+  const bonnet = (radius: number, z: number) => {
+    for (let i = 0; i < 8; i++) {
+      const a = (i + 0.5) * Math.PI / 4;
+      const x = radius * 0.85 * Math.cos(a), y = radius * 0.85 * Math.sin(a);
+      sink.add("metal", cylZ(radius * 0.09, radius * 0.09, z, z + radius * 0.11, 6, x, y), frame, fixed(HEX.bolt), key);
+    }
+  };
+  const gland = (z: number) => {
+    sink.add("metal", cylZ(0.42*r, 0.42*r, z, z + 0.12*r, seg), frame, fixed(HEX.flange), key);
+    sink.add("metal", cylZ(0.21*r, 0.17*r, z + 0.12*r, z + 0.28*r, 6), frame, fixed(HEX.bolt), key);
+  };
   let top = 0;
   const wheelR = 0.8 * od + 0.05;
   if (style === "gate") {
@@ -197,6 +209,8 @@ export function buildValve(
     const zBon = zb + fd.thickness * 0.8;
     const zBonTop = zBon + 1.5 * r + 0.03;
     sink.add("metal", cylZ(rB * 0.72, rB * 0.48, zBon, zBonTop, seg), frame, body, key);
+    bonnet(rB * 0.92, zBon);
+    gland(zBonTop);
     const zYoke = zBonTop + 1.3 * r + 0.05;
     for (const sy of [-1, 1]) sink.add("metal", box(rB * 0.18, rB * 0.14, zYoke - zBonTop, 0, sy * rB * 0.42, (zBonTop + zYoke) / 2), frame, body, key);
     sink.add("metal", box(rB * 0.3, rB * 1.05, rB * 0.16, 0, 0, zYoke), frame, body, key);
@@ -211,9 +225,11 @@ export function buildValve(
     const zb = rG * 0.9;
     sink.add("metal", cylZ(rG * 0.62, rG * 0.62, zb, zb + fd.thickness, seg), frame, body, key);
     const zBon = zb + fd.thickness;
+    if (style !== "regulator") bonnet(rG * 0.62, zBon);
     if (style === "globe") {
       const zBonTop = zBon + 1.0 * r + 0.03;
       sink.add("metal", cylZ(rG * 0.5, rG * 0.34, zBon, zBonTop, seg), frame, body, key);
+      gland(zBonTop);
       const zWheel = zBonTop + 0.8 * r + 0.04;
       const stemR = Math.max(0.006, 0.05 * r);
       sink.add("metal", cylZ(stemR, stemR, zBonTop, zWheel + 0.3 * r, 10), frame, fixed(HEX.flange), key);
@@ -223,13 +239,19 @@ export function buildValve(
       // Yoke and spring-diaphragm actuator dome.
       const zYoke = zBon + 1.6 * r + 0.06;
       for (const sy of [-1, 1]) sink.add("metal", box(rG * 0.16, rG * 0.14, zYoke - zBon, 0, sy * rG * 0.38, (zBon + zYoke) / 2), frame, body, key);
+      gland(zBon);
+      sink.add("metal", cylZ(0.08*r, 0.08*r, zBon, zYoke, 12), frame, fixed(HEX.flange), key);
+      const stemMid = (zBon + zYoke) / 2;
+      sink.add("metal", box(0.42*r, 0.36*r, 0.28*r, 0, 0, stemMid), frame, fixed(HEX.bolt), key);
       const rA = 0.9 * od + 0.08;
       const hA = rA * 0.62;
       const act = fixed(HEX.actuator);
       sink.add("paint", cylZ(rA * 0.28, rA, zYoke, zYoke + hA * 0.42, seg + 8), frame, act, key);
       sink.add("paint", ringZ(rA * 1.0, Math.max(rA * 0.035, 0.004), zYoke + hA * 0.42, seg + 8), frame, fixed(HEX.spring), key);
       sink.add("paint", headZ(rA, hA * 0.5, zYoke + hA * 0.42, true, seg + 8), frame, act, key);
-      // Positioner on the yoke.
+      // Mount the positioner to the yoke with a bracket and a separate cover.
+      sink.add("metal", box(rG*0.28, rG*0.25, rG*0.3, 0, rG*0.5, stemMid), frame, fixed(HEX.flange), key);
+      sink.add("metal", box(rG*0.45, rG*0.04, rG*0.5, 0, rG*0.94, stemMid), frame, fixed(HEX.bolt), key);
       sink.add("paint", box(rG * 0.5, rG * 0.35, rG * 0.55, 0, rG * 0.75, (zBon + zYoke) / 2), frame, act, key);
       top = zYoke + hA * 0.92;
     } else {
@@ -290,7 +312,8 @@ export function buildValve(
   if (opts.closed && style !== "gate" && style !== "globe") {
     sink.add("paint", ellipsoid(r * 0.35, r * 0.35, r * 0.35, 0, 0, top + r * 0.4, 12), frame, fixed(HEX.closedMarker), key);
   }
-  return { faceToFace: F, height: Math.max(top, fd.od / 2), width: Math.max(fd.od / 2, wheelR) };
+  const width = style === "control" ? (0.9 * od + 0.08) * 1.04 : wheelR * 1.08;
+  return { faceToFace: F, height: Math.max(top, fd.od / 2), width: Math.max(fd.od / 2, width) };
 }
 
 /**
@@ -640,7 +663,15 @@ export function buildSupport(
     holdDowns(-r * 2.2);
   } else if (kind === "rest") {
     add(box(r * 2.4, r * 2.6, r * 0.4, 0, 0, -r * 1.2));
-    for (const side of [-1, 1]) add(box(r * 2.1, r * 0.18, r * 0.45, 0, side * r * 0.85, -r * 0.84));
+    // Open saddle bears on the lower arc without suggesting a hold-down clamp.
+    const saddle = new THREE.Shape();
+    saddle.absarc(0, 0, r, -Math.PI * 0.82, -Math.PI * 0.18, false);
+    saddle.absarc(0, 0, r * 1.12, -Math.PI * 0.18, -Math.PI * 0.82, true);
+    saddle.closePath();
+    const shell = new THREE.ExtrudeGeometry(saddle, { depth: r * 2.1, bevelEnabled: false, curveSegments: 12 });
+    shell.applyMatrix4(new THREE.Matrix4().makeBasis(new THREE.Vector3(0,1,0), new THREE.Vector3(0,0,1), new THREE.Vector3(1,0,0)));
+    add(shell.translate(-1.05*r, 0, 0));
+    for (const side of [-1, 1]) add(box(r * 2.0, r * 0.14, r * 0.24, 0, side * r * 0.74, -r * 0.91), plateC);
     stanchion(-r * 1.4);
     arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
   } else if (kind === "guide") {

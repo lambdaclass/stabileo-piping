@@ -37,7 +37,11 @@ export class MeshBatch {
   private readonly tmpN = new THREE.Vector3();
   private readonly normalMat = new THREE.Matrix3();
 
-  constructor(public readonly material: THREE.Material) {}
+  readonly material: THREE.Material;
+
+  constructor(material: THREE.Material) {
+    this.material = material;
+  }
 
   public get isEmpty(): boolean {
     return this.vertexCount === 0;
@@ -305,11 +309,15 @@ export function flangeJoint(pipeOd: number, x: number, hubLeft: boolean, hubRigh
     const a = (i + 0.5) * (2 * Math.PI / d.bolts);
     const cy = Math.cos(a) * d.boltCircleR;
     const cz = Math.sin(a) * d.boltCircleR;
-    const stud = cylX(d.boltR * 0.8, d.boltR * 0.8, x - span / 2 - nutH * 1.3, x + span / 2 + nutH * 1.3, 6);
+    const stud = cylX(d.boltR * 0.8, d.boltR * 0.8, x - span / 2 - nutH * 1.5, x + span / 2 + nutH * 1.5, 12);
     stud.translate(0, cy, cz);
     bolts.push(stud);
     for (const side of [-1, 1]) {
-      const nut = cylX(d.boltR * 1.6, d.boltR * 1.6, x + side * span / 2, x + side * (span / 2 + nutH), 6);
+      const seat = x + side * span / 2;
+      const base = seat + side * d.boltR * 0.25;
+      const washer = cylX(d.boltR * 1.85, d.boltR * 1.85, seat, base, 16);
+      metal.push(washer.translate(0, cy, cz));
+      const nut = cylX(d.boltR * 1.6, d.boltR * 1.6, base, base + side * nutH, 6);
       nut.translate(0, cy, cz);
       bolts.push(nut);
     }

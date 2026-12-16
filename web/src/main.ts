@@ -631,9 +631,20 @@ class PipingWorkbenchApp {
   }
 
   private bindEvents(): void {
+    const toggle = byId("toggle-ribbon");
+    const ribbon = byId("ribbon");
+    const expand = (open: boolean) => {
+      ribbon.hidden = !open;
+      toggle.setAttribute("aria-expanded", String(open));
+      toggle.title = toggle.ariaLabel = open ? "Collapse commands" : "Show commands";
+    };
+    toggle.onclick = () => expand(ribbon.hidden);
     this.activateWorkspace("model");
     for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-workspace]")) {
-      btn.onclick = () => this.goToWorkspace(btn.dataset.workspace as Workspace);
+      btn.onclick = () => {
+        expand(true);
+        this.goToWorkspace(btn.dataset.workspace as Workspace);
+      };
     }
     for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-dock]")) {
       btn.onclick = () => this.switchTab(btn.dataset.dock as DockTab);
@@ -5251,6 +5262,7 @@ class PipingWorkbenchApp {
       (m) => `${u.fmt("length", m)} ${u.label("length")}`,
       (m) => u.fmt("diameter", m),
       u.label("diameter"),
+      (pa) => `${u.fmt("pressure", pa)} ${u.label("pressure")}`,
     );
   }
 
