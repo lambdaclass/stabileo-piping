@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `71fffc931c40cb723a1c80f86f5fb9c00e33ac9d` |
+| Source revision | `41e8fb02f73e5ccb2f313c781cbbcf80466a3558` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -64,7 +64,7 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [vessel_nozzles](#vessel-nozzles) | analytical | 2 / 2 | 0 | 5 | 5 |
 | [b313_allowables](#b313-allowables) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [external_pressure](#external-pressure) | published example | 4 / 4 | 0 | 3 | 3 |
-| [response_spectrum](#response-spectrum) | analytical | 1 / 1 | 0 | 5 | 5 |
+| [response_spectrum](#response-spectrum) | analytical | 2 / 2 | 0 | 10 | 10 |
 | [sustained_support_conditions](#sustained-support-conditions) | code formula | 13 / 13 | 0 | 27 | 27 |
 | [flanged_bends](#flanged-bends) | code formula | 9 / 9 | 0 | 21 | 21 |
 | [miter_bends](#miter-bends) | code formula | 6 / 6 | 0 | 10 | 10 |
@@ -81,9 +81,9 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **170 / 170** | **3** | **1242** | **1230** |
+| **Total** | | **171 / 171** | **3** | **1247** | **1235** |
 
-All 170 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 171 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -698,6 +698,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 | Test | What it checks | Result |
 |---|---|---|
 | `cantilever_spectrum_member_forces_and_reactions_match_the_first_mode` | Flat spectrum S_a = 0.5 g along Y on a water-filled DN150 cantilever. The first bending pair (Y and Z, same frequency) is combined by CQC, which for equal frequencies (ρ = 1) is the single-mode response. Closed form for the first mode of a uniform cantilever: base shear V = m·S_a·(∫φ)²/∫φ² (= 0.6131·m·L·S_a), base moment M = m·S_a·∫φ·∫φx/∫φ²; the anchor end of the first pipe carries S_occ = M/Z. | pass |
+| `cantilever_transient_tip_step_matches_closed_form` | For a tip step F, the undamped first-mode peak is at half a period. phi(L) = 2. Integrating the modal restoring load gives the base resultants. | pass |
 
 <details><summary><code>cantilever_spectrum_member_forces_and_reactions_match_the_first_mode</code>: 5 quantities, 5 inside tolerance</summary>
 
@@ -708,6 +709,18 @@ Suites whose tests compare through assertions without the recording helpers appe
 | spectrum base shear: reaction vs modal M_eff·S_a, kN | 0.845485 | 0.845485 | -7.77156e-16 | 9.2e-16 | rel 1e-9 | yes |
 | spectrum peak displacement: static modal solve vs Γ·S_a/ω²·φ, m | 0.0159217 | 0.0159217 | -2.34434e-13 | 1.5e-11 | rel 1e-6 | yes |
 | cantilever spectrum S_occ at the anchor vs M/Z, MPa | 26.4695 | 26.4695 | -8.12924e-6 | 3.1e-7 | rel 1e-6 | yes |
+
+</details>
+
+<details><summary><code>cantilever_transient_tip_step_matches_closed_form</code>: 5 quantities, 5 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| transient step base shear, kN | -3.13197 | -3.13192 | 4.89094e-5 | 1.6e-5 | rel 0.3% | yes |
+| transient step base moment, kN m | -13.6518 | -13.6517 | 6.89808e-5 | 5.1e-6 | rel 0.3% | yes |
+| transient step root stress, MPa | 98.0520 | 98.0520 | -2.50458e-5 | 2.6e-7 | rel 0.3% | yes |
+| transient time of peak, s | 0.143056 | 0.143056 | 0 | 0 | rel 0.3% | yes |
+| transient step tip, m | 0.0589795 | 0.0589795 | 6.09917e-9 | 1.0e-7 | rel 0.3% | yes |
 
 </details>
 
@@ -2573,6 +2586,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - ASCE 7 (the ASCE 7 text has not been checked): at grade, 7-22 divides by R_μ = 1.3; oblique wind uses sin θ. `direction_xy` of the ASCE 7 seismic case is now taken as a direction only and normalized, as the CIRSOC seismic case already did; before, `[1, 1]` raised F_p by 41 %.
 - API 610 (12th ed., checked against the text): the Table 5 limits depend on the pump axes of Figures 21–25 (X along the shaft, Z vertical) and Annex F.1.2(c) on the pump centre C of F.3 (shaft centreline in the vertical plane through the pedestals). `stressData.pumps` (`centerM`, `shaftAxis`) gives them. Without them the check infers both, with a warning: for an end-suction, top-discharge layout (one nozzle pipe horizontal, the other vertical) the shaft along the horizontal nozzle and C on its centreline below the vertical nozzle, which is Annex F Example 1A's geometry; otherwise the horizontal flange-to-flange direction and the flange midpoint, which for most layouts is not the pump's. Not implemented: Annex F.2 (vertical in-line pumps supported by the piping, 41 MPa principal stress in Schedule 40 nozzles), §6.5's doubled side-nozzle allowables for vertical in-line pumps not anchored to the foundation, and vendor allowables for non-steel casings or nozzles above DN 400 (reported as outside Table 5).
 - `solveResponseSpectrum` returns displacements and base shear only. `solveResponseSpectrumOccasional` adds member end forces, support reactions and the B31.3 §302.3.6 check: each mode is solved statically under its inertia load Γ·S_a·M·φ (M the consistent mass of the modal solve) and every component is combined by CQC or SRSS, so the combined values are magnitudes without sign; combined reactions add the spectral magnitude in the sense of the sustained reaction. Still missing: a missing-mass (residual rigid) term, so the response of the modes not solved is dropped and the 90 % participation check of the modal summary must pass; one direction per run (the user combines directions); no SAM. The inertia load includes the consistent-mass coupling of restrained nodes, so the reaction matches M_eff·S_a. Regression test: `tests/response_spectrum.rs` (uniform cantilever, first-mode base shear and moment in closed form within 0.002 %).
+- The structural time history of `analyzeSurge` (`timeHistory`) keeps supports linear, adds no residual flexibility or missing mass for the truncated modes, and leaves out the hoop stress of the transient pressure. Its edge `passed` flags compare a modal estimate with the occasional allowable. Its network response has not been compared with an independent program. See `docs/surge-time-history.md`.
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional results carry them (`OccasionalStressResult::displacements`: sustained, occasional and combined; where the case was also solved with one-way supports free to lift, each point takes the solve with its largest combined translation, and a response spectrum gives magnitudes), and so do hydrotest results (`HydrotestResult::displacements`) and the pipeline-code occasional results, per condition (`PipelineOccasionalResult::condition_displacements`); the web viewer has a displacement table but no deformed-shape view.
 - ASME B31.3-2022 Appendix S, Example 3 (within the vendors' ±6% except one leg, kept here for the model inputs it needed): the anchor moments come out 177.7 against 180 kN·m, the 20/320 tees 220 against 224 MPa, the 30/40/330/340 tees 109.5–109.7 against 110 MPa, the branch runs 37.1 against 35.2 MPa (+5%); the branch side of the 330/340 tees reads 122.8 MPa per case (245.6 against 220 MPa for the reversal, +12%, conservative), against the single value the tables give each tee. Two model inputs that the text leaves open were chosen to match the published results: the meters (Table S303.3 "meter" components, 120–130 and 220–230) are rigid components with their 8 890 N weights, as Table S303.7.1 Note (1) points to; and the node 310 anchor leg is 1.52 m, the mirror of node 10's, not the 3.05 m of Table S303.3, because the published tables give both anchors the same 180 kN·m with Fx = 0, which a 3.05 m leg cannot produce (the anchors then carry a Z shear and differ by 22%). Figure S303.1 does not dimension that leg. Before the branch flexibility was placed on the run surface (B31J Figure 1-6), the anchor moments and the tee ranges were 7–9% under; with pipe meters and the 3.05 m leg, 19–32% under. Tests: `appendix_s_example_3_operating_case_1_ranges`, `appendix_s_example_3_operating_case_2_mirrors_case_1`, `appendix_s_example_3_node_310_anchor_moment_range` and `appendix_s_example_3_far_tee_and_branch_stress_ranges`, at 6%.
 - NRC benchmark NRG4 (BNL-NUREG-21241-R2 Problem 4, Spence's pipe work): the bending stress at node 6 comes out 3094 psi against EPIPE's published 2628 psi (+17.7%), while CAESAR II prints 2970 psi at the same node (ours is +4.2% from it) and the node-6 displacements match the published values within 0.5%. The 6-7-8 source stretch is ambiguous — Table 4-1 prints chords of 67.2/68.6 in against the 67.88 in of a clean R = 48 in bend, node 7 at (274, −49, 216) off the (276, −48, 216) tangent point, and Table 4-3 lists elements 6 and 7 as bends — so the two published programs themselves spread 12% at that node. Read as a source-ambiguity / modelling difference, not a solver defect. Regression test: `nrg4_bending_stress_node6` (ignored) in `crates/piping-stress/tests/nrc_benchmarks.rs`.
@@ -2677,7 +2691,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 71fffc931c40cb723a1c80f86f5fb9c00e33ac9d
+git checkout 41e8fb02f73e5ccb2f313c781cbbcf80466a3558
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```

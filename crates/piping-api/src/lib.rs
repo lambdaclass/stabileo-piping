@@ -566,6 +566,37 @@ mod tests {
     }
 
     #[test]
+    fn surge_history_without_static_check_validates_devices_and_preserves_end_forces() {
+        let mut request = json!({
+            "command":"analyzeSurge", "network":crate::examples::pump_to_vessel_example(),
+            "event":{"kind":"valveClosure","edgeId":11,"closureTimeS":0.05},
+            "options":{"durationS":0.1,"recordLegForces":true,"maxHistoryPoints":5},
+            "stress":{"timeHistory":true,"modes":8,"dynamicLoadFactor":0}
+        });
+        let out = parse_ok_response(&execute_json(&request.to_string()));
+        assert!(out.get("occasionalStress").is_none());
+        let h = &out["structuralHistory"];
+        assert_eq!(h["timesS"], out["legForceTimesS"]);
+        assert!(h["reducedPeakRatio"].is_number());
+        assert!(h["damperForcesN"].as_array().unwrap().is_empty());
+        for leg in out["legs"].as_array().unwrap() {
+            let ends = leg["endThrustsN"].as_array().unwrap();
+            assert_eq!(ends.len(), h["timesS"].as_array().unwrap().len());
+            for (pair,f) in ends.iter().zip(leg["forceHistoryN"].as_array().unwrap()) {
+                assert_eq!(pair[0].as_f64().unwrap()+pair[1].as_f64().unwrap(), f.as_f64().unwrap());
+            }
+        }
+        for (node,axis,c,deadband,msg) in [
+            (13,[0,0,0],1,0,"axis"),(999,[1,0,0],1,0,"Unknown transient node"),
+            (13,[1,0,0],0,0,"coefficient"),(13,[1,0,0],1,-1,"deadband"),
+        ] {
+            request["stress"]["dampers"] = json!([{"nodeId":node,"axis":axis,"dampingNsM":c,"deadbandMS":deadband}]);
+            let response = execute_json(&request.to_string());
+            assert!(response.contains(msg),"{response}");
+        }
+    }
+
+    #[test]
     fn analyze_surge_computes_a_load_factor_per_leg_from_the_modes() {
         let net = parse_ok_response(&execute_json(
             &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
@@ -575,10 +606,28 @@ mod tests {
                 "command": "analyzeSurge",
                 "network": net,
                 "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
-                "stress": { "computeDlf": true, "modes": 8 }
+                "stress": { "computeDlf": true, "modes": 8, "timeHistory": true,
+                    "dampers": [{"nodeId":13,"axis":[1,0,1], "dampingNsM":10000, "deadbandMS":0}] }
             })
             .to_string(),
         ));
+        let history = &out["structuralHistory"];
+        let points = history["maxDisplacementM"].as_array().unwrap();
+        assert_eq!(points.len(), history["timesS"].as_array().unwrap().len());
+        assert!(points.iter().any(|x| x.as_f64().unwrap() > 0.0));
+        assert_eq!(points.len(), out["steps"].as_u64().unwrap() as usize + 1);
+        let ratios = history["governingRatio"].as_array().unwrap();
+        assert_eq!(ratios.len(), points.len());
+        let edges = history["edgePeaks"].as_array().unwrap();
+        assert!(edges.iter().any(|e| e["sOccMpa"].as_f64().unwrap() > 0.0));
+        let max_ratio = |xs: Vec<f64>| xs.into_iter().fold(0.0, f64::max);
+        assert_eq!(max_ratio(edges.iter().map(|e| e["ratio"].as_f64().unwrap()).collect()),
+                   max_ratio(ratios.iter().map(|r| r.as_f64().unwrap()).collect()));
+        assert!(history["supportPeaks"].as_array().unwrap().iter().any(|s|
+            s["forceKn"].as_array().unwrap().iter().any(|f| f.as_f64().unwrap().abs() > 0.)));
+        let forces = history["damperForcesN"][0].as_array().unwrap();
+        assert_eq!(forces.len() + 1, points.len());
+        assert!(forces.iter().any(|x| x.as_f64().unwrap().abs() > 0.0));
         let dl = &out["dynamicLoadFactors"];
         let legs = dl["legs"].as_array().expect("per-leg factors");
         assert_eq!(legs.len(), out["legs"].as_array().unwrap().len());

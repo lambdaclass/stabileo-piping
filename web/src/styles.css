@@ -2017,3 +2017,23 @@ dialog.modal-card:not([open]) { display: none; }
 #supports-table input.cell-input[data-sup="name"] { text-align: left; font-family: var(--font-sans); min-width: 110px; }
 #supports-table select.cell-input[data-sup="kind"] { min-width: 104px; }
 #points-table input.cell-input[data-point-name] { text-align: left; font-family: var(--font-sans); min-width: 110px; }
+
+/* Structural time history of a surge event. */
+#surge-dynamics:not([hidden]), .surge-device {
+  display: flex;
+  align-items: end;
+  gap: 10px;
+  flex-wrap: wrap;
+  flex-basis: 100%;
+  min-width: 0;
+  border: 1px solid var(--border);
+  padding: 10px;
+  border-radius: 6px;
+}
+.surge-device .field { flex: 1 1 95px; min-width: 0; }
+.surge-device input, .surge-device select { width: 100%; }
+
+/* Label and value pairs of the analysis results. */
+.kv-grid { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 6px 0 10px; }
+.kv-item { display: flex; gap: 6px; }
+.kv-item span { color: var(--muted, #5b6b76); }

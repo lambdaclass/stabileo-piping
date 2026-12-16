@@ -284,26 +284,26 @@ function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement 
 }
 
 /** Head-vs-time chart for the surge history nodes, with the steady head as a dashed line. */
-function surgeChart(out: HTMLElement, times: number[], series: { label: string; values: number[] }[]): void {
+function surgeChart(out: HTMLElement, times: number[], series: { label: string; values: number[] }[], unit = "H (m)"): void {
   const usable = series.filter((s) => s.values.length === times.length && times.length > 1);
   if (!usable.length) return;
   const width = 640;
   const height = 220;
   const pad = { left: 52, right: 12, top: 12, bottom: 30 };
   const all = usable.flatMap((s) => s.values).filter(Number.isFinite);
-  let lo = Math.min(...all);
-  let hi = Math.max(...all);
+  let lo = all.reduce((a,b) => Math.min(a,b), Infinity);
+  let hi = all.reduce((a,b) => Math.max(a,b), -Infinity);
   if (hi - lo < 1e-9) { lo -= 1; hi += 1; }
   const t1 = times[times.length - 1] || 1;
   const x = (t: number) => pad.left + (t / t1) * (width - pad.left - pad.right);
   const y = (h: number) => pad.top + (1 - (h - lo) / (hi - lo)) * (height - pad.top - pad.bottom);
   const svg = svgEl("svg", { viewBox: `0 0 ${width} ${height}`, class: "surge-chart", role: "img" });
-  svg.setAttribute("aria-label", "Head history at the event nodes");
+  svg.setAttribute("aria-label", usable.map(s => s.label).join(", ") + " · " + unit);
   for (let k = 0; k <= 4; k++) {
     const h = lo + ((hi - lo) * k) / 4;
     svg.append(svgEl("line", { x1: pad.left, x2: width - pad.right, y1: y(h), y2: y(h), class: "grid" }));
     const label = svgEl("text", { x: pad.left - 6, y: y(h) + 4, "text-anchor": "end", class: "tick" });
-    label.textContent = h.toFixed(0);
+    label.textContent = Number(h.toPrecision(3)).toString();
     svg.append(label);
   }
   for (let k = 0; k <= 4; k++) {
@@ -313,10 +313,22 @@ function surgeChart(out: HTMLElement, times: number[], series: { label: string; 
     svg.append(label);
   }
   const axis = svgEl("text", { x: 12, y: pad.top + 4, class: "tick" });
-  axis.textContent = "H (m)";
+  axis.textContent = unit;
   svg.append(axis);
   usable.forEach((s, index) => {
-    const d = s.values.map((h, i) => `${i ? "L" : "M"}${x(times[i]).toFixed(1)},${y(h).toFixed(1)}`).join("");
+    // Preserve both extrema of narrow impulses when decimating for display.
+    const indices: number[] = [];
+    const stride = Math.ceil(times.length / width);
+    for (let i = 0; i < times.length; i += stride) {
+      let low = i, high = i;
+      for (let k = i + 1; k < Math.min(i + stride, times.length); k++) {
+        if (s.values[k] < s.values[low]) low = k;
+        if (s.values[k] > s.values[high]) high = k;
+      }
+      indices.push(Math.min(low,high));
+      if (low !== high) indices.push(Math.max(low,high));
+    }
+    const d = indices.map((i, j) => `${j ? "L" : "M"}${x(times[i]).toFixed(1)},${y(s.values[i]).toFixed(1)}`).join("");
     svg.append(svgEl("path", { d, class: `series s${index}` }));
     svg.append(svgEl("line", { x1: pad.left, x2: width - pad.right, y1: y(s.values[0]), y2: y(s.values[0]), class: `steady s${index}` }));
   });
@@ -338,7 +350,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   const pass = data.pass === true;
   const summary = document.createElement("div");
   summary.className = "audit-summary";
-  setText(summary, "strong", pass ? "Pass" : "Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
+  setText(summary, "strong", pass ? "Hydraulics · Pass" : "Hydraulics · Fail", `verdict-badge ${pass ? "pass" : "fail"}`);
   const bar = (pa: unknown) => (typeof pa === "number" ? `${(pa / 1e5).toFixed(2)} bar g` : "—");
   const parts = [`Peak ${bar(field(data, "maxPressurePa"))}`, `minimum ${bar(field(data, "minPressurePa"))}`];
   const util = field(data, "maxUtilization");
@@ -417,6 +429,8 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     [0, 1, 2, 3, 4, 5, 6, 7],
   );
   surgeProtections(out, data, nodeName);
+  const history = record(data.structuralHistory);
+  if (Array.isArray(history.timesS)) renderStructuralHistory(out, history, nodeName);
   surgeLoads(out, data, nodeName);
   const assumptions = Array.isArray(data.assumptions) ? data.assumptions : [];
   if (assumptions.length) {
@@ -604,6 +618,39 @@ function surgeProtections(out: HTMLElement, data: Record<string, unknown>, nodeN
   }
 }
 
+function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id: number) => string): void {
+  const times = h.timesS as number[];
+  const displacement = (h.maxDisplacementM as number[]).map(x => x * 1000);
+  const ratios = (h.governingRatio as number[]).map(x => x * 100);
+  const peak = (a: number[]) => a.reduce((i,v,j) => Math.abs(v) > Math.abs(a[i]) ? j : i, 0);
+  const u = peak(displacement), r = peak(ratios);
+  setText(out, "h4", "Structural time history · modal estimate", "surge-subtitle");
+  if (ratios[r] > 100) setText(out, "p", "Combined stress exceeds the occasional limit.", "issue-row fail");
+  labeledValues(out, [
+    ["Retained modes", String((h.frequenciesHz as number[]).length)],
+    ["Peak motion", `${cell(displacement[u], 3)} mm at ${cell(times[u], 5)} s`],
+    ["Peak SUS + transient use", `${cell(ratios[r], 2)}% at ${cell(times[r], 5)} s`],
+    [`Peak use with ${h.reducedModes} modes`, typeof h.reducedPeakRatio === "number" ? cell(h.reducedPeakRatio, 2, 100) + "%" : "—"],
+  ]);
+  renderWarnings(out, h.warnings);
+  surgeChart(out, times, [{ label: "Largest nodal displacement", values: displacement }], "mm");
+  surgeChart(out, times, [{ label: "Governing stress utilization", values: ratios }], "%");
+  const mid = times.slice(1).map((t,i) => (times[i] + t) / 2);
+  (h.damperForcesN as number[][]).forEach((forces,i) => {
+    const j = peak(forces);
+    surgeChart(out, mid, [{ label: `Damper ${i+1} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
+  });
+  setText(out, "h4", "Peak combined stress by edge", "surge-subtitle");
+  resultTable(out, ["Edge","t (s)","SUS (MPa)","Transient (MPa)","Total (MPa)","Limit (MPa)","Use (%)"],
+    rows(h.edgePeaks).sort((a,b) => Number(b.ratio)-Number(a.ratio)).map(e => [
+      cell(e.edgeId,0),cell(e.timeS,5),cell(e.slMpa),cell(e.sOccMpa),cell(e.totalStressMpa),cell(e.allowableMpa),cell(e.ratio,2,100)
+    ]), [1,2,3,4,5,6]);
+  setText(out, "h4", "Dynamic support reactions at peak force · excludes SUS", "surge-subtitle");
+  resultTable(out, ["Node","t (s)","Fx (kN)","Fy (kN)","Fz (kN)","Mx (kN·m)","My (kN·m)","Mz (kN·m)"],
+    rows(h.supportPeaks).map(s => [nodeName(Number(s.nodeId)),cell(s.timeS,5),
+      ...[...s.forceKn as number[], ...s.momentKnm as number[]].map(x => cell(x,3))]), [1,2,3,4,5,6,7]);
+}
+
 function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (id: number) => string): void {
   const legs = rows(data.legs);
   if (!legs.length) return;
@@ -616,8 +663,8 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
     line.className = "result-summary";
     setText(line, "strong", status, `verdict-badge ${status === "Pass" ? "pass" : status === "Fail" ? "fail" : "incomplete"}`);
     line.append(
-      ` B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
-        `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together (conservative).`,
+      ` Static DLF · B31.3 occasional (SUS + surge ≤ ${cell(field(occ, "kFactor"), 2)}·Sh): governing ratio ${cell(ratio, 2)} · ` +
+        `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together.`,
     );
     out.append(line);
   }

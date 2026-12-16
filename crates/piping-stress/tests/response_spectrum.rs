@@ -167,3 +167,33 @@ fn cantilever_spectrum_member_forces_and_reactions_match_the_first_mode() {
     assert!((first.total_stress_mpa - (first.sl_mpa + first.s_occ_mpa)).abs() < 1e-9);
     assert!(r.occasional.warnings.iter().any(|w| w.contains("no missing-mass term")));
 }
+
+/// For a tip step F, the undamped first-mode peak is at half a period.
+/// phi(L) = 2. Integrating the modal restoring load gives the base resultants.
+#[test]
+fn cantilever_transient_tip_step_matches_closed_form() {
+    use piping_stress::dynamics::{solve_modal_piping, transient::{solve, LegHistory}};
+    let net = cantilever();
+    let opts = ModalOptions { num_modes: 2, damping_ratio: 0., ..Default::default() };
+    let modal = solve_modal_piping(&net, &opts).unwrap();
+    let period = modal.modes[0].period_s;
+    let times: Vec<_> = (0..=500).map(|i| i as f64 * period / 1000.).collect();
+    let force_n = 1000.;
+    let thrusts = vec![[0., force_n]; times.len()];
+    let leg = LegHistory { nodes: [1,SEGMENTS+1], axis:[0.,1.,0.], thrusts:&thrusts };
+    let h = solve(&net,&net.conditions[0],&StressOptions::default(),&opts,&times,&[leg],&[]).unwrap();
+    let (a,b,c) = cantilever_mode_integrals();
+    let scale = 4. * force_n / b;
+    let support = h.support_peaks.iter().find(|r| r.node_id == 1).unwrap();
+    let tol = 0.003;
+    record("transient step base shear, kN", -scale*a/1000., support.force_kn[1], tol);
+    record("transient step base moment, kN m", -scale*c/1000., support.moment_knm[2], tol);
+    let dims = lookup_pipe(150, "40").unwrap();
+    let (d,di) = (dims.od_m, dims.od_m-2.*dims.wall_m);
+    let z = std::f64::consts::PI*(d.powi(4)-di.powi(4))/(32.*d);
+    let edge = h.edge_peaks.iter().find(|e| e.stress.edge_id == 1).unwrap();
+    record("transient step root stress, MPa", scale*c/z/1e6, edge.stress.s_occ_mpa, tol);
+    record("transient time of peak, s",period/2.,edge.time_s,tol);
+    let tip = 2.*scale/(modal.total_mass_kg/L)/modal.modes[0].omega_rad_s.powi(2);
+    record("transient step tip, m",tip,*h.max_displacement_m.last().unwrap(),tol);
+}

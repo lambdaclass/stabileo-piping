@@ -2094,30 +2094,25 @@ fn occasional_allowable(
     alternative
 }
 
-/// B31.3 §302.3.6 check of an occasional case whose results are already solved. S_occ at
-/// each member end is the largest over `occ_results` (the linear solve first, then those with
-/// the one-way supports free to lift); reactions are those of the first. With `unsigned_occ`
-/// (a response-spectrum envelope, whose combined values carry no sign) the combined reactions
-/// add the occasional magnitude in the direction of the sustained one.
+/// Stress and allowable of every edge for an occasional case whose results are already solved,
+/// with the governing ratio: the edge part of [`evaluate_occasional_results`], also evaluated
+/// at each instant of a time history.
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn evaluate_occasional_results(
+pub(crate) fn occasional_edges(
     compiled: &CompiledModel,
     sus_results: &AnalysisResults3D,
     contact_sus: &[AnalysisResults3D],
     occ_list: &[AnalysisResults3D],
     net: &PipingNetwork,
     opts: &StressOptions,
-    case_name: String,
     k_factor: f64,
-    mut warnings: Vec<String>,
-    unsigned_occ: bool,
-) -> Result<OccasionalStressResult, String> {
+    warnings: &mut Vec<String>,
+) -> Result<(Vec<OccasionalEdgeResult>, f64), String> {
     let sus_ef: HashMap<usize, &ElementForces3D> = sus_results
         .element_forces
         .iter()
         .map(|ef| (ef.element_id, ef))
         .collect();
-    let occ_results = occ_list.first().ok_or("no occasional solve to evaluate")?;
     let occ_ef: Vec<HashMap<usize, &ElementForces3D>> = occ_list
         .iter()
         .map(|r| r.element_forces.iter().map(|ef| (ef.element_id, ef)).collect())
@@ -2173,7 +2168,7 @@ pub(crate) fn evaluate_occasional_results(
             }
             _ => sh_table,
         };
-        let allowable = occasional_allowable(mat, edge_meta, sh, k_factor, opts, &mut warnings);
+        let allowable = occasional_allowable(mat, edge_meta, sh, k_factor, opts, warnings);
         // Same section, pressure thrust and eqs. (23a)–(23d) as the sustained check.
         let sec = edge_section(net, opts, edge_meta)?;
 
@@ -2266,6 +2261,31 @@ pub(crate) fn evaluate_occasional_results(
             passed: best_ratio <= 1.0,
         });
     }
+
+    Ok((edge_results, governing_ratio))
+}
+
+/// B31.3 §302.3.6 check of an occasional case whose results are already solved. S_occ at
+/// each member end is the largest over `occ_results` (the linear solve first, then those with
+/// the one-way supports free to lift); reactions are those of the first. With `unsigned_occ`
+/// (a response-spectrum envelope, whose combined values carry no sign) the combined reactions
+/// add the occasional magnitude in the direction of the sustained one.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn evaluate_occasional_results(
+    compiled: &CompiledModel,
+    sus_results: &AnalysisResults3D,
+    contact_sus: &[AnalysisResults3D],
+    occ_list: &[AnalysisResults3D],
+    net: &PipingNetwork,
+    opts: &StressOptions,
+    case_name: String,
+    k_factor: f64,
+    mut warnings: Vec<String>,
+    unsigned_occ: bool,
+) -> Result<OccasionalStressResult, String> {
+    let occ_results = occ_list.first().ok_or("no occasional solve to evaluate")?;
+    let (edge_results, governing_ratio) =
+        occasional_edges(compiled, sus_results, contact_sus, occ_list, net, opts, k_factor, &mut warnings)?;
 
     let mut sus_rxn_map = aggregate_reactions(&sus_results.reactions, &compiled.ground_to_pipe);
     compiled.add_spring_preloads(&mut sus_rxn_map);
@@ -2429,7 +2449,7 @@ fn edge_weight_kn_m(
     Ok((mass_metal + mass_fluid + mass_ins + mass_valve_per_m) * GRAVITY / 1000.0)
 }
 
-fn aggregate_reactions(
+pub(crate) fn aggregate_reactions(
     reactions: &[Reaction3D],
     ground_to_pipe: &HashMap<usize, NodeId>,
 ) -> BTreeMap<NodeId, ([f64; 3], [f64; 3])> {

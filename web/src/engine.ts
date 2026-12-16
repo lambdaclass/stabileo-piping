@@ -776,7 +776,8 @@ export class PipingEngine {
     network: PipingNetwork,
     event: SurgeEventInput,
     options: Record<string, unknown> = {},
-    stress?: { dynamicLoadFactor?: number; conditionIndex?: number; computeDlf?: boolean; damping?: number; modes?: number },
+    stress?: { dynamicLoadFactor?: number; conditionIndex?: number; computeDlf?: boolean; damping?: number; modes?: number;
+      timeHistory?: boolean; dampers?: { nodeId: number; axis: number[]; dampingNsM: number; deadbandMS: number }[] },
   ): Promise<unknown> {
     return this.runCommand({ command: "analyzeSurge", network: toWasmNetwork(network), event, options, stress });
   }
