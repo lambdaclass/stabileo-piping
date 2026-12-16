@@ -9,6 +9,7 @@ export interface RackFinding {
   volume?:Envelope;
   overlap?:boolean;
   rimError?:number;
+  profileError:number;
   member:number;
   hit:Approach;
   bare:number;
@@ -37,7 +38,8 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
       if(!hit) continue;
       const gaps=clearance(run,hit.distance);
       const gap=insulation?gaps.insulated:gaps.bare;
-      if(gap<=threshold) findings.push({edge,member,hit,gap,rimError:run.chordError,...gaps});
+      const profileError=layer.profileError(member);
+      if(gap<=threshold+profileError) findings.push({edge,member,hit,gap,profileError,rimError:run.chordError,...gaps});
     }
   }
   for(const [i,volume] of volumes.entries()) {
@@ -51,10 +53,11 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
       const surface=layer.surface(member);
       if(!surface) continue;
       const pair=envelopeGap(volume,surface.triangles,surface.contains);
-      if(!pair || pair.hit.distance>threshold) continue;
+      const profileError=layer.profileError(member);
+      if(!pair || pair.hit.distance>threshold+profileError) continue;
       const gap=pair.hit.distance;
       const edge=volume.spec.anchor==="edge" ? volume.spec.id : undefined;
-      findings.push({edge,member,volume,...pair,gap,bare:gap,insulated:gap});
+      findings.push({edge,member,volume,profileError,...pair,gap,bare:gap,insulated:gap});
     }
   }
   findings.sort((a,b)=>Number(!!b.overlap)-Number(!!a.overlap) || a.gap-b.gap ||

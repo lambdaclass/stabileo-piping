@@ -13,7 +13,7 @@ Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://
 
 ## Industrial Viewer 7.0
 
-Rama local `feat/industrial-viewer-7-piping-clearances` sobre `608508d` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
+Rama local `feat/industrial-viewer-7-piping-clearances` con la corrección `892ad38` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
@@ -21,6 +21,8 @@ Rama local `feat/industrial-viewer-7-piping-clearances` sobre `608508d` del PR 6
 | IV7-02 | En rama · `ac8b5f7` | Recorrido frente a volumen y pares de envolventes | Tapas planas, caras giradas, contención, contacto y cruces. Coincidencia en 1.000 pares de cajas rotadas con el ensayo de ejes separadores de Three.js, incluidos 307 solapes. |
 | IV7-03 | En rama · `ac8b5f7` | Lista y revisión compacta con dos piezas identificadas y edición por lado | Chromium a 1356 × 691. Selección de la segunda envolvente, recuperación de la lista y cambio a revisión de rack. |
 | IV7-04 | En rama · `ac8b5f7` | Exclusiones reversibles e informe JSON | Comprobación de uniones, elementos omitidos, filtros, posiciones y descarga invalidada por cambios de parámetros. |
+
+En la primera compilación de IV7 pasaron las 93 pruebas web. Tras agregar la edición de ambas piezas y traer la corrección del PR 65, pasaron la compilación y las 36 pruebas dirigidas, incluido el recorrido de capturas.
 
 El ejemplo sintético muestra un solape entre el actuador de E11 y el instrumento de N11. El soporte de N11 queda a 75,85 mm del acero de E12 y a 25,85 mm del aislamiento. Las comprobaciones usan la posición original y solo los elementos con geometría de revisión. Una separación positiva no acredita el cumplimiento de las distancias de proyecto.
 
@@ -210,3 +212,7 @@ El build web terminó con la advertencia de Vite por tamaño del paquete princip
 - CAD-05 · `076ef23`. La vista guardada advierte cuando se mueve el rack o se modifican dimensiones del catálogo aunque coincidan los nombres y revisiones. Las vistas previas que guardaban solo rótulos pueden mostrar una advertencia la primera vez que se comparan con una referencia. Volver a guardar la vista tras comprobar el conjunto permite registrar las nuevas firmas.
 
 Pasaron las tres regresiones dirigidas, 17 pruebas de Rust sobre API 610, equilibrio axial y exportación estructural y el control de Clippy para todos los destinos del workspace.
+
+### 16 de diciembre · Revisión del PR 65
+
+El barrido incluye la desviación del perfil CHS en las cajas de búsqueda, los pares, el filtro y el JSON. En la prueba de Ø508 mm a 9°, un solape real de 2 mm que se veía como 1,13 mm de separación queda en **Review** para caño, aro y envolvente, incluso con margen cero. El perfil se mide con la matriz original en doble precisión. También se comprobó la apertura del editor de volantes desde su fila y la lista de válvulas sin datos de aro en el informe. Pasaron la compilación y las 28 pruebas dirigidas de perfiles, catálogo, aros, estructura, visor industrial y medición.

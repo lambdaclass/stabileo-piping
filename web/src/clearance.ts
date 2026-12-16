@@ -1,7 +1,7 @@
 import {scanPiping,pipingItems,type PipingReview,type PipingItem} from "./piping-scan.ts";
 import {envelopeParts} from "./catalog.ts";
 import type {Envelope} from "./envelopes.ts";
-import {findingState,type RackReview} from "./rack-report.ts";
+import {arcDeviation,findingState,type RackReview} from "./rack-report.ts";
 import {signature} from "./view-signature.ts";
 import {scanRack,type RackFinding} from "./rack-scan.ts";
 import type { PipingViewer3D } from "./viewer3d.ts";
@@ -52,15 +52,19 @@ export class ClearanceReview {
   private volumes:Envelope[]=[];
   private active?:Envelope;
   private second?:Envelope;
+  private rimEdge?:number;
   private network?:PipingNetwork;
   private joints=el("include-joints") as HTMLInputElement;
   private outlines=el("rack-outlines") as HTMLInputElement;
   private drawVolumes() {
+    const rim=this.rimEdge!==undefined;
+    el("rack-volumes").hidden=!rim && !this.volumes.length && this.scope.value!=="volumes";
+    this.outlines.closest("label")!.hidden=!this.volumes.length;
     const second=el("piping-edit-second");
     second.hidden=!this.second;
-    el("rack-edit").textContent=this.second?"Edit A…":"Edit dimensions…";
+    el("rack-edit").textContent=rim?"Edit handwheel…":this.second?"Edit A…":"Edit dimensions…";
     const describe=(v?:Envelope)=>v ? "Edit "+envelopeParts[v.spec.part]+" "+(v.spec.anchor==="node"?"N":"E")+v.spec.id : "Edit dimensions";
-    el("rack-edit").title=describe(this.active);
+    el("rack-edit").title=rim?"Edit handwheel":describe(this.active);
     second.title=describe(this.second);
     this.viewer.showEnvelopes(this.outlines.checked ? this.volumes : [],this.active,this.second);
   }
@@ -76,6 +80,7 @@ export class ClearanceReview {
     this.issues.onchange=null;
     this.volumes=[];
     this.active=this.second=undefined;
+    this.rimEdge=undefined;
     this.drawVolumes();
     el("rack-volumes").hidden=true;
   }
@@ -90,6 +95,12 @@ export class ClearanceReview {
     private exportPiping:(scan:PipingReview)=>void) {
     this.outlines.onchange=()=>this.drawVolumes();
     const edit=(volume?:Envelope)=>{
+      if(this.rimEdge!==undefined) {
+        this.selectRun({kind:"edge",id:this.rimEdge});
+        el("project-catalog").click();
+        document.querySelector<HTMLButtonElement>('#catalog-editor [data-section="valves"]')?.click();
+        return;
+      }
       const part=volume?.spec.part;
       if(volume) this.selectRun({kind:volume.spec.anchor,id:volume.spec.id});
       el("project-catalog").click();
@@ -279,8 +290,10 @@ export class ClearanceReview {
         brief.textContent=(current+1)+"/"+total+" · "+name+" "+target(item)+" / M"+item.member+
           " · "+(item.overlap ? "Overlap" : fmt(item.gap));
         brief.dataset.state=findingState(item);
+        if(findingState(item)==="Review") brief.textContent+=" · Review";
         this.selectRun(item.edge!==undefined ? {kind:"edge",id:item.edge} : {kind:"node",id:item.volume!.spec.id});
         this.active=item.volume;
+        this.rimEdge=item.rimError!==undefined ? item.edge : undefined;
         this.drawVolumes();
         this.viewer.resize();
         this.member.value=String(item.member);
@@ -292,12 +305,13 @@ export class ClearanceReview {
         const detail=item.volume
           ? envelopeParts[item.volume.spec.part]+" · "+(item.overlap ? "Envelope overlap" : "Gap ≈ "+fmt(item.gap))
           : item.rimError!==undefined
-          ? "Rim gap ≈ "+fmt(item.gap)+" · arc error ≈ "+this.units.fmt("displacement",item.rimError,4)+" "+unit
+          ? "Rim gap ≈ "+fmt(item.gap)
           : "Steel "+fmt(item.bare)+" · Insulated "+fmt(item.insulated);
         const v=item.volume?.spec;
         const size=v ? (v.shape==="box" ? v.sizeM.map(n=>this.units.fmt("displacement",n,1)).join(" × ")+" "+unit
           : "Ø"+fmt(v.diameterM)+" × "+fmt(v.lengthM)) : "";
-        this.note.textContent=target(item)+" / M"+item.member+" · "+detail+(size?" · "+size:"")+
+        this.note.textContent=target(item)+" / M"+item.member+" · "+detail+
+          (arcDeviation(item) ? " · arc error ≈ "+this.units.fmt("displacement",arcDeviation(item),4)+" "+unit : "")+(size?" · "+size:"")+
           "\nOriginal · approximate · "+(item.edge!==undefined && view.hidden.includes(item.edge)?"element hidden":view.box?"section active":"all profiles");
         this.note.hidden=false;
       });
@@ -379,6 +393,7 @@ export class ClearanceReview {
       el("rack-total").textContent=rows.length+" / "+findings.length;
       list.replaceChildren();
       this.active=this.second=undefined;
+      this.rimEdge=undefined;
       this.viewer.markDistance();
       this.note.hidden=true;
       this.drawVolumes();
@@ -434,6 +449,7 @@ export class ClearanceReview {
         // The inventory orders envelopes before paths, so a mixed pair edits A.
         this.active=a.volume;
         this.second=b.volume;
+        this.rimEdge=a.part==="rim" ? a.target.id : !a.volume && b.part==="rim" ? b.target.id : undefined;
         this.selectRun(a.target);
         this.drawVolumes();
         this.viewer.resize();
@@ -469,8 +485,10 @@ export class ClearanceReview {
       else pin.other=+this.b.value;
       const {bare,insulated}=clearance(a,hit.distance,b);
       lines.push((rack?"M"+this.member.value+" · Axis to face":"E"+this.b.value+" · Axes")+" ≈ "+this.length(hit.distance));
-      const gap=(v:number)=>status(v)+" "+this.units.fmt("displacement",v)+" "+this.units.label("displacement");
+      const profileError=rack?this.layer!.profileError(+this.member.value):0;
+      const gap=(v:number)=>(profileError && Math.abs(v)<=profileError+1e-6 ? "Review" : status(v))+" "+this.units.fmt("displacement",v)+" "+this.units.label("displacement");
       lines.push("Steel "+gap(bare)+" · Insulated "+gap(insulated));
+      if(profileError) lines.push("Profile arc error ≈ "+this.units.fmt("displacement",profileError,4)+" "+this.units.label("displacement"));
       if(rack) lines.push("Selected profile only · omitted axes "+this.layer!.axes+" · skipped "+this.layer!.skipped);
       this.viewer.markDistance(hit);
     }
