@@ -1,3 +1,4 @@
+import {signature} from "./view-signature.ts";
 import { face, type Approach, type RunPath } from "./spatial.ts";
 import * as THREE from "three";
 import type { StabileoPlacement, Vec3 } from "./types.ts";
@@ -99,10 +100,12 @@ export class StructuralLayer extends THREE.Group {
   readonly skipped: number;
 
   readonly data: StructuralPreview;
+  readonly dataSignature: string;
   private readonly parts = new Map<number,{mesh:THREE.InstancedMesh;index:number}>();
   constructor(data: StructuralPreview) {
     super();
     this.data=data;
+    this.dataSignature=signature(data);
     const groups = new Map<number, {ids:number[]; shape?: THREE.Shape; matrices: THREE.Matrix4[]}>();
     const lines: number[] = [];
     this.skipped = data.skipped;

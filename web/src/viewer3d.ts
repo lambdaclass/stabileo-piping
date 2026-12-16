@@ -1,3 +1,4 @@
+import {signature} from "./view-signature.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 export { getPipeOdM } from "./pipe-od.ts";
 import { miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
@@ -1126,8 +1127,10 @@ export class PipingViewer3D {
   }
 
   private catalog?:VisualCatalog;
+  private catalogSignature?:string;
   public setCatalog(data?:VisualCatalog) {
     this.catalog=data;
+    this.catalogSignature=data ? signature(data) : undefined;
     if(this.bundle) {
       this.rebuildScene();
       this.modelPoints=this.getModelFitPoints();
@@ -1305,8 +1308,11 @@ export class PipingViewer3D {
       pose: this.capturePose(), display: this.getDisplayOptions(),
       box: this.section?.box, isolated: [...(this.isolated ?? [])],
       hidden: [...this.hiddenEdges], faded: [...this.fadedEdges],
-      catalog:this.catalog ? JSON.stringify([this.catalog.spec,this.catalog.source,this.catalog.revision]) : undefined,
-      reference: this.structure?.visible ? document.getElementById("structure-caption")?.textContent ?? "" : "",
+      catalog: this.catalogSignature,
+      reference: this.structure?.visible ? signature([
+        this.structure.dataSignature, this.structure.matrixWorld.elements,
+        document.getElementById("structure-caption")?.textContent,
+      ]) : "",
     };
   }
 

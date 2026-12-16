@@ -1,3 +1,4 @@
+import {signature} from "./view-signature.ts";
 import {scanRack,type RackFinding} from "./rack-scan.ts";
 import type { PipingViewer3D } from "./viewer3d.ts";
 import type { StructuralLayer } from "./structure.ts";
@@ -10,12 +11,6 @@ const select=(id:string)=>el(id) as HTMLSelectElement;
 
 type Pin = {run:number; other?:number; member?:number; rack?:string};
 const pinLabel=(p:Pin)=>"E"+p.run+(p.member!=null?" / M"+p.member:p.other!=null?" / E"+p.other:" · length");
-function signature(data:unknown) {
-  const text=JSON.stringify(data);
-  let hash=2166136261;
-  for(let i=0;i<text.length;i++) hash=Math.imul(hash^text.charCodeAt(i),16777619);
-  return (hash>>>0).toString(36);
-}
 export class ClearanceReview {
   private pins:Pin[]=[];
   private key="";

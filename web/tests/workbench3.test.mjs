@@ -139,3 +139,31 @@ test('orientation cube restores an earlier camera and hidden runs leave no measu
  await p.click('#btn-measure');
  assert.deepEqual(await p.locator('#measure-panel select').first().locator('option').allTextContents(),['—','N4','N5']);
 });
+
+test('saved views flag moved structures and changed catalog dimensions under the same name',async t=>{
+  const p=await open(t);
+  const load=async diameterM=>{
+    const catalog={spec:'A',source:'fixture',revision:'1',accessories:[{node:4,tag:'PG',family:'gauge',diameterM,heightM:.25}]};
+    await p.setInputFiles('#catalog-file',{name:'study.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(catalog))});
+    await p.waitForFunction(()=>document.querySelector('#catalog-status').textContent.includes('1 accessories'));
+  };
+  await load(.1);
+  await p.setInputFiles('#structure-file',{name:'frame.txt',mimeType:'text/plain',
+    buffer:Buffer.from('stabileo-model 1\nmode 3d\nnode 1 0 0 0\nnode 2 1 0 0\nmember 1 frame 1 2')});
+  await p.waitForSelector('#structure-caption:visible');
+  await p.click('#view-tools summary');
+  await p.fill('#view-name','Frame');
+  await p.click('#view-save');
+  await p.click('#view-open');
+  assert.equal(await p.innerText('#view-message'),'View restored.');
+  await p.locator('#ref-x').evaluate(input=>{
+    input.value='10';
+    input.dispatchEvent(new Event('input',{bubbles:true}));
+  });
+  await p.click('#view-open');
+  assert.match(await p.innerText('#view-message'),/^Structure differs\. Load/);
+  await p.locator('#catalog-status').evaluate(out=>out.textContent='');
+  await load(.2);
+  await p.click('#view-open');
+  assert.match(await p.innerText('#view-message'),/Structure differs\. Catalog differs\./);
+});
