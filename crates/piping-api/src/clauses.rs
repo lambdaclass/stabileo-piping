@@ -369,6 +369,13 @@ pub fn element_checks(
         if let Some(n) = es.se_equivalent_cycles {
             se.load_case.push_str(&format!("; f from N = {n} equivalent cycles, eq. (1d)"));
         }
+        if let Some(s) = &es.sa_sustained {
+            let state = state_label(s.support_state).map_or(String::new(), |l| format!(", {l}"));
+            se.load_case.push_str(&format!(
+                "; S_A takes S_L = {:.1} MPa of condition {}{state}, eq. (1b)",
+                s.sl_mpa, s.condition_id
+            ));
+        }
         se.support_state = state_label(es.se_support_state).map(|s| format!("SUS {s}"));
         se.sif = sif;
         se.sif_source = sif_source;

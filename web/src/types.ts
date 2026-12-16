@@ -382,6 +382,8 @@ export interface ElementStressResult {
   seSupportState?: SustainedSupportState;
   /** With several conditions: equivalent cycles N of B31.3 eq. (1d) behind `saMpa`, when the smaller ranges raise it. */
   seEquivalentCycles?: number;
+  /** S_L credited in `saMpa` by B31.3 eq. (1b), at the point where S_E governs. */
+  saSustained?: AllowableSustained;
   /** B31.3 §304.1.3 / VIII-1 UG-28(c) check under negative gauge pressure. */
   externalPressure?: ExternalPressureCheck;
 }
@@ -406,6 +408,23 @@ function asExternalPressure(x: unknown): ExternalPressureCheck | undefined {
     factorA: pickNum(r, ["factorA", "factor_a"]),
     factorBMpa: pickNum(r, ["factorBMpa", "factor_b_mpa"]),
     pass: pickBool(r, ["pass"], false),
+  };
+}
+
+/** The S_L of eq. (1b): the largest over every condition and support state at that point. */
+export interface AllowableSustained {
+  slMpa: number;
+  conditionId: string;
+  supportState?: SustainedSupportState;
+}
+
+function asAllowableSustained(x: unknown): AllowableSustained | undefined {
+  if (x === null || typeof x !== "object") return undefined;
+  const r = asRec(x);
+  return {
+    slMpa: pickNum(r, ["slMpa", "sl_mpa"]),
+    conditionId: asStr(r.conditionId ?? r.condition_id, ""),
+    supportState: asSupportState(r.supportState ?? r.support_state),
   };
 }
 
@@ -435,6 +454,7 @@ export interface RangeEdgeStress {
   saMpa: number;
   seRatio: number;
   seSupportState?: SustainedSupportState;
+  saSustained?: AllowableSustained;
 }
 
 /** Displacement stress range of every edge between two operating conditions. */
@@ -1099,6 +1119,7 @@ function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStr
     slSupportState: asSupportState(r.slSupportState ?? r.sl_support_state),
     seSupportState: asSupportState(r.seSupportState ?? r.se_support_state),
     seEquivalentCycles: asOptNum(r.seEquivalentCycles ?? r.se_equivalent_cycles),
+    saSustained: asAllowableSustained(r.saSustained ?? r.sa_sustained),
     externalPressure: asExternalPressure(r.externalPressure ?? r.external_pressure),
   };
 }
@@ -1524,6 +1545,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
             saMpa: pickNum(e, ["saMpa", "sa_mpa"]),
             seRatio: pickNum(e, ["seRatio", "se_ratio"]),
             seSupportState: asSupportState(e.seSupportState ?? e.se_support_state),
+            saSustained: asAllowableSustained(e.saSustained ?? e.sa_sustained),
           };
         }),
       };
