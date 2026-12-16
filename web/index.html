@@ -7,6 +7,7 @@
   </head>
   <body>
     <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="icon-pump" viewBox="0 0 24 24"><circle cx="10" cy="12" r="7"/><path d="M10 5h11v4h-5m-9 1 6 2-6 3zM6 18l-2 3h13l-3-3"/></symbol>
       <symbol id="icon-brand" viewBox="0 0 24 24">
         <path d="M3 17h5a3 3 0 0 0 3-3v-4a3 3 0 0 1 3-3h7M3 21h5a7 7 0 0 0 7-7v-4M3 15v8M21 4v6" />
       </symbol>
@@ -69,6 +70,21 @@
         </div>
         <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
+          <button id="open-commands" class="title-btn" title="Find a command (Ctrl / ⌘ K)" aria-label="Find a command"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="7"/><path d="m15 15 6 6"/></svg><span>Commands</span></button>
+          <button id="toggle-theme" class="title-btn" aria-label="Dark theme"><svg class="ui-icon" viewBox="0 0 24 24"><path d="M20 14A9 9 0 0 1 10 3a9 9 0 1 0 10 11Z"/></svg></button>
+          <button type="button" class="title-btn" id="layout-menu-button" popovertarget="workspace-menu" title="Workspace layouts" aria-label="Workspace layouts">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="1"/><path d="M8 4v16m8-16v16M8 15h8"/></svg><span>Layout</span>
+          </button>
+          <div id="workspace-menu" popover aria-label="Workspace layouts">
+            <strong>Workspace layout</strong>
+            <div class="layout-options">
+              <button id="layout-default" title="Reset panels and commands"><i></i>Default</button>
+              <button id="layout-wide" title="Explorer and drawing"><i></i>Drawing</button>
+              <button id="layout-review" title="Drawing, properties and data dock"><i></i>Review</button>
+            </div>
+            <div class="layout-actions"><button id="layout-save">Save layout</button><button id="layout-restore">Restore saved</button></div>
+            <small id="layout-note" role="status"></small>
+          </div>
           <button type="button" class="title-btn" id="toggle-focus" aria-pressed="false" aria-label="Drawing focus" title="Focus drawing (Z)">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-fit"/></svg><span>Focus</span>
           </button>
@@ -164,7 +180,7 @@
           <div class="ribbon-actions">
             <button type="button" class="ribbon-btn" id="btn-case-stress"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Case stresses</span></button>
             <button type="button" class="ribbon-btn" id="btn-envelope"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Envelope</span></button>
-            <button type="button" class="ribbon-btn" id="btn-pump-loads"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe"/></svg><span>Pump loads</span></button>
+            <button type="button" class="ribbon-btn" id="btn-pump-loads"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pump"/></svg><span>Pump loads</span></button>
             <button type="button" class="ribbon-btn" id="btn-reactions"><svg class="ui-icon" aria-hidden="true"><use href="#icon-support"/></svg><span>Reactions</span></button>
             <button type="button" class="ribbon-btn" id="btn-motion"><svg class="ui-icon" aria-hidden="true"><use href="#icon-route"/></svg><span>Displacements</span></button>
             <button type="button" class="ribbon-btn" data-dock="issues"><svg class="ui-icon" aria-hidden="true"><use href="#icon-alert"/></svg><span>Issues</span></button>
@@ -290,6 +306,7 @@
 
       <main class="workspace" id="workspace">
         <aside id="project" class="work-panel" aria-label="Project explorer">
+          <div class="side-grip" id="project-grip" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="project" aria-label="Resize explorer" title="Drag to resize · Double-click to reset"></div>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
           <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
           <div class="line-filter">
@@ -327,6 +344,7 @@
           <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg><span id="project-fit-label">Fit model</span></button><button id="project-catalog" title="Edit visual catalog">Catalog</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
         </aside>
         <aside id="properties" class="work-panel" aria-label="Properties">
+          <div class="side-grip" id="properties-grip" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="properties" aria-label="Resize properties" title="Drag to resize · Double-click to reset"></div>
           <button id="line-summary" type="button" title="Show line data and checks">Line data</button>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div id="inspector-sections" role="group" aria-label="Property sections">
@@ -375,6 +393,8 @@
                 <option value="schedule">Schedule</option>
                 <option value="material">Material</option>
                 <option value="insulation">Insulation</option>
+                <option value="system">System</option>
+                <option value="line">Line</option>
               </select>
             </div>
             <button type="button" id="solve-status" class="solve-status">
@@ -450,8 +470,14 @@
                     <button data-layers="nodes" title="Show node numbers and equipment">Nodes</button>
                     <button data-layers="supports" title="Show support tags and equipment">Supports</button>
                   </div>
-                  <strong>View</strong>
-                  <label><input type="checkbox" data-display="drafting" checked /> CAD background &amp; finishes</label>
+                  <strong>Appearance</strong>
+                  <div class="layer-presets" role="group" aria-label="Appearance">
+                    <button data-finish="studio" title="Satin finish and shaded backdrop">Studio</button>
+                    <button data-finish="cad" title="High-contrast component colors">CAD</button>
+                    <button data-finish="paper" title="White background for print">Paper</button>
+                  </div>
+                  <label><input type="checkbox" data-display="drafting" checked /> Dark background</label>
+                  <label title="From the current hydraulic solution"><input type="checkbox" data-display="flow" /> Flow direction on model</label>
                   <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
                   <strong>Labels</strong>
                   <label><input type="checkbox" data-display="equipmentTags" checked /> Equipment names</label>
@@ -531,6 +557,7 @@
               <footer>Original paths · all runs, including hidden · estimated swept OD. Fittings and equipment excluded.</footer>
             </section>
             <output id="path-note" hidden></output>
+            <button id="isolation-note" hidden title="Restore full model"></button>
             <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span><span id="structure-caption" hidden></span></div>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
@@ -1431,5 +1458,11 @@
 
     <div id="print-root" class="print-root" aria-hidden="true"></div>
     <script type="module" src="/src/main.ts"></script>
+    <div popover id="model-actions" aria-label="Model actions"></div>
+    <dialog id="commands" aria-label="Command palette">
+      <div><input type="search" role="combobox" aria-expanded="true" aria-controls="command-list" aria-autocomplete="list" id="command-query" placeholder="Find a command…" aria-label="Find a command" autocomplete="off"/>
+      <div id="command-list" role="listbox"></div>
+      <footer>↑ ↓ Navigate &nbsp; · &nbsp; Enter Run &nbsp; · &nbsp; Esc Close</footer></div>
+    </dialog>
   </body>
 </html>

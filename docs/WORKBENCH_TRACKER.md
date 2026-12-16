@@ -1,8 +1,45 @@
-# Seguimiento de Workbench 3.0 e Industrial Viewer 4.0
+# Seguimiento de Workbench e Industrial Viewer
 
 [Plan y referencias](WORKBENCH_3.md) · [Catálogo visual](VISUAL_CATALOG.md) · [Pruebas del visor](../web/tests/) · [Limitaciones conocidas](KNOWN_ISSUES.md)
 
-Actualizado el 16 de diciembre de 2026. La rama de trabajo es `feat/industrial-viewer-4`, basada en `feat/workbench-3-focus`. Las entregas en rama están disponibles localmente. Los alcances y límites de cada grupo se detallan en la bitácora.
+Actualizado el 16 de diciembre de 2026. La rama local de LambdaClass es `feat/industrial-viewer-5-workbench-4`, basada en `876cb62`. Las entradas de Workbench 3 e Industrial Viewer 4 conservan sus referencias históricas y su estado durante el desarrollo.
+
+## Workbench 4.0 e Industrial Viewer 5.0
+
+[Recorrido y alcance](INDUSTRIAL_VIEWER_5.md) · [Pruebas de interfaz](../web/tests/viewer5.test.mjs) · [Capturas reproducibles](../web/tests/viewer5-screens.mjs)
+
+| ID | Estado | Entrega | Verificación |
+|---|---|---|---|
+| WB4-01 | En rama · `8c04b41` | Anchos ajustables, Default, Drawing, Review, guardar y recuperar una distribución | Arrastre, teclado, recarga, cambio de tamaño, altura de la tabla y selección con inspector cerrado. |
+| IV5-01 | En rama · `8c04b41` | Studio, CAD, Paper, aislamiento y etiquetas de equipos | Vistas guardadas, comparación en el rack de ejemplo y revisión visual del acople de la bomba. |
+| IV5-02 | En rama · `8c04b41` | Leyenda interactiva por propiedad, sistema y línea | Dos sistemas con el mismo código de línea, tramos sin asignar, aislamiento y red intacta al guardar. |
+| IV5-03 | En rama · `8c04b41` | Ocultar la estructura y limpiar mediciones durante una ubicación incompleta | Archivo de referencia y modelo vinculado a la exportación de cargas. |
+| WB4-02 | En rama · `db1fb02` | Recuperación del catálogo de sesión | Cambio de DN incompatible, deshacer, rehacer, deshacer y abrir otro proyecto. |
+| WB4-03 | En rama · `db1fb02` | Cinta e iconografía | Comandos de modelo y resultados sin desborde a 1356 × 691. |
+| WB4-04 | En rama · `db1fb02` | Árbol de elementos | Jerarquía, cantidades y símbolos de bomba, válvula y tubo. |
+| WB4-05 | En rama · `db1fb02` | Inspector compacto | Cabecera de selección, geometría y resultados en el ejemplo de dos bombas. |
+| WB4-06 | En rama · `db1fb02` | Identificación del aislamiento | Línea o grupo visible, volver al modelo completo con un clic. |
+| WB4-07 | En rama · `db1fb02` | Menú contextual | Acciones por componente desde el modelo y desde el explorador. |
+| WB4-08 | En rama · `db1fb02` | Buscador de comandos | Ctrl o ⌘ + K, filtrar, ejecutar y cancelar con Escape. |
+| WB4-09 | En rama · `db1fb02` | Tema oscuro | Persistencia al recargar y revisión de tablas, editor y catálogo. |
+| IV5-04 | En rama · `db1fb02` | Densidad de etiquetas y navegación | [Prueba con 640 elementos](../web/tests/viewer-scale.mjs), 4 bombas y 8 válvulas. |
+| IV5-05 | En rama · `db1fb02` | Materiales y sombras | Acabado Studio y sombras sobre componentes. |
+| IV5-06 | En rama · `db1fb02` | Detalle de equipos | Bonete, bridas, soldaduras, espárragos y base de los soportes. |
+| IV5-07 | En rama · `db1fb02` | Contraste de la estructura | Diferenciación por acabado cálido del rack. |
+| IV5-08 | En rama · `db1fb02` | Resaltado al apuntar | Índice de piezas por elemento. Se distingue del color de selección. |
+| IV5-09 | En rama · `db1fb02` | Coloración en vistas guardadas | Recupera Input, la propiedad y el grupo aislado. |
+| IV5-10 | En rama · `db1fb02` | Dirección de flujo | Caudal firmado, giro de cámara, aislamiento y ocultamiento de flechas vistas de punta. |
+| IV5-11 | En rama · `db1fb02` | PNG para informe | Renderizado a doble resolución, leyenda de varias filas y recuperación del tamaño de pantalla. |
+
+[Pruebas de escritorio](../web/tests/desk.test.mjs) · [Recorrido con capturas y exportación](../web/tests/desk-screens.mjs)
+
+Revisión del [PR 64](https://github.com/lambdaclass/stabileo-piping/pull/64). Las acciones del menú operan sobre la pieza indicada y mantienen el grupo. La paleta identifica los comandos inactivos. Los diálogos interceptan F5 y los atajos de archivo. La impresión mantiene la misma paleta en ambos temas y el pie del PNG admite varias líneas. Se agregaron tres pruebas en Chromium que cubren la selección, la impresión con y sin fondos y los atajos con una edición pendiente. La recuperación del catálogo sigue limitada a la sesión y se cancela al sustituir o retirar explícitamente el catálogo.
+
+Verificación local de `db1fb02` el 16 de diciembre de 2026. Compilación de producción de la web y 74 pruebas aprobadas, sin omisiones. Pasaron también los dos recorridos de escritorio y la prueba sintética del visor con 640 elementos. La comprobación adicional de resaltado confirmó que solo se modificó el rango solicitado entre 640 piezas y que recuperó su color inicial. El motor Rust no cambió y no se ejecutó su suite.
+
+Verificación local de `8c04b41` el 16 de diciembre de 2026. Compilaron WASM y la aplicación web. Pasaron las 70 pruebas web y el recorrido de 11 capturas en Chromium a 1356 × 691. No se ejecutó la suite de Rust.
+
+Las interferencias con sólidos completos y el acoplamiento estructural multiaxial siguen pendientes en IV4-07 e IV4-08.
 
 ## Cómo mantener el registro
 

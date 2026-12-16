@@ -1,0 +1,73 @@
+// Run with node --test tests/viewer5-screens.mjs after npm run build.
+import {test} from 'node:test';
+import {open,save} from './workbench.mjs';
+import {mkdir} from 'node:fs/promises';
+
+test('workbench layouts and industrial finishes at notebook size',async t=>{
+  const p=await open(t);
+  const dir='../thoughts/industrial-viewer-5';
+  await mkdir(dir,{recursive:true});
+  await p.setViewportSize({width:1356,height:691});
+  const shot=async name=>{
+    await p.mouse.move(0,0);
+    await p.waitForTimeout(650);
+    const {width,height}=await p.locator('#viewport-stage').boundingBox();
+    console.log(name, width, height);
+    await p.screenshot({path:dir+'/'+name+'.png'});
+  };
+  const layout=async name=>{
+    await p.click('#layout-menu-button');
+    await p.click('#layout-'+name);
+  };
+  const finish=async name=>{
+    await p.click('#display-menu summary');
+    await p.click('[data-finish='+name+']');
+    await p.click('#display-menu summary');
+  };
+  await shot('workspace');
+  await layout('wide');
+  await p.click('#layout-menu-button');
+  await shot('layouts');
+  await p.keyboard.press('Escape');
+  await p.selectOption('#quick-select','edge:4');
+  await p.click('#btn-zoom-selection');
+  await shot('detail');
+  await p.click('[data-workspace=results]');
+  await p.click('[data-result-grid=pumps]');
+  await p.selectOption('[aria-label="Pump arrows"]','off');
+  await p.locator('.pump-views').getByRole('button',{name:'Drive',exact:true}).click();
+  await layout('review');
+  await shot('review');
+  await p.click('#toggle-focus');
+  await shot('drive');
+  await p.click('#toggle-focus');
+  await p.click('[data-workspace=model]');
+  await layout('default');
+  await p.selectOption('#quick-select','');
+  await p.click('#project-fit');
+  await finish('paper');
+  await shot('paper');
+  const {network}=await save(p);
+  const lines=network.edges.map(({id,kind})=>({edge:id,dn:kind.dn,system:'CW',line:id<=6?'101':id<=10?'102':'103'}));
+  const data={spec:'Demo',revision:'1',source:'Visual example',lines};
+  await p.setInputFiles('#catalog-file',{name:'lines.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(data))});
+  await p.waitForFunction(()=>document.querySelector('#catalog-status').textContent.includes('17 line assignments'));
+  await finish('studio');
+  await p.click('[data-mode=property]');
+  await p.selectOption('#color-property','line');
+  await layout('wide');
+  await p.waitForTimeout(3200);
+  await shot('lines');
+  await p.click('#structure-panel summary');
+  await p.click('#structure-demo');
+  await p.click('#structure-fit');
+  await p.click('#toggle-focus');
+  await shot('rack-lines');
+  await p.click('[data-mode=model]');
+  await shot('rack-studio');
+  await finish('cad');
+  await shot('rack-cad');
+  await finish('paper');
+  await p.click('[data-render-style=edges]');
+  await shot('rack-paper');
+});

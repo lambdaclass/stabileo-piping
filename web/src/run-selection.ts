@@ -46,6 +46,7 @@ export class RunSelection {
   }
 
   get active() { return this.ids.size > 0; }
+  has(edgeId: number) { return this.ids.has(edgeId); }
 
   setNetwork(network: PipingNetwork) {
     this.network = network;

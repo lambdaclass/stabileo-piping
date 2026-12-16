@@ -545,3 +545,40 @@
 .rack-motion input:read-only { background:#e5f2f5; color:#244958; }
 .rack-motion div, .rack-motion output { margin-top:5px; }
 .rack-motion output { display:block; font-variant-numeric:tabular-nums; }
+
+/* Desktop panels share the drawing area. Narrow windows keep the overlay drawers. */
+.side-grip { display:none; }
+@media (min-width:1140px) {
+  #project, #properties { position:relative; }
+  #project { width:var(--project-width, clamp(200px,16vw,270px)); }
+  #properties:not(.compact-overview) { width:var(--properties-width, clamp(274px,20vw,360px)); }
+  .side-grip { display:grid; position:absolute; inset-block:0; width:7px; z-index:5;
+    cursor:col-resize; touch-action:none; place-items:center; }
+  #project-grip { right:-4px; }
+  #properties-grip { left:-4px; }
+  .side-grip::after { content:""; width:3px; height:34px; background:#94adbc; border-radius:2px; }
+  .side-grip:is(:hover,:focus-visible,:active) { background:#00859636; outline:none; }
+  .side-grip:is(:hover,:focus-visible,:active)::after { background:var(--active); }
+  .workspace.resizing-side { cursor:col-resize; user-select:none; }
+  .title-btn { font-size:12px; }
+  #project-tree button { font-size:12px; }
+}
+#workspace-menu { position:fixed; inset:auto; margin:0; width:min(310px,calc(100vw - 16px));
+  border:var(--rule); background:white; color:var(--text); font:12px var(--font-sans);
+  border-radius:5px; box-shadow:0 6px 24px #10283833; padding:12px; white-space:normal; }
+#workspace-menu strong { font-size:13px; }
+.layout-options, .layout-actions { display:flex; gap:6px; margin:10px 0; }
+#workspace-menu button { flex:1; font:500 12px var(--font-sans); padding:7px 4px; cursor:pointer;
+  border:1px solid #c7d5de; border-radius:3px; background:#f5f8fa; color:var(--tool-ink); }
+#workspace-menu button:is(:hover,:focus-visible):enabled { border-color:var(--accent); background:var(--accent-soft); }
+#workspace-menu button:disabled { opacity:.52; cursor:default; }
+.layout-options i { display:block; width:52px; height:32px; margin:0 auto 5px; background:#25475b;
+  border-radius:2px; border:1px solid #7895a6; border-inline:10px solid #97b8c7; border-top:5px solid #37a7b6; }
+#layout-wide i { border-right-width:1px; border-top-width:1px; }
+#layout-review i { border-left-width:1px; border-top-width:1px; border-bottom:9px solid #7a9dab; }
+#layout-note { font-size:11px; color:var(--text-muted); }
+#color-legend:has([data-property-group]) { max-height:30%; overflow:auto; pointer-events:auto; }
+#color-legend [data-property-group] { padding:3px; cursor:pointer; border:1px solid transparent;
+  border-radius:3px; background:transparent; font-size:11px; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
+#color-legend [data-property-group]:is(:hover,:focus-visible) { border-color:currentColor; background:#4698b53d; }
+#structure-caption.invalid-placement { color:#8e340c; background:#fff0dd; padding:2px 4px; }

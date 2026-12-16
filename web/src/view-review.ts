@@ -1,4 +1,4 @@
-import type { DrawingView, PipingViewer3D } from "./viewer3d.ts";
+import type { ColorProperty, DrawingView, PipingViewer3D } from "./viewer3d.ts";
 import type { CutBox } from "./section-box.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
 import type { Units } from "./units.ts";
@@ -12,7 +12,7 @@ export class ViewReview {
   private readonly list = el("saved-views") as HTMLSelectElement;
   private factor = 1;
 
-  constructor(private viewer: PipingViewer3D, sync: () => void) {
+  constructor(private viewer: PipingViewer3D, private sync: (property?: ColorProperty) => void) {
     const status = (message: string) => { el("view-message").textContent = message; };
     const fields = el("cut-fields");
     for (const [key, label] of [["center","Centre"],["size","Size"],["degrees","Rotate °"]]) {
@@ -54,12 +54,7 @@ export class ViewReview {
       status("Cut cleared.");
     };
     for (const mode of ["hide","only","fade","all"] as const) {
-      document.querySelector<HTMLButtonElement>(`[data-vis="${mode}"]`)!.onclick = () => {
-        if (!viewer.visibility(mode)) return status("Select a run or equipment first.");
-        sync();
-        const state = viewer.captureView();
-        status(`${state.hidden.length} hidden · ${state.faded.length} faded`);
-      };
+      document.querySelector<HTMLButtonElement>(`[data-vis="${mode}"]`)!.onclick = () => this.setVisibility(mode);
     }
     el("view-pivot").onclick = () => status(viewer.pivotSelection() ? "Orbit centred on selection." : "Select an object first.");
     el("view-back").onclick = () => {
@@ -78,7 +73,7 @@ export class ViewReview {
       if (!view) return;
       try { viewer.restoreView(view); } catch { return status("This view is invalid."); }
       this.renderBox();
-      sync();
+      sync(view.property);
       const current=viewer.captureView();
       const warnings=[view.reference!==current.reference && "Structure differs.",view.catalog!==current.catalog && "Catalog differs."].filter(Boolean);
       status(warnings.length ? warnings.join(" ")+" Load the original reference separately." : "View restored.");
@@ -88,6 +83,17 @@ export class ViewReview {
       this.persist();
     };
     el("view-tools-close").onclick = () => { (el("view-tools") as HTMLDetailsElement).open = false; };
+  }
+
+  setVisibility(mode: "hide" | "only" | "fade" | "all", edge?: number) {
+    const message = el("view-message");
+    if (!this.viewer.visibility(mode,edge)) {
+      message.textContent = "Select a run or equipment first.";
+      return;
+    }
+    this.sync();
+    const state = this.viewer.captureView();
+    message.textContent = `${state.hidden.length} hidden · ${state.faded.length} faded`;
   }
 
   setUnits(units: Units): void {

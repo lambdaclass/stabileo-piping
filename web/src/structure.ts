@@ -126,7 +126,7 @@ export class StructuralLayer extends THREE.Group {
     for (const {ids, shape, matrices} of groups.values()) {
       if (!shape || !matrices.length) continue;
       const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 10 });
-      const material = new THREE.MeshStandardMaterial({ color: 0x718599, metalness: 0.18, roughness: 0.59 });
+      const material = new THREE.MeshStandardMaterial({ color: 0x846e56, metalness: 0.24, roughness: 0.64 });
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
       matrices.forEach((m,i) => {
         mesh.setMatrixAt(i,m);
@@ -140,7 +140,7 @@ export class StructuralLayer extends THREE.Group {
     if (lines.length) {
       const geometry = new THREE.BufferGeometry();
       geometry.setAttribute("position", new THREE.Float32BufferAttribute(lines,3));
-      this.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color:0xa2b3c4 })));
+      this.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color:0xbf976b })));
     }
   }
 

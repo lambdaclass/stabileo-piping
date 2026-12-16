@@ -3,7 +3,7 @@ import type { PipingNetwork, SelectionTarget } from "./types.ts";
 import { caseCombination, type LoadCase } from "./load-cases.ts";
 
 type Target = NonNullable<SelectionTarget> | { kind: "case"; id: string };
-type Entry = { target: Target; code: string; name: string; extra: string };
+type Entry = { symbol?: string; target: Target; code: string; name: string; extra: string };
 
 const icons: Record<string, string> = {
   pipe: "M3 17h7a3 3 0 0 0 3-3V9a4 4 0 0 1 4-4h4M3 13h5a1 1 0 0 0 1-1V9a8 8 0 0 1 8-8h4M3 11v8M21 1v6",
@@ -108,7 +108,7 @@ export class ProjectExplorer {
         systems.set(line.system, branches);
       }
       rows.push({
-        target: { kind: "edge", id: e.id }, code: `E${e.id}`,
+        symbol: e.kind.kind, target: { kind: "edge", id: e.id }, code: `E${e.id}`,
         name: e.name || (pipe ? `N${e.from} → N${e.to}` : e.kind.kind),
         extra: `${line ? path + " " : ""}DN${e.kind.dn} ${e.kind.kind} N${e.from} N${e.to}`,
       });
@@ -192,6 +192,12 @@ export class ProjectExplorer {
           code.textContent = entry.code;
           const label = document.createElement("span");
           label.textContent = entry.name;
+          if (entry.symbol) {
+            const icon = entry.symbol === "pump" ? "pump" : entry.symbol === "pipe" ? "pipe" : "valve";
+            code.innerHTML = `<svg class="ui-icon" aria-hidden="true" viewBox="0 0 24 24">${icon === "valve" ? '<path d="'+icons.equipment+'"/>' : '<use href="#icon-'+icon+'"/>'}</svg>`;
+            code.append(entry.code);
+            row.dataset.symbol = icon;
+          }
           row.append(code, label);
           if (entry.target.kind === "edge") {
             row.dataset.edge = String(entry.target.id);
