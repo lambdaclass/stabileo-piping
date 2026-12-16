@@ -1,5 +1,6 @@
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStressData } from "./stress-data";
+import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
 import { renderPumpReview } from "./pump-review.ts";
@@ -1723,10 +1724,27 @@ class PipingWorkbenchApp {
   }
 
   private async runExactSupports(): Promise<void> {
+    // One run at a time: two would share the same preview dialog.
+    const button = byId<HTMLButtonElement>("btn-exact-supports");
+    if (button.disabled) return;
+    button.disabled = true;
     this.toast("ok", "Exact Supports", "Branch and bound on the sustained model…");
-    const passedBefore = this.bundle.evaluation.overallPass;
     try {
-      const res = await engine.optimizeSupportsExact(this.bundle.network);
+      const network = structuredClone(this.bundle.network);
+      // Solved again: an edit may still be waiting for its live solve.
+      const current = (await engine.evaluate(network)).bundle;
+      const passedBefore = current.evaluation.overallPass;
+      const res = await engine.optimizeSupportsExact(network);
+      if (!(await this.confirmSupportLayout(previewSupports(current, res.bundle)))) {
+        this.toast("ok", "Exact Supports", "The current supports were kept.");
+        return;
+      }
+      // By content: the pending live solve replaces the network object without changing the line.
+      const now = JSON.stringify(this.bundle.network);
+      if (now !== JSON.stringify(network) && now !== JSON.stringify(current.network)) {
+        this.toast("warn", "Exact Supports", "The line changed while the layout was reviewed; run it again.");
+        return;
+      }
       this.renderedEditorKey = "";
       this.loadBundle(res.bundle, true, res.solveMs);
       const proof = res.optimal ? "proven optimal" : "best found (gap open)";
@@ -1752,7 +1770,44 @@ class PipingWorkbenchApp {
       } else {
         this.toast("fail", "Exact Supports", message);
       }
+    } finally {
+      button.disabled = false;
     }
+  }
+
+  /** Shows what a proposed support layout changes; resolves to whether to apply it. */
+  private confirmSupportLayout(p: SupportPreview): Promise<boolean> {
+    const points = (ids: number[]) => ids.map((id) => {
+      const name = this.bundle.network.nodes.find((n) => n.id === id)?.name;
+      return escapeHtml(name ? `${id} (${name})` : String(id));
+    }).join(", ");
+    const moves = ([["Added at", p.added], ["Removed from", p.removed], ["Changed at", p.changed]] as const)
+      .filter(([, ids]) => ids.length)
+      .map(([label, ids]) => `<li>${label} ${points(ids)}</li>`)
+      .join("");
+    const failures = p.newFailures.map((i) => `<li>${escapeHtml(i.message)}</li>`).join("");
+    byId<HTMLElement>("support-preview-body").innerHTML = `
+      ${moves ? `<ul class="preview-moves">${moves}</ul>` : "<p>The proposed layout is the current one.</p>"}
+      <table class="data-table" id="support-preview-table">
+        <thead><tr><th>Check</th><th class="num">Current</th><th class="num">Proposed</th></tr></thead>
+        <tbody>${p.rows.map((r) => `<tr${r.worse ? ' class="row-fail"' : ""}><td>${escapeHtml(r.label)}</td>
+          <td class="num">${escapeHtml(r.before)}</td><td class="num">${escapeHtml(r.after)}${r.worse ? ' <span class="text-fail">worse</span>' : ""}</td></tr>`).join("")}</tbody>
+      </table>
+      ${failures ? `<p><strong>New failures</strong></p><ul class="preview-failures">${failures}</ul>` : "<p>No new failures.</p>"}
+      ${p.resolvedFailures ? `<p>${p.resolvedFailures} current failure${p.resolvedFailures === 1 ? "" : "s"} resolved.</p>` : ""}
+      <p class="empty-hint">The optimizer minimizes support cost within the linear sustained stress limit. The other checks are only evaluated afterwards.</p>`;
+    const dialog = byId<HTMLDialogElement>("support-preview-dialog");
+    return new Promise((resolve) => {
+      let apply = false;
+      dialog.addEventListener("close", () => resolve(apply), { once: true });
+      byId<HTMLButtonElement>("support-preview-cancel").onclick = () => dialog.close();
+      byId<HTMLFormElement>("support-preview-form").onsubmit = (e) => {
+        e.preventDefault();
+        apply = true;
+        dialog.close();
+      };
+      dialog.showModal();
+    });
   }
 
   private async runAddExpansionLoop(edgeId: number, side: Vec3): Promise<void> {
