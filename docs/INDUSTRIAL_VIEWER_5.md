@@ -41,3 +41,23 @@ node --test tests/viewer5-screens.mjs
 ```
 
 [Pruebas de interfaz](../web/tests/viewer5.test.mjs) · [Pruebas de referencias](../web/tests/structure.test.mjs) · [Capturas](../web/tests/viewer5-screens.mjs). El recorrido de capturas registra los tamaños del visor y escribe imágenes locales en `thoughts/industrial-viewer-5/`. Usa el rack de demostración y asignaciones ilustrativas CW 101, 102 y 103.
+
+## Segunda entrega local · navegación y presentación
+
+**Comandos y tema.** Pulsar Ctrl + K o ⌘ + K, escribir una parte del nombre o la categoría, elegir con las flechas y ejecutar con Enter. Escape cierra la búsqueda. El botón de luna cambia el tema del escritorio y recuerda la elección en el navegador. El fondo de la escena y el pie del PNG se controlan por separado.
+
+**Inspección.** El resaltado al pasar el puntero usa los rangos de vértices del elemento. Probar el clic derecho sobre una bomba, una válvula o un tramo del árbol o del dibujo. En el modelo también se puede elegir un nodo para ver sus cargas. El botón superior con el nombre del aislamiento permite volver al conjunto. El historial recupera un catálogo retirado por incompatibilidad al deshacer hasta el estado donde era válido. No se escribe el catálogo en el archivo de la red.
+
+**Vista y flujo.** Una vista guardada en Input recuerda la propiedad elegida. El catálogo y el rack se siguen cargando por separado. En Display activar **Flow direction on model**. Las flechas usan el signo del caudal hidráulico de cada tubo y se ocultan durante una edición pendiente, en la deformada, con caudal prácticamente nulo o si la vista no permite distinguir el sentido. Los equipos y el rack se muestran con acabados ilustrativos. Para reducir la carga gráfica, el detalle adicional del bonete y de las bridas se activa en redes de hasta 250 elementos.
+
+**Exportación.** Buscar **Export view PNG**. El visor vuelve a renderizar a dos píxeles por píxel CSS, con un límite de 4096 píxeles en el lado mayor del dibujo. La leyenda se distribuye en filas y se añade al pie junto con el contexto, la medición y el aislamiento, cuando corresponden. En la captura de prueba, la ventana de 1356 × 691 con Drawing produjo un PNG de 2278 × 1232 con 15 entradas en tres filas. Si el resultado supera el límite de 32 megapíxeles o 16384 píxeles de altura, se informa el problema.
+
+**Rendimiento.** La prueba sintética dibuja 640 elementos, entre ellos cuatro bombas y ocho válvulas, sin ejecutar un cálculo de la red. En una corrida local de Chromium con SwiftShader, la mediana de 18 intervalos de cuadro fue de 58,5 ms al cambiar entre tres vistas. Es una medición de renderizado por software y varía según el equipo. Queda pendiente contrastar la navegación interactiva en una GPU de escritorio. En redes de más de 250 elementos hay un límite de etiquetas automáticas según el área del visor. Los elementos seleccionados y apuntados mantienen la prioridad.
+
+Para repetir las comprobaciones después de compilar, desde `web/` ejecutar
+
+```sh
+node --test tests/desk.test.mjs
+node --test tests/desk-screens.mjs
+node --test tests/viewer-scale.mjs
+```

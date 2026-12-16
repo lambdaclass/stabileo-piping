@@ -29,7 +29,7 @@ Las siguientes cifras son datos ficticios de prueba. Cambiar identificadores, ta
 }
 ```
 
-Los tres textos de cabecera son obligatorios. Las listas son opcionales, con al menos una asignación. Si hay un error se rechaza el archivo entero y se conserva el anterior. Si una edición vuelve incompatible el catálogo activo se lo retira. Al abrir otro proyecto se descarta. Al restaurar una vista se compara la firma del contenido completo del catálogo cargado.
+Los tres textos de cabecera son obligatorios. Las listas son opcionales, con al menos una asignación. Si hay un error se rechaza el archivo entero y se conserva el anterior. Si una edición vuelve incompatible el catálogo activo se lo retira. Deshacer hasta la entrada de historial donde era válido lo recupera durante la sesión. Retirarlo explícitamente o cargar otro catálogo invalida esa recuperación. Al abrir otro proyecto se descarta. Al restaurar una vista se compara la firma del contenido completo del catálogo cargado.
 
 ## Campos y alcance
 
