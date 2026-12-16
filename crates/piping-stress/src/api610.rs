@@ -99,6 +99,8 @@ impl Load6 {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Hash)]
 #[serde(rename_all = "camelCase")]
 pub enum Api610Face {
+    /// A declared shaft does not define a usable horizontal pump frame.
+    Unknown,
     /// Vertical nozzle (top or bottom).
     Top,
     /// Horizontal nozzle perpendicular to the pump shaft.
@@ -192,14 +194,14 @@ pub struct Api610CheckResult {
     pub name: String,
     pub dn: u32,
     pub face: Api610Face,
-    /// Table 5 allowable ranges (N and N·m); `None` when DN is 0 or above DN 400.
+    /// Table 5 allowable ranges, absent for an unsupported shaft or size.
     pub table: Option<Api610Loads>,
-    /// Applied loads in pump axes (N and N·m), with force and moment resultants.
+    /// Applied loads in pump axes (N and N·m), or plant axes for an unknown face.
     pub applied: Api610Loads,
     /// Direction from the flange into the adjoining pipe, in plant coordinates.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub axis_global: Option<Vec3>,
-    /// Flange position relative to the pump centre in pump axes (m).
+    /// Flange offset in pump axes (m), or plant axes for an unknown face.
     pub position: Vec3,
     /// Per-component utilization ratios against Table 5.
     pub component_ratios: Option<Api610ComponentRatios>,
@@ -286,6 +288,7 @@ pub fn api610_column(dn: u32) -> Option<usize> {
 pub fn api610_table5(dn: u32, face: Api610Face) -> Option<Api610Loads> {
     let k = api610_column(dn)?;
     let (fx, fy, fz) = match face {
+        Api610Face::Unknown => return None,
         Api610Face::Top => (MID[k], SMALL[k], LARGE[k]),
         Api610Face::Side => (MID[k], LARGE[k], SMALL[k]),
         Api610Face::End => (LARGE[k], MID[k], SMALL[k]),
@@ -302,20 +305,38 @@ pub fn api610_table5(dn: u32, face: Api610Face) -> Option<Api610Loads> {
     })
 }
 
+/// A shaft is a direction, so the vertical tolerance must be independent of its length.
+pub fn shaft_issue(shaft: Vec3) -> Option<&'static str> {
+    let horizontal = shaft[0].hypot(shaft[1]);
+    if !shaft.iter().all(|v| v.is_finite()) || !horizontal.is_finite() || shaft == [0.0; 3] {
+        Some("Invalid pump shaft axis. Supply a finite, nonzero shaft direction.")
+    } else if horizontal <= 1e-9 * shaft[2].abs() {
+        Some("The declared shaft axis is vertical. Vertical-shaft API 610 checks are not implemented.")
+    } else {
+        None
+    }
+}
+
 /// Returns the pump's right-handed local axes `[X, Y, Z]` in global coordinates:
 /// `X` horizontal along the shaft, `Z` vertical up (`[0, 0, 1]`), and `Y = Z × X`.
 pub fn pump_axes(shaft: Vec3) -> [Vec3; 3] {
     let hx = shaft[0];
     let hy = shaft[1];
     let len = hx.hypot(hy);
-    let denom = if len == 0.0 { 1.0 } else { len };
-    let x = [hx / denom, hy / denom, 0.0];
+    // Keep the full load vector in plant axes for an unevaluated nozzle.
+    if shaft_issue(shaft).is_some() {
+        return [[1., 0., 0.], [0., 1., 0.], UP];
+    }
+    let x = [hx / len, hy / len, 0.0];
     let y = cross(UP, x);
     [x, y, UP]
 }
 
 /// Determines which face of the pump a nozzle lies on (`Top`, `End`, or `Side`).
 pub fn api610_face(axis: Vec3, shaft: Vec3) -> Api610Face {
+    if shaft_issue(shaft).is_some() {
+        return Api610Face::Unknown;
+    }
     let [x, _, z] = in_axes(axis, &pump_axes(shaft));
     let len = resultant(axis[0], axis[1], axis[2]);
     let denom = if len == 0.0 { 1.0 } else { len };
@@ -404,10 +425,14 @@ pub fn check_api610_nozzle(
             }
             (Some(ratios), Some(t5), Some(tw), Some(inter), Some(t5_ok), Some(af_ok))
         } else {
-            diagnostics.push(format!(
-                "Nozzle '{}': DN {} is outside API 610 Table 5 (DN <= 400); vendor allowables required.",
-                input.name, input.dn
-            ));
+            if let Some(reason) = shaft_issue(shaft) {
+                diagnostics.push(reason.into());
+            } else {
+                diagnostics.push(format!(
+                    "Nozzle '{}': DN {} is outside API 610 Table 5 (DN <= 400); vendor allowables required.",
+                    input.name, input.dn
+                ));
+            }
             (None, None, None, None, None, None)
         };
 
@@ -449,6 +474,9 @@ pub fn check_api610(
     let mut mrca: Option<f64> = None;
     let mut diagnostics = Vec::new();
 
+    if let Some(reason) = shaft_issue(shaft) {
+        diagnostics.push(format!("{reason} Loads and relative positions are shown in plant axes only."));
+    }
     if nozzles.len() >= 2 {
         let mut f = [0.0_f64; 3];
         let mut m = [0.0_f64; 3];
@@ -541,7 +569,7 @@ pub fn check_api610(
         label,
         nozzles,
         center_m: Some(centre),
-        shaft_axis: Some(pump_axes(shaft)[0]),
+        shaft_axis: shaft_issue(shaft).is_none().then(|| pump_axes(shaft)[0]),
         center_inferred: false,
         shaft_inferred: false,
         centre: centre_loads,
@@ -680,6 +708,20 @@ mod tests {
 
         let axes = pump_axes([0.0, 2.0, 0.0]);
         assert_eq!(axes, [[0.0, 1.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 0.0, 1.0]]);
+    }
+
+    #[test]
+    fn unsupported_shaft_retains_loads_in_plant_axes_without_a_verdict() {
+        for shaft in [[0., 0., 1.], [1e-12, 0., -1.], [0., 0., 0.]] {
+            let result = check_api610("OPE", [0.; 3], shaft, &example_1a());
+            assert!(result.passed.is_none() && result.ratio.is_none());
+            assert!(result.shaft_axis.is_none() && !result.requires_purchaser_approval);
+            assert!(result.nozzles.iter().all(|n| n.face == Api610Face::Unknown
+                && n.table.is_none() && n.table5_passed.is_none() && n.annex_f_passed.is_none()));
+            approx_eq(result.nozzles[0].applied.fx, 12900., 1e-8);
+            approx_eq(result.centre.unwrap().fy, -445., 1e-8);
+        }
+        assert_eq!(pump_axes([0., 1e-12, 0.]), pump_axes([0., 1., 0.]));
     }
 
     #[test]

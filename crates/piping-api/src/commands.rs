@@ -856,6 +856,7 @@ fn surge_with_stress(
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
     let mut modal_warnings = Vec::new();
+    let mut span_mesh_limited = false;
     let mut computed: Option<(Vec<f64>, Vec<f64>)> = None;
     if let (true, Some(check)) = (compute_dlf, stress) {
         if !(check.damping.is_finite() && (0.0..1.0).contains(&check.damping)) {
@@ -887,6 +888,7 @@ fn surge_with_stress(
                 })
             })
             .collect();
+        span_mesh_limited = modal.span_mesh_limited;
         modal_warnings = modal.warnings;
         computed = Some((dlfs, freqs));
     }
@@ -930,7 +932,10 @@ fn surge_with_stress(
             k_factor: None,
         },
     };
-    let occasional = solve_occasional(network, &cond, &load_case, &check.options.clone().unwrap_or_default())?;
+    let mut occasional = solve_occasional(network, &cond, &load_case, &check.options.clone().unwrap_or_default())?;
+    if span_mesh_limited {
+        occasional.invalidate_for_mesh_limit();
+    }
     if let Value::Object(map) = &mut data {
         map.insert("surgeLoadCase".into(), serde_json::to_value(&load_case).map_err(|e| e.to_string())?);
         if let Some((dlfs, freqs)) = &computed {
@@ -949,7 +954,7 @@ fn surge_with_stress(
                 .collect();
             map.insert(
                 "dynamicLoadFactors".into(),
-                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping, "warnings": modal_warnings }),
+                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping, "spanMeshLimited": span_mesh_limited, "warnings": modal_warnings }),
             );
         }
         map.insert("occasionalStress".into(), serde_json::to_value(&occasional).map_err(|e| e.to_string())?);
@@ -3078,12 +3083,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
             shaft_axis,
             pump_center,
         } => {
-            if !shaft_axis.iter().all(|v| v.is_finite())
-                || shaft_axis[0].hypot(shaft_axis[1]) == 0.0
-            {
+            if let Some(reason) = piping_stress::api610::shaft_issue(shaft_axis) {
                 return CommandResponse::Error {
-                    message: "shaftAxis must be a finite vector with a non-zero horizontal component."
-                        .into(),
+                    message: format!("shaftAxis: {reason}"),
                     details: None,
                 };
             }

@@ -1344,7 +1344,7 @@ fn evaluate_pump_api610_checks(
         // nozzle, as in Annex F Example 1A; otherwise the shaft is the horizontal flange to
         // flange direction and C the flange midpoint.
         let geometry = net.stress_data.pumps.get(&edge.id).copied().unwrap_or_default();
-        let given_shaft = geometry.shaft_axis.filter(|a| a.iter().all(|v| v.is_finite()) && a[0].hypot(a[1]) > 1e-9);
+        let given_shaft = geometry.shaft_axis;
         let (a_from, a_to) = (adjacent_pipe_axis(n_from.id, pf), adjacent_pipe_axis(n_to.id, pt));
         let horizontal = |a: Vec3| a[2].abs() < 0.1;
         let vertical = |a: Vec3| a[2].abs() > 0.99;
@@ -1366,7 +1366,9 @@ fn evaluate_pump_api610_checks(
             }
             _ => centre,
         });
-        if given_shaft.is_none() || geometry.center_m.is_none() {
+        if let Some(reason) = given_shaft.and_then(crate::api610::shaft_issue) {
+            warnings.push(format!("Pump edge {}: {reason}", edge.id));
+        } else if given_shaft.is_none() || geometry.center_m.is_none() {
             let what = match (given_shaft.is_none(), geometry.center_m.is_none()) {
                 (true, true) => "shaft axis and centre are",
                 (true, false) => "shaft axis is",
@@ -1382,16 +1384,9 @@ fn evaluate_pump_api610_checks(
                 edge.id
             ));
         }
-        let mut shaft_used = shaft_used;
-        if let Some(g) = given_shaft {
+        if let Some(g) = given_shaft.filter(|a| crate::api610::shaft_issue(*a).is_none()) {
             let horizontal = g[0].hypot(g[1]);
-            if horizontal <= 1e-9 * g[2].abs().max(1.0) {
-                warnings.push(format!(
-                    "Pump edge {}: the given shaft axis is vertical, but the API 610 Table 5 and Annex F checks take a horizontal shaft; the shaft is taken from the nozzle geometry instead.",
-                    edge.id
-                ));
-                shaft_used = inferred_shaft;
-            } else if g[2].abs() > 1e-6 * horizontal {
+            if g[2].abs() > 1e-6 * horizontal {
                 warnings.push(format!(
                     "Pump edge {}: the given shaft axis has a vertical component ({:.1}° from horizontal); the API 610 check uses its horizontal projection.",
                     edge.id,

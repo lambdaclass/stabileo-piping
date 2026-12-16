@@ -155,7 +155,7 @@ pub fn solve(
         return Err("Invalid transient samples".into());
     }
     let (compiled, input, rho, raw, mut warnings) = run_modal_on(net, cond, opts, modal)?;
-    summarize_modal(&raw, modal, &mut warnings);
+    summarize_modal(&raw, modal, compiled.span_mesh_limited, &mut warnings);
     let dofs = DofNumbering::build_3d(&input);
     let mass = assemble_mass_matrix_3d_sparse_block(&input, &dofs, &rho, dofs.n_total);
     let prepared = prepare_static_3d(&input)?;

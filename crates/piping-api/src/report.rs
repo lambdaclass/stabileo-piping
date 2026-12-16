@@ -794,6 +794,7 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     for p in pumps {
         for n in &p.nozzles {
             let face = match n.face {
+                Api610Face::Unknown => "—",
                 Api610Face::Top => "Top",
                 Api610Face::Side => "Side",
                 Api610Face::End => "End",

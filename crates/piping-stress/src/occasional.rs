@@ -150,8 +150,8 @@ pub struct OccasionalStressResult {
     pub k_factor: f64,
     /// Every edge within its allowable and the case [`Self::verified`].
     pub passed: bool,
-    /// False when the model has one-way supports and the solves that let them lift could not
-    /// be made: the stresses are those of the linear solve, with a warning.
+    /// False when contact fell back to a linear estimate or the dynamic mesh
+    /// could not meet the target used to generate the occasional forces.
     #[serde(default = "verified_by_default")]
     pub verified: bool,
     pub governing_ratio: f64,
@@ -169,6 +169,26 @@ pub struct OccasionalStressResult {
     /// the support load sheet can refuse a result from another (or an edited) model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_fingerprint: Option<String>,
+}
+
+impl OccasionalStressResult {
+    /// Keep stresses, reactions and ratios for diagnosis, but never present an
+    /// edge as passing when its loading or sustained baseline is unverified.
+    fn invalidate(&mut self) {
+        self.verified = false;
+        self.passed = false;
+        for edge in &mut self.edges {
+            edge.passed = false;
+        }
+    }
+
+    /// Applies only to loads that depend on the limited modal basis.
+    pub fn invalidate_for_mesh_limit(&mut self) {
+        self.invalidate();
+        self.warnings.push(
+            "The modal mesh reached its refinement limit. Verify the frequencies before accepting these occasional loads.".into(),
+        );
+    }
 }
 
 fn verified_by_default() -> bool {
@@ -2341,9 +2361,9 @@ pub(crate) fn evaluate_occasional_results(
     let verified = !warnings
         .iter()
         .any(|w| w.starts_with(LINEAR_FALLBACK) || w.starts_with(SUSTAINED_FALLBACK));
-    let passed = verified && edge_results.iter().all(|e| e.passed);
+    let passed = edge_results.iter().all(|e| e.passed);
 
-    Ok(OccasionalStressResult {
+    let mut result = OccasionalStressResult {
         case_name,
         k_factor,
         passed,
@@ -2356,7 +2376,11 @@ pub(crate) fn evaluate_occasional_results(
         displacements,
         warnings,
         network_fingerprint: Some(network_fingerprint(net)),
-    })
+    };
+    if !verified {
+        result.invalidate();
+    }
+    Ok(result)
 }
 
 /// [`OccasionalDisplacementResult`] of every report point: `sus` plus, of the solves in
@@ -2677,7 +2701,7 @@ mod tests {
         assert!(plain.verified && plain.passed);
         linear_fallback(&mut warnings, "the SUS + OCC contact solve did not converge");
         let fallback = eval(warnings);
-        assert!(fallback.edges.iter().all(|e| e.passed));
+        assert!(fallback.edges.iter().all(|e| e.ratio <= 1.0 && !e.passed));
         assert!(!fallback.verified && !fallback.passed);
     }
 

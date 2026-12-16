@@ -2263,7 +2263,7 @@ class PipingWorkbenchApp {
 
   private occasionalBadge(r: OccasionalStressResult): string {
     return r.verified === false && r.governingRatio <= 1
-      ? `<span class="verdict-badge incomplete" title="Solved with the one-way supports held both ways; see the warnings.">INCOMPLETE</span>`
+      ? `<span class="verdict-badge incomplete" title="Unverified load case. See the solver warnings.">INCOMPLETE</span>`
       : this.stressBadge(r.passed);
   }
 
@@ -2290,7 +2290,9 @@ class PipingWorkbenchApp {
             <td class="num">${e.slMpa.toFixed(1)}</td>
             <td class="num">${e.sOccMpa.toFixed(1)}</td>
             <td class="num">${(e.ratio * 100).toFixed(1)}%</td>
-            <td class="center">${this.stressDot(e.edgeId, e.passed)}</td>
+            <td class="center">${r.verified === false && e.ratio <= 1
+              ? '<span class="status-dot-sm warn" title="Unverified load case"></span>'
+              : this.stressDot(e.edgeId, e.passed)}</td>
           </tr>`,
       )
       .join("");

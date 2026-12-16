@@ -43,6 +43,20 @@ A true flag means that none of these diagnostics fired. It cannot establish conv
 
 The hydraulic `pass` and the optional static check `occasionalStress` are independent of the time history. The DLF does not multiply the forces integrated here.
 
+### How to interpret a limited mesh
+
+Check `dynamicLoadFactors.spanMeshLimited` for computed factors and `spanMeshLimited` in the modal result for a spectrum. When the modal mesh reaches a limit, the occasional check using those modes reports `verified: false`. Both case and edge passes are withheld. A fixed factor does not use those modes, so an issue in the optional history alone leaves that static check unchanged.
+
+The workbench highlights history issues beside the hydraulic verdict. An unverified ratio below the limit remains available for diagnosis. A ratio above the limit still displays as over limit. The occasional summary and CSV use INCOMPLETE for unverified checks within the limit and FAIL for overloads.
+
+To repeat the regression tests, build the current WASM and web app first, then run from the repository root.
+
+```sh
+cargo test --release --locked -p piping-api --lib dynamic_
+cargo test --release --locked -p piping-stress --test modal_span_mesh
+(cd web && node --test tests/verification.test.mjs)
+```
+
 ## Method
 
 The method of characteristics gives, for each leg, the thrusts −A·Δp at its start and +A·Δp at its end along its axis, relative to the steady state. Every step is kept, whatever the chart decimation; more than four million leg samples are refused. With `recordLegForces` the result also returns `legForceTimesS`, `endThrustsN` and their sum `forceHistoryN`.
