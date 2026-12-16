@@ -1012,6 +1012,11 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     // reducer-length run as plain pipe.
     let options = CaesarXmlOptions {
         infer_b169_reducers: std::env::var_os("CAESAR_XML_INFER_REDUCERS").is_some(),
+        reducer_elements: std::env::var("CAESAR_XML_REDUCER_ELEMENTS")
+            .ok()
+            .map(|s| serde_json::from_str(&s).map_err(|e| format!("Invalid reducer node pairs: {e}")))
+            .transpose()?
+            .unwrap_or_default(),
     };
     let mut raw = parse_caesar_input_xml_with(&read(&model.input)?, options)?;
     let mut notes = Vec::new();

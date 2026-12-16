@@ -227,6 +227,8 @@ pub enum Command {
         /// Read elements matching ASME B16.9 Table 11 reducer lengths as reducers (off by default).
         #[serde(default, rename = "inferB169Reducers", alias = "infer_b169_reducers")]
         infer_b169_reducers: bool,
+        #[serde(default, rename = "reducerElements", alias = "reducer_elements")]
+        reducer_elements: Vec<[usize; 2]>,
     },
     /// Run ASME B31.3 §302.3.6 occasional load-case stress analysis (seismic, wind, relief thrust).
     SolveOccasional {
@@ -1817,7 +1819,12 @@ pub fn describe_tools() -> Value {
                         },
                         "inferB169Reducers": {
                             "type": "boolean",
-                            "description": "Read elements whose length and size pair match ASME B16.9 Table 11 as concentric reducers. Default false."
+                            "description": "Read elements whose length and size pair match ASME B16.9 Table 11 as reducers. Default false."
+                        },
+                        "reducerElements": {
+                            "type": "array",
+                            "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}},
+                            "description": "Only these candidate [from, to] node pairs from the XML. Leave inferB169Reducers false."
                         }
                     },
                     "required": ["command", "content"],
@@ -2826,10 +2833,12 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::ImportCaesarXml {
             content,
             infer_b169_reducers,
+            reducer_elements,
         } => from_result(import_caesar_input_xml_with(
             &content,
             CaesarXmlOptions {
                 infer_b169_reducers,
+                reducer_elements,
             },
         )),
         Command::SolveOccasional {
