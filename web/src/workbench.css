@@ -502,13 +502,15 @@
 #rack-review header {background:#deeff1;font-weight:650;color:#075c69;}
 #rack-review button {border:0;cursor:pointer;font:inherit;color:inherit;background:none;}
 #rack-close {font-size:16px!important;}
+#rack-review .scan-scope { display:flex; gap:12px; align-items:center; padding:8px 9px 0; }
+#rack-review .scan-scope select { flex:1; min-width:0; font:inherit; border:var(--rule); border-radius:3px; padding:4px; }
 #rack-review .scan-controls label {display:flex;align-items:center;gap:3px;}
 #rack-review #rack-run {background:#066a77;color:white;border-radius:3px;padding:5px 9px;}
 #rack-margin {width:55px;border:var(--rule);padding:4px;font:inherit;}
 #rack-count,#rack-review footer {display:block;padding:6px 9px;color:#526b7a;background:#eff4f6;font:11px/1.45 var(--font-sans);}
 #rack-pairs button {width:100%;border-bottom:var(--rule);border-left:3px solid #257d86;}
 #rack-pairs button[data-state=Overlap] {border-left-color:#c6512b;}
-#rack-pairs button[data-state=Contact] {border-left-color:#da9216;}
+#rack-pairs button:is([data-state=Contact],[data-state=Review]) {border-left-color:#da9216;}
 #rack-pairs button:is(:hover,[aria-pressed=true]) {background:#e3f2f5;}
 #rack-pairs strong {font:600 11px var(--font-mono);}
 #review-slot #project-overview .finding b {white-space:nowrap;width:51px;}
@@ -582,3 +584,18 @@
   border-radius:3px; background:transparent; font-size:11px; max-width:100%; white-space:normal; overflow-wrap:anywhere; }
 #color-legend [data-property-group]:is(:hover,:focus-visible) { border-color:currentColor; background:#4698b53d; }
 #structure-caption.invalid-placement { color:#8e340c; background:#fff0dd; padding:2px 4px; }
+
+#catalog-editor .wheel-fields { grid-column:1/-1; min-width:0; padding:8px; border:var(--rule); border-radius:4px; }
+#catalog-editor .wheel-fields:not([hidden]) { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+#catalog-editor .wheel-fields legend { font-weight:600; color:var(--active); }
+#catalog-editor .wheel-fields small { grid-column:1/-1; line-height:1.4; font-size:11px; }
+#catalog-editor label[hidden] { display:none; }
+
+#rack-pairs button[data-state=Overlap] span { color:var(--fail); font-weight:600; }
+#rack-pairs button[data-state=Review] span { color:var(--warn); font-weight:600; }
+@media(max-height:780px) {
+  #catalog-editor form:has(.wheel-fields:not([hidden])) { gap:7px; padding:10px 12px; }
+  #catalog-editor .catalog-fields:has(.wheel-fields:not([hidden])) { row-gap:6px; }
+  #catalog-editor .wheel-fields:not([hidden]) { row-gap:5px; padding:6px; }
+  #catalog-editor footer { padding-top:6px; }
+}

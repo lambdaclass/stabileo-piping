@@ -3,7 +3,7 @@ import {signature} from "./view-signature.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 export { getPipeOdM } from "./pipe-od.ts";
 import { miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
-import { catalogValve, accessory } from "./catalog-parts.ts";
+import { catalogValve, accessory, valveFrame, rimPath } from "./catalog-parts.ts";
 import { fittingFamily, type LineSpec, type VisualCatalog } from "./catalog.ts";
 import type { RunPath, Approach } from "./spatial.ts";
 import { loadGlyphs } from "./load-glyphs.ts";
@@ -1512,6 +1512,17 @@ export class PipingViewer3D {
     this.framePoints(this.boxCorners(new THREE.Box3().setFromPoints(points).expandByScalar(margin)),this.currentViewDirection(),true);
   }
 
+  public rackRims() {
+    const paths = new Map<number,ReturnType<typeof rimPath>>();
+    for (const {edge,handwheel} of this.catalog?.valves ?? []) {
+      const g=this.edgeGeoms.get(edge);
+      if (!handwheel || !g || g.edge.kind.kind!=="valve") continue;
+      const mid=g.a.clone().lerp(g.b,.5);
+      paths.set(edge,rimPath(valveFrame(mid,g.dir,handwheel),handwheel));
+    }
+    return paths;
+  }
+
   public runPath(id:number): RunPath | undefined {
     const g=this.edgeGeoms.get(id);
     if (!g || g.edge.kind.kind!=="pipe" || this.catalog?.reducers.some(v=>v.edge===id)) return;
@@ -2561,9 +2572,10 @@ export class PipingViewer3D {
         const style = valveStyleOf(edge.kind.control?.type, isRigid);
         this.valveStyles.set(edge.id, style);
         const mid = g.a.clone().add(g.b).multiplyScalar(0.5);
-        const frame = makeFrame(mid, g.dir);
+        const declared=catalogValves.get(edge.id);
+        const frame = valveFrame(mid,g.dir,declared?.handwheel);
         const family=!isRigid && fittingFamily(edge);
-        const spec=catalogValves.get(edge.id) ?? (family ? {family,edge:edge.id,dn:edge.kind.dn,
+        const spec=declared ?? (family ? {family,edge:edge.id,dn:edge.kind.dn,
           faceM:g.len,pressureClass:"",connection:"weldNeck" as const,actuator:"none" as const} : undefined);
         const built = spec ? catalogValve(sink,frame,spec,g.len,g.od,edge.kind.open===false) : buildValve(sink, frame, style, edge.id, g.len, g.od, {
           closed: edge.kind.open === false,
@@ -2587,6 +2599,12 @@ export class PipingViewer3D {
           const box = new THREE.Box3(new THREE.Vector3(-half, -built.width, -flange.od / 2),
             new THREE.Vector3(half, built.width, built.height));
           this.valveDetails.set(edge.id, this.boxCorners(box.expandByScalar(r * 0.6)).map(p => p.applyMatrix4(frame)));
+        }
+        if (declared?.handwheel) {
+          const {odM,heightM,rimM}=declared.handwheel;
+          const wheelBox=new THREE.Box3(new THREE.Vector3(-odM/2,-odM/2,heightM-rimM/2),
+            new THREE.Vector3(odM/2,odM/2,heightM+rimM/2));
+          this.pickPrims.push({kind:"obb",inv:frame.clone().invert(),box:wheelBox,target});
         }
         this.pickPrims.push({ kind: "seg", a: g.a, b: g.b, r: r * 1.3, target });
         this.pickPrims.push({
@@ -3710,6 +3728,10 @@ export class PipingViewer3D {
       if(spec) {
         rows.push(["Spec",this.catalog!.spec+" · "+spec.pressureClass],["Source",this.catalog!.source+" · "+this.catalog!.revision],
           ["Face to face",len(spec.faceM)+(spec.native?" · built-in":" · declared")],["Assembly",spec.actuator+" · "+spec.connection+" · schematic"]);
+        if(spec.handwheel) {
+          const w=spec.handwheel;
+          rows.push(["Wheel Ø / height",len(w.odM)+" / "+len(w.heightM)],["Rim Ø / roll",len(w.rimM)+" / "+(w.rollDeg ?? 0)+"°"]);
+        }
       } else if(edge.kind.kind==="valve") rows.push(["Geometry","Schematic"]);
       const reducer=this.catalog?.reducers.find(v=>v.edge===edge.id);
       if(reducer) rows.push(["Reducer OD",len(reducer.inletOdM)+" → "+len(reducer.outletOdM)],["Source",this.catalog!.source+" · "+this.catalog!.revision]);

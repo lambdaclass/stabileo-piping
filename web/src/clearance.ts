@@ -39,8 +39,10 @@ export class ClearanceReview {
   }
   private layer?: StructuralLayer;
   private revision=0;
+  private valveCount=0;
   private review=el("rack-review");
   private margin=el("rack-margin") as HTMLInputElement;
+  private scope=select("rack-scope");
   private insulated=el("rack-insulated") as HTMLInputElement;
   private member=select("rack-member");
   private a=select("path-a");
@@ -55,7 +57,8 @@ export class ClearanceReview {
     };
     el("rack-close").onclick=()=>this.clear();
     el("rack-run").onclick=()=>void this.scan();
-    this.margin.oninput=this.insulated.onchange=()=>{
+    this.scope.onchange=this.margin.oninput=this.insulated.onchange=()=>{
+      this.insulated.disabled=this.scope.value==="rims";
       this.revision++;
       el("rack-count").textContent="Settings changed · scan again";
       el("rack-pairs").replaceChildren();
@@ -122,6 +125,7 @@ export class ClearanceReview {
       this.pins=Array.isArray(pins)?pins.filter(p=>Number.isInteger(p?.run) && [p.other,p.member].every(v=>v==null||Number.isInteger(v))):[];
     } catch {this.pins=[];}
     this.updatePins();
+    this.valveCount=network.edges.filter(e=>e.kind.kind==="valve").length;
     this.a.replaceChildren();
     this.b.replaceChildren(new Option("Run only",""));
     for (const edge of network.edges) if(edge.kind.kind==="pipe") {
@@ -152,21 +156,32 @@ export class ClearanceReview {
     this.viewer.markDistance();
     this.note.hidden=true;
     if(!layer?.visible) { summary.textContent="Show a structural reference first."; return; }
-    const ids=Array.from(this.a.options,o=>Number(o.value));
+    const includeRims=this.scope.value!=="pipes";
+    const rims=includeRims ? this.viewer.rackRims() : undefined;
+    const ids=this.scope.value==="rims" ? [] : Array.from(this.a.options,o=>Number(o.value));
+    const nPipes=ids.length;
+    if(rims) for(const edge of rims.keys()) ids.push(edge);
+    if(!ids.length) {
+      summary.textContent=this.scope.value==="rims" ? "No dimensioned rims. Select a manual valve in Visual catalog and enter its handwheel dimensions." : "No comparable geometry.";
+      return;
+    }
     const margin=this.margin.valueAsNumber/this.units.value("displacement",1);
     const unit=this.units.label("displacement");
-    summary.textContent="Checking "+ids.length+" runs…";
+    summary.textContent="Checking "+ids.length+" items…";
     try {
-      const result=await scanRack(layer,ids,id=>this.viewer.runPath(id),margin,this.insulated.checked,done=>{
+      const result=await scanRack(layer,ids,id=>rims?.get(id) ?? this.viewer.runPath(id),margin,this.insulated.checked,done=>{
         if(revision!==this.revision) return false;
-        summary.textContent="Checking "+done+" / "+ids.length+" runs…";
+        summary.textContent="Checking "+done+" / "+ids.length+" items…";
         return true;
       });
       if(!result || revision!==this.revision) return;
       const {findings,omitted}=result;
       const skipped=layer.axes+layer.skipped;
-      summary.textContent=findings.length+" pairs · "+(ids.length-omitted)+" pipes × "+layer.profiles+" profiles · "+
-        (skipped+omitted)+" omitted";
+      const count=(n:number,label:string)=>n+" "+label+(n===1?"":"s");
+      const scope=[nPipes && count(nPipes-omitted,"pipe"), rims?.size && count(rims.size,"rim")].filter(Boolean).join(" + ");
+      summary.textContent=count(findings.length,"pair")+" · "+scope+" × "+count(layer.profiles,"profile")+
+        (skipped+omitted ? " · "+(skipped+omitted)+" omitted" : "")+
+        (rims && this.valveCount ? " · "+rims.size+"/"+this.valveCount+" valves with rim data" : "");
       if(!layer.profiles || ids.length===omitted) { summary.textContent+=" · No comparable geometry"; return; }
       const fmt=(v:number)=>this.units.fmt("displacement",v)+" "+unit;
       const focus=(item:RackFinding)=>{
@@ -175,17 +190,23 @@ export class ClearanceReview {
         this.member.value=String(item.member);
         this.inspect(false);
         this.viewer.markDistance(item.hit);
-        this.viewer.frameMember([item.hit.a,item.hit.b],.44);
-        this.note.textContent="E"+item.edge+" / M"+item.member+" · Steel "+fmt(item.bare)+" · Insulated "+fmt(item.insulated)+
-          "\nOriginal · approximate · "+(this.viewer.captureView().hidden.includes(item.edge)?"pipe hidden":this.viewer.captureView().box?"section active":"all profiles");
+        this.viewer.frameMember([item.hit.a,item.hit.b],item.rimError===undefined ? .44 : .28);
+        const view=this.viewer.captureView();
+        const detail=item.rimError!==undefined
+          ? "Rim gap ≈ "+fmt(item.gap)+" · arc error ≈ "+this.units.fmt("displacement",item.rimError,4)+" "+unit
+          : "Steel "+fmt(item.bare)+" · Insulated "+fmt(item.insulated);
+        this.note.textContent="E"+item.edge+" / M"+item.member+" · "+detail+
+          "\nOriginal · approximate · "+(view.hidden.includes(item.edge)?"element hidden":view.box?"section active":"all profiles");
         this.note.hidden=false;
       };
       const append=(start:number)=>{
         for(const item of findings.slice(start,start+60)) {
           const button=document.createElement("button");
-          const state=status(item.gap);
+          const rim=item.rimError!==undefined;
+          const state=item.rimError!==undefined && Math.abs(item.gap)<=item.rimError+1e-6 ? "Review" : status(item.gap);
+          button.dataset.part=rim?"rim":"pipe";
           button.dataset.state=state;
-          button.innerHTML='<b>E'+item.edge+' / M'+item.member+'</b><span>'+state+'</span><strong>'+fmt(item.gap)+'</strong>';
+          button.innerHTML='<b>'+(rim?'Rim · ':'')+'E'+item.edge+' / M'+item.member+'</b><span>'+state+'</span><strong>'+fmt(item.gap)+'</strong>';
           button.onclick=()=>{
             list.querySelector('[aria-pressed="true"]')?.setAttribute("aria-pressed","false");
             button.setAttribute("aria-pressed","true");

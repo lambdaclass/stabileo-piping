@@ -4,7 +4,14 @@ import type { PipingEdge, PipingNetwork } from "./types.ts";
 
 export const valveFamilies=["gate","globe","ball","butterfly","check","control"] as const;
 export const nodeFamilies=["blindFlange","gauge","transmitter","flowmeter","tank","vessel","exchanger","uBolt","trunnion","constantHanger","variableHanger"] as const;
+export interface Handwheel {
+  odM:number;
+  heightM:number; // Pipe centreline to the centre plane of the round rim.
+  rimM:number;
+  rollDeg?:number;
+}
 export interface ValveSpec {
+  handwheel?:Handwheel;
   edge:number;
   dn:number;
   family:typeof valveFamilies[number];
@@ -68,6 +75,13 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
       !["weldNeck","slipOn","weld","union"].includes(v.connection) ||
       (v.family==="check" && v.actuator!=="none") || !validText(v.pressureClass) || !dimension(v.faceM) || v.faceM>length+1e-9)
       throw Error("E"+v.edge+" · invalid valve specification or face length.");
+    if (v.handwheel!==undefined) {
+      const w=v.handwheel;
+      if (!w || v.actuator!=="manual" || ![w.odM,w.rimM,w.heightM].every(dimension) ||
+          w.odM<=2*w.rimM || w.heightM<=(getPipeOdM(v.dn)+w.rimM)/2 ||
+          (w.rollDeg!==undefined && (!Number.isFinite(w.rollDeg) || Math.abs(w.rollDeg)>360)))
+        throw Error("E"+v.edge+" · use a manual drive, OD > twice the rim diameter, a rim above the pipe and roll within ±360°.");
+    }
     assigned.add(v.edge);
   }
   for(const spec of reducers as ReducerSpec[]) {

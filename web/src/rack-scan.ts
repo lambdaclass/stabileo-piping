@@ -4,6 +4,7 @@ import type {StructuralLayer} from "./structure.ts";
 
 export interface RackFinding {
   edge:number;
+  rimError?:number;
   member:number;
   hit:Approach;
   bare:number;
@@ -33,7 +34,7 @@ function *candidates(branch:Branch,box:Box3):Generator<number> {
   for(const item of branch.items??[]) if(item.box.intersectsBox(box)) yield item.id;
 }
 
-export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:number)=>RunPath|undefined,
+export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:number)=>(RunPath & {chordError?:number})|undefined,
   margin:number, insulation:boolean, progress:(done:number)=>boolean) {
   if(!Number.isFinite(margin)||margin<0) throw Error("Use a non-negative review distance.");
   const index=tree(layer.memberBoxes());
@@ -42,7 +43,8 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
   for(const [i,edge] of ids.entries()) {
     const run=path(edge);
     if(!run) { omitted++; continue; }
-    const box=new Box3().setFromPoints(run.points).expandByScalar(run.radius+(insulation?run.insulation:0)+margin+1e-6);
+    const threshold=margin+(run.chordError ?? 0)+1e-6;
+    const box=new Box3().setFromPoints(run.points).expandByScalar(run.radius+(insulation?run.insulation:0)+threshold);
     for(const member of candidates(index,box)) {
       if(performance.now()-last>18) {
         await new Promise(resolve=>setTimeout(resolve,0));
@@ -53,7 +55,7 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
       if(!hit) continue;
       const gaps=clearance(run,hit.distance);
       const gap=insulation?gaps.insulated:gaps.bare;
-      if(gap<=margin+1e-6) findings.push({edge,member,hit,gap,...gaps});
+      if(gap<=threshold) findings.push({edge,member,hit,gap,rimError:run.chordError,...gaps});
     }
   }
   findings.sort((a,b)=>a.gap-b.gap || a.edge-b.edge || a.member-b.member);

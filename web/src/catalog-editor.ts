@@ -23,7 +23,7 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       <label>Assign to<select name="target"></select></label>
       <div class="catalog-fields"></div>
       <output role="alert"></output>
-      <small>Session only · Export the catalog to reuse it. The analysis model stays unchanged.</small>
+      <small>Session only · Export to reuse. Analysis model unchanged.</small>
       <footer><button type="button" data-export>Export</button><button type="button" data-remove>Remove</button>
         <button type="button" data-cancel>Cancel</button><button type="submit">Apply</button></footer>
     </form>`;
@@ -85,14 +85,26 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       choice("Connection","connection",["weldNeck","slipOn","weld","union"],v?.connection);
       const mode = choice("Face length","mode",["declared","built-in"],v?.native ? "built-in" : "declared");
       const face = field("Face to face (mm)","face",mm(v?.faceM),true);
+      const geometry = choice("Handwheel","wheel",["schematic","dimensioned"],v?.handwheel ? "dimensioned" : "schematic");
+      const wheel = document.createElement("fieldset");
+      wheel.className = "wheel-fields";
+      wheel.innerHTML = "<legend>Round rim · rack review</legend><small>Height from pipe axis to wheel centre. Roll about the From → To axis.</small>";
+      fields.append(wheel);
+      field("Outside Ø (mm)","wheelOD",mm(v?.handwheel?.odM),true,wheel);
+      field("Centre height (mm)","wheelHeight",mm(v?.handwheel?.heightM),true,wheel);
+      field("Rim section Ø (mm)","wheelRim",mm(v?.handwheel?.rimM),true,wheel);
+      field("Roll (°)","wheelRoll",v?.handwheel?.rollDeg ?? 0,true,wheel);
       const sync = () => {
         actuator.disabled = family.value === "check";
         if (actuator.disabled) actuator.value = "none";
+        geometry.disabled = actuator.value !== "manual";
+        geometry.parentElement!.hidden = geometry.disabled;
+        wheel.hidden = wheel.disabled = geometry.disabled || geometry.value !== "dimensioned";
         face.disabled = mode.value === "built-in";
         face.placeholder = face.disabled ? "From table" : "";
         if (face.disabled) face.value = "";
       };
-      family.onchange = mode.onchange = sync;
+      family.onchange = mode.onchange = actuator.onchange = geometry.onchange = sync;
       sync();
     } else if (section === "lines") {
       const line = current?.lines.find(r => r.edge === id);
@@ -158,6 +170,8 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       switch (section) {
         case "lines": remaining.push({...edge,system:val("system"),line:val("line")}); break;
         case "valves": remaining.push({...edge,family,pressureClass:val("pressureClass"),actuator:val("actuator") || "none",
+          ...(val("wheel")==="dimensioned" ? {handwheel:{odM:num("wheelOD")/1000,heightM:num("wheelHeight")/1000,
+            rimM:num("wheelRim")/1000,rollDeg:num("wheelRoll")}} : {}),
           connection:val("connection"),faceM:val("mode") === "built-in" ? "native" : num("face")/1000}); break;
         case "accessories": remaining.push({node:id,family,tag:val("tag"),diameterM:num("diameter")/1000,
           heightM:num("height")/1000,rotationDeg:num("rotation")}); break;
