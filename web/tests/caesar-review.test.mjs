@@ -142,13 +142,22 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   });
   assert.equal(await panel.locator('button').first().textContent(), 'Run stress only');
   await panel.locator('button').first().click();
-  await p.waitForFunction(() => document.querySelector('#structural-review > button').textContent !== 'Cancel');
+  await p.waitForFunction(() => document.querySelector('#structural-review .review-controls button').textContent !== 'Cancel');
   assert.match(await panel.innerText(), /Peak stress ratio/);
   assert.match(await p.innerText('#solve-status'), /Stress only/);
   assert.match(await panel.innerText(), /0\/1 checks at or above Fy · 0 incomplete/);
   await panel.getByText(/Bilinear stops/).click();
   const stop = panel.locator('details button.issue-item').first();
   assert.match(await stop.innerText(), /RX .*Fy 1.000 kN·m/);
+  await panel.locator('select').selectOption('backbone');
+  assert.equal(await panel.locator('.issue-item').count(),0);
+  await panel.getByLabel('Frictionless').check();
+  await panel.getByRole('button',{name:'Run stress only'}).click();
+  await panel.getByRole('button',{name:'Check geometry'}).click();
+  assert.match(await panel.innerText(), /linearly projected chord lengths/);
+  await panel.getByRole('button',{name:'Review stops'}).click();
+  assert.match(await panel.innerText(), /K1 → K2 .*μ=0/);
+  assert.match(await stop.innerText(), /K2 .*SUS → OPE/);
   await stop.click();
   assert.equal(await p.isEnabled('#btn-export-md'),false);
   const draft = await save(p);
@@ -158,4 +167,19 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   await title(p,'Connected');
   assert.equal(await panel.isHidden(),true);
   assert.equal(await panel.locator('.issue-item').count(),0);
+});
+
+test('review scenarios keep free axes and isolated loads without changing the project', async () => {
+  const {hasMovement, stressScenario} = await import('../src/stress-scenario.ts');
+  const model = {nodes:[{id:1, imposedDisplacementM:[0,0,2.2]}],conditions:[{id:'hot'},{id:'cold'}],
+    stressData:{cases:{hot:{movements:{1:[0,null,2.2,null,-0.2,null]},loads:{1:[1,0,0,0,0,0]},frictionMultiplier:0.4}}}};
+  const before = structuredClone(model);
+  assert.ok(hasMovement(model));
+  const scenario = stressScenario(model,{frictionless:true,holdMovements:true});
+  assert.equal(hasMovement(scenario),false);
+  assert.deepEqual(scenario.stressData.cases.hot.movements[1],[0,null,0,null,0,null]);
+  assert.deepEqual(scenario.stressData.cases.hot.loads,model.stressData.cases.hot.loads);
+  assert.equal(scenario.stressData.cases.cold.frictionMultiplier,0);
+  assert.equal(scenario.stressData.cases.hot.frictionMultiplier,0);
+  assert.deepEqual(model,before);
 });

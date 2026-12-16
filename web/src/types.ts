@@ -240,7 +240,12 @@ export interface StressModelData {
   miterBends?: Record<string, { joints: number }>;
   /** Snubbers by node: held along `direction` in the occasional and dynamic solves only. */
   snubbers?: Record<string, { direction: Vec3; stiffnessKnM?: number }[]>;
-  cases?: Record<string, { loads?: Record<string, number[]> }>;
+  bilinearStops?: Record<string, { dof: number; yieldLoad: number | null; secondStiffness: number }[]>;
+  cases?: Record<string, {
+    loads?: Record<string, number[]>;
+    movements?: Record<string, (number | null)[]>;
+    frictionMultiplier?: number;
+  }>;
   /** Wall allowance c of the line (m); a section's own value takes precedence. */
   corrosionAllowanceM?: number;
   [key: string]: unknown;

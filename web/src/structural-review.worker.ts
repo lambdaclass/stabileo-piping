@@ -11,6 +11,7 @@ interface Screen {
   nodeId: number;
   conditionId: string;
   frictionlessRepeat: boolean;
+  backbone?: {sustained: number; operating: number; secondStiffness: number};
   dof: number;
   yieldLoad: number | null;
   atOrAboveYield: boolean | null;
@@ -59,10 +60,10 @@ function summarize(stress: Stress, firstCondition: string) {
 }
 export type StructuralSummary = ReturnType<typeof summarize>;
 
-self.onmessage = async ({data: network}) => {
+self.onmessage = async ({data: {network, bilinearBackbone}}) => {
   try {
     await initWasm();
-    const result = JSON.parse(execute_command_json(JSON.stringify({command: "solveStress", network})));
+    const result = JSON.parse(execute_command_json(JSON.stringify({command: "solveStress", network, bilinearBackbone})));
     if (result.status !== "ok") throw new Error(result.message || "Structural solve failed");
     self.postMessage({summary: summarize(result.data, network.conditions[0]?.id ?? "DEFAULT")});
   } catch (error) {

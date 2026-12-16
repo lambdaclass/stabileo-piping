@@ -2028,7 +2028,16 @@ dialog.modal-card:not([open]) { display: none; }
   padding: 6px 0;
   color: var(--text);
 }
-#structural-review > button { margin-right: 10px; }
+#structural-review > .review-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 0 5px;
+}
+#structural-review .review-controls label:not([hidden]) { display: inline-flex; gap: 4px; align-items: center; }
+#structural-review .review-controls span { display: flex; gap: 5px; }
+#structural-review .review-controls select { width: auto; font: inherit; }
 #structural-review > span { color: var(--warn); }
 #structural-review > div { display: grid; gap: 3px; margin-top: 6px; }
 #structural-review summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
