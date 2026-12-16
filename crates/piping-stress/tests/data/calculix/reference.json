@@ -593,5 +593,37 @@
    "kInPlane": 8.7373,
    "kOutOfPlane": 8.0434
   }
+ ],
+ "tees": [
+  {
+   "dn": 200,
+   "schedule": "40",
+   "branchDn": 100,
+   "branchSchedule": "40",
+   "meshChange": 0.00829,
+   "kOutOfPlane": 12.2527,
+   "kInPlane": 3.6274,
+   "kTorsion": 0.9505
+  },
+  {
+   "dn": 200,
+   "schedule": "40",
+   "branchDn": 200,
+   "branchSchedule": "40",
+   "meshChange": 0.00662,
+   "kOutOfPlane": 7.3475,
+   "kInPlane": 5.4313,
+   "kTorsion": 7.3856
+  },
+  {
+   "dn": 600,
+   "schedule": "STD",
+   "branchDn": 200,
+   "branchSchedule": "40",
+   "meshChange": 0.00662,
+   "kOutOfPlane": 46.6137,
+   "kInPlane": 9.1536,
+   "kTorsion": 0.8682
+  }
  ]
 }
