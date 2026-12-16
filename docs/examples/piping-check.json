@@ -1,0 +1,11 @@
+{
+  "spec":"Valve and instrument",
+  "source":"Synthetic clearance exercise",
+  "revision":"A",
+  "valves":[{"edge":11,"dn":150,"family":"control","actuator":"pneumatic","connection":"weldNeck","faceM":0.48,"pressureClass":"Demo"}],
+  "envelopes":[
+    {"anchor":"edge","id":11,"edgeKind":"valve","dn":150,"part":"actuator","shape":"cylinderZ","diameterM":0.38,"lengthM":0.18,"offsetM":[0,0,0.35],"rotationDeg":[0,0,0]},
+    {"anchor":"node","id":11,"part":"instrument","shape":"box","sizeM":[0.16,0.20,0.22],"offsetM":[-0.78,0.04,0.39],"rotationDeg":[0,0,15]},
+    {"anchor":"node","id":11,"part":"support","shape":"box","sizeM":[0.34,0.22,0.18],"offsetM":[0.64,0,-0.25],"rotationDeg":[0,0,0]}
+  ]
+}
