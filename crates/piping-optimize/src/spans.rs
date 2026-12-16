@@ -820,6 +820,8 @@ mod tests {
             n.stress_data.cases.entry("T1".into()).or_default().edges.insert(1, values);
             n.stress_data.miter_bends.insert(1, piping_ir::MiterBend { joints: 3 });
             n.stress_data.sections.insert(2, section);
+            // Left behind by a deleted run whose id the next piece takes.
+            n.stress_data.sections.insert(3, piping_ir::StressSection { wall_m: 0.002, ..section });
             let (out, added) = place_supports_for_spans(&n);
             assert!(added > 0);
             assert_eq!(out.stress_data.sections.len(), out.edges.len());
