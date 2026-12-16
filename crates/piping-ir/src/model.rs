@@ -552,6 +552,19 @@ pub struct PipingNetwork {
     pub stress_data: StressModelData,
 }
 
+/// Source data for an imported two-slope stop. The solver still holds the initial
+/// restraint. The second slope and threshold are for diagnostic screening only.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BilinearStop {
+    /// Global X, Y, Z, RX, RY, RZ (0..5) after conversion to Z up.
+    pub dof: usize,
+    /// kN for a translation or kN m for a rotation. Absent for unknown thresholds.
+    pub yield_load: Option<f64>,
+    /// kN/m or kN m/rad, respectively.
+    pub second_stiffness: f64,
+}
+
 /// Optional structural inputs for exact sections, load cases, and directional restraints.
 ///
 /// Omitted maps are empty, so networks written before these overrides use catalog sections
@@ -574,6 +587,9 @@ pub struct StressModelData {
     /// Exactly fixed components of a directional support, in global DOF order.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub fixed_dofs: BTreeMap<NodeId, [bool; 6]>,
+    /// Initial-slope approximations preserved across project save and reload.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub bilinear_stops: BTreeMap<NodeId, Vec<BilinearStop>>,
     /// Translations of a `Flexible` support that act one way, in global axis order: `1`
     /// holds the pipe against moving toward −axis and leaves it free toward +axis (a rest
     /// under the pipe is `1` on Z), `-1` the reverse, `0` acts both ways. A stress solve with

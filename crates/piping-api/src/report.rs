@@ -128,6 +128,9 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
         }
     }
     let stress = &eval.stress;
+    if !stress.bilinear_screens.is_empty() {
+        gap("bilinear restraints held at initial stiffness", Some(piping_stress::BILINEAR_LIMITATION.into()));
+    }
     let cert = &stress.certificate;
     if !stress.converged {
         gap("stress solve did not converge", None);

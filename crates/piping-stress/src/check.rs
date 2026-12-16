@@ -973,6 +973,37 @@ fn evaluate_compiled_results(
         compiled.add_spring_preloads(&mut m);
         m
     });
+    // Compare actual support resultants before applying the reporting modulus
+    // and cold-spring factors. Never treat a missing reaction as zero demand.
+    let mut bilinear_screens = Vec::new();
+    for (&node_id, stops) in &net.stress_data.bilinear_stops {
+        for stop in stops {
+            let component = |reaction: &([f64; 3], [f64; 3])| match stop.dof {
+                0..=2 => Some(reaction.0[stop.dof].abs()),
+                3..=5 => Some(reaction.1[stop.dof - 3].abs()),
+                _ => None,
+            };
+            let yield_load = stop.yield_load.filter(|y| y.is_finite() && *y > 0.0);
+            let sustained = inst_rxn_map.as_ref().unwrap_or(&sus_rxn_map).get(&node_id)
+                .and_then(component).filter(|x| x.is_finite());
+            let operating = ope_rxn_map.get(&node_id).and_then(component).filter(|x| x.is_finite());
+            let at_or_above_yield = sustained.zip(operating).zip(yield_load)
+                .map(|((sus, ope), fy)| sus.max(ope) >= fy);
+            bilinear_screens.push(crate::BilinearScreen {
+                node_id,
+                dof: stop.dof,
+                condition_id: cond.id.clone(),
+                frictionless_repeat: false,
+                yield_load,
+                sustained,
+                operating,
+                at_or_above_yield,
+            });
+        }
+    }
+    if !bilinear_screens.is_empty() {
+        warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
     let hot_cs_scale = 1.0 - (2.0 / 3.0) * cold_spring;
 
@@ -1118,7 +1149,8 @@ fn evaluate_compiled_results(
 
     Ok(StressResult {
         converged,
-        passed,
+        passed: passed && bilinear_screens.is_empty(),
+        bilinear_screens,
         max_sl_ratio,
         max_se_ratio,
         max_ratio,
@@ -2045,6 +2077,7 @@ pub(crate) fn envelope_conditions(
         .try_fold(0.0_f64, |acc, ub| ub.map(|u| acc.max(u)));
     out.warnings = warnings;
     out.governing_condition_id = Some(runs[governing].1.cond.id.clone());
+    out.bilinear_screens = runs.iter().flat_map(|(r, _)| r.bilinear_screens.iter().cloned()).collect();
     out.condition_reactions = runs
         .iter()
         .map(|(r, sol)| ConditionReactions {
@@ -2284,9 +2317,15 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             .all(EdgeStressResult::wall_and_temperature_ok)
         && pump_checks.iter().all(|p| p.passed == Some(true));
 
+    let mut bilinear_screens = a.bilinear_screens;
+    bilinear_screens.extend(b.bilinear_screens.into_iter().map(|mut row| {
+        row.frictionless_repeat = true;
+        row
+    }));
     StressResult {
         converged,
-        passed,
+        passed: passed && bilinear_screens.is_empty(),
+        bilinear_screens,
         max_sl_ratio,
         max_se_ratio,
         max_ratio,

@@ -1606,6 +1606,10 @@ mod tests {
             }]
         );
         let at = |id| net.nodes.iter().find(|n| n.id == id).unwrap().position;
+        let stop = &net.stress_data.bilinear_stops[&40][0];
+        assert_eq!(stop.dof, 3);
+        assert!((stop.yield_load.unwrap() - 1.0).abs() < 1e-5);
+        assert!((stop.second_stiffness - 0.057296).abs() < 1e-5);
         assert_eq!(at(30), at(40));
         assert!(piping_ir::validate_network(net).is_ok());
         let guide = &net.nodes.iter().find(|n| n.id == 50).unwrap().support;

@@ -558,6 +558,26 @@ pub struct StressCertificate {
     pub max_ratio_upper_bound: Option<f64>,
 }
 
+/// Magnitudes of the unscaled initial-slope support reaction at a bilinear stop.
+/// A nodal resultant may include other restraints. Even below Fy this is only a screen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BilinearScreen {
+    pub node_id: NodeId,
+    pub dof: usize,
+    pub condition_id: String,
+    pub frictionless_repeat: bool,
+    pub yield_load: Option<f64>,
+    /// None if the threshold or either reaction is unavailable. A false value
+    /// only covers the two sampled load states, not the path between them.
+    pub at_or_above_yield: Option<bool>,
+    pub sustained: Option<f64>,
+    pub operating: Option<f64>,
+}
+
+pub const BILINEAR_LIMITATION: &str =
+    "Bilinear restraints use initial stiffness only. Review nodal reactions against Fy and verify post-yield movement before sign-off.";
+
 /// A warning or error that the structural solver attached to one of the solves behind a
 /// result: conditioning, excessive displacement, equilibrium residual, or a limitation the
 /// engine knows it has. Informational notes (solver path, timings) are left out.
@@ -663,6 +683,9 @@ pub(crate) fn absorb_solver_diagnostics(into: &mut Vec<SolverDiagnostic>, from: 
 #[serde(rename_all = "camelCase")]
 pub struct StressResult {
     pub converged: bool,
+    /// Diagnostic reactions, retained separately for every condition and friction variant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bilinear_screens: Vec<BilinearScreen>,
     /// Junctions where the automatic SIF check was skipped or used factors outside its limits.
     /// A passing numerical check does not clear these nodes for engineering sign-off.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -2005,6 +2028,54 @@ mod tests {
         assert_eq!(d("HighDiagonalRatio", "warning", "High diagonal ratio 1.20e9").known_issue_id(), None);
         assert!(d("ExcessiveDisplacement", "warning", "Displacement 3 m").needs_review());
         assert!(d("Anything", "error", "Solve failed").needs_review());
+    }
+
+    #[test]
+    fn initial_slope_is_unverified_even_below_yield_and_keeps_each_condition() {
+        let mut n = straight_anchored(100);
+        let opts = StressOptions::default();
+        let original = solve_stress(&n, &opts).unwrap();
+        assert!(original.passed);
+        let mut second = n.conditions[0].clone();
+        second.id = "OPE2".into();
+        n.conditions.push(second);
+        n.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof: 4,
+            yield_load: Some(1e6),
+            second_stiffness: 0.1,
+        }]);
+        let result = solve_stress(&n, &opts).unwrap();
+        assert!(result.converged && !result.passed);
+        assert!(!diagnostics::audit_stress_result(&n, &result, &opts).signable);
+        assert_eq!(result.bilinear_screens.len(), 2);
+        for (row, cond) in result.bilinear_screens.iter().zip(&n.conditions) {
+            assert_eq!(row.condition_id, cond.id);
+            assert_eq!(row.at_or_above_yield, Some(false));
+            assert!(row.sustained.unwrap() > 0.0 && row.operating.unwrap() < row.yield_load.unwrap());
+            assert!((row.sustained.unwrap() - original.reactions[0].sus_moment_knm[1].abs()).abs() < 1e-8);
+        }
+        assert!(result.warnings.iter().any(|w| w == BILINEAR_LIMITATION));
+    }
+
+    #[test]
+    fn swivel_screen_uses_raw_torque_and_does_not_invent_missing_thresholds() {
+        let mut n = straight_anchored(100);
+        // A 2 kN m end torque is reacted in full by the single fixed root.
+        n.stress_data.cases.entry("OPE1".into()).or_default().loads
+            .insert(2, [0.0, 0.0, 0.0, -2.0, 0.0, 0.0]);
+        let stop = piping_ir::BilinearStop { dof: 3, yield_load: Some(1.5), second_stiffness: 0.1 };
+        n.stress_data.bilinear_stops.insert(1, vec![stop]);
+        let opts = StressOptions { cold_spring_fraction: 0.6, ..Default::default() };
+        let result = solve_stress(&n, &opts).unwrap();
+        let row = &result.bilinear_screens[0];
+        assert!(row.sustained.unwrap() < 1e-8);
+        assert!((row.operating.unwrap() - 2.0).abs() < 1e-8);
+        assert!(result.reactions[0].ope_moment_knm[0].abs() < 1.5);
+        assert_eq!(row.at_or_above_yield, Some(true));
+        n.stress_data.bilinear_stops.get_mut(&1).unwrap()[0].yield_load = None;
+        let unknown = solve_stress(&n, &opts).unwrap();
+        assert_eq!(unknown.bilinear_screens[0].at_or_above_yield, None);
+        assert!(!unknown.passed);
     }
 
     fn straight_anchored(dn: u32) -> PipingNetwork {
