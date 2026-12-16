@@ -296,7 +296,9 @@
             <select id="project-line" aria-label="Filter by tag family" title="Tag prefixes before a separator. Includes unassigned runs."></select>
             <button id="line-isolate" title="Isolate matching runs (I)">Isolate</button>
           </div>
+          <div id="pickup-slot"></div>
           <div id="project-tree"></div>
+          <div id="review-slot"></div>
           <details id="structure-panel">
             <summary>Structure <span id="structure-count"></span></summary>
             <div class="structure-tools">
@@ -324,11 +326,13 @@
           <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg><span id="project-fit-label">Fit model</span></button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
         </aside>
         <aside id="properties" class="work-panel" aria-label="Properties">
+          <button id="line-summary" type="button" title="Show line data and checks">Line data</button>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div id="inspector-sections" role="group" aria-label="Property sections">
             <button data-inspect="all" aria-pressed="true">All</button>
             <button data-inspect="geometry" aria-pressed="false">Geometry</button>
             <button data-inspect="edit" aria-pressed="false">Edit</button>
+            <button data-inspect="loads" aria-pressed="false">Loads</button>
             <button data-inspect="results" aria-pressed="false">Results</button>
           </div>
           <div class="property-scroll">
@@ -336,6 +340,7 @@
             <section id="support-legend" aria-label="Support review" hidden></section>
             <section id="review-context" aria-live="polite" hidden></section>
             <div id="selection-readout"></div>
+            <section id="load-inspector" hidden></section>
             <div id="project-overview"></div>
             <div class="selection-pane">
               <section class="card">

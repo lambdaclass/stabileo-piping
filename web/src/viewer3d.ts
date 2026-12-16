@@ -183,7 +183,7 @@ const SUPPORT_COLOR = new Map(SUPPORT_SYMBOLS.map((s) => [s.kind, new THREE.Colo
 const CAD_FINISH = new Map<number, number>([
   [HEX.pipe, 0x56c6ef], [0x46607c, 0x64d9ff], [HEX.insulation, 0x7edaff],
   [HEX.valveBody, 0xffaa30], [HEX.handwheel, 0xff703f], [HEX.flange, 0x96aabc],
-  [HEX.pumpCasing, 0x27d4b1], [HEX.motor, 0x6796c6], [HEX.baseplate, 0x859cb0],
+  [HEX.pumpCasing, 0x27d4b1], [HEX.motor, 0x426d9d], [HEX.baseplate, 0x455f73],
   [HEX.supportPlate, 0x95a8bb], [HEX.post, 0x8fa8bb], [HEX.weld, 0x225275],
   [0xb42318, 0xff5948], [0x2f9e44, 0x42df8a], [0x1c7ed6, 0x6c9cff], [0x7048e8, 0xbe96ff],
 ]);
@@ -553,6 +553,7 @@ export class PipingViewer3D {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private pickPrims: PickPrim[] = [];
+  private readonly pumpDetails = new Map<number,THREE.Box3>();
   private readonly valveDetails = new Map<number, THREE.Vector3[]>();
   private readonly supportDetails = new Map<number, THREE.Box3>();
   private targetBounds = new Map<string, THREE.Box3>();
@@ -756,7 +757,7 @@ export class PipingViewer3D {
 
     this.shadowGround = new THREE.Mesh(
       new THREE.PlaneGeometry(1, 1),
-      new THREE.ShadowMaterial({ color: 0x1e2a38, opacity: 0.11, depthWrite: false }),
+      new THREE.ShadowMaterial({ color: 0x071423, opacity: 0.24, depthWrite: false }),
     );
     this.shadowGround.receiveShadow = true;
     this.shadowGround.renderOrder = -1;
@@ -1444,6 +1445,13 @@ export class PipingViewer3D {
     this.focusTarget({ kind: "node", id });
   }
 
+  public focusPumpBody(id:number):void {
+    const bounds=this.pumpDetails.get(id);
+    if(!bounds || this.display.style==="centerline") return this.focusEdge(id);
+    this.framingPreset=null;
+    this.framePoints(this.boxCorners(bounds),this.currentViewDirection(),true);
+  }
+
   public focusEdge(id: number): void {
     this.focusTarget({ kind: "edge", id });
   }
@@ -1852,7 +1860,8 @@ export class PipingViewer3D {
     }
     if (bounds.isEmpty()) return;
     const size = bounds.getSize(new THREE.Vector3()).length();
-    bounds.expandByScalar(Math.max(size * 0.12, 0.1));
+    const equipment=target.kind==="edge" && this.pumpDetails.has(target.id);
+    bounds.expandByScalar(equipment ? size*.025 : Math.max(size*.12,.1));
     this.framingPreset = null;
     this.framePoints(this.boxCorners(bounds), this.currentViewDirection(), true);
   }
@@ -2097,6 +2106,7 @@ export class PipingViewer3D {
     this.pickPrims = [];
     this.targetBounds.clear();
     this.valveDetails.clear();
+    this.pumpDetails.clear();
     this.supportDetails.clear();
     this.obstacleVisuals.clear();
     this.highlightedObstacle = null;
@@ -2464,9 +2474,11 @@ export class PipingViewer3D {
         const sOd = edge.kind.suctionDn ? getPipeOdM(edge.kind.suctionDn) : g.od;
         const dOd = edge.kind.dischargeDn ? getPipeOdM(edge.kind.dischargeDn) : g.od;
         const built = buildPump(sink, frame, edge.id, g.len, g.od, sOd, dOd, seg, resolved);
+        this.pumpDetails.set(edge.id,built.bodyBounds);
         if (resolved) for (const [i, port] of resolved.ports.entries()) {
           const od = i ? dOd : sOd;
-          this.pickPrims.push({kind:"seg",a:port.point,b:resolved.center,r:od*0.56,target});
+          const points=built.necks[i];
+          for(let j=1;j<points.length;j++) this.pickPrims.push({kind:"seg",a:points[j-1],b:points[j],r:od*.56,target});
           const fd = flangeDims(od);
           this.pickPrims.push({kind:"obb",inv:makeFrame(port.point,port.axis).invert(),
             box:new THREE.Box3(new THREE.Vector3(-fd.studHalfLength,-fd.od/2,-fd.od/2),
@@ -2475,8 +2487,8 @@ export class PipingViewer3D {
         if (!resolved || this.display.style === "centerline") this.pickPrims.push({ kind: "seg", a: g.a, b: g.b, r: r * 1.3, target });
         this.pickPrims.push({
           kind: "obb",
-          inv: frame.clone().invert(),
-          box: new THREE.Box3(new THREE.Vector3(-built.span / 2, -built.height * 1.2, -built.height * 1.4), new THREE.Vector3(built.span / 2, built.height * 6, built.height)),
+          inv: built.frame.clone().invert(),
+          box: built.localBounds,
           target,
         });
         const gr = Math.max(r * 2.4, this.boundsDiag * 0.006);
@@ -2585,6 +2597,18 @@ export class PipingViewer3D {
         const center = at.clone().addScaledVector(WORLD_Z, r * (hanger ? 2.5 : -0.8));
         const span = r * (hanger ? 8 : 5);
         this.supportDetails.set(node.id, new THREE.Box3().setFromCenterAndSize(center, new THREE.Vector3(span, span, span)));
+        // A boundary condition at a pump face does not imply a second foundation.
+        // Show a narrow restraint band on the flange and retain the support tag.
+        const pump=inc.find(e=>e.kind.kind==="pump");
+        if(pump && !item && (node.support.kind==="anchor" || node.support.kind==="rest")) {
+          const check=this.resultsAvailable && this.bundle.evaluation.stress.pumpChecks?.find(c=>c.edgeId===pump.id);
+          const axis=check && check.nozzles?.[pump.from===node.id?0:1]?.axisGlobal;
+          const mount=makeFrame(at,axis?vec3ToThree(axis):tangent);
+          const rim=flangeDims(2*r).od/2;
+          sink.add("support",new THREE.TorusGeometry(rim,r*.07,8,32).rotateY(Math.PI/2),mount,
+            fixed(SUPPORT_COLOR.get(node.support.kind)!),key);
+          continue;
+        }
         if(!item?.family.endsWith("Hanger")) buildSupport(sink, node.support.kind, at, tangent, r, this.boundsMinZ, maxPost(r), SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44, key, this.display.posts);
         const frame = makeFrame(at, new THREE.Vector3(tangent.x, tangent.y, 0).lengthSq() > 1e-5 ? new THREE.Vector3(tangent.x, tangent.y, 0) : new THREE.Vector3(1, 0, 0));
         // An anchor has a foot, not a post to grade. A ground-height hit box would
@@ -2736,8 +2760,8 @@ export class PipingViewer3D {
     const outlined = style === "edges" && !ghost;
     const xray = style === "xray" && !ghost;
     this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
-    this.matMetal.metalness = this.display.drafting ? 0.28 : 0.5;
-    this.matPaint.roughness = this.display.drafting ? 0.42 : 0.52;
+    this.matMetal.metalness = this.display.drafting ? 0.38 : 0.5;
+    this.matPaint.roughness = this.display.drafting ? 0.33 : 0.49;
     this.keyLight.castShadow = this.shadowGround.visible = !ghost && shadows && (style === "solid" || outlined);
     const opacity = (mat: THREE.Material, value: number, writeDepth = true) => {
       if (mat.transparent !== (value < 1)) mat.needsUpdate = true;
@@ -3047,7 +3071,7 @@ export class PipingViewer3D {
       const mid = g.arc ? g.arc.getPoint(0.5) : g.a.clone().lerp(g.b, 0.5);
       const r = g.od / 2;
       if (edge.kind.kind === "pump") {
-        this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, target, mid, "equipment", 4, true);
+        this.addLabel(edge.name?.trim() || `Pump #${edge.id}`, target, this.pumpDetails.get(edge.id)?.getCenter(new THREE.Vector3()) ?? mid, "equipment", 4, true);
       } else if (edge.kind.kind === "valve" && edge.name?.trim() && this.valveStyles.get(edge.id) !== "rigid") {
         this.addLabel(edge.name.trim(), target, mid, "equipment", 4, true);
       }
@@ -3580,6 +3604,8 @@ export class PipingViewer3D {
         ? `Reducer DN${Math.max(sizes[0]!, sizes[1]!)} × DN${Math.min(sizes[0]!, sizes[1]!)}` : "";
       const subtitle = `${reducer ? `${fitting === "Point" ? "" : `${fitting} + `}${reducer}` : fitting} · ${support}`;
       rows.push(["X, Y, Z", `${len(node.position[0])}, ${len(node.position[1])}, ${len(node.position[2])}`.replace(/ m,/g, ",")]);
+      if (inc.some(e=>e.kind.kind==="pump") && ["anchor","rest"].includes(node.support.kind))
+        rows.push(["Restraint","Pump boundary · analytical"]);
       if (node.hydraulic.kind !== "junction") rows.push(["Hydraulic", node.hydraulic.kind]);
       const item=this.catalog?.accessories.find(a=>a.node===node.id);
       if(item) rows.push(["Accessory",item.tag+" · "+item.family],["Source",this.catalog!.source+" · "+this.catalog!.revision],

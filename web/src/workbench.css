@@ -472,3 +472,28 @@
 .view-panel output {display:block; line-height:1.45; overflow-wrap:anywhere;}
 #view-message:not(:empty) {position:sticky; bottom:-8px; margin:5px -8px -8px; background:#e6f5f4; padding:5px 8px; border-top:var(--rule);}
 #catalog-status {font-size:11px;}
+
+/* A blank property inspector should not take the width of an equipment review. */
+#line-summary, #properties.compact-overview > :not(#line-summary) {display:none;}
+#properties.compact-overview {width:31px; background:#e8eff3;}
+#properties.compact-overview #line-summary {display:flex; gap:8px; align-items:center; writing-mode:vertical-rl; border:0; background:transparent; cursor:pointer; color:#27546a; font:600 12px var(--font-sans); padding:12px 7px; height:100%;}
+#line-summary::before {content:"‹"; font:18px var(--font-sans);writing-mode:horizontal-tb}
+#properties.compact-overview #line-summary:hover {background:#cee4ed;}
+#pickup-slot:empty,#review-slot:empty {display:none;}
+#pickup-slot {padding:0 7px 5px;}
+#pickup-slot #quick-select {width:100%;max-width:100%;font:11px var(--font-sans);height:25px;}
+#review-slot {overflow:auto;flex:0 1 auto;max-height:27%;border-top:var(--rule);scrollbar-width:thin;}
+#review-slot #project-overview > :not(.finding,.all-findings,h3:has(+.finding)) {display:none;}
+#review-slot #project-overview h3 {position:sticky; top:0; color:#8b3c27; background:#f7ebe5;letter-spacing:.06em;}
+#review-slot #project-overview .finding {padding:4px 8px;}
+#review-slot #project-overview .finding b {width:45px;}
+#project:has(#structure-panel[open]) #review-slot {display:none;}
+#properties[data-section=loads] :is(#project-overview,#editor-body,.tt-row,#review-context){display:none;}
+#load-inspector {font:12px var(--font-sans);color:#2e485c;}
+#load-inspector :is(h3,h4,div,p) {margin:0; padding:7px 9px;}
+#load-inspector h3,#load-inspector h4 {font:600 12px var(--font-sans);background:#dfedf1;}
+#load-inspector h4 {background:#e8eff3;border-block:var(--rule);}
+#load-inspector p {color:#647789;}
+#load-inspector table {width:100%;font:11px var(--font-mono);border-collapse:collapse;}
+#load-inspector :is(td,th) {padding:4px;text-align:right;border:1px solid #d2dfe6;}
+#load-inspector th {background:#f0f5f7;}

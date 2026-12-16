@@ -25,6 +25,6 @@ export function pumpFrame(check: PumpCheck | undefined, start: Vector3, end: Vec
   const axial = ports.find(p => Math.abs(p.axis.dot(x)) > 0.95);
   const drive = x.clone().multiplyScalar(axial && axial.axis.dot(x)>0 ? -1 : 1);
   const body = new Matrix4().makeBasis(drive.clone().cross(z),drive,z).setPosition(center);
-  return { center, body, axes:[x,y,z], ports };
+  return { center, centerInferred:check.centerInferred, body, axes:[x,y,z], ports };
 }
 export type PumpFrame = NonNullable<ReturnType<typeof pumpFrame>>;
