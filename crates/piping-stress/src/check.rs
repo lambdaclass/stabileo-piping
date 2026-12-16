@@ -2541,7 +2541,7 @@ fn solve_nonlinear_cases(
     let ope_in = ContactInput3D {
         solver: ope_input.clone(),
         gap_elements: gap_elements.to_vec(),
-        max_iter: Some(60),
+        max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
         tolerance: Some(1e-7),
         max_flips: Some(6),
         initial_state: Some(initial_vertical_closed.clone()),
@@ -2576,7 +2576,7 @@ fn solve_nonlinear_cases(
     let sus_in = ContactInput3D {
         solver: sus_input.clone(),
         gap_elements: gap_elements.to_vec(),
-        max_iter: Some(60),
+        max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
         tolerance: Some(1e-7),
         max_flips: Some(6),
         initial_state: Some(if can_hold_from_ope {
@@ -2601,7 +2601,7 @@ fn solve_nonlinear_cases(
         let inst_in = ContactInput3D {
             solver: sus_input.clone(),
             gap_elements: gap_elements.to_vec(),
-            max_iter: Some(60),
+            max_iter: Some(crate::support_contact::contact_max_iter(gap_elements.len())),
             tolerance: Some(1e-7),
             max_flips: Some(6),
             initial_state: Some(initial_vertical_closed),
