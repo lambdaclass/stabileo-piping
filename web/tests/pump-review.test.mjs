@@ -1,0 +1,42 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { open } from './workbench.mjs';
+
+test('API 610 dock compares both nozzles and centre, switches units and focuses the selected pump', async t => {
+  const page = await open(t);
+  await page.click('[data-workspace="results"]');
+  await page.click('[data-result-grid="pumps"]');
+  const panel = page.locator('#pump-result-grid');
+  const select = panel.getByRole('combobox', { name: 'Review pump' });
+  await select.waitFor();
+  assert.equal(await select.inputValue(), '4');
+  assert.deepEqual(await select.locator('option').allTextContents(), ['PUMP_A', 'PUMP_B']);
+  const text = await panel.innerText();
+  assert.match(text, /Condition OPE1/);
+  assert.match(text, /FAIL/);
+  assert.match(text, /Annex F · Suction Fx \/ 2× Table 5 · 75\.652/);
+  assert.match(text, /F \(kN\) · M \(kN·m\)/);
+  const groups = panel.locator('table tbody');
+  const values = (group, row) => groups.nth(group).locator('tr').nth(row).locator('td').allTextContents();
+  assert.match(await groups.nth(0).innerText(), /Suction/);
+  assert.match(await groups.nth(1).innerText(), /Discharge/);
+  assert.match(await groups.nth(2).innerText(), /Centre/);
+  // API 610 returns N and N·m, unlike the support reactions. Check both signed loads and limits.
+  assert.deepEqual((await values(0, 0)).slice(0, 2), ['-470.552', '-3.139']);
+  assert.equal((await values(0, 1))[0], '3.110');
+  assert.equal((await values(0, 2))[0], '151.303');
+  assert.equal((await values(1, 0))[5], '-7.400');
+  assert.equal((await values(2, 0))[0], '-475.255');
+  assert.deepEqual(await values(2, 1), ['—', '—', '—', '13.440', '—', '4.720', '—', '9.390']);
+  assert.equal((await values(2, 2))[3], '35.362');
+  await select.selectOption({ label: 'PUMP_B' });
+  assert.equal((await values(0, 0))[1], '3.139');
+  await page.click('#btn-units');
+  assert.equal(await select.inputValue(), '6');
+  assert.match(await panel.innerText(), /F \(lb\) · M \(ft·lb\)/);
+  assert.equal((await values(0, 0))[0], '-105784.4');
+  assert.equal((await values(0, 1))[4], '1696.4');
+  assert.equal((await values(0, 2))[0], '151.303');
+  await panel.getByRole('button', { name: 'Focus in model' }).click();
+  assert.match(await page.textContent('#status-selection'), /\bE6\b/);
+});

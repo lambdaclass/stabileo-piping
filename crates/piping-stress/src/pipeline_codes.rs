@@ -409,8 +409,19 @@ pub(crate) fn evaluate_pipeline_code(
     elems_by_edge: &HashMap<EdgeId, Vec<&CompiledElementMeta>>,
     sus_ef: &HashMap<usize, &ElementForces3D>,
     ope_ef: &HashMap<usize, &ElementForces3D>,
+    installed_ef: Option<&HashMap<usize, &ElementForces3D>>,
 ) -> Result<PipelineCodeResult, String> {
     let mut warnings = Vec::new();
+    // B31.4-2012 §401.3: "the most critical combination of sustained, occasional,
+    // construction, and transient loads that can be expected to occur shall be considered".
+    // When a support changes state, the sustained loads act with the operating support state
+    // (held) and with the installed one: both are taken. B31.8-2014 §833 has no such clause
+    // for onshore piping (the offshore Chapter VIII asks for "the most critical expected
+    // combination"), so B31.8 keeps the held state.
+    let sus_states: Vec<&HashMap<usize, &ElementForces3D>> = match (pipeline.code, installed_ef) {
+        (PipelineCode::B31_4, Some(inst)) => vec![sus_ef, inst],
+        _ => vec![sus_ef],
+    };
     let (code, edition, basic_factor) = match pipeline.code {
         PipelineCode::B31_4 => ("ASME B31.4", "2012", 0.72),
         PipelineCode::B31_8 { location_class } => {
@@ -493,40 +504,43 @@ pub(crate) fn evaluate_pipeline_code(
             .unwrap_or(&[])
         {
             let id = em.solver_element_id;
-            let (Some(fs), Some(fo)) = (sus_ef.get(&id), ope_ef.get(&id)) else {
+            let Some(fo) = ope_ef.get(&id) else {
                 continue;
             };
-            let (sus, ope) = (end_forces(fs), end_forces(fo));
-            for end in 0..2 {
-                let factors = BendingFactors::at_end(em, end);
-                let axial = sus[end].n / (1000.0 * section.area);
-                let sb_sus =
-                    factors.longitudinal_bending(sus[end], pipeline.code, pipeline.restraint)
-                        / (1000.0 * section.z);
-                let sb_ope =
-                    factors.longitudinal_bending(ope[end], pipeline.code, pipeline.restraint)
-                        / (1000.0 * section.z);
-                let tau = ope[end].t / (2000.0 * section.z);
-                sus_long = Some(sus_long.map_or(axial + sb_sus, |v| v.max(axial + sb_sus)));
-                ope_bending = ope_bending.max(sb_ope);
-                ope_torsion = ope_torsion.max(tau.abs());
-                expansion = expansion.max(expansion_stress(
-                    ope[end].plus(sus[end], -1.0),
-                    factors,
-                    section.z,
-                    modulus_ratio,
-                ));
-                if restrained {
-                    for sl in [sp - thermal + axial + sb_ope, sp - thermal + axial - sb_ope] {
-                        long = long.max(sl.abs());
-                        let seq = match pipeline.code {
-                            PipelineCode::B31_4 => (hoop - sl).hypot(2.0 * tau),
-                            PipelineCode::B31_8 { .. } if !factors.fitting => {
-                                b31_8_combined(hoop, sl)
-                            }
-                            PipelineCode::B31_8 { .. } => continue,
-                        };
-                        combined = Some(combined.map_or(seq, |v| v.max(seq)));
+            let ope = end_forces(fo);
+            for fs in sus_states.iter().filter_map(|m| m.get(&id)) {
+                let sus = end_forces(fs);
+                for end in 0..2 {
+                    let factors = BendingFactors::at_end(em, end);
+                    let axial = sus[end].n / (1000.0 * section.area);
+                    let sb_sus =
+                        factors.longitudinal_bending(sus[end], pipeline.code, pipeline.restraint)
+                            / (1000.0 * section.z);
+                    let sb_ope =
+                        factors.longitudinal_bending(ope[end], pipeline.code, pipeline.restraint)
+                            / (1000.0 * section.z);
+                    let tau = ope[end].t / (2000.0 * section.z);
+                    sus_long = Some(sus_long.map_or(axial + sb_sus, |v| v.max(axial + sb_sus)));
+                    ope_bending = ope_bending.max(sb_ope);
+                    ope_torsion = ope_torsion.max(tau.abs());
+                    expansion = expansion.max(expansion_stress(
+                        ope[end].plus(sus[end], -1.0),
+                        factors,
+                        section.z,
+                        modulus_ratio,
+                    ));
+                    if restrained {
+                        for sl in [sp - thermal + axial + sb_ope, sp - thermal + axial - sb_ope] {
+                            long = long.max(sl.abs());
+                            let seq = match pipeline.code {
+                                PipelineCode::B31_4 => (hoop - sl).hypot(2.0 * tau),
+                                PipelineCode::B31_8 { .. } if !factors.fitting => {
+                                    b31_8_combined(hoop, sl)
+                                }
+                                PipelineCode::B31_8 { .. } => continue,
+                            };
+                            combined = Some(combined.map_or(seq, |v| v.max(seq)));
+                        }
                     }
                 }
             }

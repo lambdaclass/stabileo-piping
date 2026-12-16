@@ -289,6 +289,27 @@ pub fn evaluate_coupled(
         };
         issues.warn(source, w.clone()).node_id = leading_node_id(w);
     }
+    // The structural solver's own diagnostics: those that put its numbers in doubt need a
+    // review; the rest are notes, one line per kind.
+    let mut notes: Vec<(String, usize, String)> = Vec::new();
+    for d in &stress.solver_diagnostics {
+        if d.needs_review() || d.is_caution() {
+            issues.warn("solver", d.summary());
+            continue;
+        }
+        let kind = d.known_issue_id().unwrap_or(&d.code).to_string();
+        match notes.iter_mut().find(|n| n.0 == kind) {
+            Some(n) => n.1 += 1,
+            None => notes.push((kind, 1, d.message.clone())),
+        }
+    }
+    for (_, count, first) in notes {
+        let message = match count {
+            1 => first,
+            n => format!("{first} (and {} more like it)", n - 1),
+        };
+        issues.push(IssueSeverity::Info, "solver", message);
+    }
 
     let max_velocity_m_s = hydraulics
         .edges

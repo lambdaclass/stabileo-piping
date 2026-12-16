@@ -275,8 +275,10 @@ pub fn solve_occasional(
     let occ_loads = occasional_loads(&compiled, net, occ, &mut warnings)?;
     let sus_results = solve_3d(&compiled.sus_input)?;
     let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    let contact = ContactOccasional::prepare(net, cond, opts, &compiled, &mut warnings)?;
     evaluate_occasional_with_sus(
         &compiled,
+        contact.as_ref(),
         &sus_results,
         &contact_sus,
         net,
@@ -367,7 +369,7 @@ fn occasional_loads(
         if gx != 0.0 || gy != 0.0 || gz != 0.0 {
             for em in &compiled.elements {
                 let weight_kn_m = edge_weights_kn_m.get(&em.edge_id).copied().unwrap_or(0.0);
-                if weight_kn_m.abs() == 0.0 {
+                if weight_kn_m.abs() == 0.0 || compiled.is_rigid_length(em.solver_element_id) {
                     continue;
                 }
                 if let Some(dload) = global_element_distributed_load(
@@ -632,6 +634,12 @@ pub fn solve_asce7_seismic(
     if !direction_xy.iter().all(|v| v.is_finite()) {
         return Err("ASCE 7 direction_xy contains non-finite values".into());
     }
+    // `direction_xy` gives the direction of F_p only: its length must not scale the force.
+    let norm = direction_xy[0].hypot(direction_xy[1]);
+    if norm <= 0.0 {
+        return Err("ASCE 7 direction_xy must not be the zero vector".into());
+    }
+    let direction_xy = direction_xy.map(|component| component / norm);
 
     let linear_opts = StressOptions {
         use_nonlinear_contact: false,
@@ -647,7 +655,7 @@ pub fn solve_asce7_seismic(
 
     for em in &compiled.elements {
         let weight_kn_m = edge_weights_kn_m.get(&em.edge_id).copied().unwrap_or(0.0);
-        if weight_kn_m.abs() == 0.0 {
+        if weight_kn_m.abs() == 0.0 || compiled.is_rigid_length(em.solver_element_id) {
             continue;
         }
         let Some(z_mid) = element_midpoint_z(&compiled, em.solver_element_id) else {
@@ -679,8 +687,10 @@ pub fn solve_asce7_seismic(
 
     let sus_results = solve_3d(&compiled.sus_input)?;
     let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    let contact = ContactOccasional::prepare(net, cond, opts, &compiled, &mut warnings)?;
     evaluate_occasional_with_sus(
         &compiled,
+        contact.as_ref(),
         &sus_results,
         &contact_sus,
         net,
@@ -901,7 +911,7 @@ pub fn solve_asce7_wind(
     if wind.speed_m_s > 0.0 {
         for em in &compiled.elements {
             let d_outer = exposed_diameters_m.get(&em.edge_id).copied().unwrap_or(0.0);
-            if d_outer <= 0.0 {
+            if d_outer <= 0.0 || compiled.is_rigid_length(em.solver_element_id) {
                 continue;
             }
             let Some(elem) = compiled
@@ -950,8 +960,10 @@ pub fn solve_asce7_wind(
     );
     let sus_results = solve_3d(&compiled.sus_input)?;
     let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    let contact = ContactOccasional::prepare(net, cond, opts, &compiled, &mut warnings)?;
     evaluate_occasional_with_sus(
         &compiled,
+        contact.as_ref(),
         &sus_results,
         &contact_sus,
         net,
@@ -1317,6 +1329,7 @@ pub fn solve_slug_occasional(
     let sus_results = solve_3d(&compiled.sus_input)?;
     let mut contact_warnings = Vec::new();
     let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut contact_warnings)?;
+    let contact = ContactOccasional::prepare(net, cond, opts, &compiled, &mut contact_warnings)?;
 
     let mut bend_cases = Vec::with_capacity(bend_forces.len());
     let mut governing_bend_node: Option<NodeId> = None;
@@ -1335,6 +1348,7 @@ pub fn solve_slug_occasional(
         let case_name = format!("Liquid Slug @ Node {} (DLF={:.2})", bf.node_id, bf.dlf);
         let res = evaluate_occasional_with_sus(
             &compiled,
+            contact.as_ref(),
             &sus_results,
             &contact_sus,
             net,
@@ -1692,9 +1706,229 @@ pub(crate) fn contact_sustained_cases(
         .collect())
 }
 
+/// The occasional load with its sign reversed, or `None` for a load kind the occasional
+/// cases do not build.
+fn reversed_load(load: &SolverLoad3D) -> Option<SolverLoad3D> {
+    match load {
+        SolverLoad3D::Nodal(l) => Some(SolverLoad3D::Nodal(SolverNodalLoad3D {
+            fx: -l.fx,
+            fy: -l.fy,
+            fz: -l.fz,
+            mx: -l.mx,
+            my: -l.my,
+            mz: -l.mz,
+            bw: l.bw.map(|b| -b),
+            ..l.clone()
+        })),
+        SolverLoad3D::Distributed(l) => Some(SolverLoad3D::Distributed(SolverDistributedLoad3D {
+            q_xi: -l.q_xi,
+            q_xj: -l.q_xj,
+            q_yi: -l.q_yi,
+            q_yj: -l.q_yj,
+            q_zi: -l.q_zi,
+            q_zj: -l.q_zj,
+            ..l.clone()
+        })),
+        _ => None,
+    }
+}
+
+/// `a − b` for two solves of the same model: displacements and member forces node by node
+/// and member by member, reactions summed onto pipe nodes through `ground_to_pipe` first.
+fn response_difference(
+    a: &AnalysisResults3D,
+    b: &AnalysisResults3D,
+    ground_to_pipe: &HashMap<usize, NodeId>,
+) -> Result<AnalysisResults3D, String> {
+    let b_disp: HashMap<usize, &Displacement3D> = b.displacements.iter().map(|d| (d.node_id, d)).collect();
+    let b_forces: HashMap<usize, &ElementForces3D> = b.element_forces.iter().map(|f| (f.element_id, f)).collect();
+    let mut out = a.clone();
+    for d in &mut out.displacements {
+        let o = b_disp
+            .get(&d.node_id)
+            .ok_or_else(|| format!("node {} missing from the base solve", d.node_id))?;
+        d.ux -= o.ux;
+        d.uy -= o.uy;
+        d.uz -= o.uz;
+        d.rx -= o.rx;
+        d.ry -= o.ry;
+        d.rz -= o.rz;
+        d.warping = None;
+    }
+    for f in &mut out.element_forces {
+        let o = b_forces
+            .get(&f.element_id)
+            .ok_or_else(|| format!("element {} missing from the base solve", f.element_id))?;
+        f.n_start -= o.n_start;
+        f.n_end -= o.n_end;
+        f.vy_start -= o.vy_start;
+        f.vy_end -= o.vy_end;
+        f.vz_start -= o.vz_start;
+        f.vz_end -= o.vz_end;
+        f.mx_start -= o.mx_start;
+        f.mx_end -= o.mx_end;
+        f.my_start -= o.my_start;
+        f.my_end -= o.my_end;
+        f.mz_start -= o.mz_start;
+        f.mz_end -= o.mz_end;
+    }
+    let (ra, rb) = (
+        aggregate_reactions(&a.reactions, ground_to_pipe),
+        aggregate_reactions(&b.reactions, ground_to_pipe),
+    );
+    let zero = ([0.0; 3], [0.0; 3]);
+    let nodes: std::collections::BTreeSet<NodeId> = ra.keys().chain(rb.keys()).copied().collect();
+    out.reactions = nodes
+        .into_iter()
+        .map(|id| {
+            let (fa, ma) = ra.get(&id).copied().unwrap_or(zero);
+            let (fb, mb) = rb.get(&id).copied().unwrap_or(zero);
+            Reaction3D {
+                node_id: id,
+                fx: fa[0] - fb[0],
+                fy: fa[1] - fb[1],
+                fz: fa[2] - fb[2],
+                mx: ma[0] - mb[0],
+                my: ma[1] - mb[1],
+                mz: ma[2] - mb[2],
+                bimoment: None,
+            }
+        })
+        .collect();
+    Ok(out)
+}
+
+/// The model with its one-way supports and its two base solves, the sustained case with the
+/// supports settled (installed) and the operating case, for the occasional cases of one
+/// condition. ASME B31.3 §302.3.6(a)(1) adds "the stresses produced by occasional loads" to
+/// S_L; a rest that the occasional load lifts carries nothing, which a linear solve with the
+/// rest held both ways does not show.
+pub(crate) struct ContactOccasional {
+    compiled: CompiledModel,
+    bases: Vec<(&'static str, crate::support_contact::ContactResult3D)>,
+}
+
+impl ContactOccasional {
+    /// `None` when the occasional cases keep the linear solve: nonlinear contact off, no
+    /// one-way supports, a mesh that does not map onto `linear`, or a base solve that did not
+    /// converge (the last two with a warning).
+    pub(crate) fn prepare(
+        net: &PipingNetwork,
+        cond: &OperatingCondition,
+        opts: &StressOptions,
+        linear: &CompiledModel,
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<Self>, String> {
+        if !opts.use_nonlinear_contact {
+            return Ok(None);
+        }
+        let contact_opts = StressOptions {
+            use_nonlinear_contact: true,
+            certify_linear: false,
+            pipeline_code: None,
+            ..opts.clone()
+        };
+        let compiled = compile_network(net, cond, &contact_opts)?;
+        if !compiled.use_nonlinear_contact || compiled.gap_elements.is_empty() {
+            return Ok(None);
+        }
+        if crate::check::member_list(&compiled) != crate::check::member_list(linear) {
+            linear_fallback(warnings, "the model with one-way supports does not map onto the linear one");
+            return Ok(None);
+        }
+        let seated = crate::check::seated_state(&compiled.gap_elements);
+        let mut bases = Vec::with_capacity(2);
+        for (label, input) in [("SUS", &compiled.sus_input), ("OPE", &compiled.ope_input)] {
+            let base = contact_solve(&compiled, input, seated.clone())?;
+            if !base.converged {
+                linear_fallback(warnings, &format!("the {label} contact solve did not converge"));
+                return Ok(None);
+            }
+            bases.push((label, base));
+        }
+        Ok(Some(Self { compiled, bases }))
+    }
+
+    /// For each base and each sign of the load, the contact solve of base ± OCC minus the
+    /// base, with the one-way supports free to lift off. `None` (with a warning) when one of
+    /// them does not converge or the load cannot be reversed.
+    pub(crate) fn responses(
+        &self,
+        occ_loads: &[SolverLoad3D],
+        warnings: &mut Vec<String>,
+    ) -> Result<Option<Vec<AnalysisResults3D>>, String> {
+        if occ_loads.is_empty() {
+            return Ok(None);
+        }
+        let Some(reversed) = occ_loads.iter().map(reversed_load).collect::<Option<Vec<_>>>() else {
+            linear_fallback(warnings, "the occasional load has a kind that cannot be reversed");
+            return Ok(None);
+        };
+        let closed = |r: &crate::support_contact::ContactResult3D, id: usize| {
+            r.gap_status.iter().any(|g| g.id == id && g.status == "closed")
+        };
+        let mut out = Vec::with_capacity(2 * self.bases.len());
+        let mut lifted: Vec<NodeId> = Vec::new();
+        for (label, base) in &self.bases {
+            let input = if *label == "SUS" { &self.compiled.sus_input } else { &self.compiled.ope_input };
+            for (sign, loads) in [("+", occ_loads), ("−", reversed.as_slice())] {
+                let mut with_occ = input.clone();
+                with_occ.loads.extend(loads.iter().cloned());
+                let r = contact_solve(&self.compiled, &with_occ, base.state.clone())?;
+                if !r.converged {
+                    linear_fallback(warnings, &format!("the {label} {sign} OCC contact solve did not converge"));
+                    return Ok(None);
+                }
+                for g in self.compiled.gap_elements.iter().filter(|g| g.direction == 2) {
+                    if closed(base, g.id) && !closed(&r, g.id) && !lifted.contains(&g.node_j) {
+                        lifted.push(g.node_j);
+                    }
+                }
+                out.push(response_difference(&r.results, &base.results, &self.compiled.ground_to_pipe)?);
+            }
+        }
+        if !lifted.is_empty() {
+            lifted.sort_unstable();
+            let msg = format!(
+                "Vertical support(s) at node(s) {lifted:?} lift off under the occasional load; S_occ is the largest of the linear solve and the solves with the one-way supports free to lift (SUS and OPE, both signs)."
+            );
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+        }
+        Ok(Some(out))
+    }
+}
+
+fn contact_solve(
+    compiled: &CompiledModel,
+    input: &dedaliano_engine::types::SolverInput3D,
+    state: crate::support_contact::ContactState,
+) -> Result<crate::support_contact::ContactResult3D, String> {
+    crate::support_contact::solve_contact_3d(&crate::support_contact::ContactInput3D {
+        solver: input.clone(),
+        gap_elements: compiled.gap_elements.clone(),
+        max_iter: Some(60),
+        tolerance: Some(1e-7),
+        max_flips: Some(6),
+        initial_state: Some(state),
+        freeze_state: false,
+        settle_gaps: Vec::new(),
+        certify: false,
+    })
+}
+
+fn linear_fallback(warnings: &mut Vec<String>, why: &str) {
+    let msg = format!("The occasional case was solved with the one-way supports held both ways (linear): {why}.");
+    if !warnings.contains(&msg) {
+        warnings.push(msg);
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_occasional_with_sus(
     compiled: &CompiledModel,
+    contact: Option<&ContactOccasional>,
     sus_results: &AnalysisResults3D,
     contact_sus: &[AnalysisResults3D],
     net: &PipingNetwork,
@@ -1702,11 +1936,17 @@ pub(crate) fn evaluate_occasional_with_sus(
     case_name: String,
     k_factor: f64,
     occ_loads: Vec<SolverLoad3D>,
-    warnings: Vec<String>,
+    mut warnings: Vec<String>,
 ) -> Result<OccasionalStressResult, String> {
     let mut occ_input = compiled.sus_input.clone();
     occ_input.loads = occ_loads;
-    let occ_results = solve_3d(&occ_input)?;
+    let mut occ_results = vec![solve_3d(&occ_input)?];
+    if let Some(responses) = match contact {
+        Some(c) => c.responses(&occ_input.loads, &mut warnings)?,
+        None => None,
+    } {
+        occ_results.extend(responses);
+    }
     evaluate_occasional_results(
         compiled,
         sus_results,
@@ -1721,15 +1961,17 @@ pub(crate) fn evaluate_occasional_with_sus(
     )
 }
 
-/// B31.3 §302.3.6 check of an occasional case whose results are already solved. With
-/// `unsigned_occ` (a response-spectrum envelope, whose combined values carry no sign) the
-/// combined reactions add the occasional magnitude in the direction of the sustained one.
+/// B31.3 §302.3.6 check of an occasional case whose results are already solved. S_occ at
+/// each member end is the largest over `occ_results` (the linear solve first, then those with
+/// the one-way supports free to lift); reactions are those of the first. With `unsigned_occ`
+/// (a response-spectrum envelope, whose combined values carry no sign) the combined reactions
+/// add the occasional magnitude in the direction of the sustained one.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn evaluate_occasional_results(
     compiled: &CompiledModel,
     sus_results: &AnalysisResults3D,
     contact_sus: &[AnalysisResults3D],
-    occ_results: &AnalysisResults3D,
+    occ_list: &[AnalysisResults3D],
     net: &PipingNetwork,
     opts: &StressOptions,
     case_name: String,
@@ -1742,10 +1984,10 @@ pub(crate) fn evaluate_occasional_results(
         .iter()
         .map(|ef| (ef.element_id, ef))
         .collect();
-    let occ_ef: HashMap<usize, &ElementForces3D> = occ_results
-        .element_forces
+    let occ_results = occ_list.first().ok_or("no occasional solve to evaluate")?;
+    let occ_ef: Vec<HashMap<usize, &ElementForces3D>> = occ_list
         .iter()
-        .map(|ef| (ef.element_id, ef))
+        .map(|r| r.element_forces.iter().map(|ef| (ef.element_id, ef)).collect())
         .collect();
     let contact_ef: Vec<HashMap<usize, &ElementForces3D>> = contact_sus
         .iter()
@@ -1816,26 +2058,24 @@ pub(crate) fn evaluate_occasional_results(
             let Some(fs) = sus_ef.get(&em.solver_element_id) else {
                 continue;
             };
-            let Some(fo) = occ_ef.get(&em.solver_element_id) else {
+            let fo: Vec<&ElementForces3D> =
+                occ_ef.iter().filter_map(|m| m.get(&em.solver_element_id).copied()).collect();
+            if fo.is_empty() {
                 continue;
-            };
+            }
 
             let ends = [
                 (
                     (fs.n_start, fs.mx_start, fs.my_start, fs.mz_start),
-                    (fo.n_start, fo.mx_start, fo.my_start, fo.mz_start),
                     (em.i_in_start, em.i_out_start, em.i_t_start),
                 ),
                 (
                     (fs.n_end, fs.mx_end, fs.my_end, fs.mz_end),
-                    (fo.n_end, fo.mx_end, fo.my_end, fo.mz_end),
                     (em.i_in_end, em.i_out_end, em.i_t_end),
                 ),
             ];
 
-            for (k, ((n_s, mt_s, my_s, mz_s), (n_o, mt_o, my_o, mz_o), (i_in_e, i_out_e, i_t_e))) in
-                ends.into_iter().enumerate()
-            {
+            for (k, ((n_s, mt_s, my_s, mz_s), (i_in_e, i_out_e, i_t_e))) in ends.into_iter().enumerate() {
                 let i_sus = opts.sustained_index(i_in_e.max(i_out_e), em.is_bend);
                 let i_t_sus = (0.75 * i_t_e).max(1.0);
                 // Sustained longitudinal stress S_L (ASME B31.3 §302.3.5(c) / §320.2), the
@@ -1853,8 +2093,18 @@ pub(crate) fn evaluate_occasional_results(
                         sec.sustained(x[0], x[1], x[2], x[3], i_sus, i_t_sus)
                     })
                     .fold(sec.sustained(n_s, mt_s, my_s, mz_s, i_sus, i_t_sus), f64::max);
-                // Occasional longitudinal stress S_occ (§302.3.6(a); no pressure thrust).
-                let s_occ = sec.occasional(n_o, mt_o, my_o, mz_o, i_sus, i_t_sus);
+                // Occasional longitudinal stress S_occ (§302.3.6(a); no pressure thrust), the
+                // largest over the occasional solves.
+                let s_occ = fo
+                    .iter()
+                    .map(|f| {
+                        if k == 0 {
+                            sec.occasional(f.n_start, f.mx_start, f.my_start, f.mz_start, i_sus, i_t_sus)
+                        } else {
+                            sec.occasional(f.n_end, f.mx_end, f.my_end, f.mz_end, i_sus, i_t_sus)
+                        }
+                    })
+                    .fold(0.0_f64, f64::max);
 
                 let total = sl + s_occ;
                 let ratio = if allowable > 0.0 {
@@ -1916,12 +2166,16 @@ pub(crate) fn evaluate_occasional_results(
         });
     }
 
-    let max_occ_displacement_m = max_disp_magnitude(&occ_results.displacements);
+    let max_occ_displacement_m =
+        occ_list.iter().map(|r| max_disp_magnitude(&r.displacements)).fold(0.0_f64, f64::max);
     // A spectrum envelope has no sign: the combined displacement bound adds magnitudes.
     let max_displacement_m = if unsigned_occ {
         max_disp_magnitude(&sus_results.displacements) + max_occ_displacement_m
     } else {
-        max_combined_disp_magnitude(&sus_results.displacements, &occ_results.displacements)
+        occ_list
+            .iter()
+            .map(|r| max_combined_disp_magnitude(&sus_results.displacements, &r.displacements))
+            .fold(0.0_f64, f64::max)
     };
     let passed = edge_results.iter().all(|e| e.passed);
 
@@ -2117,6 +2371,58 @@ mod tests {
             stress_data: Default::default(),
             obstacles: vec![],
         }
+    }
+
+    /// Pipe between anchors 12 m apart with a rest at mid-length, at the installation
+    /// temperature, so that the operating case equals the sustained one.
+    fn anchored_span_with_mid_rest() -> PipingNetwork {
+        let mut net = cantilever_network(12.0, 200, Fluid::water_20c());
+        net.nodes[1].support = SupportKind::Anchor;
+        net.nodes.push(PipingNode {
+            id: 3,
+            name: Some("REST".into()),
+            position: [6.0, 0.0, 0.0],
+            hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
+            support: SupportKind::Rest { friction: 0.0 },
+            imposed_displacement_m: None,
+            external_load_kn: None,
+        });
+        net.edges = vec![pipe_edge(1, 1, 3, 200, "40"), pipe_edge(2, 3, 2, 200, "40")];
+        net
+    }
+
+    #[test]
+    fn an_occasional_load_that_lifts_a_rest_is_taken_with_the_rest_lifted() {
+        // 1.5 g upward. Held both ways, the rest pulls the pipe down and each 6 m span is a
+        // fixed-fixed beam: the occasional moment at the anchors is 1.5·w·6²/12 = 4.5·w.
+        // Free to lift, the rest opens: the 12 m span carries 0.5·w upward, 0.5·w·12²/12 =
+        // 6·w at the anchors against −w·6²/12 = −3·w sustained, so the occasional moment is 9·w.
+        let net = anchored_span_with_mid_rest();
+        let cond = &net.conditions[0];
+        let occ = OccasionalLoadCase::seismic("Vertical 1.5 g", [0.0, 0.0, 1.5]);
+        let contact = solve_occasional(&net, cond, &occ, &StressOptions::default()).unwrap();
+        let linear_opts = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+        let linear = solve_occasional(&net, cond, &occ, &linear_opts).unwrap();
+
+        let w = contact.reactions.iter().map(|r| r.sus_force_kn[2]).sum::<f64>() / 12.0;
+        let z = lookup_pipe(200, "40").unwrap().section_modulus_m3;
+        let at_anchor = |r: &OccasionalStressResult| {
+            r.edges.iter().find(|e| e.edge_id == 1).unwrap().s_occ_mpa
+        };
+        let expect = |m: f64| m / z / 1000.0;
+        assert!(
+            (at_anchor(&linear) / expect(4.5 * w) - 1.0).abs() < 0.01,
+            "linear: {} MPa against {}",
+            at_anchor(&linear),
+            expect(4.5 * w)
+        );
+        assert!(
+            (at_anchor(&contact) / expect(9.0 * w) - 1.0).abs() < 0.01,
+            "with the rest free to lift: {} MPa against {}",
+            at_anchor(&contact),
+            expect(9.0 * w)
+        );
+        assert!(contact.warnings.iter().any(|m| m.contains("node(s) [3] lift off")), "{:?}", contact.warnings);
     }
 
     #[test]
@@ -2366,6 +2672,16 @@ mod tests {
             (res_high.edges[0].s_occ_mpa / res_low.edges[0].s_occ_mpa - 1.5).abs() < 1e-9,
             "Roof-level seismic S_occ should be 1.5x mid-height S_occ"
         );
+
+        // The direction only orients F_p: [0, 3] gives the same force as [0, 1], and the zero
+        // vector is rejected.
+        let res_long =
+            solve_asce7_seismic(&net_low, &cond, &s16_horiz, [0.0, 3.0], &opts).unwrap();
+        assert!(
+            (res_long.edges[0].s_occ_mpa - res_low.edges[0].s_occ_mpa).abs() < 1e-9,
+            "the length of direction_xy must not scale the seismic force"
+        );
+        assert!(solve_asce7_seismic(&net_low, &cond, &s16_horiz, [0.0, 0.0], &opts).is_err());
     }
 
     #[test]

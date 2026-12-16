@@ -1,0 +1,33 @@
+#pump-result-grid { min-height: 0; overflow: auto; }
+.pump-review {
+  min-width: 710px; color: var(--text); background: white;
+  font: 11.5px/16px var(--font-sans); font-variant-numeric: tabular-nums;
+}
+.pump-review .pr-strip { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; padding: 2px 7px; }
+.pump-review .pr-bar {
+  position: sticky; top: 0; z-index: 1; background: #f2f6f8; border-bottom: var(--rule);
+  min-height: 30px; gap: 4px 9px;
+}
+.pump-review .pr-bar :is(select,button) {
+  width: auto; max-width: 175px; height: 23px; min-height: 0; border: var(--rule); border-radius: 2px;
+  font: 600 11.5px var(--font-sans); color: var(--tool-ink); background-color: white; padding: 1px 7px; cursor: pointer;
+}
+.pump-review .pr-bar :is(select,button):hover { border-color: var(--active); background-color: var(--accent-soft); }
+.pump-review .pr-bar button:disabled { opacity: .55; cursor: default; }
+.pump-review .pr-bar strong { padding: 1px 5px; border-radius: 2px; }
+.pump-review .pr-meta { justify-content: space-between; color: #435b6e; background: #f7fafc; }
+.pump-review table { width: 100%; border-collapse: collapse; white-space: nowrap; font: inherit; }
+.pump-review :is(th,td) { border: 1px solid #d9e2e9; text-align: right; padding: 0 7px; height: 18px; }
+.pump-review thead th { font-weight: 600; background: #e3ebf1; color: #324d62; }
+.pump-review tbody { border-top: var(--rule); }
+.pump-review tbody th, .pump-review thead th:nth-child(-n+2) { text-align: left; }
+.pump-review th[scope=rowgroup] { background: #eef4f7; color: #254459; }
+.pump-review th[scope=row], .pump-review small { font-weight: 400; color: #465e71; }
+.pump-review small { display: block; font-size: 11px; }
+.pump-review td { font: 11px/16px var(--font-mono); }
+.pump-review .pr-ratios { background: #f3f7fa; }
+.pump-review .pr-over { background: #ffebe6; color: #a02c16; font-weight: 600; }
+.pump-review .pr-ok { background: #e0f5eb; color: #126144; }
+.pump-review .pr-warn { background: #fff1ce; color: #835000; }
+.pump-review details { padding: 2px 7px; border-top: var(--rule); }
+.pump-review summary { cursor: pointer; color: var(--accent); font-weight: 600; }

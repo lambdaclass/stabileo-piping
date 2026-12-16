@@ -92,6 +92,13 @@ cd web && npm install && npm run dev
 The built-in examples are `pump-to-vessel` and `loop-network`. `pump-to-vessel` fails its API 610
 pump nozzle check on purpose, to show how a failing design is reported.
 
+### Try the workbench
+
+1. **Model:** select a run in the drawing, model explorer or input grid. Ctrl-click (Command-click on macOS) to group pipes, or use **Select group**. Extend the group to the next tee or equipment, preview a material change and apply it as one undoable edit. Imported stress sections are locked for group edits. Use **Ortho** to switch projection and **Display** to change the background. The support graphics are schematic, not fabrication details.
+2. **Analysis:** edit operating conditions and inspect the generated load combinations. **Stress audit** checks whether the analysis is complete enough for the software's sign-off policy; it is not engineering certification.
+3. **Results:** in Pump-to-Vessel, compare **L2 SUS** and **L4 EXP** with **Ratio > 100%** selected. **Active case** follows the selected load case; **Envelope** shows the governing sustained and expansion checks across operating conditions. Pump checks are separate: **Pump loads** shows the governing operating condition, nozzle and centre loads in pump axes, not the currently plotted pipe stress case. Ratios use 1.0 as the limit, not 100.
+4. **Deliverables:** choose a report, review the title block and export the model view, isometric or tables. To run the browser regressions from `web/`, use `npx playwright install chromium`, `npm run build` and `npm test` after generating the WASM bindings.
+
 ## Repository layout
 
 | Path | Contents |

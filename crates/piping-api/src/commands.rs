@@ -2420,7 +2420,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "auditStress",
-                "description": "Solve ASME B31.3 stress and run a strict engineering sign-off completeness audit returning verdict (pass | fail | incomplete), signable flag, and open issue diagnostics.",
+                "description": "Solve ASME B31.3 stress and run a strict engineering sign-off completeness audit returning verdict (pass | fail | incomplete), signable flag, and open issue diagnostics. Material temperature violations fail the audit. Sign-off requires a passing solve and a certified stress ratio upper bound at or below 1.0; missing certification or an inconclusive bound alone yields incomplete.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

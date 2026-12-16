@@ -313,3 +313,43 @@ fn pump_centre_and_shaft_follow_annex_f_example_1a() {
     assert!(close(check.nozzles[1].position, [-0.1, -0.311, 0.381]), "{:?}", check.nozzles[1].position);
     assert!(!res.warnings.iter().any(|w| w.contains("are not given") || w.contains("is not given")));
 }
+
+/// The pump also stands cold under the sustained loads alone (API 610 §6.5, "in the
+/// worst-case combination"). The discharge runs 3 m along Y and rises 2 m to an anchor; at
+/// 16 °C against 21 °C installed the riser contracts and lifts the elbow against the sag of
+/// the weight, so the operating nozzle moment is below the sustained one. The check must
+/// then report the sustained loads, which are those of the same line at ambient.
+#[test]
+fn sustained_nozzle_loads_govern_when_the_thermal_load_relieves_the_weight() {
+    let layout = |temperature_c: f64| {
+        let mut net = network(
+            vec![
+                node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+                node(2, [1.0, 0.0, 0.0], SupportKind::Anchor),
+                node(3, [1.0, 3.0, 0.0], SupportKind::Free),
+                node(4, [1.0, 3.0, 2.0], SupportKind::Anchor),
+            ],
+            vec![pump(1, 1, 2, 150), pipe(2, 2, 3, 150), pipe(3, 3, 4, 150)],
+        );
+        net.conditions[0].temperature_c = temperature_c;
+        net
+    };
+    let cold = solve_stress(&layout(16.0), &StressOptions::default()).expect("cold service");
+    let ambient = solve_stress(&layout(21.0), &StressOptions::default()).expect("ambient");
+
+    let at_nozzle = cold.reactions.iter().find(|r| r.node_id == 2).expect("nozzle anchor");
+    assert!(
+        at_nozzle.ope_moment_knm[0].abs() < at_nozzle.sus_moment_knm[0].abs(),
+        "test premise: the thermal load relieves the weight moment at the nozzle ({:?} vs {:?})",
+        at_nozzle.ope_moment_knm,
+        at_nozzle.sus_moment_knm
+    );
+    let (c, a) = (&cold.pump_checks[0], &ambient.pump_checks[0]);
+    let (rc, ra) = (c.ratio.expect("cold ratio"), a.ratio.expect("ambient ratio"));
+    assert!((rc - ra).abs() <= 1e-9 * ra, "cold service {rc} against the sustained loads {ra}");
+    assert!(
+        c.diagnostics.iter().any(|d| d.contains("sustained loads alone")),
+        "{:?}",
+        c.diagnostics
+    );
+}
