@@ -36,3 +36,37 @@ test('drawing and equipment at notebook size',async t=>{
   await p.locator('.pump-views').getByRole('button',{name:'Drive',exact:true}).click();
   await shot('drive');
 });
+
+test('catalog editor and line hierarchy',async t=>{
+  const p=await open(t);
+  await mkdir(dir,{recursive:true});
+  await p.setViewportSize({width:1356,height:691});
+  const d=p.locator('#catalog-editor');
+  const input=name=>d.locator('[name="'+name+'"]');
+  const shot=async name=>{
+    await p.waitForTimeout(650);
+    await p.screenshot({path:dir+'/'+(process.env.SCREEN_PREFIX||'')+name+'.png'});
+  };
+  await p.selectOption('#quick-select','edge:11');
+  await p.click('#btn-zoom-selection');
+  await p.click('#project-catalog');
+  for(const [name,val] of Object.entries({spec:'Demo CW',source:'Visual study',revision:'A',pressureClass:'150',face:'350'}))
+    await input(name).fill(val);
+  await input('family').selectOption('control');
+  await input('actuator').selectOption('pneumatic');
+  const apply=async()=>{await d.locator('[type=submit]').click();await d.waitFor({state:'detached',timeout:3500});};
+  await apply();
+  await p.click('#project-catalog');
+  await shot('catalog');
+  for(const id of [10,11,12]){
+    if(id!==10) await p.click('#project-catalog');
+    await d.getByRole('button',{name:'Line',exact:true}).click();
+    await input('target').selectOption(String(id));
+    await input('system').fill('Cooling water');
+    await input('line').fill('CW-101');
+    await apply();
+  }
+  await p.selectOption('#project-line','Cooling water / CW-101');
+  await p.click('#line-isolate');
+  await shot('lines');
+});

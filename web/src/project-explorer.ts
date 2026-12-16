@@ -1,3 +1,4 @@
+import type { LineSpec } from "./catalog.ts";
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
 import { caseCombination, type LoadCase } from "./load-cases.ts";
 
@@ -29,7 +30,8 @@ export class ProjectExplorer {
     return !query || `${label} ${item.code} ${item.name} ${item.extra}`.toLowerCase().includes(query);
   }
 
-  private groups: [string, string, Entry[]][] = [];
+  private groups: [string, string, Entry[], string?][] = [];
+  private collapsed = new Set<string>();
   private readonly expanded = new Set(["equipment", "pipe"]);
   private selected: SelectionTarget = null;
   private activeCase?: string;
@@ -80,27 +82,39 @@ export class ProjectExplorer {
   filteredEdgeIds(): number[] | null {
     const query = this.filter.value.trim().toLowerCase();
     if (!query && !this.family.value) return null;
-    return this.groups.filter(([key]) => key === "pipe" || key === "equipment")
+    return this.groups.filter(([key]) => key === "pipe" || key === "equipment" || key.startsWith("line:"))
       .flatMap(([, label, items]) => items.filter(i => this.matches(i, label, query)))
       .map((i) => Number((i.target as { id: number }).id));
   }
 
-  update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string, lines:Map<number,string>=new Map()) {
+  update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string, assignments: readonly LineSpec[] = []) {
+    const lines = new Map(assignments.map(l => [l.edge, l]));
+    const systems = new Map<string, Map<string, Entry[]>>();
     const pipes: Entry[] = [], equipment: Entry[] = [], supports: Entry[] = [], points: Entry[] = [];
     const selectedFamily = this.family.value;
     this.families.clear();
     for (const e of network.edges) {
       // Group by actual tag tokens, never infer an engineering line ID from connectivity.
       const token = e.name?.trim().match(/^([^_./ -]+)[_./ -]/)?.[1]?.toUpperCase();
-      this.families.set(e.id, lines.size ? (lines.get(e.id) ?? "#") : token || "#");
+      const line = lines.get(e.id);
+      const path = line ? line.system + " / " + line.line : "#";
+      this.families.set(e.id, lines.size ? path : token || "#");
       const pipe = e.kind.kind === "pipe";
-      (pipe ? pipes : equipment).push({
+      let rows = pipe ? pipes : equipment;
+      if (line) {
+        const branches = systems.get(line.system) ?? new Map<string, Entry[]>();
+        rows = branches.get(line.line) ?? [];
+        branches.set(line.line, rows);
+        systems.set(line.system, branches);
+      }
+      rows.push({
         target: { kind: "edge", id: e.id }, code: `E${e.id}`,
         name: e.name || (pipe ? `N${e.from} → N${e.to}` : e.kind.kind),
-        extra: `DN${e.kind.dn} ${e.kind.kind} N${e.from} N${e.to}`,
+        extra: `${line ? path + " " : ""}DN${e.kind.dn} ${e.kind.kind} N${e.from} N${e.to}`,
       });
     }
     const families = [...new Set(this.families.values())].sort();
+    this.family.setAttribute("aria-label", lines.size ? "Filter by system and line" : "Filter by tag family");
     this.family.title=lines.size ? "Systems and lines declared in the visual catalog" : "Tag prefixes before a separator";
     this.family.replaceChildren(new Option(lines.size ? "All systems / lines" : "All tag families", ""),
       ...families.map(name => new Option(name === "#" ? "Unassigned" : name, name)));
@@ -114,7 +128,10 @@ export class ProjectExplorer {
     }
     this.groups = [
       ["case", "Load cases", cases.map(c => ({target:{kind:"case", id:c.key},code:c.name,name:`${c.type} · ${caseCombination(c)}`,extra:c.description}))],
-      ["equipment", "Pumps & valves", equipment], ["pipe", "Pipe runs", pipes],
+      ...Array.from(systems, ([system, branches]) => Array.from(branches, ([line, rows]): [string,string,Entry[],string] =>
+        ["line:" + JSON.stringify([system,line]), line, rows, system])).flat(),
+      ["equipment", lines.size ? "Other equipment" : "Pumps & valves", equipment],
+      ["pipe", lines.size ? "Other pipe runs" : "Pipe runs", pipes],
       ["support", "Supports", supports], ["point", "Nodes", points],
       ["obstacle", "Obstacles", network.obstacles.map(o => ({target:{kind:"obstacle",id:o.id},code:o.id,name:o.name,extra:""}))],
     ];
@@ -127,12 +144,40 @@ export class ProjectExplorer {
     this.tree.replaceChildren();
     this.revealers.clear();
     this.rows.clear();
-    for (const [key, label, items] of this.groups) {
+    const systems = new Map<string, HTMLDetailsElement>();
+    const filtering = !!this.family.value || !!query;
+    const makeGroup = (key: string, label: string, icon: string, open: boolean) => {
+      const details = document.createElement("details");
+      details.open = filtering || open;
+      details.innerHTML = `<summary><svg viewBox="0 0 24 24" class="ui-icon"><path d="${icons[icon]}"/></svg><span></span><small></small></summary>`;
+      details.querySelector("span")!.textContent = label;
+      details.querySelector("summary")!.title = label;
+      details.addEventListener("toggle", () => {
+        if (filtering || !details.isConnected) return;
+        if (details.open) this.collapsed.delete(key);
+        else this.collapsed.add(key);
+      });
+      return details;
+    };
+    for (const [key, label, items, system] of this.groups) {
       const matches = items.filter(i => this.matches(i, label, query));
       if (!matches.length) continue;
-      const group = document.createElement("details");
-      group.open = !!this.family.value || !!query || this.expanded.has(key);
-      group.innerHTML = `<summary><svg viewBox="0 0 24 24" class="ui-icon"><path d="${icons[key]}"/></svg>${label}<small>${matches.length}</small></summary>`;
+      let parent = this.tree;
+      if (system !== undefined) {
+        let root = systems.get(system);
+        if (!root) {
+          const systemKey = "system:" + system;
+          root = makeGroup(systemKey, system, "pipe", !this.collapsed.has(systemKey));
+          root.dataset.system = system;
+          systems.set(system, root);
+          this.tree.append(root);
+        }
+        parent = root;
+        const count = root.querySelector("small")!;
+        count.textContent = String(Number(count.textContent) + matches.length);
+      }
+      const group = makeGroup(key, label, system ? "pipe" : key, system ? !this.collapsed.has(key) : this.expanded.has(key));
+      group.querySelector("small")!.textContent = String(matches.length);
       const populate = () => {
         if (group.childElementCount > 1) return;
         for (const entry of matches) {
@@ -161,6 +206,7 @@ export class ProjectExplorer {
         }
       };
       const reveal = () => {
+        if (parent instanceof HTMLDetailsElement) parent.open = true;
         group.open = true;
         populate();
       };
@@ -170,7 +216,7 @@ export class ProjectExplorer {
       }
       if (group.open) populate();
       group.ontoggle = () => {
-        if (!query && !this.family.value) {
+        if (!filtering && !system && group.isConnected) {
           if (group.open) this.expanded.add(key);
           else this.expanded.delete(key);
         }
@@ -179,7 +225,7 @@ export class ProjectExplorer {
           this.sync(this.selected, this.activeCase);
         }
       };
-      this.tree.append(group);
+      parent.append(group);
     }
     if (!this.tree.childElementCount) this.tree.textContent = "No matching items";
     this.sync(this.selected, this.activeCase);

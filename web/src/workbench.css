@@ -52,7 +52,7 @@
 #project-tree summary { display: flex; align-items: center; gap: 6px; cursor: pointer; min-height: 29px; padding: 0 7px; font-weight: 600; }
 #project-tree summary::-webkit-details-marker { display: none; }
 #project-tree summary::before { content: ""; width: 5px; height: 5px; border: solid #607786; border-width: 1.5px 1.5px 0 0; transform: rotate(45deg); margin-right: 3px; }
-#project-tree details[open] summary::before { transform: rotate(135deg); }
+#project-tree details[open] > summary::before { transform: rotate(135deg); }
 #project-tree summary svg { width: 16px; height: 16px; color: #16708b; }
 #project-tree small { margin-left: auto; color: #607582; font: 11px var(--font-mono); }
 #project-tree button { display: flex; align-items: baseline; width: 100%; text-align: left; padding: 5px 5px 5px 25px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11.5px; color: #344f60; }
@@ -512,3 +512,31 @@
 #rack-pairs button:is(:hover,[aria-pressed=true]) {background:#e3f2f5;}
 #rack-pairs strong {font:600 11px var(--font-mono);}
 #review-slot #project-overview .finding b {white-space:nowrap;width:51px;}
+
+/* The catalog sits over the explorer, leaving the centre of the drawing clear. */
+#catalog-editor { margin:auto auto auto 12px; padding:0; border:var(--rule); border-radius:5px; width:min(370px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); color:#213e51; background:#f8fbfd; box-shadow:0 12px 36px #091c2e45; font:12px var(--font-sans); }
+#catalog-editor::backdrop { background:#0b21372e; }
+#catalog-editor header, #catalog-editor nav, #catalog-editor footer { display:flex; align-items:center; }
+#catalog-editor header { background:#203b4d; color:white; font-size:14px; justify-content:space-between; padding:7px 10px 7px 16px; }
+#catalog-editor button { cursor:pointer; font:600 12px var(--font-sans); background:white; color:#29495f; border:var(--rule); border-radius:3px; padding:6px 10px; }
+#catalog-editor header button { color:white; border:none; background:transparent; font-size:18px; padding:0 6px; }
+#catalog-editor form { padding:14px; display:grid; gap:12px; }
+#catalog-editor label { display:grid; min-width:0; gap:4px; color:#486479; }
+#catalog-editor :is(input,select) { min-width:0; width:100%; height:29px; border:1px solid #bacdda; border-radius:3px; background:white; padding:4px 6px; font:12px var(--font-sans); color:#122e41; }
+#catalog-editor .catalog-meta, #catalog-editor .catalog-fields { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+#catalog-editor .catalog-meta { grid-template-columns:1fr 1.2fr .65fr; }
+#catalog-editor nav { border-bottom:var(--rule); }
+#catalog-editor nav button { flex:1; border:0; border-bottom:2px solid transparent; background:transparent; border-radius:0; padding:8px 3px; }
+#catalog-editor nav button[aria-pressed=true] { background:#dbeff3; color:#076476; border-bottom-color:#007387; }
+#catalog-editor output { color:#a32913; }
+#catalog-editor output:empty { display:none; }
+#catalog-editor small { font-size:11px; color:#51687a; line-height:1.45; }
+#catalog-editor footer { gap:5px; border-top:var(--rule); padding-top:12px; }
+#catalog-editor [data-cancel] { margin-left:auto; }
+#catalog-editor [type=submit] { background:#086b7c; color:white; }
+#catalog-editor :disabled { opacity:.5; cursor:default; }
+#catalog-editor button:hover:enabled { background:#dcecf3; color:#004457; }
+#project-tree summary span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+#project-tree summary :is(svg,small), #project-tree summary::before { flex-shrink:0; }
+#project-tree [data-system] > details { margin-left:14px; }
+#project-tree [data-system] > summary { color:#065f77; }

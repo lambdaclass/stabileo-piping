@@ -1,3 +1,4 @@
+import { catalogFile, editCatalog } from "./catalog-editor.ts";
 import { parseCatalog, type VisualCatalog } from "./catalog.ts";
 import { relativeMotion } from "./spatial.ts";
 import { ClearanceReview } from "./clearance.ts";
@@ -3677,7 +3678,7 @@ class PipingWorkbenchApp {
 
   private refreshProject(): void {
     const ready = this.solveState === "solved" || this.solveState === "preview";
-    this.explorer.update(this.bundle.network, ready ? this.caseSet.cases : [], supportLabel, new Map(this.catalog?.lines.map(l=>[l.edge,l.system+" / "+l.line])));
+    this.explorer.update(this.bundle.network, ready ? this.caseSet.cases : [], supportLabel, this.catalog?.lines);
     this.renderProjectOverview();
   }
 
@@ -3934,7 +3935,37 @@ class PipingWorkbenchApp {
     this.renderReviewContext();
   }
 
+  private async resolveCatalog(text:string,rev:number) {
+    const data=JSON.parse(text);
+    if(Array.isArray(data?.valves)) {
+      for(const v of data.valves) {
+        if(v && typeof v==="object") delete v.native;
+        if(v?.faceM!=="native") continue;
+        if(!["gate","globe","check","ball","control"].includes(v.family) ||
+          !["150","300","600"].includes(v.pressureClass) || !Number.isInteger(v.dn))
+          throw Error("Invalid native catalog lookup.");
+        const entry=await engine.lookupValve(v.family,Number(v.pressureClass),v.dn);
+        if(rev!==this.catalogRead) throw Error("Catalog changed.");
+        v.faceM=entry.lengthM;
+        v.native=true;
+      }
+    }
+    return parseCatalog(JSON.stringify(data),this.bundle.network);
+  }
+
   private bindCatalog() {
+    byId("project-catalog").onclick=byId("catalog-edit").onclick=()=>{
+      const net=this.bundle.network, rev=this.catalogRead;
+      editCatalog(net,this.selection,this.catalog,async(data,target)=>{
+        const catalog=data ? await this.resolveCatalog(JSON.stringify(data),rev) : undefined;
+        if(this.catalogRead!==rev || this.bundle.network!==net) throw Error("Model changed. Reopen the editor.");
+        this.explorer.resetFilters();
+        this.applyCatalog(catalog);
+        this.handleSelect(target,true);
+      },()=>{
+        if(this.catalog) downloadText("visual-catalog.json",JSON.stringify(catalogFile(this.catalog),null,2),"application/json");
+      });
+    };
     const input=byId<HTMLInputElement>("catalog-file");
     byId("catalog-open").onclick=()=>input.click();
     byId("catalog-clear").onclick=()=>this.applyCatalog();
@@ -3953,21 +3984,8 @@ class PipingWorkbenchApp {
       try {
         const text=await file.text();
         if(rev!==this.catalogRead) return;
-        const data=JSON.parse(text);
-        if(Array.isArray(data?.valves)) {
-          for(const v of data.valves) {
-            if(v && typeof v==="object") delete v.native;
-            if(v?.faceM!=="native") continue;
-            if(!["gate","globe","check","ball","control"].includes(v.family) ||
-              !["150","300","600"].includes(v.pressureClass) || !Number.isInteger(v.dn))
-              throw Error("Invalid native catalog lookup.");
-            const entry=await engine.lookupValve(v.family,Number(v.pressureClass),v.dn);
-            if(rev!==this.catalogRead) return;
-            v.faceM=entry.lengthM;
-            v.native=true;
-          }
-        }
-        this.applyCatalog(parseCatalog(JSON.stringify(data),this.bundle.network));
+        const catalog=await this.resolveCatalog(text,rev);
+        if(rev===this.catalogRead) this.applyCatalog(catalog);
       } catch(error) {
         if(rev===this.catalogRead) byId("catalog-status").textContent="Rejected · "+String(error)+(this.catalog?" · retained "+this.catalog.spec:"");
       }

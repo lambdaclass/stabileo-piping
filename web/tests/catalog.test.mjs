@@ -43,3 +43,47 @@ test('declared valves and instruments remain separate from solver and reset with
  await p.click('[data-example="loop-network"]');
  await p.waitForFunction(()=>document.querySelector('#catalog-status').textContent.includes('no catalog'));
 });
+
+test('visual editor validates assignments, exports native lookups and leaves the network alone',async t=>{
+  const p=await open(t), net=(await save(p)).network;
+  const e=net.edges.find(e=>e.kind.kind==='valve');
+  const d=p.locator('#catalog-editor');
+  const input=name=>d.locator('[name="'+name+'"]');
+  const submit=async()=>{await d.locator('[type=submit]').click();await d.waitFor({state:'detached',timeout:3500});};
+  await p.selectOption('#quick-select','edge:'+e.id);
+  await p.click('#project-catalog');
+  for (const [key,value] of Object.entries({spec:'DEMO',revision:'A',source:'Fixture',pressureClass:'150',face:'999999'}))
+    await input(key).fill(value);
+  await d.locator('[type=submit]').click();
+  await d.locator('output').filter({hasText:'face length'}).waitFor({timeout:3000});
+  await input('mode').selectOption('built-in');
+  await submit();
+  assert.match(await p.innerText('#selection-readout'),/built-in/);
+  await p.click('#project-catalog');
+  await d.getByRole('button',{name:'Line',exact:true}).click();
+  await input('system').fill('Cooling');
+  await input('line').fill('CW-01');
+  await submit();
+  const branch=p.locator('#project-tree [data-system="Cooling"]');
+  assert.match(await branch.innerText(),/CW-01/);
+  assert.equal(await branch.locator('[data-edge]').count(),1);
+  await p.fill('#project-filter','Cooling');
+  assert.equal(await p.locator('#project-tree [data-edge]').count(),1);
+  await p.fill('#project-filter','');
+  await p.click('#project-catalog');
+  await d.getByRole('button',{name:'Accessory',exact:true}).click();
+  await input('target').selectOption(String(e.from));
+  for(const [key,value] of Object.entries({tag:'TI-42',diameter:'120',height:'380'})) await input(key).fill(value);
+  await submit();
+  assert.match(await p.innerText('#selection-readout'),/TI-42/);
+  await p.click('#project-catalog');
+  const [dl]=await Promise.all([p.waitForEvent('download'),d.locator('[data-export]').click()]);
+  const file=JSON.parse(await (await import('node:fs/promises')).readFile(await dl.path(),'utf8'));
+  assert.equal(file.valves[0].faceM,'native');
+  assert.equal(file.lines[0].edge,e.id);
+  assert.equal(file.accessories[0].diameterM,.12);
+  await d.locator('[data-remove]').click();
+  await d.waitFor({state:'detached'});
+  assert.doesNotMatch(await p.innerText('#selection-readout'),/TI-42/);
+  assert.deepEqual((await save(p)).network,net);
+});

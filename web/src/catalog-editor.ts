@@ -1,0 +1,184 @@
+import { nodeFamilies, valveFamilies, type VisualCatalog } from "./catalog.ts";
+import type { PipingNetwork, SelectionTarget } from "./types.ts";
+
+type Section = "valves" | "lines" | "accessories" | "reducers";
+const sections: Record<Section, string> = {
+  valves: "Valve", accessories: "Accessory", reducers: "Reducer", lines: "Line"
+};
+
+export function catalogFile(data: VisualCatalog) {
+  return { ...data, valves: data.valves.map(({native, ...v}) => native ? {...v, faceM:"native"} : v) };
+}
+
+export function editCatalog(network: PipingNetwork, selection: SelectionTarget, current: VisualCatalog | undefined,
+  apply: (data: unknown, target: SelectionTarget) => Promise<void>, download: () => void) {
+  const dialog = document.createElement("dialog");
+  dialog.id = "catalog-editor";
+  dialog.setAttribute("aria-labelledby", "catalog-heading");
+  dialog.innerHTML = `
+    <header><strong id="catalog-heading">Visual catalog</strong><button type="button" aria-label="Close">×</button></header>
+    <form>
+      <div class="catalog-meta"></div>
+      <nav aria-label="Assignment type"></nav>
+      <label>Assign to<select name="target"></select></label>
+      <div class="catalog-fields"></div>
+      <output role="alert"></output>
+      <small>Session only · Export the catalog to reuse it. The analysis model stays unchanged.</small>
+      <footer><button type="button" data-export>Export</button><button type="button" data-remove>Remove</button>
+        <button type="button" data-cancel>Cancel</button><button type="submit">Apply</button></footer>
+    </form>`;
+  const form = dialog.querySelector("form")!;
+  const meta = form.querySelector(".catalog-meta")!;
+  const fields = form.querySelector(".catalog-fields")!;
+  const target = form.querySelector("select")!;
+  const error = form.querySelector("output")!;
+  const remove = form.querySelector<HTMLButtonElement>("[data-remove]")!;
+  const submit = form.querySelector<HTMLButtonElement>("[type=submit]")!;
+  const save = form.querySelector<HTMLButtonElement>("[data-export]")!;
+  save.disabled = !current;
+  save.onclick = download;
+  dialog.querySelectorAll<HTMLButtonElement>("header button,[data-cancel]").forEach(b => b.onclick = () => dialog.close());
+  dialog.onclose = () => dialog.remove();
+
+  function control(parent: Element, title: string, input: HTMLInputElement | HTMLSelectElement, name: string, value?: string | number) {
+    const label = document.createElement("label");
+    label.textContent = title;
+    input.name = name;
+    input.required = true;
+    if (value !== undefined) input.value = String(value);
+    label.append(input);
+    parent.append(label);
+  }
+  function field(title: string, name: string, value?: string | number, numeric = false, parent = fields) {
+    const input = document.createElement("input");
+    input.maxLength = 120;
+    if (numeric) { input.type = "number"; input.step = "any"; }
+    control(parent, title, input, name, value);
+    return input;
+  }
+  function choice(title: string, name: string, options: readonly string[], value?: string) {
+    const select = document.createElement("select");
+    for (const v of options) select.add(new Option(v.replace(/([a-z])([A-Z])/g, "$1 $2"), v));
+    control(fields, title, select, name, value);
+    return select;
+  }
+  field("Specification", "spec", current?.spec, false, meta);
+  field("Source", "source", current?.source, false, meta);
+  field("Revision", "revision", current?.revision, false, meta);
+  const selected = selection?.kind === "edge" ? network.edges.find(e => e.id === selection.id) : undefined;
+  let section: Section = selection?.kind === "node" ? "accessories" : selected?.kind.kind === "valve" ? "valves"
+    : current?.reducers.some(v => v.edge === selected?.id) ? "reducers" : "lines";
+  const mm = (n?: number) => n === undefined ? undefined : Number((n*1000).toPrecision(12));
+  const findRow = (key: Section, id: number) => current?.[key].find(r => ("node" in r ? r.node : r.edge) === id);
+  function populate() {
+    fields.replaceChildren();
+    error.textContent = "";
+    const id = Number(target.value);
+    remove.disabled = !target.value || !findRow(section,id);
+    submit.disabled = !target.value;
+    if (!target.value) { error.textContent = "No compatible targets in this network."; return; }
+    if (section === "valves") {
+      const v = current?.valves.find(r => r.edge === id);
+      const family = choice("Family","family",valveFamilies,v?.family);
+      field("Pressure class","pressureClass",v?.pressureClass);
+      const actuator = choice("Actuator","actuator",["manual","electric","pneumatic","none"],v?.actuator);
+      choice("Connection","connection",["weldNeck","slipOn","weld","union"],v?.connection);
+      const mode = choice("Face length","mode",["declared","built-in"],v?.native ? "built-in" : "declared");
+      const face = field("Face to face (mm)","face",mm(v?.faceM),true);
+      const sync = () => {
+        actuator.disabled = family.value === "check";
+        if (actuator.disabled) actuator.value = "none";
+        face.disabled = mode.value === "built-in";
+        face.placeholder = face.disabled ? "From table" : "";
+        if (face.disabled) face.value = "";
+      };
+      family.onchange = mode.onchange = sync;
+      sync();
+    } else if (section === "lines") {
+      const line = current?.lines.find(r => r.edge === id);
+      field("System","system",line?.system);
+      field("Line ID","line",line?.line);
+    } else if (section === "accessories") {
+      const a = current?.accessories.find(r => r.node === id);
+      choice("Family","family",nodeFamilies,a?.family ?? "gauge");
+      field("Tag","tag",a?.tag);
+      field("Diameter (mm)","diameter",mm(a?.diameterM),true);
+      field("Height (mm)","height",mm(a?.heightM),true);
+      field("Rotation (°)","rotation",a?.rotationDeg ?? 0,true);
+    } else {
+      const r = current?.reducers.find(r => r.edge === id);
+      choice("Family","family",["concentric","eccentric"],r?.family);
+      field("Inlet OD (mm)","inlet",mm(r?.inletOdM),true);
+      field("Outlet OD (mm)","outlet",mm(r?.outletOdM),true);
+      for (const [i,axis] of ["X","Y","Z"].entries()) field("Unit axis "+axis,axis,r?.axis[i],true);
+    }
+  }
+  let lastEdge = selected?.id;
+  let lastNode = selection?.kind === "node" ? selection.id : undefined;
+  function show(key: Section) {
+    section = key;
+    for (const b of form.querySelectorAll("nav button")) b.setAttribute("aria-pressed",String(b.textContent === sections[key]));
+    target.replaceChildren();
+    function add(id: number, label: string) {
+      target.add(new Option((findRow(key,id) ? "✓ " : "") + label,String(id)));
+    }
+    if (key === "accessories") {
+      for (const n of network.nodes) add(n.id, "N"+n.id+" · "+(n.name || n.hydraulic.kind));
+    } else for (const e of network.edges) {
+      if ((key === "valves" && e.kind.kind !== "valve") || (key === "reducers" && e.kind.kind !== "pipe")) continue;
+      add(e.id,"E"+e.id+" · "+(e.name || e.kind.kind)+" · DN"+e.kind.dn);
+    }
+    const last = key === "accessories" ? lastNode : lastEdge;
+    if (Array.from(target.options).some(o => o.value === String(last))) target.value = String(last);
+    populate();
+  }
+  for (const key of Object.keys(sections) as Section[]) {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.textContent = sections[key];
+    b.onclick = () => show(key);
+    form.querySelector("nav")!.append(b);
+  }
+  target.onchange = () => {
+    if (section === "accessories") lastNode = Number(target.value);
+    else lastEdge = Number(target.value);
+    populate();
+  };
+  async function commit(deleting: boolean) {
+    const f = new FormData(form);
+    const val = (name: string) => String(f.get(name) ?? "").trim();
+    const num = (name: string) => Number(val(name));
+    const id = num("target");
+    const edge = {edge:id,dn:network.edges.find(e => e.id === id)?.kind.dn};
+    const data = current ? catalogFile(current) : {spec:"",source:"",revision:"",lines:[],accessories:[],valves:[],reducers:[]};
+    const remaining: unknown[] = data[section].filter(r => ("node" in r ? r.node : r.edge) !== id);
+    if (!deleting) {
+      Object.assign(data,{spec:val("spec"),source:val("source"),revision:val("revision")});
+      const family = val("family");
+      switch (section) {
+        case "lines": remaining.push({...edge,system:val("system"),line:val("line")}); break;
+        case "valves": remaining.push({...edge,family,pressureClass:val("pressureClass"),actuator:val("actuator") || "none",
+          connection:val("connection"),faceM:val("mode") === "built-in" ? "native" : num("face")/1000}); break;
+        case "accessories": remaining.push({node:id,family,tag:val("tag"),diameterM:num("diameter")/1000,
+          heightM:num("height")/1000,rotationDeg:num("rotation")}); break;
+        case "reducers": remaining.push({...edge,family,inletOdM:num("inlet")/1000,outletOdM:num("outlet")/1000,
+          axis:[num("X"),num("Y"),num("Z")]}); break;
+      }
+    }
+    Object.assign(data,{[section]:remaining});
+    const empty = !data.lines.length && !data.accessories.length && !data.valves.length && !data.reducers.length;
+    dialog.inert = true;
+    try {
+      await apply(empty ? undefined : data,{kind:section === "accessories" ? "node" : "edge",id});
+      dialog.close();
+    } catch (e) {
+      error.textContent = e instanceof Error ? e.message : String(e);
+    } finally { dialog.inert = false; }
+  }
+  dialog.oncancel = e => { if (dialog.inert) e.preventDefault(); };
+  remove.onclick = () => void commit(true);
+  form.onsubmit = e => { e.preventDefault(); void commit(false); };
+  show(section);
+  document.body.append(dialog);
+  dialog.showModal();
+}
