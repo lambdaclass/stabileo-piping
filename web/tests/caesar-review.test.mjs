@@ -171,6 +171,8 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   assert.equal(await p.getAttribute('#workspace','data-layout'),'table');
   assert.match(await panel.innerText(), /Step 8\/8/);
   assert.equal(await panel.locator('svg[role=img] polyline').count(),4);
+  assert.match(await panel.locator('svg[role=img]').getAttribute('aria-label'),/Moment on pipe \(kN·m\) vs Rotation \(°\)/);
+  assert.match(await panel.getByLabel('Load step',{exact:true}).getAttribute('aria-valuetext'), /Cycle 2 · Unload · 0%/);
   await panel.getByRole('button',{name:'Initial SUS',exact:true}).click();
   assert.match(await panel.innerText(), /Step 0\/8/);
   await panel.getByRole('button',{name:'Return SUS · 1'}).click();
@@ -179,6 +181,7 @@ test('stress-only review is cancellable, selectable and cannot enable coupled re
   assert.match(await panel.innerText(), /Step 5\/8/);
   await panel.getByLabel('Structural analysis mode').selectOption('rotation');
   assert.equal(await panel.locator('.path-review').count(),0);
+  assert.equal(await panel.getByLabel('Frictionless').isHidden(),true);
   await panel.getByRole('button',{name:'Compare rotations'}).click();
   await panel.getByText(/3D rotation review excludes/).waitFor();
   assert.match(await panel.innerText(), /bilinear stops/);
@@ -207,26 +210,39 @@ test('review scenarios keep free axes and isolated loads without changing the pr
 
 test('a solved cold mechanical frame can compare 3D motion without replacing the coupled evaluation', async t => {
   const p = await open(t);
-  const {network} = await save(p);
-  const edge = network.edges.find(e=>e.kind.kind==='pipe');
-  network.name = 'Cold';
-  network.edges = [{...edge,from:1,to:2}];
-  network.nodes = network.nodes.slice(0,2).map((n,i)=>({
-    ...n, id:i+1, position:[i*2,0,0], support:{kind:i?'free':'anchor'},
-    hydraulic:i?{kind:'junction',demand_m3_s:0.001}:{kind:'reservoir',total_head_m:20},
-  }));
-  network.conditions = [{...network.conditions[0],temperatureC:network.installTemperatureC,pressurePa:0}];
-  delete network.stressData;
-  await load(p,'cold.json',JSON.stringify({network}));
-  await title(p,'Cold');
+  await p.setInputFiles('#file-upload','../docs/examples/frame-rotation.json');
+  await title(p,'Frame rotation demo');
   await p.click('#tab-button-issues');
   await p.click('#toggle-structural-review');
   const panel = p.locator('#structural-review');
   await panel.getByLabel('Structural analysis mode').selectOption('rotation');
+  assert.equal(await panel.getByLabel('Frictionless').isHidden(),true);
+  await panel.getByLabel('Member divisions').selectOption('16');
   await panel.getByRole('button',{name:'Compare rotations'}).click();
   await panel.getByText(/Full mechanical load/).waitFor();
-  assert.match(await panel.innerText(), /Δ from linear/);
+  assert.match(await panel.innerText(), /Δ from linear 326.841 mm/);
   assert.equal(await p.isEnabled('#btn-export-md'),true);
   await p.click('#toggle-structural-review');
   assert.equal(await panel.locator('.issue-item').count(),0);
+});
+
+test('the reversal example draws a signed loop and clears it when the model is solved again', async t => {
+  const p = await open(t);
+  await p.setInputFiles('#file-upload','../docs/examples/stop-reversal.json');
+  await title(p,'Stop reversal demo');
+  await p.click('#tab-button-issues');
+  await p.click('#toggle-structural-review');
+  const panel = p.locator('#structural-review');
+  await panel.getByLabel('Structural analysis mode').selectOption('history');
+  await panel.getByRole('button',{name:'Run cycles'}).click();
+  await panel.getByText(/Stop loss to date 0.0475 kJ/).waitFor();
+  assert.match(await panel.innerText(),/Travel 0.544°/);
+  const lines = await panel.locator('polyline').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('points').split(' ')));
+  assert.equal(lines.length,4);
+  assert.equal(lines[0].at(-1),lines[1][0]);
+  assert.notEqual(lines[0][0],lines[1].at(-1));
+  await panel.getByRole('button',{name:'OPE1 · 1'}).click();
+  assert.match(await panel.innerText(),/On pipe -3 kN·m/);
+  await p.keyboard.press('F5');
+  await panel.locator('.path-review').waitFor({state:'detached'});
 });

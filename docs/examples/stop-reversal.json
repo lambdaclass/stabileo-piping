@@ -1,0 +1,134 @@
+{
+  "network": {
+    "version": 1,
+    "name": "Stop reversal demo",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "a106": {
+        "name": "ASTM A106 Gr. B",
+        "grade": "a106GrB",
+        "eAmbientMpa": 202280,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.21e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "OPE1",
+        "name": "Mechanical test load",
+        "temperatureC": 21,
+        "pressurePa": 0,
+        "cycles": 1
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Base",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "flexible",
+          "k_trans_kn_m": [
+            0,
+            0,
+            0
+          ],
+          "k_rot_knm_rad": [
+            2000,
+            0,
+            0
+          ]
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 20
+        }
+      },
+      {
+        "id": 2,
+        "name": "Tip",
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "name": "Test beam",
+        "kind": {
+          "kind": "pipe",
+          "dn": 100,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106"
+      }
+    ],
+    "obstacles": [],
+    "stressData": {
+      "cases": {
+        "OPE1": {
+          "loads": {
+            "2": [
+              0,
+              0,
+              0,
+              3,
+              0,
+              0
+            ]
+          }
+        }
+      },
+      "fixedDofs": {
+        "1": [
+          true,
+          true,
+          true,
+          false,
+          true,
+          true
+        ]
+      },
+      "bilinearStops": {
+        "1": [
+          {
+            "dof": 3,
+            "yieldLoad": 1,
+            "secondStiffness": 100
+          }
+        ]
+      }
+    }
+  }
+}

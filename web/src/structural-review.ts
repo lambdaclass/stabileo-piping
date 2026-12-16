@@ -69,6 +69,10 @@ export class StructuralReview {
   private configure(): void {
     const mode = this.stiffness.value;
     const rotation = mode === "rotation";
+    this.frictionless.parentElement!.hidden = rotation || !this.condition.length;
+    for (const o of this.condition.options) {
+      o.textContent = o.value + (rotation && o.dataset.limit ? " · check " + o.dataset.limit : "");
+    }
     this.condition.hidden = this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation;
     const options = (select: HTMLSelectElement, label: string, choices: number[], suffix: string, value: number) => {
       select.setAttribute("aria-label",label);
@@ -94,7 +98,14 @@ export class StructuralReview {
       toggle.setAttribute("aria-expanded",String(!this.root.hidden));
       if (this.root.hidden) this.clear();
     };
-    this.condition.replaceChildren(...(network?.conditions ?? []).map(c => new Option(c.id,c.id)));
+    this.condition.replaceChildren(...(network?.conditions ?? []).map(c => {
+      const option = new Option(c.id,c.id);
+      // Edge overrides may change the actual strain. The compiler decides
+      // eligibility. The selector only flags the condition defaults.
+      option.dataset.limit = [c.temperatureC !== network?.installTemperatureC && "temperature",
+        c.pressurePa !== 0 && "pressure"].filter(Boolean).join(" / ");
+      return option;
+    }));
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
     this.stiffness.options[2].disabled = this.stiffness.options[3].disabled = !this.condition.length;
     this.stiffness.value = "initial";
@@ -102,7 +113,6 @@ export class StructuralReview {
     this.clear();
     this.hold.checked = this.frictionless.checked = false;
     this.hold.parentElement!.hidden = !network || !hasMovement(network);
-    this.frictionless.parentElement!.hidden = !network?.conditions.length;
     this.action.onclick = network ? () => this.run(network) : null;
   }
 
@@ -121,7 +131,7 @@ export class StructuralReview {
     this.status.textContent = this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
       : this.stiffness.value === "rotation"
-      ? "Mechanical frame loads only. Thermal strain, prescribed movements, gaps and bilinear stops are unsupported."
+      ? "Mechanical frames only. Thermal or pressure strain, prescribed movements, gaps and bilinear stops are unsupported."
       : "Use prescribed temperatures and pressures. No hydraulic results or design approval.";
   }
 
@@ -152,8 +162,8 @@ export class StructuralReview {
       worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
         if (this.worker !== worker) return;
         if (data.path || data.rotation) {
-          const scope = data.path ? "Load history · Linear geometry" : "3D corotational frame";
-          finish(scope + " · Diagnostic only · No sign-off" + (this.hold.checked ? " · Movements held at zero" : "") + (this.frictionless.checked ? " · μ=0" : ""));
+          const scope = data.path ? "Load history · Linear geometry · See plot below" : "3D corotational frame";
+          finish(scope + " · Diagnostic only · No sign-off" + (this.hold.checked ? " · Movements held at zero" : "") + (data.path && this.frictionless.checked ? " · μ=0" : ""));
           this.active(true);
           const layout = document.createElement("button");
           layout.className = "btn btn-xs";
@@ -175,7 +185,7 @@ export class StructuralReview {
         this.show(data.summary);
       };
       const scenario = stressScenario(network, {
-        holdMovements: this.hold.checked, frictionless: this.frictionless.checked,
+        holdMovements: this.hold.checked, frictionless: this.frictionless.checked && this.stiffness.value !== "rotation",
       });
       const conditionId = this.condition.value;
       const steps = Number(this.steps.value), count = Number(this.repeats.value);

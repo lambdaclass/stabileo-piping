@@ -31,9 +31,13 @@ function chord(c: Chord, row: Row) {
 function notes(root: HTMLElement, warnings: string[], row: Row) {
   const details = document.createElement("details");
   const title = document.createElement("summary");
-  title.textContent = "Scope and solver notes";
+  const messages = [...new Set(warnings)].filter(m => m !== "No contact oscillations detected.");
+  const scope = (m: string) => m.startsWith("Diagnostic cycles only.") || m.startsWith("3D mechanical frame review only.");
+  const count = messages.filter(m => !scope(m)).length;
+  title.textContent = count ? `Scope and solver notes · ${count} warning${count === 1 ? "" : "s"}` : "Review scope";
+  details.open = count > 0;
   details.append(title);
-  for (const message of new Set(warnings)) details.append(row({severity:"warn",source:"Solver",message}));
+  for (const message of messages) details.append(row({severity:scope(message) ? "info" : "warn",source:"Solver",message}));
   root.append(details);
 }
 
@@ -71,9 +75,13 @@ function plot(path: LoadPath, axis: number, at: number) {
   const rotary = stop && stop.dof >= 3;
   const points = path.steps.map((step,i) => stop ?
     [step.stops[axis].travel * (rotary ? 180/Math.PI : 1000), step.stops[axis].reaction] : [i,step.maxShiftM*1000]);
+  // Values below display resolution should not fill an entire plot.
+  for (const point of points) {
+    for (const i of [0,1]) if (Math.abs(point[i]) < 1e-10) point[i]=0;
+  }
   const xLabel = stop ? (rotary ? "Rotation (°)" : "Travel (mm)") : "Step";
-  const yLabel = stop ? (rotary ? "Reaction (kN·m)" : "Reaction (kN)") : "Peak shift (mm)";
-  svg.setAttribute("aria-label",yLabel+" vs "+xLabel);
+  const yLabel = stop ? (rotary ? "Moment on pipe (kN·m)" : "Force on pipe (kN)") : "Peak shift (mm)";
+  svg.setAttribute("aria-label",`${yLabel} vs ${xLabel} · Step ${at} · ${number(points[at][1])} at ${number(points[at][0])}`);
   const limits = (i: number) => {
     const values = points.map(p => p[i]);
     const min = Math.min(0,...values), max = Math.max(0,...values);
@@ -86,8 +94,11 @@ function plot(path: LoadPath, axis: number, at: number) {
     add("text",{x,y,fill:"currentColor","text-anchor":anchor,"font-size":11},text);
   label(82,16,yLabel,"start");
   label(245,180,xLabel);
-  for (const v of [left,right]) label(x(v),162,number(v));
-  for (const v of [low,high]) label(74,y(v)+4,number(v),"end");
+  const noMotion = points.every(([x])=>x===0);
+  const noResponse = points.every(([,y])=>y===0);
+  for (const v of noMotion ? [0] : [left,right]) label(x(v),162,number(v));
+  for (const v of noResponse ? [0] : [low,high]) label(74,y(v)+4,number(v),"end");
+  if (noMotion || noResponse) label(245,88,noMotion ? "No visible travel" : "No visible response");
   add("path",{d:`M82 ${y(0)}H408 M${x(0)} 33V145`,stroke:"currentColor",opacity:0.35});
   const colors = ["#138da0","#db802c"];
   for (let leg=0;leg<2*path.cycles;leg++) {
@@ -109,7 +120,7 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
   const {steps,stepsPerLeg: n} = path;
   const peak = steps.reduce((best,step) => (step.geometry?.swingRad ?? 0) > (best.geometry?.swingRad ?? 0) ? step : best);
   if (peak.geometry) {
-    root.append(row({severity:"warn",source:"Geometry",edgeId:peak.geometry.edgeId,
+    root.append(row({severity:"info",source:"Geometry",edgeId:peak.geometry.edgeId,
       message:`Peak chord swing over all steps ${deg(peak.geometry.swingRad)} · Computed from displacements. Frame stiffness uses the original geometry.`}));
   }
   const box = document.createElement("div");
@@ -138,6 +149,7 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
     const leg = Math.floor((i-1)/n);
     const name = i === 0 ? "Initial SUS" : `Cycle ${1+Math.floor(leg/2)} · ${leg%2 ? "Unload" : "Load"}`;
     readout.textContent = `${name} · ${number(step.factor*100)}% · Step ${i}/${steps.length-1}`;
+    slider.setAttribute("aria-valuetext", readout.textContent);
     graph.replaceChildren(plot(path,axis,i));
     const residual = i > 0 && step.factor === 0;
     results.replaceChildren(row({severity:"info",source:residual?"Residual":"Motion",nodeId:step.shiftNode,
@@ -145,7 +157,7 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
     if (s) {
       const motion = s.dof >= 3 ? deg : mm;
       results.append(row({severity:"info",source:axes[s.dof],nodeId:s.nodeId,
-        message:`${s.branch ? (s.branch>0?"Positive slide":"Negative slide") : "Elastic / held"} · Travel ${motion(s.travel)} · Reaction ${number(s.reaction)} ${s.dof >= 3 ? "kN·m" : "kN"} · Slip ${motion(s.slip)} · Stop loss to date ${number(s.dissipationKj)} kJ`}));
+        message:`${s.branch ? (s.branch>0?"Positive slide":"Negative slide") : "Elastic / held"} · Travel ${motion(s.travel)} · On pipe ${number(s.reaction)} ${s.dof >= 3 ? "kN·m" : "kN"} · Slip ${motion(s.slip)} · Stop loss to date ${number(s.dissipationKj)} kJ`}));
     }
     if (step.geometry) results.append(chord(step.geometry,row));
   };
