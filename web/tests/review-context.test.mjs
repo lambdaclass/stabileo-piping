@@ -55,6 +55,11 @@ test('review connects pump choices to the model and hydraulic modes to the corre
   assert.ok(await page.isVisible('#hydraulics-nodes-table'));
   await page.click('#hydraulics-nodes-table tr[data-select-node="1"]');
   assert.match(await context.innerText(), /N1[\s\S]*bar g/);
+  await page.click('#btn-units');
+  assert.match(await context.innerText(), /psi g/);
+  assert.match(await page.innerText('#hydraulics-nodes-table thead'), /psi g/);
+  const pressure = await page.innerText('#hydraulics-nodes-table [data-select-node="1"] td:nth-child(4)');
+  assert.ok((await context.innerText()).includes(pressure + ' psi g'));
   await page.click('[data-htab="edges"]');
   assert.equal(await page.getAttribute('[data-mode="velocity"]', 'aria-pressed'), 'true');
   await page.click('[data-result-grid="stress"]');

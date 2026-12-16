@@ -2107,7 +2107,18 @@ export class PipingViewer3D {
         });
         if (style !== "rigid") {
           const flange = flangeDims(g.od);
-          const half = built.faceToFace / 2 + flange.thickness + flange.hubLength;
+          // Keep narrow pipe stubs pickable separately from the wider flange rims.
+          for (const side of [-1, 1]) {
+            const center = side * built.faceToFace / 2;
+            const radius = flange.od / 2;
+            this.pickPrims.push({
+              kind: "obb", inv: frame.clone().invert(), target,
+              box: new THREE.Box3(
+                new THREE.Vector3(center - flange.studHalfLength, -radius, -radius),
+                new THREE.Vector3(center + flange.studHalfLength, radius, radius)),
+            });
+          }
+          const half = built.faceToFace / 2 + flange.thickness + flange.gap / 2 + flange.hubLength;
           const box = new THREE.Box3(new THREE.Vector3(-half, -built.width, -flange.od / 2),
             new THREE.Vector3(half, built.width, built.height));
           this.valveDetails.set(edge.id, this.boxCorners(box.expandByScalar(r * 0.6)).map(p => p.applyMatrix4(frame)));

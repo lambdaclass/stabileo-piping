@@ -222,6 +222,8 @@ export function arrowHeadX(radius: number, length: number, tip: number, seg = 16
 export interface FlangeDims {
   od: number;
   thickness: number;
+  gap: number;
+  studHalfLength: number;
   hubLength: number;
   hubRadius: number;
   boltCircleR: number;
@@ -234,6 +236,8 @@ export interface FlangeDims {
 export function flangeDims(pipeOd: number): FlangeDims {
   const od = 1.25 * pipeOd + 0.075;
   const thickness = 0.05 * pipeOd + 0.016;
+  const boltR = 0.006 + 0.012 * pipeOd;
+  const gap = Math.max(0.003, 0.01 * pipeOd);
   const boltCircleR = (0.5 * (od + pipeOd) + 0.02) / 2;
   const bolts = pipeOd < 0.1 ? 4 : pipeOd < 0.3 ? 8 : pipeOd < 0.4 ? 12 : pipeOd < 0.55 ? 16 : 20;
   return {
@@ -243,7 +247,8 @@ export function flangeDims(pipeOd: number): FlangeDims {
     hubRadius: pipeOd * 0.5 * 1.16 + 0.004,
     boltCircleR,
     bolts,
-    boltR: 0.006 + 0.012 * pipeOd,
+    boltR, gap,
+    studHalfLength: thickness + gap / 2 + boltR * 1.7 * 1.5,
     raisedFaceR: pipeOd * 0.5 + (boltCircleR - pipeOd * 0.5) * 0.45,
   };
 }
@@ -288,7 +293,7 @@ export function flangeJoint(pipeOd: number, x: number, hubLeft: boolean, hubRigh
 } {
   const d = flangeDims(pipeOd);
   const r = pipeOd / 2;
-  const gap = Math.max(0.003, 0.01 * pipeOd);
+  const gap = d.gap;
   const metal: THREE.BufferGeometry[] = [];
   const bolts: THREE.BufferGeometry[] = [];
   const gasket: THREE.BufferGeometry[] = [];
@@ -309,7 +314,7 @@ export function flangeJoint(pipeOd: number, x: number, hubLeft: boolean, hubRigh
     const a = (i + 0.5) * (2 * Math.PI / d.bolts);
     const cy = Math.cos(a) * d.boltCircleR;
     const cz = Math.sin(a) * d.boltCircleR;
-    const stud = cylX(d.boltR * 0.8, d.boltR * 0.8, x - span / 2 - nutH * 1.5, x + span / 2 + nutH * 1.5, 12);
+    const stud = cylX(d.boltR * 0.8, d.boltR * 0.8, x - d.studHalfLength, x + d.studHalfLength, 12);
     stud.translate(0, cy, cz);
     bolts.push(stud);
     for (const side of [-1, 1]) {

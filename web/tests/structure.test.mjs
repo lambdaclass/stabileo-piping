@@ -54,9 +54,37 @@ member 3 frame 1 3 offset={}`),
   await page.waitForFunction(original => document.querySelector('#drawing-scale').textContent === original, scale);
   assert.ok(await page.isChecked('#structure-visible'));
   assert.deepEqual(await stage.boundingBox(), rect);
+  await page.click('#btn-support-legend');
+  await page.click('#support-legend [data-kind="rest"]');
+  await page.click('#structure-fit');
+  await page.waitForFunction(original => document.querySelector('#drawing-scale').textContent !== original, scale);
+  await page.click('#support-legend [data-view="line"]');
+  await page.waitForFunction(original => document.querySelector('#drawing-scale').textContent === original, scale);
   assert.deepEqual((await save(page)).network, before.network);
   await page.click('#structure-clear');
   assert.ok(await page.isHidden('#structure-caption'));
   assert.ok(await page.isHidden('#structure-actions'));
   assert.equal(await page.innerText('#project-fit-label'), 'Fit model');
+});
+
+test('a new project drops the previous support load destination and placement', async t => {
+  const page = await open(t);
+  await page.setInputFiles('#stabileo-model-file', {
+    name: 'old-rack.txt', mimeType: 'text/plain',
+    buffer: Buffer.from('stabileo-model 1\nmode 3d\nnode 1 0 0 0\nnode 2 1 0 0\nmember 1 frame 1 2'),
+  });
+  await page.waitForSelector('#structure-caption:visible');
+  await page.locator('#stabileo-dx').evaluate(input => {
+    input.value = '42';
+    input.dispatchEvent(new Event('input'));
+  });
+  await page.click('#structure-panel summary');
+  await page.click('#structure-clear');
+  assert.equal(await page.textContent('#stabileo-model-name'), 'old-rack.txt');
+  await page.click('#example-summary');
+  await page.click('[data-example="loop-network"]');
+  await page.waitForFunction(() => document.querySelector('[data-example="loop-network"]').ariaPressed === 'true');
+  assert.equal(await page.textContent('#stabileo-model-name'), '');
+  assert.equal(await page.inputValue('#stabileo-dx'), '0');
+  assert.ok(await page.isHidden('#structure-caption'));
 });

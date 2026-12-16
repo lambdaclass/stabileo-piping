@@ -440,6 +440,7 @@ class PipingWorkbenchApp {
   private stabileoTimer: number | undefined;
   private reference?: { layer: StructuralLayer; source: "demo" | "file" | "loads" };
   private referenceRead = 0;
+  private loadModelRead = 0;
   private showSupportLegend = false;
   private supportDetail = false;
   private supportFilter: SupportKind["kind"] | "all" = "all";
@@ -710,10 +711,7 @@ class PipingWorkbenchApp {
     byId("review-prev").onclick = () => this.reviewRun(-1);
     byId("review-next").onclick = () => this.reviewRun(1);
     byId("review-focus").onclick = () => this.reviewRun(0);
-    byId("project-fit").onclick = () => {
-      if (this.reference) this.viewer.setViewPreset("pipes");
-      else this.viewer.resetView();
-    };
+    byId("project-fit").onclick = () => this.fitPiping();
     byId("project-issues").onclick = () => {
       this.switchTab("issues");
       if (window.innerWidth < 1000) this.setPanel("project", false);
@@ -1497,7 +1495,7 @@ class PipingWorkbenchApp {
           + row("Velocity", e.velocityMS.toFixed(2) + " m/s") + row("Head loss", e.headLossM.toFixed(2) + " m");
       } else if (n) {
         body = row("Node", "N" + n.nodeId) + row("Head", n.totalHeadM.toFixed(2) + " m")
-          + row("Pressure", (n.pressurePa / 1e5).toFixed(2) + " bar g")
+          + row("Pressure", this.units.fmt("pressure", n.pressurePa) + " " + this.units.label("pressure"))
           + row("Elevation (m)", (n.elevationM ?? network.nodes.find(v => v.id === n.nodeId)?.position[2])?.toFixed(2) ?? "—");
       } else {
         body = row("Max velocity", evaluation.maxVelocityMS.toFixed(2) + " m/s")
@@ -1537,11 +1535,16 @@ class PipingWorkbenchApp {
     renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => this.framePump(id, "Connections"));
   }
 
+  private fitPiping(): void {
+    if (this.reference) this.viewer.setViewPreset("pipes");
+    else this.viewer.resetView();
+  }
+
   private framePump(id: number, view: "Pump" | "Connections" | "Full line"): void {
     if (this.selection?.kind !== "edge" || this.selection.id !== id) this.handleSelect({ kind: "edge", id }, true);
     this.setLayout("drawing");
     this.viewer.resize();
-    if (view === "Full line") this.viewer.resetView();
+    if (view === "Full line") this.fitPiping();
     else if (view === "Connections") this.viewer.focusConnections(id);
     else this.viewer.focusEdge(id);
   }
@@ -2639,7 +2642,17 @@ class PipingWorkbenchApp {
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
-    if (this.historyResetPending) this.clearStructure();
+    if (this.historyResetPending) {
+      this.clearStructure();
+      this.loadModelRead++;
+      window.clearTimeout(this.stabileoTimer);
+      this.stabileoModel = null;
+      this.renderStabileoModelName();
+      for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
+        const input = byId<HTMLInputElement>(id);
+        input.value = input.defaultValue;
+      }
+    }
     byId("structure-demo").hidden = !bundle.network.nodes.some(n => n.name === "RACK_MID");
     this.bundle = bundle;
     this.runs.setNetwork(bundle.network);
@@ -3183,6 +3196,9 @@ class PipingWorkbenchApp {
       this.renderUnitsStatus();
       this.renderSupportLegend();
       this.applyViewerUnits();
+      this.renderReviewContext();
+      this.renderHydraulicsTables();
+      this.syncTableSelection();
       this.renderPumps();
       if (["solved", "preview"].includes(this.solveState)) this.renderStressTables();
       this.renderProjectOverview();
@@ -3233,13 +3249,23 @@ class PipingWorkbenchApp {
       const file = modelFile.files?.[0];
       modelFile.value = "";
       if (!file) return;
-      this.stabileoModel = { name: file.name, text: await file.text() };
+      const read = ++this.loadModelRead;
+      let text: string;
+      try {
+        text = await file.text();
+      } catch {
+        if (read === this.loadModelRead) this.toast("fail", "Support loads", "Could not read the structural model.");
+        return;
+      }
+      if (read !== this.loadModelRead) return;
+      this.stabileoModel = { name: file.name, text };
       if (this.reference?.source === "loads") this.clearStructure();
       if (!this.reference) this.showStructure(this.stabileoModel.text, file.name, "loads");
       this.renderStabileoModelName();
       this.refreshStabileoExports();
     });
     byId<HTMLButtonElement>("btn-stabileo-model-clear").addEventListener("click", () => {
+      this.loadModelRead++;
       this.stabileoModel = null;
       if (this.reference?.source === "loads") this.clearStructure();
       this.renderStabileoModelName();
@@ -3335,7 +3361,7 @@ class PipingWorkbenchApp {
     for (const button of el.querySelectorAll<HTMLButtonElement>("[data-view]")) {
       button.onclick = () => {
         if (!node) return;
-        if (button.dataset.view === "line") return this.viewer.resetView();
+        if (button.dataset.view === "line") return this.fitPiping();
         this.supportDetail = button.dataset.view === "detail";
         this.focusSupport(node.id);
       };
@@ -4217,6 +4243,7 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("hydraulics-meta").textContent =
       `${hyd.iterations ?? "—"} iter · v_max ${evaluation.maxVelocityMS.toFixed(2)} m/s`;
 
+    byId("hydraulic-pressure-heading").textContent = `P (${this.units.label("pressure")})`;
     const nodesBody = byId<HTMLTableElement>("hydraulics-nodes-table").tBodies[0];
     nodesBody.innerHTML = hyd.nodes
       .map((nh) => {
@@ -4229,7 +4256,7 @@ class PipingWorkbenchApp {
             <td>${this.rowButton(`N${nh.nodeId}`, name)}</td>
             <td>${escapeHtml(kind)}</td>
             <td class="num">${nh.totalHeadM.toFixed(2)}</td>
-            <td class="num">${(nh.pressurePa / 1e5).toFixed(2)}</td>
+            <td class="num">${this.units.fmt("pressure", nh.pressurePa)}</td>
             <td class="num">${z.toFixed(2)}</td>
           </tr>`;
       })
