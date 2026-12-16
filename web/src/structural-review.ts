@@ -81,7 +81,7 @@ export class StructuralReview {
     };
     if (rotation) {
       options(this.steps,"Load increments",[4,8,16,32,64],"increments",16);
-      options(this.repeats,"Member divisions",[1,2,4,8,16,32,64],"divisions",4);
+      options(this.repeats,"Member divisions",[2,4,8,16,32,64],"divisions",4);
     } else {
       options(this.steps,"Steps per leg",[2,4,8,16,32],"steps / leg",4);
       options(this.repeats,"Cycle count",[1,2,3,4],"× SUS → OPE → SUS",2);
@@ -131,7 +131,7 @@ export class StructuralReview {
     this.status.textContent = this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
       : this.stiffness.value === "rotation"
-      ? "Mechanical frames only. Thermal or pressure strain, prescribed movements, gaps and bilinear stops are unsupported."
+      ? "Zero-pressure mechanical frames only. Excludes thermal strain, imposed motion, gaps, connectors, rotational springs and bilinear stops."
       : "Use prescribed temperatures and pressures. No hydraulic results or design approval.";
   }
 

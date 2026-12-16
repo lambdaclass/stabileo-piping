@@ -1,20 +1,26 @@
 import type { Issue } from "./types.ts";
 
-interface Chord { edgeId: number; swingRad: number; lengthChangeM: number; projectionErrorM: number }
+interface Chord {
+  edgeId: number; elementId: number; isBend: boolean; originalLengthM: number;
+  swingRad: number; lengthChangeM: number; projectionDifferenceM: number;
+}
 interface Stop {
   nodeId: number; dof: number; travel: number; reaction: number; slip: number;
   branch: number; dissipationKj: number;
 }
 interface Step {
   factor: number; stops: Stop[]; closedGaps: number; slidingGaps: number;
-  maxShiftM: number; shiftNode: number; geometry?: Chord;
+  maxShiftM: number; shiftNode: number | null; shiftEdge: number | null;
+  shiftBendPoint: string | null; shiftPositionM: number[]; geometry?: Chord; axial?: Chord;
 }
 export interface LoadPath {
   conditionId: string; stepsPerLeg: number; cycles: number; steps: Step[]; warnings: string[];
 }
 export interface RotationReview {
   conditionId: string; increments: number; iterations: number; divisions: number;
-  nodes: {nodeId: number; linearM: number[]; translationM: number[]; rotationRad: number[]; differenceM: number}[];
+  nodes: {nodeId: number | null; edgeId: number | null; bendPoint: string | null; positionM: number[];
+    linearM: number[]; translationM: number[]; rotationRad: number[]; differenceM: number}[];
+  bendElements: number; axial?: Chord;
   geometry?: Chord; warnings: string[];
 }
 type Row = (issue: Issue) => HTMLElement;
@@ -23,9 +29,17 @@ const mm = (m: number) => (1000*m).toFixed(3) + " mm";
 const deg = (r: number) => (180*r/Math.PI).toFixed(3) + "°";
 const number = (v: number) => Math.abs(v) < 1e-10 ? "0" : Number(v.toPrecision(5)).toString();
 
-function chord(c: Chord, row: Row) {
-  return row({source:"Chord", severity:"info", edgeId:c.edgeId,
-    message:`Largest straight chord swing ${deg(c.swingRad)} · Change in length ${mm(c.lengthChangeM)} · Projection difference ${mm(c.projectionErrorM)}`});
+function chord(c: Chord, row: Row, axial = false) {
+  const element = `${c.isBend ? "Bend" : "Straight"} element ${c.elementId} · Original length ${mm(c.originalLengthM)}`;
+  return row({source:axial?"Length":"Swing", severity:"info", edgeId:c.edgeId,
+    message:axial ? `Largest absolute length change · Signed change ${mm(c.lengthChangeM)} · ${element}`
+      : `Largest element swing ${deg(c.swingRad)} · ${element} · Length change ${mm(c.lengthChangeM)} · Length minus axial projection ${mm(c.projectionDifferenceM)}`});
+}
+
+function station(edge: number | null, bend: string | null, at: number[]) {
+  if (bend) return `Bend ${bend} · `;
+  if (edge == null) return "";
+  return `Mesh point at (${at.map(v => v.toFixed(4)).join(", ")}) m · `;
 }
 
 function notes(root: HTMLElement, warnings: string[], row: Row) {
@@ -43,17 +57,18 @@ function notes(root: HTMLElement, warnings: string[], row: Row) {
 
 export function showRotation(root: HTMLElement, r: RotationReview, row: Row) {
   const head = document.createElement("strong");
-  head.textContent = `${r.conditionId} · Full mechanical load · ${r.increments} increments · ${r.iterations} iterations · ${r.divisions} divisions per straight member`;
+  head.textContent = `${r.conditionId} · Full mechanical load · ${r.increments} increments · ${r.iterations} iterations · ${r.divisions} divisions per straight member · ${r.bendElements} bend elements · ${r.nodes.length} stations`;
   root.append(head);
   if (r.geometry) root.append(chord(r.geometry,row));
+  if (r.axial) root.append(chord(r.axial,row,true));
   const details = document.createElement("details");
   const title = document.createElement("summary");
-  title.textContent = "Other original frame nodes";
+  title.textContent = "Other nodes and mesh points";
   details.append(title);
   r.nodes.forEach((n,i) => {
     const values = n.translationM.map(mm).join(", ");
-    (i < 3 ? root : details).append(row({source:"3D frame",severity:"info",nodeId:n.nodeId,
-      message:`Δ from linear ${mm(n.differenceM)} · XYZ (${values}) · Rotation vector ${deg(Math.hypot(...n.rotationRad))}`}));
+    (i < 3 ? root : details).append(row({source:"3D frame",severity:"info",nodeId:n.nodeId ?? undefined,edgeId:n.edgeId ?? undefined,
+      message:`${station(n.edgeId,n.bendPoint,n.positionM)}Δ from linear ${mm(n.differenceM)} · XYZ (${values}) · Rotation vector ${deg(Math.hypot(...n.rotationRad))}`}));
   });
   if (r.nodes.length > 3) root.append(details);
   notes(root,r.warnings,row);
@@ -121,7 +136,7 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
   const peak = steps.reduce((best,step) => (step.geometry?.swingRad ?? 0) > (best.geometry?.swingRad ?? 0) ? step : best);
   if (peak.geometry) {
     root.append(row({severity:"info",source:"Geometry",edgeId:peak.geometry.edgeId,
-      message:`Peak chord swing over all steps ${deg(peak.geometry.swingRad)} · Computed from displacements. Frame stiffness uses the original geometry.`}));
+      message:`Peak element swing over all steps ${deg(peak.geometry.swingRad)} · Computed from displacements. Frame stiffness uses the original geometry.`}));
   }
   const box = document.createElement("div");
   box.className = "path-review";
@@ -152,14 +167,15 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
     slider.setAttribute("aria-valuetext", readout.textContent);
     graph.replaceChildren(plot(path,axis,i));
     const residual = i > 0 && step.factor === 0;
-    results.replaceChildren(row({severity:"info",source:residual?"Residual":"Motion",nodeId:step.shiftNode,
-      message:`Max. shift from initial SUS ${mm(step.maxShiftM)} · ${step.closedGaps} closed gaps · ${step.slidingGaps} sliding`}));
+    results.replaceChildren(row({severity:"info",source:residual?"Residual":"Motion",nodeId:step.shiftNode ?? undefined,edgeId:step.shiftEdge ?? undefined,
+      message:`${station(step.shiftEdge,step.shiftBendPoint,step.shiftPositionM)}Max. shift from initial SUS ${mm(step.maxShiftM)} · ${step.closedGaps} closed gaps · ${step.slidingGaps} sliding`}));
     if (s) {
       const motion = s.dof >= 3 ? deg : mm;
       results.append(row({severity:"info",source:axes[s.dof],nodeId:s.nodeId,
         message:`${s.branch ? (s.branch>0?"Positive slide":"Negative slide") : "Elastic / held"} · Travel ${motion(s.travel)} · On pipe ${number(s.reaction)} ${s.dof >= 3 ? "kN·m" : "kN"} · Slip ${motion(s.slip)} · Stop loss to date ${number(s.dissipationKj)} kJ`}));
     }
     if (step.geometry) results.append(chord(step.geometry,row));
+    if (step.axial) results.append(chord(step.axial,row,true));
   };
   slider.oninput = choose.onchange = render;
   controls.append(choose,slider,readout);

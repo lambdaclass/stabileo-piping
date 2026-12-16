@@ -1,4 +1,5 @@
 import {test} from 'node:test';
+import {readFile} from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import {open,save} from './workbench.mjs';
 import {missingHeadIssues} from '../src/issues.ts';
@@ -221,13 +222,41 @@ test('a solved cold mechanical frame can compare 3D motion without replacing the
   await panel.getByRole('button',{name:'Compare rotations'}).click();
   await panel.getByText(/Full mechanical load/).waitFor();
   assert.match(await panel.innerText(), /Δ from linear 326.841 mm/);
+  assert.match(await panel.innerText(), /17 stations/);
+  assert.match(await panel.innerText(), /Length minus axial projection/);
+  const interior = panel.locator("button.issue-item").filter({hasText:"Mesh point at"});
+  assert.equal(await interior.count(), 15);
+  assert.match(await interior.first().locator(".issue-element").textContent(), /E1 · Test beam/);
+  assert.equal(await panel.getByLabel("Member divisions").locator('option[value="1"]').count(),0);
   await panel.getByLabel('Member divisions').selectOption('32');
   await panel.getByRole('button',{name:'Compare rotations'}).click();
   await panel.getByText(/32 divisions per straight/).waitFor();
   assert.doesNotMatch(await panel.innerText(), /NL-3|Sparse Cholesky solver/);
+  assert.equal(await interior.count(),31);
   assert.equal(await p.isEnabled('#btn-export-md'),true);
   await p.click('#toggle-structural-review');
   assert.equal(await panel.locator('.issue-item').count(),0);
+});
+
+test('a fixed span reports the interior peak against its selectable pipe', async t => {
+  const p = await open(t);
+  const {network} = JSON.parse(await readFile('../docs/examples/frame-rotation.json','utf8'));
+  network.name = 'Fixed span';
+  network.nodes[1].position = [12,0,0];
+  network.nodes[1].support = {kind:'anchor'};
+  network.edges[0].kind.dn = 25;
+  delete network.stressData;
+  await load(p,'fixed.json',JSON.stringify({network}));
+  await title(p,'Fixed span');
+  await p.click('#tab-button-issues');
+  await p.click('#toggle-structural-review');
+  const panel = p.locator('#structural-review');
+  await panel.getByLabel('Structural analysis mode').selectOption('rotation');
+  await panel.getByLabel('Member divisions').selectOption('16');
+  await panel.getByRole('button',{name:'Compare rotations'}).click();
+  const peak = panel.locator('button.issue-item').filter({hasText:'Δ from linear'}).first();
+  assert.match(await peak.innerText(), /Mesh point at \(6.0000, 0.0000, 0.0000\) m · Δ from linear 153.36/);
+  assert.match(await peak.locator('.issue-element').textContent(), /E1 · Test beam/);
 });
 
 test('the reversal example draws a signed loop and clears it when the model is solved again', async t => {
