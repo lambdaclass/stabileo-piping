@@ -1522,7 +1522,9 @@ fn evaluate_pump_api610_checks(
                 at: pt,
                 load: extract_nozzle_load(n_to, false),
             };
-            let res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
+            let mut res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
+            res.center_inferred = geometry.center_m.is_none();
+            res.shaft_inferred = given_shaft.is_none();
             if worst.as_ref().is_none_or(|(w, _)| pump_check_worse(&res, w)) {
                 worst = Some((res, base.hot));
             }

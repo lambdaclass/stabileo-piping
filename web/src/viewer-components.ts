@@ -1,3 +1,4 @@
+import type { PumpFrame } from "./pump-frame.ts";
 /**
  * Piping components for the 3D viewer, built from the element's outside diameter and the model
  * data: valves by control type, flange joints, tees by B31J branch type, reducers, rigid elements,
@@ -330,6 +331,7 @@ export function buildPump(
   suctionOd: number,
   dischargeOd: number,
   seg: number,
+  resolved?: PumpFrame,
 ): { span: number; height: number } {
   const key = `edge:${edgeId}`;
   const pipe = edgeColor(edgeId, "pipe", HEX.pipe);
@@ -357,30 +359,51 @@ export function buildPump(
   const rs = suctionOd / 2;
   const rd = dischargeOd / 2;
   const rl = lineOd / 2;
-  // Nozzles (casing colour) and flanges.
-  sink.add("metal", cylX(rs * 1.08, rs * 1.15, xS, -Rc * 0.55, seg), frame, casing, key);
-  sink.add("metal", cylX(rd * 1.15, rd * 1.08, Rc * 0.55, xD, seg), frame, casing, key);
-  addFlangeJoint(sink, frame, suctionOd, xS - jS / 2, true, false, key, seg);
-  addFlangeJoint(sink, frame, dischargeOd, xD + jD / 2, false, true, key, seg);
-  // Reducers to line size and line stubs to the nodes.
-  let xa = xS - jS - fdS.hubLength;
-  if (redS > 0) {
-    sink.add("metal", cylX(rl, rs, xa - redS, xa, seg), frame, pipe, key);
-    xa -= redS;
+  if (resolved) {
+    for (const [i, port] of resolved.ports.entries()) {
+      const od = i ? dischargeOd : suctionOd;
+      const flange = makeFrame(port.point, port.axis);
+      addFlangeJoint(sink, flange, od, 0, false, true, key, seg);
+      const toCenter = resolved.center.clone().sub(port.point);
+      const distance = toCenter.length();
+      if (distance > Rc * 0.4) {
+        const frameNeck = makeFrame(port.point, toCenter.normalize());
+        sink.add("metal", cylX(od*0.52, od*0.64, 0, distance, seg), frameNeck, casing, key);
+      }
+    }
+  } else {
+    // Nozzles (casing colour) and flanges.
+    sink.add("metal", cylX(rs * 1.08, rs * 1.15, xS, -Rc * 0.55, seg), frame, casing, key);
+    sink.add("metal", cylX(rd * 1.15, rd * 1.08, Rc * 0.55, xD, seg), frame, casing, key);
+    addFlangeJoint(sink, frame, suctionOd, xS - jS / 2, true, false, key, seg);
+    addFlangeJoint(sink, frame, dischargeOd, xD + jD / 2, false, true, key, seg);
+    // Reducers to line size and line stubs to the nodes.
+    let xa = xS - jS - fdS.hubLength;
+    if (redS > 0) {
+      sink.add("metal", cylX(rl, rs, xa - redS, xa, seg), frame, pipe, key);
+      xa -= redS;
+    }
+    if (xa > -len / 2) sink.add("metal", cylX(rl, rl, -len / 2, xa, seg), frame, pipe, key);
+    let xb = xD + jD + fdD.hubLength;
+    if (redD > 0) {
+      sink.add("metal", cylX(rd, rl, xb, xb + redD, seg), frame, pipe, key);
+      xb += redD;
+    }
+    if (xb < len / 2) sink.add("metal", cylX(rl, rl, xb, len / 2, seg), frame, pipe, key);
+
   }
-  if (xa > -len / 2) sink.add("metal", cylX(rl, rl, -len / 2, xa, seg), frame, pipe, key);
-  let xb = xD + jD + fdD.hubLength;
-  if (redD > 0) {
-    sink.add("metal", cylX(rd, rl, xb, xb + redD, seg), frame, pipe, key);
-    xb += redD;
-  }
-  if (xb < len / 2) sink.add("metal", cylX(rl, rl, xb, len / 2, seg), frame, pipe, key);
 
   // Volute casing: shaft along local +Y, scroll suggested by an eccentric second shell.
   const Wc = Rc * 0.85;
   sink.add("metal", cylY(Rc, Rc, -Wc / 2, Wc / 2, seg + 8), frame, casing, key);
   sink.add("metal", cylY(Rc * 0.86, Rc * 0.86, -Wc * 0.42, Wc * 0.42, seg + 8, Rc * 0.18, Rc * 0.16), frame, casing, key);
   sink.add("metal", cylY(Rc * 0.55, Rc * 0.55, -Wc / 2 - Rc * 0.12, -Wc / 2, seg), frame, casing, key);
+  // Cast ribs and cover bolts on the non-drive face.
+  for (let i=0; i<8; i++) {
+    const a = Math.PI * (i+0.5) / 4;
+    sink.add("metal", cylY(Rc*0.055, Rc*0.055, -Wc/2-Rc*0.07, -Wc/2, 6,
+      Math.cos(a)*Rc*0.77, Math.sin(a)*Rc*0.77), frame, fixed(HEX.bolt), key);
+  }
   // Bearing frame, coupling guard, motor.
   const yB0 = Wc / 2;
   const yB1 = yB0 + Rc * 1.05;
@@ -415,6 +438,8 @@ export function buildPump(
   const baseWidth = Math.max(Rc * 2.3, need * 0.6);
   const baseLength = yBase1 - yBase0;
   const baseMid = (yBase0 + yBase1) / 2;
+  // A thin grout bed distinguishes the base from the bearing surface.
+  sink.add("metal", box(baseWidth*1.04, baseLength*1.02, Rc*0.09, 0, baseMid, zBase-Rc*0.285), frame, fixed(0x858b8e), key);
   // Fabricated skid with longitudinal runners and corner hold-downs.
   sink.add("paint", box(baseWidth, baseLength, Rc * 0.08, 0, baseMid, zBase - Rc * 0.04), frame, fixed(HEX.baseplate), key);
   for (const side of [-1, 1]) {

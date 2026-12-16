@@ -1,3 +1,4 @@
+import { pumpFrame } from "./pump-frame.ts";
 import { SectionVolume, type CutBox } from "./section-box.ts";
 import type { StructuralLayer } from "./structure.ts";
 import * as THREE from "three";
@@ -2374,11 +2375,21 @@ export class PipingViewer3D {
         if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchAnnotation, g, 0, 0);
       } else {
         const mid = g.a.clone().add(g.b).multiplyScalar(0.5);
-        const frame = makeFrame(mid, g.dir);
+        const check = this.resultsAvailable ? this.bundle.evaluation.stress.pumpChecks?.find(c => c.edgeId === edge.id) : undefined;
+        const resolved = pumpFrame(check, g.a, g.b);
+        const frame = resolved?.body ?? makeFrame(mid, g.dir);
         const sOd = edge.kind.suctionDn ? getPipeOdM(edge.kind.suctionDn) : g.od;
         const dOd = edge.kind.dischargeDn ? getPipeOdM(edge.kind.dischargeDn) : g.od;
-        const built = buildPump(sink, frame, edge.id, g.len, g.od, sOd, dOd, seg);
-        this.pickPrims.push({ kind: "seg", a: g.a, b: g.b, r: r * 1.3, target });
+        const built = buildPump(sink, frame, edge.id, g.len, g.od, sOd, dOd, seg, resolved);
+        if (resolved) for (const [i, port] of resolved.ports.entries()) {
+          const od = i ? dOd : sOd;
+          this.pickPrims.push({kind:"seg",a:port.point,b:resolved.center,r:od*0.56,target});
+          const fd = flangeDims(od);
+          this.pickPrims.push({kind:"obb",inv:makeFrame(port.point,port.axis).invert(),
+            box:new THREE.Box3(new THREE.Vector3(-fd.studHalfLength,-fd.od/2,-fd.od/2),
+              new THREE.Vector3(fd.studHalfLength,fd.od/2,fd.od/2)),target});
+        }
+        if (!resolved || this.display.style === "centerline") this.pickPrims.push({ kind: "seg", a: g.a, b: g.b, r: r * 1.3, target });
         this.pickPrims.push({
           kind: "obb",
           inv: frame.clone().invert(),
@@ -3421,6 +3432,13 @@ export class PipingViewer3D {
         }
       }
       if (edge.kind.kind === "pump") {
+        const check = this.resultsAvailable ? this.bundle.evaluation.stress.pumpChecks?.find(c => c.edgeId === edge.id) : undefined;
+        if (detailed && g && check && pumpFrame(check,g.a,g.b)) {
+          rows.push(["Shaft", check.shaftInferred ? "Inferred" : "Declared"]);
+          rows.push(["Centre", check.centerInferred ? "Inferred" : "Declared"]);
+          for (const n of check.nozzles ?? []) rows.push([n.name, n.face ?? "—"]);
+        }
+        if (detailed) rows.push(["Casing", "Schematic"]);
         rows.push(["Nozzles", `DN${edge.kind.suctionDn ?? edge.kind.dn} → DN${edge.kind.dischargeDn ?? edge.kind.dn}`]);
         if (detailed) rows.push(["Design point", `${(edge.kind.curve.designFlowM3S * 3600).toFixed(1)} m³/h @ ${edge.kind.curve.designHeadM.toFixed(1)} m`]);
       }
@@ -3517,7 +3535,7 @@ export class PipingViewer3D {
       `<div class="sel-head"><div><div class="sel-title">${escapeHtml(d.title)}</div><div class="sel-sub">${escapeHtml(d.subtitle)}</div></div>` +
       `<div class="sel-actions"><button type="button" class="sel-zoom" title="Zoom to selection (F)">Zoom</button>` +
       `<button type="button" class="sel-close" aria-label="Clear selection" title="Clear selection (Esc)">×</button></div></div>` +
-      d.rows.map(([k, v]) => `<div class="tt-row" data-info="${/^(Length|Size|OD|Material|Nozzles|X, Y, Z|Support|Wall|Insulation|Hydraulic|Rigid mass|Branch|Joint|Bend radius|Design point|Position|Rated|Opening|Set |[XYZ] range|Margin)/.test(k) ? "geometry" : "results"}"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
+      d.rows.map(([k, v]) => `<div class="tt-row" data-info="${/^(Length|Size|OD|Material|Shaft|Centre|Suction|Discharge|Casing|Nozzles|X, Y, Z|Support|Wall|Insulation|Hydraulic|Rigid mass|Branch|Joint|Bend radius|Design point|Position|Rated|Opening|Set |[XYZ] range|Margin)/.test(k) ? "geometry" : "results"}"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
     card.querySelector(".sel-close")?.addEventListener("click", () => this.callbacks.onSelect(null));
     card.querySelector(".sel-zoom")?.addEventListener("click", () => this.zoomToSelection());
     card.hidden = false;
