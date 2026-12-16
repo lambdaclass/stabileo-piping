@@ -77,7 +77,7 @@ Requirements: Rust (stable) and Node.js. For the browser build, also the
 `wasm32-unknown-unknown` target and `wasm-bindgen-cli`.
 
 ```bash
-# Run the test suite and the lints (CI runs both, and the web tests, on every pull request)
+# Run the test suite and lints locally
 cargo test --workspace --release
 cargo clippy --workspace --release --all-targets -- -D warnings
 
