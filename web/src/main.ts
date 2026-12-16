@@ -486,6 +486,7 @@ class PipingWorkbenchApp {
         row.classList.toggle("group-picked", ids.has(Number(row.dataset.selectEdge)));
       }
       if (ids.size) {
+        this.setDrawingFocus(false);
         this.setPanel("properties", true);
         byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
       } else this.setGroupPicking(false);
@@ -562,6 +563,24 @@ class PipingWorkbenchApp {
     }
   }
 
+  private drawingFocus = false;
+
+  // Mask the workspace chrome without changing the dock, ribbon or panel preferences.
+  private setDrawingFocus(on: boolean): void {
+    if (on === this.drawingFocus) return;
+    this.drawingFocus = on;
+    byId("app").classList.toggle("drawing-focus", on);
+    const button = byId("toggle-focus");
+    button.setAttribute("aria-pressed", String(on));
+    button.title = on ? "Restore workspace (Z)" : "Focus drawing (Z)";
+    button.querySelector("span")!.textContent = on ? "Restore workspace" : "Focus";
+    if (this.showSupportLegend) {
+      if (!on && innerWidth >= 1140 && byId("properties").hidden) this.showSupportLegend = false;
+      this.renderSupportLegend();
+    }
+    this.viewer.resize();
+  }
+
   private setPanel(panel: "project" | "properties", open: boolean): void {
     if (open && window.innerWidth < 1000) this.setPanel(panel === "project" ? "properties" : "project", false);
     if (panel === "properties" && !open && this.showSupportLegend && innerWidth >= 1140 && !document.fullscreenElement) {
@@ -632,6 +651,7 @@ class PipingWorkbenchApp {
   }
 
   private bindEvents(): void {
+    byId("toggle-focus").onclick = () => this.setDrawingFocus(!this.drawingFocus);
     const toggle = byId("toggle-ribbon");
     const ribbon = byId("ribbon");
     const expand = (open: boolean) => {
@@ -1177,6 +1197,7 @@ class PipingWorkbenchApp {
     }
     if (command && (e.key === "f" || e.key === "F")) {
       e.preventDefault();
+      this.setDrawingFocus(false);
       this.setPanel("project", true);
       byId<HTMLInputElement>("project-filter").focus();
       return;
@@ -1207,6 +1228,9 @@ class PipingWorkbenchApp {
     };
     const actions: Record<string, () => void> = {
       r: () => this.viewer.resetView(),
+      z: () => {
+        if (!e.repeat && !document.fullscreenElement) this.setDrawingFocus(!this.drawingFocus);
+      },
       f: () => this.viewer.zoomToSelection(),
       i: () => this.toggleIsolation(),
       m: () => click("btn-measure"),
@@ -1391,6 +1415,7 @@ class PipingWorkbenchApp {
   }
 
   private switchTab(tab: DockTab): void {
+    this.setDrawingFocus(false);
     if (this.layout === "drawing") this.setLayout("split");
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
     if (tab === "cases") this.activateWorkspace("analysis");
@@ -2643,6 +2668,7 @@ class PipingWorkbenchApp {
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
     if (this.historyResetPending) {
+      this.setDrawingFocus(false);
       this.clearStructure();
       this.loadModelRead++;
       window.clearTimeout(this.stabileoTimer);
@@ -3179,7 +3205,7 @@ class PipingWorkbenchApp {
       if (this.showSupportLegend) {
         this.supportFilter = "all";
         this.supportDetail = false;
-        if (!document.fullscreenElement && innerWidth >= 1140) this.setPanel("properties", true);
+        if (!this.drawingFocus && !document.fullscreenElement && innerWidth >= 1140) this.setPanel("properties", true);
         byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
         this.viewer.setDisplayOptions({ supports: true });
         this.syncDisplayControls();
@@ -3305,7 +3331,7 @@ class PipingWorkbenchApp {
       this.viewer.setSupportTagFilter("all");
       return;
     }
-    const floating = !!document.fullscreenElement || innerWidth < 1140;
+    const floating = this.drawingFocus || !!document.fullscreenElement || innerWidth < 1140;
     const host = document.querySelector(floating ? ".model-frame" : "#properties .property-scroll")!;
     if (el.parentElement !== host) host.prepend(el);
     const nodes = this.bundle.network.nodes.filter(n => n.support.kind !== "free");
@@ -5335,7 +5361,7 @@ class PipingWorkbenchApp {
     this.renderReviewContext();
     // Picking a point while drawing makes it the start of the next leg.
     if (target?.kind === "node") this.setAppendFrom(target.id);
-    if (target && window.innerWidth >= 1140) this.setPanel("properties", true);
+    if (target && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
     if (target?.kind === "edge" && this.rankedRuns.length) {
       const rank = this.rankedRuns.findIndex(([id]) => id === target.id);
       if (rank >= 0) this.reviewIndex = rank;

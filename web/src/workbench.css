@@ -386,3 +386,13 @@
 #toggle-ribbon .ui-icon { width:16px; height:16px; }
 #toggle-ribbon[aria-expanded=false] .ui-icon { transform:rotate(180deg); }
 @media(max-width:1000px) { #toggle-ribbon { margin-left:auto; } }
+
+/* Drawing focus leaves camera, case, measurement, legend and status accessible. */
+#app.drawing-focus :is(.workspaces, #ribbon, #project, #properties, #inspector),
+#app.drawing-focus .titlebar-tools > :not(#toggle-focus) { display:none; }
+#toggle-focus[aria-pressed=true] { background:#086e79; color:white; }
+#toggle-focus[aria-pressed=true]:hover { background:#0b8490; }
+#toggle-focus[aria-pressed=true] span { display:inline; }
+@media(max-width:480px) {
+  #toggle-focus[aria-pressed=true] span { display:none; }
+}

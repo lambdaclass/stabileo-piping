@@ -69,6 +69,9 @@
         </div>
         <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
+          <button type="button" class="title-btn" id="toggle-focus" aria-pressed="false" aria-label="Drawing focus" title="Focus drawing (Z)">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-fit"/></svg><span>Focus</span>
+          </button>
           <button class="title-btn" id="toggle-project" aria-controls="project" aria-expanded="true" aria-label="Project explorer" title="Project explorer"><svg class="ui-icon"><use href="#icon-layers"/></svg><span>Project</span></button>
           <button class="title-btn" id="toggle-properties" aria-controls="properties" aria-expanded="true" aria-label="Properties" title="Properties"><svg class="ui-icon"><use href="#icon-grid"/></svg><span>Properties</span></button>
           <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
@@ -493,6 +496,7 @@
                     <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
                     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
                     <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
+                    <tr><td><kbd>Z</kbd></td><td>Focus drawing · restore workspace</td></tr>
                     <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
                     <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
                     <tr><td><kbd>Delete</kbd></td><td>Delete the selected run, or remove the selected point</td></tr>
