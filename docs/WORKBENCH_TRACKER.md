@@ -2,7 +2,25 @@
 
 [Plan y referencias](WORKBENCH_3.md) · [Catálogo visual](VISUAL_CATALOG.md) · [Pruebas del visor](../web/tests/) · [Limitaciones conocidas](KNOWN_ISSUES.md)
 
-Actualizado el 16 de diciembre de 2026. La rama local de LambdaClass es `feat/industrial-viewer-5-workbench-4`, basada en `876cb62`. Las entradas de Workbench 3 e Industrial Viewer 4 conservan sus referencias históricas y su estado durante el desarrollo.
+Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://github.com/lambdaclass/stabileo-piping/pull/64) en `dbe76af` tras la segunda revisión de `bb2ea9c` y 77 pruebas web locales aprobadas. Las versiones anteriores conservan sus referencias de desarrollo.
+
+## Industrial Viewer 6.0
+
+Rama local `feat/industrial-viewer-6-clearances` sobre `dbe76af`. [Guía y ejemplo reproducible](INDUSTRIAL_VIEWER_6.md) · [Pruebas de aros](../web/tests/handwheel.test.mjs) · [Recorrido visual](../web/tests/viewer6-screens.mjs)
+
+| ID | Estado | Entrega | Verificación |
+|---|---|---|---|
+| IV6-01 | En rama · `4d30db0` | Aro de volante manual con diámetro exterior, altura al centro, sección circular y giro | Validación, exportación, piezas verticales e inclinadas y coincidencia con el dibujo. |
+| IV6-02 | En rama · `4d30db0` | Selección de caños, aros o ambos contra el rack | Traslación y giro, cambio de aislamiento, solape de 5 mm, tangencia entre muestras y cambio de catálogo. |
+| IV6-03 | En rama · `e502659` | Editor de envolventes por pieza, tramo o nodo | Se pueden modificar por separado las dos bridas, su posición y sus dimensiones. |
+| IV6-04 | En rama · `e502659` | Cajas orientadas y cilindros con tapas planas frente a los perfiles del rack | Contacto, contención, cavidades, giro y error de discretización. El visor distingue la envolvente activa en ámbar. |
+| IV6-05 | En rama · `e502659` | Revisión compacta con foco y filtro de pares | Avance y retroceso sobre la lista filtrada y vuelta a la fila activa a 1356 × 691. |
+| IV6-06 | En rama · `e502659` | Informe JSON con geometría, unidades, ubicación, exclusiones y resultados | Conserva los pares filtrados e invalida el informe al editar los datos. Los solapes de envolventes se exportan sin profundidad. |
+| WB4-10 | En rama · `87b71c8` | Contraste del grupo y de la lista de separaciones en tema oscuro | Capturas a 1356 × 691 y reapertura del informe antes de cada PDF en la prueba de impresión. |
+
+Verificación local de IV6 en `e502659`. Compilaron TypeScript y Vite, con un aviso de paquete superior a 500 kB. Pasaron las 87 pruebas web y tres recorridos adicionales en Chromium. Los [casos geométricos](../web/tests/envelopes.test.mjs) y las [capturas de componentes](../web/tests/component-screens.mjs) usan ejemplos ficticios. IV4-07 cubre los volúmenes declarados contra el rack. Falta contrastarlos con sólidos de fabricante y revisar interferencias entre componentes.
+
+Para IV4-08 se agregaron dos referencias analíticas en Rust, sin cambios en el motor. La suite de todo el workspace en release pasó 625 pruebas con 7 omitidas tras `b104fa1`. Tras agregar la unión de dos barras en `b00c524`, pasaron los tres casos dirigidos de rack y Clippy de `piping-stress` con pruebas y advertencias como errores. Queda contrastar un rack de varios apoyos con un modelo estructural externo.
 
 ## Workbench 4.0 e Industrial Viewer 5.0
 
@@ -10,26 +28,26 @@ Actualizado el 16 de diciembre de 2026. La rama local de LambdaClass es `feat/in
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
-| WB4-01 | En rama · `8c04b41` | Anchos ajustables, Default, Drawing, Review, guardar y recuperar una distribución | Arrastre, teclado, recarga, cambio de tamaño, altura de la tabla y selección con inspector cerrado. |
-| IV5-01 | En rama · `8c04b41` | Studio, CAD, Paper, aislamiento y etiquetas de equipos | Vistas guardadas, comparación en el rack de ejemplo y revisión visual del acople de la bomba. |
-| IV5-02 | En rama · `8c04b41` | Leyenda interactiva por propiedad, sistema y línea | Dos sistemas con el mismo código de línea, tramos sin asignar, aislamiento y red intacta al guardar. |
-| IV5-03 | En rama · `8c04b41` | Ocultar la estructura y limpiar mediciones durante una ubicación incompleta | Archivo de referencia y modelo vinculado a la exportación de cargas. |
-| WB4-02 | En rama · `db1fb02` | Recuperación del catálogo de sesión | Cambio de DN incompatible, deshacer, rehacer, deshacer y abrir otro proyecto. |
-| WB4-03 | En rama · `db1fb02` | Cinta e iconografía | Comandos de modelo y resultados sin desborde a 1356 × 691. |
-| WB4-04 | En rama · `db1fb02` | Árbol de elementos | Jerarquía, cantidades y símbolos de bomba, válvula y tubo. |
-| WB4-05 | En rama · `db1fb02` | Inspector compacto | Cabecera de selección, geometría y resultados en el ejemplo de dos bombas. |
-| WB4-06 | En rama · `db1fb02` | Identificación del aislamiento | Línea o grupo visible, volver al modelo completo con un clic. |
-| WB4-07 | En rama · `db1fb02` | Menú contextual | Acciones por componente desde el modelo y desde el explorador. |
-| WB4-08 | En rama · `db1fb02` | Buscador de comandos | Ctrl o ⌘ + K, filtrar, ejecutar y cancelar con Escape. |
-| WB4-09 | En rama · `db1fb02` | Tema oscuro | Persistencia al recargar y revisión de tablas, editor y catálogo. |
-| IV5-04 | En rama · `db1fb02` | Densidad de etiquetas y navegación | [Prueba con 640 elementos](../web/tests/viewer-scale.mjs), 4 bombas y 8 válvulas. |
-| IV5-05 | En rama · `db1fb02` | Materiales y sombras | Acabado Studio y sombras sobre componentes. |
-| IV5-06 | En rama · `db1fb02` | Detalle de equipos | Bonete, bridas, soldaduras, espárragos y base de los soportes. |
-| IV5-07 | En rama · `db1fb02` | Contraste de la estructura | Diferenciación por acabado cálido del rack. |
-| IV5-08 | En rama · `db1fb02` | Resaltado al apuntar | Índice de piezas por elemento. Se distingue del color de selección. |
-| IV5-09 | En rama · `db1fb02` | Coloración en vistas guardadas | Recupera Input, la propiedad y el grupo aislado. |
-| IV5-10 | En rama · `db1fb02` | Dirección de flujo | Caudal firmado, giro de cámara, aislamiento y ocultamiento de flechas vistas de punta. |
-| IV5-11 | En rama · `db1fb02` | PNG para informe | Renderizado a doble resolución, leyenda de varias filas y recuperación del tamaño de pantalla. |
+| WB4-01 | Integrado · `8c04b41` | Anchos ajustables, Default, Drawing, Review, guardar y recuperar una distribución | Arrastre, teclado, recarga, cambio de tamaño, altura de la tabla y selección con inspector cerrado. |
+| IV5-01 | Integrado · `8c04b41` | Studio, CAD, Paper, aislamiento y etiquetas de equipos | Vistas guardadas, comparación en el rack de ejemplo y revisión visual del acople de la bomba. |
+| IV5-02 | Integrado · `8c04b41` | Leyenda interactiva por propiedad, sistema y línea | Dos sistemas con el mismo código de línea, tramos sin asignar, aislamiento y red intacta al guardar. |
+| IV5-03 | Integrado · `8c04b41` | Ocultar la estructura y limpiar mediciones durante una ubicación incompleta | Archivo de referencia y modelo vinculado a la exportación de cargas. |
+| WB4-02 | Integrado · `db1fb02` | Recuperación del catálogo de sesión | Cambio de DN incompatible, deshacer, rehacer, deshacer y abrir otro proyecto. |
+| WB4-03 | Integrado · `db1fb02` | Cinta e iconografía | Comandos de modelo y resultados sin desborde a 1356 × 691. |
+| WB4-04 | Integrado · `db1fb02` | Árbol de elementos | Jerarquía, cantidades y símbolos de bomba, válvula y tubo. |
+| WB4-05 | Integrado · `db1fb02` | Inspector compacto | Cabecera de selección, geometría y resultados en el ejemplo de dos bombas. |
+| WB4-06 | Integrado · `db1fb02` | Identificación del aislamiento | Línea o grupo visible, volver al modelo completo con un clic. |
+| WB4-07 | Integrado · `db1fb02` | Menú contextual | Acciones por componente desde el modelo y desde el explorador. |
+| WB4-08 | Integrado · `db1fb02` | Buscador de comandos | Ctrl o ⌘ + K, filtrar, ejecutar y cancelar con Escape. |
+| WB4-09 | Integrado · `db1fb02` | Tema oscuro | Persistencia al recargar y revisión de tablas, editor y catálogo. |
+| IV5-04 | Integrado · `db1fb02` | Densidad de etiquetas y navegación | [Prueba con 640 elementos](../web/tests/viewer-scale.mjs), 4 bombas y 8 válvulas. |
+| IV5-05 | Integrado · `db1fb02` | Materiales y sombras | Acabado Studio y sombras sobre componentes. |
+| IV5-06 | Integrado · `db1fb02` | Detalle de equipos | Bonete, bridas, soldaduras, espárragos y base de los soportes. |
+| IV5-07 | Integrado · `db1fb02` | Contraste de la estructura | Diferenciación por acabado cálido del rack. |
+| IV5-08 | Integrado · `db1fb02` | Resaltado al apuntar | Índice de piezas por elemento. Se distingue del color de selección. |
+| IV5-09 | Integrado · `db1fb02` | Coloración en vistas guardadas | Recupera Input, la propiedad y el grupo aislado. |
+| IV5-10 | Integrado · `db1fb02` | Dirección de flujo | Caudal firmado, giro de cámara, aislamiento y ocultamiento de flechas vistas de punta. |
+| IV5-11 | Integrado · `db1fb02` | PNG para informe | Renderizado a doble resolución, leyenda de varias filas y recuperación del tamaño de pantalla. |
 
 [Pruebas de escritorio](../web/tests/desk.test.mjs) · [Recorrido con capturas y exportación](../web/tests/desk-screens.mjs)
 
@@ -39,7 +57,7 @@ Verificación local de `db1fb02` el 16 de diciembre de 2026. Compilación de pro
 
 Verificación local de `8c04b41` el 16 de diciembre de 2026. Compilaron WASM y la aplicación web. Pasaron las 70 pruebas web y el recorrido de 11 capturas en Chromium a 1356 × 691. No se ejecutó la suite de Rust.
 
-Las interferencias con sólidos completos y el acoplamiento estructural multiaxial siguen pendientes en IV4-07 e IV4-08.
+Los avances posteriores de IV4-07 e IV4-08 se registran en [Industrial Viewer 6.0](#industrial-viewer-60).
 
 ## Cómo mantener el registro
 
@@ -65,8 +83,8 @@ Cada fila representa una entrega comprobable. Conservar su ID en los commits y a
 | IV4-04 | En rama · `40209fd` | Cotas locales recuperables | Recarga, recálculo, borrado y rechazo sin la referencia estructural correspondiente. |
 | IV4-05 | En rama · `e9ed6a4` | Editor de catálogo y árbol de sistemas | Edición de válvula, instrumento y línea, rechazo de una longitud excesiva, exportación de consulta nativa y conservación de la red. |
 | IV4-06 | En rama · `8694e9f` | Desplazamientos nodales de rack por caso | Comparación con ingreso manual y rechazo de filas repetidas o archivos de otra revisión, condición, unidad o ubicación. |
-| IV4-07 | Pendiente | Interferencias con componentes completos | Validar los sólidos de equipos, accesorios y herrajes con datos dimensionales trazables. |
-| IV4-08 | Pendiente | Interacción estructural multiaxial | Contrastar con un modelo de referencia independiente antes de incorporar flexibilidad al cálculo. |
+| IV4-07 | Parcial · IV6-01 a IV6-06 | Interferencias con componentes completos | Las envolventes se comprueban contra el rack. Falta validar sólidos de fabricante y comparar componentes entre sí. |
+| IV4-08 | En curso · `b104fa1`, `b00c524` | Interacción estructural multiaxial | Voladizo con seis resortes y unión con barra inclinada verificados. Falta la comparación externa de varios apoyos. |
 
 ## Entregas de Workbench 3.0
 
@@ -131,7 +149,7 @@ Verificación local de `5bef087` con `npm run build` y `node --test --test-concu
 1. Abrir Structure y elegir una barra. Consultar perfil, material y longitud, usar Fit member. En Views elegir un caño y opcionalmente otro caño o la barra. Measure & pin muestra la longitud desarrollada, el fondo de la envolvente de acero y las separaciones estimadas. La cota se elimina al reemplazar la red, las unidades o la referencia.
 2. Se trabaja sobre la red original. Los codos se comparten por mitades entre tramos. El desarrollo usa ángulo por radio y las distancias usan cuerdas, extremos redondeados y caras trianguladas. El umbral gráfico de contacto es 0,001 mm. El solape estimado no mide profundidad dentro de sólidos. La consulta compara el par elegido, excluye accesorios y no certifica ausencia de interferencias.
 3. Para transferir cargas cargar el destino de exportación en Reports. En Supports se muestra la vinculación de la hoja y la carga de caño sobre apoyo rotada a XYZ de estructura en casos OPE y SUS convergidos. En coincidencias nodales se admite ingresar a mano el movimiento del mismo caso en mm. Se resta el vector transformado, sin traslación del origen. El dato es temporal y el usuario debe asegurar equivalencia de condiciones.
-4. STR-05 verifica el modelo lineal de una barra axial y un resorte de rack en paralelo para tres rigideces. Se contrastan desplazamiento y reacción contra equilibrio independiente con tolerancia relativa 1e-6. El cálculo no toma rigideces de una referencia gráfica. Hace falta validar acoplamiento multiaxial antes de automatizarlo.
+4. STR-05 verifica el modelo lineal de una barra axial y un resorte de rack en paralelo para tres rigideces. Se contrastan desplazamiento y reacción contra equilibrio independiente con tolerancia relativa 1e-6. El cálculo no toma rigideces de una referencia gráfica. Los dos casos multiaxiales de IV4-08 amplían esta prueba. La interacción automática sigue desactivada.
 
 [Pruebas de medición y transferencia](../web/tests/spatial.test.mjs) · [Referencia estructural](../web/tests/structure.test.mjs) · [Equilibrio axial](../crates/piping-stress/src/lib.rs). Pasaron las siete pruebas de exportación de Rust y Clippy para piping-stress y piping-wasm.
 
@@ -172,3 +190,7 @@ El build web terminó con la advertencia de Vite por tamaño del paquete princip
 - CAD-05 · `076ef23`. La vista guardada advierte cuando se mueve el rack o se modifican dimensiones del catálogo aunque coincidan los nombres y revisiones. Las vistas previas que guardaban solo rótulos pueden mostrar una advertencia la primera vez que se comparan con una referencia. Volver a guardar la vista tras comprobar el conjunto permite registrar las nuevas firmas.
 
 Pasaron las tres regresiones dirigidas, 17 pruebas de Rust sobre API 610, equilibrio axial y exportación estructural y el control de Clippy para todos los destinos del workspace.
+
+### 16 de diciembre · Revisión del PR 65
+
+El barrido incluye la desviación del perfil CHS en las cajas de búsqueda, los pares, el filtro y el JSON. En la prueba de Ø508 mm a 9°, un solape real de 2 mm que se veía como 1,13 mm de separación queda en **Review** para caño, aro y envolvente, incluso con margen cero. El perfil se mide con la matriz original en doble precisión. También se comprobó la apertura del editor de volantes desde su fila y la lista de válvulas sin datos de aro en el informe. Pasaron la compilación y las 28 pruebas dirigidas de perfiles, catálogo, aros, estructura, visor industrial y medición.

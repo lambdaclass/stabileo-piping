@@ -1,0 +1,13 @@
+{
+  "spec":"Valve assembly",
+  "source":"Synthetic demo",
+  "revision":"A",
+  "valves":[{"edge":11,"dn":150,"family":"control","actuator":"pneumatic","connection":"weldNeck","faceM":0.48,"pressureClass":"Demo"}],
+  "envelopes":[
+    {"anchor":"edge","id":11,"edgeKind":"valve","dn":150,"part":"body","shape":"cylinderX","diameterM":0.27,"lengthM":0.38,"offsetM":[0,0,0],"rotationDeg":[0,0,0]},
+    {"anchor":"edge","id":11,"edgeKind":"valve","dn":150,"part":"inletFlange","shape":"cylinderX","diameterM":0.315,"lengthM":0.075,"offsetM":[-0.24,0,0],"rotationDeg":[0,0,0]},
+    {"anchor":"edge","id":11,"edgeKind":"valve","dn":150,"part":"outletFlange","shape":"cylinderX","diameterM":0.315,"lengthM":0.075,"offsetM":[0.24,0,0],"rotationDeg":[0,0,0]},
+    {"anchor":"edge","id":11,"edgeKind":"valve","dn":150,"part":"stem","shape":"cylinderZ","diameterM":0.12,"lengthM":0.2,"offsetM":[0,0,0.21],"rotationDeg":[0,0,0]},
+    {"anchor":"edge","id":11,"edgeKind":"valve","dn":150,"part":"actuator","shape":"cylinderZ","diameterM":0.38,"lengthM":0.18,"offsetM":[0,0,0.35],"rotationDeg":[0,0,0]}
+  ]
+}

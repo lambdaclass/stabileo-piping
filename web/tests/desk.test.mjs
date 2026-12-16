@@ -155,8 +155,11 @@ test('dark and light desks produce the same print colors for report pages, headi
   assert.equal(await p.getAttribute('html','data-theme'),'dark');
   assert.deepEqual(await palette(),light);
   for(const printBackground of [false,true]) {
+    // afterprint clears printing-report after every PDF.
+    await p.locator('#btn-report-print').evaluate(b=>b.click());
+    assert.ok(await p.isVisible('#print-root .data-table td'));
     const pdf=await p.pdf({printBackground,preferCSSPageSize:true});
-    assert.equal(pdf.toString('ascii',0,4),'%PDF');
+    assert.ok((pdf.toString('latin1').match(/\/Type\s*\/Page\b/g) ?? []).length>1);
   }
 });
 

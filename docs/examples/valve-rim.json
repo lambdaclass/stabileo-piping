@@ -1,0 +1,22 @@
+{
+  "spec": "Demo",
+  "source": "Synthetic",
+  "revision": "A",
+  "valves": [
+    {
+      "edge": 11,
+      "dn": 150,
+      "family": "globe",
+      "pressureClass": "Demo",
+      "connection": "weldNeck",
+      "faceM": 0.48,
+      "actuator": "manual",
+      "handwheel": {
+        "odM": 0.4,
+        "heightM": 0.48,
+        "rimM": 0.02,
+        "rollDeg": 0
+      }
+    }
+  ]
+}

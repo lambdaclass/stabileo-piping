@@ -36,6 +36,9 @@ export interface StructuralPreview {
   skipped: number;
 }
 
+// Three samples each ellipse with twice the requested curve segment count.
+const curveSegments=10;
+
 // Stabileo section coordinates are local y (width) and z (depth), in metres.
 // Only use explicit dimensions. A catalogue name alone cannot define an outline.
 function outline(section: Section): THREE.Shape | undefined {
@@ -101,7 +104,7 @@ export class StructuralLayer extends THREE.Group {
 
   readonly data: StructuralPreview;
   readonly dataSignature: string;
-  private readonly parts = new Map<number,{mesh:THREE.InstancedMesh;index:number}>();
+  private readonly parts = new Map<number,{mesh:THREE.InstancedMesh;index:number;matrix:THREE.Matrix4;arcError:number}>();
   constructor(data: StructuralPreview) {
     super();
     this.data=data;
@@ -123,14 +126,20 @@ export class StructuralLayer extends THREE.Group {
       }
       lines.push(...member.start, ...member.end);
     }
-    for (const {ids, shape, matrices} of groups.values()) {
+    for (const [sectionId,{ids, shape, matrices}] of groups) {
       if (!shape || !matrices.length) continue;
-      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 10 });
+      const section=data.sections[sectionId];
+      // The outer sagitta bounds both the outer and the inner polygon.
+      const radius=section.shape==="CHS" ? (section.h || section.b || 0)/2 : 0;
+      const arcError=radius*(1-Math.cos(Math.PI/(2*curveSegments)));
+      const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments });
       const material = new THREE.MeshStandardMaterial({ color: 0x846e56, metalness: 0.24, roughness: 0.64 });
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
       matrices.forEach((m,i) => {
         mesh.setMatrixAt(i,m);
-        this.parts.set(ids[i],{mesh,index:i});
+        // InstancedMesh rounds translations to Float32. Keep the original
+        // matrix for measurements, particularly with survey coordinates.
+        this.parts.set(ids[i],{mesh,index:i,matrix:m,arcError});
       });
       mesh.receiveShadow = true;
       this.add(mesh);
@@ -163,27 +172,28 @@ export class StructuralLayer extends THREE.Group {
     }
   }
 
+  profileError(id:number) {
+    return this.parts.get(id)?.arcError ?? 0;
+  }
+
   memberBoxes() {
     const result=[];
-    for(const [id,{mesh,index}] of this.parts) {
-      const m=new THREE.Matrix4();
-      mesh.getMatrixAt(index,m);
+    for(const [id,{mesh,matrix,arcError}] of this.parts) {
+      const m=matrix.clone().premultiply(this.matrixWorld);
       if(!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
-      result.push({id,box:mesh.geometry.boundingBox!.clone().applyMatrix4(m.premultiply(this.matrixWorld))});
+      result.push({id,box:mesh.geometry.boundingBox!.clone().applyMatrix4(m).expandByScalar(arcError)});
     }
     return result;
   }
 
-  approach(path:RunPath,id:number): Approach | undefined {
+  surface(id:number) {
     const part=this.parts.get(id);
     if (!part) return;
-    const {mesh,index}=part;
-    const m=new THREE.Matrix4();
-    mesh.getMatrixAt(index,m);
-    m.premultiply(this.matrixWorld);
-    // A whole run can be embedded without ever intersecting a triangle.
-    const local=path.points[0].clone().applyMatrix4(m.clone().invert());
-    if(local.z>0 && local.z<1) {
+    const {mesh,matrix}=part;
+    const m=matrix.clone().premultiply(this.matrixWorld);
+    const contains=(p:THREE.Vector3)=>{
+      const local=p.clone().applyMatrix4(m.clone().invert());
+      if(local.z<=0 || local.z>=1) return false;
       const shape=(mesh.geometry as THREE.ExtrudeGeometry).parameters.shapes as THREE.Shape;
       const inside=(ring:THREE.Vector2[])=>{
         let result=false;
@@ -193,17 +203,27 @@ export class StructuralLayer extends THREE.Group {
         }
         return result;
       };
-      const rings=shape.extractPoints(10);
-      if(inside(rings.shape) && !rings.holes.some(inside))
-        return {a:path.points[0],b:path.points[0],distance:0};
-    }
+      const rings=shape.extractPoints(curveSegments);
+      return inside(rings.shape) && !rings.holes.some(inside);
+    };
     const attr=mesh.geometry.getAttribute("position");
     const point=(i:number)=>new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(m);
-    let best:Approach|undefined;
+    const triangles:THREE.Triangle[]=[];
     // ExtrudeGeometry is non-indexed. Test both the caps and the profile walls.
     for (let i=0;i<attr.count;i+=3) {
       const tri=new THREE.Triangle(point(i),point(i+1),point(i+2));
-      if (!tri.getArea()) continue;
+      if (tri.getArea()) triangles.push(tri);
+    }
+    return {triangles,contains};
+  }
+
+  approach(path:RunPath,id:number): Approach | undefined {
+    const surface=this.surface(id);
+    if(!surface) return;
+    // A whole run can be embedded without ever intersecting a triangle.
+    if(surface.contains(path.points[0])) return {a:path.points[0],b:path.points[0],distance:0};
+    let best:Approach|undefined;
+    for(const tri of surface.triangles) {
       for (let j=1;j<path.points.length;j++) {
         const hit=face(path.points[j-1],path.points[j],tri);
         if (!best || best.distance>hit.distance) best=hit;

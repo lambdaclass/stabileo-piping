@@ -3,6 +3,7 @@ import { bindMotion } from "./rack-motion.ts";
 import { catalogFile, editCatalog } from "./catalog-editor.ts";
 import { parseCatalog, type VisualCatalog } from "./catalog.ts";
 import { relativeMotion } from "./spatial.ts";
+import { rackReport } from "./rack-report.ts";
 import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
@@ -548,7 +549,11 @@ class PipingWorkbenchApp {
       this.contextActions(ev,{kind,id:Number(id)});
     };
     byId("line-summary").onclick=()=>{ this.pinOverview=true; this.syncOverview(); };
-    this.clearance=new ClearanceReview(this.viewer,this.units,id=>this.handleSelect({kind:"edge",id},true));
+    this.clearance=new ClearanceReview(this.viewer,this.units,target=>this.handleSelect(target,true),(scan,layer)=>{
+      if(this.reference?.layer!==layer) return;
+      const report=rackReport(scan,this.bundle.network,layer,this.reference.name,this.catalog);
+      downloadText("rack-review.json",JSON.stringify(report,null,2),"application/json");
+    });
     this.bindStructure();
     this.bindCatalog();
     this.setLayout("drawing");
@@ -3021,6 +3026,9 @@ class PipingWorkbenchApp {
 
   private setSolveState(state: SolveState, problem?: string): void {
     this.solveState = state;
+    const updating=state==="ready" || state==="solving" || state==="loading";
+    if(updating) this.clearance.clear();
+    byId<HTMLButtonElement>("rack-check").disabled=updating;
     if (state !== "solved") this.setGroupPicking(false);
     for (const b of document.querySelectorAll<HTMLButtonElement>('[data-invoke="btn-export-html"], [data-invoke="btn-report-csv-all"]')) {
       b.disabled = state !== "solved" && state !== "preview";
@@ -4014,7 +4022,7 @@ class PipingWorkbenchApp {
     this.viewer.setCatalog(data);
     if (this.mode === "property") this.renderLegend();
     byId("catalog-status").textContent=data ? [data.spec,data.source,data.revision,data.valves.length+" valves",
-      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments","Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
+      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments",data.envelopes.length+" envelopes","Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
     this.refreshProject();
     this.renderReviewContext();
   }
@@ -4057,13 +4065,14 @@ class PipingWorkbenchApp {
       const template={spec:"",source:"",revision:"",
         lines:this.bundle.network.edges.map(e=>({edge:e.id,dn:e.kind.dn,system:"",line:""})),
         valves:this.bundle.network.edges.filter(e=>e.kind.kind==="valve").map(e=>({edge:e.id,dn:e.kind.dn,
-          pressureClass:"",family:"",actuator:"",connection:"",faceM:null})), accessories:[],reducers:[]};
+          pressureClass:"",family:"",actuator:"",connection:"",faceM:null})), accessories:[],reducers:[],envelopes:[]};
       downloadText("visual-catalog.json",JSON.stringify(template,null,2),"application/json");
     };
     input.onchange=async()=>{
       const file=input.files?.[0];
       input.value="";
       if(!file) return;
+      this.clearance.clear();
       const rev=++this.catalogRead;
       try {
         const text=await file.text();
@@ -4119,6 +4128,7 @@ class PipingWorkbenchApp {
       const file = input.files?.[0];
       input.value = "";
       if (!file) return;
+      this.clearance.clear();
       const read = ++this.referenceRead;
       try {
         const text = await file.text();

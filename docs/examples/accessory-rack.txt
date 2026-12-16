@@ -1,0 +1,9 @@
+stabileo-model 1
+mode 3d
+node 1 11.5 -0.6 2.83
+node 2 11.5 0.6 2.83
+node 3 6.6 0.135 3.59
+node 4 7.4 0.135 3.59
+section 1 shape="rect" b=0.1 h=0.1
+member 8 frame 1 2 sectionId=1
+member 9 frame 3 4 sectionId=1

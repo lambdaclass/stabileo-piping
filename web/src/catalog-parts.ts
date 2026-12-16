@@ -1,9 +1,31 @@
 import * as THREE from "three";
-import type { Accessory, ValveSpec } from "./catalog.ts";
+import type { Accessory, Handwheel, ValveSpec } from "./catalog.ts";
 import { box, cylX, cylY, cylZ, ellipsoid, makeFrame, ringX, ringZ, weldBead } from "./viewer-parts.ts";
 import { addFlangeJoint, edgeColor, fixed, HEX, type PartSink } from "./viewer-components.ts";
 
-// Only face spacing comes from the valve record. Castings and drives are symbolic.
+// The displayed valve and the clearance scan share the same local axes and rim.
+export function valveFrame(mid:THREE.Vector3,dir:THREE.Vector3,wheel?:Handwheel) {
+  const frame=makeFrame(mid,dir);
+  if(wheel?.rollDeg) frame.multiply(new THREE.Matrix4().makeRotationX(THREE.MathUtils.degToRad(wheel.rollDeg)));
+  return frame;
+}
+
+function rimProfile(w:Handwheel) {
+  return {major:(w.odM-w.rimM)/2,minor:w.rimM/2,z:w.heightM,segments:128};
+}
+
+export function rimPath(frame:THREE.Matrix4,wheel:Handwheel) {
+  const {major,minor,z,segments}=rimProfile(wheel);
+  const points=Array.from({length:segments},(_,i)=>{
+    const a=2*Math.PI*i/segments;
+    return new THREE.Vector3(major*Math.cos(a),major*Math.sin(a),z).applyMatrix4(frame);
+  });
+  points.push(points[0].clone());
+  // Bound the arc-to-chord deviation when screening close pairs.
+  return {points,radius:minor,length:2*Math.PI*major,insulation:0,chordError:major*(1-Math.cos(Math.PI/segments))};
+}
+
+// Castings, spokes and stem thickness remain schematic.
 export function catalogValve(sink:PartSink,frame:THREE.Matrix4,v:ValveSpec,len:number,od:number,closed:boolean) {
   const r=od/2,h=v.faceM/2,key="edge:"+v.edge;
   const body=edgeColor(v.edge,"body",HEX.valveBody);
@@ -31,11 +53,12 @@ export function catalogValve(sink:PartSink,frame:THREE.Matrix4,v:ValveSpec,len:n
     if(v.family==="check") metal(cylX(.48*r,0,-h*.4,h*.4,4).translate(0,-1.35*r,.2*r));
     if(v.family==="control") for(const side of [-1,1]) metal(box(.24*r,.24*r,1.25*r,0,side*.72*r,2.8*r));
   }
-  if(v.actuator!=="none") metal(cylZ(.15*r,.15*r,1.1*r,3.6*r));
+  const rim=v.handwheel ? rimProfile(v.handwheel) : {major:1.6*r,minor:.11*r,z:3.6*r,segments:28};
+  if(v.actuator!=="none") metal(cylZ(.15*r,.15*r,1.1*r,rim.z));
   const accent=closed ? HEX.closedMarker : HEX.handwheel;
   if(v.actuator==="manual") {
-    metal(ringZ(1.6*r,.11*r,3.6*r),accent);
-    for(const a of [0,Math.PI/2]) metal(box(3.2*r,.12*r,.11*r,0,0,3.6*r).rotateZ(a),accent);
+    metal(ringZ(rim.major,rim.minor,rim.z,rim.segments),accent);
+    for(const a of [0,Math.PI/2]) metal(box(2*rim.major,.12*r,.11*r,0,0,rim.z).rotateZ(a),accent);
   } else if(v.actuator==="electric") {
     metal(box(2.6*r,2.4*r,1.8*r,0,0,4*r),0xd18b31);
     metal(cylX(.74*r,.74*r,1.3*r,2.5*r).translate(0,0,4*r));
@@ -43,7 +66,7 @@ export function catalogValve(sink:PartSink,frame:THREE.Matrix4,v:ValveSpec,len:n
     metal(ellipsoid(2.15*r,2.15*r,r,0,0,4.15*r,28),0x217f78);
     metal(ringZ(2.15*r,.08*r,4.15*r));
   }
-  return {faceToFace:v.faceM,height:5.25*r,width:2.2*r};
+  return {faceToFace:v.faceM,height:Math.max(5.25*r,rim.z+rim.minor),width:Math.max(2.2*r,rim.major+rim.minor)};
 }
 
 export function accessory(sink:PartSink,item:Accessory,at:THREE.Vector3,pipeRadius:number,tangent:THREE.Vector3) {

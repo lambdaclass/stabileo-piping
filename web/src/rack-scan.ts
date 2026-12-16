@@ -1,9 +1,14 @@
 import {Box3,Vector3} from "three";
 import {clearance,type RunPath,type Approach} from "./spatial.ts";
+import {envelopeGap,type Envelope} from "./envelopes.ts";
 import type {StructuralLayer} from "./structure.ts";
 
 export interface RackFinding {
-  edge:number;
+  edge?:number;
+  volume?:Envelope;
+  overlap?:boolean;
+  rimError?:number;
+  profileError:number;
   member:number;
   hit:Approach;
   bare:number;
@@ -33,8 +38,8 @@ function *candidates(branch:Branch,box:Box3):Generator<number> {
   for(const item of branch.items??[]) if(item.box.intersectsBox(box)) yield item.id;
 }
 
-export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:number)=>RunPath|undefined,
-  margin:number, insulation:boolean, progress:(done:number)=>boolean) {
+export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:number)=>(RunPath & {chordError?:number})|undefined,
+  margin:number, insulation:boolean, progress:(done:number)=>boolean, volumes:Envelope[]=[]) {
   if(!Number.isFinite(margin)||margin<0) throw Error("Use a non-negative review distance.");
   const index=tree(layer.memberBoxes());
   const findings:RackFinding[]=[];
@@ -42,7 +47,8 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
   for(const [i,edge] of ids.entries()) {
     const run=path(edge);
     if(!run) { omitted++; continue; }
-    const box=new Box3().setFromPoints(run.points).expandByScalar(run.radius+(insulation?run.insulation:0)+margin+1e-6);
+    const threshold=margin+(run.chordError ?? 0)+1e-6;
+    const box=new Box3().setFromPoints(run.points).expandByScalar(run.radius+(insulation?run.insulation:0)+threshold);
     for(const member of candidates(index,box)) {
       if(performance.now()-last>18) {
         await new Promise(resolve=>setTimeout(resolve,0));
@@ -53,9 +59,29 @@ export async function scanRack(layer:StructuralLayer, ids:number[], path:(id:num
       if(!hit) continue;
       const gaps=clearance(run,hit.distance);
       const gap=insulation?gaps.insulated:gaps.bare;
-      if(gap<=margin+1e-6) findings.push({edge,member,hit,gap,...gaps});
+      const profileError=layer.profileError(member);
+      if(gap<=threshold+profileError) findings.push({edge,member,hit,gap,profileError,rimError:run.chordError,...gaps});
     }
   }
-  findings.sort((a,b)=>a.gap-b.gap || a.edge-b.edge || a.member-b.member);
+  for(const [i,volume] of volumes.entries()) {
+    const threshold=margin+volume.error+1e-6;
+    for(const member of candidates(index,volume.bounds.clone().expandByScalar(threshold))) {
+      if(performance.now()-last>18) {
+        await new Promise(resolve=>setTimeout(resolve,0));
+        if(!progress(ids.length+i)) return;
+        last=performance.now();
+      }
+      const surface=layer.surface(member);
+      if(!surface) continue;
+      const pair=envelopeGap(volume,surface.triangles,surface.contains);
+      const profileError=layer.profileError(member);
+      if(!pair || pair.hit.distance>threshold+profileError) continue;
+      const gap=pair.hit.distance;
+      const edge=volume.spec.anchor==="edge" ? volume.spec.id : undefined;
+      findings.push({edge,member,volume,profileError,...pair,gap,bare:gap,insulated:gap});
+    }
+  }
+  findings.sort((a,b)=>Number(!!b.overlap)-Number(!!a.overlap) || a.gap-b.gap ||
+    (a.edge??a.volume!.spec.id)-(b.edge??b.volume!.spec.id) || a.member-b.member);
   return {findings,omitted};
 }

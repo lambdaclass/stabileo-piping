@@ -2410,6 +2410,218 @@ mod tests {
         }
     }
 
+    /// Independent compliance check for a straight, inclined cantilever with
+    /// six unequal global support springs. Start with a free-end wrench (F,M).
+    /// Add K*q to that wrench to reproduce its free response q with the springs
+    /// attached. Subtract the zero-wrench run to cancel distributed weight.
+    #[test]
+    fn rack_flexibility_matches_inclined_cantilever_in_six_dofs() {
+        let (od, wall, l) = (0.1683_f64, 0.00711_f64, 3.0_f64);
+        let area = std::f64::consts::PI * wall * (od - wall);
+        let i = std::f64::consts::PI / 64.0 * (od.powi(4) - (od - 2.0 * wall).powi(4));
+        let mat = MaterialSpec::a106_gr_b();
+        let e = mat.e_ambient() * 1000.0;
+        let g = e / (2.0 * (1.0 + mat.nu));
+        let k = [1800.0, 4100.0, 9300.0, 750.0, 1200.0, 3300.0];
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        for n in [[2.0 / 3.0, -1.0 / 3.0, 2.0 / 3.0], [-0.6, 0.0, 0.8]] {
+            let solve = |load| {
+                let mut tip = make_node(
+                    2,
+                    n.map(|x| l * x),
+                    SupportKind::Flexible {
+                        k_trans_kn_m: [k[0], k[1], k[2]],
+                        k_rot_knm_rad: [k[3], k[4], k[5]],
+                    },
+                );
+                tip.external_load_kn = Some(load);
+                let net = ambient_line(
+                    vec![make_node(1, [0.0; 3], SupportKind::Anchor), tip],
+                    vec![pipe_edge(1, 1, 2, 150, None)],
+                );
+                let result = solve_stress(&net, &StressOptions::default()).unwrap();
+                let d = &result
+                    .displacements
+                    .iter()
+                    .find(|d| d.node_id == 2)
+                    .unwrap()
+                    .sus;
+                let r = result.reactions.iter().find(|r| r.node_id == 2).unwrap();
+                (
+                    [
+                        d.translation_m[0],
+                        d.translation_m[1],
+                        d.translation_m[2],
+                        d.rotation_rad[0],
+                        d.rotation_rad[1],
+                        d.rotation_rad[2],
+                    ],
+                    [
+                        r.sus_force_kn[0],
+                        r.sus_force_kn[1],
+                        r.sus_force_kn[2],
+                        r.sus_moment_knm[0],
+                        r.sus_moment_knm[1],
+                        r.sus_moment_knm[2],
+                    ],
+                )
+            };
+            let (zero, preload) = solve([0.0; 6]);
+            for axis in 0..6 {
+                let mut wrench = [0.0; 6];
+                wrench[axis] = if axis < 3 { 1.0 } else { -0.7 };
+                let f = [wrench[0], wrench[1], wrench[2]];
+                let m = [wrench[3], wrench[4], wrench[5]];
+                let mut q = [0.0; 6];
+                for j in 0..3 {
+                    let axial = n[j] * dot(n, f);
+                    let twist = n[j] * dot(n, m);
+                    q[j] = axial * l / (e * area)
+                        + (f[j] - axial) * l.powi(3) / (3.0 * e * i)
+                        + cross(m, n)[j] * l * l / (2.0 * e * i);
+                    q[j + 3] = twist * l / (2.0 * g * i)
+                        + (m[j] - twist) * l / (e * i)
+                        + cross(n, f)[j] * l * l / (2.0 * e * i);
+                }
+                let load = std::array::from_fn(|j| wrench[j] + k[j] * q[j]);
+                let (d, r) = solve(load);
+                for j in 0..6 {
+                    let tol = 1e-11 + 1e-6 * q[j].abs();
+                    let actual = d[j] - zero[j];
+                    assert!(
+                        (actual - q[j]).abs() < tol,
+                        "load {axis}, dof {j}: {actual} vs {}",
+                        q[j]
+                    );
+                    assert!(
+                        (r[j] - preload[j] + k[j] * q[j]).abs() < k[j] * tol,
+                        "reaction {axis}, dof {j}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A second cantilever acts as an inclined rack strut at the pipe end. Its
+    /// condensed tip stiffness couples translations and rotations in plant axes.
+    /// Manufacture the load for each independent joint displacement and compare
+    /// the solver's motion on both sides of the link and both anchor wrenches.
+    #[test]
+    fn rack_frame_transfers_the_full_joint_wrench() {
+        let (od, wall) = (0.1683_f64, 0.00711_f64);
+        let mat = MaterialSpec::a106_gr_b();
+        let e = mat.e_ambient() * 1000.0;
+        let ea = e * std::f64::consts::PI * wall * (od - wall);
+        let ei = e * std::f64::consts::PI / 64.0 * (od.powi(4) - (od - 2.0 * wall).powi(4));
+        let gj = ei / (1.0 + mat.nu);
+        let dot = |a: [f64; 3], b: [f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: [f64; 3], b: [f64; 3]| {
+            [
+                a[1] * b[2] - a[2] * b[1],
+                a[2] * b[0] - a[0] * b[2],
+                a[0] * b[1] - a[1] * b[0],
+            ]
+        };
+        // Tip stiffness from the cubic bending field of a clamped circular beam.
+        let wrench = |n: [f64; 3], l: f64, q: [f64; 6]| {
+            let u = [q[0], q[1], q[2]];
+            let r = [q[3], q[4], q[5]];
+            let mut p = [0.0; 6];
+            for j in 0..3 {
+                let axial = n[j] * dot(u, n);
+                let twist = n[j] * dot(r, n);
+                p[j] = ea / l * axial + 12.0 * ei / l.powi(3) * (u[j] - axial)
+                    - 6.0 * ei / l.powi(2) * cross(r, n)[j];
+                p[j + 3] = gj / l * twist + 4.0 * ei / l * (r[j] - twist)
+                    - 6.0 * ei / l.powi(2) * cross(n, u)[j];
+            }
+            p
+        };
+        let pipe = [1.0, 0.0, 0.0];
+        let strut = [-1.0 / 3.0, 2.0 / 3.0, 2.0 / 3.0];
+        let solve = |load| {
+            let mut joint = make_node(2, [0.0; 3], SupportKind::Free);
+            joint.external_load_kn = Some(load);
+            let mut net = ambient_line(
+                vec![
+                    make_node(1, [-4.0, 0.0, 0.0], SupportKind::Anchor),
+                    joint,
+                    make_node(3, [0.0; 3], SupportKind::Free),
+                    make_node(4, [1.0, -2.0, -2.0], SupportKind::Anchor),
+                ],
+                vec![pipe_edge(1, 1, 2, 150, None), pipe_edge(2, 4, 3, 150, None)],
+            );
+            net.stress_data.node_links.push(piping_ir::NodeLink {
+                a: 2,
+                b: 3,
+                dofs: [true; 6],
+            });
+            solve_stress(&net, &StressOptions::default()).unwrap()
+        };
+        let zero = solve([0.0; 6]);
+        for axis in 0..6 {
+            let mut q = [0.0; 6];
+            q[axis] = 1e-4;
+            let b = wrench(strut, 3.0, q);
+            // The link is a finite penalty in all six directions.
+            let pipe_q = std::array::from_fn(|j| q[j] + b[j] / 1e12);
+            let a = wrench(pipe, 4.0, pipe_q);
+            let loaded = solve(std::array::from_fn(|j| a[j] + b[j]));
+            for (id, expected) in [(2, pipe_q), (3, q)] {
+                let response = |result: &StressResult| {
+                    let d = &result
+                        .displacements
+                        .iter()
+                        .find(|d| d.node_id == id)
+                        .unwrap()
+                        .sus;
+                    [
+                        d.translation_m[0],
+                        d.translation_m[1],
+                        d.translation_m[2],
+                        d.rotation_rad[0],
+                        d.rotation_rad[1],
+                        d.rotation_rad[2],
+                    ]
+                };
+                for j in 0..6 {
+                    let delta = response(&loaded)[j] - response(&zero)[j];
+                    assert!(
+                        (delta - expected[j]).abs() < 1e-9,
+                        "axis {axis}, joint {id}, dof {j}: {delta} vs {}",
+                        expected[j]
+                    );
+                }
+            }
+            for (id, p, arm) in [(1, a, [4.0, 0.0, 0.0]), (4, b, [-1.0, 2.0, 2.0])] {
+                let anchor = |result: &StressResult| {
+                    let r = result.reactions.iter().find(|r| r.node_id == id).unwrap();
+                    (r.sus_force_kn, r.sus_moment_knm)
+                };
+                let (f, m) = anchor(&loaded);
+                let (f0, m0) = anchor(&zero);
+                let lever = cross(arm, [p[0], p[1], p[2]]);
+                for j in 0..3 {
+                    assert!(
+                        (f[j] - f0[j] + p[j]).abs() < 1e-5,
+                        "axis {axis}, anchor {id}, force {j}"
+                    );
+                    assert!(
+                        (m[j] - m0[j] + p[3 + j] + lever[j]).abs() < 1e-5,
+                        "axis {axis}, anchor {id}, moment {j}"
+                    );
+                }
+            }
+        }
+    }
+
     /// A one-way translation of a flexible support (a CAESAR II `+Z`) holds the pipe pushed
     /// toward −Z and lets it lift off toward +Z; the same support without it holds both ways.
     #[test]
