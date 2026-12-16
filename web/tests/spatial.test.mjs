@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { Vector3 as V } from 'three';
 import { between, clearance, status, segments } from '../src/spatial.ts';
 import { StructuralLayer } from '../src/structure.ts';
-import { open, save } from './workbench.mjs';
+import { open, save, download } from './workbench.mjs';
 
 test('finite paths separate axes, bare steel and insulation including degenerate and skew segments',()=>{
   const a={points:[new V(),new V(2,0,0)],radius:0.1,insulation:0.04};
@@ -69,6 +69,40 @@ test('load destination, matching condition and rack node gate manual comparison'
   await p.click('.rack-motion summary');
   for(const axis of 'XYZ') await p.fill('[aria-label="Rack '+axis+' mm"]','2');
   assert.match(await p.innerText('.rack-motion output'),/pipe XYZ \(mm\)/);
+  const source=JSON.parse(await download(p,()=>p.click('.rack-motion [data-template]')));
+  assert.equal(source.caseKey,'ope:OPE1');
+  const data={...source,rows:[{node:91,xyz:[2,2,2]}]};
+  const manual=await p.innerText('.rack-motion output');
+  const load=async value=>p.setInputFiles('.rack-motion input[type=file]',{name:'motion.json',mimeType:'application/json',
+    buffer:Buffer.from(JSON.stringify(value))});
+  await load(data);
+  await p.locator('.rack-motion small').filter({hasText:'motion.json'}).waitFor();
+  assert.equal(await p.innerText('.rack-motion output'),manual);
+  assert.equal(await p.isEditable('[aria-label="Rack X mm"]'),false);
+  await load({...data,caseKey:'sus:OPE1'});
+  await p.locator('.rack-motion [role=alert]').filter({hasText:'Mismatched caseKey'}).waitFor();
+  assert.equal(await p.innerText('.rack-motion output'),manual);
+  await p.click('.rack-motion [data-clear]');
+  assert.equal(await p.innerText('.rack-motion output'),'');
+  assert.equal(await p.isEditable('[aria-label="Rack X mm"]'),true);
   await p.selectOption('#case-select','exp:OPE1');
   assert.equal(await p.locator('.rack-motion').count(),0);
+});
+
+test('rack displacement file is specific to case, node, units, placement and export revision',async()=>{
+  const {motionTemplate,parseMotion}=await import('../src/rack-motion.ts');
+  const model={name:'test',text:'frame'};
+  const out={supports:[{target:{kind:'node',modelNodeId:1}},{target:{kind:'member',memberId:2}}],
+    placement:{rotationZDeg:0},toleranceM:.005,fragment:'loads'};
+  const template=motionTemplate(model,out,'ope:hot');
+  assert.equal(template.rows.length,1);
+  const row={node:1,xyz:[1,2,3]};
+  const data={...template,rows:[row]};
+  assert.deepEqual(parseMotion(JSON.stringify(data),template).get(1),row.xyz);
+  for (const change of [{rows:[]},{rows:[row,row]},{rows:[{...row,node:2}]},{rows:template.rows},{unit:'m'},
+    {axes:'pipe XYZ'},{caseKey:'sus:hot'},{model:'new'}])
+    assert.throws(()=>parseMotion(JSON.stringify({...data,...change}),template));
+  for(const change of [{fragment:'other'},{placement:{rotationZDeg:90}}])
+    assert.throws(()=>parseMotion(JSON.stringify(data),motionTemplate(model,{...out,...change},'ope:hot')));
+  assert.throws(()=>parseMotion(JSON.stringify(data),motionTemplate({...model,text:'other'},out,'ope:hot')));
 });

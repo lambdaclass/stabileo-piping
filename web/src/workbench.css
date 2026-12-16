@@ -540,3 +540,8 @@
 #project-tree summary :is(svg,small), #project-tree summary::before { flex-shrink:0; }
 #project-tree [data-system] > details { margin-left:14px; }
 #project-tree [data-system] > summary { color:#065f77; }
+.rack-motion button { font:inherit; cursor:pointer; color:#095f73; background:white; border:var(--rule); border-radius:2px; padding:4px; }
+.rack-motion [role=alert] { color:#ae341b; }
+.rack-motion input:read-only { background:#e5f2f5; color:#244958; }
+.rack-motion div, .rack-motion output { margin-top:5px; }
+.rack-motion output { display:block; font-variant-numeric:tabular-nums; }

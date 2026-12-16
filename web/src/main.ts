@@ -1,3 +1,4 @@
+import { bindMotion } from "./rack-motion.ts";
 import { catalogFile, editCatalog } from "./catalog-editor.ts";
 import { parseCatalog, type VisualCatalog } from "./catalog.ts";
 import { relativeMotion } from "./spatial.ts";
@@ -3512,17 +3513,17 @@ class PipingWorkbenchApp {
             components(rot(load[0],load[1],load[2]),"force")+components(rot(load[3],load[4],load[5]),"moment")+'</tbody></table>';
         const pipe=lc.displacements?.find(d=>d.nodeId===node.id && !d.bendPoint)?.disp.translationM;
         if(pipe && target.kind==="node" && sheet?.converged) {
+          const model=this.stabileoModel;
           transfer+='<details class="rack-motion"><summary>Relative motion · '+escapeHtml(lc.key)+'</summary>'+
-            '<p>Enter matching rack N'+target.modelNodeId+' displacement in rack XYZ (mm). Comparison only.</p>'+
+            '<p>Rack N'+target.modelNodeId+' · XYZ (mm) · comparison only</p>'+
+            '<div><button data-template>Template</button><button data-load>Load JSON</button><button data-clear>Clear</button></div>'+
+            '<input type="file" accept=".json" aria-label="Rack displacement file" hidden><small></small><span role="alert"></span>'+
             '<div>'+[..."XYZ"].map(axis=>'<input type="number" step="any" aria-label="Rack '+axis+' mm" placeholder="'+axis+'">').join("")+'</div><output></output></details>';
-          motion=panel=>{
-            panel.oninput=()=>{
-              const mm=Array.from(panel.querySelectorAll("input"),input=>input.valueAsNumber);
-              panel.querySelector("output")!.textContent=mm.every(Number.isFinite) ?
-                "Pipe − rack · pipe XYZ ("+u.label("displacement")+") · "+
-                relativeMotion(pipe,mm,angle).map(v=>u.fmt("displacement",v)).join(" / ") : "";
-            };
-          };
+          motion=panel=>bindMotion(panel,model,out,lc.key,target.modelNodeId,
+            text=>downloadText("rack-motion-"+slugify(lc.key)+".json",text,"application/json"),
+            mm=>"Pipe − rack · pipe XYZ ("+u.label("displacement")+") · "+
+              relativeMotion(pipe,mm,angle).map(v=>u.fmt("displacement",v)).join(" / "));
+
         }
       }
     }
