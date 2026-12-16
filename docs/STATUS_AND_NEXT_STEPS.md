@@ -8,12 +8,12 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 | Scope | State | What is available |
 |---|---|---|
-| LambdaClass main · `6bc7b62` | Integrated through [#65](https://github.com/lambdaclass/stabileo-piping/pull/65) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6 clearance review |
-| [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Reviewed, awaiting merge | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
-| `feat/core-1-transient-verification` · `3a9897c` | Local, based on main | Structural history verification and dynamic mesh warnings. Separate from #66. |
+| LambdaClass main · `50cae41` | Integrated through [#66](https://github.com/lambdaclass/stabileo-piping/pull/66) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review |
+| [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
+| `feat/core-1-transient-verification` | Local, includes #66 | Dynamic verification, report verdicts, explicit vertical pump diagnostics and a CAESAR II regression test. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
-These are parallel changes. Do not assume that a checkout of one branch contains the other. No CI configuration was added.
+The local core changes have not been merged into main. No CI configuration was added.
 
 ## What works and where to be careful
 
@@ -24,7 +24,7 @@ These are parallel changes. Do not assume that a checkout of one branch contains
 | Hydraulics | Network solution, pumps, valves, NPSH, flow and head views, surge events and pressure histories | Wider validation of complex transients and large industrial networks |
 | Stress and supports | B31.3 sustained, expansion and occasional checks, contact, friction, support reactions, SIF diagnostics and audit tools. Partial B31.4/B31.8 checks | Resolve reference discrepancies and audit changing pressure, contact and code applicability. Preserve explicit limitations when inputs are missing. |
 | Dynamics | Modal, response spectrum, load factors, transient response, damping and deformed views | Independent network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
-| Equipment loads | Pump nozzle review and local vessel shell analysis | Check vertical pump axes and warnings. Validate nozzle flexibility against an independent shell model. |
+| Equipment loads | Pump nozzle review and local vessel shell analysis | Implement and validate the vertical pump check. Validate nozzle flexibility against an independent shell model. |
 | Rack integration | Structural reference, support load export, displacement comparison, clearance review and analytical coupling tests | Independent multi-support benchmark before automatic stiffness transfer, coupled iteration or joint optimization |
 | Clearance | Viewer 6 checks the rack. Viewer 7 checks declared paths, rims, boxes and cylinders against each other, with filters and JSON evidence. | Validate coverage, exclusions, omitted parts and geometry uncertainty. Positive distance still needs comparison with the project minimum. |
 | Deliverables | Reports, print, isometrics, material lists, support loads, PCF and CAESAR II exchange | Verify downstream round trips, improve dimensioning, weld and spool schedules, fabrication drawings, revision quantities and IFC/DXF workflows |
@@ -42,8 +42,8 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- The core branch passed 630 Rust tests with 7 ignored and 90 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances.
-- [Known issues](KNOWN_ISSUES.md) includes unresolved assumptions and applicability limits. Three benchmark cases remain outside tolerance, covering CAESAR II Tutorial A expansion stress at node 10, its tee SIF comparison, and NRC NRG4 bending stress at node 6 against EPIPE. Reproduce with the same editions, geometry and restraint states before changing formulas or tolerances.
+- The core branch passed 636 Rust tests with 7 ignored and 104 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances.
+- [Known issues](KNOWN_ISSUES.md) includes unresolved assumptions and applicability limits. The [CAESAR II rerun](CAESAR_COMPARISON.md) covers Tutorial A and six local XML pairs. Three public benchmark tests remain outside tolerance, covering CAESAR II Tutorial A expansion stress at node 10, its tee SIF comparison, and NRC NRG4 bending stress at node 6 against EPIPE. Reproduce with the same editions, geometry and restraint states before changing formulas or tolerances.
 - **Local core only.** [Structural time history](surge-time-history.md) now retains numerical peaks and blocks edge passes on sustained contact fallback, span refinement limits, detected modal sensitivity or coarse sampling. Missing verification metadata requires recalculation. A clean diagnostic cannot prove convergence.
 - Check the B31.3 expansion range when operating pressures differ. Compare the current difference of two operating-minus-sustained responses against a documented independent reference including support-state changes.
 - **Rack and piping review.** Scan the undeformed geometry. Check omitted edges, insulation, joint exclusions, profile shape and catalog coverage before interpreting a row. A faceted CHS cavity may conservatively report overlap at very small positive gaps. The nominal pipe envelope through a tee does not include every reinforcement or fitting protrusion.
@@ -52,9 +52,9 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 | Priority | Next change | Evidence required to close it |
 |---|---|---|
-| P0 | Integrate the reviewed #66 changes | Preserve the regression tests for welded tees, rotated coplanar solids, true contact and both editors. Check very large survey coordinates for conservative false overlaps. |
-| P0 | Review the local core separately | Exercise failed contact and mesh caps through the public API and browser. Compare increasing modes and smaller time steps. Confirm a diagnostic never becomes a passing edge. |
-| P0 | Audit engineering verdicts | Resolve pressure-range assumptions and the three benchmark differences, check vertical pump diagnostics and document every accepted exception. |
+| P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Isolate the bilinear restraints and imposed lift in E before using its loads. |
+| P0 | Review the local core separately | Retain the API, browser and CSV checks. Compare increasing mode counts and smaller time steps against an independent transient solution. |
+| P0 | Audit engineering verdicts | Resolve pressure-range assumptions and the three benchmark differences, review unsupported vertical pump cases and document every accepted exception. |
 | P1 | Validate equipment and rack interaction | Compare independent shell and multi-support models. Record directions, units, loads, displacements, force balance and stiffness coupling before automating feedback. |
 | P1 | Validate scale and coverage | Run representative large models. Record solve time, memory, viewport responsiveness, missed components, false negatives and export consistency. |
 | P2 | Expand deliverables and authoring | Prioritize traceable dimensions and parts, support and nozzle schedules, revision comparison and downstream file acceptance with real reviewers. |
@@ -79,7 +79,7 @@ See the [workbench tracker](WORKBENCH_TRACKER.md), [Viewer 6 scope](INDUSTRIAL_V
 
 ## Full feature roadmap
 
-The 127 entries follow the original list, including repeated review items. Ready means available within the stated scope. Partial marks a narrower workflow. Open marks proposed work. PR 66 is reviewed and unmerged. Local denotes experimental changes. Priorities describe result integrity (P0), validation and integration (P1), productivity and deliverables (P2), and visual detail or dependent work (P3).
+The 127 entries follow the original list, including repeated review items. Ready means available within the stated scope. Partial marks a narrower workflow. Open marks proposed work. Local denotes experimental changes. Priorities describe result integrity (P0), validation and integration (P1), productivity and deliverables (P2), and visual detail or dependent work (P3).
 
 
 ### 01 · Workspace and model review
@@ -215,8 +215,8 @@ The critical test is a round trip from reactions to structural response and back
 | 090 | Piping load export | Partial | P1 | Check category, sign, moments and placement in the receiving application. |
 | 091 | Node displacement comparison | Ready | P1 | Compare compatible nodes and cases after transforming vectors. |
 | 092 | Pipe-to-rack clashes | Ready | P1 | Review profiles, insulation, approximation bounds and declared envelopes. |
-| 093 | Pipe-to-pipe clashes | PR 66 | P1 | Viewer 7 adds automatic scans, reversible joint exclusions and JSON evidence. |
-| 094 | Equipment and accessory clashes | PR 66 | P1 | Rack envelopes are integrated. Viewer 7 adds component pairs. Verify vendor solid coverage separately. |
+| 093 | Pipe-to-pipe clashes | Ready | P1 | Viewer 7 adds automatic scans, reversible joint exclusions and JSON evidence. |
+| 094 | Equipment and accessory clashes | Partial | P1 | Rack envelopes are integrated. Viewer 7 adds component pairs. Verify vendor solid coverage separately. |
 | 095 | Automatic support links | Partial | P1 | Persist geometric matches and flag moved or ambiguous targets. |
 | 096 | Rack stiffness per support | Open | P1 | Extract restraint response for each attachment in a common frame. |
 | 097 | 6 by 6 stiffness transfer | Open | P1 | Preserve translation, rotation, units and off-diagonal coupling terms. |
@@ -230,11 +230,11 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
-| 101 | CAESAR II and EPIPE differences | Partial | P0 | Reproduce Tutorial A expansion and tee factors, then NRG4 node 6 bending. |
+| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A reproduced. Match tee assumptions with a new export and resolve NRG4 node 6 bending. |
 | 102 | Incorrect passing results | Partial | P0 | Audit varying pressure, changed support states, unsupported SIFs and stale results. |
-| 103 | Time-history verification | Local | P0 | Exercise sustained contact fallback, modal sensitivity and coarse time steps through the public API. |
-| 104 | Dynamic mesh warnings | Local | P0 | Verify warnings for the 64-element and 10 kHz refinement limits. |
-| 105 | Vertical pumps under API 610 | Partial | P1 | Validate vertical shaft inputs, axis handling and applicable limits. |
+| 103 | Time-history verification | Local | P0 | Contact fallback and coarse steps covered. Validate modal sensitivity independently. |
+| 104 | Dynamic mesh warnings | Local | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. |
+| 105 | Vertical pumps under API 610 | Partial | P1 | Declared vertical shafts are unevaluated. Implement vertical limits and compare with an independent case. |
 | 106 | Independent CalculiX checks | Partial | P1 | Extend component references to support interaction and full dynamic networks. |
 | 107 | Industrial model size | Partial | P1 | Create a repeatable end-to-end benchmark across representative large models. |
 | 108 | Performance and memory | Partial | P2 | Measure solver time, peak memory, frame latency and export cost. |
@@ -268,6 +268,6 @@ Retain these checks as regression targets even where the original defect has bee
 |---|---|---|---|---|
 | 123 | Recover a catalog on undo | Ready | P1 | Restore a compatible catalog in the same history. Loading a replacement catalog starts a new catalog history. |
 | 124 | Incomplete rack placement | Ready | P1 | Suspend measurement while placement inputs are incomplete. |
-| 125 | Vertical pump warnings | Open | P1 | Distinguish a vertical shaft from a missing or invalid axis. |
-| 126 | Unverified dynamic results | Local | P0 | Propagate the status through edge peaks, the API, the workbench and reports. |
+| 125 | Vertical pump warnings | Local | P1 | Explicit vertical or invalid axes keep plant loads and block horizontal approval. |
+| 126 | Unverified dynamic results | Local | P0 | Edge peaks, API, workbench and occasional report verdicts retain the diagnostic. Check downstream consumers. |
 | 127 | Saved view documentation | Ready | P2 | Record the catalog content and rack placement checks used when restoring a view. |

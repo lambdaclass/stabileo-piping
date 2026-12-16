@@ -1,0 +1,59 @@
+# CAESAR II comparison
+
+**16 December 2026 · Local core with Viewer 7 integrated**
+
+Stabileo was rerun against the published CAESAR II Applications Guide 15.1 Tutorial A and six previously exported XML input/output pairs. No live CAESAR II process was used. The public example checks specific quantities against explicit tolerances. The XML runs are exploratory and have gaps in input data and load-case coverage. Neither exercise validates all solver features.
+
+## Tutorial A
+
+The [test suite](../crates/piping-stress/tests/caesar_tutorial_a.rs) now runs 12 tests by default. Running the two known disagreements as well yields **196 of 207 comparisons within their individual tolerances**. Ten differences are stress intensification factors (SIFs) on five tee legs at nodes 10 and 25. One is the expansion stress at node 10. These quantities share a model and cannot be interpreted as independent samples or a product accuracy rate.
+
+The reference uses the earlier Appendix D factors. The B31J-2017 model uses different factors for the run and the branch. At the run, the out-of-plane factor changes from 2.328 to 1.000 and the in-plane factor from 1.996 to 2.1253.
+
+| Node 10 expansion stress | psi | Difference from CASE 5 |
+|---|---:|---:|
+| CAESAR II CASE 5, published | 16,004.9 | — |
+| Stabileo B31J model, solver envelope | 11,514.9 | −28.05% |
+| B31J model reactions, reconstructed with reference factors and installed SUS | 16,253.5 | +1.55% |
+| Rigid-tee model reactions, same reconstruction | 16,210.2 | +1.28% |
+| Published reactions, same reconstruction | 16,001.5 | −0.02% |
+
+The last three rows are diagnostic calculations from the node 5 anchor reactions. The two Stabileo reconstructions satisfy the existing 3% criterion. The default envelope still differs materially. Recheck against a CAESAR II run with matched tee definitions, code edition, contact states and stress range before changing any default.
+
+## Six XML models
+
+The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. A successful harness exit means each model contributed data. It imposes no acceptance limit. The table gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.
+
+| Model | Imported edges | Operating translation | Stress difference | Interpretation |
+|---|---:|---|---|---|
+| A | 15 | L3 · 0.925 mm | L5 expansion · 1.747 MPa | Treating a candidate as a reducer increases the difference. |
+| B | 57 | L3 · 0.420 mm | L4 sustained · 2.896 MPa | Expansion stress missing from the comparison. |
+| C | 48 | L3 · 1.649 mm | L8 expansion · 0.943 MPa | The harness retried without B31J tee fittings after a conditioning failure. |
+| D | 185 | L2 · 2.381 mm | L21 expansion · 100.785 MPa | The XML omits reducer definitions. Investigate run 20280–20290. |
+| E | 378 | L2 · 2,228.414 mm | L10 expansion · 6,533.988 MPa | Exclude this comparison from acceptance. The imposed lift causes large rotations at bilinear restraints modeled only with initial stiffness. |
+| F | 265 | L2 · 10.804 mm | L9 expansion · 33.487 MPa | Compare restraint behavior and friction separately. |
+
+The harness also skips unsupported terms such as WW+HP, omits unmatched points and uses some reference results to infer modeling choices. See [known limitations](KNOWN_ISSUES.md) for input assumptions. Original XML files remain local.
+
+### Reducer sensitivity
+
+Changing only the XML reducer inference option moves the maximum expansion stress difference for model D, L21 from 100.785 to 41.390 MPa. The worst location moves to 22100–22110. For model A, L5 the same option increases the difference from 1.747 to 24.239 MPa. Keep inference opt-in. Obtain the actual part type and cone geometry for each candidate, then repeat both cases. Do not select the option based on which result is closer.
+
+## Reproduction
+
+Run from the repository root. The second command intentionally exits with two failures until the documented differences are resolved.
+
+```sh
+cargo test --release --locked -p piping-stress --test caesar_tutorial_a
+cargo test --release --locked -p piping-stress --test caesar_tutorial_a -- --include-ignored --nocapture --test-threads=1
+```
+
+For the local XML study, point CAESAR_XML_DIR at the root containing the matching exports. For the sensitivity run, point it at the subset containing models A–D.
+
+```sh
+export CAESAR_XML_DIR=/path/to/paired-exports
+cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+CAESAR_XML_INFER_REDUCERS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+```
+
+The next comparison should isolate one eccentric reducer and one bilinear swivel in small, independently specified models. Compare displacements and end forces before stress factors. Keep a separate list of omitted terms, unmatched nodes and fallback solutions.

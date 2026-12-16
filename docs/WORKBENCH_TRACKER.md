@@ -13,7 +13,7 @@ Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://
 
 ## Industrial Viewer 7.0
 
-Rama `feat/industrial-viewer-7-piping-clearances` con la corrección `892ad38` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
+[PR 66](https://github.com/lambdaclass/stabileo-piping/pull/66) merged into main at `50cae41`. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|
