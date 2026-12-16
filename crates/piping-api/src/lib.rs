@@ -606,7 +606,7 @@ mod tests {
                 "command": "analyzeSurge",
                 "network": net,
                 "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
-                "stress": { "computeDlf": true, "modes": 8, "timeHistory": true,
+                "stress": { "computeDlf": true, "dynamicLoadFactor": 0, "modes": 8, "timeHistory": true,
                     "dampers": [{"nodeId":13,"axis":[1,0,1], "dampingNsM":10000, "deadbandMS":0}] }
             })
             .to_string(),
