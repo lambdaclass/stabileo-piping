@@ -115,6 +115,8 @@ Modelling limits found while building the benchmark: a node cannot sit on an elb
 
 ## CAESAR II XML exports
 
+The [cycle review](CAESAR_COMPARISON.md#load-and-unload-cycles) adds stop and friction memory under linear frame kinematics. The separate [3D rotation review](CAESAR_COMPARISON.md#large-rotations-of-mechanical-frames) accepts compatible mechanical frames. The combined large-motion response of E and F remains unverified. Neither diagnostic modifies the code check.
+
 `piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. See the [current paired runs](CAESAR_COMPARISON.md#six-xml-models) for the results with the tee fittings kept active. Historical results with plain junctions used different assumptions. Three larger models (model D, 96 elements; models E and F, 287 and 244 elements with swivel joints modeled as connecting-node restraints and bilinear rotational restraints) were added on 2026-12-10; their results are below. Several jobs exported to one folder are paired by name (`<job>_INPUT.XML`, `<job>_OUTPUT.XML`).
 
 Where the Code leaves a choice, `StressOptions` offers CAESAR II's and the harness reads which one a run made from its output:

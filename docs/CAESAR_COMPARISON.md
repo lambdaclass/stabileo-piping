@@ -113,6 +113,34 @@ Vector error is the norm of the difference of the two vectors. Their individual 
 
 **Display** can hide collision rings for inspection. The issues stay in the model. The optional minimum stroke of 2.4 pixels in solid orthographic views switches off during measurement, sectioning and fading. It affects neither pipe diameters nor model coordinates. Split CII reducers with compatible straight adjacent axes use a tapered display shell. Each half retains its analysis edge and uses the larger end radius for conservative path screening. The drawing supplies no manufacturer geometry or cone-angle verification.
 
+### Load and unload cycles
+
+Open **Issues → Structural review** on a solved network. For E and F the controls are already visible in **Issues** after the hydraulic failure. Select **Load / unload · Linear geometry**, a condition, steps per leg and a cycle count. Choose **Run cycles**. **Expand / split** enlarges the plot. Select a stop axis, use the slider or jump to a load reversal. Clicking a result locates the node or edge on the original model. The point on the graph marks the selected step. The segments join computed states and do not locate the exact time of yielding. With no stops the graph shows the largest shift at each step.
+
+The API command `reviewLoadPath` requires `network`, `conditionId`, `stepsPerLeg` (1–32) and `cycles` (1–4). This is a quasi-static diagnostic with no time scale, stress verdict or fatigue interpretation. The selected condition defines both end states. The analysis first equilibrates sustained load (SUS) from a virgin state. It then cycles from SUS to operating load (OPE) and back to SUS. The step factor λ runs from 0 to 1 and back. Every leg interpolates the compiled load vectors as (1−λ) SUS + λ OPE, including the strain loads. Restraint movements scale with λ. Gravity and other common terms remain present. Section and material properties stay fixed. The solver never treats the list of conditions or the design cycle count as an operating sequence.
+
+The stop model assumes kinematic hardening. A spring K2 acts in parallel with an elastic slider of stiffness K1−K2 and force limit Q = Fy−K2 × knee. Here knee = Fy/K1, or zero for an initially fixed axis. The slider reference p starts at zero. Sticking retains p, while sliding sets p to signed travel minus the signed knee displacement. The reported reaction acts on the pipe. Positive travel and positive reaction use the same global axis. Cumulative stop dissipation adds Q × |Δp| at each accepted step, including initial seating. It excludes support friction. Translational axes use m and kN, rotational axes rad and kN·m. The workbench displays mm and degrees.
+
+Every trial uses the last accepted slip and contact references. An open or sliding contact can change state on reversal. Numerical retries keep the friction reference fixed until equilibrium. If a step fails, the command withholds the entire path. Residual shift is measured relative to the first SUS equilibrium at original frame nodes. The node with the greatest shift can change. The peak chord swing measures the angle between the original and displaced straight member axes. It excludes bends and twist about the chord. The entire path uses linear frame geometry, including at large swing angles.
+
+Two cycles with the imported OPE1 definitions and eight steps per leg gave the following local sensitivity results. The imposed movements in the last row were held at zero for comparison with the loading convention of F L2. These are predictions under the assumed slider law. The paired XML files supply no corresponding unload history.
+
+| Input | Peak straight chord swing | Largest shift on first return to SUS | Second return |
+|---|---:|---:|---:|
+| E with imposed lift | 51.415° | 50.160 mm at N820 | 50.181 mm at N820 |
+| F with imposed lift | 36.307° | 64.191 mm at N920 | 71.006 mm at N1340 |
+| F with movements held at zero | 1.894° | 64.222 mm at N920 | 71.006 mm at N1340 |
+
+At four steps per leg the first return in F with movements held at zero was 63.602 mm. Repeat with finer steps and compare like nodes before interpreting a residual. In particular, E and F with lift show substantial geometric effects beyond the assumptions of this path.
+
+### Large rotations of mechanical frames
+
+Choose **Large rotations · Mechanical 3D** and **Compare rotations**. The command `reviewLargeRotation` requires `network`, `conditionId`, `increments` (1–64) and `divisions` (1–16). It ramps the complete mechanical OPE load from zero with the 3D corotational frame solver. The comparison uses the linear solver on the same mesh. Increase load increments and straight-member divisions independently. Bends keep their original discretization. The review limits the estimated refined size to 600 nodes because the reference stiffness matrix is dense.
+
+The result ranks original frame nodes by the norm of the difference between the two translation vectors. It provides both translations in metres and the corotational rotation vector in radians. A failed increment withholds the partial answer. This mode excludes thermal and pressure strain loads, nonzero imposed motion, contact gaps and bilinear stops. The engine can also reject unsupported connectors or unstable frames. **E and F require a coupled formulation that can carry all these terms together.** Neither the cycle review nor the mechanical comparison supplies that solution. Both reviews are temporary and leave any existing coupled evaluation unchanged.
+
+The synthetic tests exercise signed force and torque reversals with finite and initially fixed K1, residual slip, stop work, the elastic limit, frictional return, movement interpolation and refusal of invalid paths. A two-metre cantilever loaded by an end moment EI/L approaches a circular arc through one radian. Its in-plane tip error decreases over 4, 8 and 16 divisions and is below 1 mm at 16. Gravity acts out of plane. This benchmark does not establish accuracy on a full swivel network.
+
 ## Reproduction
 
 Run from the repository root. The second command intentionally exits with two failures until the documented differences are resolved.
@@ -129,6 +157,7 @@ export CAESAR_XML_DIR=/path/to/paired-exports
 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_BILINEAR=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 cargo test --release --locked -p piping-stress --lib backbone_
+cargo test --release --locked -p piping-stress --lib path_
 CAESAR_XML_MATCH=BM3 CAESAR_XML_BRANCHES='{"35":"weldingTee","40":"weldingTee"}' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_INFER_REDUCERS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_MATCH='<model D file name>' CAESAR_XML_REDUCER_ELEMENTS='[[20280,20290]]' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
