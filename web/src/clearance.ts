@@ -53,6 +53,7 @@ export class ClearanceReview {
   private active?:Envelope;
   private second?:Envelope;
   private rimEdge?:number;
+  private secondRim?:number;
   private network?:PipingNetwork;
   private joints=el("include-joints") as HTMLInputElement;
   private outlines=el("rack-outlines") as HTMLInputElement;
@@ -61,11 +62,11 @@ export class ClearanceReview {
     el("rack-volumes").hidden=!rim && !this.volumes.length && this.scope.value!=="volumes";
     this.outlines.closest("label")!.hidden=!this.volumes.length;
     const second=el("piping-edit-second");
-    second.hidden=!this.second;
-    el("rack-edit").textContent=rim?"Edit handwheel…":this.second?"Edit A…":"Edit dimensions…";
+    second.hidden=!this.second && this.secondRim===undefined;
+    el("rack-edit").textContent=!second.hidden?"Edit A…":rim?"Edit handwheel…":"Edit dimensions…";
     const describe=(v?:Envelope)=>v ? "Edit "+envelopeParts[v.spec.part]+" "+(v.spec.anchor==="node"?"N":"E")+v.spec.id : "Edit dimensions";
     el("rack-edit").title=rim?"Edit handwheel":describe(this.active);
-    second.title=describe(this.second);
+    second.title=this.secondRim!==undefined ? "Edit handwheel E"+this.secondRim : describe(this.second);
     this.viewer.showEnvelopes(this.outlines.checked ? this.volumes : [],this.active,this.second);
   }
   private resetVolumes() {
@@ -80,7 +81,7 @@ export class ClearanceReview {
     this.issues.onchange=null;
     this.volumes=[];
     this.active=this.second=undefined;
-    this.rimEdge=undefined;
+    this.rimEdge=this.secondRim=undefined;
     this.drawVolumes();
     el("rack-volumes").hidden=true;
   }
@@ -94,9 +95,9 @@ export class ClearanceReview {
     private exportReport:(scan:RackReview,layer:StructuralLayer)=>void,
     private exportPiping:(scan:PipingReview)=>void) {
     this.outlines.onchange=()=>this.drawVolumes();
-    const edit=(volume?:Envelope)=>{
-      if(this.rimEdge!==undefined) {
-        this.selectRun({kind:"edge",id:this.rimEdge});
+    const edit=(volume?:Envelope,rim?:number)=>{
+      if(rim!==undefined) {
+        this.selectRun({kind:"edge",id:rim});
         el("project-catalog").click();
         document.querySelector<HTMLButtonElement>('#catalog-editor [data-section="valves"]')?.click();
         return;
@@ -108,8 +109,8 @@ export class ClearanceReview {
       const select=document.querySelector<HTMLSelectElement>('#catalog-editor [name=part]');
       if(part && select) { select.value=part; select.dispatchEvent(new Event("change")); }
     };
-    el("rack-edit").onclick=()=>edit(this.active);
-    el("piping-edit-second").onclick=()=>edit(this.second);
+    el("rack-edit").onclick=()=>edit(this.active,this.rimEdge);
+    el("piping-edit-second").onclick=()=>edit(this.second,this.secondRim);
     this.member.onchange=()=>this.inspect(true);
     const rackBasis=el("clearance-basis").textContent;
     const open=(piping:boolean)=>{
@@ -393,7 +394,7 @@ export class ClearanceReview {
       el("rack-total").textContent=rows.length+" / "+findings.length;
       list.replaceChildren();
       this.active=this.second=undefined;
-      this.rimEdge=undefined;
+      this.rimEdge=this.secondRim=undefined;
       this.viewer.markDistance();
       this.note.hidden=true;
       this.drawVolumes();
@@ -446,10 +447,11 @@ export class ClearanceReview {
         const brief=el("rack-current");
         brief.textContent=(current+1)+"/"+total+" · "+name+" · "+item.state+(item.overlap?"":" "+fmt(item.gap));
         brief.dataset.state=item.state;
-        // The inventory orders envelopes before paths, so a mixed pair edits A.
+        // A pipe has no catalog editor. Offer a single handwheel action for pipe/rim.
         this.active=a.volume;
         this.second=b.volume;
         this.rimEdge=a.part==="rim" ? a.target.id : !a.volume && b.part==="rim" ? b.target.id : undefined;
+        this.secondRim=b.part==="rim" && (a.volume || a.part==="rim") ? b.target.id : undefined;
         this.selectRun(a.target);
         this.drawVolumes();
         this.viewer.resize();

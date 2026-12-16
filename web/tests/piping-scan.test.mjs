@@ -156,3 +156,58 @@ test('scan piping without a rack, filter, step, export and invalidate the result
   assert.equal(await p.innerText('#clearance-title'),'Rack clearances');
   assert.deepEqual((await save(p)).network,before);
 });
+
+test('coplanar faces survive rotations without changing overlap into contact',()=>{
+  for(const deg of [10,30,44,90,134,217,297]) {
+    const r=deg*Math.PI/180;
+    const shape={rotationDeg:[0,0,deg]};
+    const a=box(1,[1,2,3],shape);
+    for(const x of [0,.2,.4,.41]) {
+      const b=box(2,[1+x*Math.cos(r),2+x*Math.sin(r),3],shape);
+      const pair=betweenEnvelopes(a,b);
+      assert.equal(pair.overlap,x<.4);
+      check(pair.hit.distance,Math.max(0,x-.4));
+    }
+    const round={...shape,shape:'cylinderZ',diameterM:.32,lengthM:.6};
+    assert.ok(betweenEnvelopes(box(1,[1,2,3],round),box(2,[1,2,3],round)).overlap);
+  }
+});
+
+const jsonFile=value=>({name:'test.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify(value))});
+async function loadCatalog(p,envelope,valves=[]) {
+  await p.setInputFiles('#catalog-file',jsonFile({spec:'Demo',source:'Test',revision:'A',valves,
+    envelopes:[{anchor:'node',part:'instrument',rotationDeg:[0,0,0],...envelope}]}));
+  await p.locator('#catalog-status').filter({hasText:'1 envelopes'}).waitFor({state:'attached'});
+  await p.click('#view-tools summary');
+  await p.click('#piping-check');
+}
+
+test('a bare welded tee remains covered all the way to the joint at zero margin',async t=>{
+  const p=await open(t), model=await save(p);
+  model.network.name='Welded tee';
+  model.network.stressData={...model.network.stressData,branches:{3:'weldingTee'}};
+  await p.setInputFiles('#file-upload',jsonFile(model));
+  await p.locator('#network-title').filter({hasText:'Welded tee'}).waitFor({state:'attached'});
+  assert.equal((await save(p)).network.stressData.branches[3],'weldingTee');
+  await loadCatalog(p,{id:2,shape:'cylinderZ',diameterM:.04,lengthM:1,offsetM:[3.5,0,0]});
+  await p.fill('#rack-margin','0');
+  await p.uncheck('#rack-insulated');
+  await p.click('#rack-run');
+  const r=JSON.parse(await download(p,()=>p.click('#rack-report')));
+  assert.equal(r.pairs.length,3);
+  for(const pair of r.pairs) {
+    assert.equal(pair.state,'Overlap');
+    check(pair.gapM,-.08415);
+  }
+});
+
+test('the second editor on an instrument and rim pair opens the valve',async t=>{
+  const p=await open(t);
+  await loadCatalog(p,{id:11,shape:'box',sizeM:[.1,.1,.1],offsetM:[-.8,0,.5]},
+    [{edge:11,dn:150,family:'gate',actuator:'manual',connection:'weldNeck',faceM:.48,
+      pressureClass:'Demo',handwheel:{odM:.4,rimM:.03,heightM:.5}}]);
+  await p.locator('#rack-pairs button').filter({hasText:'Rim E11'}).first().click();
+  await p.click('#piping-edit-second');
+  assert.equal(await p.inputValue('#catalog-editor [name=target]'),'11');
+  assert.equal(await p.inputValue('#catalog-editor [name=wheelOD]'),'400');
+});

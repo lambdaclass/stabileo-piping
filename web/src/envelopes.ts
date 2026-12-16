@@ -112,7 +112,11 @@ export function envelopeGap(v:Envelope,triangles:Triangle[],contains:(p:V)=>bool
 function clipped(a:V,b:V,v:Envelope) {
   let low=0, high=1;
   for(const plane of v.planes) {
-    const da=plane.distanceToPoint(a), db=plane.distanceToPoint(b);
+    // A rigid transform can put both ends of a coplanar edge a few ulps
+    // outside. Snap to the plane before both rejection and interpolation.
+    let da=plane.distanceToPoint(a), db=plane.distanceToPoint(b);
+    if(Math.abs(da)<1e-10) da=0;
+    if(Math.abs(db)<1e-10) db=0;
     if(da>0 && db>0) return;
     if(da>0) low=Math.max(low,da/(da-db));
     if(db>0) high=Math.min(high,da/(da-db));

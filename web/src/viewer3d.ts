@@ -1594,20 +1594,24 @@ export class PipingViewer3D {
     const size={radius:g.od/2,insulation:g.insulation};
     let arcError=0;
     if (g.arc) return {...size,arcError:g.arc.chordError(96),points:g.arc.getPoints(96),length:g.arc.developed()};
-    const scale=Math.min(1,g.len*0.96/(g.startTrim+g.endTrim || Infinity));
-    const points=[g.a.clone().addScaledVector(g.dir,g.startTrim*scale),g.b.clone().addScaledVector(g.dir,-g.endTrim*scale)];
-    let length=points[0].distanceTo(points[1]);
+    // Tee and reducer cutbacks make room for drawn fittings. Keep the nominal
+    // pipe envelope up to the joint for measurements. Only bends replace a
+    // straight portion of the centreline with a different path.
+    const start=g.a.clone(), end=g.b.clone();
+    const points=[start,end];
+    let bendLength=0;
     for(const [node,first] of [[g.edge.from,true],[g.edge.to,false]] as const) {
       const bend=this.pendingElbows.get(node);
       if (!bend || (bend.edgeIn.id!==id && bend.edgeOut.id!==id)) continue;
       const endpoint=bend.edgeIn.id===id ? 0 : 1;
+      (first ? start : end).copy(endpoint===0 ? bend.tangentIn : bend.tangentOut);
       const part=bend.miter ? (endpoint===0 ? bend.miter.slice(1,(bend.miter.length+1)/2) : bend.miter.slice((bend.miter.length-1)/2,-1).reverse()) : Array.from({length:48},(_,i)=>bend.curve.getPoint(endpoint+(0.5-endpoint)*(i+1)/48));
       if (first) points.unshift(...part.reverse());
       else points.push(...part);
       if(!bend.miter) arcError=Math.max(arcError,bend.curve.chordError(96));
-      length+=(bend.miter ? pathLength(bend.miter) : bend.curve.developed())/2;
+      bendLength+=(bend.miter ? pathLength(bend.miter) : bend.curve.developed())/2;
     }
-    return {...size,arcError,points,length};
+    return {...size,arcError,points,length:start.distanceTo(end)+bendLength};
   }
 
   public setStructure(layer?: StructuralLayer): void {

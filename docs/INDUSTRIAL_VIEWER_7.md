@@ -25,3 +25,11 @@ Por defecto se excluyen los pares de caños que comparten un nodo y las piezas a
 El informe `stabileo-piping-review/1` usa metros. Cada par remite por los índices `i` y `j` a dos entradas de `items`, desde cero. Se incluyen la firma de la red y del catálogo cargado, los recorridos o dimensiones declarados, los ajustes, las exclusiones de candidatos por motivo y los tramos sin geometría en el alcance. Una válvula con una sola envolvente cuenta como tramo representado. Verificar en `items` qué partes se declararon.
 
 El barrido es una ayuda para inspeccionar el diseño. Las formas esquemáticas sin datos de revisión quedan fuera. No se evalúan movimientos térmicos, espacio de mantenimiento ni sólidos CAD de fabricante. El cálculo de tensiones y la red guardada permanecen intactos. Para revisar perfiles de una estructura sigue disponible [Structure → Check clearances…](INDUSTRIAL_VIEWER_6.md).
+
+## Alcance en uniones y caras compartidas
+
+El chequeo entre caños, la medición y la revisión del rack prolongan el diámetro nominal de cada tramo hasta el nodo de una tee o transición. El recorte de dibujo deja lugar para la pieza en pantalla. Para medir se conserva el recorrido completo, salvo en curvas, donde se sigue la geometría del codo. Esto evita un hueco en la unión. Una protuberancia, un refuerzo o un cuerpo más ancho que esa aproximación requiere una envolvente adicional.
+
+Las caras coincidentes se recortan con una tolerancia local de 10⁻¹⁰ m para evitar perder aristas por redondeo. Dos volúmenes idénticos superpuestos cuentan como solape. Dos caras que apenas se tocan cuentan como contacto.
+
+Cuando el par contiene dos piezas editables, **Edit A…** y **Edit B…** abren cada envolvente o volante en su sección del catálogo. Un caño y un volante ofrecen la edición del volante.
