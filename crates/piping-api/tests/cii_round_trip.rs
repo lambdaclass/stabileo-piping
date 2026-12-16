@@ -721,3 +721,63 @@ fn node_links_survive_the_round_trip() {
     assert_eq!(link.dofs, dofs);
     assert_eq!(round_trip(&cii).unwrap(), SolveComparison::MatchingResults);
 }
+
+#[test]
+fn snubbers_survive_the_round_trip() {
+    // A 4 m run between anchors with snubbers across it at midspan: rigid along Y, and
+    // along Z with a stiffness.
+    let mut net = load_example("loop-network").unwrap();
+    net.edges.truncate(1);
+    let prototype = net.edges[0].clone();
+    let node = net.nodes[0].clone();
+    net.nodes = [[0.0, 0.0, 1.0], [2.0, 0.0, 1.0], [4.0, 0.0, 1.0]]
+        .into_iter()
+        .enumerate()
+        .map(|(i, position)| piping_ir::PipingNode {
+            id: i + 1,
+            position,
+            support: if i == 1 { SupportKind::Free } else { SupportKind::Anchor },
+            ..node.clone()
+        })
+        .collect();
+    net.edges = [(1, 1, 2), (2, 2, 3)]
+        .into_iter()
+        .map(|(id, from, to)| piping_ir::PipingEdge { id, from, to, ..prototype.clone() })
+        .collect();
+    net.stress_data.snubbers.insert(
+        2,
+        vec![
+            piping_ir::Snubber { direction: [0.0, -1.0, 0.0], stiffness_kn_m: None },
+            piping_ir::Snubber { direction: [0.0, 0.0, 2.0], stiffness_kn_m: Some(5000.0) },
+        ],
+    );
+    let cii = export(&net);
+    let raw = parse_cii_raw(&cii);
+    let types: Vec<_> = raw.restraints.iter().flatten().filter(|r| r.node == 2).map(|r| r.restraint_type).collect();
+    assert_eq!(types, [11, 12]);
+
+    let back = import_cii(&cii).unwrap().network;
+    let pos = |id| back.node(id).unwrap().position;
+    let (&mid, list) = back.stress_data.snubbers.iter().next().unwrap();
+    assert!(point_distance(pos(mid), [2.0, 0.0, 1.0]) < 1e-6);
+    assert_eq!(list.len(), 2);
+    assert_eq!(list[0].direction, [0.0, 1.0, 0.0]);
+    assert_eq!(list[0].stiffness_kn_m, None);
+    assert_eq!(list[1].direction, [0.0, 0.0, 1.0]);
+    assert!(close(list[1].stiffness_kn_m.unwrap(), 5000.0, 1e-9, 1e-6), "{:?}", list[1].stiffness_kn_m);
+}
+
+#[test]
+fn miter_bends_are_exported_as_smooth_bends_with_a_warning() {
+    let mut net = load_example("loop-network").unwrap();
+    let edge = net.edges[0].id;
+    let plain = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    assert!(!plain.warnings.iter().any(|w| w.contains("Miter")));
+    net.stress_data.miter_bends.insert(edge, piping_ir::MiterBend { joints: 2 });
+    let mitered = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    assert_eq!(mitered.cii, plain.cii);
+    assert!(mitered
+        .warnings
+        .iter()
+        .any(|w| w == &format!("Miter bends on edges {edge} were exported as smooth bends; enter their miter points in CAESAR.")));
+}

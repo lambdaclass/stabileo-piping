@@ -343,11 +343,12 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                         stress_case.movements.insert(*node, *m);
                     }
                 }
+                // The edge temperature farthest from installation: a cold case is cold.
                 let temperature_c = stress_case
                     .edges
                     .values()
                     .map(|e| e.temperature_c)
-                    .fold(install, f64::max);
+                    .fold(install, |a, t| if (t - install).abs() > (a - install).abs() { t } else { a });
                 let pressure_pa = stress_case
                     .edges
                     .values()

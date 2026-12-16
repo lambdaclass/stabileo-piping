@@ -650,7 +650,8 @@ fn build_modal_solver_input(
     compiled: &CompiledModel,
     opts: &ModalOptions,
 ) -> Result<(SolverInput3D, HashMap<String, f64>), String> {
-    let mut solver_input = compiled.sus_input.clone();
+    // Snubbers lock under vibration: the modal model holds them.
+    let mut solver_input = compiled.with_snubbers(&compiled.sus_input, None);
     solver_input.loads.clear();
     solver_input.masses.line.clear();
 

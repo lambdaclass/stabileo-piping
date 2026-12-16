@@ -101,9 +101,10 @@ pub struct OccasionalEdgeResult {
     pub s_occ_mpa: f64,
     /// Combined sustained + occasional longitudinal stress `S_L + S_occ` (MPa).
     pub total_stress_mpa: f64,
-    /// Occasional allowable stress `k * S_h` (MPa).
+    /// Occasional allowable stress `k * S_h` (MPa), or the §302.3.6(a)(2) alternative under
+    /// [`StressOptions::occasional_elevated_temperature_service`].
     pub allowable_mpa: f64,
-    /// Governing utilization ratio `(S_L + S_occ) / (k * S_h)`.
+    /// Governing utilization ratio `(S_L + S_occ) / allowable`.
     pub ratio: f64,
     pub passed: bool,
 }
@@ -122,6 +123,25 @@ pub struct OccasionalReactionResult {
     pub combined_moment_knm: [f64; 3],
 }
 
+/// Displacements of one point under the sustained, pure occasional and combined (`SUS + OCC`)
+/// states. Where the occasional case was also solved with one-way supports free to lift
+/// (SUS and OPE bases, both signs), `occ` is the solve giving the point its largest combined
+/// translation. For a response spectrum `occ` holds magnitudes without sign and `combined`
+/// adds each to the sustained value in the sustained value's direction, as the reactions do.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct OccasionalDisplacementResult {
+    /// Network node; for a bend point, the bend's corner node.
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_point: Option<crate::BendPoint>,
+    /// Undeformed position in the network's coordinates (plant coordinates, Z up), m.
+    pub position_m: [f64; 3],
+    pub sus: crate::NodalDisplacement,
+    pub occ: crate::NodalDisplacement,
+    pub combined: crate::NodalDisplacement,
+}
+
 /// Complete ASME B31.3 §302.3.6 occasional stress analysis output.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -136,6 +156,9 @@ pub struct OccasionalStressResult {
     pub max_occ_displacement_m: f64,
     pub edges: Vec<OccasionalEdgeResult>,
     pub reactions: Vec<OccasionalReactionResult>,
+    /// Displacements of every network node (bend corners at their near, mid and far points).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacements: Vec<OccasionalDisplacementResult>,
     pub warnings: Vec<String>,
     /// [`network_fingerprint`] of the model the case was solved on, so a consumer such as
     /// the support load sheet can refuse a result from another (or an edited) model.
@@ -209,7 +232,23 @@ pub struct HydrotestResult {
     pub max_displacement_m: f64,
     pub edges: Vec<HydrotestEdgeResult>,
     pub reactions: Vec<HydrotestReactionResult>,
+    /// Displacements of every network node (bend corners at their near, mid and far points).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub displacements: Vec<HydrotestDisplacementResult>,
     pub warnings: Vec<String>,
+}
+
+/// Displacement of one point in the hydrotest state.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct HydrotestDisplacementResult {
+    /// Network node; for a bend point, the bend's corner node.
+    pub node_id: NodeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bend_point: Option<crate::BendPoint>,
+    /// Undeformed position in the network's coordinates (plant coordinates, Z up), m.
+    pub position_m: [f64; 3],
+    pub displacement: crate::NodalDisplacement,
 }
 
 /// Computes the minimum ASME B31.3-2022 §345.4.2 hydrostatic test pressure (Pa):
@@ -297,6 +336,8 @@ pub(crate) struct OccasionalSolutions {
     pub sus: AnalysisResults3D,
     pub ope: AnalysisResults3D,
     pub occ: AnalysisResults3D,
+    /// The occasional load vector of `occ`.
+    pub loads: Vec<SolverLoad3D>,
     pub warnings: Vec<String>,
 }
 
@@ -318,9 +359,9 @@ pub(crate) fn occasional_solutions(
     let sus = solve_3d(&compiled.sus_input)?;
     let ope = solve_3d(&compiled.ope_input)?;
     let mut occ_input = compiled.sus_input.clone();
-    occ_input.loads = loads;
-    let occ = solve_3d(&occ_input)?;
-    Ok(OccasionalSolutions { compiled, sus, ope, occ, warnings })
+    occ_input.loads = loads.clone();
+    let occ = compiled.solve_with_snubbers(&occ_input)?;
+    Ok(OccasionalSolutions { compiled, sus, ope, occ, loads, warnings })
 }
 
 /// Pipe nodes on a one-way vertical bearing (rests, and guides and line stops on horizontal
@@ -331,7 +372,15 @@ pub(crate) fn lifted_rests(_net: &PipingNetwork, sol: &OccasionalSolutions) -> V
     let mut ope = aggregate_reactions(&sol.ope.reactions, &sol.compiled.ground_to_pipe);
     sol.compiled.add_spring_preloads(&mut sus);
     sol.compiled.add_ope_spring_preloads(&mut ope);
-    let occ = aggregate_reactions(&sol.occ.reactions, &sol.compiled.ground_to_pipe);
+    // A snubber at the same node holds the pipe, not the bearing.
+    let bearing_occ: Vec<Reaction3D> = sol
+        .occ
+        .reactions
+        .iter()
+        .filter(|r| !sol.compiled.snubbers.iter().any(|s| s.ground == r.node_id))
+        .cloned()
+        .collect();
+    let occ = aggregate_reactions(&bearing_occ, &sol.compiled.ground_to_pipe);
     sol.compiled
         .vertical_bearings
         .iter()
@@ -1534,6 +1583,14 @@ pub fn solve_hydrotest(
     }
 
     let max_displacement_m = max_disp_magnitude(&hydro_results.displacements);
+    let hydro_d = crate::check::displacement_index(&hydro_results);
+    let displacements = crate::check::report_points(net, &compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let displacement = *hydro_d.get(&solver_id)?;
+            Some(HydrotestDisplacementResult { node_id, bend_point, position_m, displacement })
+        })
+        .collect();
     let governing_ratio = max_sl_ratio.max(max_hoop_ratio);
     let passed = edge_results.iter().all(|e| e.passed);
 
@@ -1546,6 +1603,7 @@ pub fn solve_hydrotest(
         max_displacement_m,
         edges: edge_results,
         reactions,
+        displacements,
         warnings,
     })
 }
@@ -1872,9 +1930,11 @@ impl ContactOccasional {
         for (label, base) in &self.bases {
             let input = if *label == "SUS" { &self.compiled.sus_input } else { &self.compiled.ope_input };
             for (sign, loads) in [("+", occ_loads), ("−", reversed.as_slice())] {
-                let mut with_occ = input.clone();
+                // The snubbers hold the pipe where the base state left it.
+                let mut with_occ = self.compiled.with_snubbers(input, Some(&base.results));
                 with_occ.loads.extend(loads.iter().cloned());
-                let r = contact_solve(&self.compiled, &with_occ, base.state.clone())?;
+                let mut r = contact_solve(&self.compiled, &with_occ, base.state.clone())?;
+                self.compiled.drop_snubber_nodes(&mut r.results);
                 if !r.converged {
                     linear_fallback(warnings, &format!("the {label} {sign} OCC contact solve did not converge"));
                     return Ok(None);
@@ -1940,7 +2000,7 @@ pub(crate) fn evaluate_occasional_with_sus(
 ) -> Result<OccasionalStressResult, String> {
     let mut occ_input = compiled.sus_input.clone();
     occ_input.loads = occ_loads;
-    let mut occ_results = vec![solve_3d(&occ_input)?];
+    let mut occ_results = vec![compiled.solve_with_snubbers(&occ_input)?];
     if let Some(responses) = match contact {
         Some(c) => c.responses(&occ_input.loads, &mut warnings)?,
         None => None,
@@ -1959,6 +2019,62 @@ pub(crate) fn evaluate_occasional_with_sus(
         warnings,
         false,
     )
+}
+
+/// The occasional allowable of an edge: k·S_h (§302.3.6(a)(1)), or, under
+/// [`StressOptions::occasional_elevated_temperature_service`] and at or above T_cr, the
+/// §302.3.6(a)(2) alternative: the lower of (-a) the strength reduction factor (1.0 for
+/// austenitic stainless steel, 0.8 for other materials, in the absence of more applicable
+/// data) times 90 % of S_y(T) of BPVC II-D Table Y-1, and (-b) four times S_h, both after
+/// the (3) modifications already applied to `sh`.
+fn occasional_allowable(
+    mat: &piping_ir::MaterialSpec,
+    edge_meta: &crate::compiler::CompiledEdgeMeta,
+    sh: f64,
+    k_factor: f64,
+    opts: &StressOptions,
+    warnings: &mut Vec<String>,
+) -> f64 {
+    let basic = k_factor * sh;
+    if !opts.occasional_elevated_temperature_service {
+        return basic;
+    }
+    let t = edge_meta.temperature_c;
+    let mut note = |msg: String| {
+        if !warnings.contains(&msg) {
+            warnings.push(msg);
+        }
+    };
+    let Some(tcr) = mat.creep_onset_tcr_c() else {
+        note(format!(
+            "Material '{}': no T_cr on record (BPVC II-D Table 1A), so the §302.3.6(a)(2) elevated temperature occasional allowable is not used; k·S_h applies.",
+            edge_meta.material_key
+        ));
+        return basic;
+    };
+    if t < tcr {
+        note(format!(
+            "Material '{}' at {t:.0} °C: below T_cr = {tcr:.0} °C, not Elevated Temperature Fluid Service; the occasional allowable stays k·S_h (§302.3.6(a)(1)).",
+            edge_meta.material_key
+        ));
+        return basic;
+    }
+    let Some(sy) = mat.try_yield_strength_mpa(t, edge_meta.dims.wall_m) else {
+        note(format!(
+            "Material '{}' at {t:.0} °C: BPVC II-D Table Y-1 gives no yield strength, so the §302.3.6(a)(2) alternative is not used; k·S_h applies.",
+            edge_meta.material_key
+        ));
+        return basic;
+    };
+    let srf = if mat.is_austenitic() { 1.0 } else { 0.8 };
+    let alternative = (srf * 0.9 * sy).min(4.0 * sh);
+    note(format!(
+        "Material '{}' at {t:.0} °C (T_cr = {tcr:.0} °C): occasional allowable {alternative:.1} MPa by §302.3.6(a)(2), the lower of {srf}·0.9·S_y = {:.1} MPa and 4·S_h = {:.1} MPa, in place of k·S_h = {basic:.1} MPa; valid for occasional loads of no more than 10 h over the life of the system.",
+        edge_meta.material_key,
+        srf * 0.9 * sy,
+        4.0 * sh
+    ));
+    alternative
 }
 
 /// B31.3 §302.3.6 check of an occasional case whose results are already solved. S_occ at
@@ -2040,7 +2156,7 @@ pub(crate) fn evaluate_occasional_results(
             }
             _ => sh_table,
         };
-        let allowable = k_factor * sh;
+        let allowable = occasional_allowable(mat, edge_meta, sh, k_factor, opts, &mut warnings);
         // Same section, pressure thrust and eqs. (23a)–(23d) as the sustained check.
         let sec = edge_section(net, opts, edge_meta)?;
 
@@ -2145,8 +2261,11 @@ pub(crate) fn evaluate_occasional_results(
             sus + occ
         }
     };
-    let mut reactions = Vec::with_capacity(compiled.node_modulus_ratio.len());
-    for &node_id in compiled.node_modulus_ratio.keys() {
+    let mut reaction_nodes: std::collections::BTreeSet<NodeId> =
+        compiled.node_modulus_ratio.keys().copied().collect();
+    reaction_nodes.extend(compiled.snubber_nodes());
+    let mut reactions = Vec::with_capacity(reaction_nodes.len());
+    for node_id in reaction_nodes {
         let (sus_f, sus_m) = sus_rxn_map
             .get(&node_id)
             .copied()
@@ -2177,6 +2296,7 @@ pub(crate) fn evaluate_occasional_results(
             .map(|r| max_combined_disp_magnitude(&sus_results.displacements, &r.displacements))
             .fold(0.0_f64, f64::max)
     };
+    let displacements = occasional_displacements(net, compiled, sus_results, occ_list, unsigned_occ);
     let passed = edge_results.iter().all(|e| e.passed);
 
     Ok(OccasionalStressResult {
@@ -2188,9 +2308,51 @@ pub(crate) fn evaluate_occasional_results(
         max_occ_displacement_m,
         edges: edge_results,
         reactions,
+        displacements,
         warnings,
         network_fingerprint: Some(network_fingerprint(net)),
     })
+}
+
+/// [`OccasionalDisplacementResult`] of every report point: `sus` plus, of the solves in
+/// `occ_list`, the one giving the point its largest combined translation. With `unsigned`
+/// (a spectrum envelope) each occasional magnitude is added in the sustained direction.
+pub(crate) fn occasional_displacements(
+    net: &PipingNetwork,
+    compiled: &CompiledModel,
+    sus_results: &AnalysisResults3D,
+    occ_list: &[AnalysisResults3D],
+    unsigned: bool,
+) -> Vec<OccasionalDisplacementResult> {
+    let add = |sus: f64, occ: f64| {
+        if unsigned {
+            sus + occ.abs().copysign(if sus == 0.0 { 1.0 } else { sus })
+        } else {
+            sus + occ
+        }
+    };
+    let sus_d = crate::check::displacement_index(sus_results);
+    let occ_d: Vec<_> = occ_list.iter().map(crate::check::displacement_index).collect();
+    let combine = |sus: &crate::NodalDisplacement, occ: &crate::NodalDisplacement| crate::NodalDisplacement {
+        translation_m: std::array::from_fn(|k| add(sus.translation_m[k], occ.translation_m[k])),
+        rotation_rad: std::array::from_fn(|k| add(sus.rotation_rad[k], occ.rotation_rad[k])),
+    };
+    let norm = |d: &crate::NodalDisplacement| d.translation_m.iter().map(|c| c * c).sum::<f64>();
+    crate::check::report_points(net, compiled)
+        .into_iter()
+        .filter_map(|(solver_id, node_id, bend_point, position_m)| {
+            let sus = *sus_d.get(&solver_id)?;
+            let (occ, combined) = occ_d
+                .iter()
+                .filter_map(|m| m.get(&solver_id))
+                .map(|occ| (*occ, combine(&sus, occ)))
+                .fold(None, |best: Option<(crate::NodalDisplacement, crate::NodalDisplacement)>, c| match best {
+                    Some(b) if norm(&b.1) >= norm(&c.1) => Some(b),
+                    _ => Some(c),
+                })?;
+            Some(OccasionalDisplacementResult { node_id, bend_point, position_m, sus, occ, combined })
+        })
+        .collect()
 }
 
 fn sub_vec(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {

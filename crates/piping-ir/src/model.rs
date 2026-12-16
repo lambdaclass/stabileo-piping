@@ -600,6 +600,18 @@ pub struct StressModelData {
     /// Pump geometry for the API 610 nozzle-load check, keyed by pump edge ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub pumps: BTreeMap<EdgeId, PumpGeometry>,
+    /// Miter bends, keyed by the edge that carries the bend's `bend_radius_m` (the one
+    /// entering the corner). The bend is then made of mitered straight pieces, not a smooth
+    /// bend: its `bend_radius_m` is the effective radius R1 of ASME B31.3 Figure 304.2.3.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub miter_bends: BTreeMap<EdgeId, MiterBend>,
+    /// Snubbers at pipe nodes, any number per node and in addition to the node's support.
+    /// A snubber holds the pipe along its axis under the occasional loads (seismic, wind,
+    /// slug, other occasional forces) and in the modal and response spectrum analyses, and
+    /// lets it move freely under the slow ones: weight, pressure, thermal expansion and
+    /// imposed movements (sustained, operating, expansion and hydrotest cases).
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub snubbers: BTreeMap<NodeId, Vec<Snubber>>,
     /// Wall allowance `c` (m) of the line: corrosion, erosion and mechanical allowances
     /// (ASME B31.3 §304.1.1). It applies to every edge whose section carries no value of its
     /// own, and takes the place of `StressOptions::corrosion_allowance_m`.
@@ -621,6 +633,25 @@ pub struct PumpGeometry {
     /// axis. Its sign does not change the check's verdict.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub shaft_axis: Option<[f64; 3]>,
+}
+
+/// A miter bend made of `joints` miter joints (ASME B31.3 §304.2.3, Figure 304.2.3). The
+/// whole change in direction is shared equally among the joints, so each joint turns the
+/// pipe by α = 2θ, θ being the angle of the miter cut. One joint is a single miter bend.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct MiterBend {
+    pub joints: u32,
+}
+
+/// A snubber along `direction` (global axes, any length; its sign does not matter). Without
+/// `stiffness_kn_m` it is rigid.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct Snubber {
+    pub direction: [f64; 3],
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stiffness_kn_m: Option<f64>,
 }
 
 /// A rigid connection between nodes `a` and `b` in the DOFs `dofs` holds, in global order
@@ -658,19 +689,10 @@ impl StressModelData {
         Ok(())
     }
 
+    /// Nothing set: the network serializes without `stressData`. Compared with the default as
+    /// a whole, so a field added later cannot be dropped by forgetting it here.
     pub fn is_empty(&self) -> bool {
-        self.sections.is_empty()
-            && self.cases.is_empty()
-            && self.branches.is_empty()
-            && self.guide_stops.is_empty()
-            && self.fixed_dofs.is_empty()
-            && self.one_way_dofs.is_empty()
-            && self.joints.is_empty()
-            && self.cii_reducer_midpoints.is_empty()
-            && self.cii_bends.is_empty()
-            && self.node_links.is_empty()
-            && self.pumps.is_empty()
-            && self.corrosion_allowance_m.is_none()
+        *self == Self::default()
     }
 }
 

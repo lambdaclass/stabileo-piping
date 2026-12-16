@@ -3931,6 +3931,9 @@ class PipingWorkbenchApp {
           <label class="field"><span>Minor Loss K</span><input type="number" id="ed-e-k" step="0.1" min="0" value="${edge.kind.minorLossK ?? 0}" /></label>
           <label class="field"><span>Bend R (m)</span><input type="number" id="ed-e-bend" step="0.05" min="0" value="${edge.kind.bendRadiusM ?? 0}" /></label>
         </div>
+        <div class="form-grid-2">
+          <label class="field" title="Miter joints of the bend at the end of this run (ASME B31.3 §304.2.3); 0 is a smooth bend. Bend R is then the effective radius R1."><span>Miter joints</span><input type="number" id="ed-e-miter" step="1" min="0" value="${this.bundle.network.stressData?.miterBends?.[String(edge.id)]?.joints ?? 0}" ${(edge.kind.bendRadiusM ?? 0) > 0 ? "" : "disabled"} /></label>
+        </div>
         <div class="loop-bar">
           <select id="ed-loop-side" aria-label="Loop side direction">
             <option value="0,1,0">Side +Y</option>
@@ -4025,6 +4028,14 @@ class PipingWorkbenchApp {
         edge.kind.minorLossK = Math.max(0, Number(byId<HTMLInputElement>("ed-e-k").value) || 0);
         const br = Math.max(0, Number(byId<HTMLInputElement>("ed-e-bend").value) || 0);
         edge.kind.bendRadiusM = br > 0 ? br : undefined;
+        const miterField = byId<HTMLInputElement>("ed-e-miter");
+        miterField.disabled = br <= 0;
+        const joints = br > 0 ? Math.max(0, Math.round(Number(miterField.value) || 0)) : 0;
+        const net = this.bundle.network;
+        const miterBends = { ...(net.stressData?.miterBends ?? {}) };
+        if (joints > 0) miterBends[String(edge.id)] = { joints };
+        else delete miterBends[String(edge.id)];
+        if (Object.keys(miterBends).length || net.stressData?.miterBends) net.stressData = { ...(net.stressData ?? {}), miterBends };
       } else if (edge.kind.kind === "valve") {
         edge.kind.open = byId<HTMLSelectElement>("ed-e-open").value === "1";
         edge.kind.minorLossK = Math.max(0, Number(byId<HTMLInputElement>("ed-e-vk").value) || 0);
@@ -4116,6 +4127,10 @@ class PipingWorkbenchApp {
           if (meeting < 3) delete branches[key];
         }
       }
+      // Snubbers and miter joints go with their point or run.
+      const snubbers = current.stressData?.snubbers;
+      if (snubbers) for (const key of Object.keys(snubbers)) if (!used.has(Number(key))) delete snubbers[key];
+      if (current.stressData?.miterBends) delete current.stressData.miterBends[String(edgeId)];
       this.selection = null;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
@@ -4255,7 +4270,8 @@ class PipingWorkbenchApp {
     const refuse = (why: string) => this.toast("warn", "Point kept", `N${nodeId} ${why}`);
     if (!node) return;
     if (incident.length !== 2) return refuse(`joins ${incident.length} runs; only a point between two runs can be removed.`);
-    if (node.support.kind !== "free" || node.externalLoadKn || node.imposedDisplacementM) return refuse("carries a support or load.");
+    if (node.support.kind !== "free" || node.externalLoadKn || node.imposedDisplacementM
+        || net.stressData?.snubbers?.[String(nodeId)]?.length) return refuse("carries a support, snubber or load.");
     if (node.hydraulic.kind !== "junction" || node.hydraulic.demandM3S !== 0) return refuse("is a hydraulic boundary or draws flow.");
     const [e1, e2] = incident;
     if (e1.kind.kind !== "pipe" || e2.kind.kind !== "pipe") return refuse("joins a pump or valve.");
@@ -4276,6 +4292,14 @@ class PipingWorkbenchApp {
     const bendAtFar = (e: PipingEdge) => (e.to !== nodeId && e.kind.kind === "pipe" ? e.kind.bendRadiusM : undefined);
     if (bendAtFar(e1) && bendAtFar(e2)) return refuse("lies between two bends that cannot both be kept on one run.");
     const [from, to, bend] = bendAtFar(e1) ? [b, a, bendAtFar(e1)] : [a, b, bendAtFar(e2)];
+    // A miter bend's joints follow the bend onto the joined run.
+    const miters = net.stressData?.miterBends;
+    if (miters) {
+      const kept = miters[String(bendAtFar(e1) ? e1.id : e2.id)];
+      delete miters[String(e1.id)];
+      delete miters[String(e2.id)];
+      if (bend && kept) miters[String(e1.id)] = kept;
+    }
     e1.from = from;
     e1.to = to;
     k1.bendRadiusM = bend;
@@ -4363,6 +4387,12 @@ class PipingWorkbenchApp {
     });
     const second: PipingEdge = structuredClone(edge);
     second.id = newEdgeId;
+    // The bend at the run's far end moves to the second piece, and so do its miter joints.
+    const miters = net.stressData?.miterBends;
+    if (miters?.[String(edgeId)]) {
+      miters[String(newEdgeId)] = miters[String(edgeId)];
+      delete miters[String(edgeId)];
+    }
     second.from = nodeId;
     second.name = edge.name ? nextPieceName(net, edge.name) : undefined;
     if (second.hydraulicData?.fittings) second.hydraulicData.fittings = [];
@@ -4403,6 +4433,23 @@ class PipingWorkbenchApp {
         <p class="field-hint">Loads act in the sustained and operating cases. The movement is imposed in operation on the
           directions the support holds${held ? "" : " — give this point a support first"}.</p>
       </details>`;
+    // Snubbers along the global axes (rigid) are edited here; any other snubber is kept as it is.
+    const snubbers = this.bundle.network.stressData?.snubbers?.[String(node.id)] ?? [];
+    const axisOf = (s: { direction: Vec3; stiffnessKnM?: number }) => {
+      if (s.stiffnessKnM !== undefined) return -1;
+      const len = Math.hypot(...s.direction);
+      return [0, 1, 2].find((k) => len > 0 && Math.abs(Math.abs(s.direction[k]) / len - 1) < 1e-9) ?? -1;
+    };
+    const snubbedAxes = new Set(snubbers.map(axisOf).filter((k) => k >= 0));
+    const otherSnubbers = snubbers.filter((s) => axisOf(s) < 0).length;
+    const snubberHtml = `
+      <div class="field">
+        <span title="A snubber holds the pipe under seismic, wind, slug and other occasional loads and in the modal analysis, and lets it move under weight, pressure and thermal expansion">Snubbers (rigid)</span>
+        <div class="row-actions">
+          ${["X", "Y", "Z"].map((c, k) => `<label><input type="checkbox" id="ed-n-snb-${k}" ${snubbedAxes.has(k) ? "checked" : ""} /> ${c}</label>`).join("")}
+        </div>
+        ${otherSnubbers ? `<p class="field-hint">${otherSnubbers} more snubber(s) off the axes or with a stiffness, kept as imported.</p>` : ""}
+      </div>`;
     const branchHtml = pipesHere >= 3 ? `
       <label class="field">
         <span>Branch connection (ASME B31J Table 1-1)</span>
@@ -4472,6 +4519,7 @@ class PipingWorkbenchApp {
           <input type="number" id="ed-n-hyd-val" step="1" value="${hydVal}" />
         </label>
       </div>
+      ${snubberHtml}
       ${branchHtml}
       ${loadsHtml}
       <div class="row-actions">
@@ -4544,6 +4592,16 @@ class PipingWorkbenchApp {
       if (node.support.kind !== "free" && moves.some((v) => v !== 0)) node.imposedDisplacementM = moves;
       else delete node.imposedDisplacementM;
       for (const k of [0, 1, 2]) byId<HTMLInputElement>(`ed-n-d${k}`).disabled = node.support.kind === "free";
+      {
+        const net = this.bundle.network;
+        const all = { ...(net.stressData?.snubbers ?? {}) };
+        const kept = (all[String(nodeId)] ?? []).filter((s) => axisOf(s) < 0);
+        const axes = [0, 1, 2].filter((k) => byId<HTMLInputElement>(`ed-n-snb-${k}`).checked);
+        const list = [...kept, ...axes.map((k) => ({ direction: [0, 1, 2].map((i) => (i === k ? 1 : 0)) as Vec3 }))];
+        if (list.length) all[String(nodeId)] = list;
+        else delete all[String(nodeId)];
+        if (Object.keys(all).length || net.stressData?.snubbers) net.stressData = { ...(net.stressData ?? {}), snubbers: all };
+      }
       const branch = document.getElementById("ed-n-branch") as HTMLSelectElement | null;
       if (branch) {
         const net = this.bundle.network;

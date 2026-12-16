@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 use dedaliano_engine::element::compute_local_axes_3d;
 use crate::support_contact::GapElement;
 use dedaliano_engine::types::{
-    ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
+    AnalysisResults3D, ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
     SolverLoad3D, SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D,
     SolverSupport3D, SolverThermalLoad3D,
 };
@@ -20,7 +20,8 @@ use piping_ir::{
 
 use crate::tees::{
     note7_issues, Note7Issue,
-    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, pipe_junctions,
+    bend_factors, cross3, default_local_yz, fittings_of, junction_sifs, miter_bend_factors, pipe_junctions,
+    MiterBendFactors, MiterSpacingKind,
     tee_branch_fittings, BranchSpec, FittingPipe, FittingSpec, Junction, PipeLeg,
 };
 use crate::tees::EndSifSource;
@@ -97,6 +98,11 @@ pub(crate) struct CompiledEdgeMeta {
     pub displacement_scale: f64,
     /// Radius of a bend actually generated on this edge, if any.
     pub bend_radius_m: Option<f64>,
+    /// The bend on this edge is a miter bend (`bend_radius_m` is then its effective radius).
+    pub miter: Option<MiterMeta>,
+    /// Free thermal strain from installation to the operating temperature (Bourdon
+    /// elongation excluded).
+    pub thermal_strain: f64,
     pub flexibility_factor_k: f64,
     pub sif_in_plane: f64,
     pub sif_out_plane: f64,
@@ -106,6 +112,73 @@ pub(crate) struct CompiledEdgeMeta {
     /// import carries one per element), else the line's `StressModelData::corrosion_allowance_m`,
     /// else `StressOptions::corrosion_allowance_m`.
     pub corrosion_allowance_m: f64,
+}
+
+/// Geometry of a miter bend generated on an edge (ASME B31.3 Figure 304.2.3).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct MiterMeta {
+    pub joints: u32,
+    /// Angle of the miter cut θ (rad); each joint turns the pipe by 2θ.
+    pub cut_angle_rad: f64,
+    /// Effective radius R1 (m): the modelled bend radius.
+    pub effective_radius_m: f64,
+}
+
+struct MiterAtCorner {
+    joints: u32,
+    cut_angle_rad: f64,
+    factors: MiterBendFactors,
+}
+
+/// Flexibility and stress intensification factors of a miter bend of `joints` joints turning
+/// the pipe by `deflection` (rad) with effective radius `radius` (m): ASME B31J-2017 Table 1-1
+/// item 1.2 when the centreline spacing s = 2·R1·tan θ is below r2·(1 + tan θ), item 1.3
+/// otherwise and for a single joint (Note (5)). Item 1.3 takes its own effective radius
+/// r2·(1 + cot θ)/2 for h; when the modelled radius differs from it, a warning says so.
+fn miter_at_corner(
+    joints: u32,
+    deflection: f64,
+    radius: f64,
+    re: &EdgeResolved<'_>,
+    corner_id: NodeId,
+    flanged_ends: u8,
+    warnings: &mut Vec<String>,
+) -> MiterAtCorner {
+    let theta = deflection / (2.0 * joints as f64);
+    let spacing = (joints > 1).then(|| 2.0 * radius * theta.tan());
+    let factors = miter_bend_factors(
+        re.dims.od_m,
+        re.dims.wall_m,
+        theta.to_degrees(),
+        spacing,
+        flanged_ends,
+        re.pressure_pa / 1000.0,
+        re.mat.e_ambient(),
+    )
+    .unwrap_or(MiterBendFactors {
+        spacing_kind: MiterSpacingKind::WidelySpaced,
+        effective_radius_m: radius,
+        h: f64::NAN,
+        k: 1.0,
+        i_in: 1.0,
+        i_out: 1.0,
+        i_t: 1.0,
+        i_sustained: 1.0,
+    });
+    if factors.spacing_kind == MiterSpacingKind::WidelySpaced
+        && (factors.effective_radius_m - radius).abs() > 0.01 * radius
+    {
+        warnings.push(format!(
+            "Miter bend at node {} (edge {}): {} joint(s), θ = {:.2}°, widely spaced (B31J-2017 Table 1-1 item 1.3); its factors use the effective radius r2·(1 + cot θ)/2 = {:.3} m, but the bend is modelled with radius {:.3} m.",
+            corner_id,
+            re.edge.id,
+            joints,
+            theta.to_degrees(),
+            factors.effective_radius_m,
+            radius
+        ));
+    }
+    MiterAtCorner { joints, cut_angle_rad: theta, factors }
 }
 
 /// Complete compiled structural problem for one operating condition.
@@ -151,7 +224,25 @@ pub(crate) struct CompiledModel {
     /// (`check::transport_rigid_lengths`); those with `sif_at_intersection` are stress-checked
     /// there (an entry in `elements`), the others are not.
     pub branch_rigid_lengths: Vec<BranchRigidLength>,
+    /// Snubbers ([`piping_ir::StressModelData::snubbers`]): absent from `sus_input` and
+    /// `ope_input`, added by [`CompiledModel::with_snubbers`] to the occasional and dynamic
+    /// solves. Their fixed nodes are in `ground_to_pipe`.
+    pub snubbers: Vec<CompiledSnubber>,
 }
+
+/// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
+/// vector `v` from the fixed node `ground`, one `SNUBBER_ARM_M` away, to the pipe node `pipe`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct CompiledSnubber {
+    pub pipe: NodeId,
+    pub ground: usize,
+    pub connector: usize,
+    pub v: [f64; 3],
+    pub k_kn_m: f64,
+}
+
+/// Length of a snubber's connector; only its direction matters.
+const SNUBBER_ARM_M: f64 = 1.0;
 
 /// A B31J rigid length from the intersection point to the run surface, stress-checked at the
 /// intersection point (B31J-2017 Table 1-1 Note (1)).
@@ -484,6 +575,7 @@ pub(crate) fn compile_network(
     let mut accepted_bend_radii = vec![None; resolved_edges.len()];
     let mut edge_bend_factors: Vec<(f64, f64, f64)> = vec![(1.0, 1.0, 1.0); resolved_edges.len()];
     let mut edge_sif_source: Vec<SifSource> = vec![SifSource::StraightPipe; resolved_edges.len()];
+    let mut edge_miters: Vec<Option<MiterMeta>> = vec![None; resolved_edges.len()];
 
     for (&corner_id, connected) in &node_edges {
         // Check whether any incoming pipe at this corner requests a bend radius.
@@ -517,6 +609,7 @@ pub(crate) fn compile_network(
 
         let corner_node = node_map[&corner_id];
         if !matches!(corner_node.support, SupportKind::Free)
+            || net.stress_data.snubbers.contains_key(&corner_id)
             || corner_node.external_load_kn.is_some()
             || corner_node.imposed_displacement_m.is_some()
             || net
@@ -526,7 +619,7 @@ pub(crate) fn compile_network(
                 .any(|case| case.loads.contains_key(&corner_id))
         {
             warnings.push(format!(
-                "Node {}: bend radius {:.3} m ignored because corner carries a support or nodal load; using straight corner.",
+                "Node {}: bend radius {:.3} m ignored because corner carries a support, snubber or nodal load; using straight corner.",
                 corner_id, radius
             ));
             continue;
@@ -662,18 +755,49 @@ pub(crate) fn compile_network(
             .map(|&n| (n.min(2), "declared in flanged_bend_ends"))
             .or(re_in.bend_flanged_ends.map(|n| (n.min(2), "declared by the imported bend record")));
         let flanged_ends = declared.map_or(rigid_ends.len() as u8, |(n, _)| n);
-        let (k_flex, i_in, i_out) = bend_factors(
-            re_in.dims.od_m,
-            re_in.dims.wall_m,
-            radius,
-            re_in.pressure_pa / 1000.0,
-            re_in.mat.e_ambient(),
-            flanged_ends,
-        )
-        .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
-        let k_flex = opts.bend_flexibility(k_flex, Some(deflection));
+        let miter = match net.stress_data.miter_bends.get(&re_in.edge.id) {
+            None => None,
+            Some(m) if m.joints == 0 => {
+                return Err(format!(
+                    "Miter bend on edge {}: enter at least one miter joint",
+                    re_in.edge.id
+                ))
+            }
+            Some(m) => Some(miter_at_corner(
+                m.joints,
+                deflection,
+                radius,
+                re_in,
+                corner_id,
+                flanged_ends,
+                &mut warnings,
+            )),
+        };
+        let (k_flex, i_in, i_out) = match &miter {
+            Some(m) => (m.factors.k, m.factors.i_in, m.factors.i_out),
+            None => {
+                let (k_flex, i_in, i_out) = bend_factors(
+                    re_in.dims.od_m,
+                    re_in.dims.wall_m,
+                    radius,
+                    re_in.pressure_pa / 1000.0,
+                    re_in.mat.e_ambient(),
+                    flanged_ends,
+                )
+                .map_or((1.0, 1.0, 1.0), |b| (b.k, b.i_in, b.i_out));
+                (opts.bend_flexibility(k_flex, Some(deflection)), i_in, i_out)
+            }
+        };
         let k_flex = entered_bend_k(re_in, k_flex, corner_id, &mut warnings);
-        if flanged_ends > 0 {
+        let c_applied = miter
+            .as_ref()
+            .is_none_or(|m| m.factors.spacing_kind == MiterSpacingKind::CloselySpaced);
+        if flanged_ends > 0 && !c_applied {
+            warnings.push(format!(
+                "Miter bend at node {} (edge {}): {} flanged end(s) found, but B31J-2017 Table 1-1 cites Note (2) for closely spaced miters only (item 1.2); the widely spaced factors (item 1.3) take no factor c.",
+                corner_id, re_in.edge.id, flanged_ends
+            ));
+        } else if flanged_ends > 0 {
             let source = match declared {
                 Some((_, how)) => how.to_string(),
                 None => rigid_ends
@@ -688,8 +812,20 @@ pub(crate) fn compile_network(
             ));
         }
         edge_bend_factors[in_idx] = (k_flex, i_in, i_out);
-        edge_sif_source[in_idx] = SifSource::Bend { flanged_ends };
+        edge_sif_source[in_idx] = match &miter {
+            Some(m) => SifSource::Miter {
+                joints: m.joints,
+                closely_spaced: m.factors.spacing_kind == MiterSpacingKind::CloselySpaced,
+                flanged_ends: if c_applied { flanged_ends } else { 0 },
+            },
+            None => SifSource::Bend { flanged_ends },
+        };
         accepted_bend_radii[in_idx] = Some(radius);
+        edge_miters[in_idx] = miter.map(|m| MiterMeta {
+            joints: m.joints,
+            cut_angle_rad: m.cut_angle_rad,
+            effective_radius_m: radius,
+        });
 
         accepted_bends.push(AcceptedBend {
             incoming_edge_idx: in_idx,
@@ -1774,6 +1910,10 @@ pub(crate) fn compile_network(
                     1.0
                 },
                 bend_radius_m: accepted_bend_radii[idx],
+                miter: edge_miters[idx],
+                thermal_strain: re
+                    .thermal_strain
+                    .unwrap_or_else(|| re.mat.thermal_strain(net.install_temperature_c, re.temperature_c)),
                 flexibility_factor_k: k_flex,
                 sif_in_plane: i_in,
                 sif_out_plane: i_out,
@@ -1808,6 +1948,8 @@ pub(crate) fn compile_network(
         }
     }
 
+    let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
+
     Ok(CompiledModel {
         sus_input,
         ope_input,
@@ -1827,7 +1969,56 @@ pub(crate) fn compile_network(
         ope_without_preset,
         bend_points,
         branch_rigid_lengths,
+        snubbers,
     })
+}
+
+/// Validates the model's snubbers and numbers their fixed nodes and connectors after every
+/// node and member of `sus_input` and `ope_input`.
+fn compile_snubbers(
+    net: &PipingNetwork,
+    sus_input: &SolverInput3D,
+    ope_input: &SolverInput3D,
+    ground_to_pipe: &mut HashMap<usize, NodeId>,
+) -> Result<Vec<CompiledSnubber>, String> {
+    let mut out = Vec::new();
+    if net.stress_data.snubbers.is_empty() {
+        return Ok(out);
+    }
+    let inputs = [sus_input, ope_input];
+    let mut next_node = inputs.iter().flat_map(|i| i.nodes.values().map(|n| n.id)).max().unwrap_or(0) + 1;
+    let mut next_member = inputs
+        .iter()
+        .flat_map(|i| i.elements.values().map(|e| e.id).chain(i.connectors.values().map(|c| c.id)))
+        .max()
+        .unwrap_or(0)
+        + 1;
+    for (&pipe, list) in &net.stress_data.snubbers {
+        if !sus_input.nodes.contains_key(&pipe.to_string()) {
+            return Err(format!("Snubber at node {pipe}: the node is not a pipe node of the stress model"));
+        }
+        for s in list {
+            let len = norm3(s.direction);
+            if !(len.is_finite() && len > 0.0) {
+                return Err(format!("Snubber at node {pipe}: give a nonzero, finite direction"));
+            }
+            let k_kn_m = s.stiffness_kn_m.unwrap_or(FITTING_RIGID_TRANS_STIFFNESS);
+            if !(k_kn_m.is_finite() && k_kn_m > 0.0) {
+                return Err(format!("Snubber at node {pipe}: stiffness {k_kn_m} kN/m must be positive and finite"));
+            }
+            out.push(CompiledSnubber {
+                pipe,
+                ground: next_node,
+                connector: next_member,
+                v: s.direction.map(|c| c / len),
+                k_kn_m,
+            });
+            ground_to_pipe.insert(next_node, pipe);
+            next_node += 1;
+            next_member += 1;
+        }
+    }
+    Ok(out)
 }
 
 impl CompiledModel {
@@ -1845,6 +2036,72 @@ impl CompiledModel {
         for (&nid, &preset) in &self.spring_preloads {
             map.entry(nid).or_insert(([0.0; 3], [0.0; 3])).0[2] += preset;
         }
+    }
+
+    /// `input` with the snubbers added, for an occasional or dynamic solve. Each snubber's
+    /// fixed end is placed where the pipe node stands in `anchor` (a base state that the
+    /// occasional load is added to), or at the modelled position without one, so the snubber
+    /// carries only what the solve adds to that state.
+    pub(crate) fn with_snubbers(&self, input: &SolverInput3D, anchor: Option<&AnalysisResults3D>) -> SolverInput3D {
+        let mut out = input.clone();
+        for s in &self.snubbers {
+            let Some(p) = input.nodes.get(&s.pipe.to_string()) else { continue };
+            let u = anchor
+                .and_then(|r| r.displacements.iter().find(|d| d.node_id == s.pipe))
+                .map_or([0.0; 3], |d| [d.ux, d.uy, d.uz]);
+            out.nodes.insert(
+                s.ground.to_string(),
+                SolverNode3D {
+                    id: s.ground,
+                    x: p.x - SNUBBER_ARM_M * s.v[0],
+                    y: p.y - SNUBBER_ARM_M * s.v[1],
+                    z: p.z - SNUBBER_ARM_M * s.v[2],
+                },
+            );
+            let mut sup = plain_support(s.ground, [true; 6]);
+            sup.dx = Some(u[0]);
+            sup.dy = Some(u[1]);
+            sup.dz = Some(u[2]);
+            out.supports.insert(format!("snubber-{}", s.ground), sup);
+            out.connectors.insert(
+                s.connector.to_string(),
+                ConnectorElement {
+                    id: s.connector,
+                    node_i: s.ground,
+                    node_j: s.pipe,
+                    k_axial: s.k_kn_m,
+                    k_shear: 0.0,
+                    k_moment: 0.0,
+                    k_shear_z: 0.0,
+                    k_bend_y: 0.0,
+                    k_bend_z: 0.0,
+                },
+            );
+        }
+        out
+    }
+
+    /// Removes the snubbers' fixed nodes from the displacements of a solve of
+    /// [`Self::with_snubbers`]; their reactions stay and fold onto the pipe node through
+    /// `ground_to_pipe`.
+    pub(crate) fn drop_snubber_nodes(&self, results: &mut AnalysisResults3D) {
+        if self.snubbers.is_empty() {
+            return;
+        }
+        results.displacements.retain(|d| !self.snubbers.iter().any(|s| s.ground == d.node_id));
+    }
+
+    /// Solves `input` with the snubbers added at the modelled positions (a pure occasional
+    /// load), without their fixed nodes in the displacements.
+    pub(crate) fn solve_with_snubbers(&self, input: &SolverInput3D) -> Result<AnalysisResults3D, String> {
+        let mut r = dedaliano_engine::solver::linear::solve_3d(&self.with_snubbers(input, None))?;
+        self.drop_snubber_nodes(&mut r);
+        Ok(r)
+    }
+
+    /// Pipe nodes carrying a snubber.
+    pub(crate) fn snubber_nodes(&self) -> BTreeSet<NodeId> {
+        self.snubbers.iter().map(|s| s.pipe).collect()
     }
 
     /// [`Self::add_spring_preloads`] for a reaction map of the operating state.

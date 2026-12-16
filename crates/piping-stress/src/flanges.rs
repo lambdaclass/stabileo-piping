@@ -884,6 +884,176 @@ pub fn pressure_design(p: &PressureDesignInput) -> Option<PressureDesign> {
     })
 }
 
+/// Input for the ASME B31.3 §304.2.3 pressure design of a miter bend.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MiterPressureInput {
+    pub od_m: f64,
+    /// Nominal wall (m); r2 is the mean radius on it.
+    pub wall_m: f64,
+    /// Number of miter joints (1 is a single miter bend).
+    pub joints: u32,
+    /// Angle of the miter cut θ (rad); each joint turns the pipe by α = 2θ.
+    pub cut_angle_rad: f64,
+    /// Effective radius R1 (m), for multiple miters.
+    pub effective_radius_m: f64,
+    /// Internal design gage pressure (kPa).
+    pub pressure_kpa: f64,
+    pub s_mpa: f64,
+    pub e_quality: f64,
+    pub w_weld: f64,
+    /// Allowance `c` (m).
+    pub allowance_m: f64,
+    /// Mill under-tolerance fraction: T is the minimum wall `wall·(1 − tolerance)`.
+    pub mill_tolerance: f64,
+}
+
+/// ASME B31.3 §304.2.3 pressure design of a miter bend.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct MiterPressureDesign {
+    pub joints: u32,
+    /// Angle of the miter cut θ (deg).
+    pub cut_angle_deg: f64,
+    /// Internal design gage pressure (kPa).
+    pub pressure_kpa: f64,
+    /// Maximum allowable internal pressure P_m (kPa): the lesser of eqs. (4a) and (4b) for
+    /// multiple miters, eq. (4a) or (4c) for a single miter. `None` for multiple miters with
+    /// θ above 22.5°, where the equations do not apply.
+    pub pm_kpa: Option<f64>,
+    /// Equation that gives `pm_kpa`.
+    pub governing_equation: Option<MiterPressureEquation>,
+    /// Smallest effective radius R1 of eq. (5) (m), for multiple miters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r1_min_m: Option<f64>,
+    /// Effective radius R1 of the bend (m), for multiple miters.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub r1_m: Option<f64>,
+    /// Distance M (m) of §304.2.3(c) over which the wall T must extend from the inside crotch
+    /// of the end miter welds.
+    pub m_m: f64,
+    /// `Some(P ≤ P_m and R1 ≥ eq. (5))`; `None` when the equations do not apply.
+    pub pass: Option<bool>,
+}
+
+/// Equation of ASME B31.3 §304.2.3 that gives a miter bend's P_m.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub enum MiterPressureEquation {
+    #[serde(rename = "4a")]
+    Eq4a,
+    #[serde(rename = "4b")]
+    Eq4b,
+    #[serde(rename = "4c")]
+    Eq4c,
+}
+
+impl MiterPressureDesign {
+    /// P_m / P, the margin used to pick the governing condition (infinite without pressure).
+    pub fn margin(&self) -> f64 {
+        match self.pm_kpa {
+            Some(pm) if self.pressure_kpa > 0.0 => pm / self.pressure_kpa,
+            Some(_) => f64::INFINITY,
+            None => f64::NEG_INFINITY,
+        }
+    }
+}
+
+/// ASME B31.3-2022 eq. (5) constant A (mm) for the corroded wall `t_c = T − c` (mm), SI table.
+fn miter_eq5_a_mm(t_c_mm: f64) -> f64 {
+    if t_c_mm <= 13.0 {
+        25.0
+    } else if t_c_mm < 22.0 {
+        2.0 * t_c_mm
+    } else {
+        2.0 * t_c_mm / 3.0 + 30.0
+    }
+}
+
+/// ASME B31.3-2022 §304.2.3 maximum allowable internal pressure of a miter bend:
+/// - multiple miters: the lesser of eq. (4a)
+///   `P_m = SEW(T−c)/r2 · (T−c)/[(T−c) + 0.643 tan θ √(r2(T−c))]` and eq. (4b)
+///   `P_m = SEW(T−c)/r2 · (R1 − r2)/(R1 − 0.5 r2)`, not applicable when θ > 22.5°;
+/// - single miter: eq. (4a) for θ ≤ 22.5°, else eq. (4c), which has 1.25 for 0.643.
+///
+/// R1 must not be less than eq. (5), `A/tan θ + D/2`. T is the minimum wall
+/// `wall·(1 − mill tolerance)` and r2 the mean radius on the nominal wall. Returns `None` for
+/// invalid input or an angular offset α = 2θ of 3° or less, which is not a miter bend.
+pub fn miter_pressure_design(p: &MiterPressureInput) -> Option<MiterPressureDesign> {
+    let theta = p.cut_angle_rad;
+    if !(p.od_m > 0.0
+        && p.wall_m > 0.0
+        && p.wall_m < 0.5 * p.od_m
+        && p.joints >= 1
+        && theta > 0.0
+        && theta < std::f64::consts::FRAC_PI_2
+        && p.pressure_kpa >= 0.0
+        && p.s_mpa > 0.0
+        && p.e_quality > 0.0
+        && p.w_weld > 0.0
+        && p.allowance_m >= 0.0
+        && (0.0..1.0).contains(&p.mill_tolerance)
+        && p.pressure_kpa.is_finite()
+        && p.s_mpa.is_finite())
+    {
+        return None;
+    }
+    if (2.0 * theta).to_degrees() <= 3.0 {
+        return None;
+    }
+    let r2 = 0.5 * (p.od_m - p.wall_m);
+    let t = p.wall_m * (1.0 - p.mill_tolerance);
+    let tc = t - p.allowance_m;
+    let multiple = p.joints >= 2;
+    let r1 = p.effective_radius_m;
+    let m_m = (2.5 * (r2 * t).sqrt()).max(if multiple { theta.tan() * (r1 - r2) } else { 0.0 });
+    let theta_deg = theta.to_degrees();
+    let mut out = MiterPressureDesign {
+        joints: p.joints,
+        cut_angle_deg: theta_deg,
+        pressure_kpa: p.pressure_kpa,
+        pm_kpa: None,
+        governing_equation: None,
+        r1_min_m: None,
+        r1_m: multiple.then_some(r1),
+        m_m,
+        pass: None,
+    };
+    if tc <= 0.0 {
+        out.pm_kpa = Some(0.0);
+        out.pass = Some(p.pressure_kpa <= 0.0);
+        return Some(out);
+    }
+    let base_mpa = p.s_mpa * p.e_quality * p.w_weld * tc / r2;
+    let shell = |coeff: f64| base_mpa * tc / (tc + coeff * theta.tan() * (r2 * tc).sqrt());
+    let over_limit = theta_deg > 22.5 + 1e-9;
+    let (pm_mpa, eq) = if multiple {
+        if over_limit {
+            return Some(out);
+        }
+        let p4a = shell(0.643);
+        let p4b = if r1 > 0.5 * r2 { base_mpa * (r1 - r2) / (r1 - 0.5 * r2) } else { 0.0 };
+        if p4b < p4a {
+            (p4b.max(0.0), MiterPressureEquation::Eq4b)
+        } else {
+            (p4a, MiterPressureEquation::Eq4a)
+        }
+    } else if over_limit {
+        (shell(1.25), MiterPressureEquation::Eq4c)
+    } else {
+        (shell(0.643), MiterPressureEquation::Eq4a)
+    };
+    let r1_ok = if multiple {
+        let r1_min = miter_eq5_a_mm(tc * 1000.0) / 1000.0 / theta.tan() + 0.5 * p.od_m;
+        out.r1_min_m = Some(r1_min);
+        r1 >= r1_min * (1.0 - 1e-9)
+    } else {
+        true
+    };
+    out.pm_kpa = Some(pm_mpa * 1000.0);
+    out.governing_equation = Some(eq);
+    out.pass = Some(p.pressure_kpa <= pm_mpa * 1000.0 && r1_ok);
+    Some(out)
+}
+
 /// Hydrostatic test pressure per ASME B31.3 §345.4.2 eq. (24), kPa:
 /// `P_T = max(1.5 * P, 1.5 * P * S_T / S_h)`, where `S_T` defaults to `S_c`.
 pub fn test_pressure_kpa(

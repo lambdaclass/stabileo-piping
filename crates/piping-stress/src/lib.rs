@@ -16,6 +16,7 @@ pub mod joints;
 pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
+pub mod screening;
 pub mod springs;
 pub mod support_contact;
 pub mod stabileo_export;
@@ -121,6 +122,14 @@ pub struct StressOptions {
     /// a 90° bend as thick as its matching pipe "may be found from 1.3/h" instead of `1.65/h`.
     /// `false` keeps `1.65/h` for every bend.
     pub bend_k_90deg_note3: bool,
+    /// ASME B31.3-2022 §302.3.6(a)(2): the line is in Elevated Temperature Fluid Service
+    /// (metal temperature sustained at or above T_cr, para. 300.2) and its occasional loads are
+    /// of short duration, no more than 10 h over the life of the system ((-c), the Appendix V
+    /// creep usage limit for longer loads, is not evaluated). The occasional allowable of an
+    /// edge at or above T_cr is then the lower of the strength reduction factor (1.0 for
+    /// austenitic stainless, 0.8 otherwise) times 90 % of S_y(T) and four times S_h, in place of
+    /// k·S_h. `false` keeps k·S_h everywhere.
+    pub occasional_elevated_temperature_service: bool,
 }
 
 /// Allowable displacement stress range equation of ASME B31.3-2022 §302.3.5(d).
@@ -205,6 +214,7 @@ impl Default for StressOptions {
             allowable_range_equation: AllowableRangeEquation::Eq1b,
             bend_sustained_index_is_sif: false,
             bend_k_90deg_note3: false,
+            occasional_elevated_temperature_service: false,
         }
     }
 }
@@ -238,6 +248,9 @@ pub enum SifSource {
     /// Pipe bend or welding elbow, ASME B31J-2017 Table 1-1 item 1.1, with the Note (2) factor
     /// c when `flanged_ends > 0`.
     Bend { flanged_ends: u8 },
+    /// Miter bend of `joints` joints, ASME B31J-2017 Table 1-1 item 1.2 (`closely_spaced`) or
+    /// 1.3, with the Note (2) factor c when `flanged_ends > 0` (item 1.2 only).
+    Miter { joints: u32, closely_spaced: bool, flanged_ends: u8 },
     /// Branch connection at `node_id`, ASME B31J-2017 Table 1-1 items 2.1–2.6: the run legs
     /// (`branch == false`) or the branch leg. `branch_type` is `None` when undeclared (evaluated
     /// as item 2.3 per Note (7)).
@@ -274,6 +287,10 @@ pub struct EdgeStressResult {
     /// condition (`None` when the input lies outside the thin-wall equations).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pressure_design: Option<flanges::PressureDesign>,
+    /// ASME B31.3 §304.2.3 pressure design of a miter bend on this edge, for the condition
+    /// with the smallest margin P_m / P.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub miter_pressure: Option<flanges::MiterPressureDesign>,
     /// ASME B31.3 §304.1.3 / BPVC VIII-1 UG-28(c) check under negative gauge pressure, for
     /// the condition with the smallest margin.
     #[serde(default, skip_serializing_if = "Option::is_none")]
