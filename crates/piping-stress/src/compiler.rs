@@ -1968,7 +1968,7 @@ pub(crate) fn compile_network(
     let mut span_mesh_limited = false;
     if let Some(hz) = opts.span_mesh_hz {
         let limited = divide_spans(
-            hz,
+            SpanMesh::Dynamic(hz),
             [&mut sus_input, &mut ope_input],
             &mut dead_loads,
             &mut compiled_elements,
@@ -2016,11 +2016,21 @@ const MAX_ELEMENT_PHASE_RAD: f64 = std::f64::consts::FRAC_PI_2;
 /// Most elements a straight pipe is divided into.
 const MAX_SPAN_DIVISIONS: f64 = 64.0;
 
-/// Divides the straight pipes into elements short enough for bending waves of `hz`
+enum SpanMesh { Dynamic(f64), Uniform(usize) }
+
+pub(crate) fn refine_frame(model: &mut CompiledModel, divisions: usize) {
+    divide_spans(
+        SpanMesh::Uniform(divisions),
+        [&mut model.sus_input, &mut model.ope_input],
+        &mut model.dead_loads, &mut model.elements, &model.edges, &mut model.branch_rigid_lengths,
+    );
+}
+
+/// Divides the straight pipes uniformly or into elements short enough for bending waves of `hz`
 /// (β⁴ = m·ω²/EI). Each part repeats the uniform loads and the section of the whole, and only
 /// the end parts keep its SIFs. Bends already have their chords.
 fn divide_spans(
-    hz: f64,
+    mesh: SpanMesh,
     mut inputs: [&mut SolverInput3D; 2],
     dead_loads: &mut Vec<SolverLoad3D>,
     elements: &mut Vec<CompiledElementMeta>,
@@ -2036,7 +2046,6 @@ fn divide_spans(
         .unwrap_or(0)
         + 1;
     let mass_t_m: HashMap<EdgeId, f64> = edges.iter().map(|e| (e.edge_id, e.weight_kn_m / GRAVITY)).collect();
-    let omega = 2.0 * std::f64::consts::PI * hz;
 
     for idx in 0..elements.len() {
         let meta = elements[idx].clone();
@@ -2058,8 +2067,14 @@ fn divide_spans(
         let (a, b) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
         let length = norm3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
         let ei = material.e * 1000.0 * section.iy.min(section.iz);
-        let beta = (mass_t_m.get(&meta.edge_id).copied().unwrap_or(0.0) * omega * omega / ei).powf(0.25);
-        let requested = (beta * length / MAX_ELEMENT_PHASE_RAD).ceil();
+        let requested = match mesh {
+            SpanMesh::Uniform(count) => count as f64,
+            SpanMesh::Dynamic(hz) => {
+                let omega = 2.0 * std::f64::consts::PI * hz;
+                let beta = (mass_t_m.get(&meta.edge_id).copied().unwrap_or(0.0) * omega * omega / ei).powf(0.25);
+                (beta * length / MAX_ELEMENT_PHASE_RAD).ceil()
+            }
+        };
         if requested > MAX_SPAN_DIVISIONS {
             limited.push(meta.edge_id);
         }

@@ -144,6 +144,23 @@ pub enum Command {
         #[serde(default)]
         options: StressOptions,
     },
+    /// Quasi-static SUS to OPE and back, with stop slip and contact history. Linear geometry. No design verdict.
+    ReviewLoadPath {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+        #[serde(rename = "stepsPerLeg")]
+        steps_per_leg: usize,
+        cycles: usize,
+    },
+    /// 3D corotational versus linear OPE motion for mechanical frames. Excludes thermal strain, prescribed motion, contact and bilinear stops. No design verdict.
+    ReviewLargeRotation {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+        increments: usize,
+        divisions: usize,
+    },
     /// Check the line against a pipeline code (ASME B31.4 liquids, ASME B31.8 gas).
     CheckPipelineCode {
         network: PipingNetwork,
@@ -1567,6 +1584,38 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "reviewLoadPath",
+                "description": "Quasi-static SUS to OPE and back, with stop slip and contact history. Linear geometry. No design verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "reviewLoadPath" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" },
+                        "stepsPerLeg": { "type": "integer", "minimum": 1, "maximum": 32 },
+                        "cycles": { "type": "integer", "minimum": 1, "maximum": 4 }
+                    },
+                    "required": ["command", "network", "conditionId", "stepsPerLeg", "cycles"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "reviewLargeRotation",
+                "description": "3D corotational versus linear OPE motion for mechanical frames. Excludes thermal strain, prescribed motion, contact and bilinear stops. No design verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "reviewLargeRotation" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" },
+                        "increments": { "type": "integer", "minimum": 1, "maximum": 64 },
+                        "divisions": { "type": "integer", "minimum": 1, "maximum": 16 }
+                    },
+                    "required": ["command", "network", "conditionId", "increments", "divisions"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "checkPipelineCode",
                 "description": "Check a line against a pipeline code on the 3D beam FEA: ASME B31.4-2012 (liquids) or ASME B31.8-2014 (gas). Returns per edge the hoop stress, required wall, allowed design pressure, the restrained or unrestrained longitudinal, combined and expansion checks with clause, stress, allowable and ratio, and the verdict. Unrestrained expansion checks identify the governing range between states.",
                 "provenance": provenance_pipeline(piping_stress::pipeline_codes::PipelineCode::B31_4),
@@ -2659,6 +2708,12 @@ pub fn execute(cmd: Command) -> CommandResponse {
         } else {
             solve_stress(&network, &options)
         }),
+        Command::ReviewLoadPath { network, condition_id, steps_per_leg, cycles } => {
+            from_result(piping_stress::review_load_path(&network, &condition_id, steps_per_leg, cycles))
+        }
+        Command::ReviewLargeRotation { network, condition_id, increments, divisions } => {
+            from_result(piping_stress::rotation::review_large_rotation(&network, &condition_id, increments, divisions))
+        }
         Command::CheckPipelineCode {
             network,
             pipeline,

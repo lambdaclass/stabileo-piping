@@ -4,6 +4,7 @@ pub mod api610;
 pub mod b31j;
 pub mod cirsoc;
 mod bilinear;
+pub use bilinear::history::{review_load_path, History as LoadPathHistory};
 mod check;
 mod compiler;
 pub mod diagnostics;
@@ -18,6 +19,7 @@ pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
 pub mod screening;
+pub mod rotation;
 pub mod springs;
 pub mod support_contact;
 pub mod stabileo_export;
@@ -2195,6 +2197,117 @@ mod tests {
         let travel = sliding.backbone.as_ref().unwrap().operating;
         assert!((sliding_force - 1.0 - 100.0 * (travel - 0.0005)).abs() < 1e-6);
         assert!(travel < free.backbone.as_ref().unwrap().operating);
+    }
+
+    #[test]
+    fn path_stop_reversal_retains_slip_and_dissipates_only_while_sliding() {
+        for dof in [0, 3] {
+            for initial in [Some(2000.0), None] {
+                for sign in [-1.0, 1.0] {
+                    let net = restrained_axis(dof, initial, 100.0, 3.0 * sign);
+                    let h = review_load_path(&net, "OPE1", 6, 2).unwrap();
+                    assert_eq!(h.steps.len(), 25);
+                    let knee = initial.map_or(0., |k| 1. / k);
+                    let q = 1. - 100. * knee;
+                    let row = |i: usize| &h.steps[i].stops[0];
+                    let close = |a: f64, b: f64| {
+                        assert!((a - b).abs() < 1e-7, "{a} vs {b}, {dof} {initial:?}")
+                    };
+                    for (i, step) in h.steps.iter().enumerate() {
+                        close(row(i).reaction, -sign * 3. * step.factor);
+                        if i > 0 {
+                            assert!(row(i).dissipation_kj >= row(i - 1).dissipation_kj);
+                        }
+                    }
+                    for peak in [6, 18] {
+                        close(row(peak).travel, sign * (0.02 + knee));
+                        close(row(peak).slip, sign * 0.02);
+                        close(row(peak + 1).travel, sign * (0.02 + 0.5 * knee));
+                        close(row(peak + 1).dissipation_kj, row(peak).dissipation_kj);
+                        close(row(peak + 6).travel, sign * (0.01 - knee));
+                        assert_eq!(row(peak + 6).branch, -sign as i8);
+                    }
+                    close(row(12).dissipation_kj, 0.03 * q);
+                    close(row(24).dissipation_kj, 0.05 * q);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn path_friction_returns_with_a_residual_even_without_bilinear_stops() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net.nodes[1].support = SupportKind::Rest { friction: 0.35 };
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .loads
+            .insert(2, [50., 0., 0., 0., 0., 0.]);
+        let path = review_load_path(&net, "OPE1", 4, 2).unwrap();
+        assert_eq!(path.steps[4].sliding_gaps, 1);
+        let residual = path.steps[8].max_shift_m;
+        assert!(residual > 1e-10 && residual < path.steps[4].max_shift_m);
+        assert!((residual - path.steps[16].max_shift_m).abs() < 1e-10);
+        net.nodes[1].support = SupportKind::Rest { friction: 0. };
+        let free = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        assert!(free.steps[8].max_shift_m < 1e-12);
+        assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4)
+            .unwrap_err()
+            .contains("gap"));
+    }
+
+    #[test]
+    fn path_stop_linear_limit_imposed_travel_and_invalid_inputs() {
+        let mut net = restrained_axis(3, Some(100.), 100., 3.);
+        let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
+        assert!(h
+            .steps
+            .iter()
+            .all(|s| s.stops[0].slip == 0. && s.stops[0].dissipation_kj == 0.));
+        assert!(review_load_path(&net, "OPE1", 0, 1).is_err());
+        assert!(review_load_path(&net, "OPE1", 4, 5).is_err());
+        assert!(review_load_path(&net, "other", 4, 1).is_err());
+        net = straight_anchored(100);
+        net.nodes[0].imposed_displacement_m = Some([0., 0.1, 0.]);
+        let h = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        for step in &h.steps {
+            assert!((step.max_shift_m - step.factor * 0.1).abs() < 1e-4);
+        }
+        let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
+        assert!(err.contains("prescribed movements") && err.contains("thermal"));
+        let mut net = restrained_axis(3, None, 0., 2.);
+        assert!(review_load_path(&net, "OPE1", 1, 1).is_err());
+        net.conditions.push(net.conditions[0].clone());
+        assert!(review_load_path(&net, "OPE1", 1, 1).is_err());
+    }
+
+    #[test]
+    fn path_rotation_cantilever_approaches_circular_arc() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        let model =
+            compiler::compile_network(&net, &net.conditions[0], &StressOptions::default()).unwrap();
+        let frame = &model.ope_input;
+        let section = frame.sections.values().next().unwrap();
+        let ei = frame.materials.values().next().unwrap().e * 1000. * section.iz;
+        // End moment M = EI/L imposes one radian of bending over two metres.
+        // Gravity also acts out of plane. Compare in-plane motion only.
+        net.nodes[1].external_load_kn = Some([0., 0., 0., 0., 0., ei / 2.]);
+        let mut last = f64::INFINITY;
+        for divisions in [4, 8, 16] {
+            let r = rotation::review_large_rotation(&net, "OPE1", 16, divisions).unwrap();
+            let tip = r.nodes.iter().find(|n| n.node_id == 2).unwrap();
+            let [x, y, _] = tip.translation_m;
+            let err = (x - 2. * (1f64.sin() - 1.)).hypot(y - 2. * (1. - 1f64.cos()));
+            assert!(err < last, "{tip:?}, err={err} last={last}");
+            assert!((tip.linear_m[1] - 1.).abs() < 1e-5 && tip.difference_m > 0.3);
+            last = err;
+        }
+        assert!(last < 0.001, "{last}");
     }
 
     fn straight_anchored(dn: u32) -> PipingNetwork {

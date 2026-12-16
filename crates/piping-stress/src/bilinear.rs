@@ -1,7 +1,8 @@
-//! Static symmetric two-slope restraints. Each load state starts at the origin.
-//! There is no plastic memory or finite rotation update between states.
+//! Grounded two-slope stops. Static reviews start at zero, load paths carry
+//! a slider reference between fully equilibrated steps.
+pub mod history;
 
-use crate::support_contact::{solve_contact_3d, ContactInput3D, ContactResult3D};
+use crate::support_contact::{solve_contact_step, ContactInput3D, ContactResult3D};
 use dedaliano_engine::types::{
     AnalysisResults3D, Reaction3D, SolverLoad3D, SolverNodalLoad3D, SolverSupport3D,
 };
@@ -128,18 +129,28 @@ impl Stop {
         -f64::from(branch) * (self.fy - self.k2 * self.knee)
     }
 
-    fn release(&self, input: &mut ContactInput3D, branch: i8) {
+    fn assemble(&self, input: &mut ContactInput3D, branch: i8, prior: f64) {
+        if branch == 0 && prior == 0.0 {
+            return;
+        }
         let support = input
             .solver
             .supports
             .values_mut()
             .find(|s| s.node_id == self.node)
             .unwrap();
-        let (fixed, spring, _) = axis(support, self.dof);
-        *fixed = false;
-        *spring = (self.k2 > 0.0).then_some(self.k2);
+        let (fixed, spring, imposed) = axis(support, self.dof);
         let mut load = [0.0; 6];
-        load[self.dof] = self.offset(branch);
+        load[self.dof] = if branch != 0 {
+            *fixed = false;
+            *spring = (self.k2 > 0.0).then_some(self.k2);
+            self.offset(branch)
+        } else if self.knee == 0.0 {
+            *imposed = Some(prior);
+            return;
+        } else {
+            (self.fy / self.knee - self.k2) * prior
+        };
         let [fx, fy, fz, mx, my, mz] = load;
         input
             .solver
@@ -158,7 +169,7 @@ impl Stop {
 
     // A held axis is admissible by force. A released axis is admissible by
     // signed travel. In particular a solved reversal must be tested again.
-    fn check(&self, results: &mut AnalysisResults3D, branch: i8) -> Result<i8, String> {
+    fn check(&self, results: &mut AnalysisResults3D, branch: i8, prior: f64) -> Result<i8, String> {
         let node = self.node;
         let error = || {
             format!(
@@ -176,12 +187,10 @@ impl Stop {
             return Err(error());
         }
         let r = results.reactions.iter_mut().find(|r| r.node_id == node);
-        if branch == 0 {
-            let demand = if self.knee == 0.0 {
-                -*reaction(r.ok_or_else(error)?, self.dof)
-            } else {
-                u * (self.fy / self.knee)
-            };
+        // K2 in parallel with a slider of stiffness K1 - K2. The
+        // slider alone is bounded by Q = Fy - K2 * knee.
+        if branch == 0 && self.knee == 0.0 {
+            let demand = -*reaction(r.ok_or_else(error)?, self.dof) - self.k2 * prior;
             if !demand.is_finite() {
                 return Err(error());
             }
@@ -191,7 +200,12 @@ impl Stop {
                 0
             });
         }
-        let force = self.offset(branch) - self.k2 * u;
+        let travel = u - prior;
+        let force = if branch == 0 {
+            -self.k2 * prior - (self.fy / self.knee) * travel
+        } else {
+            self.offset(branch) - self.k2 * u
+        };
         if !force.is_finite() {
             return Err(error());
         }
@@ -214,7 +228,13 @@ impl Stop {
             }
         };
         *reaction(r, self.dof) = force;
-        Ok(if f64::from(branch) * u >= self.knee {
+        Ok(if branch == 0 {
+            if travel.abs() > self.knee * (1.0 + YIELD_TOL) && self.offset(1) < 0.0 {
+                travel.signum() as i8
+            } else {
+                0
+            }
+        } else if f64::from(branch) * travel >= self.knee {
             branch
         } else {
             0
@@ -227,28 +247,36 @@ pub(crate) fn solve(
     mut input: ContactInput3D,
 ) -> Result<ContactResult3D, String> {
     let stops = stops(net, &mut input)?;
+    solve_step(input, &stops, &vec![0.0; stops.len()], None).map(|(result, _)| result)
+}
+
+fn solve_step(
+    mut input: ContactInput3D,
+    stops: &[Stop],
+    prior: &[f64],
+    previous: Option<&std::collections::HashMap<usize, [f64; 3]>>,
+) -> Result<(ContactResult3D, Vec<i8>), String> {
     input.certify = false;
     let mut branches = vec![0i8; stops.len()];
     let mut visited = BTreeSet::new();
     for _ in 0..(4 * stops.len() + 8).min(80) {
         visited.insert(branches.clone());
         let mut trial = input.clone();
-        for (stop, &branch) in stops.iter().zip(&branches) {
-            if branch != 0 {
-                stop.release(&mut trial, branch);
-            }
+        for ((stop, &branch), &p) in stops.iter().zip(&branches).zip(prior) {
+            stop.assemble(&mut trial, branch, p);
         }
-        let mut out = solve_contact_3d(&trial)?;
+        let mut out = solve_contact_step(&trial, previous)?;
         if !out.converged || out.gap_status.iter().any(|g| g.frozen) {
-            return Err("Bilinear review: contact failed to settle, results withheld".into());
+            return Err(format!("Bilinear review: contact failed to settle at gaps {:?}, results withheld. Try finer load steps.", out.residual.violating_gaps));
         }
         let next = stops
             .iter()
             .zip(&branches)
-            .map(|(stop, &branch)| stop.check(&mut out.results, branch))
+            .zip(prior)
+            .map(|((stop, &branch), &p)| stop.check(&mut out.results, branch, p))
             .collect::<Result<Vec<_>, _>>()?;
         if next == branches {
-            return Ok(out);
+            return Ok((out, branches));
         }
         if !visited.contains(&next) {
             branches = next;
@@ -322,4 +350,15 @@ fn chord_diagnostic_distinguishes_finite_rotation_from_axial_extension() {
     assert_eq!(chord_difference([0.; 3], [1.; 3]), None);
     // Adding a transverse displacement of 3 to a chord of 4 gives length 5.
     assert_eq!(chord_difference([0., 0., 4.], [0., 3., 0.]), Some(0.25));
+}
+
+pub(crate) fn condition<'a>(
+    net: &'a PipingNetwork,
+    id: &str,
+) -> Result<&'a piping_ir::OperatingCondition, String> {
+    let mut matches = net.conditions.iter().filter(|c| c.id == id);
+    matches
+        .next()
+        .filter(|_| matches.next().is_none())
+        .ok_or_else(|| format!("Expected one operating condition named {id}"))
 }
