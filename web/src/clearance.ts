@@ -8,7 +8,40 @@ import { between, clearance, status } from "./spatial.ts";
 const el=(id:string)=>document.getElementById(id)!;
 const select=(id:string)=>el(id) as HTMLSelectElement;
 
+type Pin = {run:number; other?:number; member?:number; rack?:string};
+const pinLabel=(p:Pin)=>"E"+p.run+(p.member!=null?" / M"+p.member:p.other!=null?" / E"+p.other:" · length");
+function signature(data:unknown) {
+  const text=JSON.stringify(data);
+  let hash=2166136261;
+  for(let i=0;i<text.length;i++) hash=Math.imul(hash^text.charCodeAt(i),16777619);
+  return (hash>>>0).toString(36);
+}
 export class ClearanceReview {
+  private pins:Pin[]=[];
+  private key="";
+  private list=select("pin-list");
+  private rackKey(id:number) {
+    const m=this.layer?.inspect(id);
+    const section=m?.member.attrs.sectionId;
+    return signature([m?.member,section!=null && this.layer?.data.sections[section],this.layer?.matrixWorld.elements]);
+  }
+  private updatePins() {
+    this.list.replaceChildren(...this.pins.map((p,i)=>new Option(pinLabel(p),String(i))));
+    for(const id of ["pin-list","pin-open","pin-drop"]) el(id).toggleAttribute("disabled",!this.pins.length);
+  }
+  private storePins() {
+    this.updatePins();
+    try { localStorage.setItem(this.key,JSON.stringify(this.pins)); return true; }
+    catch { return false; }
+  }
+  private refreshMemberOption(){
+    this.b.querySelectorAll("[data-rack]").forEach(o=>o.remove());
+    if (this.layer?.visible && this.member.value) {
+      const opt=new Option("Rack M"+this.member.value,"rack");
+      opt.dataset.rack="";
+      this.b.add(opt);
+    }
+  }
   private layer?: StructuralLayer;
   private revision=0;
   private review=el("rack-review");
@@ -41,14 +74,33 @@ export class ClearanceReview {
     el("path-measure").onclick=()=>this.measure();
     el("path-clear").onclick=()=>this.clear();
     el("view-tools").addEventListener("toggle",()=>{
-      if (!(el("view-tools") as HTMLDetailsElement).open) return;
-      this.b.querySelectorAll("[data-rack]").forEach(o=>o.remove());
-      if (this.layer?.visible && this.member.value) {
-        const opt=new Option("Rack M"+this.member.value,"rack");
-        opt.dataset.rack="";
-        this.b.add(opt);
-      }
+      if((el("view-tools") as HTMLDetailsElement).open) this.refreshMemberOption();
     });
+    el("pin-drop").onclick=()=>{
+      this.pins.splice(this.list.selectedIndex,1);
+      this.clear();
+      el("view-message").textContent=this.storePins()?"Measurement removed.":"Browser storage unavailable.";
+    };
+    el("pin-open").onclick=()=>{
+      const pin=this.pins[this.list.selectedIndex];
+      if(!pin) return;
+      if(pin.member!=null) {
+        if(!this.layer?.visible || !this.layer.inspect(pin.member) || this.rackKey(pin.member)!==pin.rack) {
+          el("view-message").textContent="Restore the original rack and placement to recall this measurement.";
+          return;
+        }
+        this.member.value=String(pin.member);
+        this.inspect(false);
+        this.refreshMemberOption();
+      }
+      this.a.value=String(pin.run);
+      this.b.value=pin.member!=null?"rack":String(pin.other??"");
+      if(!this.a.value || (pin.other!=null && !this.b.value)) {
+        el("view-message").textContent="Run unavailable in this network.";
+        return;
+      }
+      this.measure(false);
+    };
   }
   clear() {
     this.revision++;
@@ -69,6 +121,12 @@ export class ClearanceReview {
   }
   reset(network:PipingNetwork) {
     this.clear();
+    this.key="piping.pins.v1."+signature([network.name,network.nodes.map(n=>[n.id,n.position]),network.edges.map(e=>[e.id,e.from,e.to,e.kind.kind])]);
+    try {
+      const pins=JSON.parse(localStorage.getItem(this.key)??"[]");
+      this.pins=Array.isArray(pins)?pins.filter(p=>Number.isInteger(p?.run) && [p.other,p.member].every(v=>v==null||Number.isInteger(v))):[];
+    } catch {this.pins=[];}
+    this.updatePins();
     this.a.replaceChildren();
     this.b.replaceChildren(new Option("Run only",""));
     for (const edge of network.edges) if(edge.kind.kind==="pipe") {
@@ -153,18 +211,21 @@ export class ClearanceReview {
     }
   }
   private length(v:number) { return this.units.fmt("length",v)+" "+this.units.label("length"); }
-  private measure() {
+  private measure(save=true) {
     this.clear();
     const a=this.viewer.runPath(+this.a.value);
     const message=el("view-message");
-    if(!a || !this.a.value) { message.textContent="Choose a pipe."; return; }
+    if(!a || !this.a.value) { message.textContent="Choose a constant-diameter pipe."; return; }
+    const pin:Pin={run:+this.a.value};
     const lines=["E"+this.a.value+" · Developed "+this.length(a.length)+" · Bottom Z ≈ "+this.length(Math.min(...a.points.map(p=>p.z))-a.radius)];
     if(this.b.value) {
       const rack=this.b.value==="rack";
       const b=rack ? undefined : this.viewer.runPath(+this.b.value);
       if(this.a.value===this.b.value) { message.textContent="Choose two different runs."; return; }
       const hit=b ? between(a,b) : rack && this.layer?.visible && this.member.value ? this.layer.approach(a,+this.member.value) : undefined;
-      if (!hit) { message.textContent="Choose a visible member with a resolved profile."; return; }
+      if (!hit) { message.textContent="Choose a constant-diameter pipe or visible resolved profile."; return; }
+      if(rack) { pin.member=+this.member.value; pin.rack=this.rackKey(pin.member); }
+      else pin.other=+this.b.value;
       const {bare,insulated}=clearance(a,hit.distance,b);
       lines.push((rack?"M"+this.member.value+" · Axis to face":"E"+this.b.value+" · Axes")+" ≈ "+this.length(hit.distance));
       const gap=(v:number)=>status(v)+" "+this.units.fmt("displacement",v)+" "+this.units.label("displacement");
@@ -173,6 +234,10 @@ export class ClearanceReview {
       this.viewer.markDistance(hit);
     }
     lines.push("Original · swept OD · half adjacent bends · approximate");
+    if(save) {
+      this.pins=[pin,...this.pins.filter(p=>pinLabel(p)!==pinLabel(pin) || pin.rack!==p.rack)];
+      if(!this.storePins()) lines.push("Browser storage unavailable · session only");
+    }
     this.note.textContent=lines.join("\n");
     this.note.hidden=false;
     (el("view-tools") as HTMLDetailsElement).open=false;

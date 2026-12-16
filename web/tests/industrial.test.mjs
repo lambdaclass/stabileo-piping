@@ -63,3 +63,31 @@ test('clearance scan ranks all pipes, switches insulation and focuses the right 
   assert.ok(await p.isHidden('#rack-review'));
   assert.deepEqual((await save(p)).network,before.network);
 });
+
+test('pins recompute on recall, survive reload, and require the matching rack',async t=>{
+  const p=await open(t);
+  const tools=()=>p.click('#view-tools summary');
+  await tools();
+  await p.selectOption('#path-a','12');
+  await p.selectOption('#path-b','13');
+  await p.click('#path-measure');
+  const initial=await p.innerText('#path-note');
+  await p.reload();
+  await p.waitForSelector('#btn-export-md:enabled',{state:'attached'});
+  await tools();
+  await p.click('#pin-open');
+  assert.equal(await p.innerText('#path-note'),initial);
+  await p.click('#structure-panel summary');
+  await p.click('#structure-demo');
+  await p.selectOption('#rack-member','7');
+  await tools();
+  await p.selectOption('#path-b','rack');
+  await p.click('#path-measure');
+  await p.click('#structure-clear');
+  await tools();
+  await p.click('#pin-open');
+  assert.match(await p.innerText('#view-message'),/original rack/);
+  await p.click('#pin-drop');
+  await p.click('#pin-drop');
+  assert.ok(await p.isDisabled('#pin-open'));
+});
