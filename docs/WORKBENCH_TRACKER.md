@@ -1,6 +1,6 @@
 # Seguimiento de Workbench 3.0
 
-[Plan y referencias](WORKBENCH_3.md) · [Pruebas del visor](../web/tests/) · [Limitaciones conocidas](KNOWN_ISSUES.md)
+[Plan y referencias](WORKBENCH_3.md) · [Catálogo visual](VISUAL_CATALOG.md) · [Pruebas del visor](../web/tests/) · [Limitaciones conocidas](KNOWN_ISSUES.md)
 
 Actualizado el 16 de diciembre de 2026. La rama de trabajo es `feat/workbench-3-focus`. Las entregas en rama están disponibles localmente. Los alcances y límites de cada grupo se detallan en la bitácora.
 
@@ -23,25 +23,25 @@ Cada fila representa una entrega comprobable. Conservar su ID en los commits y a
 | WB-01 | En rama · `5bef087` | Focus reversible | Superar 70 % del área a 1356 × 691. Restaurar la distribución, el caso y la red sin cambios por alternar la vista. |
 | WB-02 | En rama · `720483b` | Barras por contexto | A 1356 × 691, acceder a cámara, medición, capas, selección y caso sin recortes. Verificar Model y Results con ambos paneles abiertos. |
 | WB-03 | En rama · `720483b` | Inspector por pestañas | Ver tag, caso y resultado sin desplazar el editor. Conservar cambios al navegar entre propiedades, geometría y cargas. |
-| WB-04 | En curso · `720483b` | Árbol por sistema y línea | Localizar por tag, ID y DN y aislar un grupo. Mantener accesibles objetos sin línea. |
+| WB-04 | En rama · `720483b` + `a51d17d` | Árbol por sistema y línea | Localizar por tag, ID y DN y aislar un grupo. Mantener accesibles objetos sin línea. |
 | CAD-01 | En rama · `d455ab5` | Caja de corte alrededor de selección | Encuadrar una bomba y recortar también el rack. Ningún objeto cortado intercepta clics ni deja etiquetas huérfanas. Restablecer todo. |
 | CAD-02 | En rama · `d455ab5` | Control de corte | Editar posición, rotación y dimensiones en unidades activas. Verificar ambas proyecciones. |
-| CAD-03 | En curso · `728b1c5` | Órbita, cubo e historial | Elegir pivote y volver a una cámara previa sin alterar el historial de edición. |
+| CAD-03 | En rama · `728b1c5` + `a51d17d` | Órbita, cubo e historial | Elegir pivote y volver a una cámara previa sin alterar el historial de edición. |
 | CAD-04 | En rama · `728b1c5` | Visibilidad y selección | Seleccionar por ventana, ocultar, aislar y atenuar con menú contextual. Recuperar todos los elementos con una acción. |
 | CAD-05 | En rama · `d455ab5` | Vistas guardadas | Reabrir cámara, proyección, corte y capas por nombre. Informar referencias externas faltantes. |
 | EQ-01 | En rama · `adde4d1` | Centro y eje de bomba | Seguir los datos de Rust a la web y de vuelta al archivo. Identificar origen declarado o inferido en un ejemplo girado. |
-| EQ-02 | En curso · `adde4d1` | Boquillas y conexiones | Comprobar caras superior, lateral y axial contra los datos de revisión. Conservar las coordenadas de las conexiones. |
+| EQ-02 | En rama · `adde4d1` + `a51d17d` | Boquillas y conexiones | Comprobar caras superior, lateral y axial contra los datos de revisión. Conservar las coordenadas de las conexiones. |
 | EQ-03 | En rama · `adde4d1` | Conjunto de bomba | Revisar voluta, motor, guarda, pedestal y base en vista general y detalle. Identificar proporciones estimadas. |
-| SUP-01 | En curso · `21a644b` | Herrajes de soporte | Distinguir apoyo, guía, tope, colgante y anclaje sin confundir herraje con restricción calculada. |
+| SUP-01 | En rama · `21a644b` + `a51d17d` | Herrajes de soporte | Distinguir apoyo, guía, tope, colgante y anclaje sin confundir herraje con restricción calculada. |
 | SUP-02 | En rama · `21a644b` | Contacto y juego | Comparar símbolos y valores con las hojas de carga en dos condiciones. Indicar falta de datos o de convergencia. |
-| SUP-03 | En curso · `21a644b` | Resortes y amortiguadores | Revisar orientación y tipo contra la definición de cada dispositivo. |
+| SUP-03 | En rama · `21a644b` + `a51d17d` | Resortes y amortiguadores | Revisar orientación y tipo contra la definición de cada dispositivo. |
 | VIS-01 | En rama · `21a644b` | Utilización interactiva | Filtrar por intervalo y navegar máximos. Verificar que tabla, leyenda y selección coincidan en caso y envolvente. |
 | VIS-02 | En rama · `21a644b` | Comparación de deformadas | Mostrar original, dos condiciones, unidades y amplificación explícita con cámara común. |
-| VIS-03 | En curso · `21a644b` | Vectores en boquillas | Verificar seis componentes, ejes, signos y condición gobernante contra la tabla API 610 de una bomba girada. Depende de EQ-02. |
-| CAT-01 | Pendiente | Especificaciones y catálogo | Registrar tamaño, clase, fuente y revisión dimensional. Marcar geometría aproximada si faltan datos. |
-| CAT-02 | Pendiente | Válvulas, actuadores y uniones | Validar familias y dimensiones contra muestras del catálogo, incluidos cambios de DN. |
-| CAT-03 | Pendiente | Curvas, derivaciones y reducciones | Probar radios, segmentos y orientación excéntrica con puntos de conexión conocidos. |
-| CAT-04 | Pendiente | Equipos e instrumentación | Identificar instrumentos, tanques, recipientes e intercambiadores por tag y origen de datos. |
+| VIS-03 | En rama · `21a644b` + `380af3b` | Vectores en boquillas | Verificar seis componentes, ejes, signos y condición gobernante contra la tabla API 610 de una bomba girada. Depende de EQ-02. |
+| CAT-01 | En rama · `a51d17d` | Especificaciones y catálogo | Registrar tamaño, clase, fuente y revisión dimensional. Marcar geometría aproximada si faltan datos. |
+| CAT-02 | En rama · `a51d17d` | Válvulas, actuadores y uniones | Validar familias y dimensiones contra muestras del catálogo, incluidos cambios de DN. |
+| CAT-03 | En rama · `a51d17d` | Curvas, derivaciones y reducciones | Probar radios, segmentos y orientación excéntrica con puntos de conexión conocidos. |
+| CAT-04 | En rama · `a51d17d` | Equipos e instrumentación | Identificar instrumentos, tanques, recipientes e intercambiadores por tag y origen de datos. |
 | MED-01 | En rama · `c650ddc` | Distancias entre superficies | Distinguir distancia entre ejes, acero y aislación en un caso de separación conocida. |
 | MED-02 | En rama · `c650ddc` | Cotas y recorrido | Verificar elevación inferior y longitud desarrollada de un codo. Invalidar cotas al borrar referencias. |
 | STR-01 | En rama · `c650ddc` | Inspección del rack | Seleccionar una barra, consultar perfil y material y mostrar datos ausentes. |
@@ -70,9 +70,9 @@ Verificación local de `5bef087` con `npm run build` y `node --test --test-concu
 
 ### 16 de diciembre · Navegación, equipos y resultados
 
-- WB y CAD. Barras compactas, inspector por sección, grupos por prefijo de tag, caja orientada, selección por ventana, menú contextual, visibilidad e historial. La red carece de identificador de línea independiente. Las vistas se guardan en este navegador y avisan si falta la referencia. [Pruebas](../web/tests/workbench3.test.mjs).
+- WB y CAD. Barras compactas, inspector por sección, grupos por prefijo de tag, caja orientada, selección por ventana, menú contextual, visibilidad e historial. Sin catálogo explícito se usa el prefijo de tag como ayuda de navegación. Las vistas se guardan en este navegador y avisan si falta la referencia. [Pruebas](../web/tests/workbench3.test.mjs).
 - EQ. Centro, eje y direcciones del informe API 610 alimentan las caras de conexión. El inspector indica valores inferidos. Voluta, motor y fundación esquemáticos. [Prueba de giro](../web/tests/pump-frame.test.mjs) y nueve pruebas de API 610 en Rust.
-- SUP y VIS. Herrajes, resortes y amortiguadores según datos disponibles. Contacto de hojas OPE y SUS, advertencia de falta de convergencia, filtro de utilización, segunda deformada y componentes locales en la bomba. La longitud de las flechas es ilustrativa. Falta revisar todas las combinaciones giradas contra un caso independiente.
+- SUP y VIS. Herrajes, resortes y amortiguadores según datos disponibles. Contacto de hojas OPE y SUS, advertencia de falta de convergencia, filtro de utilización, segunda deformada y componentes locales en la bomba. La longitud de las flechas es ilustrativa. La comprobación posterior con una red girada se registra más abajo.
 
 ### 16 de diciembre · Medición y estructura
 
@@ -82,3 +82,28 @@ Verificación local de `5bef087` con `npm run build` y `node --test --test-concu
 4. STR-05 verifica el modelo lineal de una barra axial y un resorte de rack en paralelo para tres rigideces. Se contrastan desplazamiento y reacción contra equilibrio independiente con tolerancia relativa 1e-6. El cálculo no toma rigideces de una referencia gráfica. Hace falta validar acoplamiento multiaxial antes de automatizarlo.
 
 [Pruebas de medición y transferencia](../web/tests/spatial.test.mjs) · [Referencia estructural](../web/tests/structure.test.mjs) · [Equilibrio axial](../crates/piping-stress/src/lib.rs). Pasaron las siete pruebas de exportación de Rust y Clippy para piping-stress y piping-wasm.
+
+### 16 de diciembre · Catálogo, accesorios y verificación de orientación
+
+- CAT y WB-04. [Guía de archivo y ejemplo](VISUAL_CATALOG.md). Plantilla generada desde la red, asignaciones por sistema y línea, procedencia y revisión. La longitud entre caras puede venir del JSON o de la consulta nativa. Se comprobó la carga, el rechazo de datos incompatibles, la conservación de entradas y el cambio de proyecto.
+- SUP. Herrajes adicionales, colgantes de tipo declarado e instrumentos con tag. Los símbolos identifican la configuración visual. La pantalla conserva por separado el tipo de restricción y los resultados de contacto.
+- CAT-03. Los codos segmentados usan tangentes al radio efectivo y las reducciones conservan ambos centros de conexión. Se comprobaron dos radios, cuatro cantidades de juntas, reducción concéntrica y dos orientaciones excéntricas. [Pruebas geométricas](../web/tests/fittings.test.mjs).
+- CAD. El cubo permite orientar por cara, arista y esquina. Los elementos ocultos dejan de intervenir en la medición por nodos. El indicador de visibilidad sigue a la vista restaurada y las flechas vuelven a dibujarse al reconstruir la escena.
+- VIS-03 y EQ. En una red girada 90° se contrastaron las seis componentes de cada boquilla con la tabla API 610. En una prueba geométrica separada se verificaron signos de fuerza y sentido de momentos alrededor de cada eje local. [Pruebas de boquillas](../web/tests/pump-frame.test.mjs).
+
+### Verificación local en la rama
+
+Clippy de todo el workspace en release sin advertencias con `-D warnings`. En Rust pasaron 624 pruebas y quedaron siete ignoradas por configuración del repositorio. Una regenera referencias EPANET, tres requieren archivos externos y tres registran diferencias frente a los ejemplos de CAESAR II o EPIPE. Estas últimas afectan la comparación de tensiones de expansión, factores de intensificación y flexión. El cambio de visor no resuelve esas diferencias. La revisión visual no sustituye la validación de ingeniería.
+
+Para reproducir la verificación desde la raíz del repositorio con Rust, wasm-pack, Node y Chromium de Playwright instalados, usar los comandos siguientes.
+
+```sh
+cargo clippy --workspace --release --all-targets --locked -- -D warnings
+cargo test --workspace --release --locked --no-fail-fast
+cd web
+npm run build:wasm
+npm run build
+node --test --test-concurrency=2 tests/*.test.mjs
+```
+
+El build de WASM y el de Vite terminaron correctamente. Pasaron las 57 pruebas web de la ejecución completa y, por separado, la prueba adicional de la red girada de `380af3b`. Se revisaron capturas a 1356 × 691 del conjunto en Focus, de la descarga con momentos y del corte sobre la bomba. Vite advierte por el tamaño del paquete principal. `cargo fmt --all -- --check` informa diferencias en el workspace, incluidas fuentes ajenas a esta entrega. Se evitó reformatear el repositorio entero.
