@@ -3,7 +3,7 @@ import { getPipeOdM } from "./pipe-od.ts";
 export { getPipeOdM } from "./pipe-od.ts";
 import { miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
 import { catalogValve, accessory } from "./catalog-parts.ts";
-import { fittingFamily, type VisualCatalog } from "./catalog.ts";
+import { fittingFamily, type LineSpec, type VisualCatalog } from "./catalog.ts";
 import type { RunPath, Approach } from "./spatial.ts";
 import { loadGlyphs } from "./load-glyphs.ts";
 import { pumpFrame } from "./pump-frame.ts";
@@ -75,7 +75,7 @@ export interface DrawingView {
 
 export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property";
 /** Input property the "property" colour mode paints, one colour per distinct value. */
-export type ColorProperty = "dn" | "schedule" | "material" | "insulation";
+export type ColorProperty = "system" | "line" | "dn" | "schedule" | "material" | "insulation";
 
 /** Categorical colours for input properties, distinct from the result scales. */
 const PROPERTY_COLORS = ["#2f6db5", "#e08a1e", "#2a9d6f", "#c2255c", "#7b5cc4", "#8a6d3b", "#1aa3b8", "#6b7a8f", "#b5a22f", "#d4669b"];
@@ -188,6 +188,12 @@ const CAD_FINISH = new Map<number, number>([
   [HEX.supportPlate, 0x95a8bb], [HEX.post, 0x8fa8bb], [HEX.weld, 0x225275],
   [0xb42318, 0xff5948], [0x2f9e44, 0x42df8a], [0x1c7ed6, 0x6c9cff], [0x7048e8, 0xbe96ff],
 ]);
+// Illustrative finishes only. Stress and other result maps take precedence.
+const STUDIO_FINISH = new Map([
+  ...CAD_FINISH, [HEX.pipe, 0x85bedb], [HEX.flange, 0x7898ac], [HEX.insulation, 0xccdeea],
+  [HEX.weld, 0x597384], [HEX.pumpCasing, 0x15b7a5], [HEX.motor, 0x3974ac],
+  [HEX.baseplate, 0x415569], [HEX.post, 0x7592a4], [HEX.valveBody, 0xf6a12b],
+]);
 const COLOR_DEFORMED = 0xc2255c;
 const DEFORM_PERIOD_MS = 2400;
 const GHOST_OPACITY = 0.22;
@@ -205,6 +211,7 @@ export interface ViewerDisplayOptions {
   style: "solid" | "edges" | "wireframe" | "xray" | "centerline";
   orthographic: boolean;
   drafting: boolean;
+  finish: "studio" | "cad" | "paper";
   equipmentTags: boolean;
   nodeNumbers: boolean;
   elementNumbers: boolean;
@@ -227,6 +234,7 @@ export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   style: "solid",
   orthographic: true,
   drafting: true,
+  finish: "studio",
   equipmentTags: true,
   nodeNumbers: true,
   elementNumbers: false,
@@ -358,15 +366,15 @@ function makeYAlignedQuaternion(dir: THREE.Vector3): THREE.Quaternion {
   return new THREE.Quaternion().setFromUnitVectors(UP_Y, unit);
 }
 
-function createBackdropTexture(): THREE.CanvasTexture {
+function createBackdropTexture(studio = false): THREE.CanvasTexture {
   const canvas = document.createElement("canvas");
   canvas.width = 4;
   canvas.height = 256;
   const ctx = canvas.getContext("2d");
   if (ctx) {
     const grad = ctx.createLinearGradient(0, 0, 0, canvas.height);
-    grad.addColorStop(0, "#f8fafb");
-    grad.addColorStop(1, "#e3e9ed");
+    grad.addColorStop(0, studio ? "#2a4052" : "#f8fafb");
+    grad.addColorStop(1, studio ? "#101c29" : "#e3e9ed");
     ctx.fillStyle = grad;
     ctx.fillRect(0, 0, canvas.width, canvas.height);
   }
@@ -502,6 +510,7 @@ export class PipingViewer3D {
   private readonly viewLabel = document.getElementById("drawing-view")!;
   private readonly renderer: THREE.WebGLRenderer;
   private readonly controls: OrbitControls;
+  private readonly studioTexture = createBackdropTexture(true);
   private readonly backdropTexture: THREE.CanvasTexture;
   private readonly envTexture: THREE.Texture;
 
@@ -972,7 +981,9 @@ export class PipingViewer3D {
   }
 
   public setColorMode(mode: ViewColorMode): void {
+    const changeFinish = (this.colorMode === "model") !== (mode === "model");
     this.colorMode = mode;
+    if (changeFinish) this.syncFinishes();
     this.applyColorMode();
   }
 
@@ -1011,6 +1022,11 @@ export class PipingViewer3D {
   /** Value of the coloured input property for a run, as shown in the legend. */
   private propertyValue(edge: PipingEdge): string {
     switch (this.colorProperty) {
+      case "system": return this.lineSpecs.get(edge.id)?.system ?? "";
+      case "line": {
+        const spec = this.lineSpecs.get(edge.id);
+        return spec ? spec.system + " / " + spec.line : "";
+      }
       case "dn": return `DN${edge.kind.dn}`;
       case "schedule": return `Sch ${edge.kind.schedule}`;
       case "material": return this.bundle?.network.materials[edge.material]?.name ?? edge.material;
@@ -1022,14 +1038,15 @@ export class PipingViewer3D {
   }
 
   /** Legend of the property colours: each distinct value, its colour and how many runs have it. */
-  public propertyLegend(): { label: string; color: string; count: number }[] {
+  public propertyLegend() {
     if (!this.bundle) return [];
-    const counts = new Map<string, number>();
+    const groups = new Map<string, number[]>();
     for (const edge of this.bundle.network.edges) {
       const value = this.propertyValue(edge);
-      counts.set(value, (counts.get(value) ?? 0) + 1);
+      if (!groups.has(value)) groups.set(value, []);
+      groups.get(value)!.push(edge.id);
     }
-    return [...this.propertyColors].map(([label, color]) => ({ label, color, count: counts.get(label) ?? 0 }));
+    return [...this.propertyColors].map(([label, color]) => ({ label: label || "Unassigned", color, ids: groups.get(label) ?? [] }));
   }
 
   private rebuildPropertyColors(): void {
@@ -1038,7 +1055,8 @@ export class PipingViewer3D {
     const values = [...new Set(this.bundle.network.edges.map((e) => this.propertyValue(e)))];
     const numeric = (s: string) => Number(s.replace(/[^\d.]/g, "")) || 0;
     values.sort((a, b) => numeric(a) - numeric(b) || a.localeCompare(b));
-    values.forEach((value, i) => this.propertyColors.set(value, PROPERTY_COLORS[i % PROPERTY_COLORS.length]));
+    values.filter(Boolean).forEach((value, i) => this.propertyColors.set(value, PROPERTY_COLORS[i % PROPERTY_COLORS.length]));
+    if (values.includes("")) this.propertyColors.set("", "#94a3b8");
   }
 
   public getDisplacementMaxMm(): number {
@@ -1105,7 +1123,7 @@ export class PipingViewer3D {
     const previous = this.display;
     this.display = { ...this.display, ...options };
     if (previous.orthographic !== this.display.orthographic) this.switchProjection();
-    if ((previous.drafting !== this.display.drafting || previous.posts !== this.display.posts) && this.bundle) {
+    if ((previous.finish !== this.display.finish || previous.drafting !== this.display.drafting || previous.posts !== this.display.posts) && this.bundle) {
       this.rebuildScene();
       this.applySelectionHighlight();
     } else {
@@ -1126,10 +1144,12 @@ export class PipingViewer3D {
     }
   }
 
+  private lineSpecs = new Map<number, LineSpec>();
   private catalog?:VisualCatalog;
   private catalogSignature?:string;
   public setCatalog(data?:VisualCatalog) {
     this.catalog=data;
+    this.lineSpecs = new Map(data?.lines.map(spec => [spec.edge, spec]));
     this.catalogSignature=data ? signature(data) : undefined;
     if(this.bundle) {
       this.rebuildScene();
@@ -1324,7 +1344,7 @@ export class PipingViewer3D {
     this.isolated = view.isolated.length ? new Set(view.isolated) : null;
     this.hiddenEdges = new Set(view.hidden ?? []);
     this.fadedEdges = new Set(view.faded ?? []);
-    this.setDisplayOptions(view.display);
+    this.setDisplayOptions({ ...view.display, finish: view.display.finish ?? "cad" });
     this.refreshVisibility();
     this.setCut(volume?.box);
     this.restorePose(view.pose);
@@ -1589,6 +1609,7 @@ export class PipingViewer3D {
     this.shadowGround.geometry.dispose();
     (this.shadowGround.material as THREE.Material).dispose();
     this.backdropTexture.dispose();
+    this.studioTexture.dispose();
     this.envTexture.dispose();
     this.renderer.dispose();
 
@@ -1996,11 +2017,12 @@ export class PipingViewer3D {
       return cache.get(id) ?? null;
     };
     const cad = this.display.drafting;
+    const palette = this.display.finish === "studio" ? STUDIO_FINISH : cad ? CAD_FINISH : undefined;
     const selKey = targetKey(this.selection);
     const resolve = (pc: PartColor, key: string | null): THREE.Color => {
       const c = this.tmpColor;
-      if (pc.kind === "fixed") c.setHex(cad ? CAD_FINISH.get(pc.hex) ?? pc.hex : pc.hex);
-      else c.setHex(mapped(pc.edgeId) ?? (cad ? CAD_FINISH.get(pc.modelHex) ?? pc.modelHex : pc.modelHex));
+      if (pc.kind === "fixed") c.setHex(palette?.get(pc.hex) ?? pc.hex);
+      else c.setHex(mapped(pc.edgeId) ?? palette?.get(pc.modelHex) ?? pc.modelHex);
       if (key && (key === selKey || this.groupedRuns.has(key))) {
         // Keep motor, fasteners and frame distinguishable from the selected casing.
         const steel = pc.kind === "fixed" && (pc.hex === HEX.post || pc.hex === HEX.supportPlate || pc.hex === HEX.bolt);
@@ -2062,7 +2084,9 @@ export class PipingViewer3D {
     const cad = this.display.drafting;
     this.stage.parentElement?.classList.toggle("drafting", cad);
     this.labelsOverlay.classList.toggle("show-constraints", this.display.supports);
-    this.scene.background = cad ? new THREE.Color(0x18232f) : this.backdropTexture;
+    this.scene.background = cad
+      ? this.display.finish === "studio" ? this.studioTexture : new THREE.Color(0x18232f)
+      : this.display.finish === "paper" ? new THREE.Color(0xffffff) : this.backdropTexture;
     this.matNodeDots.color.setHex(cad ? 0xf2faff : COLOR_CENTERLINE_NODE);
     this.ghostColor.setHex(cad ? 0x101922 : 0xe6eaee);
     this.solidGroup.visible = solid;
@@ -2140,6 +2164,7 @@ export class PipingViewer3D {
     this.buildGroundGrid();
     this.resolveEdgeGeoms();
     const geoms = this.edgeGeoms;
+    let jacketBandsLeft = 1200;
     const seg = network.edges.length > 600 ? 14 : network.edges.length > 250 ? 18 : 24;
 
     // Batches: one draw call per finish.
@@ -2432,7 +2457,23 @@ export class PipingViewer3D {
           }
         }
         if (g.insulation > 0) {
-          sink.add("insulation", cylX(r + g.insulation, r + g.insulation, ts, g.len - te, seg), frame, fixed(HEX.insulation), key);
+          const outer = r + g.insulation, end = g.len - te;
+          const jacket = fixed(HEX.insulation);
+          sink.add("insulation", cylX(outer, outer, ts, end, seg, true), frame, jacket, key);
+          // Leave the bore clear. Bands are schematic and never change the clearance envelope.
+          for (const side of [-1, 1]) {
+            const ring = new THREE.RingGeometry(r, outer, seg);
+            ring.rotateY(side * Math.PI / 2).translate(side < 0 ? ts : end, 0, 0);
+            sink.add("insulation", ring, frame, jacket, key);
+          }
+          if (this.display.finish === "studio" && end - ts >= 0.25) {
+            const bands = Math.min(16, jacketBandsLeft, Math.ceil((end - ts) / 1.2));
+            jacketBandsLeft -= bands;
+            for (let i = 0; i < bands; i++) {
+              const x = ts + (i + .5) * (end - ts) / bands;
+              sink.add("insulation", cylX(outer + .001, outer + .001, x - .012, x + .012, seg, true), frame, fixed(HEX.weld), key);
+            }
+          }
         }
         this.pickPrims.push({ kind: "seg", a: g.a.clone().addScaledVector(g.dir, ts), b: g.b.clone().addScaledVector(g.dir, -te), r: r * 1.25 + g.insulation, target });
         if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchAnnotation, g, ts, te);
@@ -2775,9 +2816,12 @@ export class PipingViewer3D {
     const ghost = this.deformPoints !== null;
     const outlined = style === "edges" && !ghost;
     const xray = style === "xray" && !ghost;
+    const studio = this.display.finish === "studio" && this.colorMode === "model";
+    this.scene.environmentIntensity = studio ? 0.82 : 0.62;
+    this.matMetal.roughness = studio ? 0.30 : 0.36;
     this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
-    this.matMetal.metalness = this.display.drafting ? 0.38 : 0.5;
-    this.matPaint.roughness = this.display.drafting ? 0.33 : 0.49;
+    this.matMetal.metalness = studio ? 0.62 : this.display.drafting ? 0.38 : 0.5;
+    this.matPaint.roughness = studio ? 0.39 : this.display.drafting ? 0.33 : 0.49;
     this.keyLight.castShadow = this.shadowGround.visible = !ghost && shadows && (style === "solid" || outlined);
     const opacity = (mat: THREE.Material, value: number, writeDepth = true) => {
       if (mat.transparent !== (value < 1)) mat.needsUpdate = true;
@@ -2791,6 +2835,8 @@ export class PipingViewer3D {
       mat.polygonOffsetFactor = mat.polygonOffsetUnits = 1;
       opacity(mat, ghost ? GHOST_OPACITY : xray && mat !== this.matSupport ? 0.3 : 1);
     }
+    this.matInsulation.metalness = studio ? 0.4 : 0;
+    this.matInsulation.roughness = studio ? 0.46 : 0.75;
     opacity(this.matInsulation, ghost ? GHOST_OPACITY : xray ? 0.09 : this.display.drafting ? 0.22 : 0.34, false);
     for (const mat of [this.matCenterline, this.matNodeDots, this.matAnnotation]) opacity(mat, ghost ? GHOST_OPACITY : 1);
     // Allocate only on first use, per batch rather than per part. The parent mesh owns the lines.
@@ -3235,6 +3281,27 @@ export class PipingViewer3D {
     const margin = 3;
     // Reserve space around equipment and run axes before placing tags on small drawings.
     const occupied: LabelRect[] = [];
+    // A pump's motor and coupling extend well beyond its hydraulic centreline.
+    // Reserve their projected footprint at detail scale, even on a large network.
+    const equipmentRects = new Map<string, LabelRect>();
+    const reserve = (id: number, corners: THREE.Vector3[]) => {
+      const key = "edge:" + id;
+      if (this.hiddenKey(key)) return;
+      const projected = new THREE.Box3().setFromPoints(corners.map(p => p.project(this.camera)));
+      if (projected.min.z < -1 || projected.max.z > 1) return;
+      const rect = {
+        x: (projected.min.x + 1) * halfW, y: (1 - projected.max.y) * halfH,
+        width: (projected.max.x - projected.min.x) * halfW,
+        height: (projected.max.y - projected.min.y) * halfH,
+      };
+      if (Math.max(rect.width,rect.height) < 68) return;
+      equipmentRects.set(key, rect);
+      occupied.push(rect);
+    };
+    if (this.display.style !== "centerline") {
+      for (const [id, box] of this.pumpDetails) reserve(id, this.boxCorners(box));
+      for (const [id, corners] of this.valveDetails) reserve(id, corners.map(p => p.clone()));
+    }
     if (this.edgeGeoms.size <= 100) {
       for (const g of this.edgeGeoms.values()) {
         const a = g.a.clone().project(this.camera), b = g.b.clone().project(this.camera);
@@ -3275,6 +3342,15 @@ export class PipingViewer3D {
           const candidates = entry.leader ? [] : [[xCenter, sy - height - 6], [sx + 10, yCenter], [sx - width - 10, yCenter],
             [sx + 9, sy - height - 7], [sx - width - 9, sy - height - 7], [xCenter, sy + 11]];
           if (entry.leader) {
+            const body = equipmentRects.get(entry.key);
+            if (body && entry.category === "equipment") {
+              const sides = [
+                [body.x - width - 10, yCenter], [body.x + body.width + 10, yCenter],
+                [xCenter, body.y - height - 10], [xCenter, body.y + body.height + 10],
+              ];
+              const distance = ([x, y]: number[]) => Math.hypot(x - xCenter, y - yCenter);
+              candidates.push(...sides.sort((a,b) => distance(a) - distance(b)));
+            }
             const sign = entry.category === "support" || entry.category === "equipment" && sy > halfH ? 1 : -1;
             for (const offset of [36, 54, 78]) {
               for (const dir of [sign,-sign]) {

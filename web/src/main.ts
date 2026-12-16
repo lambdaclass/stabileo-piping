@@ -1,3 +1,4 @@
+import {bindWorkbenchLayout} from "./workbench-layout.ts";
 import { bindMotion } from "./rack-motion.ts";
 import { catalogFile, editCatalog } from "./catalog-editor.ts";
 import { parseCatalog, type VisualCatalog } from "./catalog.ts";
@@ -444,7 +445,7 @@ class PipingWorkbenchApp {
   /** Structural model (Stabileo model code) the support loads are attached to. */
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
-  private reference?: { layer: StructuralLayer; source: "demo" | "file" | "loads" };
+  private reference?: { layer: StructuralLayer; name: string; source: "demo" | "file" | "loads" };
   private clearance: ClearanceReview;
   private exportRevision=0;
   private referenceRead = 0;
@@ -593,20 +594,20 @@ class PipingWorkbenchApp {
   }
 
   private pinOverview=false;
+  private keepDrawingWide=false;
   private syncOverview() {
     const panel=byId("properties");
     const compact=!this.pinOverview && !this.selection && !this.runs?.active && !byId("project").hidden &&
       !panel.hidden && byId("app").dataset.stage==="model" && window.innerWidth>=1140;
-    if (compact===panel.classList.contains("compact-overview")) return;
-    panel.classList.toggle("compact-overview",compact);
-    const summary=byId("project-overview"), quick=byId("quick-select");
-    if(compact) {
-      byId("review-slot").append(summary);
-      byId("pickup-slot").append(quick);
-    } else {
-      byId("load-inspector").after(summary);
-      byId("editor-title").after(quick);
-    }
+    const quick = byId("quick-select"), slot = byId("pickup-slot");
+    const inExplorer = compact || (panel.hidden && !byId("project").hidden);
+    if (inExplorer && quick.parentElement !== slot) slot.append(quick);
+    if (!inExplorer && quick.parentElement === slot) byId("editor-title").after(quick);
+    if (compact === panel.classList.contains("compact-overview")) return;
+    panel.classList.toggle("compact-overview", compact);
+    const summary = byId("project-overview");
+    if (compact) byId("review-slot").append(summary);
+    else byId("load-inspector").after(summary);
   }
 
   private drawingFocus = false;
@@ -633,7 +634,10 @@ class PipingWorkbenchApp {
       this.showSupportLegend = false;
       this.renderSupportLegend();
     }
-    if(panel==="properties" && !open) this.pinOverview=false;
+    if (panel === "properties") {
+      if (!open) this.pinOverview = false;
+      else this.keepDrawingWide = false;
+    }
     byId(panel).hidden = !open;
     this.syncOverview();
     byId("toggle-" + panel).setAttribute("aria-expanded", String(open));
@@ -802,7 +806,17 @@ class PipingWorkbenchApp {
       if (window.innerWidth < 1000) this.setPanel("project", false);
     };
     this.bindToolbarMenus();
-    this.bindInspectorResize();
+    bindWorkbenchLayout({
+      pinned: () => this.pinOverview,
+      panels: (project, properties, pin) => {
+        this.restoreProject = false;
+        this.pinOverview = pin;
+        this.keepDrawingWide = !properties && innerWidth >= 1140;
+        this.setPanel("project", project);
+        this.setPanel("properties", properties);
+      },
+      ribbon: expand, dock: layout => this.setLayout(layout), height: this.bindInspectorResize(),
+    });
 
     // Example switcher
     document.querySelectorAll<HTMLButtonElement>("[data-example]").forEach((btn) => {
@@ -881,11 +895,19 @@ class PipingWorkbenchApp {
         this.syncDisplayControls();
       };
     }
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-finish]")) {
+      button.onclick = () => {
+        const finish = button.dataset.finish as ViewerDisplayOptions["finish"];
+        this.viewer.setDisplayOptions({ finish, drafting: finish !== "paper" });
+        this.syncDisplayControls();
+      };
+    }
     document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
       input.addEventListener("change", () => {
         const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
-        if (!key || key === "style") return;
-        this.viewer.setDisplayOptions({ [key]: input.checked });
+        if (!key || key === "style" || key === "finish") return;
+        const leavePaper = key === "drafting" && this.viewer.getDisplayOptions().finish === "paper";
+        this.viewer.setDisplayOptions(leavePaper ? { drafting: input.checked, finish: "cad" } : { [key]: input.checked });
         if (key === "supports" && !input.checked && this.showSupportLegend) {
           this.showSupportLegend = false;
           this.renderSupportLegend();
@@ -1224,6 +1246,7 @@ class PipingWorkbenchApp {
   }
 
   private handleShortcut(e: KeyboardEvent): void {
+    if (byId("workspace-menu").matches(":popover-open")) return;
     if (e.key === "Escape") {
       if (this.viewer.measure.active) this.viewer.measure.setActive(false);
       this.setGroupPicking(false);
@@ -1380,11 +1403,12 @@ class PipingWorkbenchApp {
     }
   }
 
-  private bindInspectorResize(): void {
+  private bindInspectorResize() {
     const workspace = byId<HTMLElement>("workspace");
     const inspector = byId<HTMLElement>("inspector");
     const grip = byId<HTMLElement>("inspector-resize");
-    let height = Math.round(Math.max(175, Math.min(265, innerHeight * 0.235)));
+    const defaultHeight = () => Math.round(Math.max(175, Math.min(265, innerHeight * 0.235)));
+    let height = defaultHeight();
     const setHeight = (value: number) => {
       const max = Math.max(DOCK_MIN_HEIGHT, Math.min(DOCK_MAX_HEIGHT, workspace.clientHeight - 300));
       height = Math.round(Math.min(max, Math.max(DOCK_MIN_HEIGHT, value)));
@@ -1432,6 +1456,14 @@ class PipingWorkbenchApp {
       event.preventDefault();
       save();
     });
+    return (value?: number) => {
+      setHeight(value ?? defaultHeight());
+      if (value !== undefined) save();
+      else {
+        workspace.classList.remove("custom-height");
+        try { localStorage.removeItem(DOCK_HEIGHT_KEY); } catch { /* Storage disabled */ }
+      }
+    };
   }
 
   private setLayout(layout: "drawing" | "split" | "table"): void {
@@ -1520,6 +1552,8 @@ class PipingWorkbenchApp {
       this.returnRun = grid === "pumps" && this.dockTab === "results" && this.resultGrid === "stress"
         && this.selection?.kind === "edge" ? this.selection.id : undefined;
     }
+    // Nozzle controls live in the inspector even when this pump is already selected.
+    if (grid === "pumps" && !this.drawingFocus && innerWidth >= 1140) this.setPanel("properties", true);
     this.resultGrid = grid;
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-result-grid]")) {
       const active = button.dataset.resultGrid === grid;
@@ -3378,10 +3412,8 @@ class PipingWorkbenchApp {
     });
     for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
       byId<HTMLInputElement>(id).addEventListener("input", () => {
-        if (this.reference?.source === "loads") {
-          this.reference.layer.place(this.stabileoOptions()?.placement);
-        }
-        this.clearance.clear();
+        if (this.reference?.source === "loads") this.syncStructurePlacement();
+        else this.clearance.clear();
         this.invalidateStabileoExports();
         this.stabileoTimer = window.setTimeout(() => this.refreshStabileoExports(), 250);
       });
@@ -3940,6 +3972,7 @@ class PipingWorkbenchApp {
     this.catalog=data;
     this.clearance.clear();
     this.viewer.setCatalog(data);
+    if (this.mode === "property") this.renderLegend();
     byId("catalog-status").textContent=data ? [data.spec,data.source,data.revision,data.valves.length+" valves",
       data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments","Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
     this.refreshProject();
@@ -4012,16 +4045,34 @@ class PipingWorkbenchApp {
     }
   }
 
+  // Never measure against the previous position or a zero substituted for an empty field.
+  private syncStructurePlacement(): void {
+    if (!this.reference) return;
+    const { layer, name, source } = this.reference;
+    const ids = source === "loads" ? ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot"]
+      : source === "file" ? ["ref-x", "ref-y", "ref-z", "ref-rot"] : [];
+    const fields = ids.map(id => byId<HTMLInputElement>(id).valueAsNumber);
+    const valid = fields.every(Number.isFinite);
+    this.clearance.clear();
+    if (valid && fields.length) {
+      const [x, y, z, rotationZDeg] = fields;
+      layer.place({translationM: [x, y, z], rotationZDeg});
+    }
+    const toggle = byId<HTMLInputElement>("structure-visible");
+    toggle.disabled = !valid;
+    layer.visible = valid && toggle.checked;
+    byId<HTMLButtonElement>("structure-fit").disabled = !layer.visible;
+    const caption = byId("structure-caption");
+    caption.hidden = valid && !layer.visible;
+    caption.textContent = !valid ? "RACK HIDDEN · Complete placement"
+      : source === "demo" ? "DEMO RACK · VISUAL ONLY" : "REFERENCE · " + name;
+    caption.classList.toggle("invalid-placement", !valid);
+  }
+
   private bindStructure(): void {
     const input = byId<HTMLInputElement>("structure-file");
     byId("structure-offsets").oninput = () => {
-      if (this.reference?.source !== "file") return;
-      const fields = ["ref-x", "ref-y", "ref-z", "ref-rot"].map(id => byId<HTMLInputElement>(id).valueAsNumber);
-      if (fields.every(Number.isFinite)) {
-        const [x,y,z,rotationZDeg] = fields;
-        this.clearance.clear();
-        this.reference.layer.place({translationM:[x,y,z], rotationZDeg});
-      }
+      if (this.reference?.source === "file") this.syncStructurePlacement();
     };
     byId("structure-open").onclick = () => input.click();
     input.onchange = async () => {
@@ -4042,14 +4093,7 @@ class PipingWorkbenchApp {
     byId("structure-demo").onclick = () => this.showStructure(EXAMPLE_RACK, "Demo rack", "demo");
     byId("structure-clear").onclick = () => this.clearStructure();
     byId("structure-fit").onclick = () => this.viewer.setViewPreset("fit");
-    byId<HTMLInputElement>("structure-visible").onchange = () => {
-      if (!this.reference) return;
-      this.clearance.clear();
-      const visible = byId<HTMLInputElement>("structure-visible").checked;
-      this.reference.layer.visible = visible;
-      byId("structure-caption").hidden = !visible;
-      byId<HTMLButtonElement>("structure-fit").disabled = !visible;
-    };
+    byId<HTMLInputElement>("structure-visible").onchange = () => this.syncStructurePlacement();
   }
 
   private showStructure(text: string, name: string, source: "demo" | "file" | "loads"): void {
@@ -4057,13 +4101,13 @@ class PipingWorkbenchApp {
       const data = engine.structuralPreview(text);
       if (!data.members.length) throw new Error(`No straight members to display. Skipped ${data.skipped}.`);
       const layer = new StructuralLayer(data);
-      layer.place(source === "loads" ? this.stabileoOptions()?.placement : undefined);
+      layer.place();
       const offsets = byId<HTMLDetailsElement>("structure-offsets");
       offsets.hidden = source !== "file";
       offsets.open = false;
       offsets.querySelectorAll("input").forEach(input => { input.value = "0"; });
       this.referenceRead++;
-      this.reference = {layer, source};
+      this.reference = {layer, source, name};
       this.viewer.setStructure(layer);
       this.clearance.reference(layer);
       byId("project-fit-label").textContent = "Fit pipes";
@@ -4081,9 +4125,7 @@ class PipingWorkbenchApp {
         : "Visual reference only · not saved or used for load export.";
       byId<HTMLInputElement>("structure-visible").checked = true;
       byId<HTMLInputElement>("structure-fade").checked = false;
-      byId<HTMLButtonElement>("structure-fit").disabled = false;
-      byId("structure-caption").textContent = source === "demo" ? "DEMO RACK · VISUAL ONLY" : "REFERENCE · " + name;
-      byId("structure-caption").hidden = false;
+      this.syncStructurePlacement();
     } catch (err) {
       this.toast("warn", "Structural reference", err instanceof Error ? err.message : String(err));
     }
@@ -4259,11 +4301,15 @@ class PipingWorkbenchApp {
     if (this.mode === "property") {
       const select = byId<HTMLSelectElement>("color-property");
       const title = select.options[select.selectedIndex]?.text ?? "Property";
+      const groups = this.viewer.propertyLegend();
       legendEl.innerHTML = `
         <span class="legend-title">${escapeHtml(title)} · input</span>
         <span class="legend-items">
-          ${this.viewer.propertyLegend().map((c) => `<span class="legend-item"><span class="swatch" style="background:${c.color}"></span>${escapeHtml(c.label)}<span class="legend-count">${c.count}</span></span>`).join("")}
+          ${groups.map((c,i) => `<button data-property-group="${i}" title="Isolate ${escapeHtml(c.label)}" class="legend-item"><span class="swatch" style="background:${c.color}"></span>${escapeHtml(c.label)}<span class="legend-count">${c.ids.length}</span></button>`).join("")}
         </span>`;
+      for (const button of legendEl.querySelectorAll<HTMLButtonElement>("[data-property-group]")) {
+        button.onclick = () => this.toggleIsolation(groups[Number(button.dataset.propertyGroup)].ids);
+      }
       return;
     }
     if (this.mode === "stress") {
@@ -5692,8 +5738,11 @@ class PipingWorkbenchApp {
     });
     document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
       const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
-      if (key && key !== "style") input.checked = d[key];
+      if (key && typeof d[key] === "boolean") input.checked = Boolean(d[key]);
     });
+    for (const button of document.querySelectorAll<HTMLButtonElement>("[data-finish]")) {
+      button.setAttribute("aria-pressed", String(button.dataset.finish === d.finish));
+    }
     this.showLabels = d.nodeNumbers;
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-layers]")) {
       const preset = layerPreset(button.dataset.layers!);
@@ -5723,7 +5772,7 @@ class PipingWorkbenchApp {
     this.renderReviewContext();
     // Picking a point while drawing makes it the start of the next leg.
     if (target?.kind === "node") this.setAppendFrom(target.id);
-    if (target && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
+    if (target && !this.keepDrawingWide && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
     if (target?.kind === "edge" && this.rankedRuns.length) {
       const rank = this.rankedRuns.findIndex(([id]) => id === target.id);
       if (rank >= 0) this.reviewIndex = rank;
@@ -5838,9 +5887,9 @@ ${svg.slice(svg.indexOf("<svg"))}
    * Isolates the runs matching the explorer filter, or else the selection with its neighbours
    * (a run with its two ends, a point with the runs that meet there); a second call shows all.
    */
-  private toggleIsolation(): void {
+  private toggleIsolation(group?: number[]): void {
     const button = byId<HTMLButtonElement>("btn-isolate");
-    if (this.viewer.isIsolated) {
+    if (!group && this.viewer.isIsolated) {
       this.viewer.setIsolation(null);
       button.setAttribute("aria-pressed", "false");
       button.classList.remove("active");
@@ -5848,12 +5897,13 @@ ${svg.slice(svg.indexOf("<svg"))}
     }
     const net = this.bundle.network;
     const keys = new Set<string>();
+    const edges = new Map(net.edges.map(e => [e.id, e]));
     const addEdge = (id: number) => {
-      const e = net.edges.find((x) => x.id === id);
+      const e = edges.get(id);
       if (!e) return;
       keys.add(`edge:${e.id}`).add(`node:${e.from}`).add(`node:${e.to}`);
     };
-    const filtered = this.explorer.filteredEdgeIds();
+    const filtered = group ?? this.explorer.filteredEdgeIds();
     const sel = this.selection;
     if (filtered) filtered.forEach(addEdge);
     else if (sel?.kind === "edge") addEdge(sel.id);

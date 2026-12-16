@@ -69,6 +69,19 @@
         </div>
         <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
+          <button type="button" class="title-btn" id="layout-menu-button" popovertarget="workspace-menu" title="Workspace layouts" aria-label="Workspace layouts">
+            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="1"/><path d="M8 4v16m8-16v16M8 15h8"/></svg><span>Layout</span>
+          </button>
+          <div id="workspace-menu" popover aria-label="Workspace layouts">
+            <strong>Workspace layout</strong>
+            <div class="layout-options">
+              <button id="layout-default" title="Reset panels and commands"><i></i>Default</button>
+              <button id="layout-wide" title="Explorer and drawing"><i></i>Drawing</button>
+              <button id="layout-review" title="Drawing, properties and data dock"><i></i>Review</button>
+            </div>
+            <div class="layout-actions"><button id="layout-save">Save layout</button><button id="layout-restore">Restore saved</button></div>
+            <small id="layout-note" role="status"></small>
+          </div>
           <button type="button" class="title-btn" id="toggle-focus" aria-pressed="false" aria-label="Drawing focus" title="Focus drawing (Z)">
             <svg class="ui-icon" aria-hidden="true"><use href="#icon-fit"/></svg><span>Focus</span>
           </button>
@@ -290,6 +303,7 @@
 
       <main class="workspace" id="workspace">
         <aside id="project" class="work-panel" aria-label="Project explorer">
+          <div class="side-grip" id="project-grip" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="project" aria-label="Resize explorer" title="Drag to resize · Double-click to reset"></div>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
           <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
           <div class="line-filter">
@@ -327,6 +341,7 @@
           <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg><span id="project-fit-label">Fit model</span></button><button id="project-catalog" title="Edit visual catalog">Catalog</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
         </aside>
         <aside id="properties" class="work-panel" aria-label="Properties">
+          <div class="side-grip" id="properties-grip" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="properties" aria-label="Resize properties" title="Drag to resize · Double-click to reset"></div>
           <button id="line-summary" type="button" title="Show line data and checks">Line data</button>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
           <div id="inspector-sections" role="group" aria-label="Property sections">
@@ -375,6 +390,8 @@
                 <option value="schedule">Schedule</option>
                 <option value="material">Material</option>
                 <option value="insulation">Insulation</option>
+                <option value="system">System</option>
+                <option value="line">Line</option>
               </select>
             </div>
             <button type="button" id="solve-status" class="solve-status">
@@ -450,8 +467,13 @@
                     <button data-layers="nodes" title="Show node numbers and equipment">Nodes</button>
                     <button data-layers="supports" title="Show support tags and equipment">Supports</button>
                   </div>
-                  <strong>View</strong>
-                  <label><input type="checkbox" data-display="drafting" checked /> CAD background &amp; finishes</label>
+                  <strong>Appearance</strong>
+                  <div class="layer-presets" role="group" aria-label="Appearance">
+                    <button data-finish="studio" title="Satin finish and shaded backdrop">Studio</button>
+                    <button data-finish="cad" title="High-contrast component colors">CAD</button>
+                    <button data-finish="paper" title="White background for print">Paper</button>
+                  </div>
+                  <label><input type="checkbox" data-display="drafting" checked /> Dark background</label>
                   <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>
                   <strong>Labels</strong>
                   <label><input type="checkbox" data-display="equipmentTags" checked /> Equipment names</label>

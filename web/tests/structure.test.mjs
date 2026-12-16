@@ -44,7 +44,11 @@ member 3 frame 1 3 offset={}`),
   await page.locator('#structure-status').filter({ hasText: 'rack.txt' }).waitFor();
   assert.match(await page.innerText('#structure-status'), /1 profile · 1 axis · 1 skipped/);
   await page.click('#structure-offsets summary');
+  await page.fill('#ref-rot', '');
+  assert.ok(await page.isDisabled('#structure-fit'));
+  assert.match(await page.innerText('#structure-caption'), /RACK HIDDEN/);
   await page.fill('#ref-rot', '90');
+  assert.ok(await page.isEnabled('#structure-fit'));
   await page.fill('#ref-x', '200');
   const scale = await page.innerText('#drawing-scale');
   await page.click('#structure-fit');
@@ -75,10 +79,18 @@ test('a new project drops the previous support load destination and placement', 
   });
   await page.waitForSelector('#structure-caption:visible');
   await page.locator('#stabileo-dx').evaluate(input => {
+    input.value = '';
+    input.dispatchEvent(new Event('input'));
+  });
+  assert.ok(await page.isDisabled('#structure-visible'));
+  assert.match(await page.innerText('#structure-caption'), /RACK HIDDEN/);
+  await page.locator('#stabileo-dx').evaluate(input => {
     input.value = '42';
     input.dispatchEvent(new Event('input'));
   });
   await page.click('#structure-panel summary');
+  assert.ok(await page.isEnabled('#structure-visible'));
+  assert.doesNotMatch(await page.innerText('#structure-caption'), /RACK HIDDEN/);
   await page.click('#structure-clear');
   assert.equal(await page.textContent('#stabileo-model-name'), 'old-rack.txt');
   await page.click('#example-summary');
