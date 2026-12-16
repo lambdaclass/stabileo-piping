@@ -160,6 +160,17 @@ export class StructuralLayer extends THREE.Group {
     }
   }
 
+  memberBoxes() {
+    const result=[];
+    for(const [id,{mesh,index}] of this.parts) {
+      const m=new THREE.Matrix4();
+      mesh.getMatrixAt(index,m);
+      if(!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      result.push({id,box:mesh.geometry.boundingBox!.clone().applyMatrix4(m.premultiply(this.matrixWorld))});
+    }
+    return result;
+  }
+
   approach(path:RunPath,id:number): Approach | undefined {
     const part=this.parts.get(id);
     if (!part) return;

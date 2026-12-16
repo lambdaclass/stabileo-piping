@@ -497,3 +497,18 @@
 #load-inspector table {width:100%;font:11px var(--font-mono);border-collapse:collapse;}
 #load-inspector :is(td,th) {padding:4px;text-align:right;border:1px solid #d2dfe6;}
 #load-inspector th {background:#f0f5f7;}
+#rack-review {position:absolute;right:10px;top:48px;width:min(312px,88%);max-height:calc(100% - 112px);overflow:auto;z-index:6;background:#fff;border:var(--rule);border-radius:4px;box-shadow:0 8px 24px #00162244;color:#234053;font:12px var(--font-sans);}
+#rack-review header,#rack-review .scan-controls,#rack-pairs button {display:flex;align-items:center;justify-content:space-between;gap:4px;padding:6px 9px;}
+#rack-review header {background:#deeff1;font-weight:650;color:#075c69;}
+#rack-review button {border:0;cursor:pointer;font:inherit;color:inherit;background:none;}
+#rack-close {font-size:16px!important;}
+#rack-review .scan-controls label {display:flex;align-items:center;gap:3px;}
+#rack-review #rack-run {background:#066a77;color:white;border-radius:3px;padding:5px 9px;}
+#rack-margin {width:55px;border:var(--rule);padding:4px;font:inherit;}
+#rack-count,#rack-review footer {display:block;padding:6px 9px;color:#526b7a;background:#eff4f6;font:11px/1.45 var(--font-sans);}
+#rack-pairs button {width:100%;border-bottom:var(--rule);border-left:3px solid #257d86;}
+#rack-pairs button[data-state=Overlap] {border-left-color:#c6512b;}
+#rack-pairs button[data-state=Contact] {border-left-color:#da9216;}
+#rack-pairs button:is(:hover,[aria-pressed=true]) {background:#e3f2f5;}
+#rack-pairs strong {font:600 11px var(--font-mono);}
+#review-slot #project-overview .finding b {white-space:nowrap;width:51px;}

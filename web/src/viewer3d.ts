@@ -1394,22 +1394,32 @@ export class PipingViewer3D {
     this.framePoints(this.boxCorners(box), view, true);
   }
 
-  private dimension?: THREE.Line<THREE.BufferGeometry,THREE.LineBasicMaterial>;
+  private dimension?: THREE.Group;
 
   public markDistance(hit?:Approach) {
-    this.dimension?.removeFromParent();
-    this.dimension?.geometry.dispose();
-    this.dimension?.material.dispose();
-    this.dimension=undefined;
+    if(this.dimension) {
+      this.dimension.removeFromParent();
+      disposeObjectTree(this.dimension);
+      this.dimension=undefined;
+    }
     if (!hit) return;
-    this.dimension=new THREE.Line(new THREE.BufferGeometry().setFromPoints([hit.a,hit.b]),
-      new THREE.LineBasicMaterial({color:0xffbb31,depthTest:false,transparent:true}));
-    this.dimension.renderOrder=100;
+    const group=this.dimension=new THREE.Group();
+    const line=new THREE.Line(new THREE.BufferGeometry().setFromPoints([hit.a,hit.b]),
+      new THREE.LineBasicMaterial({color:0xffce4d,depthTest:false,transparent:true}));
+    line.renderOrder=100;
+    group.add(line);
+    for(const [i,p] of [hit.a,hit.b].entries()){
+      const marker=new THREE.Mesh(new THREE.SphereGeometry(THREE.MathUtils.clamp(hit.distance*.075,.009,.035),12,8),
+        new THREE.MeshBasicMaterial({color:i===0?0xffc343:0xffffff,depthTest:false,transparent:true}));
+      marker.position.copy(p);
+      marker.renderOrder=101;
+      group.add(marker);
+    }
     this.scene.add(this.dimension);
   }
 
-  public frameMember(points: THREE.Vector3[]) {
-    this.framePoints(this.boxCorners(new THREE.Box3().setFromPoints(points).expandByScalar(0.25)),this.currentViewDirection(),true);
+  public frameMember(points: THREE.Vector3[],margin=.25) {
+    this.framePoints(this.boxCorners(new THREE.Box3().setFromPoints(points).expandByScalar(margin)),this.currentViewDirection(),true);
   }
 
   public runPath(id:number): RunPath | undefined {

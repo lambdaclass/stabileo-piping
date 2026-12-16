@@ -39,3 +39,27 @@ test('adaptive line data and loads inspector preserve selection, model and units
   assert.ok(await p.isHidden('#load-inspector'));
   assert.deepEqual((await save(p)).network,initial.network);
 });
+
+test('clearance scan ranks all pipes, switches insulation and focuses the right pair',async t=>{
+  const p=await open(t),before=await save(p);
+  await p.click('#structure-panel summary');
+  await p.click('#structure-demo');
+  await p.click('#rack-check');
+  await p.waitForSelector('#rack-pairs button');
+  assert.match(await p.innerText('#rack-count'),/14 pipes × 17 profiles/);
+  const button=p.locator('#rack-pairs button').first();
+  assert.equal(await button.getAttribute('data-state'),'Overlap');
+  const [edge,member]=(await button.locator('b').innerText()).split(' / ');
+  await button.click();
+  assert.equal(await p.inputValue('#quick-select'),'edge:'+edge.slice(1));
+  assert.equal(await p.inputValue('#rack-member'),member.slice(1));
+  assert.match(await p.innerText('#path-note'),/35.85 mm · Insulated -14.15 mm/);
+  await p.uncheck('#rack-insulated');
+  assert.equal(await p.locator('#rack-pairs button').count(),0);
+  await p.click('#rack-run');
+  await p.waitForSelector('#rack-pairs [data-state=Clear]');
+  assert.equal(await p.locator('#rack-pairs [data-state=Overlap]').count(),0);
+  await p.click('#structure-clear');
+  assert.ok(await p.isHidden('#rack-review'));
+  assert.deepEqual((await save(p)).network,before.network);
+});

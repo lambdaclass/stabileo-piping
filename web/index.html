@@ -309,6 +309,7 @@
                 <label><input type="checkbox" id="structure-fade" /> Fade</label>
                 <select id="rack-member" aria-label="Inspect structural member"></select>
                 <output id="rack-detail"></output><button id="rack-focus">Fit member</button>
+                <button id="rack-check">Check clearances…</button>
                 <button id="structure-fit">Fit all</button><button id="structure-clear">Clear</button>
               </div>
               <details id="structure-offsets" hidden>
@@ -517,6 +518,17 @@
               </div>
             </details>
             <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+            <section id="rack-review" aria-label="Rack clearance review" hidden>
+              <header>Pipe to rack <button id="rack-close" aria-label="Close clearance review">×</button></header>
+              <div class="scan-controls">
+                <label>Within <input id="rack-margin" type="number" min="0" step="any" value="50"> <span id="rack-unit">mm</span></label>
+                <label><input id="rack-insulated" type="checkbox" checked> Insulation</label>
+                <button id="rack-run">Scan</button>
+              </div>
+              <output id="rack-count" role="status"></output>
+              <div id="rack-pairs"></div>
+              <footer>Original paths · all runs, including hidden · estimated swept OD. Fittings and equipment excluded.</footer>
+            </section>
             <output id="path-note" hidden></output>
             <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span><span id="structure-caption" hidden></span></div>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>

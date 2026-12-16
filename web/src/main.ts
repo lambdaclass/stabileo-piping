@@ -524,7 +524,7 @@ class PipingWorkbenchApp {
 
     this.bindEvents();
     byId("line-summary").onclick=()=>{ this.pinOverview=true; this.syncOverview(); };
-    this.clearance=new ClearanceReview(this.viewer,this.units);
+    this.clearance=new ClearanceReview(this.viewer,this.units,id=>this.handleSelect({kind:"edge",id},true));
     this.bindStructure();
     this.bindCatalog();
     this.setLayout("drawing");

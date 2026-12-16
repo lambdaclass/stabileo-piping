@@ -18,6 +18,11 @@ test('drawing and equipment at notebook size',async t=>{
   await p.click('#structure-panel summary');
   await p.click('#structure-demo');
   await p.click('#structure-fit');
+  await p.click('#rack-check');
+  await p.locator('#rack-pairs button').first().click();
+  await shot('clearances');
+  await p.click('#rack-close');
+  await p.click('#structure-fit');
   await p.click('#toggle-focus');
   await shot('rack');
   await p.click('#toggle-focus');
