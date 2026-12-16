@@ -11,6 +11,19 @@ Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://
 - [PR 65](https://github.com/lambdaclass/stabileo-piping/pull/65) · En revisión. Incluye las seis entregas de Viewer 6.0, WB4-10 y dos ensayos de IV4-08.
 - IV4-07 tiene dos etapas posteriores al PR 65. Viewer 7.0 compara componentes de piping entre sí. Para Viewer 8.0 queda el contraste con geometría de fabricante. IV4-08 y STR-05 comparten un objetivo independiente, validar la interacción con un rack de varios apoyos.
 
+## Industrial Viewer 7.0
+
+Rama local `feat/industrial-viewer-7-piping-clearances` sobre `608508d` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
+
+| ID | Estado | Entrega | Verificación |
+|---|---|---|---|
+| IV7-01 | En rama · `ac8b5f7` | Barrido entre caños y aros, con aislamiento opcional y sin requerir un rack | Índice espacial con 40 piezas y 39 vecinos únicos, distancias con y sin aislamiento y tangencia de un aro. |
+| IV7-02 | En rama · `ac8b5f7` | Recorrido frente a volumen y pares de envolventes | Tapas planas, caras giradas, contención, contacto y cruces. Coincidencia en 1.000 pares de cajas rotadas con el ensayo de ejes separadores de Three.js, incluidos 307 solapes. |
+| IV7-03 | En rama · `ac8b5f7` | Lista y revisión compacta con dos piezas identificadas y edición por lado | Chromium a 1356 × 691. Selección de la segunda envolvente, recuperación de la lista y cambio a revisión de rack. |
+| IV7-04 | En rama · `ac8b5f7` | Exclusiones reversibles e informe JSON | Comprobación de uniones, elementos omitidos, filtros, posiciones y descarga invalidada por cambios de parámetros. |
+
+El ejemplo sintético muestra un solape entre el actuador de E11 y el instrumento de N11. El soporte de N11 queda a 75,85 mm del acero de E12 y a 25,85 mm del aislamiento. Las comprobaciones usan la posición original y solo los elementos con geometría de revisión. Una separación positiva no acredita el cumplimiento de las distancias de proyecto.
+
 ## Industrial Viewer 6.0
 
 Rama `feat/industrial-viewer-6-clearances` sobre `dbe76af`. [Guía y ejemplo reproducible](INDUSTRIAL_VIEWER_6.md) · [Pruebas de aros](../web/tests/handwheel.test.mjs) · [Recorrido visual](../web/tests/viewer6-screens.mjs)
@@ -25,7 +38,7 @@ Rama `feat/industrial-viewer-6-clearances` sobre `dbe76af`. [Guía y ejemplo rep
 | IV6-06 | En rama · `e502659` | Informe JSON con geometría, unidades, ubicación, exclusiones y resultados | Conserva los pares filtrados e invalida el informe al editar los datos. Los solapes de envolventes se exportan sin profundidad. |
 | WB4-10 | En rama · `87b71c8` | Contraste del grupo y de la lista de separaciones en tema oscuro | Capturas a 1356 × 691 y reapertura del informe antes de cada PDF en la prueba de impresión. |
 
-Verificación local de IV6 en `e502659`. Compilaron TypeScript y Vite, con un aviso de paquete superior a 500 kB. Pasaron las 87 pruebas web y tres recorridos adicionales en Chromium. Los [casos geométricos](../web/tests/envelopes.test.mjs) y las [capturas de componentes](../web/tests/component-screens.mjs) usan ejemplos ficticios. IV4-07 cubre los volúmenes declarados contra el rack. Falta contrastarlos con sólidos de fabricante y revisar interferencias entre componentes.
+Verificación local de IV6 en `e502659`. Compilaron TypeScript y Vite, con un aviso de paquete superior a 500 kB. Pasaron las 87 pruebas web y tres recorridos adicionales en Chromium. Los [casos geométricos](../web/tests/envelopes.test.mjs) y las [capturas de componentes](../web/tests/component-screens.mjs) usan ejemplos ficticios. IV4-07 cubre los volúmenes declarados contra el rack. Las comparaciones entre componentes se incorporan en IV7. Falta contrastar las envolventes con sólidos de fabricante.
 
 Para IV4-08 se agregaron dos referencias analíticas en Rust, sin cambios en el motor. La suite de todo el workspace en release pasó 625 pruebas con 7 omitidas tras `b104fa1`. Tras agregar la unión de dos barras en `b00c524`, pasaron los tres casos dirigidos de rack y Clippy de `piping-stress` con pruebas y advertencias como errores. Queda contrastar un rack de varios apoyos con un modelo estructural externo.
 
@@ -90,7 +103,7 @@ Cada fila representa una entrega comprobable. Conservar su ID en los commits y a
 | IV4-04 | Integrado · `40209fd` | Cotas locales recuperables | Recarga, recálculo, borrado y rechazo sin la referencia estructural correspondiente. |
 | IV4-05 | Integrado · `e9ed6a4` | Editor de catálogo y árbol de sistemas | Edición de válvula, instrumento y línea, rechazo de una longitud excesiva, exportación de consulta nativa y conservación de la red. |
 | IV4-06 | Integrado · `8694e9f` | Desplazamientos nodales de rack por caso | Comparación con ingreso manual y rechazo de filas repetidas o archivos de otra revisión, condición, unidad o ubicación. |
-| IV4-07 | Parcial · IV6-01 a IV6-06 | Interferencias con componentes completos | Las envolventes se comprueban contra el rack. Falta validar sólidos de fabricante y comparar componentes entre sí. |
+| IV4-07 | Parcial · IV6 e IV7 | Interferencias con componentes completos | IV6 compara las envolventes con el rack e IV7 las compara entre sí. Falta validar sólidos de fabricante. |
 | IV4-08 | En curso · `b104fa1`, `b00c524` | Interacción estructural multiaxial | Voladizo con seis resortes y unión con barra inclinada verificados. Falta la comparación externa de varios apoyos. |
 
 ## Entregas de Workbench 3.0
