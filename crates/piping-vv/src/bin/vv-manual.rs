@@ -49,7 +49,7 @@ impl Class {
             }
             Class::PublishedExample => "Code verification: published worked examples",
             Class::CodeToCode => {
-                "Code-to-code comparison: published results of other programs (V&V 10 §4.1.1.3)"
+                "Code-to-code comparison: results of other programs (V&V 10 §4.1.1.3)"
             }
             Class::Consistency => "Code verification: consistency tests (V&V 10 §4.1.1.4)",
         }
@@ -217,6 +217,13 @@ const SUITES: &[Suite] = &[
         class: Class::CodeToCode,
         title: "US NRC piping benchmark problems (BNL-NUREG-21241-R2)",
         referent: "Brookhaven National Laboratory, BNL-NUREG-21241-R2 (1977, public domain): published results of EPIPE / SPANDLE / PIPDYN and analytical solutions for Problem 1 (Hovgaard bend, NRG1), Problem 4 (Spence's pipe work, NRG4) and Problem 2 (natural frequencies, NRG2); CAESAR II V&V manual values quoted as comparison only.",
+    },
+    Suite {
+        id: "calculix_references",
+        package: "piping-stress",
+        class: Class::CodeToCode,
+        title: "Own models solved with CalculiX 2.24",
+        referent: "CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both.",
     },
     Suite {
         id: "epanet_reference",
@@ -629,7 +636,7 @@ fn render(
             Class::Analytical => "closed-form solutions of the same mathematical model (beam theory, restrained thermal expansion); the highest-confidence referent of V&V 10 §4.1.1.",
             Class::CodeFormula => "the equations and requirements of the design codes (ASME B31.3, B31J, CIRSOC) evaluated independently inside the test and compared with what the engine reports.",
             Class::PublishedExample => "worked examples published with the standard (ASME B31.3 Appendix S) or in a reference textbook. They are solutions of the same model, but published with limited printed precision and their own modelling simplifications.",
-            Class::CodeToCode => "published results of other programs (CAESAR II, EPIPE/SPANDLE/PIPDYN, EPANET). V&V 10 §4.1.1.3 cautions that no published numerical solution can be considered a benchmark until the code that produced it has been thoroughly verified and documented, and that credibility grows when independent programs agree. These comparisons are therefore evidence of agreement with industry practice, not proof of correctness of either program.",
+            Class::CodeToCode => "published results of other programs (CAESAR II, EPIPE/SPANDLE/PIPDYN) and our own models solved with another program (EPANET, CalculiX). V&V 10 §4.1.1.3 cautions that no published numerical solution can be considered a benchmark until the code that produced it has been thoroughly verified and documented, and that credibility grows when independent programs agree. These comparisons are therefore evidence of agreement with industry practice, not proof of correctness of either program.",
             Class::Consistency => "conservation of mass and energy, equilibrium and symmetry (V&V 10 §4.1.1.4): their failure would reveal an error, their success is necessary but not sufficient.",
         };
         let _ = writeln!(w, "- **{}** — {detail}", class.title());

@@ -13,7 +13,7 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `874eac379780cb1305c0bac079508690f848f8a8` |
+| Source revision | `a1c3579a1ee84f75a700e33053679cd4e86f5e69` with uncommitted changes |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
@@ -38,7 +38,7 @@ V&V 10 §4.1.1 ranks the referents for code verification from the highest confid
 - **Code verification: exact analytical solutions (V&V 10 §4.1.1.1)** — closed-form solutions of the same mathematical model (beam theory, restrained thermal expansion); the highest-confidence referent of V&V 10 §4.1.1.
 - **Code verification: formulas and requirements of the design codes** — the equations and requirements of the design codes (ASME B31.3, B31J, CIRSOC) evaluated independently inside the test and compared with what the engine reports.
 - **Code verification: published worked examples** — worked examples published with the standard (ASME B31.3 Appendix S) or in a reference textbook. They are solutions of the same model, but published with limited printed precision and their own modelling simplifications.
-- **Code-to-code comparison: published results of other programs (V&V 10 §4.1.1.3)** — published results of other programs (CAESAR II, EPIPE/SPANDLE/PIPDYN, EPANET). V&V 10 §4.1.1.3 cautions that no published numerical solution can be considered a benchmark until the code that produced it has been thoroughly verified and documented, and that credibility grows when independent programs agree. These comparisons are therefore evidence of agreement with industry practice, not proof of correctness of either program.
+- **Code-to-code comparison: results of other programs (V&V 10 §4.1.1.3)** — published results of other programs (CAESAR II, EPIPE/SPANDLE/PIPDYN) and our own models solved with another program (EPANET, CalculiX). V&V 10 §4.1.1.3 cautions that no published numerical solution can be considered a benchmark until the code that produced it has been thoroughly verified and documented, and that credibility grows when independent programs agree. These comparisons are therefore evidence of agreement with industry practice, not proof of correctness of either program.
 - **Code verification: consistency tests (V&V 10 §4.1.1.4)** — conservation of mass and energy, equilibrium and symmetry (V&V 10 §4.1.1.4): their failure would reveal an error, their success is necessary but not sufficient.
 
 ### 3.2 What this manual does not contain
@@ -78,12 +78,13 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [flange_design](#flange-design) | published example | 4 / 4 | 0 | 42 | 42 |
 | [caesar_tutorial_a](#caesar-tutorial-a) | code-to-code | 11 / 11 | 2 | 207 | 196 |
 | [nrc_benchmarks](#nrc-benchmarks) | code-to-code | 6 / 6 | 1 | 136 | 135 |
+| [calculix_references](#calculix-references) | code-to-code | 4 / 4 | 0 | 188 | 188 |
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **171 / 171** | **3** | **1247** | **1235** |
+| **Total** | | **175 / 175** | **3** | **1435** | **1423** |
 
-All 171 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 175 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -1717,7 +1718,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
-### Code-to-code comparison: published results of other programs (V&V 10 §4.1.1.3)
+### Code-to-code comparison: results of other programs (V&V 10 §4.1.1.3)
 
 <a id="caesar-tutorial-a"></a>
 
@@ -2244,9 +2245,240 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
+<a id="calculix-references"></a>
+
+#### 5.20 Own models solved with CalculiX 2.24 (`calculix_references`)
+
+- **Source:** `crates/piping-stress/tests/calculix_references.rs`
+- **Referent:** CalculiX CrunchiX 2.24 with 3D solid elements, run by `tests/data/calculix/generate.py` on two mesh densities. A four-leg DN 100 line in space on spring hangers and on one-way rests (weight, uniform heating, anchor movement, lift-off) and its natural frequencies. 90° elbows with tangents, whose flexibility factor is compared with the two ASME B31J-2017 gives for them (1.65/h and Note (3) 1.3/h), also under pressure (Note (4)): the solid model lies between both.
+- **Reproduce:** `cargo test --release -p piping-stress --test calculix_references -- --nocapture`
+
+| Test | What it checks | Result |
+|---|---|---|
+| `line_on_spring_hangers` | — | pass |
+| `line_on_one_way_rests` | The hot anchor lifts the line off its last rest. | pass |
+| `natural_frequencies` | The modal analysis takes the spans as drawn, so the line is given a node every metre. | pass |
+| `elbow_flexibility_lies_between_the_two_b31j_factors` | B31J gives two flexibility factors for a 90° elbow: 1.65/h (Table 1-1, the default) and 1.3/h (Note (3)). Both are fits, so the solid model is not expected to match either: the check is that it lies between them, which makes the default the more flexible bend and Note (3) the stiffer one. The same holds with the pressure correction of Note (4). | pass |
+
+<details><summary><code>line_on_spring_hangers</code>: 78 quantities, 78 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| springs, sustained, node 1 dx [mm] | 0 | 0 | 0 | — | abs 0.2353 | yes |
+| springs, sustained, node 1 dy [mm] | 0 | 0 | 0 | — | abs 0.2353 | yes |
+| springs, sustained, node 1 dz [mm] | 0 | 0 | 0 | — | abs 0.2353 | yes |
+| springs, sustained, node 1 Fx [kN] | -0.0916200 | -0.0914254 | 1.94566e-4 | 0.212% | abs 0.011 | yes |
+| springs, sustained, node 1 Fy [kN] | 0.0387400 | 0.0387002 | -3.97558e-5 | 0.103% | abs 0.011 | yes |
+| springs, sustained, node 1 Fz [kN] | 0.292260 | 0.292210 | -4.99201e-5 | 0.017% | abs 0.011 | yes |
+| springs, sustained, node 2 dx [mm] | 8.90000e-4 | 8.92899e-4 | 2.89916e-6 | 0.326% | abs 0.2353 | yes |
+| springs, sustained, node 2 dy [mm] | -7.65411 | -7.66085 | -0.00674162 | 0.088% | abs 0.2353 | yes |
+| springs, sustained, node 2 dz [mm] | 2.28911 | 2.29282 | 0.00370677 | 0.162% | abs 0.2353 | yes |
+| springs, sustained, node 2 Fx [kN] | 0 | 0 | 0 | — | abs 0.011 | yes |
+| springs, sustained, node 2 Fy [kN] | 0 | 0 | 0 | — | abs 0.011 | yes |
+| springs, sustained, node 2 Fz [kN] | 1.38554 | 1.38536 | -1.80838e-4 | 0.013% | abs 0.011 | yes |
+| springs, sustained, node 3 dx [mm] | 0.00179000 | 0.00178580 | -4.20167e-6 | 0.235% | abs 0.2353 | yes |
+| springs, sustained, node 3 dy [mm] | -27.9120 | -27.9010 | 0.0109747 | 0.039% | abs 0.2353 | yes |
+| springs, sustained, node 3 dz [mm] | 3.79238 | 3.81538 | 0.0230034 | 0.607% | abs 0.2353 | yes |
+| springs, sustained, node 4 dx [mm] | 20.5734 | 20.5684 | -0.00494760 | 0.024% | abs 0.2353 | yes |
+| springs, sustained, node 4 dy [mm] | -27.9123 | -27.9013 | 0.0109712 | 0.039% | abs 0.2353 | yes |
+| springs, sustained, node 4 dz [mm] | -13.5239 | -13.5308 | -0.00683926 | 0.051% | abs 0.2353 | yes |
+| springs, sustained, node 4 Fx [kN] | 0 | 0 | 0 | — | abs 0.011 | yes |
+| springs, sustained, node 4 Fy [kN] | 0 | 0 | 0 | — | abs 0.011 | yes |
+| springs, sustained, node 4 Fz [kN] | 2.17620 | 2.17654 | 3.38463e-4 | 0.016% | abs 0.011 | yes |
+| springs, sustained, node 5 dx [mm] | 41.8097 | 41.7972 | -0.0124932 | 0.030% | abs 0.2353 | yes |
+| springs, sustained, node 5 dy [mm] | -27.9125 | -27.9016 | 0.0109777 | 0.039% | abs 0.2353 | yes |
+| springs, sustained, node 5 dz [mm] | -47.0523 | -47.0691 | -0.0168559 | 0.036% | abs 0.2353 | yes |
+| springs, sustained, node 6 dx [mm] | -0.00157000 | -0.00156257 | 7.42646e-6 | 0.473% | abs 0.2353 | yes |
+| springs, sustained, node 6 dy [mm] | 16.7029 | 16.7066 | 0.00374727 | 0.022% | abs 0.2353 | yes |
+| springs, sustained, node 6 dz [mm] | -47.0514 | -47.0682 | -0.0168572 | 0.036% | abs 0.2353 | yes |
+| springs, sustained, node 7 dx [mm] | -8.90000e-4 | -8.92899e-4 | -2.89916e-6 | 0.326% | abs 0.2353 | yes |
+| springs, sustained, node 7 dy [mm] | 5.96186 | 5.96943 | 0.00756871 | 0.127% | abs 0.2353 | yes |
+| springs, sustained, node 7 dz [mm] | -13.8728 | -13.8927 | -0.0198399 | 0.143% | abs 0.2353 | yes |
+| springs, sustained, node 7 Fx [kN] | 0 | 0 | 0 | — | abs 0.011 | yes |
+| springs, sustained, node 7 Fy [kN] | 0 | 0 | 0 | — | abs 0.011 | yes |
+| springs, sustained, node 7 Fz [kN] | 2.19364 | 2.19463 | 9.93496e-4 | 0.045% | abs 0.011 | yes |
+| springs, sustained, node 8 dx [mm] | 0 | 0 | 0 | — | abs 0.2353 | yes |
+| springs, sustained, node 8 dy [mm] | 0 | 0 | 0 | — | abs 0.2353 | yes |
+| springs, sustained, node 8 dz [mm] | 0 | 0 | 0 | — | abs 0.2353 | yes |
+| springs, sustained, node 8 Fx [kN] | 0.0916200 | 0.0914254 | -1.94566e-4 | 0.212% | abs 0.011 | yes |
+| springs, sustained, node 8 Fy [kN] | -0.0387400 | -0.0387002 | 3.97558e-5 | 0.103% | abs 0.011 | yes |
+| springs, sustained, node 8 Fz [kN] | 0.141490 | 0.140395 | -0.00109514 | 0.774% | abs 0.011 | yes |
+| springs, operating, node 1 dx [mm] | 0 | 0 | 0 | — | abs 0.3501 | yes |
+| springs, operating, node 1 dy [mm] | 0 | 0 | 0 | — | abs 0.3501 | yes |
+| springs, operating, node 1 dz [mm] | 0 | 0 | 0 | — | abs 0.3501 | yes |
+| springs, operating, node 1 Fx [kN] | -0.108410 | -0.108142 | 2.68435e-4 | 0.248% | abs 0.0113 | yes |
+| springs, operating, node 1 Fy [kN] | 0.0741200 | 0.0740997 | -2.03155e-5 | 0.027% | abs 0.0113 | yes |
+| springs, operating, node 1 Fz [kN] | 0.337950 | 0.337932 | -1.80859e-5 | 5.4e-5 | abs 0.0113 | yes |
+| springs, operating, node 2 dx [mm] | 6.19306 | 6.19306 | -3.84409e-6 | 6.2e-7 | abs 0.3501 | yes |
+| springs, operating, node 2 dy [mm] | -11.4527 | -11.4678 | -0.0150986 | 0.132% | abs 0.3501 | yes |
+| springs, operating, node 2 dz [mm] | 2.91920 | 2.92706 | 0.00785738 | 0.269% | abs 0.3501 | yes |
+| springs, operating, node 2 Fx [kN] | 0 | 0 | 0 | — | abs 0.0113 | yes |
+| springs, operating, node 2 Fy [kN] | 0 | 0 | 0 | — | abs 0.0113 | yes |
+| springs, operating, node 2 Fz [kN] | 1.35404 | 1.35365 | -3.92869e-4 | 0.029% | abs 0.0113 | yes |
+| springs, operating, node 3 dx [mm] | 12.3861 | 12.3861 | -7.68817e-6 | 6.2e-7 | abs 0.3501 | yes |
+| springs, operating, node 3 dy [mm] | -40.6198 | -40.6202 | -4.25845e-4 | 1.0e-5 | abs 0.3501 | yes |
+| springs, operating, node 3 dz [mm] | 8.99449 | 9.03052 | 0.0360258 | 0.401% | abs 0.3501 | yes |
+| springs, operating, node 4 dx [mm] | 40.8661 | 40.8634 | -0.00272571 | 6.7e-5 | abs 0.3501 | yes |
+| springs, operating, node 4 dy [mm] | -35.9763 | -35.9767 | -4.18612e-4 | 1.2e-5 | abs 0.3501 | yes |
+| springs, operating, node 4 dz [mm] | -15.3494 | -15.3670 | -0.0176848 | 0.115% | abs 0.3501 | yes |
+| springs, operating, node 4 Fx [kN] | 0 | 0 | 0 | — | abs 0.0113 | yes |
+| springs, operating, node 4 Fy [kN] | 0 | 0 | 0 | — | abs 0.0113 | yes |
+| springs, operating, node 4 Fz [kN] | 2.26747 | 2.26835 | 8.82240e-4 | 0.039% | abs 0.0113 | yes |
+| springs, operating, node 5 dx [mm] | 70.0174 | 70.0085 | -0.00886634 | 0.013% | abs 0.3501 | yes |
+| springs, operating, node 5 dy [mm] | -31.3328 | -31.3333 | -4.21378e-4 | 1.3e-5 | abs 0.3501 | yes |
+| springs, operating, node 5 dz [mm] | -56.3884 | -56.4464 | -0.0580565 | 0.103% | abs 0.3501 | yes |
+| springs, operating, node 6 dx [mm] | -0.837860 | -0.837848 | 1.17272e-5 | 1.4e-5 | abs 0.3501 | yes |
+| springs, operating, node 6 dy [mm] | 20.4374 | 20.4539 | 0.0165568 | 0.081% | abs 0.3501 | yes |
+| springs, operating, node 6 dz [mm] | -48.6488 | -48.7068 | -0.0580697 | 0.119% | abs 0.3501 | yes |
+| springs, operating, node 7 dx [mm] | 3.80694 | 3.80694 | 3.84409e-6 | 1.0e-6 | abs 0.3501 | yes |
+| springs, operating, node 7 dy [mm] | 4.28013 | 4.29603 | 0.0158998 | 0.371% | abs 0.3501 | yes |
+| springs, operating, node 7 dz [mm] | 8.55053 | 8.50512 | -0.0454131 | 0.531% | abs 0.3501 | yes |
+| springs, operating, node 7 Fx [kN] | 0 | 0 | 0 | — | abs 0.0113 | yes |
+| springs, operating, node 7 Fy [kN] | 0 | 0 | 0 | — | abs 0.0113 | yes |
+| springs, operating, node 7 Fz [kN] | 1.07247 | 1.07474 | 0.00227415 | 0.212% | abs 0.0113 | yes |
+| springs, operating, node 8 dx [mm] | 10.0000 | 10.0000 | 0 | 0 | abs 0.3501 | yes |
+| springs, operating, node 8 dy [mm] | -5.00000 | -5.00000 | 0 | 0 | abs 0.3501 | yes |
+| springs, operating, node 8 dz [mm] | 50.0000 | 50.0000 | 0 | 0 | abs 0.3501 | yes |
+| springs, operating, node 8 Fx [kN] | 0.108410 | 0.108142 | -2.68435e-4 | 0.248% | abs 0.0113 | yes |
+| springs, operating, node 8 Fy [kN] | -0.0741200 | -0.0740997 | 2.03155e-5 | 0.027% | abs 0.0113 | yes |
+| springs, operating, node 8 Fz [kN] | 1.15721 | 1.15446 | -0.00274937 | 0.238% | abs 0.0113 | yes |
+
+</details>
+
+<details><summary><code>line_on_one_way_rests</code>: 78 quantities, 78 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| rests, sustained, node 1 dx [mm] | 0 | 0 | 0 | — | abs 0.1512 | yes |
+| rests, sustained, node 1 dy [mm] | 0 | 0 | 0 | — | abs 0.1512 | yes |
+| rests, sustained, node 1 dz [mm] | 0 | 0 | 0 | — | abs 0.1512 | yes |
+| rests, sustained, node 1 Fx [kN] | -0.0718500 | -0.0718216 | 2.84233e-5 | 0.040% | abs 0.0136 | yes |
+| rests, sustained, node 1 Fy [kN] | 0.0215900 | 0.0214162 | -1.73823e-4 | 0.805% | abs 0.0136 | yes |
+| rests, sustained, node 1 Fz [kN] | 0.506170 | 0.505218 | -9.51559e-4 | 0.188% | abs 0.0136 | yes |
+| rests, sustained, node 2 dx [mm] | 7.00000e-4 | 7.01440e-4 | 1.43966e-6 | 0.206% | abs 0.1512 | yes |
+| rests, sustained, node 2 dy [mm] | -5.25717 | -5.25479 | 0.00237704 | 0.045% | abs 0.1512 | yes |
+| rests, sustained, node 2 dz [mm] | 0 | -0.00366135 | -0.00366135 | — | abs 0.1512 | yes |
+| rests, sustained, node 2 Fx [kN] | 0 | 0 | 0 | — | abs 0.0136 | yes |
+| rests, sustained, node 2 Fy [kN] | 0 | 0 | 0 | — | abs 0.0136 | yes |
+| rests, sustained, node 2 Fz [kN] | 1.03189 | 1.03337 | 0.00147524 | 0.143% | abs 0.0136 | yes |
+| rests, sustained, node 3 dx [mm] | 0.00140000 | 0.00140288 | 2.87933e-6 | 0.206% | abs 0.1512 | yes |
+| rests, sustained, node 3 dy [mm] | -19.5269 | -19.5016 | 0.0253348 | 0.130% | abs 0.1512 | yes |
+| rests, sustained, node 3 dz [mm] | 3.51862 | 3.48800 | -0.0306200 | 0.870% | abs 0.1512 | yes |
+| rests, sustained, node 4 dx [mm] | 14.8461 | 14.8413 | -0.00479404 | 0.032% | abs 0.1512 | yes |
+| rests, sustained, node 4 dy [mm] | -19.5271 | -19.5017 | 0.0253380 | 0.130% | abs 0.1512 | yes |
+| rests, sustained, node 4 dz [mm] | 0 | -0.0436093 | -0.0436093 | — | abs 0.1512 | yes |
+| rests, sustained, node 4 Fx [kN] | 0 | 0 | 0 | — | abs 0.0136 | yes |
+| rests, sustained, node 4 Fy [kN] | 0 | 0 | 0 | — | abs 0.0136 | yes |
+| rests, sustained, node 4 Fz [kN] | 2.29805 | 2.29656 | -0.00149291 | 0.065% | abs 0.0136 | yes |
+| rests, sustained, node 5 dx [mm] | 30.2481 | 30.2381 | -0.00995092 | 0.033% | abs 0.1512 | yes |
+| rests, sustained, node 5 dy [mm] | -19.5272 | -19.5019 | 0.0253411 | 0.130% | abs 0.1512 | yes |
+| rests, sustained, node 5 dz [mm] | -21.3459 | -21.3584 | -0.0125265 | 0.059% | abs 0.1512 | yes |
+| rests, sustained, node 6 dx [mm] | -0.00123000 | -0.00122752 | 2.48059e-6 | 0.202% | abs 0.1512 | yes |
+| rests, sustained, node 6 dy [mm] | 11.3338 | 11.3183 | -0.0155432 | 0.137% | abs 0.1512 | yes |
+| rests, sustained, node 6 dz [mm] | -21.3448 | -21.3573 | -0.0125063 | 0.059% | abs 0.1512 | yes |
+| rests, sustained, node 7 dx [mm] | -7.00000e-4 | -7.01440e-4 | -1.43966e-6 | 0.206% | abs 0.1512 | yes |
+| rests, sustained, node 7 dy [mm] | 3.98309 | 3.98032 | -0.00276835 | 0.070% | abs 0.1512 | yes |
+| rests, sustained, node 7 dz [mm] | 0 | -0.00965082 | -0.00965082 | — | abs 0.1512 | yes |
+| rests, sustained, node 7 Fx [kN] | 0 | 0 | 0 | — | abs 0.0136 | yes |
+| rests, sustained, node 7 Fy [kN] | 0 | 0 | 0 | — | abs 0.0136 | yes |
+| rests, sustained, node 7 Fz [kN] | 2.72214 | 2.72381 | 0.00166942 | 0.061% | abs 0.0136 | yes |
+| rests, sustained, node 8 dx [mm] | 0 | 0 | 0 | — | abs 0.1512 | yes |
+| rests, sustained, node 8 dy [mm] | 0 | 0 | 0 | — | abs 0.1512 | yes |
+| rests, sustained, node 8 dz [mm] | 0 | 0 | 0 | — | abs 0.1512 | yes |
+| rests, sustained, node 8 Fx [kN] | 0.0718500 | 0.0718216 | -2.84233e-5 | 0.040% | abs 0.0136 | yes |
+| rests, sustained, node 8 Fy [kN] | -0.0215900 | -0.0214162 | 1.73823e-4 | 0.805% | abs 0.0136 | yes |
+| rests, sustained, node 8 Fz [kN] | -0.369120 | -0.369814 | -6.94131e-4 | 0.188% | abs 0.0136 | yes |
+| rests, operating, node 1 dx [mm] | 0 | 0 | 0 | — | abs 0.3453 | yes |
+| rests, operating, node 1 dy [mm] | 0 | 0 | 0 | — | abs 0.3453 | yes |
+| rests, operating, node 1 dz [mm] | 0 | 0 | 0 | — | abs 0.3453 | yes |
+| rests, operating, node 1 Fx [kN] | -0.0501200 | -0.0501429 | -2.28883e-5 | 0.046% | abs 0.0165 | yes |
+| rests, operating, node 1 Fy [kN] | 0.138300 | 0.138108 | -1.92068e-4 | 0.139% | abs 0.0165 | yes |
+| rests, operating, node 1 Fz [kN] | 0.985810 | 0.986218 | 4.08426e-4 | 0.041% | abs 0.0165 | yes |
+| rests, operating, node 2 dx [mm] | 6.19249 | 6.19249 | -2.83507e-7 | 4.6e-8 | abs 0.3453 | yes |
+| rests, operating, node 2 dy [mm] | -14.1078 | -14.1314 | -0.0235570 | 0.167% | abs 0.3453 | yes |
+| rests, operating, node 2 dz [mm] | 0 | -8.94190e-4 | -8.94190e-4 | — | abs 0.3453 | yes |
+| rests, operating, node 2 Fx [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 2 Fy [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 2 Fz [kN] | 0.253560 | 0.252373 | -0.00118717 | 0.468% | abs 0.0165 | yes |
+| rests, operating, node 3 dx [mm] | 12.3850 | 12.3850 | -5.67014e-7 | 4.6e-8 | abs 0.3453 | yes |
+| rests, operating, node 3 dy [mm] | -46.7086 | -46.7387 | -0.0301065 | 0.064% | abs 0.3453 | yes |
+| rests, operating, node 3 dz [mm] | 23.7224 | 23.7482 | 0.0257689 | 0.109% | abs 0.3453 | yes |
+| rests, operating, node 4 dx [mm] | 40.7760 | 40.7919 | 0.0158365 | 0.039% | abs 0.3453 | yes |
+| rests, operating, node 4 dy [mm] | -42.0657 | -42.0957 | -0.0300981 | 0.072% | abs 0.3453 | yes |
+| rests, operating, node 4 dz [mm] | 0 | -0.0626086 | -0.0626086 | — | abs 0.3453 | yes |
+| rests, operating, node 4 Fx [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 4 Fy [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 4 Fz [kN] | 3.29550 | 3.29711 | 0.00160586 | 0.049% | abs 0.0165 | yes |
+| rests, operating, node 5 dx [mm] | 69.0530 | 69.0855 | 0.0324299 | 0.047% | abs 0.3453 | yes |
+| rests, operating, node 5 dy [mm] | -37.4227 | -37.4528 | -0.0300997 | 0.080% | abs 0.3453 | yes |
+| rests, operating, node 5 dz [mm] | -52.0443 | -52.1784 | -0.134080 | 0.258% | abs 0.3453 | yes |
+| rests, operating, node 6 dx [mm] | -0.836860 | -0.836857 | 2.99614e-6 | 3.6e-6 | abs 0.3453 | yes |
+| rests, operating, node 6 dy [mm] | 27.6295 | 27.6548 | 0.0252630 | 0.091% | abs 0.3453 | yes |
+| rests, operating, node 6 dz [mm] | -44.3117 | -44.4458 | -0.134092 | 0.303% | abs 0.3453 | yes |
+| rests, operating, node 7 dx [mm] | 3.80751 | 3.80751 | 2.83507e-7 | 7.4e-8 | abs 0.3453 | yes |
+| rests, operating, node 7 dy [mm] | 7.47723 | 7.49778 | 0.0205511 | 0.275% | abs 0.3453 | yes |
+| rests, operating, node 7 dz [mm] | 5.97926 | 5.88951 | -0.0897480 | 1.501% | abs 0.3453 | yes |
+| rests, operating, node 7 Fx [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 7 Fy [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 7 Fz [kN] | 0 | 0 | 0 | — | abs 0.0165 | yes |
+| rests, operating, node 8 dx [mm] | 10.0000 | 10.0000 | 0 | 0 | abs 0.3453 | yes |
+| rests, operating, node 8 dy [mm] | -5.00000 | -5.00000 | 0 | 0 | abs 0.3453 | yes |
+| rests, operating, node 8 dz [mm] | 50.0000 | 50.0000 | 0 | 0 | abs 0.3453 | yes |
+| rests, operating, node 8 Fx [kN] | 0.0501200 | 0.0501429 | 2.28883e-5 | 0.046% | abs 0.0165 | yes |
+| rests, operating, node 8 Fy [kN] | -0.138300 | -0.138108 | 1.92068e-4 | 0.139% | abs 0.0165 | yes |
+| rests, operating, node 8 Fz [kN] | 1.65427 | 1.65344 | -8.31053e-4 | 0.050% | abs 0.0165 | yes |
+
+</details>
+
+<details><summary><code>natural_frequencies</code>: 8 quantities, 8 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| frequency of mode 1 [Hz] | 0.858262 | 0.857560 | -7.02707e-4 | 0.082% | rel 0.5% | yes |
+| frequency of mode 2 [Hz] | 1.05598 | 1.05455 | -0.00143676 | 0.136% | rel 0.5% | yes |
+| frequency of mode 3 [Hz] | 1.38523 | 1.38391 | -0.00131926 | 0.095% | rel 0.5% | yes |
+| frequency of mode 4 [Hz] | 2.43402 | 2.43022 | -0.00379487 | 0.156% | rel 0.5% | yes |
+| frequency of mode 5 [Hz] | 3.00399 | 2.99976 | -0.00422920 | 0.141% | rel 0.5% | yes |
+| frequency of mode 6 [Hz] | 7.13620 | 7.13581 | -3.94562e-4 | 5.5e-5 | rel 0.5% | yes |
+| frequency of mode 7 [Hz] | 7.17342 | 7.17308 | -3.36427e-4 | 4.7e-5 | rel 0.5% | yes |
+| frequency of mode 8 [Hz] | 9.48888 | 9.49058 | 0.00169600 | 0.018% | rel 0.5% | yes |
+
+</details>
+
+<details><summary><code>elbow_flexibility_lies_between_the_two_b31j_factors</code>: 24 quantities, 24 inside tolerance</summary>
+
+| Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
+|---|---:|---:|---:|---:|---|---|
+| DN 100 elbow, 0 MPa, k in plane with 1.65/h | 2.96370 | 3.52977 | 0.566066 | 19.100% | 0 to +30% | yes |
+| DN 100 elbow, 0 MPa, k in plane with 1.3/h | 2.96370 | 2.78103 | -0.182672 | 6.164% | -15% to +1% | yes |
+| DN 100 elbow, 0 MPa, k out of plane with 1.65/h | 2.75820 | 3.52768 | 0.769479 | 27.898% | 0 to +30% | yes |
+| DN 100 elbow, 0 MPa, k out of plane with 1.3/h | 2.75820 | 2.77894 | 0.0207408 | 0.752% | -15% to +1% | yes |
+| DN 200 elbow, 0 MPa, k in plane with 1.65/h | 6.46860 | 7.34841 | 0.879809 | 13.601% | 0 to +30% | yes |
+| DN 200 elbow, 0 MPa, k in plane with 1.3/h | 6.46860 | 5.78966 | -0.678944 | 10.496% | -15% to +1% | yes |
+| DN 200 elbow, 0 MPa, k out of plane with 1.65/h | 5.94110 | 7.34632 | 1.40522 | 23.653% | 0 to +30% | yes |
+| DN 200 elbow, 0 MPa, k out of plane with 1.3/h | 5.94110 | 5.78757 | -0.153531 | 2.584% | -15% to +1% | yes |
+| DN 600 elbow, 0 MPa, k in plane with 1.65/h | 15.5333 | 17.0177 | 1.48440 | 9.556% | 0 to +30% | yes |
+| DN 600 elbow, 0 MPa, k in plane with 1.3/h | 15.5333 | 13.4079 | -2.12542 | 13.683% | -15% to +1% | yes |
+| DN 600 elbow, 0 MPa, k out of plane with 1.65/h | 14.3437 | 17.0156 | 2.67191 | 18.628% | 0 to +30% | yes |
+| DN 600 elbow, 0 MPa, k out of plane with 1.3/h | 14.3437 | 13.4058 | -0.937904 | 6.539% | -15% to +1% | yes |
+| DN 600 elbow, 1.5 MPa, k in plane with 1.65/h | 12.3745 | 14.1320 | 1.75748 | 14.202% | 0 to +30% | yes |
+| DN 600 elbow, 1.5 MPa, k in plane with 1.3/h | 12.3745 | 11.1343 | -1.24022 | 10.022% | -15% to +1% | yes |
+| DN 600 elbow, 1.5 MPa, k out of plane with 1.65/h | 11.4076 | 14.1299 | 2.72229 | 23.864% | 0 to +30% | yes |
+| DN 600 elbow, 1.5 MPa, k out of plane with 1.3/h | 11.4076 | 11.1322 | -0.275404 | 2.414% | -15% to +1% | yes |
+| DN 600 elbow, 3 MPa, k in plane with 1.65/h | 10.4334 | 12.0830 | 1.64963 | 15.811% | 0 to +30% | yes |
+| DN 600 elbow, 3 MPa, k in plane with 1.3/h | 10.4334 | 9.51997 | -0.913435 | 8.755% | -15% to +1% | yes |
+| DN 600 elbow, 3 MPa, k out of plane with 1.65/h | 9.61110 | 12.0809 | 2.46985 | 25.698% | 0 to +30% | yes |
+| DN 600 elbow, 3 MPa, k out of plane with 1.3/h | 9.61110 | 9.51788 | -0.0932218 | 0.970% | -15% to +1% | yes |
+| DN 600 elbow, 5 MPa, k in plane with 1.65/h | 8.73730 | 10.1256 | 1.38830 | 15.889% | 0 to +30% | yes |
+| DN 600 elbow, 5 MPa, k in plane with 1.3/h | 8.73730 | 7.97775 | -0.759553 | 8.693% | -15% to +1% | yes |
+| DN 600 elbow, 5 MPa, k out of plane with 1.65/h | 8.04340 | 10.1235 | 2.08011 | 25.861% | 0 to +30% | yes |
+| DN 600 elbow, 5 MPa, k out of plane with 1.3/h | 8.04340 | 7.97566 | -0.0677400 | 0.842% | -15% to +1% | yes |
+
+</details>
+
 <a id="epanet-reference"></a>
 
-#### 5.20 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
+#### 5.21 Steady-state hydraulics against OWA EPANET 2.2 (`epanet_reference`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_reference.rs`
 - **Referent:** OWA EPANET 2.2 (tag v2.2, commit 4d8d82dd) run on the same networks; the saved INP files are checked against the IR on every run and the reference tables carry their provenance header.
@@ -2353,7 +2585,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="occasional-displacements"></a>
 
-#### 5.21 Nodal displacements of the occasional cases (`occasional_displacements`)
+#### 5.22 Nodal displacements of the occasional cases (`occasional_displacements`)
 
 - **Source:** `crates/piping-stress/tests/occasional_displacements.rs`
 - **Referent:** Symmetry of the load: a 1 g lateral acceleration on a straight run between anchors is its weight turned by 90°, so the midspan sways by exactly its sag under weight.
@@ -2375,7 +2607,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="api610-nozzle-loads"></a>
 
-#### 5.22 API 610 nozzle loads (`api610_nozzle_loads`)
+#### 5.23 API 610 nozzle loads (`api610_nozzle_loads`)
 
 - **Source:** `crates/piping-stress/tests/api610_nozzle_loads.rs`
 - **Referent:** Equilibrium: the nozzle loads are the loads the piping imposes (pump weight excluded), compared with the anchor reaction of the same cantilever without the pump; API 610 Table 5 looked up at each nozzle's own DN.
@@ -2409,7 +2641,7 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 <a id="epanet-benchmarks"></a>
 
-#### 5.23 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
+#### 5.24 Classic water-network problems: conservation and closed forms (`epanet_benchmarks`)
 
 - **Source:** `crates/piping-hydraulics/tests/epanet_benchmarks.rs`
 - **Referent:** Alperovits & Shamir (1977) / Todini–Pilati (1988) two-loop network, three-reservoir junction and parallel identical pumps: mass balance, Kirchhoff loop residuals, Colebrook–White residual, symmetry and pump-curve/NPSH closed forms to machine precision.
@@ -2574,7 +2806,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - §304.1.3 and §304.2.4. Negative gauge pressure is checked by ASME BPVC VIII-1 (2015) UG-28(c) with the Section II Part D (2015, metric) Table G and the Table 1A chart of the grade (CS-2 for A106 B/C, A53 B, A333-6 and P5/P9/P11/P22; CS-3 for P91 up to 150 °C and CS-2 above, per Figure CS-3 Note (e); HA-1 TP304, HA-2 TP316/TP321/TP347, HA-3 TP304L, HA-4 TP316L), with the B31.3 S = min(1.5S, 0.9S_y) for D_o/t < 10. The tables were transcribed from the PDF by coordinates and checked for monotonic curves and for B = A·E/2 on each elastic segment; PTB-4-2013 Example E4.4.1 is reproduced within chart-reading precision (A 0.000188 vs 0.00019, P_a 39.2 vs 39.0 psi). Limits: (1) the model does not know where UG-29 stiffeners or other lines of support are, so L/D_o is entered at 50, the unstiffened case; A falls as L grows, so this is conservative, and a line that only passes with stiffeners needs that L entered by hand; (2) API 5L and Custom materials have no Table 1A chart and stay unverified with a warning; (3) temperatures above the chart's highest line (CS-2 480 °C, HA-3/HA-4 425 °C) give no B, and the charts' General Note (a) leaves creep buckling to the designer; (4) D_o/t outside 4–1000 at the entered L/D_o is not extrapolated (Step 3); (5) UG-29/UG-30 stiffening-ring design is not done; (6) external pressure above atmosphere is just a more negative gauge pressure in the condition, and nothing limits it to −101.3 kPa. Regression tests: `tests/external_pressure.rs`.
 - §304.2.1–§304.2.3. The stress model checks a single uniform wall at the governing bend intrados. It has no finished-wall measurements by station, bend thinning profile, or manufactured elbow qualification. Miter bends get §304.2.3 (eqs. (4a)–(4c) and the eq. (5) radius) with T = nominal wall × (1 − mill tolerance); the distance M of §304.2.3(c) is reported, not checked, and the fluid service limits of §306.3.2 and §306.3.3 are warnings, since the model does not record the service. The surge rating applies the straight-pipe equation with a configurable quality factor `E` and assumes `W = 1`.
 - §319.3.1–§319.3.2. Table C-1M has no exact expansion row for A335 P5 (5Cr–½Mo) or P91 (9Cr–1Mo–V). The catalog uses the 5Cr–1Mo and 9Cr–1Mo rows respectively. Table C-6M divides carbon steels at 0.30% carbon and the catalog assumes the higher-carbon row for A106 Gr C. Check these selections against authoritative material or heat data. Expansion outside the C-1M grid uses the nearest endpoint's mean coefficient, and the permissive modulus lookup clamps outside C-6M. Custom grades rely on user-supplied constant properties.
-- §319.3.6 and §319.4.4, checked against B31J-2017 Table 1-1. The bend factors (item 1.1: k = 1.65/h, i_i = 0.9/h^⅔, i_o = 0.75/h^⅔, i_t = 1) and the Note (4) pressure division agree with the 2017 text; the unit torsional SIF is the item 1.1 value, not a gap. The table prints i_i as "0.9h^2/3" without the division; Figure 1-4 and every other row read 0.9/h^⅔, which the code uses. Note (4) does not say at which temperature E is taken; the code uses the 21 °C modulus. Where a range spans two pressures the code uses the larger factor in each direction; B31J gives no rule for that and the larger factor is the conservative one. Factors were not checked against B31J-2023, which was not available.
+- §319.3.6 and §319.4.4, checked against B31J-2017 Table 1-1. The bend factors (item 1.1: k = 1.65/h, i_i = 0.9/h^⅔, i_o = 0.75/h^⅔, i_t = 1) and the Note (4) pressure division agree with the 2017 text; the unit torsional SIF is the item 1.1 value, not a gap. The table prints i_i as "0.9h^2/3" without the division; Figure 1-4 and every other row read 0.9/h^⅔, which the code uses. Note (4) does not say at which temperature E is taken; the code uses the 21 °C modulus. Where a range spans two pressures the code uses the larger factor in each direction; B31J gives no rule for that and the larger factor is the conservative one. Factors were not checked against B31J-2023, which was not available. Against 3D solid models of three long-radius 90° elbows with tangents (CalculiX, `tests/calculix_references.rs`) the default 1.65/h is 10–19 % more flexible in plane and 19–28 % out of plane, and the Note (3) 1.3/h within −14 % and +1 %; with the Note (4) pressure division both keep the solid model between them up to 5 MPa in a DN 600 STD elbow.
 - B31J-2017 Table 1-1 Note (2): "Where flanges or other rigid components are attached to one or both ends, the in-plane and out-of-plane values of k and i shall be multiplied by the factor c from Figure 1-5" (c = h^(1/6) one end, h^(1/3) both, never above 1; cited by items 1.1 and 1.2, not 1.3). The compiler applies it to bends: an end counts as flanged when a valve or pump edge continues the bend leg in line and the straight pipe from the tangent point to it is no longer than 0.1·D^1.4/T^0.4, and a warning names each such bend. Note (2) says "attached" and gives no length; that one is B31J's definition of a rigid component adjacent to a branch connection (paragraph after Note (7)), borrowed for bends. The IR has no flange component and does not say whether a valve is flanged or welded, so every valve and pump counts as rigid, and flanges at anchors, equipment nozzles or other bends are not detected. `StressOptions::flanged_bend_ends` sets the count per bend (keyed by the edge carrying `bend_radius_m`), as CAESAR II's bend type input does. For miter bends c applies to closely spaced miters (item 1.2) only; a widely spaced miter with flanged ends gets a warning instead. c and the Note (4) pressure divisors are both multipliers on the tabulated factor and commute; the floor of 1 is taken after both. Regression tests: `tests/flanged_bends.rs`. A CAESAR II BEND record that declares flanged ends sets the count the same way.
 - Miter bends (items 1.2 and 1.3) are declared in `StressModelData::miter_bends` on the edge that carries `bend_radius_m`, with their number of joints; that radius is the effective radius R1 of B31.3 Figure 304.2.3, and the change in direction is shared equally among the joints (θ = deflection / 2n). The bend is modelled as the arc of radius R1 with the miter k and i over it (Note (1), "over the effective arc length"), with the Note (4) pressure division. Item 1.3 computes h with its own effective radius r2(1 + cot θ)/2, which a widely spaced or single miter does not take from the model; when the modelled radius differs from it by more than 1 % a warning says so, and the arc keeps the modelled radius. The CAESAR II XML import reads NUM_MITER into the number of joints and takes the bend radius as R1; no CAESAR II model with miter bends was available to check that convention against. A miter bend whose arc carries stations or attachments is imported as its smooth arc, without the miter factors, with a warning. The `.cii` export writes miter bends as smooth bends and says so. The web editor sets the number of joints on the run that carries the bend radius.
 - Snubbers (`StressModelData::snubbers`, any number per node, on top of the node's support) are held along their axis in every occasional case (seismic, wind, slug and user occasional forces, the ASCE 7 and CIRSOC cases included) and in the modal and response spectrum analyses, and are left out of the sustained, operating, expansion and hydrotest solves. This is a modelling choice, not a code requirement: a real snubber locks above an activation velocity that the model does not take, so a slow wind load still finds it held. Where an occasional load is added to a contact solve of the sustained or operating state, the snubber holds the pipe where that state left it. A node's occasional reaction includes its snubbers' forces. Without a stiffness a snubber is rigid (1e12 kN/m). The web editor sets rigid snubbers along X, Y and Z at a point and keeps any other snubber of an imported model as it is; a snubber at a bend corner, like a support, turns the bend into a straight corner. Regression tests: `tests/snubbers.rs`.
@@ -2585,6 +2817,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 
 - ASCE 7 (the ASCE 7 text has not been checked): at grade, 7-22 divides by R_μ = 1.3; oblique wind uses sin θ. `direction_xy` of the ASCE 7 seismic case is now taken as a direction only and normalized, as the CIRSOC seismic case already did; before, `[1, 1]` raised F_p by 41 %.
 - API 610 (12th ed., checked against the text): the Table 5 limits depend on the pump axes of Figures 21–25 (X along the shaft, Z vertical) and Annex F.1.2(c) on the pump centre C of F.3 (shaft centreline in the vertical plane through the pedestals). `stressData.pumps` (`centerM`, `shaftAxis`) gives them. Without them the check infers both, with a warning: for an end-suction, top-discharge layout (one nozzle pipe horizontal, the other vertical) the shaft along the horizontal nozzle and C on its centreline below the vertical nozzle, which is Annex F Example 1A's geometry; otherwise the horizontal flange-to-flange direction and the flange midpoint, which for most layouts is not the pump's. Not implemented: Annex F.2 (vertical in-line pumps supported by the piping, 41 MPa principal stress in Schedule 40 nozzles), §6.5's doubled side-nozzle allowables for vertical in-line pumps not anchored to the foundation, and vendor allowables for non-steel casings or nozzles above DN 400 (reported as outside Table 5).
+- The modal analysis takes each straight pipe as one element between network nodes. The frequencies of modes that bend within a span come out high: the second bending frequency of a 12 m DN 150 cantilever drawn as one pipe is 8.65 Hz instead of 5.48, and one pipe between two anchors has no modes at all. The response spectrum and the surge load factors and time history use those modes. Split the long spans (a node every few metres) before a dynamic analysis.
 - `solveResponseSpectrum` returns displacements and base shear only. `solveResponseSpectrumOccasional` adds member end forces, support reactions and the B31.3 §302.3.6 check: each mode is solved statically under its inertia load Γ·S_a·M·φ (M the consistent mass of the modal solve) and every component is combined by CQC or SRSS, so the combined values are magnitudes without sign; combined reactions add the spectral magnitude in the sense of the sustained reaction. Still missing: a missing-mass (residual rigid) term, so the response of the modes not solved is dropped and the 90 % participation check of the modal summary must pass; one direction per run (the user combines directions); no SAM. The inertia load includes the consistent-mass coupling of restrained nodes, so the reaction matches M_eff·S_a. Regression test: `tests/response_spectrum.rs` (uniform cantilever, first-mode base shear and moment in closed form within 0.002 %).
 - The structural time history of `analyzeSurge` (`timeHistory`) keeps supports linear, adds no residual flexibility or missing mass for the truncated modes, and leaves out the hoop stress of the transient pressure. Its edge `passed` flags compare a modal estimate with the occasional allowable. Its network response has not been compared with an independent program. See `docs/surge-time-history.md`.
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional results carry them (`OccasionalStressResult::displacements`: sustained, occasional and combined; where the case was also solved with one-way supports free to lift, each point takes the solve with its largest combined translation, and a response spectrum gives magnitudes), and so do hydrotest results (`HydrotestResult::displacements`) and the pipeline-code occasional results, per condition (`PipelineOccasionalResult::condition_displacements`); the web viewer has a displacement table but no deformed-shape view.
@@ -2691,7 +2924,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout 874eac379780cb1305c0bac079508690f848f8a8
+git checkout a1c3579a1ee84f75a700e33053679cd4e86f5e69
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```
