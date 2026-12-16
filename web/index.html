@@ -292,6 +292,10 @@
         <aside id="project" class="work-panel" aria-label="Project explorer">
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
           <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
+          <div class="line-filter">
+            <select id="project-line" aria-label="Filter by tag family" title="Tag prefixes before a separator. Includes unassigned runs."></select>
+            <button id="line-isolate" title="Isolate matching runs (I)">Isolate</button>
+          </div>
           <div id="project-tree"></div>
           <details id="structure-panel">
             <summary>Structure <span id="structure-count"></span></summary>
@@ -319,6 +323,12 @@
         </aside>
         <aside id="properties" class="work-panel" aria-label="Properties">
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
+          <div id="inspector-sections" role="group" aria-label="Property sections">
+            <button data-inspect="all" aria-pressed="true">All</button>
+            <button data-inspect="geometry" aria-pressed="false">Geometry</button>
+            <button data-inspect="edit" aria-pressed="false">Edit</button>
+            <button data-inspect="results" aria-pressed="false">Results</button>
+          </div>
           <div class="property-scroll">
             <div id="run-selection" hidden></div>
             <section id="support-legend" aria-label="Support review" hidden></section>

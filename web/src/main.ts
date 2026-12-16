@@ -651,6 +651,16 @@ class PipingWorkbenchApp {
   }
 
   private bindEvents(): void {
+    byId("line-isolate").onclick = () => this.toggleIsolation();
+    for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-inspect]")) {
+      btn.onclick = () => {
+        byId("properties").dataset.section = btn.dataset.inspect;
+        for (const other of document.querySelectorAll("[data-inspect]")) {
+          other.setAttribute("aria-pressed", String(btn === other));
+        }
+        byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
+      };
+    }
     byId("toggle-focus").onclick = () => this.setDrawingFocus(!this.drawingFocus);
     const toggle = byId("toggle-ribbon");
     const ribbon = byId("ribbon");
@@ -2670,6 +2680,8 @@ class PipingWorkbenchApp {
     if (this.historyResetPending) {
       this.setDrawingFocus(false);
       this.clearStructure();
+      this.explorer.resetFilters();
+      document.querySelector<HTMLButtonElement>('[data-inspect="all"]')!.click();
       this.loadModelRead++;
       window.clearTimeout(this.stabileoTimer);
       this.stabileoModel = null;
@@ -5493,7 +5505,7 @@ ${svg.slice(svg.indexOf("<svg"))}
     };
     const filtered = this.explorer.filteredEdgeIds();
     const sel = this.selection;
-    if (filtered?.length) filtered.forEach(addEdge);
+    if (filtered) filtered.forEach(addEdge);
     else if (sel?.kind === "edge") addEdge(sel.id);
     else if (sel?.kind === "node") {
       keys.add(`node:${sel.id}`);

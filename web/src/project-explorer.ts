@@ -16,6 +16,19 @@ const icons: Record<string, string> = {
 export class ProjectExplorer {
   private readonly tree = document.getElementById("project-tree")!;
   private readonly filter = document.querySelector<HTMLInputElement>("#project-filter")!;
+  private readonly family = document.querySelector<HTMLSelectElement>("#project-line")!;
+  private readonly families = new Map<number, string>();
+
+  resetFilters() {
+    this.family.value = "";
+    this.filter.value = "";
+  }
+
+  private matches(item: Entry, label: string, query: string) {
+    if (this.family.value && (item.target.kind !== "edge" || this.families.get(item.target.id) !== this.family.value)) return false;
+    return !query || `${label} ${item.code} ${item.name} ${item.extra}`.toLowerCase().includes(query);
+  }
+
   private groups: [string, string, Entry[]][] = [];
   private readonly expanded = new Set(["equipment", "pipe"]);
   private selected: SelectionTarget = null;
@@ -46,6 +59,7 @@ export class ProjectExplorer {
   }
 
   constructor(private activate: (target: Target) => void, private zoom: () => void) {
+    this.family.onchange = () => this.draw();
     this.filter.oninput = () => this.draw();
     this.filter.onkeydown = event => {
       if (event.key === "Enter") {
@@ -65,15 +79,20 @@ export class ProjectExplorer {
   /** Runs (pipes and equipment) matching the filter box, or null when it is empty. */
   filteredEdgeIds(): number[] | null {
     const query = this.filter.value.trim().toLowerCase();
-    if (!query) return null;
+    if (!query && !this.family.value) return null;
     return this.groups.filter(([key]) => key === "pipe" || key === "equipment")
-      .flatMap(([, label, items]) => items.filter((i) => `${label} ${i.code} ${i.name} ${i.extra}`.toLowerCase().includes(query)))
+      .flatMap(([, label, items]) => items.filter(i => this.matches(i, label, query)))
       .map((i) => Number((i.target as { id: number }).id));
   }
 
   update(network: PipingNetwork, cases: LoadCase[], supportName: (s: PipingNetwork["nodes"][number]["support"]) => string) {
     const pipes: Entry[] = [], equipment: Entry[] = [], supports: Entry[] = [], points: Entry[] = [];
+    const selectedFamily = this.family.value;
+    this.families.clear();
     for (const e of network.edges) {
+      // Group by actual tag tokens, never infer an engineering line ID from connectivity.
+      const token = e.name?.trim().match(/^([^_./ -]+)[_./ -]/)?.[1]?.toUpperCase();
+      this.families.set(e.id, token || "#");
       const pipe = e.kind.kind === "pipe";
       (pipe ? pipes : equipment).push({
         target: { kind: "edge", id: e.id }, code: `E${e.id}`,
@@ -81,6 +100,10 @@ export class ProjectExplorer {
         extra: `DN${e.kind.dn} ${e.kind.kind} N${e.from} N${e.to}`,
       });
     }
+    const families = [...new Set(this.families.values())].sort();
+    this.family.replaceChildren(new Option("All tag families", ""),
+      ...families.map(name => new Option(name === "#" ? "Unassigned" : name, name)));
+    this.family.value = families.includes(selectedFamily) ? selectedFamily : "";
     for (const n of network.nodes) {
       const target = { kind: "node" as const, id: n.id };
       const code = `N${n.id}`;
@@ -104,11 +127,10 @@ export class ProjectExplorer {
     this.revealers.clear();
     this.rows.clear();
     for (const [key, label, items] of this.groups) {
-      const matches = query ? items.filter(i =>
-        `${label} ${i.code} ${i.name} ${i.extra}`.toLowerCase().includes(query)) : items;
+      const matches = items.filter(i => this.matches(i, label, query));
       if (!matches.length) continue;
       const group = document.createElement("details");
-      group.open = !!query || this.expanded.has(key);
+      group.open = !!this.family.value || !!query || this.expanded.has(key);
       group.innerHTML = `<summary><svg viewBox="0 0 24 24" class="ui-icon"><path d="${icons[key]}"/></svg>${label}<small>${matches.length}</small></summary>`;
       const populate = () => {
         if (group.childElementCount > 1) return;
@@ -147,7 +169,7 @@ export class ProjectExplorer {
       }
       if (group.open) populate();
       group.ontoggle = () => {
-        if (!query) {
+        if (!query && !this.family.value) {
           if (group.open) this.expanded.add(key);
           else this.expanded.delete(key);
         }

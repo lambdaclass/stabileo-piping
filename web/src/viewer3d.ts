@@ -3269,7 +3269,7 @@ export class PipingViewer3D {
       `<div class="sel-head"><div><div class="sel-title">${escapeHtml(d.title)}</div><div class="sel-sub">${escapeHtml(d.subtitle)}</div></div>` +
       `<div class="sel-actions"><button type="button" class="sel-zoom" title="Zoom to selection (F)">Zoom</button>` +
       `<button type="button" class="sel-close" aria-label="Clear selection" title="Clear selection (Esc)">×</button></div></div>` +
-      d.rows.map(([k, v]) => `<div class="tt-row"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
+      d.rows.map(([k, v]) => `<div class="tt-row" data-info="${/^(Length|Size|OD|Material|Nozzles|X, Y, Z|Support|Wall|Insulation|Hydraulic|Rigid mass|Branch|Joint|Bend radius|Design point|Position|Rated|Opening|Set |[XYZ] range|Margin)/.test(k) ? "geometry" : "results"}"><span>${escapeHtml(k)}</span><strong>${escapeHtml(v)}</strong></div>`).join("");
     card.querySelector(".sel-close")?.addEventListener("click", () => this.callbacks.onSelect(null));
     card.querySelector(".sel-zoom")?.addEventListener("click", () => this.zoomToSelection());
     card.hidden = false;
