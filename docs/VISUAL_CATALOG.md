@@ -29,13 +29,13 @@ Las siguientes cifras son datos ficticios de prueba. Cambiar identificadores, ta
 }
 ```
 
-Los tres textos de cabecera son obligatorios. Las listas son opcionales, con al menos una asignación. Si hay un error se rechaza el archivo entero y se conserva el anterior. Si una edición vuelve incompatible el catálogo activo se lo retira. Al abrir otro proyecto se descarta. Al restaurar una vista se compara la cabecera, no el contenido completo del archivo.
+Los tres textos de cabecera son obligatorios. Las listas son opcionales, con al menos una asignación. Si hay un error se rechaza el archivo entero y se conserva el anterior. Si una edición vuelve incompatible el catálogo activo se lo retira. Al abrir otro proyecto se descarta. Al restaurar una vista se compara la firma del contenido completo del catálogo cargado.
 
 ## Campos y alcance
 
 | Lista | Datos de entrada | Representación |
 |---|---|---|
-| lines | Un tramo y DN por fila, con system y line | El explorador agrupa por sistema y línea. Los tramos restantes aparecen en Unassigned. Sin esta lista se usa el prefijo del tag. |
+| lines | Un tramo y DN por fila, con system y line | El explorador agrupa por sistema y línea. Los tramos restantes aparecen en Unassigned. Sin esta lista el explorador usa el prefijo del tag. En Input → System o Line se colorean solo las asignaciones explícitas y se puede aislar cada grupo desde su leyenda. |
 | valves | Tramo de válvula, DN, clase como texto, familia, accionamiento, unión y longitud entre caras | Cuerpo centrado en el tramo. El espacio sobrante se completa con tubo. Se rechaza una longitud mayor que el tramo y el reemplazo de un rígido importado. |
 | accessories | Un objeto por nodo, con tag único, familia, diámetro, altura o longitud y giro opcional alrededor de Z en grados | Instrumentos y equipos referidos al nodo. En recipientes la altura corresponde a la virola. En intercambiadores la longitud sigue el eje horizontal. En instrumentos la altura ubica el centro del indicador. |
 | reducers | Tramo de transición entre dos tubos rectos, familia, diámetros exteriores de entrada y salida y eje unitario orientado de entrada a salida | Se conservan los dos centros. La diferencia transversal debe coincidir con la diferencia de radios en una reducción excéntrica o ser nula para una concéntrica. |

@@ -1,8 +1,25 @@
-# Seguimiento de Workbench 3.0 e Industrial Viewer 4.0
+# Seguimiento de Workbench e Industrial Viewer
 
 [Plan y referencias](WORKBENCH_3.md) · [Catálogo visual](VISUAL_CATALOG.md) · [Pruebas del visor](../web/tests/) · [Limitaciones conocidas](KNOWN_ISSUES.md)
 
-Actualizado el 16 de diciembre de 2026. La rama de trabajo es `feat/industrial-viewer-4`, basada en `feat/workbench-3-focus`. Las entregas en rama están disponibles localmente. Los alcances y límites de cada grupo se detallan en la bitácora.
+Actualizado el 16 de diciembre de 2026. La rama local de LambdaClass es `feat/industrial-viewer-5-workbench-4`, basada en `876cb62`. Las entradas de Workbench 3 e Industrial Viewer 4 conservan sus referencias históricas y su estado durante el desarrollo.
+
+## Workbench 4.0 e Industrial Viewer 5.0
+
+[Recorrido y alcance](INDUSTRIAL_VIEWER_5.md) · [Pruebas de interfaz](../web/tests/viewer5.test.mjs) · [Capturas reproducibles](../web/tests/viewer5-screens.mjs)
+
+| ID | Estado | Entrega | Verificación |
+|---|---|---|---|
+| WB4-01 | En rama · `8c04b41` | Anchos ajustables, Default, Drawing, Review, guardar y recuperar una distribución | Arrastre, teclado, recarga, cambio de tamaño, altura de la tabla y selección con inspector cerrado. |
+| IV5-01 | En rama · `8c04b41` | Studio, CAD, Paper, aislamiento y etiquetas de equipos | Vistas guardadas, comparación en el rack de ejemplo y revisión visual del acople de la bomba. |
+| IV5-02 | En rama · `8c04b41` | Leyenda interactiva por propiedad, sistema y línea | Dos sistemas con el mismo código de línea, tramos sin asignar, aislamiento y red intacta al guardar. |
+| IV5-03 | En rama · `8c04b41` | Ocultar la estructura y limpiar mediciones durante una ubicación incompleta | Archivo de referencia y modelo vinculado a la exportación de cargas. |
+| WB4-02 | Pendiente | Recuperar el catálogo de sesión al deshacer una edición incompatible | Borrar un tramo con asignación, deshacer y verificar la asignación sin trasladarla a otro proyecto. |
+| IV5-04 | Pendiente | Medir navegación y lectura de etiquetas en redes grandes | Comparar órbita y selección con más de 600 tramos y varios equipos en pantalla. |
+
+Verificación local de `8c04b41` el 16 de diciembre de 2026. Compilaron WASM y la aplicación web. Pasaron las 70 pruebas web y el recorrido de 11 capturas en Chromium a 1356 × 691. No se ejecutó la suite de Rust.
+
+Las interferencias con sólidos completos y el acoplamiento estructural multiaxial siguen pendientes en IV4-07 e IV4-08.
 
 ## Cómo mantener el registro
 
