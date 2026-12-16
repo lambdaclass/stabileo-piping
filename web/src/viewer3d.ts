@@ -2,7 +2,7 @@ import { FlowMarkers, type FlowMarker } from "./flow-markers.ts";
 import {signature} from "./view-signature.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 export { getPipeOdM } from "./pipe-od.ts";
-import { miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
+import { importedTaper,miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
 import {envelope,envelopeMesh,type Envelope} from "./envelopes.ts";
 import { catalogValve, accessory, valveFrame, rimPath } from "./catalog-parts.ts";
 import { fittingFamily, type LineSpec, type VisualCatalog } from "./catalog.ts";
@@ -233,6 +233,9 @@ export interface ViewerDisplayOptions {
   lineLabels: boolean;
   insulation: boolean;
   shadows: boolean;
+  /** Depth-tested centre strokes for runs narrower than two pixels in a plant overview. */
+  overviewLines: boolean;
+  collisionRings: boolean;
 }
 
 export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
@@ -255,6 +258,8 @@ export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   lineLabels: false,
   insulation: true,
   shadows: true,
+  overviewLines: true,
+  collisionRings: true,
 };
 
 /** A "nice" 1/2/5 × 10^k number at or below `v`. */
@@ -534,6 +539,7 @@ export class PipingViewer3D {
   private readonly supportGroup = new THREE.Group();
   private readonly directionGroup = new THREE.Group();
   private readonly centerlineGroup = new THREE.Group();
+  private readonly collisionGroup = new THREE.Group();
   private readonly annotationGroup = new THREE.Group();
   private readonly obstacleGroup = new THREE.Group();
   private arrows?: FlowMarkers;
@@ -553,6 +559,11 @@ export class PipingViewer3D {
   private readonly sharedMaterials: Set<THREE.Material>;
 
   private batches: MeshBatch[] = [];
+  private minPipeOd = Infinity;
+  private importedReducers = new Map<number, {
+    inletOdM: number; outletOdM: number; axis: [number, number, number]; first: boolean;
+    eccentric: boolean;
+  }>();
   private centerlineGeo: LineSegmentsGeometry | null = null;
   private centerlineRanges: CenterlineRange[] = [];
   private centerlineColors: Float32Array | null = null;
@@ -822,7 +833,7 @@ export class PipingViewer3D {
     this.scene.add(this.insulationGroup);
     this.scene.add(this.supportGroup, this.directionGroup);
     this.scene.add(this.centerlineGroup);
-    this.scene.add(this.annotationGroup);
+    this.scene.add(this.annotationGroup, this.collisionGroup);
     this.scene.add(this.obstacleGroup);
     this.scene.add(this.flowArrowsGroup);
     this.scene.add(this.deformedGroup, this.loadGroup);
@@ -933,6 +944,7 @@ export class PipingViewer3D {
   }
 
   private composeSheet(caption: string, legend?: { title: string; items: { color: string; label: string }[] }) {
+    this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
     this.renderer.render(this.scene, this.camera);
     const gl = this.renderer.domElement;
@@ -1037,6 +1049,7 @@ export class PipingViewer3D {
 
   public setResultsAvailable(available: boolean): void {
     this.resultsAvailable = available;
+    this.collisionGroup.visible = this.display.collisionRings && available;
     this.syncFlow();
     this.labelsDirty = true;
     if (!available) { this.hideTooltip(); this.showNozzle(); }
@@ -1591,7 +1604,9 @@ export class PipingViewer3D {
   public runPath(id:number): (RunPath & {arcError:number}) | undefined {
     const g=this.edgeGeoms.get(id);
     if (!g || g.edge.kind.kind!=="pipe" || this.catalog?.reducers.some(v=>v.edge===id)) return;
-    const size={radius:g.od/2,insulation:g.insulation};
+    // Bound each tapered half by its larger end when using a constant-radius path.
+    const taper = this.importedReducers.get(id);
+    const size={radius:taper ? Math.max(taper.inletOdM, taper.outletOdM) / 2 : g.od/2,insulation:g.insulation};
     let arcError=0;
     if (g.arc) return {...size,arcError:g.arc.chordError(96),points:g.arc.getPoints(96),length:g.arc.developed()};
     // Tee and reducer cutbacks make room for drawn fittings. Keep the nominal
@@ -1779,7 +1794,7 @@ export class PipingViewer3D {
   private allGroups(): THREE.Group[] {
     return [
       this.gridGroup, this.solidGroup, this.insulationGroup, this.supportGroup, this.directionGroup, this.centerlineGroup,
-      this.annotationGroup, this.obstacleGroup, this.flowArrowsGroup, this.loadGroup,
+      this.annotationGroup, this.collisionGroup, this.obstacleGroup, this.flowArrowsGroup, this.loadGroup,
     ];
   }
 
@@ -2195,12 +2210,12 @@ export class PipingViewer3D {
       return c;
     };
     for (const batch of this.batches) batch.recolor(resolve, keys);
-    if (keys && this.display.style !== "centerline") return;
+    if (keys && !this.centerlineGroup.visible) return;
     // Single-line view: one colour per element.
     if (this.centerlineGeo && this.centerlineColors) {
       const arr = this.centerlineColors;
       for (const range of this.centerlineRanges) {
-        const c = resolve(edgeColor(range.edgeId, "pipe", 0x46607c), `edge:${range.edgeId}`);
+        const c = resolve(edgeColor(range.edgeId, "pipe", cad ? HEX.pipe : 0x46607c), `edge:${range.edgeId}`);
         for (let i = range.start; i < range.start + range.count; i++) {
           arr[i * 3] = c.r;
           arr[i * 3 + 1] = c.g;
@@ -2254,11 +2269,12 @@ export class PipingViewer3D {
     this.ghostColor.setHex(cad ? 0x101922 : 0xe6eaee);
     this.solidGroup.visible = solid;
     this.insulationGroup.visible = solid && this.display.style !== "wireframe" && this.display.insulation;
-    this.centerlineGroup.visible = !solid;
+    this.syncOverviewLines();
     this.supportGroup.visible = this.display.supports;
     this.directionGroup.visible = this.display.supports && this.display.restraintArrows;
     this.gridGroup.visible = this.display.grid;
     this.obstacleGroup.visible = this.display.obstacles;
+    this.collisionGroup.visible = this.display.collisionRings && this.resultsAvailable;
     this.syncFinishes();
     this.labelsOverlay.style.display = "block";
     this.labelsDirty = true;
@@ -2274,6 +2290,7 @@ export class PipingViewer3D {
 
   private resolveEdgeGeoms(): void {
     this.edgeGeoms.clear();
+    this.minPipeOd = Infinity;
     if (!this.bundle || !this.lookup) return;
     for (const edge of this.bundle.network.edges) {
       const na = this.lookup.nodes.get(edge.from);
@@ -2288,6 +2305,7 @@ export class PipingViewer3D {
       const nominal = getPipeOdM(edge.kind.dn);
       const od = section && section.odM > 0 && Math.abs(section.odM - nominal) <= 0.3 * nominal ? section.odM : nominal;
       const kindIns = edge.kind.kind === "pipe" ? edge.kind.insulationThicknessM ?? 0 : 0;
+      if (edge.kind.kind === "pipe" && !this.hiddenEdges.has(edge.id)) this.minPipeOd = Math.min(this.minPipeOd, od);
       this.edgeGeoms.set(edge.id, {
         edge,
         a,
@@ -2309,6 +2327,7 @@ export class PipingViewer3D {
     this.pickPrims = [];
     this.targetBounds.clear();
     this.valveDetails.clear();
+    this.importedReducers.clear();
     this.pumpDetails.clear();
     this.supportDetails.clear();
     this.obstacleVisuals.clear();
@@ -2340,6 +2359,7 @@ export class PipingViewer3D {
     const batchDirections = new MeshBatch(this.matPaint);
     const batchGlyph = new MeshBatch(this.matPaint);
     const batchAnnotation = new MeshBatch(this.matAnnotation);
+    const batchCollisions = new MeshBatch(this.matAnnotation);
     const markers: FlowMarker[] = [];
     const byFinish: Record<Finish, MeshBatch> = {
       metal: batchMetal,
@@ -2431,6 +2451,34 @@ export class PipingViewer3D {
       g.arc = arcBetween(best, g.a, g.b, arc.radiusM) ?? undefined;
     }
 
+    // CII keeps the two analysis edges separate. Share the centre ring without
+    // inventing a weld there. Explicit catalog geometry takes precedence.
+    for (const mid of network.stressData?.ciiReducerMidpoints ?? []) {
+      const pair = incident.get(mid);
+      if (pair?.length !== 2 || pair.some(e => e.kind.kind !== "pipe" || reducers.has(e.id))) continue;
+      const left = pair.find(e => e.to === mid);
+      const right = pair.find(e => e.from === mid);
+      if (!left || !right) continue;
+      const a = geoms.get(left.id)!, b = geoms.get(right.id)!;
+      if (a.arc || b.arc) continue;
+      const faceAxis = (node: number, half: number) => {
+        const adjacent = incident.get(node)?.filter(e => e.id !== half);
+        if (adjacent?.length !== 1) return;
+        const g = geoms.get(adjacent[0].id);
+        return g && !g.arc ? g.dir : undefined;
+      };
+      const inlet = faceAxis(left.from, left.id), outlet = faceAxis(right.to, right.id);
+      const direction = outlet ?? inlet;
+      if (!direction || (inlet && outlet && Math.abs(inlet.dot(outlet)) < .99999)) continue;
+      const taper = importedTaper(a.a, a.b, b.b, a.od, b.od, direction);
+      if (!taper) continue;
+      const {midOd, eccentric} = taper;
+      const axis = taper.axis.toArray();
+      this.importedReducers.set(left.id, {axis, eccentric, first: true, inletOdM: a.od, outletOdM: midOd});
+      this.importedReducers.set(right.id, {axis, eccentric, first: false, inletOdM: midOd, outletOdM: b.od});
+    }
+    const hasReducer = (e: PipingEdge) => reducers.has(e.id) || this.importedReducers.has(e.id);
+
     // 2. Bends at corners, with the stress model's rules: the incoming pipe carries the radius,
     //    the corner joins exactly two pipes, carries no support or load, and the tangent fits.
     const caseLoadNodes = new Set<number>();
@@ -2443,7 +2491,7 @@ export class PipingViewer3D {
       const incoming = inc
         .filter((e) => e.to === node.id && e.kind.kind === "pipe" && (e.kind.bendRadiusM ?? 0) > 0)
         .sort((x, y) => x.id - y.id);
-      if (!incoming.length || inc.length !== 2 || inc.some(e=>reducers.has(e.id))) continue;
+      if (!incoming.length || inc.length !== 2 || inc.some(hasReducer)) continue;
       if (node.support.kind !== "free" || node.externalLoadKn || node.imposedDisplacementM || caseLoadNodes.has(node.id)) continue;
       const edgeIn = incoming[0];
       const edgeOut = inc[0].id === edgeIn.id ? inc[1] : inc[0];
@@ -2495,7 +2543,7 @@ export class PipingViewer3D {
       const inc = incident.get(node.id) ?? [];
       const p = vec3ToThree(node.position);
       const key = `node:${node.id}`;
-      if(inc.some(e=>reducers.has(e.id))) continue;
+      if(inc.some(hasReducer)) continue;
       const pipeLike = (e: PipingEdge) => e.kind.kind === "pipe";
       if (inc.length === 2) {
         const [e1, e2] = inc;
@@ -2577,12 +2625,15 @@ export class PipingViewer3D {
       const r = g.od / 2;
       if (edge.kind.kind === "pipe") {
         const pipeColor = edgeColor(edge.id, "pipe", HEX.pipe);
-        const reducer=reducers.get(edge.id);
+        const imported = this.importedReducers.get(edge.id);
+        const reducer=imported ?? reducers.get(edge.id);
         if(reducer) {
           const axis=new THREE.Vector3(...reducer.axis),r0=reducer.inletOdM/2,r1=reducer.outletOdM/2;
           sink.add("metal",reducerShell(g.a,g.b,axis,r0,r1,seg),null,pipeColor,key);
           if(g.insulation>0) sink.add("insulation",reducerShell(g.a,g.b,axis,r0+g.insulation,r1+g.insulation,seg),null,fixed(HEX.insulation),key);
-          for(const [point,rad] of [[g.a,r0],[g.b,r1]] as const) sink.add("metal",weldBead(rad,0),makeFrame(point,axis),fixed(HEX.weld),key);
+          if (!imported || imported.first) sink.add("metal",weldBead(r0,0),makeFrame(g.a,axis),fixed(HEX.weld),key);
+          if (!imported || !imported.first) sink.add("metal",weldBead(r1,0),makeFrame(g.b,axis),fixed(HEX.weld),key);
+          if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchCollisions, g, 0, 0);
           this.pickPrims.push({kind:"seg",a:g.a,b:g.b,r:Math.max(r0,r1),target});
           continue;
         }
@@ -2639,7 +2690,7 @@ export class PipingViewer3D {
           }
         }
         this.pickPrims.push({ kind: "seg", a: g.a.clone().addScaledVector(g.dir, ts), b: g.b.clone().addScaledVector(g.dir, -te), r: r * 1.25 + g.insulation, target });
-        if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchAnnotation, g, ts, te);
+        if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchCollisions, g, ts, te);
       } else if (edge.kind.kind === "valve") {
         const section = g.section;
         const isRigid = section?.rigidMassKg !== undefined && !edge.kind.control;
@@ -2692,7 +2743,7 @@ export class PipingViewer3D {
         const gl = Math.min(built.faceToFace / 2, gr * 1.5);
         sink.add("glyph", cylX(gr, 0, -gl, 0, 4), frame, edgeColor(edge.id, "body", style === "relief" ? HEX.reliefBody : style === "rigid" ? HEX.rigid : HEX.valveBody), key);
         sink.add("glyph", cylX(0, gr, 0, gl, 4), frame, edgeColor(edge.id, "body", style === "relief" ? HEX.reliefBody : style === "rigid" ? HEX.rigid : HEX.valveBody), key);
-        if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchAnnotation, g, 0, 0);
+        if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchCollisions, g, 0, 0);
       } else {
         const mid = g.a.clone().add(g.b).multiplyScalar(0.5);
         const check = this.resultsAvailable ? this.bundle.evaluation.stress.pumpChecks?.find(c => c.edgeId === edge.id) : undefined;
@@ -2721,7 +2772,7 @@ export class PipingViewer3D {
         const gr = Math.max(r * 2.4, this.boundsDiag * 0.006);
         const ball = new THREE.SphereGeometry(gr, 16, 12);
         sink.add("glyph", ball, frame, edgeColor(edge.id, "body", HEX.pumpCasing), key);
-        if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchAnnotation, g, 0, 0);
+        if (this.lookup.collidingEdgeIds.has(edge.id)) this.addCollisionMarker(batchCollisions, g, 0, 0);
       }
     }
 
@@ -2897,6 +2948,7 @@ export class PipingViewer3D {
     place(batchDirections, this.directionGroup, false);
     place(batchGlyph, this.centerlineGroup, false);
     place(batchAnnotation, this.annotationGroup, false);
+    place(batchCollisions, this.collisionGroup, false);
     this.arrows = markers.length ? new FlowMarkers(markers) : undefined;
     if (this.arrows) this.flowArrowsGroup.add(this.arrows);
 
@@ -2925,6 +2977,25 @@ export class PipingViewer3D {
     }
   }
 
+
+  // A real diameter below one pixel can vanish entirely between samples. Reuse the
+  // line view under the solids, with the depth test intact. Picking, dimensions,
+  // mesh geometry and clearances always use the original pipe dimensions.
+  private syncOverviewLines(): void {
+    const line = this.display.style === "centerline";
+    const overview = this.display.overviewLines && this.display.style === "solid" &&
+      this.camera instanceof THREE.OrthographicCamera &&
+      !this.section && !this.measure.active && !this.fadedEdges.size &&
+      this.minPipeOd * this.camera.zoom * this.viewHeight < 2.4;
+    const visible = line || overview;
+    this.matCenterline.linewidth = line ? 2.6 : 2.4;
+    for (const child of this.centerlineGroup.children) child.visible = line || child instanceof LineSegments2;
+    if (this.centerlineGroup.visible !== visible) {
+      this.centerlineGroup.visible = visible;
+      if (visible) this.recolorAll();
+      this.labelsDirty = true;
+    }
+  }
 
   private buildCenterline(elbows: Map<number, ElbowSpec>): void {
     if (!this.bundle) return;
@@ -3435,8 +3506,11 @@ export class PipingViewer3D {
       const on = (view === "SE ISO" ? "iso" : view.toLowerCase()) === btn.dataset.preset;
       if (btn.classList.contains("active") !== on) btn.classList.toggle("active", on);
     }
-    const label = `${view}  /  ${ortho ? "ORTHO" : "PERSPECTIVE"}`;
-    if (this.viewLabel.textContent !== label) this.viewLabel.textContent = label;
+    const overview = this.centerlineGroup.visible && this.display.style === "solid";
+    const label = `${view}  /  ${ortho ? "ORTHO" : "PERSPECTIVE"}${overview ? " · MIN 2.4 PX" : ""}`;
+    const ringsOff = !this.display.collisionRings && this.resultsAvailable && this.lookup?.collidingEdgeIds.size;
+    const text = ringsOff ? label + " · RINGS OFF" : label;
+    if (this.viewLabel.textContent !== text) this.viewLabel.textContent = text;
     this.scaleBar.hidden = !ortho;
     if (ortho) {
       const pixelsPerMetre = this.camera.zoom * this.viewHeight;
@@ -3807,6 +3881,8 @@ export class PipingViewer3D {
           rows.push(["Wheel Ø / height",len(w.odM)+" / "+len(w.heightM)],["Rim Ø / roll",len(w.rimM)+" / "+(w.rollDeg ?? 0)+"°"]);
         }
       } else if(edge.kind.kind==="valve") rows.push(["Geometry","Schematic"]);
+      const imported = this.importedReducers.get(edge.id);
+      if (imported) rows.push(["CII reducer", (imported.eccentric ? "Eccentric" : "Concentric") + (imported.first ? " · inlet half" : " · outlet half")]);
       const reducer=this.catalog?.reducers.find(v=>v.edge===edge.id);
       if(reducer) rows.push(["Reducer OD",len(reducer.inletOdM)+" → "+len(reducer.outletOdM)],["Source",this.catalog!.source+" · "+this.catalog!.revision]);
       const family=style!=="rigid" && fittingFamily(edge);
@@ -3991,6 +4067,7 @@ export class PipingViewer3D {
     }
 
     this.controls.update();
+    this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
     this.renderer.render(this.scene, this.camera);
     this.renderAxisGizmo();

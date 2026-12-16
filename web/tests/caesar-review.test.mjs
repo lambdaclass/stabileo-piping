@@ -1,0 +1,125 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {open,save} from './workbench.mjs';
+import {missingHeadIssues} from '../src/issues.ts';
+
+// Two potential reducers, one eccentric and one concentric, with a long approach.
+const elements = [
+  [10,20,480000,0,273.05,9.27], [20,30,178,-27,273.05,9.27], [30,40,1000,0,219.08,8.18],
+  [40,50,152,0,219.08,8.18], [50,60,1000,0,168.275,7.11],
+];
+function xml(runs) {
+  const body = runs.map(([a,b,x,y,od,wall]) =>
+    `<PIPINGELEMENT FROM_NODE="${a}" TO_NODE="${b}" DELTA_X="${x}" DELTA_Y="${y}" DELTA_Z="0"
+      DIAMETER="${od}" WALL_THICK="${wall}" TEMP_EXP_C1="150" PRESSURE1="1000" MODULUS="203395328"
+      POISSONS="0.292" PIPE_DENSITY="0.007833" MATERIAL_NAME="A106 Grade B">
+      ${a===10||a===100?'<RESTRAINT NUM="1" NODE="'+a+'" TYPE="'+(a===100?1:0)+'" STIFFNESS="-1.010100" GAP="-1.010100" FRIC_COEF="-1.010100" CNODE="'+(a===100?20:-1.0101)+'"/>':''}
+    </PIPINGELEMENT>`).join('');
+  return `<CAESARII xmlns="COADE" VERSION="14.00" XML_TYPE="Input"><PIPINGMODEL xmlns="" NUMELT="${runs.length}">
+    ${body}<UNITS>
+<LENGTH LABEL="mm." FACTOR="25.400000"/><FORCE LABEL="N." FACTOR="4.448222"/>
+<MASS-DYNAMICS LABEL="Kg." FACTOR="0.453592"/><MOMENT-INPUT LABEL="N.m." FACTOR="0.112985"/>
+<MOMENT-OUTPUT LABEL="N.m." FACTOR="0.112985"/><STRESS LABEL="KPa" FACTOR="6.894757"/>
+<TEMP LABEL="C" FACTOR="0.555556"/><PRESSURE LABEL="KPa" FACTOR="6.894757"/>
+<EMOD LABEL="KPa" FACTOR="6.894757"/><PDENS LABEL="kg. / cu.cm." FACTOR="0.027680"/>
+<IDENS LABEL="kg. / cu.cm." FACTOR="0.027680"/><FDENS LABEL="kg. / cu.cm." FACTOR="0.027680"/>
+<TRANS_STIFF LABEL="N. / cm." FACTOR="1.751269"/><ROTL_STIFF LABEL="N.m. / deg" FACTOR="0.112985"/>
+<UNIF_LOAD LABEL="N. / cm." FACTOR="1.751269"/><G_LOAD LABEL="g's" FACTOR="1.000000"/>
+<WIND_LOAD LABEL="KPa" FACTOR="6.894757"/><ELEVATION LABEL="m." FACTOR="0.025400"/>
+<COMPOUND_LENGTH LABEL="mm." FACTOR="25.400000"/><DIAMETER LABEL="mm." FACTOR="25.400000"/>
+<THICKNESS LABEL="mm." FACTOR="25.400000"/></UNITS></PIPINGMODEL></CAESARII>`;
+}
+
+async function load(p, name, text) {
+  await p.setInputFiles('#file-upload', {name,mimeType:'text/plain',buffer:Buffer.from(text)});
+}
+const title = (p, name) => p.waitForFunction(name => document.querySelector('#network-title').textContent === name, name);
+
+test('a reducer review is reversible until import and applies only the chosen source pair',async t=>{
+  const p = await open(t);
+  const original = await save(p);
+  await load(p,'Header.xml',xml(elements));
+  const dialog = p.locator('#reducer-review');
+  await dialog.waitFor();
+  assert.equal(await dialog.locator('input:checked').count(),0);
+  assert.equal(await dialog.locator('input').count(),2);
+  await p.click('#reducer-all');
+  assert.equal(await dialog.locator('input:checked').count(),2);
+  await p.keyboard.press('Escape');
+  assert.deepEqual((await save(p)).network,original.network);
+  await load(p,'Header.xml',xml(elements));
+  await dialog.getByRole('checkbox',{name:'Reducer 20 to 30'}).check();
+  await dialog.getByText('Import selection').click();
+  await title(p,'Header');
+  const imported = await save(p);
+  assert.equal(imported.network.stressData.ciiReducerMidpoints.length,1);
+  assert.ok(imported.importWarnings.some(w=>/kept as plain pipe: 40-50/.test(w)));
+  assert.ok(imported.importWarnings.some(w=>/Inferred.*20-30/.test(w)));
+  await p.locator('#drawing-view').filter({hasText:'MIN 2.4 PX'}).waitFor();
+  await p.click('#btn-measure');
+  await p.waitForFunction(()=>!document.querySelector('#drawing-view').textContent.includes('MIN'));
+  await p.click('#btn-measure');
+  await p.locator('#drawing-view').filter({hasText:'MIN 2.4 PX'}).waitFor();
+  await p.click('#display-menu summary');
+  await p.uncheck('[data-display=overviewLines]');
+  await p.waitForFunction(()=>!document.querySelector('#drawing-view').textContent.includes('MIN'));
+  assert.deepEqual((await save(p)).network, imported.network);
+});
+
+test('valid disconnected CII geometry is inspectable, recoverable and has no previous results',async t=>{
+  const p=await open(t);
+  const runs = [[10,20,2000,0,168.275,7.11],[100,110,3000,0,168.275,7.11]];
+  await load(p,'Two circuits.xml',xml(runs));
+  await title(p,'Two circuits');
+  const review = async () => {
+    assert.match(await p.innerText('#solve-status'),/Geometry only/);
+    assert.match(await p.textContent('#issues-list'),/No reservoir or tank in the circuit/);
+    for (const selector of ['#btn-export-md','#btn-export-html','#btn-report-csv-all','[data-mode=stress]']) {
+      assert.equal(await p.locator(selector).first().isDisabled(),true,selector);
+    }
+    assert.equal(await p.locator('#case-select option').count(),0);
+    const draft = await save(p);
+    assert.equal(draft.network.edges.length,2);
+    assert.equal(draft.importFormat,'cii');
+    assert.ok(!draft.evaluation && !draft.report);
+    return draft;
+  };
+  const draft=await review();
+  await p.reload();
+  await title(p,'Two circuits');
+  assert.deepEqual((await review()).network,draft.network);
+  draft.network.name='Reopened';
+  await load(p,'draft.json',JSON.stringify(draft));
+  await title(p,'Reopened');
+  await review();
+  await load(p,'Connected.xml',xml(runs.slice(0,1)));
+  await title(p,'Connected');
+  assert.equal(await p.isEnabled('#btn-export-md'),true);
+  assert.doesNotMatch(await p.innerText('#solve-status'),/Geometry only/);
+});
+
+test('structural links never supply missing hydraulic boundaries',()=>{
+  const nodes=[1,2,3,4,5,6].map(id=>({id,hydraulic:{kind:id===2?'tank':'junction'}}));
+  const edges=[{from:1,to:2},{from:4,to:3},{from:5,to:6}];
+  assert.deepEqual(missingHeadIssues({nodes,edges,stressData:{nodeLinks:[{from:2,to:3}]}}).map(i=>i.nodeId),[3,5]);
+});
+
+test('an eccentric imported fitting shares one mid section and keeps both face centres', async () => {
+  const {importedTaper,reducerShell} = await import('../src/fitting-geometry.ts');
+  const {Vector3:V}=await import('three');
+  const a=new V(3,4,5), axis=new V(0,-1,0);
+  const b=a.clone().add(new V(0,-.178,-.05235));
+  const mid=a.clone().lerp(b,.5);
+  const fit=importedTaper(a,mid,b,.273,.1683,axis.clone().negate());
+  assert.ok(fit.eccentric);
+  assert.ok(fit.axis.equals(axis));
+  const left=reducerShell(a,mid,fit.axis,.273/2,fit.midOd/2,24).getAttribute('position');
+  const right=reducerShell(mid,b,fit.axis,fit.midOd/2,.1683/2,24).getAttribute('position');
+  for(let i=0;i<48;i+=2) {
+    assert.ok(new V().fromBufferAttribute(left,i+1).equals(new V().fromBufferAttribute(right,i)));
+    assert.ok(Math.abs(new V().fromBufferAttribute(left,i).distanceTo(a)-.273/2)<1e-6);
+    assert.ok(Math.abs(new V().fromBufferAttribute(right,i+1).distanceTo(b)-.1683/2)<1e-6);
+  }
+  assert.equal(importedTaper(a,a,b,.273,.1683,axis),undefined);
+  assert.equal(importedTaper(a,mid,b,.273,.219,axis),undefined);
+});

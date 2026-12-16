@@ -39,6 +39,37 @@ The harness also skips unsupported terms such as WW+HP, omits unmatched points a
 
 Changing only the XML reducer inference option moves the maximum expansion stress difference for model D, L21 from 100.785 to 41.390 MPa. The worst location moves to 22100–22110. For model A, L5 the same option increases the difference from 1.747 to 24.239 MPa. Keep inference opt-in. Obtain the actual part type and cone geometry for each candidate, then repeat both cases. Do not select the option based on which result is closer.
 
+### Selective inference in Model D
+
+An additional run applied only the proposed eccentric reducer between source nodes 20280 and 20290. The table reports the largest absolute expansion stress difference across the same 83 matched runs in each load case.
+
+| XML interpretation | L21, MPa | L40, MPa |
+|---|---:|---:|
+| All four candidates retained as pipe | 100.785 | 85.700 |
+| Only 20280 → 20290 treated as a reducer | 46.086 | 29.586 |
+| All four candidates treated as reducers | 41.390 | 69.517 |
+
+The selective run moves both maxima to 22100–22110. The ranking changes with the load case. Resolve the original fitting geometry and cone angle before drawing engineering conclusions.
+
+## Workbench review
+
+Use **Open** on a CAESAR II XML input. Each candidate starts unchecked. Review source node pairs, end diameters, projected length and offset type. Cancel or press Escape to keep the previous project. The workbench records the selected and retained pairs in import warnings. Reopen the original XML to make a different selection. For the command API, use `"reducerElements":[[20280,20290]]` with `importCaesarXml`. Reversed, duplicate or unmatched pairs are rejected. Keep `inferB169Reducers` off for selective imports.
+
+The following browser runs used the imported input alone. The separate XML comparison harness above also reads reference outputs, reconstructs load cases and can retry a model with different fitting settings.
+
+| Model | Elements in view | Browser outcome |
+|---|---:|---|
+| A | 15 | Coupled results with issues. Kept the proposed reducer as pipe. |
+| B | 57 | Coupled results with issues. |
+| C | 48 | Geometry only. The matrix conditioning check failed at nodes 383–386. The browser retains the original tee model. |
+| D | 186 | Coupled results with issues. The selected reducer adds one midpoint and one analysis edge to the 185-edge model. |
+| E | 378 | Geometry only. A hydraulic component containing node 10 has no fixed head. |
+| F | 265 | Geometry only. A hydraulic component containing node 50 has no fixed head. |
+
+**Geometry only** is available after network validation succeeds and the coupled solve fails. The project remains navigable. Open Issues for the solver error, circuits missing a pressure reference and original import warnings. A structural connection does not supply hydraulic head. Save writes the inputs and import notes without an evaluation or report. Reopening attempts the solve again. Invalid topology or dimensions that fail validation still block import.
+
+**Display** can hide collision rings for inspection. The issues stay in the model. The optional minimum stroke of 2.4 pixels in solid orthographic views switches off during measurement, sectioning and fading. It affects neither pipe diameters nor model coordinates. Split CII reducers with compatible straight adjacent axes use a tapered display shell. Each half retains its analysis edge and uses the larger end radius for conservative path screening. The drawing supplies no manufacturer geometry or cone-angle verification.
+
 ## Reproduction
 
 Run from the repository root. The second command intentionally exits with two failures until the documented differences are resolved.
@@ -54,6 +85,8 @@ For the local XML study, point CAESAR_XML_DIR at the root containing the matchin
 export CAESAR_XML_DIR=/path/to/paired-exports
 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_INFER_REDUCERS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+CAESAR_XML_MATCH='<model D file name>' CAESAR_XML_REDUCER_ELEMENTS='[[20280,20290]]' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+(cd web && node --test tests/caesar-review.test.mjs)
 ```
 
 The next comparison should isolate one eccentric reducer and one bilinear swivel in small, independently specified models. Compare displacements and end forces before stress factors. Keep a separate list of omitted terms, unmatched nodes and fallback solutions.

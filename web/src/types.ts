@@ -232,6 +232,7 @@ export type PipeJointType = "doubleWeldedSlipOnFlange" | "lapJointFlange" | "thr
  * reads it for drawing only; the keys are edge or node ids as strings.
  */
 export interface StressModelData {
+  ciiReducerMidpoints?: number[];
   sections?: Record<string, StressSectionData>;
   branches?: Record<string, BranchType>;
   joints?: Record<string, PipeJointType>;

@@ -10,7 +10,7 @@ The workbench can solve and review a piping network locally in the browser. It i
 |---|---|---|
 | LambdaClass main · `50cae41` | Integrated through [#66](https://github.com/lambdaclass/stabileo-piping/pull/66) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
-| `feat/core-1-transient-verification` | Local, includes #66 | Dynamic verification, report verdicts, explicit vertical pump diagnostics and a CAESAR II regression test. |
+| `feat/core-1-transient-verification` | Local, includes #66 | Dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 The local core changes have not been merged into main. No CI configuration was added.
@@ -42,7 +42,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- The core branch passed 636 Rust tests with 7 ignored and 104 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances.
+- The core branch passed 637 Rust tests with 7 ignored and 108 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances.
 - [Known issues](KNOWN_ISSUES.md) includes unresolved assumptions and applicability limits. The [CAESAR II rerun](CAESAR_COMPARISON.md) covers Tutorial A and six local XML pairs. Three public benchmark tests remain outside tolerance, covering CAESAR II Tutorial A expansion stress at node 10, its tee SIF comparison, and NRC NRG4 bending stress at node 6 against EPIPE. Reproduce with the same editions, geometry and restraint states before changing formulas or tolerances.
 - **Local core only.** [Structural time history](surge-time-history.md) now retains numerical peaks and blocks edge passes on sustained contact fallback, span refinement limits, detected modal sensitivity or coarse sampling. Missing verification metadata requires recalculation. A clean diagnostic cannot prove convergence.
 - Check the B31.3 expansion range when operating pressures differ. Compare the current difference of two operating-minus-sustained responses against a documented independent reference including support-state changes.
@@ -230,15 +230,15 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
-| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A reproduced. Match tee assumptions with a new export and resolve NRG4 node 6 bending. |
+| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. Match tee and reducer definitions and resolve NRG4 node 6 bending. |
 | 102 | Incorrect passing results | Partial | P0 | Audit varying pressure, changed support states, unsupported SIFs and stale results. |
 | 103 | Time-history verification | Local | P0 | Contact fallback and coarse steps covered. Validate modal sensitivity independently. |
 | 104 | Dynamic mesh warnings | Local | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. |
 | 105 | Vertical pumps under API 610 | Partial | P1 | Declared vertical shafts are unevaluated. Implement vertical limits and compare with an independent case. |
 | 106 | Independent CalculiX checks | Partial | P1 | Extend component references to support interaction and full dynamic networks. |
-| 107 | Industrial model size | Partial | P1 | Create a repeatable end-to-end benchmark across representative large models. |
+| 107 | Industrial model size | Partial | P1 | Six XML inputs displayed through 378 elements. C, E and F still require solver work. Repeat on larger networks. |
 | 108 | Performance and memory | Partial | P2 | Measure solver time, peak memory, frame latency and export cost. |
-| 109 | Result traceability | Partial | P1 | Link each reported value to input revision, units, load case and assumptions. |
+| 109 | Result traceability | Partial | P1 | XML reducer choices retained. Link reported values to revision, units, load case and assumptions. |
 | 110 | Reproducible validation manual | Ready | P1 | Regenerate the manual from benchmark tests and preserve exceptions. |
 
 ### 08 · Engineering deliverables

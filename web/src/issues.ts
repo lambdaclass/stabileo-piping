@@ -6,6 +6,11 @@ export function collectIssues({ evaluation, importFormat, importWarnings }: Pipi
   if (!evaluation.feasible && !issues.some((issue) => issue.severity === "fail")) {
     issues.push({ severity: "fail", source: "Evaluation", message: "Solver reported an infeasible design." });
   }
+  return issues.concat(importIssues({importFormat, importWarnings}));
+}
+
+export function importIssues({importFormat, importWarnings}: Pick<PipingBundle, "importFormat" | "importWarnings">): Issue[] {
+  const issues: Issue[] = [];
   const format = importFormat && /^(pcf|cii|xml|json)$/i.test(importFormat) ? importFormat.toUpperCase() : "file";
   for (const message of importWarnings ?? []) {
     issues.push({ severity: "warn", source: "Import", message: `Original ${format} import: ${message}` });
@@ -103,4 +108,28 @@ export function issueTarget(issue: Issue, network: PipingNetwork): SelectionTarg
   if (multiwordEdge) return { kind: "edge", id: multiwordEdge.id };
   const multiwordNode = network.nodes.find(({ name }) => name?.includes(" ") && text.includes(name.toLowerCase()));
   return multiwordNode ? { kind: "node", id: multiwordNode.id } : null;
+}
+
+/** Structural links do not connect fluid domains. Do not invent a pressure reference. */
+export function missingHeadIssues(network: PipingNetwork): Issue[] {
+  const links = new Map(network.nodes.map(n => [n.id, [] as number[]]));
+  for (const edge of network.edges) {
+    links.get(edge.from)?.push(edge.to);
+    links.get(edge.to)?.push(edge.from);
+  }
+  const heads = new Set(network.nodes.filter(n => n.hydraulic.kind === "tank" || n.hydraulic.kind === "reservoir").map(n => n.id));
+  const pending = new Set(links.keys());
+  const issues: Issue[] = [];
+  for (const nodeId of pending) {
+    const queue = [nodeId];
+    pending.delete(nodeId);
+    for (const id of queue) {
+      for (const next of links.get(id) ?? []) if (pending.delete(next)) queue.push(next);
+    }
+    if (!queue.some(id => heads.has(id))) {
+      issues.push({ severity: "fail", source: "Hydraulics", nodeId,
+        message: `No reservoir or tank in the circuit containing N${nodeId} (${queue.length} points). Check the connections and specify a pressure reference.` });
+    }
+  }
+  return issues;
 }

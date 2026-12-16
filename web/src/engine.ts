@@ -1,3 +1,4 @@
+import type { ReducerCandidate } from "./reducer-review.ts";
 import initWasm, * as wasmApi from "./wasm/piping_wasm.js";
 import {
   DEFAULT_CONSTRAINTS,
@@ -51,6 +52,8 @@ export interface SheetOccasionalInput {
 export interface ImportOptions {
   /** CAESAR II XML input: read ASME B16.9 Table 11 reducer lengths as reducers. */
   inferB169Reducers?: boolean;
+  reducerElements?: [number, number][];
+  ciiName?: string;
 }
 
 export interface ImportSolveResult extends TimedBundleResult {
@@ -58,6 +61,8 @@ export interface ImportSolveResult extends TimedBundleResult {
   warnings: string[];
   /** Import warning codes, in the order of `warnings` (e.g. `ciiXmlReducerCandidates`). */
   warningCodes: string[];
+  reducerCandidates?: ReducerCandidate[];
+  solveError?: string;
   summary: Record<string, unknown>;
 }
 
@@ -460,14 +465,22 @@ export class PipingEngine {
         solveMs: this.lastSolveMs,
       };
     }
-    const raw = unwrapEnvelope(
+    const response: WasmEnvelope = JSON.parse(
       wasmApi.import_text_and_solve_with_options_json(toImportWireText(content), JSON.stringify(options)),
     );
+    // The engine only sets this marker after validating topology and dimensions.
+    // Never treat parse/validation errors or a user-supplied evaluation as a valid solve.
+    const details = response.details as { validatedGeometry?: boolean; format?: string } | undefined;
+    const review = response.status === "error" && details?.validatedGeometry === true &&
+      (details.format === "cii" || (details.format === "json" && JSON.parse(content).importFormat === "cii"));
+    const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
-    const bundle = initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
+    const bundle = !review && initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
     // Import warnings arrive as `{ code, message, line? }` records.
-    const records = Array.isArray(rec.warnings) ? rec.warnings.map(importWarning) : [];
+    const rawWarnings = Array.isArray(rec.warnings) ? rec.warnings : [];
+    const records = rawWarnings.map(importWarning);
+    const reducerCandidates = rawWarnings.find(w => w?.code === "ciiXmlReducerCandidates")?.reducerCandidates;
     const warnings = records.map((w) => w.message);
     const warningCodes = records.map((w) => w.code);
     const format = typeof rec.format === "string" ? rec.format : "unknown";
@@ -478,7 +491,8 @@ export class PipingEngine {
     bundle.importFormat = format;
     bundle.importWarnings = warnings;
     this.lastSolveMs = performance.now() - t0;
-    return { bundle, format, warnings, warningCodes, summary, solveMs: this.lastSolveMs };
+    return { bundle, format, warnings, warningCodes, summary, solveMs: this.lastSolveMs,
+      reducerCandidates, solveError: review ? response.message || "Coupled solve failed" : undefined };
   }
 
   public async optimizeDiameters(
