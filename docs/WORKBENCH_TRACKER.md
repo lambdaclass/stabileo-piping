@@ -128,3 +128,10 @@ El build de WASM y el de Vite terminaron correctamente. Pasaron las 57 pruebas w
 El build web terminó con la advertencia de Vite por tamaño del paquete principal. Pasaron las 64 pruebas web, sin omisiones. Se verificaron además las capturas en Chromium a 1356 × 691. La rama no modifica el motor de cálculo. Siguen vigentes las limitaciones de validación numérica documentadas en Workbench 3.0.
 
 [Área de trabajo, bombas y mediciones](../web/tests/industrial.test.mjs) · [Catálogo y sistemas](../web/tests/catalog.test.mjs) · [Comparación estructural](../web/tests/spatial.test.mjs)
+
+### 16 de diciembre · Revisión del [PR 21](https://github.com/jotabulacios/stabileo-piping-dev/pull/21)
+
+- STR-02 e IV4-01 · `c926e6f`. La descarga de cargas de Stabileo queda bloqueada mientras se lee el archivo o se actualiza el destino, con parámetros inválidos y después de un error de exportación. La prueba intenta descargar en el mismo instante del cambio, verifica la traslación escrita y comprueba la recuperación al quitar un archivo inválido. El inspector separa la carga base y la entrada de la condición OPE. Se distinguen la reacción corregida y la carga de hoja sin ajuste.
+- CAD-05 · `076ef23`. La vista guardada advierte cuando se mueve el rack o se modifican dimensiones del catálogo aunque coincidan los nombres y revisiones. Las vistas previas que guardaban solo rótulos pueden mostrar una advertencia la primera vez que se comparan con una referencia. Volver a guardar la vista tras comprobar el conjunto permite registrar las nuevas firmas.
+
+Pasaron las tres regresiones dirigidas, 17 pruebas de Rust sobre API 610, equilibrio axial y exportación estructural y el control de Clippy para todos los destinos del workspace.
