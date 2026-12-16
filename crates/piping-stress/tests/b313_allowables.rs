@@ -229,3 +229,143 @@ fn minimum_temperature_of_curve_b_grades_follows_the_wall_thickness() {
     );
     assert!(!thick.passed);
 }
+
+/// §302.3.5(e): in the pressure design of §304, S·E is multiplied by the weld joint strength
+/// reduction factor W of Table 302.3.5 for longitudinally or spirally welded pipe. A335 P22
+/// (CrMo) at 538 °C: W = 0.82. Seamless pipe keeps W = 1. Eq. (3a), t = P·D/(2(S·E·W + P·Y)),
+/// so the required wall grows by (S·E + P·Y)/(S·E·W + P·Y).
+#[test]
+fn welded_crmo_pipe_takes_w_from_table_302_3_5_in_the_pressure_design() {
+    use piping_ir::ProductForm;
+    let t = 538.0;
+    let solve = |form| {
+        let mat = MaterialSpec { product_form: Some(form), ..MaterialSpec::a335_p22() };
+        let res = solve_stress(&anchored_line(mat, 21.0, condition(t, 7_000)), &StressOptions::default()).unwrap();
+        res.edges[0].pressure_design.expect("thin-wall pressure design").t_m
+    };
+    let mat = MaterialSpec::a335_p22();
+    let w = mat.weld_strength_reduction_factor(t).unwrap();
+    assert!((w - 0.82).abs() < 1e-12, "{w}");
+    let (s, e, p, y) = (mat.allowable_mpa(t), StressOptions::default().quality_factor_e, 1.0, mat.y_coeff(t));
+    let expected = (s * e + p * y) / (s * e * w + p * y);
+    let ratio = solve(ProductForm::Welded) / solve(ProductForm::Seamless);
+    let ok = (ratio - expected).abs() < 1e-9 * expected;
+    piping_vv::record(
+        env!("CARGO_CRATE_NAME"),
+        "A335 P22 at 538 °C, welded/seamless pressure wall t, eq. (3a) with W = 0.82",
+        expected,
+        ratio,
+        piping_vv::Tol::Rel(1e-9),
+        ok,
+    );
+    assert!(ok, "{ratio} vs {expected}");
+}
+
+/// Table A-1M lists A312 TP321 seamless pipe over 10 mm on line 1 (115 MPa at 100 °C) and
+/// welded pipe on line 31 (138 MPa). Without a product form the lower line is used, with a
+/// warning; under 10 mm both forms are on lines 30/31.
+#[test]
+fn tp321_over_10_mm_takes_the_table_a1m_line_of_its_product_form() {
+    use piping_ir::ProductForm;
+    let sh = |form: Option<ProductForm>, schedule: &str| {
+        let mat = MaterialSpec { product_form: form, ..MaterialSpec::a312_tp321() };
+        let res = solve_stress(&anchored_line_of(300, schedule, mat, 21.0, condition(100.0, 7_000)), &StressOptions::default())
+            .unwrap();
+        (res.edges[0].sh_mpa, res.warnings)
+    };
+    let (smls, _) = sh(Some(ProductForm::Seamless), "80");
+    let (wld, _) = sh(Some(ProductForm::Welded), "80");
+    let (unknown, warnings) = sh(None, "80");
+    let (thin, _) = sh(Some(ProductForm::Seamless), "10S");
+    for (label, published, got) in [("line 1, seamless > 10 mm", 115.0, smls), ("line 31, welded", 138.0, wld)] {
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("A312 TP321 S_h at 100 °C, Table A-1M {label}, MPa"),
+            published,
+            got,
+            piping_vv::Tol::Abs(1e-9),
+            (got - published).abs() < 1e-9,
+        );
+        assert!((got - published).abs() < 1e-9, "{label}: {got}");
+    }
+    assert_eq!(unknown, 115.0);
+    assert!(warnings.iter().any(|w| w.contains("seamless line is used")), "{warnings:?}");
+    assert_eq!(thin, 138.0);
+}
+
+/// §302.3.6(a)(3)(-a) with §302.3.2(e)(2): where the Table A-1M value exceeds two-thirds of the
+/// yield strength at temperature, the occasional allowable starts from 2/3·S_y of BPVC II-D
+/// Table Y-1. A312 TP316 at 300 °C: S = 119 MPa (A-1M), S_y = 132 MPa (Y-1 row 18), so the
+/// limit is 1.33 · 88.0 MPa instead of 1.33 · 119 MPa.
+#[test]
+fn occasional_allowable_is_limited_to_two_thirds_of_yield_for_stainless() {
+    let mat = MaterialSpec::a312_tp316();
+    assert_eq!(mat.allowable_mpa(300.0), 119.0);
+    assert_eq!(mat.try_yield_strength_mpa(300.0, 0.007), Some(132.0));
+    let net = anchored_line(mat, 21.0, condition(300.0, 7_000));
+    let zero = OccasionalLoadCase::seismic("zero", [0.0; 3]);
+    let res = solve_occasional(&net, &net.conditions[0], &zero, &StressOptions::default()).unwrap();
+    let expected = 1.33 * 2.0 / 3.0 * 132.0;
+    for e in &res.edges {
+        let ok = (e.allowable_mpa - expected).abs() < 1e-9 * expected;
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} TP316 at 300 °C occasional allowable 1.33·(2/3·S_y), MPa", e.edge_id),
+            expected,
+            e.allowable_mpa,
+            piping_vv::Tol::Rel(1e-9),
+            ok,
+        );
+        assert!(ok, "edge {}: {} vs {expected}", e.edge_id, e.allowable_mpa);
+    }
+    assert!(res.warnings.iter().any(|w| w.contains("two-thirds of the yield strength")), "{:?}", res.warnings);
+
+    // Carbon steel at 200 °C: 2/3·S_y = 138 MPa is not below S = 138 MPa.
+    let net = anchored_line(MaterialSpec::a106_gr_b(), 21.0, condition(200.0, 7_000));
+    let res = solve_occasional(&net, &net.conditions[0], &zero, &StressOptions::default()).unwrap();
+    assert!(res.edges.iter().all(|e| (e.allowable_mpa - 1.33 * 138.0).abs() < 1e-9));
+}
+
+/// §319.2.2(b)(4) with `operating_moduli`: two 5 m segments in series between anchors, one at
+/// 300 °C and one at the installation temperature. Solved at each segment's modulus E_i the
+/// axial stress is ε₁/(1/E₁ + 1/E₂), and each segment's S_E is that times E_a/E_i. At the
+/// reference modulus alone (the default) both segments carry E_a·ε₁/2.
+#[test]
+fn operating_moduli_solve_each_segment_at_its_modulus_and_rescale_to_ea() {
+    let mat = MaterialSpec::a106_gr_b();
+    let (t_hot, t_inst) = (300.0, 21.0);
+    let net = anchored_line(mat.clone(), t_inst, condition(t_hot, 7_000));
+    let opts = |operating_moduli| StressOptions {
+        operating_moduli,
+        edge_temperatures_c: [(2, t_inst)].into_iter().collect(),
+        ..StressOptions::default()
+    };
+    let eps = mat.thermal_strain(t_inst, t_hot);
+    let (ea, e1, e2) = (mat.e_ambient(), mat.modulus_mpa(t_hot), mat.modulus_mpa(t_inst));
+    assert!(e1 < 0.95 * ea, "{e1} vs {ea}");
+
+    let reference = solve_stress(&net, &opts(false)).unwrap();
+    for e in &reference.edges {
+        let expected = ea * eps / 2.0;
+        assert!((e.se_mpa - expected).abs() < 1e-5 * expected, "edge {}: {} vs {expected}", e.edge_id, e.se_mpa);
+    }
+
+    let res = solve_stress(&net, &opts(true)).unwrap();
+    let sigma = eps / (1.0 / e1 + 1.0 / e2);
+    for (id, e_i) in [(1, e1), (2, e2)] {
+        let expected = sigma * ea / e_i;
+        let got = res.edges.iter().find(|e| e.edge_id == id).unwrap().se_mpa;
+        let ok = (got - expected).abs() < 1e-5 * expected;
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {id} S_E with segment moduli, ε₁/(1/E₁ + 1/E₂)·E_a/E_i, MPa"),
+            expected,
+            got,
+            piping_vv::Tol::Rel(1e-5),
+            ok,
+        );
+        assert!(ok, "edge {id}: {got} vs {expected}");
+    }
+    // Reactions come from the solve at E_m directly: no E_m/E_a scaling on top.
+    assert!(res.reactions.iter().all(|r| r.reaction_modulus_ratio == 1.0));
+}

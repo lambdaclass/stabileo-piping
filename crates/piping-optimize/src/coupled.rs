@@ -733,7 +733,11 @@ mod tests {
         assert_eq!(range.to_condition, "AMBIENT");
         assert!(edge.se_mpa > 300.0, "S_E = {:.2} MPa", edge.se_mpa);
         let material = &net.materials["a106"];
-        let f = cycle_factor_f(7_000, max_stress_range_factor(material, 200.0));
+        // Eq. (1d): the two ranges against the installed state, each about half the
+        // OPE1–AMBIENT range, raise N to about 7000·(1 + 2·0.5³) = 8750.
+        let n = edge.se_equivalent_cycles.expect("the smaller ranges raise N");
+        assert!((8_000..9_500).contains(&n), "N = {n}");
+        let f = cycle_factor_f(n, max_stress_range_factor(material, 200.0));
         let sa = allowable_displacement_range_mpa(f, 138.0, 100.0, edge.sl_mpa);
         assert!(
             (edge.sa_mpa - sa).abs() < 1e-8,

@@ -24,6 +24,7 @@ import {
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   STANDARD_DNS,
   STANDARD_SCHEDULES,
+  type ElementStressResult,
   type HydrotestResult,
   type Issue,
   type McpToolDefinition,
@@ -2534,11 +2535,21 @@ class PipingWorkbenchApp {
             <td class="num">${el.saMpa.toFixed(0)}</td>
             <td class="num">${el.flexibilityFactorK.toFixed(2)}</td>
             <td class="num"><span class="ratio-value"><span class="swatch" style="background:${col}"></span>${(el.governingRatio * 100).toFixed(1)}%</span></td>
-            <td class="center">${el.pressureThicknessOk ? "—" : "Thickness flagged"}</td>
+            <td class="center">${this.pressureCell(el)}</td>
           </tr>`;
       })
       .join("");
 
+  }
+
+  /** Wall check cell: UG-28 margin under vacuum, otherwise the internal pressure flag. */
+  private pressureCell(el: ElementStressResult): string {
+    const x = el.externalPressure;
+    if (x) {
+      const text = `UG-28 ${x.chart}: ${x.externalKpa.toFixed(0)} / ${x.allowableKpa.toFixed(0)} kPa`;
+      return x.pass ? text : `${text} — flagged`;
+    }
+    return el.pressureThicknessOk ? "—" : "Thickness flagged";
   }
 
   private renderHydraulicsTables(): void {

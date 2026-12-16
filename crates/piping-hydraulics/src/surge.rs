@@ -2339,7 +2339,7 @@ fn compile(
                 let rated = rated_pressure_pa(
                     dims.od_m,
                     dims.wall_m,
-                    material.allowable_mpa(temperature_c),
+                    material.allowable_mpa_for_wall(temperature_c, dims.wall_m),
                     material.y_coeff(temperature_c),
                     opts,
                 );

@@ -21,6 +21,7 @@ use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load
 use crate::b31j::{
     cycle_factor_f, max_stress_range_factor,
 };
+use crate::external_pressure::{self, ExternalPressureCheck, ExternalPressureInput};
 use crate::flanges::{pressure_design, PressureDesign, PressureDesignInput};
 use crate::compiler::{
     compile_network, CompiledElementMeta, CompiledModel, RIGID_STIFFNESS_FACTOR,
@@ -193,6 +194,47 @@ fn thinner_margin(a: Option<PressureDesign>, b: Option<PressureDesign>) -> Optio
         (Some(x), Some(y)) => Some(if y.available_m - y.tm_m < x.available_m - x.tm_m { y } else { x }),
         (x, y) => x.or(y),
     }
+}
+
+fn lower_external_margin(
+    a: Option<ExternalPressureCheck>,
+    b: Option<ExternalPressureCheck>,
+) -> Option<ExternalPressureCheck> {
+    match (a, b) {
+        (Some(x), Some(y)) => Some(
+            if y.allowable_kpa / y.external_kpa < x.allowable_kpa / x.external_kpa { y } else { x },
+        ),
+        (x, y) => x.or(y),
+    }
+}
+
+/// ASME B31.3 §304.1.3 / §304.2.4 check of a pipe or bend under negative gauge pressure.
+/// The design length is not modelled, so L/D_o is entered at 50, the longest Figure G
+/// covers; A falls as L grows, so this is the unstiffened (conservative) case.
+fn external_pressure_check(
+    opts: &StressOptions,
+    edge_meta: &crate::compiler::CompiledEdgeMeta,
+    mat: &piping_ir::MaterialSpec,
+    sh_mpa: f64,
+) -> Result<ExternalPressureCheck, String> {
+    let t = edge_meta.temperature_c;
+    let chart = external_pressure::chart_for(mat.grade, t).ok_or_else(|| {
+        format!(
+            "material '{}' has no external pressure chart in ASME BPVC II-D Table 1A",
+            edge_meta.material_key
+        )
+    })?;
+    let wall = edge_meta.dims.wall_m;
+    external_pressure::check(&ExternalPressureInput {
+        od_m: edge_meta.dims.od_m,
+        t_m: wall * (1.0 - opts.mill_tolerance) - opts.corrosion_allowance_m,
+        length_m: 50.0 * edge_meta.dims.od_m,
+        external_kpa: -edge_meta.pressure_pa / 1000.0,
+        chart,
+        temp_c: t,
+        s_mpa: sh_mpa,
+        sy_mpa: mat.try_yield_strength_mpa(t, wall),
+    })
 }
 
 struct ExpansionSifs {
@@ -387,11 +429,21 @@ fn evaluate_compiled_results(
         // S_h at the lowest and highest metal temperatures of the installed–operating cycle
         // (§302.3.5(d)), which for a line operating below its installation temperature are
         // the other way round.
-        let sh = mat.allowable_mpa(edge_meta.temperature_c);
+        let wall = edge_meta.dims.wall_m;
+        let sh = mat.allowable_mpa_for_wall(edge_meta.temperature_c, wall);
         let t_cycle_lo = net.install_temperature_c.min(edge_meta.temperature_c);
         let t_cycle_hi = net.install_temperature_c.max(edge_meta.temperature_c);
-        let sc_cycle = mat.allowable_mpa(t_cycle_lo);
-        let sh_cycle = mat.allowable_mpa(t_cycle_hi);
+        let sc_cycle = mat.allowable_mpa_for_wall(t_cycle_lo, wall);
+        let sh_cycle = mat.allowable_mpa_for_wall(t_cycle_hi, wall);
+        if mat.allowable_depends_on_product_form(wall) && mat.product_form.is_none() {
+            let msg = format!(
+                "Material '{}': Table A-1M lists {} over 10 mm wall on a seamless line (lower allowable) and a welded line; the product form is not recorded, so the seamless line is used.",
+                edge_meta.material_key, mat.name
+            );
+            if !warnings.contains(&msg) {
+                warnings.push(msg);
+            }
+        }
         let f_cycle = cycle_factor_f(cond.cycles, max_stress_range_factor(mat, t_cycle_hi));
         // Table A-1M only gives allowables between the grade's limits; past them the
         // interpolation clamps, so the ratio would be computed against a value the code
@@ -431,7 +483,7 @@ fn evaluate_compiled_results(
             pressure_kpa: edge_meta.pressure_pa / 1000.0,
             s_mpa: sh,
             e_quality: opts.quality_factor_e,
-            w_weld: opts.weld_factor_w,
+            w_weld: weld_factor(mat, edge_meta.temperature_c, opts, &edge_meta.material_key, &mut warnings),
             y_coeff: match (opts.y_coeff, mat.grade) {
                 (-1.0, MaterialGrade::Custom) => 0.4,
                 (-1.0, _) => mat.y_coeff(edge_meta.temperature_c),
@@ -440,15 +492,32 @@ fn evaluate_compiled_results(
             allowance_m: opts.corrosion_allowance_m,
             mill_tolerance: opts.mill_tolerance,
         });
-        let pressure_pass = design.and_then(|d| d.pass);
-        if pressure_pass.is_none() {
-            let reason = if edge_meta.pressure_pa < 0.0 {
-                "negative gauge pressure requires a separate external-pressure check (§304.1.3/§304.2.4)"
-            } else {
-                "input or geometry outside the thin-wall pressure design check (§304.1.2/§304.2.1)"
-            };
-            warnings.push(format!("Edge {}: {reason}.", edge_meta.edge_id));
-        }
+        let external_pressure = if edge_meta.pressure_pa < 0.0 {
+            match external_pressure_check(opts, edge_meta, mat, sh) {
+                Ok(check) => Some(check),
+                Err(reason) => {
+                    warnings.push(format!(
+                        "Edge {}: negative gauge pressure and no ASME B31.3 §304.1.3 external-pressure check: {reason}.",
+                        edge_meta.edge_id
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let pressure_pass = if edge_meta.pressure_pa < 0.0 {
+            external_pressure.map(|x| x.pass)
+        } else {
+            let pass = design.and_then(|d| d.pass);
+            if pass.is_none() {
+                warnings.push(format!(
+                    "Edge {}: input or geometry outside the thin-wall pressure design check (§304.1.2/§304.2.1).",
+                    edge_meta.edge_id
+                ));
+            }
+            pass
+        };
         let pressure_thickness_ok = pressure_pass == Some(true);
 
         let mut best_sl = 0.0_f64;
@@ -550,6 +619,8 @@ fn evaluate_compiled_results(
                     Some(_) => (se_held, Some(SustainedSupportState::Operating)),
                     None => (se_held, None),
                 };
+                // §319.2.2(b)(4): forces solved at E_m, stresses back to E_a (1 otherwise).
+                let se = se * edge_meta.displacement_scale;
 
                 // Liberal allowable stress range SA per ASME B31.3 eq. (1b).
                 let sa = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl);
@@ -576,7 +647,9 @@ fn evaluate_compiled_results(
                         }
                         _ => 0.0,
                     };
-                    let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub) * (1.0 + FORMULA_ROUNDING);
+                    let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub)
+                        * edge_meta.displacement_scale
+                        * (1.0 + FORMULA_ROUNDING);
                     let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_ub)
                         * (1.0 - FORMULA_ROUNDING);
                     let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
@@ -616,6 +689,7 @@ fn evaluate_compiled_results(
             sif_out_plane: edge_meta.sif_out_plane,
             sif_source: edge_meta.sif_source,
             pressure_design: design.filter(|d| d.pass.is_some()),
+            external_pressure,
             governing_ratio,
             temperature_within_limits,
             governing_ratio_upper_bound: ratio_upper_bound.map(|ub| ub.max(governing_ratio)),
@@ -623,6 +697,7 @@ fn evaluate_compiled_results(
             sl_support_state: best_sl_state,
             sl_installed_mpa: best_sl_installed,
             se_support_state: best_se_state,
+            se_equivalent_cycles: None,
         });
     }
     if sus_installed.is_some() {
@@ -969,6 +1044,71 @@ fn evaluate_pump_api610_checks(
             }
         };
 
+        // API 610 axes (Figures 21–25, Annex F.3): X along the shaft, Z vertical, and the
+        // pump centre C on the shaft centreline in the vertical plane through the pedestals.
+        // `stress_data.pumps` gives them; otherwise they are inferred. With one nozzle pipe
+        // horizontal and the other vertical (end suction, top discharge: OH2) the shaft runs
+        // along the horizontal nozzle and C is taken on its centreline below the vertical
+        // nozzle, as in Annex F Example 1A; otherwise the shaft is the horizontal flange to
+        // flange direction and C the flange midpoint.
+        let geometry = net.stress_data.pumps.get(&edge.id).copied().unwrap_or_default();
+        let given_shaft = geometry.shaft_axis.filter(|a| a.iter().all(|v| v.is_finite()) && a[0].hypot(a[1]) > 1e-9);
+        let (a_from, a_to) = (adjacent_pipe_axis(n_from.id, pf), adjacent_pipe_axis(n_to.id, pt));
+        let horizontal = |a: Vec3| a[2].abs() < 0.1;
+        let vertical = |a: Vec3| a[2].abs() > 0.99;
+        let end_nozzle = if horizontal(a_from) && vertical(a_to) {
+            Some((pf, a_from, pt))
+        } else if horizontal(a_to) && vertical(a_from) {
+            Some((pt, a_to, pf))
+        } else {
+            None
+        };
+        let inferred_shaft = end_nozzle.map_or(shaft, |(_, a, _)| [a[0], a[1], 0.0]);
+        let shaft_used = given_shaft.unwrap_or(inferred_shaft);
+        let centre_used = geometry.center_m.unwrap_or_else(|| match (given_shaft, end_nozzle) {
+            (None, Some((p_end, a, p_other))) => {
+                let len = a[0].hypot(a[1]);
+                let u = [a[0] / len, a[1] / len, 0.0];
+                let s = (p_other[0] - p_end[0]) * u[0] + (p_other[1] - p_end[1]) * u[1];
+                [p_end[0] + s * u[0], p_end[1] + s * u[1], p_end[2]]
+            }
+            _ => centre,
+        });
+        if given_shaft.is_none() || geometry.center_m.is_none() {
+            let what = match (given_shaft.is_none(), geometry.center_m.is_none()) {
+                (true, true) => "shaft axis and centre are",
+                (true, false) => "shaft axis is",
+                _ => "centre is",
+            };
+            let how = if end_nozzle.is_some() && given_shaft.is_none() {
+                "from the horizontal (end) nozzle, with the centre on its centreline below the vertical nozzle"
+            } else {
+                "from the flange positions (horizontal flange-to-flange direction, flange midpoint)"
+            };
+            warnings.push(format!(
+                "Pump edge {}: the API 610 {what} not given (stressData.pumps) and taken {how}. The Table 5 component limits and the Annex F pump-centre loads depend on them; enter the pump centre and shaft for a verified check.",
+                edge.id
+            ));
+        }
+        let mut shaft_used = shaft_used;
+        if let Some(g) = given_shaft {
+            let horizontal = g[0].hypot(g[1]);
+            if horizontal <= 1e-9 * g[2].abs().max(1.0) {
+                warnings.push(format!(
+                    "Pump edge {}: the given shaft axis is vertical, but the API 610 Table 5 and Annex F checks take a horizontal shaft; the shaft is taken from the nozzle geometry instead.",
+                    edge.id
+                ));
+                shaft_used = inferred_shaft;
+            } else if g[2].abs() > 1e-6 * horizontal {
+                warnings.push(format!(
+                    "Pump edge {}: the given shaft axis has a vertical component ({:.1}° from horizontal); the API 610 check uses its horizontal projection.",
+                    edge.id,
+                    g[2].abs().atan2(horizontal).to_degrees()
+                ));
+            }
+        }
+        let (centre, shaft) = (centre_used, shaft_used);
+
         // Table 5 allowables depend on the nozzle size, and suction and discharge are
         // often different sizes: each nozzle is checked at its own DN, falling back to
         // the pump's `dn` when the model does not give one.
@@ -1140,7 +1280,38 @@ fn attached_pipe_dn(net: &PipingNetwork, node_id: NodeId, pump_edge: EdgeId) -> 
     sizes.all(|d| d == first).then_some(first)
 }
 
+/// Weld joint strength reduction factor W for the pressure design of an edge (ASME B31.3
+/// §302.3.5(e), used in §304): 1.0 for seamless pipe, Table 302.3.5 at the edge's metal
+/// temperature for welded pipe, and `StressOptions::weld_factor_w` when the product form is
+/// not recorded or the table leaves W to the designer (with a warning for welded pipe).
+fn weld_factor(
+    mat: &piping_ir::MaterialSpec,
+    temperature_c: f64,
+    opts: &StressOptions,
+    material_key: &str,
+    warnings: &mut Vec<String>,
+) -> f64 {
+    match mat.product_form {
+        Some(piping_ir::ProductForm::Seamless) => 1.0,
+        None => opts.weld_factor_w,
+        Some(piping_ir::ProductForm::Welded) => match mat.weld_strength_reduction_factor(temperature_c) {
+            Some(w) => w,
+            None => {
+                let msg = format!(
+                    "Material '{material_key}': ASME B31.3 Table 302.3.5 gives no weld joint strength reduction factor W for welded {} at {temperature_c:.0} °C; the pressure design uses W = {} from the options.",
+                    mat.name, opts.weld_factor_w
+                );
+                if !warnings.contains(&msg) {
+                    warnings.push(msg);
+                }
+                opts.weld_factor_w
+            }
+        },
+    }
+}
+
 /// Displacement stress range of one edge between two operating conditions.
+#[derive(Clone, Copy)]
 struct OperatingRangeEdge {
     se_mpa: f64,
     sa_mpa: f64,
@@ -1148,6 +1319,11 @@ struct OperatingRangeEdge {
     ratio_upper_bound: Option<f64>,
     /// Sustained state of the governing range (see `EdgeStressResult::se_support_state`).
     se_support_state: Option<SustainedSupportState>,
+    /// Cycles N the range's f was taken from, and that f with its cap f_m (eq. (1c)), so the
+    /// envelope can take f again from the equivalent cycles of eq. (1d).
+    cycles: u64,
+    f_cycle: f64,
+    f_max: f64,
 }
 
 /// ASME B31.3 displacement stress range S_E of every edge between operating conditions `a`
@@ -1166,7 +1342,7 @@ struct OperatingRangeEdge {
 /// that sustained state (CAESAR II's EXP convention is the installed pair).
 ///
 /// The allowable S_A of the range takes, conservatively: f from the larger cycle count of the
-/// two (the equivalent-cycle combination of §302.3.5(d) is not implemented), S_c at the lower
+/// two (`envelope_conditions` then lowers f of the greatest range by eq. (1d)), S_c at the lower
 /// and S_h at the higher of the two metal temperatures, and S_L as the larger of the two
 /// conditions' sustained stresses at that point.
 ///
@@ -1216,12 +1392,11 @@ fn operating_range(
             .ok_or_else(|| format!("Missing material '{}'", meta_a.material_key))?;
         let t_lo = meta_a.temperature_c.min(meta_b.temperature_c);
         let t_hi = meta_a.temperature_c.max(meta_b.temperature_c);
-        let sc = mat.allowable_mpa(t_lo);
-        let sh = mat.allowable_mpa(t_hi);
-        let f_cycle = cycle_factor_f(
-            a.cond.cycles.max(b.cond.cycles),
-            max_stress_range_factor(mat, t_hi),
-        );
+        let sc = mat.allowable_mpa_for_wall(t_lo, meta_a.dims.wall_m);
+        let sh = mat.allowable_mpa_for_wall(t_hi, meta_a.dims.wall_m);
+        let cycles = a.cond.cycles.max(b.cond.cycles);
+        let f_max = max_stress_range_factor(mat, t_hi);
+        let f_cycle = cycle_factor_f(cycles, f_max);
         let sec_a = edge_section(net, opts, meta_a)?;
         let sec_b = edge_section(net, opts, meta_b)?;
 
@@ -1231,6 +1406,9 @@ fn operating_range(
             se_ratio: 0.0,
             ratio_upper_bound: cases.first().and_then(|c| c.2).map(|_| 0.0),
             se_support_state: None,
+            cycles,
+            f_cycle,
+            f_max,
         };
         for em_a in a.compiled.elements.iter().filter(|e| e.edge_id == meta_a.edge_id) {
             let id = em_a.solver_element_id;
@@ -1290,8 +1468,10 @@ fn operating_range(
                         .max(sec_b.sustained(sb[0], sb[1], sb[2], sb[3], i_sus, i_t_sus))
                         .max(sl_inst(&sec_a, fia))
                         .max(sl_inst(&sec_b, fib));
+                    // §319.2.2(b)(4): each side back to E_a with its own segment modulus.
+                    let (ka, kb) = (meta_a.displacement_scale, meta_b.displacement_scale);
                     let range = |sa_: [f64; 4], sb: [f64; 4]| -> [f64; 4] {
-                        std::array::from_fn(|k| (oa[k] - sa_[k]) - (ob[k] - sb[k]))
+                        std::array::from_fn(|k| ka * (oa[k] - sa_[k]) - kb * (ob[k] - sb[k]))
                     };
                     let d = range(sa_, sb);
                     let se_held = sec_a.expansion(d, &sif, [0.0; 4]);
@@ -1328,18 +1508,18 @@ fn operating_range(
                             .max(sl_inst_ub(&sec_b, fib, bib))
                             * (1.0 + FORMULA_ROUNDING);
                         let error = [
-                            bsa.n + boa.n + bsb.n + bob.n,
-                            bsa.t + boa.t + bsb.t + bob.t,
-                            bsa.my + boa.my + bsb.my + bob.my,
-                            bsa.mz + boa.mz + bsb.mz + bob.mz,
+                            ka * (bsa.n + boa.n) + kb * (bsb.n + bob.n),
+                            ka * (bsa.t + boa.t) + kb * (bsb.t + bob.t),
+                            ka * (bsa.my + boa.my) + kb * (bsb.my + bob.my),
+                            ka * (bsa.mz + boa.mz) + kb * (bsb.mz + bob.mz),
                         ];
                         let se_inst_ub = d_inst.map_or(0.0, |di| {
                             let (ia, ib) = (bia.unwrap_or(bsa), bib.unwrap_or(bsb));
                             let error = [
-                                ia.n + boa.n + ib.n + bob.n,
-                                ia.t + boa.t + ib.t + bob.t,
-                                ia.my + boa.my + ib.my + bob.my,
-                                ia.mz + boa.mz + ib.mz + bob.mz,
+                                ka * (ia.n + boa.n) + kb * (ib.n + bob.n),
+                                ka * (ia.t + boa.t) + kb * (ib.t + bob.t),
+                                ka * (ia.my + boa.my) + kb * (ib.my + bob.my),
+                                ka * (ia.mz + boa.mz) + kb * (ib.mz + bob.mz),
                             ];
                             sec_a.expansion(di, &sif, error)
                         });
@@ -1368,6 +1548,16 @@ fn operating_range(
 /// either a condition against the installed state or two conditions against each other
 /// (`operating_range`), naming in `se_range` the pair that governs. The reactions of every
 /// condition are kept in `condition_reactions`.
+///
+/// When the computed range varies, ASME B31.3 §302.3.5(d) takes S_E as the greatest computed
+/// range and its allowable S_A from the equivalent cycles of eq. (1d),
+/// `N = N_E + Σ (S_i/S_E)³·N_i`, over every smaller range S_i. Per edge, the greatest range
+/// (largest S_E at any end of any element) gets f from that N; every other range keeps the
+/// check with its own cycles, and the edge reports the largest ratio. Two simplifications,
+/// both conservative: each range enters with its largest S_E over the edge rather than end by
+/// end, and every evaluated range enters the sum, the ranges between two conditions (with the
+/// larger cycle count of the two) as well as each condition against the installed state, so
+/// the same excursion can be counted more than once.
 pub(crate) fn envelope_conditions(
     net: &PipingNetwork,
     opts: &StressOptions,
@@ -1387,22 +1577,35 @@ pub(crate) fn envelope_conditions(
     // Every range: (from, to, per-edge results) with `from == None` the installed state.
     let mut ranges: Vec<(Option<&str>, &str, HashMap<EdgeId, OperatingRangeEdge>)> = Vec::new();
     for (res, sol) in runs {
-        let per_edge = res
-            .edges
-            .iter()
-            .map(|e| {
-                (
-                    e.edge_id,
-                    OperatingRangeEdge {
-                        se_mpa: e.se_mpa,
-                        sa_mpa: e.sa_mpa,
-                        se_ratio: e.se_ratio,
-                        ratio_upper_bound: e.governing_ratio_upper_bound,
-                        se_support_state: e.se_support_state,
-                    },
-                )
-            })
-            .collect();
+        let meta: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
+            sol.compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
+        let mut per_edge = HashMap::with_capacity(res.edges.len());
+        for e in &res.edges {
+            // Same f_m as the condition's own check (`check_condition`).
+            let f_max = match meta.get(&e.edge_id) {
+                Some(m) => {
+                    let mat = net
+                        .materials
+                        .get(&m.material_key)
+                        .ok_or_else(|| format!("Missing material '{}'", m.material_key))?;
+                    max_stress_range_factor(mat, net.install_temperature_c.max(m.temperature_c))
+                }
+                None => 1.0,
+            };
+            per_edge.insert(
+                e.edge_id,
+                OperatingRangeEdge {
+                    se_mpa: e.se_mpa,
+                    sa_mpa: e.sa_mpa,
+                    se_ratio: e.se_ratio,
+                    ratio_upper_bound: e.governing_ratio_upper_bound,
+                    se_support_state: e.se_support_state,
+                    cycles: sol.cond.cycles,
+                    f_cycle: cycle_factor_f(sol.cond.cycles, f_max),
+                    f_max,
+                },
+            );
+        }
         ranges.push((None, sol.cond.id.as_str(), per_edge));
     }
     for i in 0..runs.len() {
@@ -1439,6 +1642,7 @@ pub(crate) fn envelope_conditions(
             }
             edge.pressure_thickness_ok &= e.pressure_thickness_ok;
             edge.pressure_design = thinner_margin(edge.pressure_design, e.pressure_design);
+            edge.external_pressure = lower_external_margin(edge.external_pressure, e.external_pressure);
             edge.temperature_within_limits &= e.temperature_within_limits;
             edge.flexibility_factor_k = edge.flexibility_factor_k.max(e.flexibility_factor_k);
             if e.sif_in_plane.max(e.sif_out_plane) > edge.sif_in_plane.max(edge.sif_out_plane) {
@@ -1448,22 +1652,58 @@ pub(crate) fn envelope_conditions(
             edge.sif_out_plane = edge.sif_out_plane.max(e.sif_out_plane);
             ub = ub.zip(e.governing_ratio_upper_bound).map(|(x, y)| x.max(y));
         }
-        let mut best: Option<(&OperatingRangeEdge, Option<&str>, &str)> = None;
-        for (from, to, per_edge) in &ranges {
-            let Some(r) = per_edge.get(&id) else {
-                ub = None;
-                continue;
-            };
+        let candidates: Vec<(&OperatingRangeEdge, Option<&str>, &str)> = ranges
+            .iter()
+            .filter_map(|(from, to, per_edge)| per_edge.get(&id).map(|r| (r, *from, *to)))
+            .collect();
+        if candidates.len() < ranges.len() {
+            ub = None;
+        }
+        // Eq. (1d): the greatest range S_E takes f from N = N_E + Σ (S_i/S_E)³·N_i.
+        let greatest = candidates
+            .iter()
+            .enumerate()
+            .max_by(|(_, (a, ..)), (_, (b, ..))| {
+                a.se_mpa.total_cmp(&b.se_mpa).then(a.se_ratio.total_cmp(&b.se_ratio))
+            })
+            .map(|(k, _)| k);
+        let equivalent = greatest.and_then(|g| {
+            let e = candidates[g].0;
+            if e.se_mpa <= 0.0 {
+                return None;
+            }
+            let n: f64 = e.cycles as f64
+                + candidates
+                    .iter()
+                    .enumerate()
+                    .filter(|&(k, _)| k != g)
+                    .map(|(_, (r, ..))| (r.se_mpa / e.se_mpa).powi(3) * r.cycles as f64)
+                    .sum::<f64>();
+            let n = n.ceil().min(u64::MAX as f64) as u64;
+            let f = cycle_factor_f(n, e.f_max).min(e.f_cycle);
+            (n > e.cycles && f < e.f_cycle).then_some((g, n, f / e.f_cycle))
+        });
+        let mut best: Option<(OperatingRangeEdge, Option<&str>, &str, Option<u64>)> = None;
+        for (k, &(r, from, to)) in candidates.iter().enumerate() {
+            let mut r = *r;
+            let mut n_eq = None;
+            if let Some((_, n, scale)) = equivalent.filter(|(g, ..)| *g == k) {
+                r.sa_mpa *= scale;
+                r.se_ratio = if r.sa_mpa > 0.0 { r.se_mpa / r.sa_mpa } else { f64::INFINITY };
+                r.ratio_upper_bound = r.ratio_upper_bound.map(|u| u / scale);
+                n_eq = Some(n);
+            }
             ub = ub.zip(r.ratio_upper_bound).map(|(x, y)| x.max(y));
-            if best.is_none_or(|(b, _, _)| r.se_ratio > b.se_ratio) {
-                best = Some((r, *from, *to));
+            if best.as_ref().is_none_or(|(b, ..)| r.se_ratio > b.se_ratio) {
+                best = Some((r, from, to, n_eq));
             }
         }
-        if let Some((r, from, to)) = best {
+        if let Some((r, from, to, n_eq)) = best {
             edge.se_mpa = r.se_mpa;
             edge.sa_mpa = r.sa_mpa;
             edge.se_ratio = r.se_ratio;
             edge.se_support_state = r.se_support_state;
+            edge.se_equivalent_cycles = n_eq;
             edge.se_range = Some(ExpansionRange {
                 from_condition: from.map(str::to_owned),
                 to_condition: to.to_owned(),
@@ -1608,11 +1848,13 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
             } else {
                 (ea.sl_mpa, ea.sl_ratio, ea.sl_support_state)
             };
-            let (se_mpa, sa_mpa, se_ratio, se_support_state) = if eb.se_ratio > ea.se_ratio {
-                (eb.se_mpa, eb.sa_mpa, eb.se_ratio, eb.se_support_state)
-            } else {
-                (ea.se_mpa, ea.sa_mpa, ea.se_ratio, ea.se_support_state)
-            };
+            // N stays with the S_A it produced (eq. (1c)).
+            let (se_mpa, sa_mpa, se_ratio, se_support_state, se_equivalent_cycles) =
+                if eb.se_ratio > ea.se_ratio {
+                    (eb.se_mpa, eb.sa_mpa, eb.se_ratio, eb.se_support_state, eb.se_equivalent_cycles)
+                } else {
+                    (ea.se_mpa, ea.sa_mpa, ea.se_ratio, ea.se_support_state, ea.se_equivalent_cycles)
+                };
             EdgeStressResult {
                 edge_id: ea.edge_id,
                 sl_mpa,
@@ -1631,6 +1873,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     ea.sif_source
                 },
                 pressure_design: thinner_margin(ea.pressure_design, eb.pressure_design),
+                external_pressure: lower_external_margin(ea.external_pressure, eb.external_pressure),
                 governing_ratio: sl_ratio.max(se_ratio),
                 temperature_within_limits: ea.temperature_within_limits
                     && eb.temperature_within_limits,
@@ -1646,6 +1889,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
                     (x, y) => x.or(y),
                 },
                 se_support_state,
+                se_equivalent_cycles,
             }
         } else {
             ea.clone()

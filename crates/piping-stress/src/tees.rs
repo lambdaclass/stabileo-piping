@@ -1090,6 +1090,92 @@ pub fn pipe_junctions(
     out
 }
 
+/// B31J-2017 Table 1-1 Note (7) conditions that the detector can check from the mesh, beyond
+/// the formula limits of `branch_factors`, for every detected tee.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum Note7Issue {
+    /// (e): the run pipe changes diameter or wall within two run diameters of the branch
+    /// centreline on at least one side.
+    RunNotMaintained,
+    /// Three or more pipes meet at the node but not as a branch connection the factors cover
+    /// (run collinear within 1°, branch within 5° of normal to it): no tee SIF is applied.
+    NotABranchConnection,
+}
+
+/// Note (7) issues per node: (e) for each detected tee, and nodes where three or more pipes
+/// meet without forming a detected tee.
+pub fn note7_issues(
+    members: &[PipeLeg],
+    nodes: &BTreeMap<usize, [f64; 3]>,
+    junctions: &[Junction],
+) -> Vec<(usize, Note7Issue)> {
+    let mut at: BTreeMap<usize, Vec<&PipeLeg>> = BTreeMap::new();
+    for m in members.iter().filter(|m| m.od.is_some() && m.wall.is_some()) {
+        at.entry(m.node_i).or_default().push(m);
+        at.entry(m.node_j).or_default().push(m);
+    }
+    let length = |m: &PipeLeg| match (nodes.get(&m.node_i), nodes.get(&m.node_j)) {
+        (Some(a), Some(b)) => norm3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]),
+        _ => f64::INFINITY,
+    };
+    let same = |a: f64, b: f64| (a - b).abs() <= 1e-6 * a.abs().max(b.abs());
+    // Walks the run from `node` along `first` until two run diameters are covered; false when
+    // a pipe of another diameter or wall comes first. A rigid component (flange, valve), the
+    // end of the line or another junction ends the walk: no other run pipe follows.
+    let maintained = |first: &PipeLeg, node: usize| -> bool {
+        let (od, wall) = (first.od.unwrap(), first.wall.unwrap());
+        let limit = 2.0 * od;
+        let (mut leg, mut at_node, mut covered) = (first, node, 0.0);
+        let mut walked = BTreeSet::new();
+        while walked.insert(leg.id) {
+            if leg.rigid {
+                return true;
+            }
+            if !same(leg.od.unwrap(), od) || !same(leg.wall.unwrap(), wall) {
+                return false;
+            }
+            covered += length(leg);
+            if covered >= limit {
+                return true;
+            }
+            let far = if leg.node_i == at_node { leg.node_j } else { leg.node_i };
+            let next: Vec<&PipeLeg> = at
+                .get(&far)
+                .map(|v| v.iter().copied().filter(|m| m.id != leg.id).collect())
+                .unwrap_or_default();
+            if next.len() != 1 {
+                return true;
+            }
+            leg = next[0];
+            at_node = far;
+        }
+        true
+    };
+    let by_id: BTreeMap<usize, &PipeLeg> = members.iter().map(|m| (m.id, m)).collect();
+    let mut out = Vec::new();
+    let mut tees = BTreeSet::new();
+    for j in junctions {
+        if let Junction::Tee { node_id, run, .. } = *j {
+            tees.insert(node_id);
+            let ok = run
+                .iter()
+                .filter_map(|id| by_id.get(id))
+                .all(|m| maintained(m, node_id));
+            if !ok {
+                out.push((node_id, Note7Issue::RunNotMaintained));
+            }
+        }
+    }
+    for (&node_id, legs) in &at {
+        if legs.iter().filter(|m| !m.rigid).count() >= 3 && !tees.contains(&node_id) {
+            out.push((node_id, Note7Issue::NotABranchConnection));
+        }
+    }
+    out.sort_unstable_by_key(|(n, _)| *n);
+    out
+}
+
 /// Evaluates ASME B31J SIFs for every member end meeting a detected branch connection or
 /// concentric reducer.
 ///
@@ -1907,5 +1993,61 @@ mod tests {
         assert_eq!(trans.skipped.len(), 2);
         assert_eq!(trans.skipped[0].reason, FittingSkipReason::FactorBelowOne);
         assert_eq!(trans.skipped[1].reason, FittingSkipReason::NoPipe);
+    }
+
+    #[test]
+    fn note7_flags_a_run_change_within_two_diameters_and_a_lateral() {
+        let leg = |id, ni, nj, d: PipeDims, rigid| PipeLeg {
+            id,
+            node_i: ni,
+            node_j: nj,
+            od: Some(d.od),
+            wall: Some(d.wall),
+            rolled: false,
+            rigid,
+            bend_radius: None,
+        };
+        // DN600 run with a DN500 branch; 2D of the run is 1.219 m.
+        let run_reduced_at = |x: f64, rigid| {
+            let nodes = BTreeMap::from([
+                (1, [-3.0, 0.0, 0.0]),
+                (2, [0.0, 0.0, 0.0]),
+                (3, [x, 0.0, 0.0]),
+                (4, [x + 1.0, 0.0, 0.0]),
+                (5, [0.0, 2.0, 0.0]),
+            ]);
+            let members = vec![
+                leg(1, 1, 2, DN600, false),
+                leg(2, 2, 3, DN600, rigid),
+                leg(3, 3, 4, DN500, false),
+                leg(4, 2, 5, DN500, false),
+            ];
+            let junctions = pipe_junctions(&members, &nodes, &[]);
+            note7_issues(&members, &nodes, &junctions)
+        };
+        assert_eq!(run_reduced_at(0.8, false), vec![(2, Note7Issue::RunNotMaintained)]);
+        assert!(run_reduced_at(1.3, false).is_empty());
+        // A flange or valve on the run ends the walk: the run pipe is not reduced beyond it.
+        assert!(run_reduced_at(0.8, true).is_empty());
+
+        // 45 deg lateral: run collinear, branch not within 5 deg of normal (Note (7)(a)).
+        let s = std::f64::consts::FRAC_1_SQRT_2;
+        let nodes = BTreeMap::from([
+            (1, [-2.0, 0.0, 0.0]),
+            (2, [0.0, 0.0, 0.0]),
+            (3, [2.0, 0.0, 0.0]),
+            (4, [2.0 * s, 2.0 * s, 0.0]),
+        ]);
+        let members = vec![
+            leg(1, 1, 2, DN600, false),
+            leg(2, 2, 3, DN600, false),
+            leg(3, 2, 4, DN500, false),
+        ];
+        let junctions = pipe_junctions(&members, &nodes, &[]);
+        assert!(junctions.iter().all(|j| !matches!(j, Junction::Tee { .. })));
+        assert_eq!(
+            note7_issues(&members, &nodes, &junctions),
+            vec![(2, Note7Issue::NotABranchConnection)]
+        );
     }
 }

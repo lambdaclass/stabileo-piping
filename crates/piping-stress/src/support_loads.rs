@@ -652,6 +652,19 @@ pub fn support_load_sheet(
                 )
             }
             (None, Some(result)) => {
+                match &result.network_fingerprint {
+                    Some(fp) if *fp != crate::occasional::network_fingerprint(net) => {
+                        return Err(format!(
+                            "occasional result '{}' was computed on another model, or before this one was edited: solve it again on this network",
+                            result.case_name
+                        ));
+                    }
+                    Some(_) => {}
+                    None => warnings.push(format!(
+                        "{}: the occasional result carries no network fingerprint, so it cannot be confirmed to belong to this model; only its reaction nodes were checked",
+                        result.case_name
+                    )),
+                }
                 let rxn: RxnMap = result
                     .reactions
                     .iter()
@@ -1021,6 +1034,15 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
                     let col = s.cases.iter().position(|c| c.id == case.id).unwrap_or(0);
                     let v = s.supports[row].loads[col];
                     for (j, &x) in v.iter().enumerate() {
+                        // A NaN load sticks (no comparison beats it) instead of leaving
+                        // the ±∞ seeds behind.
+                        if x.is_nan() {
+                            e.max[k][j] = f64::NAN;
+                            e.min[k][j] = f64::NAN;
+                            e.max_condition[k][j] = ci;
+                            e.min_condition[k][j] = ci;
+                            continue;
+                        }
                         if x > e.max[k][j] {
                             e.max[k][j] = x;
                             e.max_condition[k][j] = ci;

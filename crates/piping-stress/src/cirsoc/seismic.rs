@@ -14,7 +14,7 @@ use crate::dynamics::{
     ResponseSpectrumSpec,
 };
 use crate::occasional::{
-    element_midpoint_z, evaluate_occasional_with_sus, global_element_distributed_load,
+    element_midpoint_z, contact_sustained_cases, evaluate_occasional_with_sus, global_element_distributed_load,
     OccasionalStressResult, DEFAULT_OCCASIONAL_K_FACTOR,
 };
 use crate::StressOptions;
@@ -397,9 +397,11 @@ pub fn solve_cirsoc_seismic(
         warnings.push("Zone 0 seismic exemption used under INPRES-CIRSOC 103-I §2.5.2(b) (H ≤ 12 m, outside Group Ao).".into());
     }
     let sus = solve_3d(&compiled.sus_input)?;
+    let contact_sus = contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
     let stress = evaluate_occasional_with_sus(
         &compiled,
         &sus,
+        &contact_sus,
         net,
         opts,
         format!(
@@ -434,6 +436,51 @@ pub struct CirsocSpectrumResult {
 /// Use the §3.5.1 horizontal elastic ground spectrum with the existing CQC/SRSS
 /// piping solver. Chapter 7 structural reductions and base shear checks require
 /// a model of the host structure.
+/// CIRSOC 103 elastic ground spectrum taken as an ASME B31.3 occasional load case.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CirsocSpectrumOccasionalResult {
+    pub response: crate::dynamics::SpectrumOccasionalResult,
+    pub coefficients: CirsocSeismicCoefficients,
+    pub damping_ratio: f64,
+}
+
+/// The spectrum of [`solve_cirsoc_response_spectrum`] with member forces, support reactions
+/// and the B31.3 §302.3.6 check of S_L + S_occ at `cond` (see
+/// [`crate::dynamics::solve_response_spectrum_occasional`]).
+#[allow(clippy::too_many_arguments)]
+pub fn solve_cirsoc_response_spectrum_occasional(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    options: &ModalOptions,
+    site: &CirsocSeismicSite,
+    direction_xy: [f64; 2],
+    combination_rule: ModalCombinationRule,
+    stress_opts: &StressOptions,
+    k_factor: f64,
+) -> Result<CirsocSpectrumOccasionalResult, String> {
+    let coefficients = site.design_coefficients()?;
+    let damping_ratio = options.damping_ratio;
+    let fa = damping_factor(damping_ratio)?;
+    let spectrum = ResponseSpectrumSpec {
+        points: Vec::new(),
+        direction: [direction_xy[0], direction_xy[1], 0.0],
+        combination_rule,
+        damping_ratio,
+        scale_factor: 1.0,
+    };
+    let response = crate::dynamics::solve_response_spectrum_occasional_with(
+        net,
+        cond,
+        options,
+        &spectrum,
+        stress_opts,
+        k_factor,
+        |period| coefficients.spectral_ordinate(period, fa),
+    )?;
+    Ok(CirsocSpectrumOccasionalResult { response, coefficients, damping_ratio })
+}
+
 pub fn solve_cirsoc_response_spectrum(
     net: &PipingNetwork,
     options: &ModalOptions,

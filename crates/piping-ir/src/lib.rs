@@ -7,8 +7,9 @@ pub mod pressure_design;
 pub mod units;
 pub mod validate;
 
-pub use catalog::{lookup_pipe, MaterialGrade, MaterialSpec, PipeDimensions, STANDARD_DNS};
+pub use catalog::{lookup_pipe, MaterialGrade, MaterialSpec, PipeDimensions, ProductForm, STANDARD_DNS};
 pub use model::{
+    PumpGeometry,
     BranchType, NodeLink, PipeJoint, StressBendArc, StressCase, StressEdgeCase, StressModelData, StressSection,
     EdgeId, EdgeKind, Fluid, HydraulicNodeKind, NodeId, ObstacleBox, OperatingCondition,
     PipingEdge, PipingNetwork, PipingNode, PumpCurve, SupportKind, ValveCharacteristic, ValveControl,

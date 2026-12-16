@@ -480,3 +480,39 @@ fn wind_member_geometry_uses_override_and_exposed_insulation() {
     spec.speed_m_s = Some(-82.7);
     assert!(spec.basic_speed_m_s().is_err());
 }
+
+/// The CIRSOC 103 spectrum as a B31.3 occasional case gives the same modal summary as the
+/// spectrum-only command and checks S_L + S_occ with the combined member forces.
+#[test]
+fn cirsoc_spectrum_occasional_matches_the_spectrum_and_checks_b313() {
+    let spec = seismic_spec();
+    let net = cantilever();
+    let only = solve_cirsoc_response_spectrum(
+        &net,
+        &ModalOptions::default(),
+        &spec.site,
+        [0.0, 1.0],
+        ModalCombinationRule::Cqc,
+    )
+    .unwrap();
+    let occ = solve_cirsoc_response_spectrum_occasional(
+        &net,
+        &net.conditions[0],
+        &ModalOptions::default(),
+        &spec.site,
+        [0.0, 1.0],
+        ModalCombinationRule::Cqc,
+        &StressOptions::default(),
+        1.33,
+    )
+    .unwrap();
+    let r = &occ.response;
+    close(r.spectrum.total_base_shear_kn, only.response.total_base_shear_kn);
+    close(r.spectrum.max_displacement_m, only.response.max_displacement_m);
+    assert_eq!(r.spectrum.modal_sa_g, only.response.modal_sa_g);
+    assert!((r.occasional.max_occ_displacement_m - only.response.max_displacement_m).abs() < 1e-9);
+    assert!(r.occasional.edges.iter().all(|e| e.s_occ_mpa > 0.0
+        && (e.total_stress_mpa - e.sl_mpa - e.s_occ_mpa).abs() < 1e-9
+        && (e.ratio - e.total_stress_mpa / e.allowable_mpa).abs() < 1e-12));
+    assert_eq!(r.occasional.passed, r.occasional.edges.iter().all(|e| e.passed));
+}

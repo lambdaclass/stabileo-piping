@@ -114,6 +114,20 @@ const SUITES: &[Suite] = &[
         referent: "ASME B31.3-2022 §302.3.5 eqs. (1a)–(1c) (cycle factor f, f_m, 138 MPa limit on S_c and S_h), §302.3.6(a) occasional limit, Table A-1M minimum temperatures.",
     },
     Suite {
+        id: "external_pressure",
+        package: "piping-stress",
+        class: Class::PublishedExample,
+        title: "External pressure, UG-28(c)",
+        referent: "ASME PTB-4-2013 Example E4.4.1 (VIII-1 solution): cylinder under external pressure by UG-28(c) with Section II Part D Figure G and chart CS-2; values read off the charts by the example.",
+    },
+    Suite {
+        id: "response_spectrum",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Response spectrum member forces",
+        referent: "Euler–Bernoulli clamped–free beam, first mode in closed form: base shear m·S_a·(∫φ)²/∫φ² and base moment m·S_a·∫φ·∫φx/∫φ² (integrals by Simpson's rule on the exact mode shape); consistency of the static modal solve with Γ·S_a/ω²·φ and of S_occ with M/Z.",
+    },
+    Suite {
         id: "sustained_support_conditions",
         package: "piping-stress",
         class: Class::CodeFormula,

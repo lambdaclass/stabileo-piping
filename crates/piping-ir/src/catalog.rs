@@ -1154,55 +1154,81 @@ const TP347_MPA: &[f64] = &[
     11.4, 8.97, 7.08, 5.89, 5.52,
 ];
 
-/// ASME BPVC Section II Part D Table Y-1 representative yield strengths Sy(T) (MPa).
-const SY_T_GRID: &[f64] = &[
-    40.0, 100.0, 150.0, 200.0, 250.0, 300.0, 350.0, 400.0, 450.0, 500.0, 550.0, 600.0, 650.0,
-    700.0, 750.0, 800.0,
+/// Table A-1M line 1: A312 TP321 seamless pipe over 10 mm (Su 485, Sy 170 MPa), on
+/// `STAINLESS_T`. From 550 °C it equals lines 30/31.
+const TP321_SMLS_THICK_MPA: &[f64] = &[
+    115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 115.0, 112.0, 109.0, 106.0, 104.0, 102.0,
+    100.0, 99.0, 97.0, 96.3, 95.3, 94.4, 93.6, 88.7, 59.2, 44.0, 32.9, 24.5, 18.3, 12.5, 8.49,
+    6.19, 4.28, 2.75, 1.74,
 ];
+/// Wall above which Table A-1M lists A312 TP321 seamless pipe on line 1 (">10" mm).
+const TP321_THICK_WALL_M: f64 = 0.010;
+
+/// ASME B31.3-2022 Table 302.3.5 component temperatures (°C) and W per steel group.
+const W_T: &[f64] = &[
+    427.0, 454.0, 482.0, 510.0, 538.0, 566.0, 593.0, 621.0, 649.0, 677.0, 704.0, 732.0, 760.0,
+    788.0, 816.0,
+];
+/// CrMo [Notes (1)–(3)]: tabulated from 427 to 649 °C.
+const W_CRMO: &[f64] = &[1.0, 0.95, 0.91, 0.86, 0.82, 0.77, 0.73, 0.68, 0.64];
+/// CSEF with subcritical PWHT [Notes (3), (4)]: tabulated from 482 to 649 °C.
+const W_CSEF_SUBCRITICAL: &[f64] = &[1.0, 0.5, 0.5, 0.5, 0.5, 0.5, 0.5];
+/// Austenitic stainless grade 3xx [Notes (7), (8)]: tabulated from 510 to 816 °C.
+const W_AUSTENITIC: &[f64] = &[1.0, 0.95, 0.91, 0.86, 0.82, 0.77, 0.73, 0.68, 0.64, 0.59, 0.55, 0.5];
+
+/// ASME BPVC Section II Part D (2015, metric) Table Y-1 temperature columns (°C). Y-1 has no
+/// column above 525 °C.
+const SY_T_GRID: &[f64] = &[
+    40.0, 65.0, 100.0, 125.0, 150.0, 175.0, 200.0, 225.0, 250.0, 275.0, 300.0, 325.0, 350.0, 375.0,
+    400.0, 425.0, 450.0, 475.0, 500.0, 525.0,
+];
+// Table Y-1 rows (2015 metric), values copied from the text: SA-53 B / SA-106 B / SA-333 6
+// (rows 1–3, 6, identical), SA-106 C (35), SA-335 P11 (36), P22 (11), P5 and P9 (21, 39,
+// identical), P91 (4), SA-312 TP304 (26), TP304L (36), TP316 (18), TP316L (37), TP321 ≤ 10 mm
+// and welded (22), TP321 > 10 mm (9), TP347 (36).
 const SY_CARBON_35KSI: &[f64] = &[
-    241.0, 220.0, 211.0, 204.0, 194.0, 184.0, 176.0, 169.0, 161.0, 149.0, 134.0, 114.0,
+    241.0, 227.0, 220.0, 217.0, 214.0, 210.0, 207.0, 203.0, 198.0, 194.0, 188.0, 183.0, 177.0, 172.0, 167.0, 162.0, 158.0, 154.0, 150.0, 146.0,
 ];
 const SY_A106C: &[f64] = &[
-    276.0, 252.0, 241.0, 233.0, 222.0, 210.0, 201.0, 193.0, 184.0,
-];
-const SY_API5LX52: &[f64] = &[
-    359.0, 327.0, 314.0, 303.0, 289.0, 274.0, 262.0, 251.0,
+    276.0, 259.0, 251.0, 248.0, 244.0, 240.0, 237.0, 232.0, 227.0, 221.0, 216.0, 209.0, 202.0, 196.0, 191.0, 185.0, 180.0, 176.0, 171.0, 167.0,
 ];
 const SY_P11: &[f64] = &[
-    207.0, 189.0, 181.0, 174.0, 167.0, 160.0, 154.0, 148.0, 142.0, 136.0, 128.0, 117.0, 102.0,
+    207.0, 197.0, 190.0, 185.0, 181.0, 178.0, 175.0, 172.0, 169.0, 166.0, 164.0, 161.0, 158.0, 155.0, 153.0, 149.0, 145.0, 142.0, 137.0, 132.0,
 ];
 const SY_P22: &[f64] = &[
-    207.0, 193.0, 186.0, 181.0, 177.0, 174.0, 170.0, 166.0, 161.0, 154.0, 145.0, 132.0, 114.0,
+    207.0, 197.0, 192.0, 190.0, 187.0, 186.0, 185.0, 185.0, 185.0, 185.0, 185.0, 185.0, 185.0, 185.0, 185.0, 184.0, 181.0, 178.0, 173.0, 167.0,
 ];
 const SY_P5_P9: &[f64] = &[
-    207.0, 186.0, 179.0, 174.0, 170.0, 166.0, 161.0, 155.0, 148.0, 139.0, 128.0, 113.0, 94.0,
+    207.0, 193.0, 186.0, 182.0, 180.0, 179.0, 178.0, 177.0, 177.0, 176.0, 175.0, 173.0, 171.0, 168.0, 165.0, 160.0, 154.0, 148.0, 140.0, 132.0,
 ];
 const SY_P91: &[f64] = &[
-    414.0, 393.0, 381.0, 371.0, 363.0, 355.0, 346.0, 334.0, 318.0, 297.0, 268.0, 229.0, 181.0,
+    414.0, 394.0, 384.0, 380.0, 378.0, 378.0, 377.0, 377.0, 377.0, 377.0, 377.0, 375.0, 371.0, 366.0, 358.0, 348.0, 337.0, 322.0, 306.0, 288.0,
 ];
 const SY_TP304: &[f64] = &[
-    207.0, 172.0, 155.0, 143.0, 134.0, 127.0, 122.0, 117.0, 113.0, 109.0, 106.0, 102.0, 98.0,
-    93.0, 86.0, 77.0,
+    207.0, 184.0, 170.0, 161.0, 154.0, 148.0, 144.0, 139.0, 135.0, 132.0, 129.0, 126.0, 123.0, 121.0, 118.0, 117.0, 114.0, 112.0, 110.0, 108.0,
 ];
 const SY_TP304L: &[f64] = &[
-    172.0, 147.0, 132.0, 121.0, 113.0, 107.0, 102.0, 98.0, 95.0, 92.0, 89.0, 86.0, 82.0, 78.0,
-    73.0, 66.0,
+    172.0, 157.0, 146.0, 138.0, 132.0, 126.0, 121.0, 117.0, 114.0, 111.0, 108.0, 106.0, 104.0, 103.0, 101.0, 100.0, 98.9, 97.1, 95.2, 93.0,
 ];
 const SY_TP316: &[f64] = &[
-    207.0, 178.0, 161.0, 148.0, 139.0, 132.0, 126.0, 122.0, 118.0, 115.0, 113.0, 110.0, 106.0,
-    101.0, 94.0, 84.0,
+    207.0, 189.0, 176.0, 168.0, 161.0, 154.0, 148.0, 144.0, 139.0, 136.0, 132.0, 129.0, 127.0, 125.0, 123.0, 122.0, 121.0, 120.0, 118.0, 117.0,
 ];
 const SY_TP316L: &[f64] = &[
-    172.0, 146.0, 132.0, 121.0, 113.0, 107.0, 103.0, 99.0, 96.0, 93.0, 91.0, 88.0, 85.0, 81.0,
-    75.0, 68.0,
+    172.0, 157.0, 145.0, 137.0, 131.0, 125.0, 121.0, 118.0, 114.0, 111.0, 109.0, 107.0, 105.0, 103.0, 101.0, 99.4, 97.5, 95.7, 93.8, 92.0,
 ];
 const SY_TP321: &[f64] = &[
-    205.0, 176.0, 161.0, 150.0, 142.0, 136.0, 131.0, 127.0, 124.0, 121.0, 118.0, 114.0, 108.0,
-    100.0, 90.0, 78.0,
+    207.0, 194.0, 184.0, 177.0, 171.0, 165.0, 160.0, 154.0, 150.0, 146.0, 142.0, 139.0, 136.0, 133.0, 132.0, 130.0, 128.0, 127.0, 126.0, 125.0,
+];
+const SY_TP321_THICK: &[f64] = &[
+    172.0, 162.0, 154.0, 147.0, 143.0, 138.0, 133.0, 129.0, 125.0, 121.0, 118.0, 116.0, 113.0, 111.0, 110.0, 108.0, 107.0, 106.0, 105.0, 104.0,
 ];
 const SY_TP347: &[f64] = &[
-    207.0, 185.0, 173.0, 164.0, 157.0, 152.0, 147.0, 144.0, 141.0, 138.0, 135.0, 131.0, 124.0,
-    115.0, 103.0, 89.0,
+    207.0, 197.0, 189.0, 182.0, 177.0, 172.0, 166.0, 162.0, 157.0, 154.0, 150.0, 147.0, 145.0, 142.0, 141.0, 140.0, 139.0, 139.0, 139.0, 139.0,
+];
+/// API 5L X52 is not in Table Y-1 (API 5L is not an ASME specification): representative
+/// values, not checked against any source; [`MaterialSpec::try_yield_strength_mpa`] gives none.
+const SY_API5LX52: &[f64] = &[
+    359.0, 345.7, 327.0, 320.5, 314.0, 308.5, 303.0, 296.0, 289.0, 281.5, 274.0, 268.0, 262.0, 256.5, 251.0,
 ];
 
 struct GradeMeta {
@@ -1428,6 +1454,22 @@ pub struct MaterialSpec {
     /// Operating allowable Sh, MPa (used for Custom grade above 40 °C).
     pub sh_mpa: f64,
     pub sy_mpa: f64,
+    /// Seamless or welded (longitudinal or spiral seam) pipe. It selects the ASME B31.3
+    /// Table A-1M line where the grade has one per product form (A312 TP321 over 10 mm), and
+    /// the weld joint strength reduction factor W of Table 302.3.5 (welded pipe only). `None`
+    /// when not recorded: the conservative line is taken, and W is the caller's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub product_form: Option<ProductForm>,
+}
+
+/// Product form of a pipe material (ASME B31.3 Table A-1M "Product Form" column).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ProductForm {
+    /// Seamless pipe.
+    Seamless,
+    /// Pipe with a longitudinal or spiral (helical) seam weld.
+    Welded,
 }
 
 impl MaterialSpec {
@@ -1442,6 +1484,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 241.0,
+            product_form: None,
         }
     }
 
@@ -1456,6 +1499,7 @@ impl MaterialSpec {
             sc_mpa: 161.0,
             sh_mpa: 161.0,
             sy_mpa: 276.0,
+            product_form: None,
         }
     }
 
@@ -1470,6 +1514,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 241.0,
+            product_form: None,
         }
     }
 
@@ -1484,6 +1529,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 241.0,
+            product_form: None,
         }
     }
 
@@ -1498,6 +1544,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 241.0,
+            product_form: None,
         }
     }
 
@@ -1512,6 +1559,7 @@ impl MaterialSpec {
             sc_mpa: 153.0,
             sh_mpa: 153.0,
             sy_mpa: 359.0,
+            product_form: None,
         }
     }
 
@@ -1526,6 +1574,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1540,6 +1589,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1554,6 +1604,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1568,6 +1619,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1582,6 +1634,7 @@ impl MaterialSpec {
             sc_mpa: 195.0,
             sh_mpa: 195.0,
             sy_mpa: 414.0,
+            product_form: None,
         }
     }
 
@@ -1596,6 +1649,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1610,6 +1664,7 @@ impl MaterialSpec {
             sc_mpa: 115.0,
             sh_mpa: 115.0,
             sy_mpa: 172.0,
+            product_form: None,
         }
     }
 
@@ -1624,6 +1679,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1638,6 +1694,7 @@ impl MaterialSpec {
             sc_mpa: 115.0,
             sh_mpa: 115.0,
             sy_mpa: 172.0,
+            product_form: None,
         }
     }
 
@@ -1651,7 +1708,8 @@ impl MaterialSpec {
             alpha_per_c: 1.65e-5,
             sc_mpa: 138.0,
             sh_mpa: 138.0,
-            sy_mpa: 205.0,
+            sy_mpa: 207.0, // Table Y-1 row 22 at 40 °C (Table A-1M prints 205)
+            product_form: None,
         }
     }
 
@@ -1666,6 +1724,7 @@ impl MaterialSpec {
             sc_mpa: 138.0,
             sh_mpa: 138.0,
             sy_mpa: 207.0,
+            product_form: None,
         }
     }
 
@@ -1953,12 +2012,36 @@ impl MaterialSpec {
         self.allowable_mpa(REFERENCE_TEMP_C)
     }
 
-    /// Minimum yield strength `Sy(T)` at `temp_c`, MPa (ASME BPVC II-D Table Y-1).
+    /// Minimum yield strength `Sy(T)` at `temp_c`, MPa (ASME BPVC II-D Table Y-1, 2015). Past
+    /// the last tabulated temperature the last value is kept, which overstates S_y; use
+    /// [`Self::try_yield_strength_mpa`] where that matters.
     pub fn yield_strength_mpa(&self, temp_c: f64) -> f64 {
         match grade_meta(self.grade) {
             None => self.sy_mpa,
             Some(meta) => interp(&SY_T_GRID[..meta.sy_mpa.len()], meta.sy_mpa, temp_c),
         }
+    }
+
+    /// `Sy(T)` from ASME BPVC II-D (2015, metric) Table Y-1 for a component of nominal wall
+    /// `nominal_wall_m`, interpolated between its columns. `None` above the last tabulated
+    /// temperature (525 °C; 500 °C for SA-106 C has a value at 525), for `Custom` grades and
+    /// for API 5L X52, which Y-1 does not list. A312 TP321 over 10 mm takes the Y-1 row of
+    /// seamless pipe over 10 mm (170 MPa) unless the material is recorded as welded, as
+    /// [`Self::allowable_mpa_for_wall`] does with Table A-1M.
+    pub fn try_yield_strength_mpa(&self, temp_c: f64, nominal_wall_m: f64) -> Option<f64> {
+        if self.grade == MaterialGrade::Api5LX52 {
+            return None;
+        }
+        let meta = grade_meta(self.grade)?;
+        let row = if self.allowable_depends_on_product_form(nominal_wall_m)
+            && self.product_form != Some(ProductForm::Welded)
+        {
+            SY_TP321_THICK
+        } else {
+            meta.sy_mpa
+        };
+        let grid = &SY_T_GRID[..row.len()];
+        (temp_c <= grid[grid.len() - 1]).then(|| interp(grid, row, temp_c))
     }
 
     /// Specified minimum tensile strength `Su` at room temperature, MPa (Table A-1M).
@@ -1973,6 +2056,60 @@ impl MaterialSpec {
     /// of the exemptions of §323.2.2.
     pub fn temperature_limits_c(&self, nominal_wall_m: f64) -> Option<(f64, f64)> {
         grade_meta(self.grade).map(|m| (m.min_temp.at(nominal_wall_m), m.max_temp_c))
+    }
+
+    /// Whether ASME B31.3 Table A-1M puts this grade, at `nominal_wall_m`, on a different line
+    /// for seamless and welded pipe: A312 TP321 over 10 mm (line 1 seamless, 115 MPa at
+    /// 40 °C; line 31 welded, 138 MPa).
+    pub fn allowable_depends_on_product_form(&self, nominal_wall_m: f64) -> bool {
+        self.grade == MaterialGrade::A312Tp321 && nominal_wall_m > TP321_THICK_WALL_M
+    }
+
+    /// Basic allowable stress (MPa) of a component of nominal wall `nominal_wall_m`: as
+    /// [`Self::allowable_mpa`], except where Table A-1M has a line per product form
+    /// ([`Self::allowable_depends_on_product_form`]). There, welded pipe takes the welded
+    /// line and seamless pipe, or pipe of unrecorded product form, the seamless one, which is
+    /// lower.
+    pub fn allowable_mpa_for_wall(&self, temp_c: f64, nominal_wall_m: f64) -> f64 {
+        if self.allowable_depends_on_product_form(nominal_wall_m)
+            && self.product_form != Some(ProductForm::Welded)
+        {
+            return interp(STAINLESS_T, TP321_SMLS_THICK_MPA, temp_c);
+        }
+        self.allowable_mpa(temp_c)
+    }
+
+    /// Weld joint strength reduction factor W of ASME B31.3-2022 Table 302.3.5 for a
+    /// longitudinal or spiral seam at component temperature `temp_c`, interpolated linearly
+    /// (General Note (e)) and 1.0 below the tabulated range (General Note (a)). `None` where
+    /// the table leaves W to the designer: above its range for the group (carbon steel above
+    /// 593 °C, CrMo above 649 °C, ...) and for `Custom` grades (Note (9) needs T_cr from
+    /// BPVC II-D). A335 P91 (CSEF) takes the subcritical-PWHT row, the lower one; with
+    /// normalizing and tempering after welding W is higher, and the caller can supply it.
+    pub fn weld_strength_reduction_factor(&self, temp_c: f64) -> Option<f64> {
+        use MaterialGrade as G;
+        let (t0, w): (usize, &[f64]) = match self.grade {
+            G::Custom => return None,
+            G::A106GrB | G::A106GrC | G::A53GrB | G::A333Gr6 | G::Api5LGrB | G::Api5LX52 => {
+                return (temp_c <= 593.0).then_some(1.0);
+            }
+            G::A335P11 | G::A335P22 | G::A335P5 | G::A335P9 => (0, W_CRMO),
+            G::A335P91 => (2, W_CSEF_SUBCRITICAL),
+            G::A312Tp304
+            | G::A312Tp304L
+            | G::A312Tp316
+            | G::A312Tp316L
+            | G::A312Tp321
+            | G::A312Tp347 => (3, W_AUSTENITIC),
+        };
+        let t = &W_T[t0..t0 + w.len()];
+        if temp_c <= t[0] {
+            Some(1.0)
+        } else if temp_c > t[t.len() - 1] {
+            None
+        } else {
+            Some(interp(t, w, temp_c))
+        }
     }
 
     /// Temperature coefficient `Y` for `t < D/6` per ASME B31.3 Table 304.1.1,
@@ -2239,12 +2376,36 @@ mod tests {
             sc_mpa: 150.0,
             sh_mpa: 120.0,
             sy_mpa: 250.0,
+            product_form: None,
         };
         assert_eq!(custom.modulus_mpa(300.0), 190_000.0);
         assert_eq!(custom.allowable_mpa(20.0), 150.0);
         assert_eq!(custom.allowable_mpa(200.0), 120.0);
         assert_eq!(custom.yield_strength_mpa(300.0), 250.0);
         assert!((custom.thermal_strain(20.0, 120.0) - 1.5e-3).abs() < 1e-12);
+    }
+
+    /// ASME B31.3-2022 Table 302.3.5, read at tabulated columns and interpolated between them
+    /// (General Note (e)); 1.0 below the tabulated range (General Note (a)).
+    #[test]
+    fn weld_strength_reduction_factor_follows_table_302_3_5() {
+        let w = |m: MaterialSpec, t: f64| m.weld_strength_reduction_factor(t);
+        assert_eq!(w(MaterialSpec::a106_gr_b(), 400.0), Some(1.0));
+        assert_eq!(w(MaterialSpec::a106_gr_b(), 593.0), Some(1.0));
+        assert_eq!(w(MaterialSpec::a106_gr_b(), 600.0), None);
+        assert_eq!(w(MaterialSpec::a335_p11(), 427.0), Some(1.0));
+        assert_eq!(w(MaterialSpec::a335_p22(), 566.0), Some(0.77));
+        assert_eq!(w(MaterialSpec::a335_p5(), 649.0), Some(0.64));
+        assert_eq!(w(MaterialSpec::a335_p9(), 650.0), None);
+        let mid = w(MaterialSpec::a335_p22(), 496.0).unwrap();
+        assert!((mid - (0.91 + 0.86) / 2.0).abs() < 1e-12, "{mid}");
+        assert_eq!(w(MaterialSpec::a335_p91(), 482.0), Some(1.0));
+        assert_eq!(w(MaterialSpec::a335_p91(), 538.0), Some(0.5));
+        assert_eq!(w(MaterialSpec::a312_tp316(), 500.0), Some(1.0));
+        assert_eq!(w(MaterialSpec::a312_tp304(), 816.0), Some(0.5));
+        assert_eq!(w(MaterialSpec::a312_tp347(), 677.0), Some(0.73));
+        let custom = MaterialSpec { grade: MaterialGrade::Custom, ..MaterialSpec::a106_gr_b() };
+        assert_eq!(w(custom, 300.0), None);
     }
 
     /// B31.3-2022 Table A-1M tabulates one ambient allowable for "Min. Temp. to 40" °C, and a
@@ -2263,6 +2424,7 @@ mod tests {
             sc_mpa: 137.90,
             sh_mpa: 119.28,
             sy_mpa: 241.0,
+            product_form: None,
         };
         for t in [-29.0, 21.0, 21.11, 25.0, 40.0] {
             assert_eq!(custom.allowable_mpa(t), 137.90, "{t} C");

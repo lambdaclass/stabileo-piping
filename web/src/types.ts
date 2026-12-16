@@ -199,6 +199,8 @@ export interface MaterialSpec {
   scMpa: number;
   shMpa: number;
   syMpa: number;
+  /** Seamless or welded pipe (Table A-1M line and Table 302.3.5 W); absent when not recorded. */
+  productForm?: "seamless" | "welded";
 }
 
 /** As-entered section of an edge (mirrors piping_ir::StressSection; imported models only). */
@@ -368,6 +370,33 @@ export interface ElementStressResult {
   slSupportState?: SustainedSupportState;
   /** Sustained state subtracted in the range that gives `seMpa`, when a support changes state. */
   seSupportState?: SustainedSupportState;
+  /** With several conditions: equivalent cycles N of B31.3 eq. (1d) behind `saMpa`, when the smaller ranges raise it. */
+  seEquivalentCycles?: number;
+  /** B31.3 §304.1.3 / VIII-1 UG-28(c) check under negative gauge pressure. */
+  externalPressure?: ExternalPressureCheck;
+}
+
+/** Maximum allowable external working pressure of a pipe under vacuum (UG-28(c)). */
+export interface ExternalPressureCheck {
+  chart: string;
+  externalKpa: number;
+  allowableKpa: number;
+  factorA: number;
+  factorBMpa: number;
+  pass: boolean;
+}
+
+function asExternalPressure(x: unknown): ExternalPressureCheck | undefined {
+  if (x === null || typeof x !== "object") return undefined;
+  const r = asRec(x);
+  return {
+    chart: asOptStr(r.chart) ?? "",
+    externalKpa: pickNum(r, ["externalKpa", "external_kpa"]),
+    allowableKpa: pickNum(r, ["allowableKpa", "allowable_kpa"]),
+    factorA: pickNum(r, ["factorA", "factor_a"]),
+    factorBMpa: pickNum(r, ["factorBMpa", "factor_b_mpa"]),
+    pass: pickBool(r, ["pass"], false),
+  };
 }
 
 /** Support scenario of a sustained case (B31.3 Appendix S, Table S302.6.2). */
@@ -564,6 +593,7 @@ export interface OccasionalStressResult {
   edges: OccasionalEdgeResult[];
   reactions?: OccasionalReactionResult[];
   warnings: string[];
+  networkFingerprint?: string;
 }
 
 export interface HydrotestEdgeResult {
@@ -970,6 +1000,8 @@ function normalizeElementStress(el: unknown, fallbackEdgeId: number): ElementStr
       : {}),
     slSupportState: asSupportState(r.slSupportState ?? r.sl_support_state),
     seSupportState: asSupportState(r.seSupportState ?? r.se_support_state),
+    seEquivalentCycles: asOptNum(r.seEquivalentCycles ?? r.se_equivalent_cycles),
+    externalPressure: asExternalPressure(r.externalPressure ?? r.external_pressure),
   };
 }
 

@@ -189,7 +189,7 @@ pub fn sustained_influence(
             .materials
             .get(&edge_meta.material_key)
             .ok_or_else(|| InfluenceError::Model(format!("Missing material '{}'", edge_meta.material_key)))?;
-        let sh = mat.allowable_mpa(edge_meta.temperature_c);
+        let sh = mat.allowable_mpa_for_wall(edge_meta.temperature_c, edge_meta.dims.wall_m);
         let is_rigid_pump = linear.rigidize_valves_and_pumps
             && net.edge(edge_meta.edge_id).is_some_and(|e| matches!(e.kind, EdgeKind::Pump { .. }));
         let casing = if is_rigid_pump { RIGID_STIFFNESS_FACTOR } else { 1.0 };

@@ -217,3 +217,68 @@ fn per_condition_stresses_and_ranges_are_kept() {
     let hot_only = solve_stress(&anchored_line(vec![condition("HOT", HOT_C)]), &opts).unwrap();
     assert!(hot_only.condition_stresses.is_empty() && hot_only.condition_ranges.is_empty());
 }
+
+/// ASME B31.3 §302.3.5(d), eq. (1d): when the range varies, S_E is the greatest range (here
+/// HOT–COLD) and its allowable takes f from N = N_E + Σ (S_i/S_E)³·N_i over the smaller
+/// ranges (HOT and COLD against the installed state). On the line between anchors every range
+/// is Ea·|Δε|, so r_i is the ratio of the thermal strains.
+#[test]
+fn greatest_range_takes_f_from_the_equivalent_cycles_of_eq_1d() {
+    use piping_stress::b31j::cycle_factor_f;
+    let opts = StressOptions::default();
+    let mat = MaterialSpec::a106_gr_b();
+    let res = solve_stress(&anchored_line(vec![condition("HOT", HOT_C), condition("COLD", COLD_C)]), &opts)
+        .unwrap();
+
+    let s_e = mat.thermal_strain(COLD_C, HOT_C).abs();
+    let r_hot = mat.thermal_strain(INSTALL_C, HOT_C).abs() / s_e;
+    let r_cold = mat.thermal_strain(INSTALL_C, COLD_C).abs() / s_e;
+    let n_eq = 7_000.0 * (1.0 + r_hot.powi(3) + r_cold.powi(3));
+    // A106 Gr. B (S_u 415 MPa) up to 200 °C: f_m = 1.2.
+    let scale = cycle_factor_f(n_eq.ceil() as u64, 1.2) / cycle_factor_f(7_000, 1.2);
+    assert!(scale < 0.95, "the smaller ranges must lower f: {scale}");
+
+    let range = &res.condition_ranges[0];
+    for e in &res.edges {
+        let n = e.se_equivalent_cycles.expect("the smaller ranges raise N above N_E") as f64;
+        let n_ok = (n - n_eq).abs() <= 1.0;
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} N eq. (1d) = N_E + Σ r_i³·N_i, cycles", e.edge_id),
+            n_eq,
+            n,
+            piping_vv::Tol::Abs(1.0),
+            n_ok,
+        );
+        assert!(n_ok, "edge {}: N {n} vs {n_eq}", e.edge_id);
+
+        let own = range.edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        let expected_sa = own.sa_mpa * scale;
+        let sa_ok = (e.sa_mpa - expected_sa).abs() < 1e-9 * expected_sa;
+        piping_vv::record(
+            env!("CARGO_CRATE_NAME"),
+            &format!("edge {} S_A HOT–COLD with f(N eq. (1d)), MPa", e.edge_id),
+            expected_sa,
+            e.sa_mpa,
+            piping_vv::Tol::Rel(1e-9),
+            sa_ok,
+        );
+        assert!(sa_ok, "edge {}: S_A {} vs {expected_sa}", e.edge_id, e.sa_mpa);
+        assert!((e.se_ratio - e.se_mpa / e.sa_mpa).abs() < 1e-12);
+        assert_eq!(e.se_range.as_ref().unwrap().from_condition.as_deref(), Some("HOT"));
+    }
+    let ub = res.certificate.max_ratio_upper_bound.expect("certified linear solves");
+    assert!(ub >= res.max_ratio, "{ub} < {}", res.max_ratio);
+
+    // Few cycles: f stays at f_m for N_E and for N, so nothing changes.
+    let few = |id: &str, t| OperatingCondition { cycles: 1_000, ..condition(id, t) };
+    let res = solve_stress(&anchored_line(vec![few("HOT", HOT_C), few("COLD", COLD_C)]), &opts).unwrap();
+    for e in &res.edges {
+        assert_eq!(e.se_equivalent_cycles, None);
+        let own = res.condition_ranges[0].edges.iter().find(|x| x.edge_id == e.edge_id).unwrap();
+        assert_eq!(e.sa_mpa, own.sa_mpa);
+    }
+    // A single condition has a single range: N = N_E.
+    let hot_only = solve_stress(&anchored_line(vec![condition("HOT", HOT_C)]), &opts).unwrap();
+    assert!(hot_only.edges.iter().all(|e| e.se_equivalent_cycles.is_none()));
+}
