@@ -1266,6 +1266,10 @@ class PipingWorkbenchApp {
   }
 
   private handleShortcut(e: KeyboardEvent): void {
+    const command = e.ctrlKey || e.metaKey;
+    // Keep browser reload/save/open from interrupting a session, even when
+    // a dialog temporarily owns input and the app command must not run.
+    if (e.key === "F5" || (command && ["s", "o", "k", "e", "f"].includes(e.key.toLowerCase()))) e.preventDefault();
     if (document.querySelector("dialog[open], #model-actions:popover-open, #workspace-menu:popover-open")) return;
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k" && !document.querySelector(".modal-backdrop:not([hidden])")) {
       e.preventDefault();
@@ -1286,7 +1290,6 @@ class PipingWorkbenchApp {
       const el = document.getElementById(id);
       if (el instanceof HTMLButtonElement && !el.disabled) el.click();
     };
-    const command = e.ctrlKey || e.metaKey;
     // Commands that also work while a field has focus.
     if (e.key === "F5" || (command && e.key === "Enter")) {
       e.preventDefault();
@@ -5928,7 +5931,7 @@ ${svg.slice(svg.indexOf("<svg"))}
    * (a run with its two ends, a point with the runs that meet there); a second call shows all.
    */
   private contextActions(event: MouseEvent, target: SelectionTarget) {
-    if (target) this.handleSelect(target,true);
+    if (target) this.handleSelect(target,true,true);
     const actions: Action[] = [];
     const edge = target?.kind === "edge" ? this.bundle.network.edges.find(e=>e.id === target.id) : undefined;
     const inspect = (tab: string) => {
@@ -5937,14 +5940,14 @@ ${svg.slice(svg.indexOf("<svg"))}
       document.querySelector<HTMLButtonElement>('[data-inspect="'+tab+'"]')!.click();
     };
     if (target) {
-      actions.push(["Zoom to selection",()=>this.viewer.zoomToSelection()],["Orbit around selection",()=>this.viewer.pivotSelection()]);
+      actions.push(["Zoom to selection",()=>this.viewer.zoomToSelection("single")],["Orbit around selection",()=>this.viewer.pivotSelection("single")]);
       if (edge) {
         if (edge.kind.kind === "pump") actions.push(["Pump loads · API 610",()=>{ this.setDrawingFocus(false); this.showResults("pumps"); }]);
-        if (edge.kind.kind === "pipe") actions.push(["Add to pipe group",()=>this.pickRun(edge.id)]);
+        if (edge.kind.kind === "pipe") actions.push([this.runs.has(edge.id) ? "Remove from pipe group" : "Add to pipe group",()=>this.pickRun(edge.id)]);
         if (edge.kind.kind === "valve") actions.push(["Edit valve catalog",()=>byId("project-catalog").click()]);
         actions.push(["Isolate "+(edge.name || "E"+edge.id),()=>this.toggleIsolation([edge.id],edge.name || "E"+edge.id)]);
-        for (const [mode,label] of [["hide","Hide"],["fade","Fade"],["only","Show only"]]) {
-          actions.push([label,()=>document.querySelector<HTMLButtonElement>('[data-vis="'+mode+'"]')!.click()]);
+        for (const [mode,label] of [["hide","Hide"],["fade","Fade"],["only","Show only"]] as const) {
+          actions.push([label,()=>this.viewReview.setVisibility(mode,edge.id)]);
         }
       }
       if (target.kind === "node") actions.push(["Inspect loads",()=>inspect("loads")]);

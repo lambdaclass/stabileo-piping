@@ -1,7 +1,6 @@
 export type Action = [label: string, run: () => void, hint?: string];
 
 const el = (id: string) => document.getElementById(id)!;
-const click = (id: string) => () => el(id).click();
 
 export function openContextMenu(event: MouseEvent, title: string, actions: Action[]) {
   const menu = el("model-actions");
@@ -43,24 +42,25 @@ export function bindWorkbenchTools() {
   const dialog = el("commands") as HTMLDialogElement;
   const query = el("command-query") as HTMLInputElement;
   const list = el("command-list");
-  const actions: Action[] = [
-    ["Fit piping", click("project-fit"), "Camera"],
-    ["Zoom to selection", click("btn-zoom-selection"), "Camera"],
-    ["Focus drawing", click("toggle-focus"), "Z"],
-    ["Measure distance", click("btn-measure"), "M"],
-    ["Isolate selection or filter", click("btn-isolate"), "I"],
-    ["Solve model", click("btn-solve"), "F5"],
-    ["Pump loads · API 610", click("btn-pump-loads"), "Results"],
-    ["Support reactions", click("btn-reactions"), "Results"],
-    ["Displacements", click("btn-motion"), "Results"],
-    ["Stress envelope", click("btn-envelope"), "Results"],
-    ["Edit visual catalog", click("project-catalog"), "Model"],
-    ["Export view PNG", click("btn-export-png"), "Report"],
-    ["Toggle dark theme", click("toggle-theme"), "Appearance"],
+  const control = (id: string) => el(id) as HTMLButtonElement;
+  const actions: [string, HTMLButtonElement, string][] = [
+    ["Fit piping", control("project-fit"), "Camera"],
+    ["Zoom to selection", control("btn-zoom-selection"), "Camera"],
+    ["Focus drawing", control("toggle-focus"), "Z"],
+    ["Measure distance", control("btn-measure"), "M"],
+    ["Isolate selection or filter", control("btn-isolate"), "I"],
+    ["Solve model", control("btn-solve"), "F5"],
+    ["Pump loads · API 610", control("btn-pump-loads"), "Results"],
+    ["Support reactions", control("btn-reactions"), "Results"],
+    ["Displacements", control("btn-motion"), "Results"],
+    ["Stress envelope", control("btn-envelope"), "Results"],
+    ["Edit visual catalog", control("project-catalog"), "Model"],
+    ["Export view PNG", control("btn-export-png"), "Report"],
+    ["Toggle dark theme", control("toggle-theme"), "Appearance"],
   ];
   for (const button of document.querySelectorAll<HTMLButtonElement>("[data-preset],[data-mode],[data-finish],[data-render-style]")) {
     const group = button.dataset.preset ? "Camera" : button.dataset.mode ? "Color" : "Appearance";
-    actions.push([button.textContent!.trim() || button.title, () => button.click(),group]);
+    actions.push([button.textContent!.trim() || button.title, button,group]);
   }
   let active = 0;
   const highlight = () => {
@@ -73,7 +73,7 @@ export function bindWorkbenchTools() {
   const filter = () => {
     list.replaceChildren();
     const tokens = query.value.trim().toLowerCase().split(/\s+/);
-    for (const [label, run, hint] of actions) {
+    for (const [label, target, hint] of actions) {
       if (!tokens.every(t => (label+" "+hint).toLowerCase().includes(t))) continue;
       const row = document.createElement("button");
       row.id = "command-option-"+list.children.length;
@@ -81,9 +81,10 @@ export function bindWorkbenchTools() {
       row.tabIndex = -1;
       row.textContent = label;
       const small = document.createElement("small");
-      small.textContent = hint || "";
+      row.disabled = target.disabled;
+      small.textContent = row.disabled ? "Unavailable" : hint;
       row.append(small);
-      row.onclick = () => { dialog.close(); run(); };
+      row.onclick = () => { if (!target.disabled) { dialog.close(); target.click(); } };
       list.append(row);
     }
     if (!list.children.length) list.textContent = "No commands found";

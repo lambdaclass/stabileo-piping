@@ -33,6 +33,8 @@ Actualizado el 16 de diciembre de 2026. La rama local de LambdaClass es `feat/in
 
 [Pruebas de escritorio](../web/tests/desk.test.mjs) · [Recorrido con capturas y exportación](../web/tests/desk-screens.mjs)
 
+Revisión del [PR 64](https://github.com/lambdaclass/stabileo-piping/pull/64). Las acciones del menú operan sobre la pieza indicada y mantienen el grupo. La paleta identifica los comandos inactivos. Los diálogos interceptan F5 y los atajos de archivo. La impresión mantiene la misma paleta en ambos temas y el pie del PNG admite varias líneas. Se agregaron tres pruebas en Chromium que cubren la selección, la impresión con y sin fondos y los atajos con una edición pendiente. La recuperación del catálogo sigue limitada a la sesión y se cancela al sustituir o retirar explícitamente el catálogo.
+
 Verificación local de `db1fb02` el 16 de diciembre de 2026. Compilación de producción de la web y 74 pruebas aprobadas, sin omisiones. Pasaron también los dos recorridos de escritorio y la prueba sintética del visor con 640 elementos. La comprobación adicional de resaltado confirmó que solo se modificó el rango solicitado entre 640 piezas y que recuperó su color inicial. El motor Rust no cambió y no se ejecutó su suite.
 
 Verificación local de `8c04b41` el 16 de diciembre de 2026. Compilaron WASM y la aplicación web. Pasaron las 70 pruebas web y el recorrido de 11 capturas en Chromium a 1356 × 691. No se ejecutó la suite de Rust.

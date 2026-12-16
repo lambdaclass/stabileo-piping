@@ -954,7 +954,21 @@ export class PipingViewer3D {
         x += width;
       }
     }
-    const strip = (1 + (items.length ? row+1 : 0) + (dimension ? 1 : 0)) * line;
+    const available = Math.max(1,right-margin);
+    ctx.font = `500 ${12*ratio}px system-ui, sans-serif`;
+    const footer: string[] = [];
+    for (const text of dimension ? [dimension,caption] : [caption]) {
+      let current = "";
+      for (const word of text.split(/\s+/)) {
+        if (current && ctx.measureText(current+" "+word).width>available) {
+          footer.push(current);
+          current = "";
+        }
+        current += (current ? " " : "") + word;
+      }
+      footer.push(current);
+    }
+    const strip = (footer.length + (items.length ? row+1 : 0)) * line;
     if (gl.height+strip>16384 || gl.width*(gl.height+strip)>32e6) throw new Error("Too many legend entries. Choose a shorter legend and try again.");
     out.width = gl.width;
     out.height = gl.height + strip;
@@ -999,7 +1013,6 @@ export class PipingViewer3D {
     ctx.font = `500 ${12 * ratio}px system-ui, sans-serif`;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    const available = Math.max(1,right-margin);
     ctx.font = `600 ${12*ratio}px system-ui, sans-serif`;
     ctx.fillText(title,margin,gl.height + line/2,available);
     ctx.font = `500 ${11*ratio}px system-ui, sans-serif`;
@@ -1011,8 +1024,7 @@ export class PipingViewer3D {
       ctx.fillText(label,x+18*ratio,y,Math.max(1,right-x-18*ratio));
     }
     ctx.font = `500 ${12*ratio}px system-ui, sans-serif`;
-    if (dimension) ctx.fillText(dimension, margin, out.height-1.5*line,available);
-    ctx.fillText(caption,margin,out.height-line/2,available);
+    footer.forEach((text,i) => ctx.fillText(text,margin,out.height-(footer.length-i-.5)*line,available));
     return out;
   }
 
@@ -1253,8 +1265,8 @@ export class PipingViewer3D {
     return !!key?.startsWith("node:") && this.hiddenNodes.has(Number(key.slice(5)));
   }
 
-  public visibility(mode: "hide" | "only" | "fade" | "all"): boolean {
-    const ids = this.groupedRuns.size ? [...this.groupedRuns].map(k => Number(k.slice(5)))
+  public visibility(mode: "hide" | "only" | "fade" | "all", edge?: number): boolean {
+    const ids = edge !== undefined ? [edge] : this.groupedRuns.size ? [...this.groupedRuns].map(k => Number(k.slice(5)))
       : this.selection?.kind === "edge" ? [this.selection.id] : [];
     if (mode !== "all" && !ids.length) return false;
     if (mode === "all" || mode === "only") {
@@ -1274,8 +1286,8 @@ export class PipingViewer3D {
     return true;
   }
 
-  public pivotSelection(): boolean {
-    const box = this.selectionBox(0);
+  public pivotSelection(scope: "group" | "single" = "group"): boolean {
+    const box = this.selectionBox(0,scope);
     if (!box) return false;
     this.rememberPose();
     this.cameraAnim = null;
@@ -1403,9 +1415,9 @@ export class PipingViewer3D {
     this.recolorAll();
   }
 
-  public selectionBox(margin: number): CutBox | undefined {
+  public selectionBox(margin: number, scope: "group" | "single" = "group"): CutBox | undefined {
     const bounds = new THREE.Box3();
-    const keys = this.groupedRuns.size ? this.groupedRuns : [targetKey(this.selection)];
+    const keys = scope === "group" && this.groupedRuns.size ? this.groupedRuns : [targetKey(this.selection)];
     for (const key of keys) {
       const item = key && this.targetBounds.get(key);
       if (item) bounds.union(item);
@@ -1589,8 +1601,8 @@ export class PipingViewer3D {
   }
 
   /** Frames the current selection; returns false when nothing is selected. */
-  public zoomToSelection(): boolean {
-    if (this.groupedRuns.size) {
+  public zoomToSelection(scope: "group" | "single" = "group"): boolean {
+    if (scope === "group" && this.groupedRuns.size) {
       const bounds = new THREE.Box3();
       for (const key of this.groupedRuns) {
         const box = this.targetBounds.get(key);

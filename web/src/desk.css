@@ -12,6 +12,7 @@
 #model-actions { position:fixed; inset:auto; margin:0; padding:4px; width:min(212px,90vw); max-height:95vh; overflow:auto; }
 #model-actions strong { display:block; padding:8px; color:var(--active); border-bottom:var(--rule); overflow-wrap:anywhere; }
 :is(#commands,#model-actions) button { display:flex; gap:20px; width:100%; justify-content:space-between; padding:8px 10px; border:none; border-radius:3px; text-align:left; cursor:pointer; background:transparent; color:inherit; font:inherit; overflow-wrap:anywhere; }
+#commands button:disabled { opacity:.65; cursor:default; }
 #commands small { color:var(--text-muted); }
 :is(#commands,#model-actions) button:is(:focus-visible,:hover,[aria-selected=true]) { background:var(--accent-soft); color:var(--active); outline:none; }
 #isolation-note { position:absolute; top:9px; left:50%; transform:translateX(-50%); z-index:6; cursor:pointer;
@@ -45,6 +46,7 @@
 #selection-readout .tt-row:hover { background:var(--accent-soft); }
 
 /* Keep the 3D background, exported sheet and engineering swatches independent of the desk theme. */
+@media screen {
 :root[data-theme=dark] {
   color-scheme:dark;
   --bg-surface:#172530; --bg-subtle:#1c2d39; --bg-inspector:#15222c; --bg-canvas:#111b25; --bg-hover:#284457;
@@ -130,6 +132,7 @@
 [data-theme=dark] #app :is(.ribbon-menu,.view-panel,.menu-list,.modal,.dialog,.tool-card) :is(label,h2,h3,h4,p,small,summary) { color:var(--text-muted); }
 [data-theme=dark] #app .ribbon .ribbon-actions :is(button,summary):not(:hover,:focus-visible,.ribbon-solve) { border-color:transparent; }
 [data-theme=dark] .ribbon .ribbon-btn.ribbon-solve { background:#007884; color:white; }
+}
 @media(max-width:680px) {
   .titlebar-tools { gap:0; }
   #open-commands,#toggle-theme { padding-inline:2px; }
