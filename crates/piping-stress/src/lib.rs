@@ -3,6 +3,7 @@
 pub mod api610;
 pub mod b31j;
 pub mod cirsoc;
+mod bilinear;
 mod check;
 mod compiler;
 pub mod diagnostics;
@@ -558,7 +559,7 @@ pub struct StressCertificate {
     pub max_ratio_upper_bound: Option<f64>,
 }
 
-/// Magnitudes of the unscaled initial-slope support reaction at a bilinear stop.
+/// Magnitudes of the unscaled support reaction at a bilinear stop.
 /// A nodal resultant may include other restraints. Even below Fy this is only a screen.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -567,12 +568,23 @@ pub struct BilinearScreen {
     pub dof: usize,
     pub condition_id: String,
     pub frictionless_repeat: bool,
+    /// Present only in a static backbone review. Signed motion in m or rad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backbone: Option<BackboneMotion>,
     pub yield_load: Option<f64>,
     /// None if the threshold or either reaction is unavailable. A false value
     /// only covers the two sampled load states, not the path between them.
     pub at_or_above_yield: Option<bool>,
     pub sustained: Option<f64>,
     pub operating: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackboneMotion {
+    pub sustained: f64,
+    pub operating: f64,
+    pub second_stiffness: f64,
 }
 
 pub const BILINEAR_LIMITATION: &str =
@@ -757,6 +769,19 @@ impl StressResult {
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
 /// `PipingNetwork` and evaluates ASME B31.3 stresses and support reactions.
 pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressResult, String> {
+    solve_static(net, opts, false)
+}
+
+/// Diagnostic static backbone only. This cannot provide a design pass or a
+/// bound on the nonlinear solution. Other commands retain the initial slope.
+pub fn solve_bilinear_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressResult, String> {
+    if net.stress_data.bilinear_stops.values().all(Vec::is_empty) {
+        return Err("No bilinear stops in this model. Reimport the source if needed.".into());
+    }
+    solve_static(net, opts, true)
+}
+
+fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Result<StressResult, String> {
     if net.conditions.is_empty() {
         let fallback = OperatingCondition {
             id: "DEFAULT".into(),
@@ -765,7 +790,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
             pressure_pa: 0.0,
             cycles: 7_000,
         };
-        let mut res = check::solve_and_check_condition(net, &fallback, opts)?;
+        let mut res = check::solve_and_check_condition(net, &fallback, opts, backbone)?;
         res.warnings.push(
             "No operating conditions defined; evaluated at install temperature with zero pressure."
                 .into(),
@@ -774,7 +799,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     }
 
     if net.conditions.len() == 1 {
-        return check::solve_and_check_condition(net, &net.conditions[0], opts);
+        return check::solve_and_check_condition(net, &net.conditions[0], opts, backbone);
     }
 
     // Evaluate all operating conditions and return the governing condition (highest stress ratio).
@@ -785,7 +810,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     // condition and every displacement range between two conditions (`check::envelope_conditions`).
     let mut sols = Vec::with_capacity(net.conditions.len());
     for cond in &net.conditions {
-        sols.push(check::solve_solution(net, cond, opts)?);
+        sols.push(check::solve_solution(net, cond, opts, backbone)?);
     }
     // §302.3.5(d): S_L in the eq. (1b) S_A is the largest of every support condition.
     let mut floor_warnings = Vec::new();
@@ -2076,6 +2101,100 @@ mod tests {
         let unknown = solve_stress(&n, &opts).unwrap();
         assert_eq!(unknown.bilinear_screens[0].at_or_above_yield, None);
         assert!(!unknown.passed);
+    }
+
+    fn restrained_axis(dof: usize, initial: Option<f64>, k2: f64, load: f64) -> PipingNetwork {
+        let mut net = straight_anchored(100);
+        let mut stiffness = [0.0; 6];
+        stiffness[dof] = initial.unwrap_or(0.0);
+        net.nodes[0].support = SupportKind::Flexible {
+            k_trans_kn_m: [stiffness[0], stiffness[1], stiffness[2]],
+            k_rot_knm_rad: [stiffness[3], stiffness[4], stiffness[5]],
+        };
+        let mut fixed = [true; 6];
+        fixed[dof] = initial.is_none();
+        net.stress_data.fixed_dofs.insert(1, fixed);
+        net.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof, yield_load: Some(1.0), second_stiffness: k2,
+        }]);
+        let mut forces = [0.0; 6];
+        forces[dof] = load;
+        net.stress_data.cases.entry("OPE1".into()).or_default().loads.insert(2, forces);
+        net
+    }
+
+    #[test]
+    fn backbone_reproduces_signed_two_slope_response_and_reaction_balance() {
+        // Single supported end, so the prescribed load goes entirely through
+        // the stop. Self-weight does not act in X, Y or torsion about X.
+        for dof in [0, 1, 3] {
+            for initial in [Some(2000.0), None] {
+                for load in [-2.0_f64, -1.0, -0.75, 0.0, 0.75, 1.0, 2.0] {
+                    let net = restrained_axis(dof, initial, 100.0, load);
+                    let r = solve_bilinear_stress(&net, &StressOptions::default()).unwrap();
+                    assert!(r.converged && !r.passed && !r.certificate.linear_certified);
+                    assert!(r.certificate.max_ratio_upper_bound.is_none());
+                    let row = &r.bilinear_screens[0];
+                    let u = row.backbone.as_ref().unwrap();
+                    let expected = load.signum() * (initial.map_or(0.0, |k| load.abs().min(1.0) / k)
+                        + (load.abs() - 1.0).max(0.0) / 100.0);
+                    assert!((u.operating - expected).abs() < 1e-9, "{load}, {dof}: {row:?}");
+                    assert!(u.sustained.abs() < 1e-9);
+                    assert!((row.operating.unwrap() - load.abs()).abs() < 1e-7, "{load}, {dof}: {row:?}");
+                    assert_eq!(row.at_or_above_yield, Some(load.abs() >= 1.0), "{row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backbone_flat_branch_transfers_excess_to_the_other_anchor() {
+        let mut net = restrained_axis(3, None, 0.0, 0.0);
+        net.nodes[1].support = SupportKind::Anchor;
+        net.nodes[0].external_load_kn = Some([0.0,0.0,0.0,3.0,0.0,0.0]);
+        let r = solve_bilinear_stress(&net, &StressOptions::default()).unwrap();
+        let mx = |id| r.reactions.iter().find(|r| r.node_id == id).unwrap().sus_moment_knm[0];
+        assert!((mx(1) + 1.0).abs() < 1e-7);
+        assert!((mx(2) + 2.0).abs() < 1e-7);
+        assert!(r.bilinear_screens[0].backbone.as_ref().unwrap().sustained > 0.0);
+    }
+
+    #[test]
+    fn backbone_rejects_unstable_or_ambiguous_stops_without_a_linear_retry() {
+        let mut net = restrained_axis(3, None, 0.0, 2.0);
+        let run = |net: &PipingNetwork| solve_bilinear_stress(net, &StressOptions::default());
+        assert!(run(&net).is_err()); // no torsion restraint after release
+        let stops = |n: &mut PipingNetwork| n.stress_data.bilinear_stops.remove(&1).unwrap();
+        let mut row = stops(&mut net).remove(0);
+        for k2 in [-1.0, f64::NAN] {
+            row.second_stiffness = k2;
+            net.stress_data.bilinear_stops.insert(1, vec![row.clone()]);
+            assert!(run(&net).is_err());
+        }
+        row.second_stiffness = 1.0;
+        net.stress_data.bilinear_stops.insert(1, vec![row.clone(), row.clone()]);
+        assert!(run(&net).unwrap_err().contains("duplicate"));
+        row.yield_load = None;
+        net.stress_data.bilinear_stops.insert(1, vec![row]);
+        assert!(run(&net).unwrap_err().contains("yield load"));
+    }
+
+    #[test]
+    fn backbone_resolves_contact_and_friction_for_each_trial_and_envelope_case() {
+        let mut net = restrained_axis(0, Some(2000.0), 100.0, 2.0);
+        net.nodes[1].support = SupportKind::Rest { friction: 0.3 };
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        let opts = StressOptions { friction_envelope: true, ..Default::default() };
+        let r = solve_bilinear_stress(&net, &opts).unwrap();
+        assert!(r.used_nonlinear_contact && r.friction_enveloped && !r.passed);
+        let [sliding, free] = &r.bilinear_screens[..] else { panic!("expected two friction cases") };
+        assert!(!sliding.frictionless_repeat && free.frictionless_repeat);
+        assert!((free.operating.unwrap() - 2.0).abs() < 1e-6);
+        let sliding_force = sliding.operating.unwrap();
+        assert!((1.0..2.0).contains(&sliding_force), "{sliding:?}");
+        let travel = sliding.backbone.as_ref().unwrap().operating;
+        assert!((sliding_force - 1.0 - 100.0 * (travel - 0.0005)).abs() < 1e-6);
+        assert!(travel < free.backbone.as_ref().unwrap().operating);
     }
 
     fn straight_anchored(dn: u32) -> PipingNetwork {

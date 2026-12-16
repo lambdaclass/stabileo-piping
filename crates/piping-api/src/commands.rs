@@ -139,6 +139,8 @@ pub enum Command {
     /// Run 3D linear-elastic ASME B31.3 piping stress analysis (sustained SL, expansion SE/SA, support reactions).
     SolveStress {
         network: PipingNetwork,
+        #[serde(default, rename = "bilinearBackbone")]
+        bilinear_backbone: bool,
         #[serde(default)]
         options: StressOptions,
     },
@@ -1556,6 +1558,7 @@ pub fn describe_tools() -> Value {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "const": "solveStress" },
+                        "bilinearBackbone": { "type": "boolean", "default": false, "description": "Static two-slope review of grounded bilinear stops. Small displacements, independent states, no sign-off." },
                         "network": network_schema,
                         "options": stress_options_schema
                     },
@@ -2651,7 +2654,11 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 details: None,
             },
         },
-        Command::SolveStress { network, options } => from_result(solve_stress(&network, &options)),
+        Command::SolveStress { network, options, bilinear_backbone } => from_result(if bilinear_backbone {
+            piping_stress::solve_bilinear_stress(&network, &options)
+        } else {
+            solve_stress(&network, &options)
+        }),
         Command::CheckPipelineCode {
             network,
             pipeline,

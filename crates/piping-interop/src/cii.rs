@@ -2983,7 +2983,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         warnings.push(ImportWarning::new(
             "ciiBilinear",
             format!(
-                "Bilinear restraints held with their first stiffness K1; the yield load Fy and the stiffness K2 beyond it are not modeled: {}",
+                "Bilinear restraints use initial stiffness K1 by default. Fy and K2 are retained for the optional static review: {}",
                 bilinear.join(", ")
             ),
             None,

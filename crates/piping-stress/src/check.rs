@@ -39,8 +39,10 @@ pub(crate) fn solve_and_check_condition(
     net: &PipingNetwork,
     cond: &OperatingCondition,
     opts: &StressOptions,
+    backbone: bool,
 ) -> Result<StressResult, String> {
-    solve_condition(net, cond, opts).map(|(res, _)| res)
+    let sol = solve_solution(net, cond, opts, backbone)?;
+    evaluate_solution(net, opts, &sol, None)
 }
 
 /// One solved pair of sustained and operating cases of a condition, with the certified member
@@ -63,6 +65,7 @@ pub(crate) struct SolvedCases {
 /// two operating conditions can be evaluated on the same members.
 pub(crate) struct ConditionSolution {
     pub cond: OperatingCondition,
+    backbone: bool,
     pub compiled: CompiledModel,
     /// One entry, or two under the friction envelope: (with friction, frictionless).
     pub cases: Vec<SolvedCases>,
@@ -74,7 +77,7 @@ pub(crate) fn solve_condition(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<(StressResult, ConditionSolution), String> {
-    let sol = solve_solution(net, cond, opts)?;
+    let sol = solve_solution(net, cond, opts, false)?;
     let res = evaluate_solution(net, opts, &sol, None)?;
     Ok((res, sol))
 }
@@ -85,6 +88,7 @@ pub(crate) fn solve_solution(
     net: &PipingNetwork,
     cond: &OperatingCondition,
     opts: &StressOptions,
+    backbone: bool,
 ) -> Result<ConditionSolution, String> {
     let compiled = compile_network(net, cond, opts)?;
 
@@ -95,8 +99,9 @@ pub(crate) fn solve_solution(
             .any(|g| g.friction_coefficient.is_some_and(|mu| mu > 0.0));
 
     let solve = |gaps: &[GapElement], mut warnings: Vec<String>| -> Result<SolvedCases, String> {
-        let (sus, ope, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact {
+        let (sus, ope, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact || backbone {
             solve_nonlinear_cases(
+                backbone.then_some(net),
                 &compiled.sus_input,
                 &compiled.ope_input,
                 gaps,
@@ -137,7 +142,7 @@ pub(crate) fn solve_solution(
     } else {
         vec![solve(&compiled.gap_elements, compiled.warnings.clone())?]
     };
-    Ok(ConditionSolution { cond: cond.clone(), compiled, cases })
+    Ok(ConditionSolution { cond: cond.clone(), compiled, cases, backbone })
 }
 
 /// Checks a solved condition: each solved case, enveloped under the friction envelope.
@@ -157,6 +162,7 @@ pub(crate) fn evaluate_solution(
             &sol.cond,
             opts,
             &sol.compiled,
+            sol.backbone,
             &case.sus,
             &case.ope,
             case.sus_installed.as_ref(),
@@ -552,6 +558,7 @@ fn evaluate_compiled_results(
     cond: &OperatingCondition,
     opts: &StressOptions,
     compiled: &CompiledModel,
+    backbone: bool,
     sus_results: &AnalysisResults3D,
     ope_results: &AnalysisResults3D,
     // SUS with the installed support state, when it differs from `sus_results` (held state).
@@ -988,8 +995,20 @@ fn evaluate_compiled_results(
                 .and_then(component).filter(|x| x.is_finite());
             let operating = ope_rxn_map.get(&node_id).and_then(component).filter(|x| x.is_finite());
             let at_or_above_yield = sustained.zip(operating).zip(yield_load)
-                .map(|((sus, ope), fy)| sus.max(ope) >= fy);
+                .map(|((sus, ope), fy)| sus.max(ope) >= fy * (1.0 - crate::bilinear::YIELD_TOL));
+            let motion = |res: &AnalysisResults3D| {
+                let d = res.displacements.iter().find(|d| d.node_id == node_id)
+                    .ok_or_else(|| format!("Missing bilinear displacement at N{node_id}"))?;
+                Ok::<_, String>([d.ux, d.uy, d.uz, d.rx, d.ry, d.rz][stop.dof])
+            };
             bilinear_screens.push(crate::BilinearScreen {
+                backbone: if backbone {
+                    Some(crate::BackboneMotion {
+                        sustained: motion(sus_installed.unwrap_or(sus_results))?,
+                        operating: motion(ope_results)?,
+                        second_stiffness: stop.second_stiffness,
+                    })
+                } else { None },
                 node_id,
                 dof: stop.dof,
                 condition_id: cond.id.clone(),
@@ -1001,7 +1020,12 @@ fn evaluate_compiled_results(
             });
         }
     }
-    if !bilinear_screens.is_empty() {
+    if backbone {
+        warnings.push(crate::bilinear::LIMITATION.into());
+        if let Some(note) = crate::bilinear::geometry_note(compiled, ope_results, &cond.id) {
+            warnings.push(note);
+        }
+    } else if !bilinear_screens.is_empty() {
         warnings.push(crate::BILINEAR_LIMITATION.into());
     }
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
@@ -2591,6 +2615,7 @@ pub(crate) fn seated_state(gap_elements: &[GapElement]) -> ContactState {
 }
 
 fn solve_nonlinear_cases(
+    backbone: Option<&PipingNetwork>,
     sus_input: &dedaliano_engine::types::SolverInput3D,
     ope_input: &dedaliano_engine::types::SolverInput3D,
     gap_elements: &[GapElement],
@@ -2612,7 +2637,11 @@ fn solve_nonlinear_cases(
         settle_gaps: Vec::new(),
         certify,
     };
-    let ope_contact = solve_contact_3d(&ope_in)?;
+    let solve = |input: ContactInput3D| match backbone {
+        Some(net) => crate::bilinear::solve(net, input),
+        None => solve_contact_3d(&input),
+    };
+    let ope_contact = solve(ope_in)?;
     push_contact_diagnostics("OPE", &ope_contact.diagnostics, warnings);
 
     let ope_has_frozen = ope_contact.gap_status.iter().any(|g| g.frozen);
@@ -2651,7 +2680,7 @@ fn solve_nonlinear_cases(
         settle_gaps,
         certify,
     };
-    let sus_contact = solve_contact_3d(&sus_in)?;
+    let sus_contact = solve(sus_in)?;
     push_contact_diagnostics("SUS", &sus_contact.diagnostics, warnings);
 
     // ASME B31.3 §302.3.5(d): S_L is "the maximum value of sustained stress, considering all
@@ -2660,7 +2689,7 @@ fn solve_nonlinear_cases(
     // same sustained loads with every support free to settle from the seated state. It is
     // solved too, and kept only when its vertical support state differs from the held one
     // (otherwise both solves are the same).
-    let installed = if can_hold_from_ope {
+    let installed = if can_hold_from_ope && !gap_elements.is_empty() {
         let inst_in = ContactInput3D {
             solver: sus_input.clone(),
             gap_elements: gap_elements.to_vec(),
@@ -2672,7 +2701,7 @@ fn solve_nonlinear_cases(
             settle_gaps: Vec::new(),
             certify,
         };
-        let inst = solve_contact_3d(&inst_in)?;
+        let inst = solve(inst_in)?;
         let vertical = |st: &ContactState| -> Vec<(usize, bool)> {
             st.gaps
                 .iter()
@@ -2697,6 +2726,9 @@ fn solve_nonlinear_cases(
         contact_stress_certificate(ope_contact.certificate.as_ref(), sus_contact.certificate.as_ref());
     if let Some(inst) = &installed {
         add_installed_certificate(&mut certificate, &mut bounds, inst.certificate.as_ref());
+    }
+    if backbone.is_some() {
+        certificate.note = crate::bilinear::LIMITATION.into();
     }
     Ok((
         sus_contact.results,
