@@ -3,6 +3,7 @@ import type { PipingNode } from "./types.ts";
 
 /** Measurements always use undeformed input coordinates, including theoretical bend intersections. */
 export class NodeMeasure {
+  visiblePoint: (point: Vector3) => boolean = () => true;
   private readonly layer = document.createElement("canvas");
   private readonly panel = document.getElementById("measure-panel")!;
   private readonly toggle = document.getElementById("btn-measure")!;
@@ -71,6 +72,7 @@ export class NodeMeasure {
     const rect = this.layer.getBoundingClientRect();
     let best = 14, depth = Infinity, result: number | undefined;
     for (const [id, point] of this.points) {
+      if (!this.visiblePoint(point)) continue;
       const p = this.projected.copy(point).project(camera);
       if (Math.abs(p.z) > 1) continue;
       const d = Math.hypot((1 + p.x) * rect.width / 2 + rect.left - ev.clientX,
@@ -131,7 +133,7 @@ export class NodeMeasure {
     ctx.clearRect(0, 0, w, h);
     const screen = (v: Vector3) => {
       const p = this.projected.copy(v).project(camera);
-      return { x: (1 + p.x) * w / 2, y: (1 - p.y) * h / 2, visible: Math.abs(p.z) <= 1 };
+      return { x: (1 + p.x) * w / 2, y: (1 - p.y) * h / 2, visible: this.visiblePoint(v) && Math.abs(p.z) <= 1 };
     };
     const ink = "#006579";
     ctx.fillStyle = ink;

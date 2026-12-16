@@ -1,3 +1,4 @@
+import { SectionVolume, type CutBox } from "./section-box.ts";
 import type { StructuralLayer } from "./structure.ts";
 import * as THREE from "three";
 import { NodeMeasure } from "./viewer-measure.ts";
@@ -44,6 +45,20 @@ import {
   type PartSink,
   type ValveStyle,
 } from "./viewer-components.ts";
+
+interface CameraPose {
+  eye: [number, number, number];
+  target: [number, number, number];
+  zoom: number;
+  orthographic: boolean;
+}
+export interface DrawingView {
+  pose: CameraPose;
+  display: ViewerDisplayOptions;
+  box?: CutBox;
+  isolated: string[];
+  reference: string;
+}
 
 export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property";
 /** Input property the "property" colour mode paints, one colour per distinct value. */
@@ -810,6 +825,7 @@ export class PipingViewer3D {
     this.onPointerLeaveBound = () => this.handlePointerLeave();
     this.onContextMenuBound = (ev) => ev.preventDefault();
     this.onControlsStartBound = () => {
+      this.rememberPose();
       this.cameraAnim = null;
       this.framingPreset = null;
     };
@@ -1109,6 +1125,100 @@ export class PipingViewer3D {
       this.rebuildScene();
       this.applySelectionHighlight();
     }
+  }
+
+  private section?: SectionVolume;
+  private readonly cameraHistory: CameraPose[] = [];
+
+  public capturePose(): CameraPose {
+    return {
+      eye: this.camera.position.toArray(), target: this.controls.target.toArray(),
+      zoom: this.camera.zoom, orthographic: this.display.orthographic,
+    };
+  }
+
+  private rememberPose(): void {
+    if (!this.bundle) return;
+    const current = this.capturePose();
+    const last = this.cameraHistory.at(-1);
+    if (last && JSON.stringify(last) === JSON.stringify(current)) return;
+    this.cameraHistory.push(current);
+    if (this.cameraHistory.length > 40) this.cameraHistory.shift();
+  }
+
+  public previousCamera(): boolean {
+    const pose = this.cameraHistory.pop();
+    if (!pose) return false;
+    this.restorePose(pose);
+    return true;
+  }
+
+  private restorePose(pose: CameraPose): void {
+    this.cameraAnim = null;
+    this.framingPreset = null;
+    this.setDisplayOptions({orthographic: pose.orthographic});
+    this.controls.target.set(...pose.target);
+    this.camera.position.set(...pose.eye);
+    this.camera.zoom = pose.zoom;
+    this.updateCameraClipAndLimits();
+    this.controls.update();
+    this.labelsDirty = true;
+  }
+
+  public captureView(): DrawingView {
+    return {
+      pose: this.capturePose(), display: this.getDisplayOptions(),
+      box: this.section?.box, isolated: [...(this.isolated ?? [])],
+      reference: this.structure?.visible ? document.getElementById("structure-caption")?.textContent ?? "" : "",
+    };
+  }
+
+  public restoreView(view: DrawingView): void {
+    const volume = view.box ? new SectionVolume(view.box) : undefined;
+    if (![view.pose.eye, view.pose.target].every(v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))
+      || !Number.isFinite(view.pose.zoom) || view.pose.zoom <= 0 || !Array.isArray(view.isolated)) throw new Error("Invalid camera");
+    this.rememberPose();
+    this.isolated = view.isolated.length ? new Set(view.isolated) : null;
+    this.setDisplayOptions(view.display);
+    this.setCut(volume?.box);
+    this.restorePose(view.pose);
+    this.recolorAll();
+  }
+
+  public selectionBox(margin: number): CutBox | undefined {
+    const bounds = new THREE.Box3();
+    const keys = this.groupedRuns.size ? this.groupedRuns : [targetKey(this.selection)];
+    for (const key of keys) {
+      const item = key && this.targetBounds.get(key);
+      if (item) bounds.union(item);
+    }
+    const sel = this.selection;
+    if (sel?.kind === "node") {
+      const node = this.lookup?.nodes.get(sel.id);
+      if (node) bounds.expandByPoint(vec3ToThree(node.position));
+    } else if (sel?.kind === "obstacle") {
+      const obstacle = this.lookup?.obstacles.get(sel.id);
+      if (obstacle) bounds.expandByPoint(vec3ToThree(obstacle.min)).expandByPoint(vec3ToThree(obstacle.max));
+    }
+    return bounds.isEmpty() ? undefined : SectionVolume.around(bounds, margin);
+  }
+
+  public setCut(box?: CutBox): void {
+    this.section = box ? new SectionVolume(box) : undefined;
+    this.renderer.clippingPlanes = this.section?.planes ?? [];
+    this.measure.visiblePoint = point => !this.section || this.section.contains(point);
+    this.labelsDirty = true;
+    this.hideTooltip();
+    this.framingPreset = null;
+  }
+
+  public fitCut(): void {
+    if (this.section) this.framePoints(this.section.corners, this.currentViewDirection(), true);
+  }
+
+  public resetReview(): void {
+    this.setCut();
+    this.cameraHistory.length = 0;
   }
 
   public setViewPreset(preset: CameraPreset): void {
@@ -1604,6 +1714,7 @@ export class PipingViewer3D {
   }
 
   private framePoints(points: THREE.Vector3[], dir: THREE.Vector3, animate: boolean): void {
+    if (animate) this.rememberPose();
     const right = new THREE.Vector3().crossVectors(this.camera.up, dir).normalize();
     const up = new THREE.Vector3().crossVectors(dir, right);
     const projected = new THREE.Box3();
@@ -2850,7 +2961,7 @@ export class PipingViewer3D {
     const nodeAnchors: { x: number; y: number }[] = [];
     for (const entry of ordered) {
       const highlighted = interactionRank(entry) > 0;
-      const visible = this.categoryVisible(entry.category)
+      const visible = (!this.section || this.section.contains(entry.anchor)) && this.categoryVisible(entry.category)
         && (entry.category !== "support" || taggedNodes.has(entry.key))
         && !(entry.category === "node" && taggedNodes.has(entry.key))
         && (!this.isolated || this.isolated.has(entry.key));
@@ -3056,6 +3167,7 @@ export class PipingViewer3D {
         }
       }
       if (!Number.isFinite(t)) continue;
+      if (this.section && !this.section.contains(ray.at(Math.max(0,t), hit))) continue;
       if (prim.target.kind === "obstacle") {
         if (!bestObstacle || t < bestObstacle.t) bestObstacle = { t, target: prim.target };
       } else if (!best || t < best.t) {

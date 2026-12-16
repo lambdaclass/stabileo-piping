@@ -1,3 +1,4 @@
+import { ViewReview } from "./view-review.ts";
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
 import { isArcPiece, joinStressData, pruneStressData, sameStressData, splitStressData } from "./stress-data";
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
@@ -450,6 +451,7 @@ class PipingWorkbenchApp {
   private reviewIndex = 0;
 
   private readonly viewer: PipingViewer3D;
+  private readonly viewReview: ViewReview;
   private readonly explorer = new ProjectExplorer(target => {
     if (target.kind === "case") {
       this.selectCase(target.id);
@@ -470,6 +472,12 @@ class PipingWorkbenchApp {
         if (target?.kind === "edge" && (extend || this.groupPicking)) this.pickRun(target.id);
         else this.handleSelect(target, true);
       },
+    });
+    this.viewReview = new ViewReview(this.viewer, () => {
+      this.syncDisplayControls();
+      const active = this.viewer.isIsolated;
+      byId("btn-isolate").setAttribute("aria-pressed", String(active));
+      byId("btn-isolate").classList.toggle("active", active);
     });
     // Dev-only handle for browser automation (screenshots, FPS); Vite strips it from builds.
     if ((import.meta as unknown as { env?: { DEV?: boolean } }).env?.DEV) {
@@ -2680,6 +2688,7 @@ class PipingWorkbenchApp {
     if (this.historyResetPending) {
       this.setDrawingFocus(false);
       this.clearStructure();
+      this.viewReview.reset(bundle.network);
       this.explorer.resetFilters();
       document.querySelector<HTMLButtonElement>('[data-inspect="all"]')!.click();
       this.loadModelRead++;
@@ -5322,6 +5331,7 @@ class PipingWorkbenchApp {
 
   /** Lengths and diameters in the 3D callouts and selection card follow the unit system. */
   private applyViewerUnits(): void {
+    this.viewReview.setUnits(this.units);
     const u = this.units;
     this.viewer.setFormatters(
       (m) => `${u.fmt("length", m)} ${u.label("length")}`,
