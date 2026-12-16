@@ -25,6 +25,9 @@ function solve(modes, minReaches, dampers = [damper], net = network) {
   });
   assert.equal(data.occasionalStress, undefined);
   const h = data.structuralHistory;
+  assert.ok(Array.isArray(h.verificationIssues));
+  assert.equal(h.verified, h.verificationIssues.length === 0);
+  for (const edge of h.edgePeaks) assert.equal(edge.passed, h.verified && edge.ratio <= 1);
   assert.equal(h.timesS.length, data.steps + 1);
   assert.equal(h.governingRatio.length, h.timesS.length);
   assert.equal(h.damperForcesN.length, dampers.length);

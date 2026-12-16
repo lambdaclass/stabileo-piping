@@ -855,6 +855,7 @@ fn surge_with_stress(
         )?);
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
+    let mut modal_warnings = Vec::new();
     let mut computed: Option<(Vec<f64>, Vec<f64>)> = None;
     if let (true, Some(check)) = (compute_dlf, stress) {
         if !(check.damping.is_finite() && (0.0..1.0).contains(&check.damping)) {
@@ -886,6 +887,7 @@ fn surge_with_stress(
                 })
             })
             .collect();
+        modal_warnings = modal.warnings;
         computed = Some((dlfs, freqs));
     }
     if !options.record_leg_forces {
@@ -947,7 +949,7 @@ fn surge_with_stress(
                 .collect();
             map.insert(
                 "dynamicLoadFactors".into(),
-                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping }),
+                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping, "warnings": modal_warnings }),
             );
         }
         map.insert("occasionalStress".into(), serde_json::to_value(&occasional).map_err(|e| e.to_string())?);
@@ -1513,7 +1515,7 @@ pub fn describe_tools() -> Value {
                             "description": "Optional occasional stress check of the surge leg forces.",
                             "properties": {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
-                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check." },
+                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues before interpreting edgePeaks." },
                                 "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},

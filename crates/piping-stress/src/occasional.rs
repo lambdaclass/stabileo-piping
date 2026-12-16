@@ -1733,8 +1733,20 @@ pub(crate) fn contact_sustained_cases(
     compiled: &CompiledModel,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<AnalysisResults3D>, String> {
+    Ok(sustained_contact_outcome(net, cond, opts, compiled, warnings)?.unwrap_or_default())
+}
+
+/// None means that the requested contact solve failed. Some(empty) means no
+/// contact solve was needed. Keep these distinct for time-history verdicts.
+pub(crate) fn sustained_contact_outcome(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    compiled: &CompiledModel,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Vec<AnalysisResults3D>>, String> {
     if !opts.use_nonlinear_contact {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let contact_opts = StressOptions {
         use_nonlinear_contact: true,
@@ -1744,7 +1756,7 @@ pub(crate) fn contact_sustained_cases(
     };
     let (res, sol) = crate::check::solve_condition(net, cond, &contact_opts)?;
     if !sol.compiled.use_nonlinear_contact {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let members = |c: &CompiledModel| -> Vec<(usize, EdgeId)> {
         let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
@@ -1756,13 +1768,13 @@ pub(crate) fn contact_sustained_cases(
         if !warnings.contains(&msg) {
             warnings.push(msg);
         }
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    Ok(sol
+    Ok(Some(sol
         .cases
         .into_iter()
         .flat_map(|c| std::iter::once(c.sus).chain(c.sus_installed))
-        .collect())
+        .collect()))
 }
 
 /// The occasional load with its sign reversed, or `None` for a load kind the occasional
@@ -2618,6 +2630,34 @@ mod tests {
             expect(9.0 * w)
         );
         assert!(contact.warnings.iter().any(|m| m.contains("node(s) [3] lift off")), "{:?}", contact.warnings);
+    }
+
+    #[test]
+    fn sustained_contact_distinguishes_disabled_from_unmapped() {
+        let net = anchored_span_with_mid_rest();
+        let cond = &net.conditions[0];
+        let linear = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+        let mut model = compile_network(&net, cond, &linear).unwrap();
+        let mut warnings = Vec::new();
+        let disabled = sustained_contact_outcome(&net, cond, &linear, &model, &mut warnings).unwrap();
+        assert!(disabled.unwrap().is_empty());
+        let opts = StressOptions { use_nonlinear_contact: true, ..linear };
+        let solved = sustained_contact_outcome(&net, cond, &opts, &model, &mut warnings).unwrap();
+        assert!(!solved.unwrap().is_empty());
+        model.elements.pop();
+        assert!(sustained_contact_outcome(&net, cond, &opts, &model, &mut warnings).unwrap().is_none());
+        assert!(warnings.iter().any(|w| w.starts_with(SUSTAINED_FALLBACK)));
+    }
+
+    #[test]
+    fn span_mesh_limit_is_reported_only_when_needed() {
+        let net = cantilever_network(12.0, 150, Fluid::water_20c());
+        for (hz, capped) in [(10.0, false), (10000.0, true)] {
+            let opts = StressOptions { span_mesh_hz: Some(hz), ..StressOptions::default() };
+            let model = compile_network(&net, &net.conditions[0], &opts).unwrap();
+            assert_eq!(model.span_mesh_limited, capped);
+            assert_eq!(model.warnings.iter().any(|w| w.contains("64 divisions")), capped);
+        }
     }
 
     #[test]

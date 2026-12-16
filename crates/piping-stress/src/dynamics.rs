@@ -620,7 +620,7 @@ fn run_modal_on(
     // The pipes are divided for the highest mode solved. A coarse mesh overestimates it, so the
     // target rises by steps until it covers the modes found.
     let mut hz = FIRST_SPAN_MESH_HZ;
-    let (compiled, solver_input, densities, modal_res) = loop {
+    let (mut compiled, solver_input, densities, modal_res) = loop {
         let linear_opts = StressOptions {
             use_nonlinear_contact: false,
             certify_linear: false,
@@ -638,9 +638,16 @@ fn run_modal_on(
         if highest <= hz || hz >= MAX_SPAN_MESH_HZ {
             break (compiled, solver_input, densities, solved?);
         }
-        hz = highest.min(hz * SPAN_MESH_STEP);
+        hz = highest.min(hz * SPAN_MESH_STEP).min(MAX_SPAN_MESH_HZ);
     };
     let mut warnings = compiled.warnings.clone();
+    let highest = modal_res.modes.iter().map(|m| m.frequency).fold(0.0, f64::max);
+    if highest > hz {
+        compiled.span_mesh_limited = true;
+        warnings.push(format!(
+            "Dynamic mesh target capped at {hz:.0} Hz below the highest solved mode ({highest:.2} Hz). Subdivide and verify frequency convergence."
+        ));
+    }
 
     if let Some(ref diag) = modal_res.finite_spectrum_diagnostic {
         warnings.push(diag.clone());

@@ -625,6 +625,12 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
   const peak = (a: number[]) => a.reduce((i,v,j) => Math.abs(v) > Math.abs(a[i]) ? j : i, 0);
   const u = peak(displacement), r = peak(ratios);
   setText(out, "h4", "Structural time history · modal estimate", "surge-subtitle");
+  if (h.verified !== true) {
+    const reason = h.verified === false
+      ? "Review contact, mesh and sampling warnings before using the peak estimates."
+      : "This result lacks verification metadata. Recalculate with the current engine.";
+    resultSummary(out, "Unverified", reason);
+  }
   if (ratios[r] > 100) setText(out, "p", "Combined stress exceeds the occasional limit.", "issue-row fail");
   labeledValues(out, [
     ["Retained modes", String((h.frequenciesHz as number[]).length)],
@@ -675,6 +681,7 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
     dlfByLeg.set(`${field(l, "startNode")}:${field(l, "endNode")}`, Number(field(l, "dynamicLoadFactor")));
   }
   if (dlfByLeg.size) {
+    renderWarnings(out, dlfInfo.warnings);
     const freqs = Array.isArray(dlfInfo.frequenciesHz) ? (dlfInfo.frequenciesHz as number[]) : [];
     const note = document.createElement("p");
     note.className = "empty-hint";

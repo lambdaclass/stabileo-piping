@@ -230,6 +230,8 @@ pub(crate) struct CompiledModel {
     pub snubbers: Vec<CompiledSnubber>,
     /// [`StressOptions::span_mesh_hz`] the straight pipes were divided for.
     pub span_mesh_hz: Option<f64>,
+    /// A requested dynamic mesh target could not be met.
+    pub span_mesh_limited: bool,
 }
 
 /// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
@@ -1958,8 +1960,9 @@ pub(crate) fn compile_network(
         }
     }
 
+    let mut span_mesh_limited = false;
     if let Some(hz) = opts.span_mesh_hz {
-        divide_spans(
+        let limited = divide_spans(
             hz,
             [&mut sus_input, &mut ope_input],
             &mut dead_loads,
@@ -1967,6 +1970,12 @@ pub(crate) fn compile_network(
             &edges,
             &mut branch_rigid_lengths,
         );
+        span_mesh_limited = !limited.is_empty();
+        if span_mesh_limited {
+            warnings.push(format!(
+                "Dynamic mesh capped at {MAX_SPAN_DIVISIONS} divisions on edge(s) {limited:?}. The {hz:.2} Hz target was not met. Subdivide and verify frequency convergence."
+            ));
+        }
     }
 
     let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
@@ -1992,6 +2001,7 @@ pub(crate) fn compile_network(
         branch_rigid_lengths,
         snubbers,
         span_mesh_hz: opts.span_mesh_hz,
+        span_mesh_limited,
     })
 }
 
@@ -2011,7 +2021,8 @@ fn divide_spans(
     elements: &mut Vec<CompiledElementMeta>,
     edges: &[CompiledEdgeMeta],
     rigid_lengths: &mut [BranchRigidLength],
-) {
+) -> Vec<EdgeId> {
+    let mut limited = Vec::new();
     let mut next_node = inputs.iter().flat_map(|i| i.nodes.values().map(|n| n.id)).max().unwrap_or(0) + 1;
     let mut next_member = inputs
         .iter()
@@ -2043,7 +2054,11 @@ fn divide_spans(
         let length = norm3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
         let ei = material.e * 1000.0 * section.iy.min(section.iz);
         let beta = (mass_t_m.get(&meta.edge_id).copied().unwrap_or(0.0) * omega * omega / ei).powf(0.25);
-        let parts = (beta * length / MAX_ELEMENT_PHASE_RAD).ceil().min(MAX_SPAN_DIVISIONS);
+        let requested = (beta * length / MAX_ELEMENT_PHASE_RAD).ceil();
+        if requested > MAX_SPAN_DIVISIONS {
+            limited.push(meta.edge_id);
+        }
+        let parts = requested.min(MAX_SPAN_DIVISIONS);
         if !(parts > 1.0) {
             continue;
         }
@@ -2104,6 +2119,7 @@ fn divide_spans(
             r.branch_id = ids[parts - 1];
         }
     }
+    limited
 }
 
 /// Repeats the uniform loads of element `ids[0]` on the other elements it was divided into.
