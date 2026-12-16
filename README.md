@@ -95,6 +95,8 @@ pump nozzle check on purpose, to show how a failing design is reported.
 
 ### Try the workbench
 
+Use **Focus** or **Z** to give the drawing more space. Use **Restore workspace** or **Z** to return to the previous layout. The [Workbench 3.0 roadmap](docs/WORKBENCH_3.md) and [implementation tracker](docs/WORKBENCH_TRACKER.md) cover design goals, completed work and verification (in Spanish).
+
 1. **Model:** select a run in the drawing, model explorer or input grid. Ctrl-click (Command-click on macOS) to group pipes, or use **Select group**. Extend the group to the next tee or equipment, preview a material change and apply it as one undoable edit. Imported stress sections are locked for group edits. Use **Ortho** to switch projection and **Display** to change the background. The support graphics are schematic, not fabrication details.
 2. **Analysis:** edit operating conditions and inspect the generated load combinations. **Stress audit** checks whether the analysis is complete enough for the software's sign-off policy; it is not engineering certification.
 3. **Results:** in Pump-to-Vessel, compare **L2 SUS** and **L4 EXP** with **Ratio > 100%** selected. **Active case** follows the selected load case; **Envelope** shows the governing sustained and expansion checks across operating conditions. Pump checks are separate: **Pump loads** shows the governing operating condition, nozzle and centre loads in pump axes, not the currently plotted pipe stress case. Ratios use 1.0 as the limit, not 100.

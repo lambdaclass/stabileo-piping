@@ -1,0 +1,118 @@
+import * as THREE from "three";
+import type { Accessory, ValveSpec } from "./catalog.ts";
+import { box, cylX, cylY, cylZ, ellipsoid, makeFrame, ringX, ringZ, weldBead } from "./viewer-parts.ts";
+import { addFlangeJoint, edgeColor, fixed, HEX, type PartSink } from "./viewer-components.ts";
+
+// Only face spacing comes from the valve record. Castings and drives are symbolic.
+export function catalogValve(sink:PartSink,frame:THREE.Matrix4,v:ValveSpec,len:number,od:number,closed:boolean) {
+  const r=od/2,h=v.faceM/2,key="edge:"+v.edge;
+  const body=edgeColor(v.edge,"body",HEX.valveBody);
+  const metal=(g:THREE.BufferGeometry,c=HEX.flange as number)=>sink.add("metal",g,frame,fixed(c),key);
+  const cast=(g:THREE.BufferGeometry)=>sink.add("paint",g,frame,body,key);
+  for(const side of [-1,1]) {
+    if(len>v.faceM) sink.add("metal",cylX(r,r,side*h,side*len/2),frame,edgeColor(v.edge,"pipe",HEX.pipe),key);
+    const x=side*h;
+    if(v.connection==="weld") metal(weldBead(r,x),HEX.weld);
+    else if(v.connection==="union") metal(cylX(1.4*r,1.4*r,x-.3*r,x+.3*r,6));
+    else addFlangeJoint(sink,frame,od,x,v.connection==="weldNeck"&&side<0,v.connection==="weldNeck"&&side>0,key,24);
+  }
+  cast(cylX(r*1.12,r*1.12,-h,h));
+  if(v.family==="ball") cast(ellipsoid(h*.86,r*1.55,r*1.55,0,0,0,24));
+  else if(v.family==="butterfly") {
+    cast(cylX(1.65*r,1.65*r,-h*.75,h*.75));
+    metal(cylZ(.25*r,.25*r,-2*r,2*r));
+  } else if(v.family==="gate") {
+    cast(box(1.15*h,2.25*r,3.4*r,0,0,.45*r));
+    cast(cylZ(1.1*r,.68*r,1.8*r,2.7*r));
+  } else {
+    cast(ellipsoid(.8*h,1.36*r,1.46*r,0,0,.25*r,24));
+    cast(cylZ(r,.86*r,r,2*r));
+    metal(cylZ(1.12*r,1.12*r,2*r,2.25*r));
+    if(v.family==="check") metal(cylX(.48*r,0,-h*.4,h*.4,4).translate(0,-1.35*r,.2*r));
+    if(v.family==="control") for(const side of [-1,1]) metal(box(.24*r,.24*r,1.25*r,0,side*.72*r,2.8*r));
+  }
+  if(v.actuator!=="none") metal(cylZ(.15*r,.15*r,1.1*r,3.6*r));
+  const accent=closed ? HEX.closedMarker : HEX.handwheel;
+  if(v.actuator==="manual") {
+    metal(ringZ(1.6*r,.11*r,3.6*r),accent);
+    for(const a of [0,Math.PI/2]) metal(box(3.2*r,.12*r,.11*r,0,0,3.6*r).rotateZ(a),accent);
+  } else if(v.actuator==="electric") {
+    metal(box(2.6*r,2.4*r,1.8*r,0,0,4*r),0xd18b31);
+    metal(cylX(.74*r,.74*r,1.3*r,2.5*r).translate(0,0,4*r));
+  } else if(v.actuator==="pneumatic") {
+    metal(ellipsoid(2.15*r,2.15*r,r,0,0,4.15*r,28),0x217f78);
+    metal(ringZ(2.15*r,.08*r,4.15*r));
+  }
+  return {faceToFace:v.faceM,height:5.25*r,width:2.2*r};
+}
+
+export function accessory(sink:PartSink,item:Accessory,at:THREE.Vector3,pipeRadius:number,tangent:THREE.Vector3) {
+  const r=item.diameterM/2,h=item.heightM;
+  const m=new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(item.rotationDeg??0)).setPosition(at);
+  const hardware=["constantHanger","variableHanger","uBolt","trunnion"].includes(item.family);
+  const add=(g:THREE.BufferGeometry,color=0x9cb3bf)=>sink.add(hardware?"support":"metal",g,m,fixed(color),"node:"+item.node);
+  const dark=0x345067;
+  switch(item.family) {
+    case "blindFlange":
+      m.copy(makeFrame(at,tangent.clone().negate()));
+      add(cylX(r,r,0,h,36));
+      add(cylX(.95*r,.95*r,-h,0,36),dark);
+      add(ringX(.97*r,.03*r,0),0xb89052);
+      for(let i=0;i<8;i++) {
+        const a=i*Math.PI/4;
+        add(cylX(.065*r,.065*r,h,h+.08*r,6).translate(0,.8*r*Math.cos(a),.8*r*Math.sin(a)),dark);
+      }
+      break;
+    case "gauge":
+    case "transmitter":
+    case "flowmeter":
+      add(cylZ(.13*r,.13*r,0,h));
+      if(item.family==="gauge") {
+        add(cylY(r,r,-.3*r,.3*r,32,0,h),dark);
+        add(cylY(.9*r,.9*r,-.34*r,-.3*r,32,0,h),0xf2f6fa);
+        add(box(.08*r,.06*r,.8*r).translate(0,0,.4*r).rotateY(.76).translate(0,-.38*r,h),0xb73330);
+      } else {
+        add(box(2*r,r,1.5*r,0,0,h),0x1f8293);
+        add(box(1.5*r,.1*r,.8*r,0,-.52*r,h),dark);
+        if(item.family==="flowmeter") add(cylX(1.4*pipeRadius,1.4*pipeRadius,-r,r),0x1f8293);
+      }
+      break;
+    case "exchanger":
+      add(cylX(r,r,0,h));
+      for(const x of [.12*h,.88*h]) {
+        add(ringX(r,.09*r,x),dark);
+        add(box(.25*r,1.6*r,.68*r,x,0,-1.1*r),dark);
+      }
+      break;
+    case "tank":
+    case "vessel":
+      add(cylZ(r,r,0,h));
+      for(const z of [0,h]) {
+        add(ringZ(r,.028*r,z),dark);
+        if(item.family==="vessel") add(ellipsoid(r,r,r*.45,0,0,z,28));
+      }
+      break;
+    case "uBolt":
+      add(new THREE.TorusGeometry(r,r*.075,8,28,Math.PI).rotateY(Math.PI/2),dark);
+      for(const y of [-r,r]) {
+        add(cylZ(.075*r,.075*r,-h,0,12,0,y),dark);
+        add(cylZ(.18*r,.18*r,-h,-h+.22*r,6,0,y),dark);
+      }
+      add(box(.5*r,2.6*r,.15*r,0,0,-h+.24*r));
+      break;
+    case "trunnion":
+      add(cylZ(r,r,-h,0));
+      add(box(3*r,3*r,.2*r,0,0,-h),dark);
+      break;
+    case "constantHanger":
+    case "variableHanger":
+      add(cylZ(.1*r,.1*r,0,h));
+      if(item.family==="constantHanger") {
+        add(box(2*r,1.45*r,1.4*r,0,0,h),dark);
+        add(cylY(.58*r,.58*r,-.8*r,.8*r,24,0,h),0xe1a43e);
+      } else {
+        add(cylZ(r,r,h-1.5*r,h+1.5*r),dark);
+        for(const z of [-1,0,1]) add(ringZ(r,.07*r,h+z*r),0xe1a43e);
+      }
+  }
+}

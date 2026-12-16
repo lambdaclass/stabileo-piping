@@ -534,6 +534,7 @@ export type PumpComponent = "fx" | "fy" | "fz" | "mx" | "my" | "mz";
 export type PumpLoads = Partial<Record<PumpComponent | "fr" | "mr", number>>;
 
 export interface PumpNozzleCheck {
+  axisGlobal?: Vec3;
   name: string;
   dn?: number;
   face?: string;
@@ -550,6 +551,10 @@ export interface PumpNozzleCheck {
 }
 
 export interface PumpCheck {
+  centerM?: Vec3;
+  shaftAxis?: Vec3;
+  centerInferred?: boolean;
+  shaftInferred?: boolean;
   label: string;
   edgeId?: number;
   conditionId?: string;
@@ -868,13 +873,19 @@ function pumpLoads(raw: unknown): PumpLoads | undefined {
 
 function normalizePumpCheck(raw: unknown): PumpCheck {
   const check = asRec(raw);
+  const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) ? asVec3(v) : undefined;
   return {
+    centerM: vector(check.centerM ?? check.center_m),
+    shaftAxis: vector(check.shaftAxis ?? check.shaft_axis),
+    centerInferred: optionalBool(check.centerInferred ?? check.center_inferred),
+    shaftInferred: optionalBool(check.shaftInferred ?? check.shaft_inferred),
     label: asStr(check.label ?? check.name, "Pump"),
     edgeId: pickOptNum(check, ["edgeId", "edge_id"]),
     conditionId: asOptStr(check.conditionId ?? check.condition_id),
     nozzles: Array.isArray(check.nozzles) ? check.nozzles.map((entry) => {
       const n = asRec(entry);
       return {
+        axisGlobal: vector(n.axisGlobal ?? n.axis_global),
         name: asStr(n.name, "Nozzle"), dn: asOptNum(n.dn), face: asOptStr(n.face),
         position: Array.isArray(n.position) && n.position.length === 3 && n.position.every(Number.isFinite)
           ? asVec3(n.position) : undefined,

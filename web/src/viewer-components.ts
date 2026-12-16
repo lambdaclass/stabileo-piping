@@ -1,3 +1,4 @@
+import type { PumpFrame } from "./pump-frame.ts";
 /**
  * Piping components for the 3D viewer, built from the element's outside diameter and the model
  * data: valves by control type, flange joints, tees by B31J branch type, reducers, rigid elements,
@@ -330,7 +331,8 @@ export function buildPump(
   suctionOd: number,
   dischargeOd: number,
   seg: number,
-): { span: number; height: number } {
+  resolved?: PumpFrame,
+): { frame:THREE.Matrix4; localBounds:THREE.Box3; bodyBounds: THREE.Box3; necks:THREE.Vector3[][] } {
   const key = `edge:${edgeId}`;
   const pipe = edgeColor(edgeId, "pipe", HEX.pipe);
   const casing = edgeColor(edgeId, "body", HEX.pumpCasing);
@@ -357,64 +359,145 @@ export function buildPump(
   const rs = suctionOd / 2;
   const rd = dischargeOd / 2;
   const rl = lineOd / 2;
-  // Nozzles (casing colour) and flanges.
-  sink.add("metal", cylX(rs * 1.08, rs * 1.15, xS, -Rc * 0.55, seg), frame, casing, key);
-  sink.add("metal", cylX(rd * 1.15, rd * 1.08, Rc * 0.55, xD, seg), frame, casing, key);
-  addFlangeJoint(sink, frame, suctionOd, xS - jS / 2, true, false, key, seg);
-  addFlangeJoint(sink, frame, dischargeOd, xD + jD / 2, false, true, key, seg);
-  // Reducers to line size and line stubs to the nodes.
-  let xa = xS - jS - fdS.hubLength;
-  if (redS > 0) {
-    sink.add("metal", cylX(rl, rs, xa - redS, xa, seg), frame, pipe, key);
-    xa -= redS;
-  }
-  if (xa > -len / 2) sink.add("metal", cylX(rl, rl, -len / 2, xa, seg), frame, pipe, key);
-  let xb = xD + jD + fdD.hubLength;
-  if (redD > 0) {
-    sink.add("metal", cylX(rd, rl, xb, xb + redD, seg), frame, pipe, key);
-    xb += redD;
-  }
-  if (xb < len / 2) sink.add("metal", cylX(rl, rl, xb, len / 2, seg), frame, pipe, key);
+  const necks:THREE.Vector3[][]=[];
+  const casingCenter = new THREE.Vector3().setFromMatrixPosition(frame);
+  if (resolved) {
+    // Only the schematic casting moves when the inferred reference is on a face.
+    // The analysis origin, connection points and axes stay in the pump frame.
+    const drive=new THREE.Vector3().setFromMatrixColumn(frame,1);
+    const face=resolved.ports.find(p=>p.axis.dot(drive)<-.98 && p.point.distanceTo(resolved.center)<Rc*.55);
+    if (face && resolved.centerInferred) {
+      casingCenter.addScaledVector(drive,Rc*1.25);
+      frame=frame.clone().setPosition(casingCenter);
+    }
+    for (const [i, port] of resolved.ports.entries()) {
+      const od = i ? dischargeOd : suctionOd;
+      const flange = makeFrame(port.point, port.axis);
+      addFlangeJoint(sink, flange, od, 0, false, true, key, seg);
+      const delta=port.point.clone().sub(casingCenter);
+      const distance=delta.length();
+      if (distance < 1e-6) { necks.push([]); continue; }
+      const reach=Math.min(distance*.42,Math.max(od*1.9,Rc));
+      const end=port.point.clone().addScaledVector(port.axis,-Math.min(distance*.14,od*.42));
+      const control=end.clone().addScaledVector(port.axis,-reach);
+      const start=casingCenter.clone().lerp(control,.12);
+      const path=new THREE.CubicBezierCurve3(start,start.clone().lerp(control,.72),control,end);
+      const points=path.getPoints(16);
+      points.push(port.point);
+      necks.push(points);
+      sink.add("metal",new THREE.TubeGeometry(path,24,od*.53,seg,false),null,casing,key);
+      sink.add("metal",cylX(od*.54,od*.69,-end.distanceTo(port.point)-.002,0,seg),flange,casing,key);
+      if(distance>Rc*2.6) {
+        const collar=makeFrame(path.getPoint(.32),path.getTangent(.32));
+        sink.add("metal",cylX(od*.61,od*.61,-od*.08,od*.08,seg),collar,casing,key);
+      }
+    }
+  } else {
+    // Nozzles (casing colour) and flanges.
+    sink.add("metal", cylX(rs * 1.08, rs * 1.15, xS, -Rc * 0.55, seg), frame, casing, key);
+    sink.add("metal", cylX(rd * 1.15, rd * 1.08, Rc * 0.55, xD, seg), frame, casing, key);
+    addFlangeJoint(sink, frame, suctionOd, xS - jS / 2, true, false, key, seg);
+    addFlangeJoint(sink, frame, dischargeOd, xD + jD / 2, false, true, key, seg);
+    // Reducers to line size and line stubs to the nodes.
+    let xa = xS - jS - fdS.hubLength;
+    if (redS > 0) {
+      sink.add("metal", cylX(rl, rs, xa - redS, xa, seg), frame, pipe, key);
+      xa -= redS;
+    }
+    if (xa > -len / 2) sink.add("metal", cylX(rl, rl, -len / 2, xa, seg), frame, pipe, key);
+    let xb = xD + jD + fdD.hubLength;
+    if (redD > 0) {
+      sink.add("metal", cylX(rd, rl, xb, xb + redD, seg), frame, pipe, key);
+      xb += redD;
+    }
+    if (xb < len / 2) sink.add("metal", cylX(rl, rl, xb, len / 2, seg), frame, pipe, key);
 
-  // Volute casing: shaft along local +Y, scroll suggested by an eccentric second shell.
-  const Wc = Rc * 0.85;
-  sink.add("metal", cylY(Rc, Rc, -Wc / 2, Wc / 2, seg + 8), frame, casing, key);
-  sink.add("metal", cylY(Rc * 0.86, Rc * 0.86, -Wc * 0.42, Wc * 0.42, seg + 8, Rc * 0.18, Rc * 0.16), frame, casing, key);
-  sink.add("metal", cylY(Rc * 0.55, Rc * 0.55, -Wc / 2 - Rc * 0.12, -Wc / 2, seg), frame, casing, key);
-  // Bearing frame, coupling guard, motor.
-  const yB0 = Wc / 2;
-  const yB1 = yB0 + Rc * 1.05;
-  sink.add("metal", cylY(Rc * 0.42, Rc * 0.34, yB0, yB1, seg), frame, casing, key);
-  const yG1 = yB1 + Rc * 0.6;
-  sink.add("paint", box(Rc * 0.62, yG1 - yB1, Rc * 0.62, 0, (yB1 + yG1) / 2, 0), frame, fixed(HEX.couplingGuard), key);
-  const Rm = Rc * 0.78;
-  const yM1 = yG1 + Rc * 2.2;
-  sink.add("paint", cylY(Rm, Rm, yG1, yM1, seg + 4), frame, fixed(HEX.motor), key);
-  // Axial cooling fins on the motor barrel, with an end bell and fan cover.
-  const motorC = fixed(HEX.motor);
-  for (let i = 0; i < 18; i++) {
-    const angle = i * Math.PI / 9;
-    const rib = box(0.08*Rm, (yM1-yG1)*0.78, 0.16*Rm, 0, (yG1+yM1)/2, Rm*1.05);
-    rib.rotateY(angle);
-    sink.add("paint", rib, frame, motorC, key);
   }
-  for (const y of [yG1, yM1]) {
-    sink.add("paint", cylY(1.08*Rm, 1.08*Rm, y-0.08*Rm, y+0.08*Rm, seg+4), frame, motorC, key);
+
+  // Local Y is the drive axis. Keep separate material keys for machined bands,
+  // fasteners and painted castings even when the equipment is highlighted.
+  const Wc = Rc * .85;
+  const cast=(geo:THREE.BufferGeometry)=>sink.add("paint",geo,frame,casing,key);
+  const steel=(geo:THREE.BufferGeometry,hex:number=HEX.flange)=>sink.add("metal",geo,frame,fixed(hex),key);
+  const paint=(geo:THREE.BufferGeometry,hex:number=HEX.motor)=>sink.add("paint",geo,frame,fixed(hex),key);
+  const ring=(radius:number,tube:number,y:number)=>new THREE.TorusGeometry(radius,tube,8,seg+12).rotateX(Math.PI/2).translate(0,y,0);
+  const bolts=(radius:number,y:number,count:number,size:number)=>{
+    for(let i=0;i<count;i++){
+      const a=(i+.5)*2*Math.PI/count;
+      const x=radius*Math.cos(a),z=radius*Math.sin(a);
+      steel(cylY(size*1.28,size*1.28,y-size*.23,y+size*.23,12,x,z));
+      steel(cylY(size,size,y-size*.84,y+size*.84,6,x,z),HEX.bolt);
+    }
+  };
+  // Scroll, split flange, recessed covers and bearing caps.
+  cast(cylY(Rc*.94,Rc*.94,-Wc*.46,Wc*.46,seg+16));
+  cast(ring(Rc*.72,Rc*.29,0).translate(.05*Rc,0,.09*Rc));
+  for(const sign of [-1,1]) {
+    const y=sign*Wc*.5;
+    cast(cylY(Rc,Rc,y-Rc*.075,y+Rc*.075,seg+16));
+    cast(cylY(Rc*.74,Rc*.74,y-Rc*.13,y+Rc*.13,seg+8));
+    steel(ring(.74*Rc,.019*Rc,y+sign*Rc*.13),0x344c59);
+    bolts(.858*Rc,y+sign*Rc*.09,12,.055*Rc);
+    for(let i=0;i<8;i++) {
+      const rib=box(.37*Rc,.125*Rc,.054*Rc,.55*Rc,y+sign*Rc*.14,0);
+      cast(rib.rotateY(i*Math.PI/4));
+    }
   }
-  sink.add("paint", ellipsoid(Rm * 0.92, Rm * 0.35, Rm * 0.92, 0, yM1, 0, seg), frame, fixed(HEX.motor), key);
-  sink.add("paint", box(Rm * 0.7, Rm * 0.8, Rm * 0.45, 0, (yG1 + yM1) / 2, Rm + Rm * 0.2), frame, fixed(HEX.motor), key);
-  // Feet and baseplate.
-  const zBase = -Rc - Rc * 0.28;
-  const yBase0 = -Wc / 2 - Rc * 0.35;
-  const yBase1 = yM1 + Rc * 0.4;
-  const pedTop = -Rc * 0.55;
-  const pedH = pedTop - zBase;
-  sink.add("paint", box(Rc * 1.1, Wc * 0.8, pedH, 0, 0, zBase + pedH / 2), frame, casing, key);
-  const footH = -Rm * 0.8 - zBase;
-  sink.add("paint", box(Rm * 1.5, (yM1 - yG1) * 0.7, footH, 0, (yG1 + yM1) / 2, zBase + footH / 2), frame, fixed(HEX.motor), key);
-  const baseWidth = Math.max(Rc * 2.3, need * 0.6);
-  const baseLength = yBase1 - yBase0;
-  const baseMid = (yBase0 + yBase1) / 2;
+  cast(cylY(Rc*.47,Rc*.53,-Wc*.85,-Wc*.56,seg));
+  paint(ring(.14*Rc,.048*Rc,0).translate(0,0,Rc*1.15),0x275361);
+  const yB0=Wc/2,yB1=yB0+Rc*1.18;
+  cast(cylY(Rc*.53,Rc*.32,yB0,yB1,seg));
+  for(const f of [.26,.78,.94]){
+    const y=yB0+(yB1-yB0)*f;
+    steel(cylY(Rc*.49,Rc*.49,y-.055*Rc,y+.055*Rc,seg),0x35576a);
+  }
+  steel(cylZ(Rc*.08,Rc*.08,Rc*.32,Rc*.57,8,0,yB1-Rc*.32),0xb49a68);
+  const yG1=yB1+Rc*1.12;
+  const guardMid=(yG1+yB1)/2;
+  steel(cylY(.17*Rc,.17*Rc,yB1,yG1,seg),HEX.bolt);
+  paint(cylY(.43*Rc,.43*Rc,yB1+.05*Rc,yG1-.05*Rc,seg),0xe7a42b);
+  for(let i=0;i<7;i++) paint(ring(.432*Rc,.021*Rc,guardMid+(i-3)*Rc*.126),0x835521);
+  for(const sign of [-1,1]) paint(box(.1*Rc,.94*Rc,.57*Rc,sign*.37*Rc,guardMid,-.28*Rc),0xe7a42b);
+  const Rm=Rc*.82, yM1=yG1+Rc*2.42, mid=(yM1+yG1)/2;
+  paint(cylY(Rm,Rm,yG1,yM1,seg+8));
+  const fins=seg>=16?32:16;
+  for(let i=0;i<fins;i++) {
+    const angle=i*2*Math.PI/fins;
+    paint(box(.052*Rm,(yM1-yG1)*.84,.16*Rm,0,mid,1.055*Rm).rotateY(angle));
+  }
+  for(const y of [yG1,yM1]) {
+    paint(cylY(1.12*Rm,1.12*Rm,y-.105*Rm,y+.105*Rm,seg+8));
+    steel(ring(1.115*Rm,.025*Rm,y),0x27415c);
+  }
+  // Rear fan shroud with a recessed radial grille.
+  paint(cylY(Rm*1.05,Rm*.91,yM1,yM1+Rm*.49,seg+12),0x34567b);
+  const rear=yM1+Rm*.5;
+  steel(cylY(Rm*.8,Rm*.8,rear-.025*Rm,rear,seg+12),0x1b2f40);
+  for(const f of [.24,.36,.48,.6,.72,.83]) steel(ring(f*Rm,.023*Rm,rear+.02*Rm),0x8195a8);
+  for(let i=0;i<5;i++) steel(box(1.6*Rm,.036*Rm,.033*Rm,0,rear+.03*Rm,0).rotateY(i*Math.PI/5),0x718597);
+  paint(cylY(Rm*.2,Rm*.2,rear,rear+Rm*.075,seg));
+  bolts(.925*Rm,yG1-.11*Rm,8,.046*Rm);
+  // Terminal box, gasket, cable glands and bolted lid.
+  paint(box(Rm,1.12*Rm,.5*Rm,0,mid,1.23*Rm));
+  steel(box(1.08*Rm,1.2*Rm,.042*Rm,0,mid,1.49*Rm),0x172f41);
+  paint(box(1.08*Rm,1.2*Rm,.085*Rm,0,mid,1.55*Rm));
+  for(const x of [-.415,.415]) for(const d of [-.48,.48])
+    steel(cylZ(.045*Rm,.045*Rm,1.58*Rm,1.64*Rm,6,x*Rm,mid+d*Rm),HEX.bolt);
+  for(const d of [-.24,.24]) steel(cylX(.111*Rm,.111*Rm,-.71*Rm,-.49*Rm,8).translate(0,mid+d*Rm,1.28*Rm),0xb2a581);
+
+  const zBase=-Rc*1.32, yBase0=-Wc/2-Rc*.4,yBase1=rear+Rc*.23;
+  const baseWidth=Math.max(Rc*2.5,need*.6),baseLength=yBase1-yBase0,baseMid=(yBase0+yBase1)/2;
+  for(const side of [-1,1]) {
+    cast(box(.27*Rc,.72*Rc,.86*Rc,side*.55*Rc,0,zBase+.43*Rc));
+    steel(box(.66*Rc,1.03*Rc,.1*Rc,side*.55*Rc,0,zBase+.05*Rc),0x405160);
+    for(const y of [yG1+.41*Rc,yM1-.41*Rc]) {
+      paint(box(.4*Rc,.38*Rc,.82*Rc,side*.57*Rc,y,zBase+.41*Rc));
+      paint(box(.74*Rc,.48*Rc,.16*Rc,side*.72*Rc,y,zBase+.08*Rc));
+      steel(cylZ(.09*Rc,.09*Rc,zBase+.16*Rc,zBase+.25*Rc,6,side*.94*Rc,y),HEX.bolt);
+    }
+  }
+  // A thin grout bed distinguishes the base from the bearing surface.
+  sink.add("metal", box(baseWidth*1.04, baseLength*1.02, Rc*0.09, 0, baseMid, zBase-Rc*0.285), frame, fixed(0x858b8e), key);
   // Fabricated skid with longitudinal runners and corner hold-downs.
   sink.add("paint", box(baseWidth, baseLength, Rc * 0.08, 0, baseMid, zBase - Rc * 0.04), frame, fixed(HEX.baseplate), key);
   for (const side of [-1, 1]) {
@@ -426,7 +509,9 @@ export function buildPump(
       sink.add("metal", nut, frame, fixed(HEX.bolt), key);
     }
   }
-  return { span: need, height: Rc + Rm * 0.6 };
+  const localBounds=new THREE.Box3(new THREE.Vector3(-baseWidth*.53,yBase0,zBase-.34*Rc),
+    new THREE.Vector3(baseWidth*.53,yBase1,1.65*Rm));
+  return { frame,localBounds,bodyBounds:localBounds.clone().applyMatrix4(frame),necks };
 }
 
 /** Tee (or branch connection) at a node. `frame`: +X along the header, +Z toward the branch. */
@@ -676,6 +761,10 @@ export function buildSupport(
     arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
   } else if (kind === "guide") {
     add(box(r * 2.0, r * 3.2, r * 0.4, 0, 0, -r * 1.2));
+    for (const side of [-1,1]) {
+      add(box(1.55*r,.07*r,1.4*r,0,side*1.27*r,-.05*r),plateC);
+      for (const x of [-.58,.58]) add(cylZ(.12*r,.12*r,.8*r,.94*r,6,x*r,side*1.45*r),fixed(HEX.bolt));
+    }
     for (const sy of [-1, 1]) {
       add(box(r * 1.6, r * 0.3, r * 2.0, 0, sy * r * 1.45, -r * 0.2));
       arrow(new THREE.Vector3(0, sy * r * 1.7, r * 1.4), new THREE.Vector3(0, -sy, 0), r * 1.1);
@@ -694,6 +783,8 @@ export function buildSupport(
     const canZ = r * 3.4;
     const canH = r * 2.4;
     add(cylZ(r * 0.85, r * 0.85, canZ, canZ + canH, 18));
+    for (const z of [canZ,canZ+canH]) add(cylZ(.93*r,.93*r,z-.1*r,z+.1*r,20), plateC);
+    for (const z of [1.3,3.05]) add(cylZ(.26*r,.26*r,z*r,(z+.23)*r,6),fixed(HEX.bolt));
     // Load scale slot on the can.
     add(box(r * 0.22, r * 0.08, canH * 0.7, 0, -r * 0.86, canZ + canH / 2), plateC);
     add(box(r * 2.8, r * 1.3, r * 0.26, 0, 0, canZ + canH + r * 0.13), plateC);
@@ -704,4 +795,16 @@ export function buildSupport(
     coil("y", new THREE.Vector3(0, -r * 1.9, -r * 1.2), r * 0.4, 3, r * 0.32);
     add(box(r * 2.6, r * 2.6, r * 0.25, 0, 0, -r * 3.2), plateC);
   }
+}
+
+/** Schematic axial damper, in the direction declared in stressData.snubbers. */
+export function buildSnubber(sink: PartSink, at: THREE.Vector3, axis: THREE.Vector3, r: number, key: string) {
+  if (axis.lengthSq() < 1e-16 || !Number.isFinite(axis.lengthSq())) return;
+  const frame = makeFrame(at,axis);
+  const add = (geo: THREE.BufferGeometry, color: number) => sink.add("support",geo,frame,fixed(color),key);
+  add(cylX(.14*r,.14*r,.8*r,3.4*r,12),HEX.flange);
+  add(cylX(.42*r,.42*r,3*r,5.8*r,20),0xe49a32);
+  for (const x of [3,5.8]) add(cylX(.47*r,.47*r,(x-.1)*r,(x+.1)*r,16),HEX.bolt);
+  add(cylX(.16*r,.16*r,5.9*r,6.5*r,12),HEX.flange);
+  add(box(.24*r,1.6*r,1.6*r,6.5*r,0,0),HEX.supportPlate);
 }

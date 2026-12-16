@@ -2370,6 +2370,46 @@ mod tests {
         assert!((turned - theta).abs() < 1e-6 * theta, "{turned} vs {theta}");
     }
 
+    /// Independent rack benchmark: parallel axial pipe and lateral rack springs.
+    /// Their common translation follows from F = (EA/L + k_rack) u.
+    #[test]
+    fn rack_flexibility_matches_axial_equilibrium() {
+        let (od, wall, length, force) = (0.1683_f64, 0.00711_f64, 3.0, 30.0);
+        for k in [5_000.0, 200_000.0, 10_000_000.0] {
+            let mut end = make_node(
+                2,
+                [length, 0.0, 0.0],
+                SupportKind::Flexible {
+                    k_trans_kn_m: [k, 0.0, 0.0],
+                    k_rot_knm_rad: [0.0; 3],
+                },
+            );
+            end.external_load_kn = Some([force, 0.0, 0.0, 0.0, 0.0, 0.0]);
+            let net = ambient_line(
+                vec![make_node(1, [0.0; 3], SupportKind::Anchor), end],
+                vec![pipe_edge(1, 1, 2, 150, None)],
+            );
+            let area = std::f64::consts::PI * wall * (od - wall);
+            let expected = force / (net.materials["a106"].e_ambient() * 1000.0 * area / length + k);
+            let result = solve_stress(&net, &StressOptions::default()).unwrap();
+            let ux = result
+                .displacements
+                .iter()
+                .find(|d| d.node_id == 2)
+                .unwrap()
+                .sus
+                .translation_m[0];
+            let reaction = result
+                .reactions
+                .iter()
+                .find(|r| r.node_id == 2)
+                .unwrap()
+                .sus_force_kn[0];
+            assert!((ux - expected).abs() < expected * 1e-6, "{ux} vs {expected}");
+            assert!((reaction + k * expected).abs() < k * expected * 1e-6);
+        }
+    }
+
     /// A one-way translation of a flexible support (a CAESAR II `+Z`) holds the pipe pushed
     /// toward −Z and lets it lift off toward +Z; the same support without it holds both ways.
     #[test]

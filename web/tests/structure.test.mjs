@@ -88,3 +88,34 @@ test('a new project drops the previous support load destination and placement', 
   assert.equal(await page.inputValue('#stabileo-dx'), '0');
   assert.ok(await page.isHidden('#structure-caption'));
 });
+
+test('placed loads cannot download a plain fragment while pending or after a failed export', async t => {
+  const page = await open(t);
+  await page.click('[data-workspace="deliverables"]');
+  await page.selectOption('#report-select','supportLoads');
+  const button = page.locator('#btn-report-stabileo');
+  await page.waitForSelector('#btn-report-stabileo:enabled');
+  const files = [];
+  page.on('download', f => files.push(f));
+  assert.ok(await page.locator('#stabileo-dx').evaluate(input => {
+    input.value = '42';
+    input.dispatchEvent(new Event('input'));
+    const download = document.querySelector('#btn-report-stabileo');
+    download.dispatchEvent(new Event('click'));
+    return download.disabled;
+  }));
+  await page.waitForSelector('#btn-report-stabileo:enabled');
+  const {download}=await import('./workbench.mjs');
+  const placed=await download(page,()=>button.click());
+  assert.match(placed,/Placement: .*\+ \(42, 0, 0\) m/);
+  await page.setInputFiles('#stabileo-model-file',{name:'broken.txt',mimeType:'text/plain',buffer:Buffer.from('stabileo-model 1\nnode bad')});
+  await page.locator('#report-body').filter({hasText:'Stabileo export not available'}).waitFor();
+  assert.ok(await button.isDisabled());
+  assert.equal(files.length,1);
+  await page.click('#btn-stabileo-model-clear');
+  await page.fill('#stabileo-dx','');
+  assert.ok(await button.isDisabled());
+  await page.fill('#stabileo-dx','0');
+  await page.waitForSelector('#btn-report-stabileo:enabled');
+  assert.doesNotMatch(await download(page,()=>button.click()),/Placement:/);
+});

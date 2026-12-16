@@ -196,6 +196,9 @@ pub struct Api610CheckResult {
     pub table: Option<Api610Loads>,
     /// Applied loads in pump axes (N and N·m), with force and moment resultants.
     pub applied: Api610Loads,
+    /// Direction from the flange into the adjoining pipe, in plant coordinates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub axis_global: Option<Vec3>,
     /// Flange position relative to the pump centre in pump axes (m).
     pub position: Vec3,
     /// Per-component utilization ratios against Table 5.
@@ -220,6 +223,15 @@ pub struct Api610CheckResult {
 pub struct Api610PumpCheckResult {
     pub label: String,
     pub nozzles: Vec<Api610CheckResult>,
+    /// Plant coordinates actually used for the load transformation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub center_m: Option<Vec3>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shaft_axis: Option<Vec3>,
+    #[serde(default)]
+    pub center_inferred: bool,
+    #[serde(default)]
+    pub shaft_inferred: bool,
     /// Combined loads of all nozzles transferred to the pump centre (N and N·m);
     /// `None` when fewer than two nozzles are provided.
     pub centre: Option<Api610Loads>,
@@ -406,6 +418,7 @@ pub fn check_api610_nozzle(
         table,
         applied,
         position,
+        axis_global: Some(input.axis),
         component_ratios,
         table5,
         twice,
@@ -527,6 +540,10 @@ pub fn check_api610(
     Api610PumpCheckResult {
         label,
         nozzles,
+        center_m: Some(centre),
+        shaft_axis: Some(pump_axes(shaft)[0]),
+        center_inferred: false,
+        shaft_inferred: false,
         centre: centre_loads,
         frca,
         myca,
@@ -735,6 +752,8 @@ mod tests {
             .collect();
 
         let rot = check_api610("OPE", [0.0, 0.0, 0.0], [0.0, 1.0, 0.0], &turned);
+        assert_eq!(rot.shaft_axis, Some([0.0, 1.0, 0.0]));
+        assert_eq!(rot.nozzles[0].axis_global, Some(turned[0].axis));
         approx_eq(rot.centre.unwrap().mz, base.centre.unwrap().mz, 1e-6);
         approx_eq(rot.ratio.unwrap(), base.ratio.unwrap(), 1e-9);
         assert_eq!(rot.basis, base.basis);

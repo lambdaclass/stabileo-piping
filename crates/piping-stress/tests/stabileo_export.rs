@@ -417,9 +417,12 @@ fn structural_model_errors_are_reported() {
 #[test]
 fn structural_reference_uses_the_export_frame_and_omits_offset_members() {
     use piping_stress::stabileo_export::structural_preview;
-    let text = format!("{RACK}\nsection 1 name=\"Test steel\" shape=\"I\" h=0.3 b=0.15 tw=0.01 tf=0.02\nmember 22 frame 10 12 offset={{}}\nmember 23 frame 11 12 rollAngle=30 sectionId=1\n");
+    let text = format!("{RACK}\nmaterial 88 name=\"A36\"\nsection 1 name=\"Test steel\" shape=\"I\" h=0.3 b=0.15 tw=0.01 tf=0.02\nmember 22 frame 10 12 offset={{}}\nmember 23 frame 11 12 rollAngle=30 sectionId=1 materialId=88\n");
     let preview = structural_preview(&text).unwrap();
     assert_eq!(preview["skipped"], 1);
+    assert_eq!(preview["materials"]["88"]["name"], "A36");
+    assert_eq!(preview["members"][2]["attrs"]["materialId"], 88);
+    assert_eq!(preview["members"][2]["nodeI"], 11);
     assert_eq!(preview["sections"]["1"]["shape"], "I");
     assert_eq!(preview["members"][2]["attrs"]["rollAngle"], 30);
     assert_eq!(preview["members"][2]["start"][0], 6.0);
