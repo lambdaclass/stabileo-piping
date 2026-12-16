@@ -1,7 +1,10 @@
+import {signature} from "./view-signature.ts";
+import { face, type Approach, type RunPath } from "./spatial.ts";
 import * as THREE from "three";
 import type { StabileoPlacement, Vec3 } from "./types.ts";
 
 interface Section {
+  name?: string;
   shape?: string;
   h?: number;
   b?: number;
@@ -11,9 +14,13 @@ interface Section {
   rotation?: number;
 }
 interface Member {
+  id: number;
+  nodeI: number;
+  nodeJ: number;
   start: Vec3;
   end: Vec3;
   attrs: {
+    materialId?: number;
     sectionId?: number;
     rollAngle?: number;
     localYx?: number;
@@ -23,6 +30,7 @@ interface Member {
   };
 }
 export interface StructuralPreview {
+  materials?: Record<number,{name?:string;gradeId?:string}>;
   members: Member[];
   sections: Record<number, Section>;
   skipped: number;
@@ -91,9 +99,14 @@ export class StructuralLayer extends THREE.Group {
   readonly axes: number;
   readonly skipped: number;
 
+  readonly data: StructuralPreview;
+  readonly dataSignature: string;
+  private readonly parts = new Map<number,{mesh:THREE.InstancedMesh;index:number}>();
   constructor(data: StructuralPreview) {
     super();
-    const groups = new Map<number, {shape?: THREE.Shape; matrices: THREE.Matrix4[]}>();
+    this.data=data;
+    this.dataSignature=signature(data);
+    const groups = new Map<number, {ids:number[]; shape?: THREE.Shape; matrices: THREE.Matrix4[]}>();
     const lines: number[] = [];
     this.skipped = data.skipped;
     for (const member of data.members) {
@@ -102,20 +115,23 @@ export class StructuralLayer extends THREE.Group {
       if (sec && id != null && !member.attrs.variableSection) {
         let group = groups.get(id);
         if (!group) {
-          group = {shape: outline(sec), matrices: []};
+          group = {ids:[],shape: outline(sec), matrices: []};
           groups.set(id, group);
         }
         const matrix = group.shape && memberMatrix(member, sec);
-        if (matrix) { group.matrices.push(matrix); continue; }
+        if (matrix) { group.ids.push(member.id); group.matrices.push(matrix); continue; }
       }
       lines.push(...member.start, ...member.end);
     }
-    for (const {shape, matrices} of groups.values()) {
+    for (const {ids, shape, matrices} of groups.values()) {
       if (!shape || !matrices.length) continue;
       const geometry = new THREE.ExtrudeGeometry(shape, { depth: 1, bevelEnabled: false, curveSegments: 10 });
       const material = new THREE.MeshStandardMaterial({ color: 0x718599, metalness: 0.18, roughness: 0.59 });
       const mesh = new THREE.InstancedMesh(geometry, material, matrices.length);
-      matrices.forEach((m,i) => mesh.setMatrixAt(i,m));
+      matrices.forEach((m,i) => {
+        mesh.setMatrixAt(i,m);
+        this.parts.set(ids[i],{mesh,index:i});
+      });
       mesh.receiveShadow = true;
       this.add(mesh);
     }
@@ -126,6 +142,74 @@ export class StructuralLayer extends THREE.Group {
       geometry.setAttribute("position", new THREE.Float32BufferAttribute(lines,3));
       this.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color:0xa2b3c4 })));
     }
+  }
+
+  inspect(id:number) {
+    const member=this.data.members.find(m=>m.id===id);
+    if (!member) return;
+    const {sectionId,materialId}=member.attrs;
+    const sec=sectionId==null ? undefined : this.data.sections[sectionId];
+    const mat=materialId==null ? undefined : this.data.materials?.[materialId];
+    const points=[member.start,member.end].map(p=>new THREE.Vector3(...p).applyMatrix4(this.matrixWorld));
+    const profile=this.parts.has(id);
+    return {member,points,profile,shape:sec?.name || sec?.shape || "Unknown section",
+      material:mat?.name || mat?.gradeId || (materialId==null ? "Material missing" : "Material #"+materialId)};
+  }
+
+  highlight(id:number) {
+    for (const [key,{mesh,index}] of this.parts) {
+      mesh.setColorAt(index,key===id ? new THREE.Color(4,1.6,0.12) : new THREE.Color(1,1,1));
+      mesh.instanceColor!.needsUpdate=true;
+    }
+  }
+
+  memberBoxes() {
+    const result=[];
+    for(const [id,{mesh,index}] of this.parts) {
+      const m=new THREE.Matrix4();
+      mesh.getMatrixAt(index,m);
+      if(!mesh.geometry.boundingBox) mesh.geometry.computeBoundingBox();
+      result.push({id,box:mesh.geometry.boundingBox!.clone().applyMatrix4(m.premultiply(this.matrixWorld))});
+    }
+    return result;
+  }
+
+  approach(path:RunPath,id:number): Approach | undefined {
+    const part=this.parts.get(id);
+    if (!part) return;
+    const {mesh,index}=part;
+    const m=new THREE.Matrix4();
+    mesh.getMatrixAt(index,m);
+    m.premultiply(this.matrixWorld);
+    // A whole run can be embedded without ever intersecting a triangle.
+    const local=path.points[0].clone().applyMatrix4(m.clone().invert());
+    if(local.z>0 && local.z<1) {
+      const shape=(mesh.geometry as THREE.ExtrudeGeometry).parameters.shapes as THREE.Shape;
+      const inside=(ring:THREE.Vector2[])=>{
+        let result=false;
+        for(let i=0,j=ring.length-1;i<ring.length;j=i++) {
+          const a=ring[i],b=ring[j];
+          if((a.y>local.y)!==(b.y>local.y) && local.x<(b.x-a.x)*(local.y-a.y)/(b.y-a.y)+a.x) result=!result;
+        }
+        return result;
+      };
+      const rings=shape.extractPoints(10);
+      if(inside(rings.shape) && !rings.holes.some(inside))
+        return {a:path.points[0],b:path.points[0],distance:0};
+    }
+    const attr=mesh.geometry.getAttribute("position");
+    const point=(i:number)=>new THREE.Vector3().fromBufferAttribute(attr,i).applyMatrix4(m);
+    let best:Approach|undefined;
+    // ExtrudeGeometry is non-indexed. Test both the caps and the profile walls.
+    for (let i=0;i<attr.count;i+=3) {
+      const tri=new THREE.Triangle(point(i),point(i+1),point(i+2));
+      if (!tri.getArea()) continue;
+      for (let j=1;j<path.points.length;j++) {
+        const hit=face(path.points[j-1],path.points[j],tri);
+        if (!best || best.distance>hit.distance) best=hit;
+      }
+    }
+    return best;
   }
 
   place({originM = [0,0,0], translationM = [0,0,0], rotationZDeg = 0}: StabileoPlacement = {}): void {

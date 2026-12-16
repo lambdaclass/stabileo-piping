@@ -69,6 +69,9 @@
         </div>
         <h1 id="network-title">Loading line…</h1>
         <div class="titlebar-tools">
+          <button type="button" class="title-btn" id="toggle-focus" aria-pressed="false" aria-label="Drawing focus" title="Focus drawing (Z)">
+            <svg class="ui-icon" aria-hidden="true"><use href="#icon-fit"/></svg><span>Focus</span>
+          </button>
           <button class="title-btn" id="toggle-project" aria-controls="project" aria-expanded="true" aria-label="Project explorer" title="Project explorer"><svg class="ui-icon"><use href="#icon-layers"/></svg><span>Project</span></button>
           <button class="title-btn" id="toggle-properties" aria-controls="properties" aria-expanded="true" aria-label="Properties" title="Properties"><svg class="ui-icon"><use href="#icon-grid"/></svg><span>Properties</span></button>
           <button type="button" class="title-btn" id="btn-open-mcp" aria-label="Automation console (MCP tools)" title="Automation console: the MCP tools an agent or script can call">
@@ -289,7 +292,13 @@
         <aside id="project" class="work-panel" aria-label="Project explorer">
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
           <label class="project-search"><svg class="ui-icon" viewBox="0 0 24 24"><circle cx="10" cy="10" r="6"/><path d="m15 15 6 6"/></svg><input type="search" id="project-filter" aria-label="Filter project" placeholder="Filter by tag, ID or DN" /></label>
+          <div class="line-filter">
+            <select id="project-line" aria-label="Filter by tag family" title="Tag prefixes before a separator. Includes unassigned runs."></select>
+            <button id="line-isolate" title="Isolate matching runs (I)">Isolate</button>
+          </div>
+          <div id="pickup-slot"></div>
           <div id="project-tree"></div>
+          <div id="review-slot"></div>
           <details id="structure-panel">
             <summary>Structure <span id="structure-count"></span></summary>
             <div class="structure-tools">
@@ -298,6 +307,9 @@
               <div id="structure-actions" hidden>
                 <label><input type="checkbox" id="structure-visible" checked /> Show</label>
                 <label><input type="checkbox" id="structure-fade" /> Fade</label>
+                <select id="rack-member" aria-label="Inspect structural member"></select>
+                <output id="rack-detail"></output><button id="rack-focus">Fit member</button>
+                <button id="rack-check">Check clearances…</button>
                 <button id="structure-fit">Fit all</button><button id="structure-clear">Clear</button>
               </div>
               <details id="structure-offsets" hidden>
@@ -312,15 +324,24 @@
               <small id="structure-placement" hidden></small>
             </div>
           </details>
-          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg><span id="project-fit-label">Fit model</span></button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
+          <div class="project-footer"><button id="project-fit"><svg class="ui-icon"><use href="#icon-fit"/></svg><span id="project-fit-label">Fit model</span></button><button id="project-catalog" title="Edit visual catalog">Catalog</button><button id="project-issues"><svg class="ui-icon"><use href="#icon-alert"/></svg>Issues</button></div>
         </aside>
         <aside id="properties" class="work-panel" aria-label="Properties">
+          <button id="line-summary" type="button" title="Show line data and checks">Line data</button>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-grid"/></svg>Properties<button data-close="properties" aria-label="Hide properties">×</button></div>
+          <div id="inspector-sections" role="group" aria-label="Property sections">
+            <button data-inspect="all" aria-pressed="true">All</button>
+            <button data-inspect="geometry" aria-pressed="false">Geometry</button>
+            <button data-inspect="edit" aria-pressed="false">Edit</button>
+            <button data-inspect="loads" aria-pressed="false">Loads</button>
+            <button data-inspect="results" aria-pressed="false">Results</button>
+          </div>
           <div class="property-scroll">
             <div id="run-selection" hidden></div>
             <section id="support-legend" aria-label="Support review" hidden></section>
             <section id="review-context" aria-live="polite" hidden></section>
             <div id="selection-readout"></div>
+            <section id="load-inspector" hidden></section>
             <div id="project-overview"></div>
             <div class="selection-pane">
               <section class="card">
@@ -369,6 +390,7 @@
               <input type="range" id="deform-scale" min="0" max="4" step="0.01" value="2" aria-label="Deformation scale factor" />
               <output id="deform-scale-value" for="deform-scale">×1</output>
               <button type="button" class="cam-btn" id="btn-deform-auto" title="Automatic scale factor">Auto</button>
+              <select id="deform-compare" class="select-compact" aria-label="Compare displacement case" title="Pink shows the active case. Teal shows the second case at the same scale."></select>
               <button type="button" class="cam-btn" id="btn-deform-animate" aria-pressed="false" title="Animate between the undeformed and the deformed shape (A)">Animate</button>
             </span>
           </div>
@@ -474,11 +496,45 @@
           </div>
           <div class="model-frame">
             <div class="viewport-stage" id="viewport-stage"></div>
+            <details id="view-tools">
+              <summary title="Section box and saved cameras">Views <b id="visibility-flag" hidden></b> <b id="cut-flag" hidden>Cut</b></summary>
+              <div class="view-panel">
+                <header>Section box · <span id="cut-unit">m</span><button id="view-tools-close" aria-label="Close view tools">×</button></header>
+                <div><label>Margin <input type="number" id="cut-margin" min="0" step="0.1" value="0.3"></label><button id="cut-selection">Box selection</button></div>
+                <section id="cut-fields" hidden><div>Axes<span>X</span><span>Y</span><span>Z</span></div></section>
+                <div><button id="cut-apply">Apply</button><button id="cut-fit">Fit box</button><button id="cut-clear">Clear cut</button></div>
+                <header>Runs · Shift-drag to select</header>
+                <div><button data-vis="hide">Hide</button><button data-vis="only">Only</button><button data-vis="fade">Fade</button><button data-vis="all">Show all</button></div>
+                <header>Camera<button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
+                <div><input id="view-name" aria-label="View name" placeholder="Name this view" maxlength="64"><button id="view-save">Save view</button></div>
+                <div><select id="saved-views" aria-label="Saved views"></select><button id="view-open">Open</button><button id="view-delete">Delete</button></div>
+                <header>Clearance · original geometry</header>
+                <div><select aria-label="Pipe run" id="path-a"></select><select aria-label="Compare with" id="path-b"></select></div>
+                <div><button id="path-measure">Measure &amp; pin</button><button id="path-clear">Clear</button></div>
+                <div><select id="pin-list" aria-label="Saved measurements"></select><button id="pin-open">Recall</button><button id="pin-drop">Forget</button></div>
+                <header>Visual catalog · session only</header>
+                <div><input type="file" accept=".json" id="catalog-file" hidden><button id="catalog-edit">Edit…</button><button id="catalog-open">Load JSON</button><button id="catalog-template">Template</button><button id="catalog-clear">Remove</button></div>
+                <output id="catalog-status">Schematic · no catalog loaded</output>
+                <output role="status" id="view-message"></output>
+              </div>
+            </details>
             <button type="button" id="btn-maximize" title="Full screen drawing" aria-label="Full screen drawing" aria-pressed="false"><svg class="ui-icon" aria-hidden="true"><path d="M3 9V3h6M15 3h6v6M21 15v6h-6M9 21H3v-6"/></svg></button>
+            <section id="rack-review" aria-label="Rack clearance review" hidden>
+              <header>Pipe to rack <button id="rack-close" aria-label="Close clearance review">×</button></header>
+              <div class="scan-controls">
+                <label>Within <input id="rack-margin" type="number" min="0" step="any" value="50"> <span id="rack-unit">mm</span></label>
+                <label><input id="rack-insulated" type="checkbox" checked> Insulation</label>
+                <button id="rack-run">Scan</button>
+              </div>
+              <output id="rack-count" role="status"></output>
+              <div id="rack-pairs"></div>
+              <footer>Original paths · all runs, including hidden · estimated swept OD. Fittings and equipment excluded.</footer>
+            </section>
+            <output id="path-note" hidden></output>
             <div class="drawing-info"><strong id="drawing-view"></strong><span id="drawing-spec"></span><span id="structure-caption" hidden></span></div>
             <div id="drawing-scale" title="Scale in the viewing plane"></div>
             <div id="hover-tooltip" class="viewport-tooltip" hidden></div>
-            <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo"></canvas>
+            <canvas id="axis-gizmo" width="84" height="84" aria-label="3D orientation gizmo" title="Click a face, edge or corner to orient. Click outside the cube for isometric."></canvas>
             <div class="legend-pill hud-pill" id="color-legend" hidden></div>
             <details class="viewport-help">
               <summary class="hud-pill" aria-label="Viewport controls" title="Viewport controls">?</summary>
@@ -493,6 +549,9 @@
                     <tr><td><kbd>Ctrl</kbd>+<kbd>F</kbd></td><td>Find a run, point or tag</td></tr>
                     <tr><td><kbd>1</kbd> <kbd>2</kbd> <kbd>3</kbd> <kbd>4</kbd></td><td>Iso, top, front, side view</td></tr>
                     <tr><td><kbd>0</kbd> <kbd>R</kbd></td><td>Fit the model · reset the view</td></tr>
+                    <tr><td><kbd>Shift</kbd> + drag</td><td>Select pipes with both ends in the window</td></tr>
+                    <tr><td>Right click</td><td>Pick and open Views</td></tr>
+                    <tr><td><kbd>Z</kbd></td><td>Focus drawing · restore workspace</td></tr>
                     <tr><td><kbd>F</kbd></td><td>Zoom to the selection</td></tr>
                     <tr><td><kbd>Ctrl</kbd>+<kbd>O</kbd></td><td>Open a model or import a file</td></tr>
                     <tr><td><kbd>Delete</kbd></td><td>Delete the selected run, or remove the selected point</td></tr>

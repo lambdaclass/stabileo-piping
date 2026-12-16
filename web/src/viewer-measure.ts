@@ -3,6 +3,13 @@ import type { PipingNode } from "./types.ts";
 
 /** Measurements always use undeformed input coordinates, including theoretical bend intersections. */
 export class NodeMeasure {
+  private visiblePoint: (point: Vector3,id:number) => boolean = () => true;
+  setVisibility(test:(point:Vector3,id:number)=>boolean) {
+    this.visiblePoint=test;
+    this.picked=this.picked.filter(id=>test(this.points.get(id)!,id));
+    this.selects.forEach(s=>s.replaceChildren());
+    if(this.active) this.update();
+  }
   private readonly layer = document.createElement("canvas");
   private readonly panel = document.getElementById("measure-panel")!;
   private readonly toggle = document.getElementById("btn-measure")!;
@@ -59,7 +66,7 @@ export class NodeMeasure {
   }
 
   pick(id: number): void {
-    if (!this.points.has(id)) return;
+    if (!this.points.has(id) || !this.visiblePoint(this.points.get(id)!,id)) return;
     if (this.picked.length === 3) this.picked = [];
     if (this.picked.includes(id)) return;
     this.picked.push(id);
@@ -71,6 +78,7 @@ export class NodeMeasure {
     const rect = this.layer.getBoundingClientRect();
     let best = 14, depth = Infinity, result: number | undefined;
     for (const [id, point] of this.points) {
+      if (!this.visiblePoint(point,id)) continue;
       const p = this.projected.copy(point).project(camera);
       if (Math.abs(p.z) > 1) continue;
       const d = Math.hypot((1 + p.x) * rect.width / 2 + rect.left - ev.clientX,
@@ -88,7 +96,7 @@ export class NodeMeasure {
       if (!select.options.length) {
         const options = document.createDocumentFragment();
         options.append(new Option("—", ""));
-        for (const id of this.points.keys()) options.append(new Option(`N${id}`, String(id)));
+        for (const [id,p] of this.points) if(this.visiblePoint(p,id)) options.append(new Option(`N${id}`, String(id)));
         select.append(options);
       }
       select.disabled = i > this.picked.length;
@@ -129,23 +137,23 @@ export class NodeMeasure {
     const ctx = this.layer.getContext("2d")!;
     ctx.setTransform(scale, 0, 0, scale, 0, 0);
     ctx.clearRect(0, 0, w, h);
-    const screen = (v: Vector3) => {
+    const screen = (v: Vector3,id:number) => {
       const p = this.projected.copy(v).project(camera);
-      return { x: (1 + p.x) * w / 2, y: (1 - p.y) * h / 2, visible: Math.abs(p.z) <= 1 };
+      return { x: (1 + p.x) * w / 2, y: (1 - p.y) * h / 2, visible: this.visiblePoint(v,id) && Math.abs(p.z) <= 1 };
     };
     const ink = "#006579";
     ctx.fillStyle = ink;
     ctx.strokeStyle = "white";
     ctx.lineWidth = 1;
     ctx.beginPath();
-    for (const point of this.points.values()) {
-      const p = screen(point);
+    for (const [id,point] of this.points) {
+      const p = screen(point,id);
       if (!p.visible) continue;
       ctx.moveTo(p.x + 3, p.y);
       ctx.arc(p.x, p.y, 3, 0, 2 * Math.PI);
     }
     ctx.fill(); ctx.stroke();
-    const picked = this.picked.map(id => screen(this.points.get(id)!));
+    const picked = this.picked.map(id => screen(this.points.get(id)!,id));
     ctx.font = "bold 11px system-ui";
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";

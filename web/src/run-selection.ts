@@ -58,6 +58,11 @@ export class RunSelection {
     this.update();
   }
 
+  select(ids: number[]) {
+    this.ids = new Set(ids);
+    this.update();
+  }
+
   toggle(edgeId: number) {
     if (!this.network?.edges.some(e => e.id === edgeId && e.kind.kind === "pipe")) return;
     if (!this.ids.delete(edgeId)) this.ids.add(edgeId);
