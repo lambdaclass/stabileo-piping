@@ -153,7 +153,7 @@ pub enum Command {
         steps_per_leg: usize,
         cycles: usize,
     },
-    /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Excludes thermal strain, prescribed motion, connectors, rotational springs, contact and bilinear stops. No design verdict.
+    /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.
     ReviewLargeRotation {
         network: PipingNetwork,
         #[serde(rename = "conditionId")]
@@ -1601,7 +1601,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "reviewLargeRotation",
-                "description": "3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Excludes thermal strain, prescribed motion, connectors, rotational springs, contact and bilinear stops. No design verdict.",
+                "description": "3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {

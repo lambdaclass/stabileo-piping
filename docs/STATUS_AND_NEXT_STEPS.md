@@ -1,6 +1,6 @@
 # Stabileo Piping | Status and next steps
 
-**Engineering snapshot · 16 December 2026**
+**Engineering snapshot · 17 December 2026**
 
 The workbench can solve and review a piping network locally in the browser. It is ready for demonstrations, model review and reproducible engineering comparisons. Project acceptance still requires independent checks of inputs, assumptions and results. A passing test suite does not establish code compliance.
 
@@ -10,10 +10,10 @@ The workbench can solve and review a piping network locally in the browser. It i
 |---|---|---|
 | LambdaClass main · `50cae41` | Integrated through [#66](https://github.com/lambdaclass/stabileo-piping/pull/66) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
-| `feat/core-1-transient-verification` | Local, includes #66 | Dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
+| `feat/core-1-transient-verification` | In review, includes #66 | Large-rotation review including B31J tees, load cycles, dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
-The local core changes have not been merged into main. No CI configuration was added.
+The core changes have not been merged into main. No CI configuration was added.
 
 ## What works and where to be careful
 
@@ -42,11 +42,11 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- The core branch passed 646 Rust tests with 7 ignored and 110 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances. The previous local regeneration with the updated tee connectors retained 1,503 of 1,515 quantities within tolerance across 26 suites.
+- The core branch passed 667 Rust tests with 7 ignored and 113 web tests, plus TypeScript, the web build and Clippy on the changed Rust packages. Ignored tests are outside the passing count. The [validation manual](VV_MANUAL.md) describes the comparison basis and tolerances. The previous local regeneration with the updated tee connectors retained 1,503 of 1,515 quantities within tolerance across 26 suites.
 - [Known issues](KNOWN_ISSUES.md) includes unresolved assumptions and applicability limits. The [CAESAR II rerun](CAESAR_COMPARISON.md) covers Tutorial A and six local XML pairs. Three public benchmark tests remain outside tolerance, covering CAESAR II Tutorial A expansion stress at node 10, its tee SIF comparison, and NRC NRG4 bending stress at node 6 against EPIPE. Reproduce with the same editions, geometry and restraint states before changing formulas or tolerances.
 - **Local core only.** [Structural time history](surge-time-history.md) now retains numerical peaks and blocks edge passes on sustained contact fallback, span refinement limits, detected modal sensitivity or coarse sampling. Missing verification metadata requires recalculation. A clean diagnostic cannot prove convergence.
 - Check the B31.3 expansion range when operating pressures differ. Compare the current difference of two operating-minus-sustained responses against a documented independent reference including support-state changes.
-- **CAESAR II models C, E and F.** The [comparison and reproduction notes](CAESAR_COMPARISON.md#model-c-and-tee-sensitivity) separate solver conditioning from tee assumptions. In E and F use **Issues → Run stress only**. Select the [static K1 → K2 review](CAESAR_COMPARISON.md#static-bilinear-review) to inspect post-yield travel, friction and imposed movement assumptions. The [load path](CAESAR_COMPARISON.md#load-and-unload-cycles) now carries stop slip and friction through repeated returns to sustained load. [Large rotations](CAESAR_COMPARISON.md#large-rotations-of-mechanical-frames) are available separately on zero-pressure mechanical frames with straight and curved mesh points. The 3D review rejects connector-based tees, node links and rotational springs. E and F still need combined thermal, imposed-motion and finite-rotation equilibrium with independent reference cycles.
+- **CAESAR II models C, E and F.** The [comparison and reproduction notes](CAESAR_COMPARISON.md#model-c-and-tee-sensitivity) separate solver conditioning from tee assumptions. In E and F use **Issues → Run stress only**. Select the [static K1 → K2 review](CAESAR_COMPARISON.md#static-bilinear-review) to inspect post-yield travel, friction and imposed movement assumptions. The [load path](CAESAR_COMPARISON.md#load-and-unload-cycles) now carries stop slip and friction through repeated returns to sustained load. [Large rotations](CAESAR_COMPARISON.md#large-rotations-of-mechanical-frames) are available separately on zero-pressure mechanical frames with straight and curved mesh points. The 3D review includes B31J tees and rejects node links and rotational springs. E and F still need combined thermal, imposed-motion and finite-rotation equilibrium with independent reference cycles.
 - **Rack and piping review.** Scan the undeformed geometry. Check omitted edges, insulation, joint exclusions, profile shape and catalog coverage before interpreting a row. A faceted CHS cavity may conservatively report overlap at very small positive gaps. The nominal pipe envelope through a tee does not include every reinforcement or fitting protrusion.
 
 ## Recommended sequence

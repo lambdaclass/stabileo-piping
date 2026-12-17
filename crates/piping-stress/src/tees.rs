@@ -1388,6 +1388,13 @@ pub struct FittingSpec {
     /// when the connection is skewed to the global axes: the solver's zero-length connector
     /// acts in global axes, so the in-plane stiffness (`k_ib`) is applied about all three.
     pub directional: bool,
+    /// Branch and in-plane bending axes, when the run and branch define a plane.
+    #[serde(default)]
+    pub axes: Option<BranchAxes>,
+    /// Rotational stiffness in-plane, out-of-plane and in torsion (kN·m/rad), for a joint that
+    /// carries its own axes instead of the global ones.
+    #[serde(default)]
+    pub joint_stiffness_knm_per_rad: [f64; 3],
     /// Distance from the intersection point to the run pipe surface along the branch, m: the
     /// rigid length of B31J-2017 Figure 1-6, at the end of which the connector sits.
     #[serde(default)]
@@ -1502,6 +1509,8 @@ where
             node_id: f.node_id,
             stiffness_knm_per_rad,
             directional,
+            axes: f.axes,
+            joint_stiffness_knm_per_rad: [k_in, k_out, k_t],
             surface_offset_m: 0.5 * f.run_od_m,
             sif_at_intersection: f.run_od_m > 0.0 && f.branch_od_m > 0.5 * f.run_od_m,
         });

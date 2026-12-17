@@ -2554,7 +2554,7 @@ mod tests {
     }
 
     #[test]
-    fn rotation_refuses_unrepresented_inputs_and_frozen_connectors() {
+    fn rotation_refuses_unrepresented_inputs_node_links_and_short_branches() {
         let reject = |net: &PipingNetwork, why: &str| {
             let err = rotation::review_large_rotation(net, "OPE1", 16, 4).unwrap_err();
             assert!(err.contains(why), "{err}");
@@ -2590,15 +2590,190 @@ mod tests {
             b: 3,
             dofs: [true; 6],
         });
-        reject(&net, "connectors");
+        reject(&net, "node links");
         net = cold_frame();
         net.nodes
             .push(make_node(3, [4., 0., 0.], SupportKind::Anchor));
         net.nodes
-            .push(make_node(4, [2., 2., 0.], SupportKind::Free));
+            .push(make_node(4, [2., 0.1, 0.], SupportKind::Free));
         net.edges.push(pipe_edge(2, 2, 3, 100, None));
         net.edges.push(pipe_edge(3, 2, 4, 50, None));
-        reject(&net, "connectors");
+        reject(&net, "more than one run diameter");
+    }
+
+    /// A cold tee in the XY plane turned by `yaw`: run 1-2-3 along X, branch 2-4 to `branch`
+    /// (relative to node 2). Only node 1 is anchored.
+    fn cantilevered_tee(half_run: f64, branch: [f64; 3], yaw: f64) -> PipingNetwork {
+        let (s, c) = yaw.sin_cos();
+        let turn = |p: [f64; 3]| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+        let mut net = cold_frame();
+        net.nodes[1] = make_node(2, turn([half_run, 0., 0.]), SupportKind::Free);
+        net.nodes.push(make_node(3, turn([2. * half_run, 0., 0.]), SupportKind::Free));
+        net.nodes.push(make_node(
+            4,
+            turn([half_run + branch[0], branch[1], branch[2]]),
+            SupportKind::Free,
+        ));
+        net.edges = vec![
+            pipe_edge(1, 1, 2, 50, None),
+            pipe_edge(2, 2, 3, 50, None),
+            pipe_edge(3, 2, 4, 50, None),
+        ];
+        net
+    }
+
+    fn motion_at(r: &rotation::RotationReview, id: usize) -> [f64; 3] {
+        r.nodes.iter().find(|n| n.node_id == Some(id)).unwrap().translation_m
+    }
+
+    #[test]
+    fn rotation_tee_reaches_full_load_for_every_increment_count() {
+        // The joint turns about 3° and 43°. The connector model stalled in most of these runs.
+        for (half_run, branch) in [(3., 2.), (8., 4.)] {
+            let net = cantilevered_tee(half_run, [0., branch, 0.], 0.);
+            let mut tips = vec![];
+            for n in [1, 2, 4, 8, 16, 32, 64] {
+                let r = rotation::review_large_rotation(&net, "OPE1", n, 4)
+                    .unwrap_or_else(|e| panic!("{half_run} m, {n} increments: {e}"));
+                tips.push(motion_at(&r, 4));
+            }
+            for tip in &tips {
+                assert!((0..3).all(|i| (tip[i] - tips[0][i]).abs() < 1e-7), "{tips:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rotation_tee_does_not_depend_on_the_global_axes() {
+        let yaw = 30_f64.to_radians();
+        let solve = |yaw| {
+            rotation::review_large_rotation(&cantilevered_tee(5., [0., 8., 0.], yaw), "OPE1", 8, 4).unwrap()
+        };
+        let (plain, turned) = (solve(0.), solve(yaw));
+        assert!(!turned.warnings.iter().any(|w| w.contains("not aligned with the global axes")));
+        let (s, c) = yaw.sin_cos();
+        for id in [2, 3, 4] {
+            let [x, y, z] = motion_at(&plain, id);
+            let got = motion_at(&turned, id);
+            for (g, want) in got.iter().zip([c * x - s * y, s * x + c * y, z]) {
+                assert!((g - want).abs() < 1e-7, "node {id}: {got:?}");
+            }
+        }
+        assert!(motion_at(&plain, 4)[2] < -3.);
+    }
+
+    #[test]
+    fn rotation_tee_agrees_with_the_linear_connector_model() {
+        use dedaliano_engine::solver::linear::solve_3d;
+        let net = cantilevered_tee(3., [0., 2., 0.], 0.);
+        let tip = |model: compiler::CompiledModel| {
+            let r = solve_3d(&model.ope_input).unwrap();
+            let d = r.displacements.iter().find(|d| d.node_id == 4).unwrap();
+            [d.ux, d.uy, d.uz, d.rx, d.ry, d.rz]
+        };
+        let opts = StressOptions::default();
+        let connector = tip(compiler::compile_network(&net, &net.conditions[0], &opts).unwrap());
+        let member = tip(compiler::compile_frame(&net, &net.conditions[0], &opts, Some(4)).unwrap());
+        for dof in [2, 3, 4] {
+            let error = (member[dof] / connector[dof] - 1.).abs();
+            assert!(error < 1e-4, "DOF {dof}: {member:?} vs {connector:?}");
+        }
+    }
+
+    /// The relative rotation across the tee must follow the B31J stiffness in axes that turned
+    /// with the joint. The moment comes from the loads beyond it in their deformed positions, not
+    /// from solver end forces.
+    #[test]
+    fn rotation_tee_follows_b31j_stiffness_in_axes_that_turn_with_the_joint() {
+        use dedaliano_engine::{solver::solve_corotational_3d, types::SolverLoad3D};
+        type V = [f64; 3];
+        let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: V, b: V| {
+            [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        };
+        // Rodrigues' formula for the rotation vector `t`.
+        let turn = |t: V, v: V| -> V {
+            let angle = dot(t, t).sqrt();
+            let k = t.map(|c| c / angle);
+            let (s, c) = angle.sin_cos();
+            let (kxv, kv) = (cross(k, v), dot(k, v));
+            std::array::from_fn(|i| v[i] * c + kxv[i] * s + k[i] * kv * (1. - c))
+        };
+        let yaw = 20_f64.to_radians();
+        let mut net = cantilevered_tee(8., [0., 4., 0.], yaw);
+        // An offset end loads the branch in torsion as well.
+        let end = net.nodes[3].position;
+        net.nodes.push(make_node(5, [end[0] + 1., end[1], end[2] + 0.5], SupportKind::Free));
+        net.edges.push(pipe_edge(4, 4, 5, 50, None));
+        let mut model =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8)).unwrap();
+        rotation::lump_gravity(&mut model.ope_input).unwrap();
+        let frame = &model.ope_input;
+        assert!(frame.connectors.is_empty());
+        let result = solve_corotational_3d(frame, 60, 1e-7, 8, false).unwrap();
+        assert!(result.converged && result.load_factor == 1.);
+
+        let branch: Vec<_> = model.elements.iter().filter(|m| m.edge_id >= 3).collect();
+        let outer: std::collections::BTreeSet<usize> = branch
+            .iter()
+            .map(|m| &frame.elements[&m.solver_element_id.to_string()])
+            .flat_map(|e| [e.node_i, e.node_j])
+            .collect();
+        let joint = frame
+            .elements
+            .values()
+            .find(|e| e.node_i == 2 && outer.contains(&e.node_j))
+            .unwrap();
+        let disp = |id| result.results.displacements.iter().find(|d| d.node_id == id).unwrap();
+        let place = |id: usize| -> V {
+            let (n, d) = (&frame.nodes[&id.to_string()], disp(id));
+            [n.x + d.ux, n.y + d.uy, n.z + d.uz]
+        };
+        let (a, b) = (place(joint.node_i), place(joint.node_j));
+        let middle: V = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+        let mut moment = [0.; 3];
+        for load in &frame.loads {
+            let SolverLoad3D::Nodal(f) = load else { panic!("expected nodal gravity") };
+            if outer.contains(&f.node_id) {
+                let p = place(f.node_id);
+                let m = cross(std::array::from_fn(|i| p[i] - middle[i]), [f.fx, f.fy, f.fz]);
+                moment = std::array::from_fn(|i| moment[i] + m[i]);
+            }
+        }
+
+        // Branch, in-plane and out-of-plane axes of the undeformed tee.
+        let (s, c) = yaw.sin_cos();
+        let along = [-s, c, 0.];
+        let normal = [0., 0., 1.];
+        let axes = [along, normal, cross(along, normal)];
+        let spin = |id| [disp(id).rx, disp(id).ry, disp(id).rz];
+        let (near, far) = (spin(joint.node_i), spin(joint.node_j));
+        assert!(dot(near, near).sqrt() > 0.7, "the joint turns by {near:?} rad");
+        let (p, q) = (axes.map(|v| turn(near, v)), axes.map(|v| turn(far, v)));
+        // Small relative rotation about each turned axis.
+        let relative = [
+            0.5 * (dot(q[1], p[2]) - dot(q[2], p[1])),
+            0.5 * (dot(q[2], p[0]) - dot(q[0], p[2])),
+            0.5 * (dot(q[0], p[1]) - dot(q[1], p[0])),
+        ];
+        let pipe = &frame.sections[&frame.elements[&branch[0].solver_element_id.to_string()].section_id.to_string()];
+        let material = &frame.materials[&joint.material_id.to_string()];
+        let e = material.e * 1000.;
+        let g = e / (2. * (1. + material.nu));
+        let half = 0.5 * 0.0603;
+        // Torsion, in-plane and out-of-plane stiffness from the connector of the linear model,
+        // whose branch lies on global Y before the yaw.
+        let straight = cantilevered_tee(8., [0., 4., 0.], 0.);
+        let linear =
+            compiler::compile_network(&straight, &straight.conditions[0], &StressOptions::default()).unwrap();
+        let connector = linear.ope_input.connectors.values().next().unwrap();
+        let k = [connector.k_bend_z, connector.k_bend_y, connector.k_moment];
+        for i in 0..3 {
+            let rigidity = [g * pipe.j, e * pipe.iy, e * pipe.iz][i];
+            let want = dot(moment, p[i]) * (1. / k[i] + half / rigidity);
+            assert!(want.abs() > 1e-5, "axis {i} carries no moment: {want}");
+            assert!((relative[i] - want).abs() < 0.01 * want.abs(), "axis {i}: {} vs {want}", relative[i]);
+        }
     }
 
     #[test]
