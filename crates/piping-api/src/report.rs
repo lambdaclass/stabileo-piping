@@ -153,7 +153,27 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
     gaps
 }
 
+// A review hold still blocks optimization. Do not describe it as an overload,
+// or let it hide a separate violation (including a stricter project limit).
+fn range_review_only(eval: &CoupledEvaluation) -> bool {
+    let stress = &eval.stress;
+    !stress.ranges_verified()
+        && stress.converged
+        && stress.max_ratio <= 1.0
+        && stress.bilinear_screens.is_empty()
+        && stress.edges.iter().all(|e| e.wall_and_temperature_ok())
+        && stress.pump_checks.iter().all(|p| p.passed == Some(true))
+        && !eval.violations.is_empty()
+        && eval.issues.iter()
+            .filter(|i| i.severity == piping_optimize::IssueSeverity::Fail)
+            .map(|i| (i.source.as_str(), &i.message))
+            .eq(eval.violations.iter().map(|v| ("range", v)))
+}
+
 fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
+    if range_review_only(eval) {
+        return "INCOMPLETE";
+    }
     if !passed {
         "FAIL"
     } else if !eval.stress.unverified_sif_nodes.is_empty() {
@@ -164,6 +184,9 @@ fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
 }
 
 fn design_check_label(eval: &CoupledEvaluation) -> String {
+    if range_review_only(eval) {
+        return "INCOMPLETE (operating range requires independent verification)".into();
+    }
     let review = eval
         .issues
         .iter()
@@ -1662,6 +1685,39 @@ mod tests {
             "{overall}"
         );
         assert!(!overall.contains("NOT CERTIFIED"), "{overall}");
+    }
+
+    #[test]
+    fn unverified_range_blocks_approval_without_hiding_a_failure() {
+        let (mut net, _) = feasible_eval();
+        let mut second = net.conditions[0].clone();
+        second.id = "OTHER".into();
+        second.pressure_pa += 100_000.;
+        net.conditions.push(second);
+        let mut constraints = CoupledConstraints {
+            max_stress_ratio: 1.0,
+            enforce_api610: false,
+            stress_options: Some(piping_stress::StressOptions {
+                auto_check_api610: false,
+                use_nonlinear_contact: false,
+                ..Default::default()
+            }),
+            ..CoupledConstraints::default()
+        };
+        let mut eval = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(!eval.feasible && !eval.stress.passed);
+        assert!(range_review_only(&eval), "{:?}", eval.violations);
+        for (ratio, expected) in [(0.8, "INCOMPLETE"), (1.2, "FAIL")] {
+            eval.stress.max_ratio = ratio;
+            let md = render_markdown_report(&net, &eval);
+            for prefix in ["**Design Check:**", "| **Overall Coupled Evaluation** |", "| ASME B31.3 Stress & Wall Thickness |", "- **Solver Status:**"] {
+                assert!(line_starting(&md, prefix).contains(expected), "{prefix} expected {expected}");
+            }
+        }
+        constraints.max_stress_ratio = 0.5;
+        let strict = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(strict.stress.max_ratio < 1. && strict.violations.len() > 1);
+        assert!(design_check_label(&strict).starts_with("FAIL"));
     }
 
     #[test]

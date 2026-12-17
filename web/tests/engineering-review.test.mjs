@@ -1,6 +1,22 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { open, save } from "./workbench.mjs";
+import { ModelHistory, snapshotNetwork } from "../src/history.ts";
+
+test("revision baselines retain the last accepted model after a failed edit and exclude redo", () => {
+  const history = new ModelHistory();
+  const states = [0, 1, 2].map(id => ({ id }));
+  const labels = id => history.previous(states[id]).map(entry => entry.label);
+  history.reset(snapshotNetwork(states[0]), {});
+  assert.deepEqual(labels(0), []);
+  assert.deepEqual(labels(2), ["Open model"]);
+  history.record(snapshotNetwork(states[1]), "Edit", {});
+  assert.deepEqual(labels(1), ["Open model"]);
+  assert.deepEqual(labels(2), ["Edit", "Open model"]);
+  history.undo();
+  assert.deepEqual(labels(2), ["Open model"]);
+  assert.equal(history.redoLabel, "Edit");
+});
 
 test("member actions use the selected component, station and load state", async (t) => {
   const p = await open(t);
@@ -8,6 +24,8 @@ test("member actions use the selected component, station and load state", async 
   await p.click("#btn-member-diagram");
   await p.waitForSelector(".member-plot svg");
   assert.match(await p.innerText(".member-plot"), /Min .*kN·m.*Max/);
+  assert.match(await p.innerText(".member-plot"), /positive in tension.*dMy.*dMz/);
+  assert.match(await p.innerText(".review-panel"), /reference modulus.*support reaction.*modulus ratio/i);
   await p.selectOption('[aria-label="Diagram edge"]', "2");
   await p.waitForSelector(".member-plot svg");
   await p.selectOption('[aria-label="Stress state"]', { index: 1 });

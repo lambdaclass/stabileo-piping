@@ -23,7 +23,11 @@ export class ModelHistory {
   private entries: HistoryEntry[] = [];
   private index = -1;
 
-  constructor(private readonly limit = 100) {}
+  private readonly limit: number;
+
+  constructor(limit = 100) {
+    this.limit = limit;
+  }
 
   reset(snapshot: string, notes: ImportNotes): void {
     this.entries = [{ snapshot, label: "Open model", notes }];
@@ -40,8 +44,10 @@ export class ModelHistory {
     return true;
   }
 
-  previous(): Pick<HistoryEntry, "snapshot" | "label">[] {
-    return this.entries.slice(0, this.index).reverse().map(({snapshot,label}) => ({snapshot,label}));
+  /** A failed edit is outside the stack. Its baseline is the last accepted state. */
+  previous(network: PipingNetwork): Pick<HistoryEntry, "snapshot" | "label">[] {
+    const end = this.current?.snapshot === snapshotNetwork(network) ? this.index : this.index + 1;
+    return this.entries.slice(0, end).reverse().map(({ snapshot, label }) => ({ snapshot, label }));
   }
 
   get current(): HistoryEntry | undefined {

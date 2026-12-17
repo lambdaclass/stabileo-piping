@@ -79,7 +79,7 @@ function readBaseline(text: string): PipingNetwork {
 }
 
 export function revisionPanel(network: PipingNetwork, history: ModelHistory) {
-  const previous = history.previous();
+  const previous = history.previous(network);
   const panel = document.createElement("div");
   panel.className = "review-panel";
   const controls = document.createElement("div");

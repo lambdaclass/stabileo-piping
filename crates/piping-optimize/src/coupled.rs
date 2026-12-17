@@ -103,7 +103,7 @@ pub enum IssueSeverity {
 #[serde(rename_all = "camelCase")]
 pub struct EvaluationIssue {
     pub severity: IssueSeverity,
-    /// The check that raised it: `hydraulics`, `thermal`, `stress`, `api610`, `contact`,
+    /// The check that raised it: `hydraulics`, `thermal`, `stress`, `range`, `api610`, `contact`,
     /// `clearance` or `supports`.
     pub source: String,
     pub message: String,
@@ -304,7 +304,8 @@ pub fn evaluate_coupled(
     let mut notes: Vec<(String, usize, String)> = Vec::new();
     for d in &stress.solver_diagnostics {
         if d.is_unverified_range() {
-            issues.fail("stress", d.summary());
+            // Still blocks sizing and approval. Keep this distinct from a numerical failure.
+            issues.fail("range", d.summary());
             continue;
         }
         if d.needs_review() || d.is_caution() {
@@ -464,7 +465,7 @@ fn review_shared_pressures(net: &PipingNetwork, opts: &StressOptions, defaults: 
                 cases: vec![a.id.clone(), b.id.clone()],
                 severity: "warning".into(),
                 message: format!(
-                    "Pressure differs on E{edge} in the inputs ({pa} to {pb} Pa). Shared hydraulic pressure ({:.1} Pa) masks this cycle. Review the range with condition-specific pressures.",
+                    "Pressure differs on E{edge} in the inputs ({pa} to {pb} Pa). Shared hydraulic pressure ({:.1} Pa) masks this cycle. Check the actual pressures and support states independently. Different condition-specific pressures also require review.",
                     opts.edge_pressures_pa[&edge]
                 ),
             };
@@ -819,6 +820,7 @@ mod tests {
         let masked = evaluate_coupled(&net, &constraints).unwrap();
         assert!(!masked.feasible && !masked.stress.passed && !masked.stress.ranges_verified());
         assert_eq!(masked.violations.len(), 1);
+        assert!(masked.issues.iter().any(|i| i.source == "range" && i.severity == IssueSeverity::Fail));
         assert!(masked.violations[0].contains("Shared hydraulic pressure"));
         constraints.couple_edge_pressures = false;
         let explicit = evaluate_coupled(&net, &constraints).unwrap();

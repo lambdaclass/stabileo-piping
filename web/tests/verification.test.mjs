@@ -138,3 +138,31 @@ test('pressure cycle remains unverified through save, stress report and CSV', as
   const tables = buildReport('summary',bundle,set,{head:name=>name,fmt:String},[key]);
   assert.match(tablesToCsv(tables),/INCOMPLETE/);
 });
+
+test('an unverified pressure cycle alone is incomplete, while a real overload still fails', async t => {
+  const page = await open(t);
+  for (const [temperatureC, verdict] of [[60, 'incomplete'], [350, 'fail']]) {
+    await load(page, 'Pressure review ' + temperatureC, network => {
+      network.obstacles = [];
+      network.stressData = {};
+      network.nodes = [0, 2, 4].map((x, i) => ({
+        id: i+1, position: [x, 0, 0], support: {kind: 'anchor'},
+        hydraulic: i ? {kind: 'junction', demand_m3_s: i === 2 ? 0.001 : 0} : {kind: 'reservoir', total_head_m: 80},
+      }));
+      network.edges = [1, 2].map(id => ({
+        id, from: id, to: id+1, material: network.edges[0].material,
+        kind: {...network.edges[0].kind, bend_radius_m: undefined},
+      }));
+      const first = {...network.conditions[0], id: 'A', pressurePa: 1000000, temperatureC};
+      network.conditions = [first, {...first, id: 'B', temperatureC: 40, pressurePa: 500000}];
+    });
+    const {evaluation, report} = await save(page);
+    assert.equal(evaluation.feasible, false);
+    assert.equal(evaluation.overallPass, false);
+    assert.equal(evaluation.stress.conditionRanges[0].verified, false);
+    assert.equal(evaluation.designVerdict, verdict, JSON.stringify(evaluation.violations));
+    const review = page.locator('#issues-list [data-severity="range"]');
+    assert.match(await review.textContent(), /Incomplete.*Review.*Operating range/s);
+    assert.match(report, new RegExp('Design Check:[*][*] ' + verdict.toUpperCase()));
+  }
+});

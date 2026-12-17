@@ -99,7 +99,9 @@ function plot(host: HTMLElement, member: Member, key: Channel) {
   basis.textContent =
     "Unit vectors in plant coordinates · " +
     member.localAxes.map((a, i) => "xyz"[i] + " (" + position(a) + ")").join(" · ");
-  host.replaceChildren(summary, svg, cursor, readout, axis, basis);
+  const signs = document.createElement("span");
+  signs.textContent = "N positive in tension · shear and moments on the start face · dMy/dx = Vz · dMz/dx = −Vy";
+  host.replaceChildren(summary, svg, cursor, readout, axis, basis, signs);
 }
 
 export function memberPanel(network: PipingNetwork, engine: PipingEngine, selected?: number) {
@@ -124,7 +126,7 @@ export function memberPanel(network: PipingNetwork, engine: PipingEngine, select
   chart.className = "member-plot";
   const note = document.createElement("small");
   note.textContent =
-    "Standalone stress solve · declared pressures and temperatures without hydraulic or thermal coupling · local axes per chord · diagnostic only";
+    "Standalone stress solve · declared pressures and temperatures without hydraulic or thermal coupling · diagnostic only. Diagrams use the reference modulus. The operating increment of a support reaction may be scaled by the operating-to-reference modulus ratio.";
   const warnings = document.createElement("div");
   panel.append(controls, note, chart, warnings);
   let revision = 0;

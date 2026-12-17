@@ -1631,6 +1631,14 @@ export function normalizeBundle(raw: unknown): PipingBundle {
 
   const feasible = pickBool(evalRaw, ["feasible", "overallPass", "overall_pass"], defaultFeasible);
 
+  // Review holds block optimization. Only label the overall result incomplete
+  // when every blocking issue is a range hold and no numerical check failed.
+  const blockers = issues?.filter(i => i.severity === "fail") ?? [];
+  const rangeReviewOnly = !feasible && stress.converged && stress.maxRatio <= 1 &&
+    stress.elements.every(e => e.pressureThicknessOk && e.temperatureWithinLimits !== false) &&
+    (stress.pumpChecks ?? []).every(p => p.passed === true) &&
+    blockers.length > 0 && blockers.length === violations.length &&
+    blockers.every((i, k) => i.source === "range" && i.message === violations[k]);
   const report = typeof root.report === "string" ? root.report : undefined;
   const importFormat = typeof root.format === "string" ? root.format : undefined;
   const importWarnings = Array.isArray(root.warnings) ? asStrArray(root.warnings) : undefined;
@@ -1639,7 +1647,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     network,
     evaluation: {
       feasible,
-      designVerdict: !feasible ? "fail" : stress.unverifiedSifNodes.length ? "incomplete" : "pass",
+      designVerdict: !feasible ? (rangeReviewOnly ? "incomplete" : "fail") : stress.unverifiedSifNodes.length ? "incomplete" : "pass",
       overallPass: feasible && !stress.unverifiedSifNodes.length,
       hydraulics,
       stress,
