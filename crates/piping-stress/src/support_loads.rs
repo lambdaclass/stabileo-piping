@@ -272,7 +272,7 @@ fn seated_state(gaps: &[GapElement]) -> ContactState {
 }
 
 /// The operating support state held into a sustained solve: contact as in the operating
-/// state, friction stuck at the installed position (as the stress check's held SUS).
+/// state, with no friction in this load category.
 fn held(state: &ContactState) -> ContactState {
     ContactState {
         gaps: state

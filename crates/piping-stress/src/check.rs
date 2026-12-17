@@ -11,7 +11,7 @@ use dedaliano_engine::certify::{certify_linear_3d, Certificate};
 use dedaliano_engine::element::compute_local_axes_3d;
 use crate::support_contact::{
     ContactCertificate,
-    solve_contact_3d, ContactInput3D, ContactState, GapElement, GapStateEntry,
+    solve_contact_step, ContactInput3D, ContactState, GapElement, GapStateEntry,
 };
 use dedaliano_engine::solver::linear::solve_3d;
 use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D, Reaction3D};
@@ -2668,7 +2668,7 @@ fn solve_nonlinear_cases(
     };
     let solve = |input: ContactInput3D| match backbone {
         Some(net) => crate::bilinear::solve(net, input),
-        None => solve_contact_3d(&input),
+        None => solve_contact_step(&input, None),
     };
     let ope_contact = solve(ope_in)?;
     push_contact_diagnostics("OPE", &ope_contact.diagnostics, warnings);
@@ -2770,7 +2770,7 @@ fn solve_nonlinear_cases(
 }
 
 /// The operating support state to hold in the sustained case: each support's contact
-/// (closed or lifted off) as in OPE, with friction stuck at the installed position. The
+/// (closed or lifted off) as in OPE, with friction solved afresh from the installed position. The
 /// sliding direction and the stick reference of OPE come from the thermal movement; holding
 /// them would carry the operating friction forces into SUS, and ASME B31.3 Appendix S
 /// (para. S302.6.3) says the sustained conditions, including the one in the operating
@@ -2875,7 +2875,7 @@ fn contact_stress_certificate(
     }
     let held = ope.held_gaps + sus.held_gaps;
     let held_note = if held > 0 {
-        format!("; {held} gap(s) held from the operating state are not checked (see any Held state warnings)")
+        format!("; {held} gap normal state(s) prescribed from operation (see any Held state warnings)")
     } else {
         String::new()
     };

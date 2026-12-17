@@ -1,0 +1,52 @@
+# Core 2.0 · Pressure and support contact
+
+## What changed
+
+A sustained solve (SUS) can hold the vertical contact pattern from the operating solve (OPE). Previously, a seated bearing also kept a fixed stick condition with zero tangential offset. A sustained load large enough to cause sliding could then generate a friction force above the Coulomb limit. The installed solve was discarded when its vertical contact pattern matched, even if it had correctly resolved sliding.
+
+The stress solver now holds only the open or closed choice for these bearings. It starts friction from the installed reference and solves stick or slide under the sustained loads. It checks the final tangential residual and includes sliding in the certificate limitations. The public contact solver still honors an explicitly frozen slip direction. The load-history solver still carries slip between load steps.
+
+## Reproducible analytical check
+
+The [standalone request](examples/pressure-contact.json) passes explicit pressures and enables closed-end elongation. Use the CLI to reproduce the numerical values. Opening the network in the workbench runs its own coupled settings and may replace the pressure inputs.
+
+Run from the repository root.
+
+```sh
+cargo run --release --locked -p piping-api --bin piping-cli -- --input docs/examples/pressure-contact.json
+cargo test --release --locked -p piping-stress --test friction_rests pressure_contact_reference
+cargo test --release --locked -p piping-stress --lib held_bearing_settles_both_friction_axes
+```
+
+The [WASM regression](../web/tests/pressure-contact.test.mjs) sends the same JSON through the browser engine. After rebuilding WASM, run `cd web && node --test tests/pressure-contact.test.mjs`.
+
+The [line test](../crates/piping-stress/tests/friction_rests.rs) uses a 5 m horizontal DN150 Schedule 40 cantilever, fixed at the origin, with a unilateral tip rest and friction coefficient μ = 0.3. Steel and water contribute to the weight w in kN/m. All cases are at 21 °C. The test uses a constant elastic modulus E of 200 GPa and Poisson ratio ν of 0.3. A force F acts upward at the tip in operation only.
+
+| Condition | Pressure | F | Expected behavior with pressure elongation enabled |
+|---|---:|---:|---|
+| LOW | 0.01 MPa | 0 | Stick with finite tangential stiffness |
+| HIGH | 1 MPa | 0 | Slide at μN |
+| LIFT | 1 MPa | 2 × 3wL/8 | Open in OPE, seated in installed SUS |
+
+### Independent equilibrium calculation
+
+Use kN and metres. For this span the normal penalty stiffness is inside the solver's stiffness bounds.
+
+1. Tip stiffnesses are kₐ = EA/L and kᵦ = 3EI/L³. The bearing springs are kₙ = 10⁴ kᵦ and kₜ = μkₙ.
+2. Weight produces the same tip displacement as a downward point force W = 3wL/8. When seated, z = (F − W)/(kᵦ + kₙ) and N = −kₙz. When lifted, z = (F − W)/kᵦ and N = 0.
+3. Axial pressure elongation is equivalent to an outward end force P = (1 − 2ν) p Aᵦ, with p in kN/m² and Aᵦ the bore area. With elongation disabled set P = 0. The friction magnitude is min(P kₜ/(kₐ + kₜ), μN). The tip travels (P − friction)/kₐ along X.
+4. For installed SUS set F = 0 and let the bearing seat. For held SUS use F = 0 and preserve the OPE normal state. HIGH and LOW each have identical OPE and SUS loads. The model's displacement range formula therefore gives zero for that pair. With LIFT the held tip is free, giving a moment increment FL at the anchor and a governing bending range FL/Z, where Z is the elastic section modulus.
+
+| Quantity with elongation enabled | Before | Closed form and corrected solve |
+|---|---:|---:|
+| HIGH sustained friction magnitude | 4.023653 kN | 0.258553 kN |
+| LOW to HIGH displacement stress range | 1.045729 MPa | 0 MPa |
+| HIGH to LIFT displacement stress range | 62.952418 MPa | 61.906689 MPa |
+
+The test repeats both input orders with elongation enabled and disabled. It checks forces in kN, translations in mm and ranges in MPa to an absolute tolerance of 10⁻⁷ in each displayed unit. A separate two-axis test checks sliding, normal tension and the certificate.
+
+## Scope and next checks
+
+This is a small-displacement equilibrium check with the documented penalty springs. It verifies the implementation of the current range formula. A zero displacement stress range does not establish that a pressure cycle is acceptable. Pairs with different effective pressures still require independent review and cannot grant approval. The equal-pressure HIGH to LIFT pair checks that a change of support state alone is handled separately.
+
+Next compare a pressure-sensitive elbow, multiple interacting supports and a load/unload path against an independent model. Cross-check modal truncation and time-step sensitivity on a transient reference before extending the scope of any verdict.

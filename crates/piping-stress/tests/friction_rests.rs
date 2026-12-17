@@ -206,3 +206,128 @@ fn the_middle_of_a_long_line_locks() {
         assert!(reaction(&res, i)[0].abs() <= MU * normal[i - 1] && dx_mm(&res, i).abs() < 5e-3, "node {i}");
     }
 }
+/// Cantilever under weight with one unilateral prop. Three independent OPE states
+/// exercise axial pressure strain, friction below and at its limit, and lift-off.
+/// The closed form uses the documented contact springs, not a rigid prop.
+#[test]
+fn pressure_contact_reference() {
+    let (ea, w) = section();
+    let pipe = lookup_pipe(150, "40").unwrap();
+    let ka = ea / SPAN;
+    let kb = 3. * E_MPA * 1000. * pipe.moment_of_inertia_m4 / SPAN.powi(3);
+    let kn = 10_000. * kb;
+    let kt = MU * kn;
+    // The tip displacement wL^4/(8EI) is equivalent to a tip load 3wL/8.
+    let seat = 3. * w * SPAN / 8.;
+    let mut net = line(&[SupportKind::Anchor, SupportKind::Rest { friction: MU }], 0.);
+    let condition = |id: &str, pressure_pa| OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c: T_INSTALL,
+        pressure_pa,
+        cycles: 7000,
+    };
+    net.conditions = vec![
+        condition("LOW", 10_000.),
+        condition("HIGH", 1_000_000.),
+        condition("LIFT", 1_000_000.),
+    ];
+    net.stress_data
+        .cases
+        .entry("LIFT".into())
+        .or_default()
+        .loads
+        .insert(2, [0., 0., 2. * seat, 0., 0., 0.]);
+
+    for enable_bourdon in [false, true] {
+        for _ in 0..2 {
+            net.conditions.reverse();
+            let opts = StressOptions {
+                enable_bourdon,
+                ..Default::default()
+            };
+            let result = solve_stress(&net, &opts).unwrap();
+            assert!(result.converged && !result.passed && !result.ranges_verified());
+            assert_eq!(result.condition_ranges.len(), 3);
+            for pair in &result.condition_ranges {
+                // At fixed contact the sustained and operating loads are identical.
+                // With lift-off the held SUS is a free cantilever. Only the upward
+                // tip force remains in the difference, giving M = 2·seat·L.
+                let lifts = pair.from_condition == "LIFT" || pair.to_condition == "LIFT";
+                let expected = if lifts {
+                    2. * seat * SPAN / pipe.section_modulus_m3 / 1000.
+                } else {
+                    0.
+                };
+                let actual = pair.edges[0].se_mpa;
+                assert!(
+                    (actual - expected).abs() < 1e-7,
+                    "{} to {}: {actual} vs {expected} MPa",
+                    pair.from_condition,
+                    pair.to_condition
+                );
+                let changes_pressure = pair.from_condition == "LOW" || pair.to_condition == "LOW";
+                assert_eq!(pair.verified, !changes_pressure);
+            }
+            for c in &net.conditions {
+                let lifted = c.id == "LIFT";
+                let applied = if lifted { 2. * seat } else { 0. };
+                let z = (applied - seat) / (kb + if lifted { 0. } else { kn });
+                let normal = (-kn * z).max(0.);
+                // Restrained closed-end force (1 - 2ν) p A_bore, ν = 0.3.
+                let pressure = if enable_bourdon {
+                    0.4 * c.pressure_pa * pipe.area_bore_m2 / 1000.
+                } else {
+                    0.
+                };
+                let trial = pressure * kt / (ka + kt);
+                let friction = trial.min(MU * normal);
+                let x = (pressure - friction) / ka;
+                if enable_bourdon && !lifted {
+                    assert_eq!(trial > MU * normal, c.id == "HIGH");
+                }
+                let rx = &result
+                    .condition_reactions
+                    .iter()
+                    .find(|r| r.condition_id == c.id)
+                    .unwrap()
+                    .reactions;
+                let rest = rx.iter().find(|r| r.node_id == 2).unwrap();
+                // The installed SUS has the prop seated even when OPE lifts it.
+                let seated_normal = seat * kn / (kn + kb);
+                let sustained = trial.min(MU * seated_normal);
+                let held = rest.sus_held_force_kn.unwrap_or(rest.sus_force_kn);
+                let force = |node| rx.iter().find(|r| r.node_id == node).unwrap().ope_force_kn;
+                let tip = result
+                    .condition_displacements
+                    .iter()
+                    .find(|r| r.condition_id == c.id)
+                    .unwrap()
+                    .displacements
+                    .iter()
+                    .find(|d| d.node_id == 2)
+                    .unwrap()
+                    .ope
+                    .translation_m;
+                for (label, expected, actual) in [
+                    ("installed SUS Fx (kN)", -sustained, rest.sus_force_kn[0]),
+                    ("installed SUS Fz (kN)", seated_normal, rest.sus_force_kn[2]),
+                    ("held SUS Fx (kN)", -friction, held[0]),
+                    ("held SUS Fz (kN)", normal, held[2]),
+                    ("support Fz (kN)", normal, force(2)[2]),
+                    ("support Fx (kN)", -friction, force(2)[0]),
+                    ("anchor Fx (kN)", friction, force(1)[0]),
+                    ("anchor Fz (kN)", w * SPAN - applied - normal, force(1)[2]),
+                    ("tip X (mm)", x * 1000., tip[0] * 1000.),
+                    ("tip Z (mm)", z * 1000., tip[2] * 1000.),
+                ] {
+                    assert!(
+                        (expected - actual).abs() < 1e-7,
+                        "{} {enable_bourdon} {label}: {expected} vs {actual}",
+                        c.id
+                    );
+                }
+            }
+        }
+    }
+}
