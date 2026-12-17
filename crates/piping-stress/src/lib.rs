@@ -2126,6 +2126,23 @@ mod tests {
     }
 
     #[test]
+    fn backbone_and_cycles_refuse_motion_on_a_stop_before_yield() {
+        for initial in [Some(1e5), None] {
+            let mut net = restrained_axis(1, initial, 10., 0.);
+            net.nodes[1].support = SupportKind::Anchor;
+            for dy in [0.02, 0.1] {
+                net.nodes[0].imposed_displacement_m = Some([0., dy, 0.]);
+                for err in [
+                    solve_bilinear_stress(&net, &StressOptions::default()).unwrap_err(),
+                    review_load_path(&net, "OPE1", 4, 2).unwrap_err(),
+                ] {
+                    assert!(err.contains("N1 Y") && err.contains("prescribed movements"), "{err}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn backbone_reproduces_signed_two_slope_response_and_reaction_balance() {
         // Single supported end, so the prescribed load goes entirely through
         // the stop. Self-weight does not act in X, Y or torsion about X.
@@ -2635,6 +2652,8 @@ mod tests {
             for n in [1, 2, 4, 8, 16, 32, 64] {
                 let r = rotation::review_large_rotation(&net, "OPE1", n, 4)
                     .unwrap_or_else(|e| panic!("{half_run} m, {n} increments: {e}"));
+                assert!(!r.warnings.iter().any(|w| w.contains("is nearly vertical")));
+                assert!(r.warnings.iter().filter(|w| w.contains("near global Y")).count() <= 1);
                 tips.push(motion_at(&r, 4));
             }
             for tip in &tips {

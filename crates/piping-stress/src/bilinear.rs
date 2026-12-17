@@ -71,11 +71,6 @@ fn stops(net: &PipingNetwork, input: &mut ContactInput3D) -> Result<Vec<Stop>, S
                         .one_way_dofs
                         .get(&node)
                         .is_some_and(|a| a[dof] != 0))
-                || net
-                    .stress_data
-                    .cases
-                    .values()
-                    .any(|c| c.movements.get(&node).is_some_and(|a| a[dof].is_some()))
             {
                 return Err(err("requires a grounded, double-acting flexible support without imposed motion on this axis"));
             }

@@ -9,7 +9,7 @@ use crate::{
 };
 use dedaliano_engine::{
     solver::{linear::solve_3d, solve_corotational_3d},
-    types::{Severity, SolverInput3D, SolverLoad3D, SolverNodalLoad3D},
+    types::{DiagnosticCode, Severity, SolverInput3D, SolverLoad3D, SolverNodalLoad3D},
 };
 use piping_ir::{NodeId, PipingNetwork};
 use serde::Serialize;
@@ -161,10 +161,15 @@ pub fn review_large_rotation(
     let mut nodes = vec![];
     let mut warnings = model.warnings.clone();
     warnings.push("3D mechanical frame review only. Both meshes use nodal gravity. Refine the mesh and load increments independently before interpreting motion. No code stresses or design approval.".into());
+    let mut near_y = false;
     for r in [&result.results, &linear] {
         for d in &r.structured_diagnostics {
             match d.severity {
                 Severity::Error => return Err(d.message.clone()),
+                Severity::Warning if matches!(d.code, DiagnosticCode::SuspiciousLocalAxis)
+                    && d.message.contains("is nearly vertical") => {
+                    near_y = true;
+                }
                 Severity::Warning => warnings.push(d.message.clone()),
                 Severity::Info => {}
             }
@@ -176,6 +181,9 @@ pub fn review_large_rotation(
                 .map(|d| d.message.clone()),
         );
         warnings.extend(r.diagnostics.iter().map(|d| d.message.clone()));
+    }
+    if near_y {
+        warnings.push("Some members run near global Y. Check local y/z orientation at the default axis transition.".into());
     }
     warnings.sort();
     warnings.dedup();

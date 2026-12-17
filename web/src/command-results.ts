@@ -361,6 +361,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   const history = record(data.structuralHistory);
   if (Array.isArray(history.timesS) && history.verified !== true) {
     const causes: Record<string, string> = {
+      bilinearInitialStiffness: "Bilinear stops use initial stiffness only. Verify post-yield movement",
       sustainedContactFallback: "Sustained support contact could not be verified",
       spanMeshLimit: "The modal mesh reached its refinement limit",
       modeSensitive: "Peak stress is sensitive to the number of modes",

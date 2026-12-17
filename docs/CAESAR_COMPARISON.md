@@ -173,6 +173,12 @@ Two proposed checks for a future engine revision use public, synthetic geometry.
 
 After these checks, repeat the [load and unload cycles](#load-and-unload-cycles) with independent reference histories for E and F. Keep the case definitions, movement inputs and friction law explicit. The current XML comparisons cannot validate the unloading branch.
 
+## Compatibility notes
+
+- A model with bilinear stops can report a lower ratio than the allowable and still require review. The default stiffness model does not establish whether the stops yielded. A false `passed` flag can therefore mean withheld approval. Inspect `verified`, the stress ratios and the warnings separately for occasional loads, spectra and surge histories.
+- A movement row with six null entries leaves the nodal default active in the solver, the Eq. (16) screen and CII export. An explicit zero is a prescription. Both static and cyclic bilinear reviews reject motion prescribed along the stop axis before solving.
+- Rust callers that reused `CaesarXmlOptions` by value must clone it when needed. The options now own the selected reducer pairs. Use `..Default::default()` for fields not supplied. `ImportWarning` supports `PartialEq` only because reducer candidates carry floating-point dimensions. Existing consumers that require `Eq` should compare stable identifiers instead.
+
 ## Reproduction
 
 Run from the repository root. The second command intentionally exits with two failures until the documented differences are resolved.
