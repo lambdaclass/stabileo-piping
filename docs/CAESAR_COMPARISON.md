@@ -20,6 +20,10 @@ The reference uses the earlier Appendix D factors. The B31J-2017 model uses diff
 
 The last three rows are diagnostic calculations from the node 5 anchor reactions. The two Stabileo reconstructions satisfy the existing 3% criterion. The default envelope still differs materially. Recheck against a CAESAR II run with matched tee definitions, code edition, contact states and stress range before changing any default.
 
+### Core 4.0 follow-up
+
+The [welding tee comparison](CORE_4_TEE_COMPARISON.md) now computes the historical factors from nominal run dimensions and uses the actual local end moments. The rigid tee reconstruction gives 16,206.9 psi at N10. All eleven historical comparisons are within the original tolerances. The original B31J comparison and the six XML studies keep their existing results.
+
 ## Six XML models
 
 The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. A successful harness exit means each model contributed data. It imposes no acceptance limit. The table uses the initial stiffness K1 throughout and gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.

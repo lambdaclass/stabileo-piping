@@ -471,19 +471,27 @@ export class PipingEngine {
     // The engine only sets this marker after validating topology and dimensions.
     // Never treat parse/validation errors or a user-supplied evaluation as a valid solve.
     const details = response.details as { validatedGeometry?: boolean; format?: string } | undefined;
-    const review = response.status === "error" && details?.validatedGeometry === true &&
-      (details.format === "cii" || (details.format === "json" && JSON.parse(content).importFormat === "cii"));
+    const validated = response.status === "error" && details?.validatedGeometry === true;
+    const input = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
+    const draftFormat = validated && details.format === "json" ? input?.importFormat : details?.format;
+    const review = validated && (draftFormat === "stress" || draftFormat === "cii");
     const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
     const bundle = !review && initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
+    if (input?.command === "compareWeldingTees" && input.conditionId !== undefined) {
+      if (bundle.network.conditions.filter(c => c.id === input.conditionId).length !== 1) {
+        throw new Error("The tee comparison requires a unique conditionId from this model.");
+      }
+      bundle.teeConditionId = input.conditionId;
+    }
     // Import warnings arrive as `{ code, message, line? }` records.
     const rawWarnings = Array.isArray(rec.warnings) ? rec.warnings : [];
     const records = rawWarnings.map(importWarning);
     const reducerCandidates = rawWarnings.find(w => w?.code === "ciiXmlReducerCandidates")?.reducerCandidates;
     const warnings = records.map((w) => w.message);
     const warningCodes = records.map((w) => w.code);
-    const format = typeof rec.format === "string" ? rec.format : "unknown";
+    const format = review ? draftFormat : typeof rec.format === "string" ? rec.format : "unknown";
     const summary =
       rec.summary && typeof rec.summary === "object"
         ? (rec.summary as Record<string, unknown>)

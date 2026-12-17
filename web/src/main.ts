@@ -413,8 +413,9 @@ class PipingWorkbenchApp {
   private dockTool: DockTool | null = null;
   private solveState: SolveState = "loading";
   private solveError?: string;
+  private stressDraft?: "validated" | "invalid";
   private structuralReview = new StructuralReview(issue => this.createIssueRow(issue), visible => {
-    if (this.solveState !== "failed" || this.bundle.importFormat !== "cii") return;
+    if (this.solveState !== "failed" || (this.bundle.importFormat !== "cii" && this.bundle.importFormat !== "stress")) return;
     byId("solve-status-text").textContent = visible ? "Stress only · Issues" : "Geometry only · Issues";
     byId("engine-status-text").textContent = visible ? "Stress only · no sign-off" : "Geometry only · no coupled results";
   }, downloadText);
@@ -599,14 +600,15 @@ class PipingWorkbenchApp {
       try {
         const saved = parseAutosave(raw);
         if (!saved) throw new Error("Invalid autosave");
-        const res = saved.importFormat === "cii"
-          ? await engine.importText(JSON.stringify({network: toWasmNetwork(saved.network), importFormat: "cii"}))
+        const res = saved.importFormat === "cii" || saved.importFormat === "stress"
+          ? await engine.importText(JSON.stringify({network: toWasmNetwork(saved.network), importFormat: saved.importFormat}))
           : await engine.evaluate(saved.network);
         const problem = "solveError" in res && typeof res.solveError === "string" ? res.solveError : undefined;
         Object.assign(res.bundle, importNotes(saved));
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
         this.loadBundle(res.bundle, false, problem ? 0 : res.solveMs, false, problem);
+        if (this.stressDraft) this.switchTab("issues");
         this.updateExampleSelection();
         const at = saved.savedAt ? new Date(saved.savedAt) : null;
         const when = at && !Number.isNaN(at.getTime())
@@ -1957,6 +1959,9 @@ class PipingWorkbenchApp {
       this.reportInfo = parseReportInfo(saved?.reportInfo);
       if (saved) {
         const notes = importNotes(saved);
+        if (!res.bundle.teeConditionId && notes.teeConditionId && res.bundle.network.conditions.some(c => c.id === notes.teeConditionId)) {
+          res.bundle.teeConditionId = notes.teeConditionId;
+        }
         if (notes.importWarnings) {
           res.bundle.importFormat = notes.importFormat;
           res.bundle.importWarnings = [...new Set([...notes.importWarnings, ...res.warnings])];
@@ -1970,6 +1975,10 @@ class PipingWorkbenchApp {
     this.updateExampleSelection();
     this.historyResetPending = true;
     this.loadBundle(res.bundle, false, res.solveError ? 0 : res.solveMs, false, res.solveError);
+    if (this.stressDraft || res.bundle.teeConditionId) {
+      this.switchTab("issues");
+      return;
+    }
     if (res.solveError) {
       this.toast("warn", "Geometry only · no coupled results", "Open Issues to review the solve error and import assumptions.");
       return;
@@ -2037,6 +2046,17 @@ class PipingWorkbenchApp {
     this.clearPreviousChecks();
     this.setSolveState("solving");
     try {
+      // Only a structural draft accepted by WASM can advance draft history.
+      // Invalid edits and failed edits of solved models keep the last good save.
+      if (this.stressDraft || (this.restoringHistory && this.history.current?.notes.importFormat === "stress")) {
+        const draft = await engine.importText(JSON.stringify({
+          importFormat: "stress", network: toWasmNetwork(this.bundle.network),
+        }));
+        if (draft.solveError) {
+          this.loadBundle(draft.bundle, preserveCamera, 0, true, draft.solveError);
+          return;
+        }
+      }
       const res = await engine.evaluate(this.bundle.network);
       this.loadBundle(res.bundle, preserveCamera, res.solveMs);
       if (showResults) this.showResults("stress");
@@ -2051,6 +2071,7 @@ class PipingWorkbenchApp {
       this.renderQuickSelectAndAddForm();
       this.renderSelectedEditor(true);
       this.syncTableSelection();
+      if (this.stressDraft) this.stressDraft = "invalid";
       this.setSolveState("failed", message);
       this.syncHistoryButtons();
       this.toast("fail", "Solve Failed", message, this.history.current ? { label: "Undo the edit", run: () => this.stepHistory(-1) } : undefined);
@@ -2782,6 +2803,8 @@ class PipingWorkbenchApp {
       }
     }
     switch (command) {
+      case "compareWeldingTees":
+        return { ...base, conditionId: this.structuralReview.selectedConditionId || network.conditions[0]?.id || "" };
       case "loadExample":
         return { ...base, name: "pump-to-vessel" };
       case "importPcf":
@@ -2882,6 +2905,7 @@ class PipingWorkbenchApp {
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
+    this.stressDraft = solveError && bundle.importFormat === "stress" ? "validated" : undefined;
     if (this.historyResetPending) {
       this.setDrawingFocus(false);
       this.pinOverview=false;
@@ -3110,10 +3134,14 @@ class PipingWorkbenchApp {
     chip.disabled = state === "loading" || state === "solving" || state === "preview" || (state === "solved" && !hasIssues);
     chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
       : state === "solved" && hasIssues ? "Open issues" : "";
-    const geometryOnly = state === "failed" && this.bundle.importFormat === "cii";
-    const canReview = geometryOnly && engine.mode === "wasm" && issues.some(i => i.source === "Hydraulics");
+    const geometryOnly = state === "failed" && (this.bundle.importFormat === "cii" || this.bundle.importFormat === "stress");
+    const canReview = geometryOnly && engine.mode === "wasm" && (this.bundle.importFormat === "stress"
+      ? this.stressDraft === "validated"
+      : issues.some(i => i.source === "Hydraulics"));
     const optionalReview = state === "solved" && engine.mode === "wasm";
-    this.structuralReview.reset(canReview || optionalReview ? this.bundle.network : undefined, optionalReview);
+    const requested = this.bundle.teeConditionId;
+    this.structuralReview.reset(canReview || optionalReview ? this.bundle.network : undefined,
+      optionalReview && !requested, this.bundle.importFormat === "stress" || !!requested, requested);
     byId("solve-status-text").textContent = geometryOnly ? "Geometry only · Issues" : label;
     if (geometryOnly) {
       chip.title = problem ?? "Open solve error";

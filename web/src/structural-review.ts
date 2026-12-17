@@ -1,3 +1,4 @@
+import { showTees, type TeeComparison } from "./tee-comparison.ts";
 import { showRackReview, type RackReview } from "./rack-coupling.ts";
 import { showPath, showRotation, type LoadPath, type RotationReview } from "./load-path.ts";
 import type { StructuralSummary } from "./structural-review.worker.ts";
@@ -53,6 +54,7 @@ export class StructuralReview {
     this.stiffness.add(new Option("Load / unload · Linear geometry", "history"));
     this.stiffness.add(new Option("Large rotations · Mechanical 3D", "rotation"));
     this.stiffness.add(new Option("Rack coupling · Static 3D", "rack"));
+    this.stiffness.add(new Option("Welding tees · B31J / Appendix D", "tees"));
     this.rackFile.type = "file";
     this.rackFile.accept = ".json,application/json";
     this.rackFile.setAttribute("aria-label","Rack study JSON");
@@ -79,14 +81,15 @@ export class StructuralReview {
     const mode = this.stiffness.value;
     const rotation = mode === "rotation";
     const rack = mode === "rack";
+    const tees = mode === "tees";
     this.rackFile.hidden = !rack;
-    this.hold.parentElement!.hidden = rack || !this.movementAvailable;
-    this.frictionless.parentElement!.hidden = rack || rotation || !this.condition.length;
+    this.hold.parentElement!.hidden = rack || tees || !this.movementAvailable;
+    this.frictionless.parentElement!.hidden = rack || tees || rotation || !this.condition.length;
     for (const o of this.condition.options) {
       o.textContent = o.value + (rotation && o.dataset.limit ? " · check " + o.dataset.limit : "");
     }
     this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation;
-    this.condition.hidden = this.steps.hidden && !rack;
+    this.condition.hidden = this.steps.hidden && !rack && !tees;
     const options = (select: HTMLSelectElement, label: string, choices: number[], suffix: string, value: number) => {
       select.setAttribute("aria-label",label);
       select.replaceChildren(...choices.map(n => new Option(n+" "+suffix,String(n))));
@@ -101,7 +104,11 @@ export class StructuralReview {
     }
   }
 
-  reset(network?: PipingNetwork, collapsed = false): void {
+  get selectedConditionId(): string {
+    return this.condition.value;
+  }
+
+  reset(network?: PipingNetwork, collapsed = false, teeReview = false, conditionId?: string): void {
     const toggle = document.getElementById("toggle-structural-review")!;
     toggle.hidden = !collapsed || !network;
     this.root.hidden = !network || collapsed;
@@ -119,12 +126,12 @@ export class StructuralReview {
         c.pressurePa !== 0 && "pressure"].filter(Boolean).join(" / ");
       return option;
     }));
+    if (conditionId && network?.conditions.some(c => c.id === conditionId)) this.condition.value = conditionId;
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
-    this.stiffness.options[2].disabled = this.stiffness.options[3].disabled = !this.condition.length;
-    this.stiffness.options[4].disabled = !this.condition.length;
+    for (const option of Array.from(this.stiffness.options).slice(2)) option.disabled = !this.condition.length;
     this.rackFile.value = "";
     this.movementAvailable = !!network && hasMovement(network);
-    this.stiffness.value = "initial";
+    this.stiffness.value = teeReview && this.condition.length ? "tees" : "initial";
     this.configure();
     this.clear();
     this.hold.checked = this.frictionless.checked = false;
@@ -132,6 +139,7 @@ export class StructuralReview {
   }
 
   private actionLabel(): string {
+    if (this.stiffness.value === "tees") return "Compare tees";
     return this.stiffness.value === "rack" ? "Solve rack"
       : this.stiffness.value === "history" ? "Run cycles"
       : this.stiffness.value === "rotation" ? "Compare rotations" : "Run stress only";
@@ -144,7 +152,9 @@ export class StructuralReview {
     this.output.replaceChildren();
     this.active(false);
     this.action.textContent = this.actionLabel();
-    this.status.textContent = this.stiffness.value === "rack"
+    this.status.textContent = this.stiffness.value === "tees"
+      ? "Compare declared welding tees under B31J-2017 and the historical Tutorial A convention. Default stress options. Design settings stay unchanged."
+      : this.stiffness.value === "rack"
       ? "Choose a rack study JSON. Uses the current pipe model and selected condition. Anchors and frictionless rests only. Exclude pipe loads from the rack."
       : this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
@@ -190,8 +200,15 @@ export class StructuralReview {
       worker.onerror = () => {
         if (this.worker === worker) finish("Structural worker failed. No results available.");
       };
-      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; rack?: RackReview; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
+      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; rack?: RackReview; tees?: TeeComparison; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
         if (this.worker !== worker) return;
+        if (data.tees) {
+          finish(`Welding tees · ${data.tees.conditionId} · Diagnostic only · No design verdict`);
+          this.active(true);
+          this.jumps.append(this.layoutButton());
+          showTees(this.output, data.tees, this.row, this.download);
+          return;
+        }
         if (data.rack) {
           const review = data.rack;
           finish(`Rack equilibrium · ${review.conditionId} · ${this.rackFile.files?.[0]?.name} · Diagnostic only · No sign-off`);
@@ -219,6 +236,10 @@ export class StructuralReview {
         this.active(true);
         this.show(data.summary);
       };
+      if (this.stiffness.value === "tees") {
+        worker.postMessage({command:"compareWeldingTees", conditionId:this.condition.value, network:toWasmNetwork(network)});
+        return;
+      }
       if (this.stiffness.value === "rack") {
         const file = this.rackFile.files?.[0];
         if (!file) return finish("Choose a rack study JSON with frame and attachments first.");

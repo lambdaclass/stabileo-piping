@@ -145,6 +145,19 @@ mod tests {
     }
 
     #[test]
+    fn tee_comparison_is_a_diagnostic_for_one_condition_only() {
+        let request = include_str!("../../../docs/examples/tee-comparison.json");
+        let result = parse_ok_response(&execute_json(request));
+        assert!(result.get("passed").is_none() && result.get("evaluation").is_none());
+        assert_eq!(result["legs"].as_array().unwrap().len(), 6);
+        assert_eq!(result["conditionId"], "T1P1");
+        assert!(result["legs"][2]["historicalRun"].is_null());
+        let error: Value = serde_json::from_str(&execute_json(&request.replacen("T1P1", "UNKNOWN", 1))).unwrap();
+        assert_eq!(error["status"], "error");
+        assert!(error.get("data").is_none());
+    }
+
+    #[test]
     fn rack_review_keeps_two_cases_and_never_signs_off_a_design() {
         let request = include_str!("../../../docs/examples/rack-coupling.json");
         let a = parse_ok_response(&execute_json(request));
@@ -178,7 +191,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 58);
+        assert_eq!(tools.len(), 59);
 
         let names: Vec<&str> = tools
             .iter()
@@ -199,6 +212,7 @@ mod tests {
             "memberDiagram",
             "reviewLoadPath",
             "reviewLargeRotation",
+            "compareWeldingTees",
             "reviewRackCoupling",
             "solveCoupled",
             "optimizeDiameters",

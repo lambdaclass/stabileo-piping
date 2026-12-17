@@ -635,3 +635,8 @@
 #rack-review[data-piping] #rack-pairs b > span { color:inherit; font-weight:550; }
 #rack-review[data-piping] #rack-pairs b > span::before { content:""; display:inline-block; width:7px; height:7px; border-radius:50%; margin-right:5px; background:#ffb642; }
 #rack-review[data-piping] #rack-pairs b > span + span::before { background:#ff7996; }
+
+/* Give the comparison room while it is visible. Keep a manually sized dock intact. */
+#app #workspace[data-layout=split]:not(.custom-height) .inspector:has(#tab-issues:not([hidden]) .tee-comparison) {
+  height: min(440px, 46vh, max(168px, calc(100vh - 400px)));
+}

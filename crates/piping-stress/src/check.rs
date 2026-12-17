@@ -54,6 +54,8 @@ pub(crate) struct SolvedCases {
     /// SUS with the installed support state, when a support changes state between the
     /// installed and the operating case (`sus` then holds the operating state).
     pub sus_installed: Option<AnalysisResults3D>,
+    /// Contact patterns behind the retained OPE and installed SUS actions.
+    pub contacts: Option<(ContactState, ContactState)>,
     /// Whether the contact iteration converged, the certificate and the warnings of the solve,
     /// kept so the check can be evaluated again (`evaluate_solution`).
     pub converged: bool,
@@ -102,7 +104,7 @@ pub(crate) fn solve_solution(
             .any(|g| g.friction_coefficient.is_some_and(|mu| mu > 0.0));
 
     let solve = |gaps: &[GapElement], mut warnings: Vec<String>| -> Result<SolvedCases, String> {
-        let (sus, ope, converged, certificate, bounds, sus_installed) = if compiled.use_nonlinear_contact || backbone {
+        let (sus, ope, converged, certificate, bounds, sus_installed, contacts) = if compiled.use_nonlinear_contact || backbone {
             solve_nonlinear_cases(
                 backbone.then_some(net),
                 &compiled.sus_input,
@@ -123,7 +125,7 @@ pub(crate) fn solve_solution(
             rigid_length_bounds(&compiled, &mut w);
             w
         });
-        Ok(SolvedCases { sus, ope, bounds, sus_installed, converged, certificate, warnings })
+        Ok(SolvedCases { sus, ope, bounds, sus_installed, contacts, converged, certificate, warnings })
     };
 
     let cases = if opts.friction_envelope && has_friction {
@@ -1189,7 +1191,7 @@ fn evaluate_compiled_results(
         warnings,
         solver_diagnostics,
         pump_checks,
-        detected_tees: compiled.detected_tees,
+        detected_tees: compiled.tees.len(),
         unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
         friction_enveloped: false,
         pipeline,
@@ -2434,7 +2436,7 @@ fn solve_linear_cases(
             note: "Linear certification disabled by options".into(),
             max_ratio_upper_bound: None,
         };
-        return Ok((sus_results, ope_results, true, certificate, None, None));
+        return Ok((sus_results, ope_results, true, certificate, None, None, None));
     }
     let (sus_results, sus_cert) = certify_linear_3d(sus_input)?;
     let (ope_results, ope_cert) = certify_linear_3d(ope_input)?;
@@ -2480,11 +2482,11 @@ fn solve_linear_cases(
             None,
         ),
     };
-    Ok((sus_results, ope_results, true, certificate, bounds, None))
+    Ok((sus_results, ope_results, true, certificate, bounds, None, None))
 }
 
 /// (SUS, OPE, converged, certificate, force bounds, SUS with the installed support state when
-/// it differs from the held one).
+/// it differs from the held one, retained OPE and installed SUS contact states).
 type LinearCases = (
     AnalysisResults3D,
     AnalysisResults3D,
@@ -2492,6 +2494,7 @@ type LinearCases = (
     StressCertificate,
     Option<ForceBounds>,
     Option<AnalysisResults3D>,
+    Option<(ContactState, ContactState)>,
 );
 
 /// Certified bounds on |force(u*) - force(u~)| of every member, per load case, by element id.
@@ -2764,13 +2767,18 @@ fn solve_nonlinear_cases(
     if backbone.is_some() {
         certificate.note = crate::bilinear::LIMITATION.into();
     }
+    let (installed_results, installed_state) = match installed {
+        Some(i) => (Some(i.results), i.state),
+        None => (None, sus_contact.state),
+    };
     Ok((
         sus_contact.results,
         ope_contact.results,
         converged,
         certificate,
         bounds,
-        installed.map(|i| i.results),
+        installed_results,
+        Some((ope_contact.state, installed_state)),
     ))
 }
 
