@@ -1,8 +1,38 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {Vector3} from "three";
+import {OrthographicCamera,PerspectiveCamera,Vector3} from "three";
+import {ViewportControls} from "../src/viewport-controls.ts";
 import {open,save} from "./workbench.mjs";
 import {buildSupport} from "../src/viewer-components.ts";
+
+test("zoom stays under the cursor and panning tracks the mouse in either pane",()=>{
+  for (const perspective of [false,true]) for (const pane of [null,0,1]) {
+    const width=pane===null?960:480, height=600, left=122, top=28;
+    const camera=perspective ? new PerspectiveCamera(45,width/height,.1,100)
+      : new OrthographicCamera(-width/2,width/2,height/2,-height/2,.1,100);
+    camera.position.z=10;
+    const controls=new ViewportControls(camera);
+    controls.domElement={clientWidth:960,clientHeight:height,getBoundingClientRect:()=>({left,top,width:960,height})};
+    controls.zoomToCursor=true;
+    controls.split=pane!==null;
+    camera.updateMatrixWorld();
+    const cursor=new Vector3(.36,-.25,new Vector3().project(camera).z);
+    const point=cursor.clone().unproject(camera);
+    controls._handleMouseWheel({clientX:left+(pane??0)*width+(1+cursor.x)*width/2,
+      clientY:top+(1-cursor.y)*height/2,deltaY:-250});
+    camera.updateMatrixWorld();
+    const after=point.clone().project(camera);
+    assert.ok(Math.hypot(after.x-cursor.x,after.y-cursor.y)<1e-8);
+    // Perspective pans are defined at the new target depth after dollying.
+    const target=controls.target.clone();
+    controls.pan(35,20);
+    controls.update();
+    camera.updateMatrixWorld();
+    const moved=target.project(camera);
+    assert.ok(Math.abs(moved.x*width/2-35)<1e-7);
+    assert.ok(Math.abs(-moved.y*height/2-20)<1e-7);
+  }
+});
 
 test("guide and stop faces move by the specified clearance on either side",()=>{
   function distances(kind,vertical,gap) {
@@ -126,11 +156,39 @@ test("Compare both deformed shapes, change projection and leave the split withou
   await p.click("#btn-deform-animate");
   await p.click("#btn-deform-animate");
   await p.setViewportSize({width:1356,height:691});
+  const metric=await legend.locator("span").allTextContents();
+  await p.click("#btn-units");
+  const english=await legend.locator("span").allTextContents();
+  assert.equal(english.length,2);
+  for (const [i,label] of english.entries()) {
+    const mm=Number(metric[i].match(/Max \|u\| ([\d.]+) mm/)[1]);
+    const inches=Number(label.match(/Max \|u\| ([\d.]+) in/)[1]);
+    assert.ok(Math.abs(mm/25.4-inches)<.00052);
+  }
+  // Capture the text actually drawn on the output canvas, before PNG encoding.
+  await p.evaluate(()=>{
+    const proto=CanvasRenderingContext2D.prototype;
+    const original=proto.fillText;
+    window.pngLabels=[];
+    proto.fillText=function(text,...args){
+      if (text.includes("Max |u|")) window.pngLabels.push(text);
+      return original.call(this,text,...args);
+    };
+  });
   const [file]=await Promise.all([p.waitForEvent("download"),p.locator("#btn-export-png").evaluate(b=>b.click())]);
   assert.match(file.suggestedFilename(),/\.png$/);
+  assert.deepEqual(await p.evaluate(()=>window.pngLabels),english);
+  await p.click("#btn-units");
+  assert.equal((await legend.innerText()).match(/Max \|u\| [\d.]+ mm/g)?.length,2);
   await p.selectOption("#deform-compare","");
   assert.equal(await legend.isVisible(),false);
   assert.equal(await p.getAttribute("#btn-compare-split","aria-pressed"),"false");
-  await p.click("#btn-deformed");
+  await p.selectOption("#deform-compare","sus:OPE1");
+  await p.click("#btn-compare-split");
+  await p.click("#btn-vectors");
+  await p.locator(".review-overlay .mark-a").first().waitFor({state:"attached"});
+  assert.equal(await legend.isVisible(),false);
+  assert.equal(await p.getAttribute("#btn-compare-split","aria-pressed"),"false");
+  await p.click("#btn-vectors");
   assert.deepEqual((await save(p)).network,before);
 });

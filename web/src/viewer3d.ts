@@ -16,7 +16,7 @@ import { SectionVolume, type CutBox } from "./section-box.ts";
 import type { StructuralLayer } from "./structure.ts";
 import * as THREE from "three";
 import { NodeMeasure } from "./viewer-measure.ts";
-import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+import { ViewportControls } from "./viewport-controls.ts";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
@@ -535,7 +535,7 @@ export class PipingViewer3D {
   private readonly scaleBar = document.getElementById("drawing-scale")!;
   private readonly viewLabel = document.getElementById("drawing-view")!;
   private readonly renderer: THREE.WebGLRenderer;
-  private readonly controls: OrbitControls;
+  private readonly controls: ViewportControls;
   private readonly studioTexture = createBackdropTexture(true);
   private readonly backdropTexture: THREE.CanvasTexture;
   private readonly envTexture: THREE.Texture;
@@ -856,7 +856,7 @@ export class PipingViewer3D {
     this.scene.add(this.flowArrowsGroup);
     this.scene.add(this.deformedGroup, this.loadGroup);
 
-    this.controls = new OrbitControls(this.camera, canvas);
+    this.controls = new ViewportControls(this.camera, canvas);
     this.controls.enableDamping = true;
     this.controls.dampingFactor = 0.1;
     this.controls.zoomToCursor = true;
@@ -1784,6 +1784,7 @@ export class PipingViewer3D {
   public setSplitCases(labels?: [string,string]) {
     const changed = Boolean(labels) !== Boolean(this.splitLabels);
     this.splitLabels = labels;
+    this.controls.split = !!labels;
     this.stage.classList.toggle("case-split", !!labels);
     this.splitLegend.hidden = !labels;
     this.splitLegend.replaceChildren(...(labels ?? []).map(label => {
@@ -4202,7 +4203,7 @@ export class PipingViewer3D {
       this.move.draw();
       this.updateDrawingInfo();
       if (!this.splitLabels) this.updateLabelsProjection();
-      this.reviewOverlay.draw(this.camera, this.bundle?.network.nodes ?? [], (id,p) =>
+      this.reviewOverlay.draw(this.camera, this.bundle?.network.nodes ?? [], this.pendingElbows, (id,p) =>
         !this.hiddenNodes.has(id) && (!this.section || this.section.contains(p))
         && (!this.isolated || this.isolated.has("node:" + id)));
       this.labelsDirty = false;

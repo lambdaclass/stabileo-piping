@@ -69,6 +69,11 @@ test("Reaction overlay compares two cases and clears on view and solve changes",
   assert.equal(await b.inputValue(),key);
   await side.getByLabel("Reaction quantity").selectOption("moment");
   assert.match(await side.innerText(),/kN·m/i);
+  await p.selectOption("#case-select",key);
+  assert.ok(await side.isVisible());
+  assert.equal(await a.inputValue(),key);
+  assert.equal(await b.inputValue(),other);
+  assert.equal(await side.getByLabel("Reaction quantity").inputValue(),"moment");
   await side.locator(".review-row").nth(1).click();
   await b.selectOption("");
   await p.waitForFunction(()=> !document.querySelector(".review-overlay .mark-b"));

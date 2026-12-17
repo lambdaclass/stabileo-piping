@@ -3603,6 +3603,7 @@ class PipingWorkbenchApp {
       this.renderUnitsStatus();
       this.renderSupportLegend();
       this.applyViewerUnits();
+      if (this.splitCases) this.syncSplitLabels();
       this.renderReviewContext();
       this.renderHydraulicsTables();
       this.syncTableSelection();
@@ -4101,17 +4102,10 @@ class PipingWorkbenchApp {
     split.disabled = !points || !other;
     if (split.disabled) this.splitCases = false;
     split.setAttribute("aria-pressed",String(this.splitCases));
-    const label = (c:LoadCase) => {
-      const peak = c.displacements!.reduce((v,p)=>Math.max(v,Math.hypot(...p.disp.translationM)),0);
-      const value = this.units.fmt("displacement",peak,3)+" "+this.units.label("displacement");
-      return [c.name+" "+c.type,c.conditionId,c.variantOf?"held":null,"Max |u| "+value,
-        c.verified===false?"Unverified":null].filter(Boolean).join(" · ");
-    };
-    this.viewer.setSplitCases(this.splitCases && lc && other ? [label(lc),label(other)] : undefined);
+    this.syncSplitLabels();
     const vectors = byId<HTMLButtonElement>("btn-vectors");
     vectors.disabled = !hasResults || !this.bundle.evaluation.stress.converged || !this.caseSet.cases.some(c=>c.reactions?.length);
-    const compared = this.sideReview.reactionCase;
-    if (compared && (vectors.disabled || compared !== lc)) this.sideReview.close();
+    this.sideReview.followCase(vectors.disabled ? undefined : lc ?? undefined);
     const deformedButton = byId<HTMLButtonElement>("btn-deformed");
     deformedButton.setAttribute("aria-pressed", String(this.showDeformed));
     deformedButton.disabled = !lc?.displacements;
@@ -4123,6 +4117,23 @@ class PipingWorkbenchApp {
     this.renderLegend();
     this.renderSupportLegend();
     if (this.resultGrid === "reports") this.renderReports();
+  }
+
+  private syncSplitLabels(): void {
+    if (!this.splitCases) {
+      this.viewer.setSplitCases();
+      return;
+    }
+    const lc = this.selectedCase();
+    const key = byId<HTMLSelectElement>("deform-compare").value;
+    const other = this.caseSet.cases.find(c => c.key === key);
+    const label = (c:LoadCase) => {
+      const peak = c.displacements!.reduce((v,p)=>Math.max(v,Math.hypot(...p.disp.translationM)),0);
+      const value = this.units.fmt("displacement",peak,3)+" "+this.units.label("displacement");
+      return [c.name+" "+c.type,c.conditionId,c.variantOf?"held":null,"Max |u| "+value,
+        c.verified===false?"Unverified":null].filter(Boolean).join(" · ");
+    };
+    this.viewer.setSplitCases(lc?.displacements && other?.displacements ? [label(lc),label(other)] : undefined);
   }
 
   private syncDeformControls(): void {

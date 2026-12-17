@@ -30,7 +30,7 @@ export class ReviewOverlay {
     this.layer.replaceChildren();
   }
 
-  draw(camera: Camera, nodes: {id:number;position:Vec3}[], visible: (id:number, p:Vector3) => boolean) {
+  draw(camera: Camera, nodes: {id:number;position:Vec3}[], bends: ReadonlyMap<number,{midpoint: Vector3}>, visible: (id:number, p:Vector3) => boolean) {
     if (!this.marks.length) return;
     const w = this.layer.clientWidth, h = this.layer.clientHeight;
     const px = Math.min(94,h*.15,w*.1) / (this.maximum || 1);
@@ -42,7 +42,7 @@ export class ReviewOverlay {
     for (const mark of this.marks) {
       const pos = points.get(mark.nodeId);
       if (!pos) continue;
-      const p = new Vector3(...pos);
+      const p = bends.get(mark.nodeId)?.midpoint.clone() ?? new Vector3(...pos);
       if (!visible(mark.nodeId,p)) continue;
       p.project(camera);
       if (Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z)) > 1) continue;

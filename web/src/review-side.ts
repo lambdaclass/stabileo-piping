@@ -85,6 +85,7 @@ export class ReviewSide {
   private root = document.getElementById("review-side")!;
   private timer?: number;
   private primary?: LoadCase;
+  private updatePrimary?: (next:LoadCase) => void;
   get reactionCase() { return this.primary; }
   private sync?: (pick: Pick) => void;
   get open() { return !this.root.hidden; }
@@ -98,11 +99,18 @@ export class ReviewSide {
     window.clearInterval(this.timer);
     this.timer = undefined;
     this.primary = undefined;
+    this.updatePrimary = undefined;
     this.marks([]);
     document.getElementById("btn-vectors")!.setAttribute("aria-pressed","false");
     this.root.hidden = true;
     this.sync = undefined;
     this.root.replaceChildren();
+  }
+
+  followCase(next: LoadCase | undefined) {
+    if (!this.primary || this.primary === next) return;
+    if (next) this.updatePrimary?.(next);
+    else this.close();
   }
 
   follow(pick: Pick) { this.sync?.(pick); }
@@ -285,14 +293,16 @@ export class ReviewSide {
         list.querySelector('[aria-pressed=true]')?.scrollIntoView({block:"nearest"});
       }
     };
-    primary.onchange = () => {
-      const next = secondary.value === primary.value ? current.key : secondary.value;
-      current = choices.find(c=>c.key===primary.value)!;
-      this.primary = current;
-      setOther(next);
-      change(current.key);
+    this.updatePrimary = next => {
+      // Only reuse reactions from the same solved set. A fresh solve closes the review.
+      if (!choices.includes(next)) { this.close(); return; }
+      const other = secondary.value === next.key ? current.key : secondary.value;
+      this.primary = current = next;
+      primary.value = next.key;
+      setOther(other);
       draw();
     };
+    primary.onchange = () => change(primary.value);
     secondary.onchange = kind.onchange = draw;
     draw();
   }

@@ -17,7 +17,7 @@ On a solved network choose **Vectors** next to the load case selector. If the cu
 - Reactions act on the pipe. Operating reactions include the existing reaction modulus adjustment. Occasional reactions retain their linear assumptions.
 - Choose forces or moments. Both series share the largest three-dimensional magnitude for that quantity. A is solid teal and B dashed amber. Lengths are projected, so a vector pointing toward the camera can appear short. A dot or cross indicates an end-on vector toward or away from the camera. Very small vectors can be subpixel. The numerical table retains all reported stations, including those outside the current view.
 - The component column gives B − A. The resultant column gives |B| − |A|, which can be negative. Missing values remain unavailable. Zero force alone does not establish an open gap.
-- Overlays use the undeformed positions and are screen annotations. They are separate from the engineering report and design verdict.
+- Overlays use the undeformed positions and are screen annotations. The exported PNG omits the reaction arrows and contact markers. They are separate from the engineering report and design verdict.
 
 ### Contact playback
 
@@ -39,7 +39,7 @@ Contact playback adds a local section through one face. The dashed line is the i
 
 Choose a case with displacement results, turn on **Deformed**, choose a second case and select **Side by side**. Orbit, zoom, projection, sections, visibility and animation phase are shared. The model underneath is the common undeformed reference. The two colored traces represent the two displacement results. Each header gives the unscaled maximum translation magnitude across all reported stations in that case. The automatic display multiplier uses the larger of both maxima. Clicking **Side by side** again returns to the overlay. PNG export includes both views and their case labels.
 
-The comparison is intended for shape review. Any background result colors and the main workbench tables still belong to the active case. The split hides single-view tags and disables rectangle selection. **Measure** returns to a single view. Compare the numerical tables before interpreting magnified motion.
+The comparison is intended for shape review. Any background result colors and the main workbench tables still belong to the active case. The split hides single-view tags and disables rectangle selection. **Measure** and **Vectors** return to a single view. Compare the numerical tables before interpreting magnified motion.
 
 ### Editing in the viewport
 
