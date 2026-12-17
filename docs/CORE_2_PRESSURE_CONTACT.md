@@ -78,4 +78,4 @@ The reference totals `SUS` and `OPE` retain actual friction. Consequently `Do + 
 
 This is a small-displacement equilibrium check with the documented penalty springs. It verifies the implementation of the current range formula. A zero displacement stress range does not establish that a pressure cycle is acceptable. Pairs with different effective pressures still require independent review and cannot grant approval. The equal-pressure HIGH to LIFT pair checks that a change of support state alone is handled separately.
 
-Next compare a pressure-sensitive elbow, multiple interacting supports and a load/unload path against an independent model. Cross-check modal truncation and time-step sensitivity on a transient reference before extending the scope of any verdict.
+The [Core 3.0 references](CORE_3_VALIDATION.md) cover an elbow, two sliding rests on load reversal and transient sampling. An independent pressure-cycle reference remains open.

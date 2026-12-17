@@ -56,3 +56,25 @@ test("support sheet counts operating friction once, with zero horizontal dead lo
     assert.ok(data.supports.every(r => r.closureResidual < 1e-7));
   }
 });
+
+test("pressure-stiffened elbow keeps the displacement component separate from pressure review", async () => {
+  await init({ module_or_path: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
+  const request = JSON.parse(readFileSync(new URL("../../docs/examples/pressure-elbow.json", import.meta.url), "utf8"));
+  for (const enableBourdon of [true, false]) {
+    request.options.enableBourdon = enableBourdon;
+    const { status, error, data } = JSON.parse(execute_command_json(JSON.stringify(request)));
+    assert.equal(status, "ok", error);
+    assert.equal(data.converged, true);
+    assert.equal(data.passed, false);
+    assert.equal(data.conditionRanges.length, 6);
+    for (const pair of data.conditionRanges) {
+      const pressure = id => request.network.conditions.find(c => c.id === id).pressurePa;
+      assert.equal(pair.verified, pressure(pair.fromCondition) === pressure(pair.toCondition));
+    }
+    // Eight-chord virtual-work reference in pressure_elbow.rs.
+    const hot = data.conditionRanges.find(r => r.fromCondition === "HOT_LOW" && r.toCondition === "HOT_HIGH");
+    assert.ok(Math.abs(hot.edges.find(e => e.edgeId === 1).seMpa - 0.28155746) < 1e-7);
+    const high = data.conditionReactions.find(c => c.conditionId === "HOT_HIGH").reactions.find(r => r.nodeId === 3);
+    assert.ok(Math.abs(high.susForceKn[0] - (enableBourdon ? -0.02791562 : 0)) < 1e-7);
+  }
+});

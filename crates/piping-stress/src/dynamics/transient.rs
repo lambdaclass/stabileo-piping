@@ -133,6 +133,22 @@ fn advance(
     Err("Transient damper solve failed; reduce the time step or check device coefficients".into())
 }
 
+// Force convergence is independent of the stress utilization checked by verify_peaks.
+// Ignore changes below one millinewton, including roundoff at unloaded anchors.
+fn support_load_warning(
+    node: NodeId,
+    small: f64,
+    full: f64,
+    reduced: usize,
+    n: usize,
+) -> Option<String> {
+    const NOISE_KN: f64 = 1e-6;
+    ((full - small).abs() > (0.05 * full).max(NOISE_KN)).then(|| {
+        let suffix = if reduced == 1 { "" } else { "s" };
+        format!("Mode-sensitive support load at N{node}: peak force magnitude {small:.6} kN with {reduced} mode{suffix} and {full:.6} kN with {n} modes. Increase the mode count and refine the time grid before using this support load.")
+    })
+}
+
 /// Largest φᵢᵀMφⱼ between two unit-mass modes accepted as orthogonal.
 const MAX_MODE_COUPLING: f64 = 1e-3;
 
@@ -306,6 +322,7 @@ pub fn solve(
     }
     let mut small_q = vec![0.; reduced];
     let mut small_v = small_q.clone();
+    let mut small_supports = BTreeMap::new();
     let mut reduced_peak = None::<f64>;
     let mut sample = |q: &[f64], time: f64, state: &mut AnalysisResults3D| -> Result<(), String> {
         for (i, f) in state.element_forces.iter_mut().enumerate() {
@@ -362,104 +379,111 @@ pub fn solve(
                 p[i] += b[i] * avg;
             }
         }
-        if reduced > 0 {
-            advance(
+        // Recover both peak sets identically. The smaller basis has its own damper
+        // forces, so its projected loads must stay separate from the full solve.
+        for (q, v, mut p, supports) in [
+            (
                 &mut small_q,
                 &mut small_v,
-                &w[..reduced],
-                modal.damping_ratio,
-                h,
-                &p[..reduced],
-                &devices,
-            )?;
-            sample(&small_q, pair[1], &mut state)?;
-        }
-        let before = q.clone();
-        let forces = advance(&mut q, &mut v, &w, modal.damping_ratio, h, &p, &devices)?;
-        sample(&q, pair[1], &mut state)?;
-        // R_mode already subtracts omega² M_r phi. Restore the projected
-        // excitation on restrained DOFs and subtract the actual nodal load.
-        let mid: Vec<_> = before.iter().zip(&q).map(|(a, b)| (a + b) / 2.).collect();
-        let mut applied = HashMap::<NodeId, [f64; 3]>::new();
-        let mut add = |id, axis: [f64; 3], force: f64| {
-            let entry = applied.entry(id).or_default();
-            let norm = dot(&axis, &axis).sqrt();
-            for k in 0..3 {
-                entry[k] += force * axis[k] / norm / 1000.;
+                p[..reduced].to_vec(),
+                &mut small_supports,
+            ),
+            (&mut q, &mut v, p, &mut supports),
+        ] {
+            if q.is_empty() {
+                continue;
             }
-        };
-        for l in legs {
-            for k in 0..2 {
-                add(
-                    l.nodes[k],
-                    l.axis,
-                    (l.thrusts[j][k] + l.thrusts[j + 1][k]) / 2.,
-                );
+            let mut mid = q.clone();
+            let forces = advance(q, v, &w[..p.len()], modal.damping_ratio, h, &p, &devices)?;
+            sample(q, pair[1], &mut state)?;
+            // R_mode already subtracts omega² M_r phi. Restore the projected
+            // excitation on restrained DOFs and subtract the actual nodal load.
+            for (x, after) in mid.iter_mut().zip(q.iter()) {
+                *x = (*x + after) / 2.;
             }
-        }
-        for ((s, d), f) in dampers.iter().zip(&devices).zip(&forces) {
-            add(s.node_id, s.axis, *f);
-            for (load, projection) in p.iter_mut().zip(&d.b) {
-                *load += projection * f;
-            }
-        }
-        for (i, r) in state.reactions.iter_mut().enumerate() {
-            let id = r.node_id;
-            let correction = |k| {
-                let Some(&idx) = dofs.map.get(&(id, k)) else {
-                    return 0.;
-                };
-                if idx < dofs.n_free {
-                    return 0.;
+            let mut applied = HashMap::<NodeId, [f64; 3]>::new();
+            let mut add = |id, axis: [f64; 3], force: f64| {
+                let entry = applied.entry(id).or_default();
+                let norm = dot(&axis, &axis).sqrt();
+                for k in 0..3 {
+                    entry[k] += force * axis[k] / norm / 1000.;
                 }
-                mass_shapes
-                    .iter()
-                    .zip(&p)
-                    .map(|(m, x)| m[idx] * x)
-                    .sum::<f64>()
-                    - applied
-                        .get(&id)
-                        .and_then(|a| a.get(k))
-                        .copied()
-                        .unwrap_or(0.)
             };
-            macro_rules! reaction {
-                ($key:ident,$k:expr) => {
-                    r.$key = basis
+            for l in legs {
+                for k in 0..2 {
+                    add(
+                        l.nodes[k],
+                        l.axis,
+                        (l.thrusts[j][k] + l.thrusts[j + 1][k]) / 2.,
+                    );
+                }
+            }
+            for ((s, d), f) in dampers.iter().zip(&devices).zip(&forces) {
+                add(s.node_id, s.axis, *f);
+                for (load, projection) in p.iter_mut().zip(&d.b) {
+                    *load += projection * f;
+                }
+            }
+            for (i, r) in state.reactions.iter_mut().enumerate() {
+                let id = r.node_id;
+                let correction = |k| {
+                    let Some(&idx) = dofs.map.get(&(id, k)) else {
+                        return 0.;
+                    };
+                    if idx < dofs.n_free {
+                        return 0.;
+                    }
+                    mass_shapes
                         .iter()
-                        .zip(&mid)
-                        .map(|(m, x)| m.reactions[i].$key * x)
+                        .zip(&p)
+                        .map(|(m, x)| m[idx] * x)
                         .sum::<f64>()
-                        + correction($k);
+                        - applied
+                            .get(&id)
+                            .and_then(|a| a.get(k))
+                            .copied()
+                            .unwrap_or(0.)
                 };
+                macro_rules! reaction {
+                    ($key:ident,$k:expr) => {
+                        r.$key = basis
+                            .iter()
+                            .zip(&mid)
+                            .map(|(m, x)| m.reactions[i].$key * x)
+                            .sum::<f64>()
+                            + correction($k);
+                    };
+                }
+                reaction!(fx, 0);
+                reaction!(fy, 1);
+                reaction!(fz, 2);
+                reaction!(mx, 3);
+                reaction!(my, 4);
+                reaction!(mz, 5);
             }
-            reaction!(fx, 0);
-            reaction!(fy, 1);
-            reaction!(fz, 2);
-            reaction!(mx, 3);
-            reaction!(my, 4);
-            reaction!(mz, 5);
-        }
-        for (node_id, (force_kn, moment_knm)) in
-            occasional::aggregate_reactions(&state.reactions, &compiled.ground_to_pipe)
-        {
-            if supports
-                .get(&node_id)
-                .is_none_or(|old| dot(&force_kn, &force_kn) > dot(&old.force_kn, &old.force_kn))
+            for (node_id, (force_kn, moment_knm)) in
+                occasional::aggregate_reactions(&state.reactions, &compiled.ground_to_pipe)
             {
-                supports.insert(
-                    node_id,
-                    SupportPeak {
+                if supports
+                    .get(&node_id)
+                    .is_none_or(|old| dot(&force_kn, &force_kn) > dot(&old.force_kn, &old.force_kn))
+                {
+                    supports.insert(
                         node_id,
-                        time_s: (pair[0] + pair[1]) / 2.,
-                        force_kn,
-                        moment_knm,
-                    },
-                );
+                        SupportPeak {
+                            node_id,
+                            time_s: (pair[0] + pair[1]) / 2.,
+                            force_kn,
+                            moment_knm,
+                        },
+                    );
+                }
             }
-        }
-        for (row, f) in reactions.iter_mut().zip(forces) {
-            row.push(f);
+            if q.len() == n {
+                for (row, f) in reactions.iter_mut().zip(forces) {
+                    row.push(f);
+                }
+            }
         }
         let mut peak: f64 = 0.;
         for row in shapes.values() {
@@ -478,6 +502,13 @@ pub fn solve(
         if (peak_ratio - low).abs() > 0.05 * peak_ratio || (low <= 1.) != (peak_ratio <= 1.) {
             verification_issues.push(VerificationIssue::ModeSensitive);
             warnings.push(format!("Mode-sensitive stress: peak utilization {:.2}% with {reduced} modes and {:.2}% with {n}. Increase mode count and refine the time grid before using these results.",100.*low,100.*peak_ratio));
+        }
+    }
+    for (node, small) in &small_supports {
+        let full = &supports[node];
+        let norm = |r: &SupportPeak| dot(&r.force_kn, &r.force_kn).sqrt();
+        if let Some(warning) = support_load_warning(*node, norm(small), norm(full), reduced, n) {
+            warnings.push(warning);
         }
     }
     warnings.push("Modal truncation excludes residual flexibility and missing mass. Verify stress and device force convergence independently. Hydraulic feedback and transient wall pressure stresses are excluded.".into());
@@ -500,6 +531,16 @@ pub fn solve(
         damper_forces_n: reactions,
         warnings,
     })
+}
+
+#[test]
+fn support_force_warning_uses_the_full_peak_and_a_noise_floor() {
+    assert!(support_load_warning(2, 96., 100., 3, 6).is_none());
+    assert!(support_load_warning(2, 105., 100., 3, 6).is_none());
+    assert!(support_load_warning(2, 106., 100., 3, 6).is_some());
+    assert!(support_load_warning(2, 94., 100., 3, 6).is_some());
+    assert!(support_load_warning(2, 1e-8, 0., 3, 6).is_none());
+    assert!(support_load_warning(2, 1., 0., 3, 6).is_some());
 }
 
 #[test]

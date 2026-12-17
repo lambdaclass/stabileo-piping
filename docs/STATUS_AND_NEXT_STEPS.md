@@ -8,11 +8,12 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 | Scope | State | What is available |
 |---|---|---|
-| LambdaClass main · `6c3f9f0` | Integrated through [#68](https://github.com/lambdaclass/stabileo-piping/pull/68) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
+| LambdaClass main · `427fa80` | Integrated through [#69](https://github.com/lambdaclass/stabileo-piping/pull/69) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
 | Core verification · #67 | Merged into main | Large-rotation review including B31J tees, load cycles, dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Engineering review · #68 | Merged into main | NRC NRG4 reference correction, operating-range review, member diagrams, mode shapes and network revision comparison. |
-| Core 2.0 · pressure and contact | Proposed for main | [Sustained friction and lift-off reference](CORE_2_PRESSURE_CONTACT.md) |
+| Core 2.0 · pressure and contact | Merged into main | [Sustained friction and lift-off reference](CORE_2_PRESSURE_CONTACT.md) |
+| Core 3.0 · verification | Analytical benchmarks | [Pressure elbow, sliding reversals and transient refinement](CORE_3_VALIDATION.md) |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 No CI configuration was added.
@@ -52,6 +53,8 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
+- **Core 3.0 verification.** The [analytical references](CORE_3_VALIDATION.md) cover pressure-dependent elbow response, sliding reversals and transient sampling. Support force sensitivity is reported separately from stress verification.
+
 - **Core 2.0 verification.** The release-mode Rust workspace passed 680 tests with 6 ignored. Workspace Clippy passed with warnings denied. The new analytical and contact tests cover pressure elongation, sticking, sliding, lift-off and a held bearing in tension.
 
 - **Engineering review (#68).** The browser checks cover signed member stations, mode controls, revision comparison and pressure-cycle status through project save, report and CSV. A separate geometry test checks the normalized mode at survey coordinates. Independent validation of pressure-cycle stress remains open.
@@ -69,7 +72,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 | Priority | Next change | Evidence required to close it |
 |---|---|---|
 | P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Confirm the branch types at nodes 35 and 40 in C. Check the imposed movements case by case and obtain independent loading and unloading curves for E and F. Verify the combined finite-rotation formulation before interpreting forces. |
-| P0 | Validate the core independently | Retain the API, browser and CSV checks. Compare increasing mode counts and smaller time steps against an independent transient solution. |
+| P0 | Validate the core independently | Retain the API, browser and CSV checks. Extend the [symmetric three-arm comparison](CORE_3_BRANCHED_TRANSIENT.md) to asymmetric networks, damping and moment sensitivity. |
 | P0 | Audit engineering verdicts | Resolve pressure-range assumptions and confirm Tutorial A against a CAESAR II run with B31J tee factors, review unsupported vertical pump cases and document every accepted exception. |
 | P1 | Validate equipment and rack interaction | Compare independent shell and multi-support models. Record directions, units, loads, displacements, force balance and stiffness coupling before automating feedback. |
 | P1 | Validate scale and coverage | Run representative large models. Record solve time, memory, viewport responsiveness, missed components, false negatives and export consistency. |
@@ -247,7 +250,7 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
 | 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Match tee and reducer definitions. |
-| 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. Validate pressure changes and support-state transitions independently. |
+| 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. Elbow displacement component and sliding reversals checked. Full pressure-cycle stress and coupled contact paths remain open. |
 | 103 | Time-history verification | Partial | P0 | Contact fallback and coarse steps covered. Validate modal sensitivity independently. |
 | 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. |
 | 105 | Vertical pumps under API 610 | Partial | P1 | Declared vertical shafts are unevaluated. Implement vertical limits and compare with an independent case. |

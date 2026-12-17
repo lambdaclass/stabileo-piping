@@ -86,6 +86,13 @@ const SUITES: &[Suite] = &[
         referent: "Closed-form Euler–Bernoulli solutions with axial deformation, small displacements: fixed straight pipe under uniform heating, cantilevers, guided cantilever, L-bend by the force method, fixed–fixed beam under weight, with mesh refinement: the same quantity appears once per mesh density.",
     },
     Suite {
+        id: "pressure_elbow",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Pressure-sensitive elbow with an axial restraint",
+        referent: "Unit-load integrals on a quarter circle and eight chords. The displacement component excludes separate pressure-cycle effects. See docs/CORE_3_VALIDATION.md for assumptions and tolerances.",
+    },
+    Suite {
         id: "friction_rests",
         package: "piping-stress",
         class: Class::Analytical,
@@ -298,11 +305,13 @@ fn main() -> ExitCode {
         }
     }
 
-    let _ = std::fs::remove_dir_all(&records_dir);
-    if let Err(e) = std::fs::create_dir_all(&records_dir) {
-        eprintln!("cannot create {}: {e}", records_dir.display());
-        return ExitCode::FAILURE;
-    }
+    let records_dir = match prepare_records(&records_dir) {
+        Ok(dir) => dir,
+        Err(e) => {
+            eprintln!("cannot prepare {}: {e}", records_dir.display());
+            return ExitCode::FAILURE;
+        }
+    };
 
     let mut suites: Vec<(&Suite, Vec<TestInfo>)> = Vec::new();
     let mut failures = Vec::new();
@@ -346,6 +355,12 @@ fn main() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
+    for (suite, _) in &suites {
+        if !records.iter().any(|r| r.suite == suite.id) {
+            eprintln!("no comparison records for {}. Refusing to write an incomplete manual.", suite.id);
+            return ExitCode::FAILURE;
+        }
+    }
     let known_issues =
         std::fs::read_to_string(root.join("docs/KNOWN_ISSUES.md")).unwrap_or_default();
     let manual = render(&root, &suites, &records, &known_issues, &failures);
@@ -360,6 +375,39 @@ fn main() -> ExitCode {
         suites.len()
     );
     ExitCode::SUCCESS
+}
+
+/// Cargo runs tests from each package directory. Resolve a caller-relative path once
+/// before passing it to child processes. Only clear files created by benchmark suites.
+fn prepare_records(path: &Path) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(path)?;
+    let dir = path.canonicalize()?;
+    let mut stale = Vec::new();
+    for entry in std::fs::read_dir(&dir)? {
+        let entry = entry?;
+        let file = entry.path();
+        if file.extension().is_none_or(|x| x != "jsonl") {
+            continue;
+        }
+        let generated = file
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .and_then(|s| s.rsplit_once('-'))
+            .is_some_and(|(suite, pid)| {
+                pid.parse::<u32>().is_ok() && SUITES.iter().any(|s| s.id == suite)
+            });
+        if !generated || !entry.file_type()?.is_file() {
+            return Err(std::io::Error::other(format!(
+                "use a dedicated records directory, found {}",
+                file.display()
+            )));
+        }
+        stale.push(file);
+    }
+    for file in stale {
+        std::fs::remove_file(file)?;
+    }
+    Ok(dir)
 }
 
 /// Runs one test target with every test included and returns the outcome of each test.
@@ -881,6 +929,26 @@ fn regenerate_epanet_references() {}
             t[1].ignore_reason.as_deref(),
             Some("disagrees with X: 1.0 vs 2.0")
         );
+    }
+
+    #[test]
+    fn relative_records_are_shared_by_all_packages_and_preserve_other_files() {
+        let dir = PathBuf::from(format!("target/vv-path-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let keep = dir.join("notes.txt");
+        let stale = dir.join("pressure_elbow-123.jsonl");
+        let unrelated = dir.join("other.jsonl");
+        std::fs::write(&keep, "keep").unwrap();
+        std::fs::write(&stale, "").unwrap();
+        std::fs::write(&unrelated, "").unwrap();
+        assert!(prepare_records(&dir).is_err());
+        assert!(stale.exists() && unrelated.exists());
+        std::fs::remove_file(unrelated).unwrap();
+        assert_eq!(prepare_records(&dir).unwrap(), dir.canonicalize().unwrap());
+        assert!(!stale.exists());
+        assert_eq!(std::fs::read_to_string(&keep).unwrap(), "keep");
+        std::fs::remove_file(keep).unwrap();
+        std::fs::remove_dir(dir).unwrap();
     }
 
     #[test]

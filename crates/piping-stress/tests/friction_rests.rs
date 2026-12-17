@@ -430,3 +430,39 @@ fn free_sustained_solve_retains_lift_off_after_friction_restart() {
         }
     }
 }
+
+/// Heating and cooling over two loaded rests, twice. The smallest temperature increment
+/// moves both rests through the entire stick band, including on reversal. Integrating the
+/// two axial forces gives the tip travel and the offset left after cooling. Use the same
+/// 0.1% tolerance as the monotone reference for the finite normal penalty.
+#[test]
+fn two_rests_reverse_and_leave_a_residual_after_cooling() {
+    let rise = 60.;
+    let rest = SupportKind::Rest { friction: MU };
+    let net = line(&[SupportKind::Anchor, rest.clone(), rest], rise);
+    let (ea, weight) = section();
+    let normal = support_loads(2, weight);
+    let drag = MU * SPAN * (normal[1] + 2. * normal[2]) / ea;
+    let growth = 2. * SPAN * ALPHA * rise;
+    for n in [4, 16] {
+        let path = piping_stress::review_load_path(&net, "HOT", n, 2).unwrap();
+        assert_eq!(path.steps.len(), 4 * n + 1);
+        assert_eq!(path.steps[0].max_shift_m, 0.);
+        assert_eq!(path.steps[0].sliding_gaps, 0);
+        for (index, step) in path.steps.iter().enumerate().skip(1) {
+            let phase = (index - 1) % (2 * n) + 1;
+            let heating = phase <= n;
+            let fraction = phase.min(2 * n - phase) as f64 / n as f64;
+            assert_eq!(step.factor, fraction);
+            assert_eq!((step.closed_gaps, step.sliding_gaps), (2, 2));
+            assert_eq!(step.shift_node, Some(3));
+            let expected = fraction * growth + if heating { -drag } else { drag };
+            check(
+                &format!("two rests, {n} steps per leg, step {index} tip shift [mm]"),
+                1000. * expected,
+                1000. * step.max_shift_m,
+                piping_vv::Tol::Rel(0.001),
+            );
+        }
+    }
+}
