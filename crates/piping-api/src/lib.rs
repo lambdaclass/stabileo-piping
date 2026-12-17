@@ -697,13 +697,15 @@ mod tests {
         let mut net = parse_ok_response(&execute_json(
             &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
         ));
-        // Artificially high friction exercises a nonconvergent contact solve.
-        for node in net["nodes"].as_array_mut().unwrap() {
-            if let Some(friction) = node["support"].get_mut("friction") {
-                *friction = json!(10.0);
+        // Synthetic stress cases. The frictionless restart now recovers
+        // the original mu=10 case. At mu=50 the contact solve still fails,
+        // which must be distinguished from explicitly choosing linear supports.
+        for (mu, nonlinear, fallback) in [(10., true, false), (50., true, true), (50., false, false)] {
+            for node in net["nodes"].as_array_mut().unwrap() {
+                if let Some(friction) = node["support"].get_mut("friction") {
+                    *friction = json!(mu);
+                }
             }
-        }
-        for nonlinear in [true, false] {
             let data = parse_ok_response(&execute_json(&json!({
                 "command": "analyzeSurge", "network": net,
                 "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
@@ -713,8 +715,8 @@ mod tests {
             }).to_string()));
             let history = &data["structuralHistory"];
             let issues = history["verificationIssues"].as_array().unwrap();
-            assert_eq!(issues.contains(&json!("sustainedContactFallback")), nonlinear, "{issues:?}");
-            if nonlinear {
+            assert_eq!(issues.contains(&json!("sustainedContactFallback")), fallback, "mu={mu}, nonlinear={nonlinear}: {issues:?}");
+            if fallback {
                 assert_eq!(history["verified"], false);
                 let edges = history["edgePeaks"].as_array().unwrap();
                 assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() < 1.0));
