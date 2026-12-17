@@ -1429,10 +1429,7 @@ pub(crate) fn compile_frame(
         if trimmed_corners.contains(&nid) {
             continue;
         }
-        let movement = stress_case
-            .and_then(|case| case.movements.get(&nid))
-            .filter(|values| values.iter().any(Option::is_some))
-            .copied();
+        let movement = stress_case.and_then(|case| case.movement(nid));
         let imposed = n.imposed_displacement_m.filter(|_| movement.is_none());
         let one_way = one_way_of(n).filter(|_| use_nonlinear_contact);
         match n.support {
@@ -2870,6 +2867,22 @@ pub(crate) fn check_review_movements(
 ) -> Result<(), String> {
     let case = net.stress_data.cases.get(condition);
     let axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
+    // Both the static backbone and cycle solver start from SUS, which has
+    // no prescribed OPE travel. Check the active inputs before the first step.
+    for (&id, stops) in &net.stress_data.bilinear_stops {
+        let movement = case.and_then(|c| c.movement(id));
+        let imposed = net.nodes.iter().find(|n| n.id == id).and_then(|n| n.imposed_displacement_m);
+        for stop in stops {
+            let axis = stop.dof;
+            let prescribed = match movement {
+                Some(values) => values.get(axis).is_some_and(Option::is_some),
+                None => imposed.is_some_and(|v| axis < 3 && v[axis] != 0.),
+            };
+            if prescribed {
+                return Err(format!("{condition} N{id} {}: prescribed movements on a bilinear stop axis are unsupported.", axes[axis]));
+            }
+        }
+    }
     if let Some(case) = case {
         for (&id, motion) in &case.movements {
             for (axis, &value) in motion.iter().enumerate() {
@@ -2891,10 +2904,7 @@ pub(crate) fn check_review_movements(
             continue;
         };
         let id = node.id;
-        if case
-            .and_then(|c| c.movements.get(&id))
-            .is_some_and(|v| v.iter().any(Option::is_some))
-        {
+        if case.and_then(|c| c.movement(id)).is_some() {
             continue; // Condition-specific values override the node default.
         }
         for (axis, value) in values.into_iter().enumerate() {

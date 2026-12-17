@@ -91,6 +91,9 @@ pub(crate) fn solve_solution(
     backbone: bool,
 ) -> Result<ConditionSolution, String> {
     let compiled = compile_network(net, cond, opts)?;
+    if backbone {
+        crate::compiler::check_review_movements(net, &cond.id, &compiled)?;
+    }
 
     let has_friction = compiled.use_nonlinear_contact
         && compiled

@@ -33,6 +33,24 @@ async function solveHistory(page, modes, reaches) {
   return results;
 }
 
+test('bilinear stop history reports the initial stiffness limit independently of pressure', async t => {
+  const page = await open(t);
+  await load(page, 'Surge with a bilinear stop', network => {
+    network.nodes[0].support = {kind:'flexible',k_trans_kn_m:[0,0,0],k_rot_knm_rad:[1e5,0,0]};
+    network.stressData = {...network.stressData,
+      fixedDofs:{1:[true,true,true,false,true,true]},
+      bilinearStops:{1:[{dof:3,yieldLoad:100,secondStiffness:10}]}};
+  });
+  await openHistory(page);
+  const result = await solveHistory(page, 20, 16);
+  const badges = result.locator('.audit-summary strong');
+  assert.match(await badges.first().innerText(), /^Hydraulics/);
+  assert.equal(await badges.nth(1).innerText(), 'Unverified');
+  assert.match(await result.innerText(), /Bilinear stops use initial stiffness only/);
+  assert.equal(await result.getByRole('cell', {name:'Within limit',exact:true}).count(), 0);
+  assert.ok(await result.getByRole('cell', {name:'Unverified',exact:true}).count());
+});
+
 test('transient review separates pressure and stress, retains overloads and clears on refinement', async t => {
   const page = await open(t);
   await openHistory(page);

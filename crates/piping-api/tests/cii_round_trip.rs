@@ -781,3 +781,17 @@ fn miter_bends_are_exported_as_smooth_bends_with_a_warning() {
         .iter()
         .any(|w| w == &format!("Miter bends on edges {edge} were exported as smooth bends; enter their miter points in CAESAR.")));
 }
+
+#[test]
+fn empty_motion_row_keeps_the_anchor_default_in_cii() {
+    let mut net = load_example("loop-network").unwrap();
+    net.nodes[0].support = SupportKind::Anchor;
+    net.nodes[0].imposed_displacement_m = Some([0.0, 0.020, 0.0]);
+    let id = net.nodes[0].id;
+    let condition = net.conditions[0].id.clone();
+    let reference = export(&net);
+    net.stress_data.cases.entry(condition.clone()).or_default().movements.insert(id, [None; 6]);
+    assert_eq!(export(&net), reference);
+    net.stress_data.cases.get_mut(&condition).unwrap().movements.insert(id, [None, Some(0.), None, None, None, None]);
+    assert_ne!(export(&net), reference);
+}

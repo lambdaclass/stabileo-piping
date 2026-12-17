@@ -599,6 +599,55 @@ mod tests {
     }
 
     #[test]
+    fn bilinear_stops_withhold_occasional_and_history_passes() {
+        let mut net = pump_to_vessel_example();
+        net.nodes[0].support = piping_ir::SupportKind::Flexible {
+            k_trans_kn_m: [0.; 3], k_rot_knm_rad: [1e5, 0., 0.],
+        };
+        net.stress_data.fixed_dofs.insert(1, [true, true, true, false, true, true]);
+        let run = |model: &piping_ir::PipingNetwork, mut request: Value| {
+            request["network"] = json!(model);
+            parse_ok_response(&execute_json(&request.to_string()))
+        };
+        let seismic = json!({
+            "command":"solveOccasional", "conditionIndex":0,
+            "loadCase":{"name":"Small earthquake","accelerationG":[0.01,0.,0.],"kFactor":1.33}
+        });
+        let linear = run(&net, seismic.clone());
+        assert_eq!(linear["passed"], true);
+        net.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof: 3, yield_load: Some(100.), second_stiffness: 10.,
+        }]);
+        let check = |case: &Value, key: &str| {
+            assert_eq!(case["verified"], false);
+            let edges = case[key].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() <= 1.));
+            assert!(edges.iter().all(|e| e["passed"] == false));
+            assert!(case["warnings"].as_array().unwrap().iter().any(|w| w == piping_stress::BILINEAR_LIMITATION));
+        };
+        let static_case = run(&net, seismic);
+        assert_eq!(static_case["governingRatio"], linear["governingRatio"]);
+        assert_eq!(static_case["passed"], false);
+        check(&static_case, "edges");
+        let spectrum = run(&net, json!({
+            "command":"solveResponseSpectrumOccasional","modalOptions":{"numModes":2},"spectrum":{}
+        }));
+        assert_eq!(spectrum["occasional"]["passed"], false);
+        check(&spectrum["occasional"], "edges");
+        let surge = run(&net, json!({
+            "command":"analyzeSurge",
+            "event":{"kind":"valveClosure","edgeId":11,"closureTimeS":0.05},
+            "options":{"durationS":0.2,"minReaches":4},
+            "stress":{"dynamicLoadFactor":2.0,"timeHistory":true,"modes":2}
+        }));
+        assert_eq!(surge["occasionalStress"]["passed"], false);
+        check(&surge["occasionalStress"], "edges");
+        check(&surge["structuralHistory"], "edgePeaks");
+        assert!(surge["structuralHistory"]["verificationIssues"].as_array().unwrap()
+            .contains(&json!("bilinearInitialStiffness")));
+    }
+
+    #[test]
     fn dynamic_mesh_limit_blocks_only_checks_using_the_limited_modes() {
         let mut net = parse_ok_response(&execute_json(
             &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),

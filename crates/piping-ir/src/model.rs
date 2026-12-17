@@ -836,6 +836,14 @@ pub struct StressCase {
     pub friction_multiplier: Option<f64>,
 }
 
+impl StressCase {
+    /// An all-null row does not replace the node default. An explicit zero
+    /// prescribes an axis and therefore does override that default.
+    pub fn movement(&self, id: NodeId) -> Option<[Option<f64>; 6]> {
+        self.movements.get(&id).filter(|v| v.iter().any(Option::is_some)).copied()
+    }
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct StressEdgeCase {

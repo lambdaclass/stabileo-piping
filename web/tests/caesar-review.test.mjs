@@ -279,3 +279,25 @@ test('the reversal example draws a signed loop and clears it when the model is s
   await p.keyboard.press('F5');
   await panel.locator('.path-review').waitFor({state:'detached'});
 });
+
+test('a prescribed 100 mm on a yielding spring axis cannot appear as zero travel', async t => {
+  const p = await open(t);
+  const {network} = JSON.parse(await readFile('../docs/examples/stop-reversal.json','utf8'));
+  network.name = 'Prescribed stop travel';
+  network.nodes[0].imposedDisplacementM = [0,0.1,0];
+  network.nodes[0].support = {kind:'flexible',k_trans_kn_m:[0,1e5,0],k_rot_knm_rad:[0,0,0]};
+  network.nodes[1].support = {kind:'anchor'};
+  network.stressData.fixedDofs[1] = [true,false,true,true,true,true];
+  network.stressData.bilinearStops[1] = [{dof:1,yieldLoad:5,secondStiffness:10}];
+  await p.setInputFiles('#file-upload',{name:'stop.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({network}))});
+  await title(p,network.name);
+  await p.click('#tab-button-issues');
+  await p.click('#toggle-structural-review');
+  const panel = p.locator('#structural-review');
+  for (const [mode,label] of [['backbone','Run stress only'],['history','Run cycles']]) {
+    await panel.getByLabel('Structural analysis mode').selectOption(mode);
+    await panel.getByRole('button',{name:label}).click();
+    await panel.getByText(/N1 Y: prescribed movements on a bilinear stop axis/).first().waitFor();
+    assert.doesNotMatch(await panel.innerText(),/Below Fy|0\.000 mm → 0\.000 mm/);
+  }
+});

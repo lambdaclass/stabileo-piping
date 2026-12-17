@@ -279,7 +279,7 @@ fn nodal_data(
         .enumerate()
         .filter(|(i, _)| slots[*i].is_some())
     {
-        let movement = c.and_then(|c| c.movements.get(&n.id)).copied().or_else(|| {
+        let movement = c.and_then(|c| c.movement(n.id)).or_else(|| {
             let imposed = n.imposed_displacement_m?;
             let supported = match n.support {
                 SupportKind::Anchor => [true; 3],

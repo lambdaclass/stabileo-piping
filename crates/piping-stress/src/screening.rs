@@ -173,7 +173,7 @@ fn screen_condition(net: &PipingNetwork, cond: &OperatingCondition, opts: &Stres
     }
     let case = net.stress_data.cases.get(&cond.id);
     let movement = |id: NodeId| -> [f64; 3] {
-        if let Some(m) = case.and_then(|c| c.movements.get(&id)) {
+        if let Some(m) = case.and_then(|c| c.movement(id)) {
             [m[0].unwrap_or(0.0), m[1].unwrap_or(0.0), m[2].unwrap_or(0.0)]
         } else {
             net.nodes.iter().find(|n| n.id == id).and_then(|n| n.imposed_displacement_m).unwrap_or([0.0; 3])

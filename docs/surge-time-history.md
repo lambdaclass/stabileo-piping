@@ -30,6 +30,7 @@ The snubbers of the model (`stressData.snubbers`) are another thing: rigid, or w
 
 | Issue | When it occurs | Follow-up |
 |---|---|---|
+| `bilinearInitialStiffness` | The model includes bilinear stops. The dynamic response uses only the initial stiffness. | Check yielding and post-yield travel separately. The same limitation blocks occasional and spectrum stress approval even with a fixed load factor. |
 | `sustainedContactFallback` | Requested sustained contact failed or could not be mapped to the modal mesh. | Check restraints and resolve the sustained case. Deliberately linear supports do not trigger this issue. |
 | `spanMeshLimit` | A straight pipe needed more than 64 elements or a solved mode exceeded the 10 kHz refinement target. | Subdivide long spans and compare frequencies. |
 | `modeSensitive` | The reduced basis changes the peak ratio by more than 5% of the full peak, or changes the limit verdict. | Repeat with more modes and compare peak forces and stresses. |

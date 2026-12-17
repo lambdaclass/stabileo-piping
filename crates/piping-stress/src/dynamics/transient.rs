@@ -60,6 +60,7 @@ pub struct History {
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub enum VerificationIssue {
+    BilinearInitialStiffness,
     SustainedContactFallback,
     SpanMeshLimit,
     ModeSensitive,
@@ -266,6 +267,10 @@ pub fn solve(
     }
     let sus = solve_3d(&compiled.sus_input)?;
     let mut verification_issues = Vec::new();
+    if occasional::uses_initial_stop_stiffness(net) {
+        verification_issues.push(VerificationIssue::BilinearInitialStiffness);
+        warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
     if compiled.span_mesh_limited {
         verification_issues.push(VerificationIssue::SpanMeshLimit);
     }
@@ -568,6 +573,7 @@ fn unverified_history_preserves_stresses_but_never_returns_passing_edges() {
     assert!(verify_peaks(&mut edges, &[]));
     assert!(edges[0].stress.passed && edges[1].stress.passed && !edges[2].stress.passed);
     for issue in [
+        VerificationIssue::BilinearInitialStiffness,
         VerificationIssue::SustainedContactFallback,
         VerificationIssue::SpanMeshLimit,
         VerificationIssue::ModeSensitive,

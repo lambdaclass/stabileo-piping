@@ -150,8 +150,8 @@ pub struct OccasionalStressResult {
     pub k_factor: f64,
     /// Every edge within its allowable and the case [`Self::verified`].
     pub passed: bool,
-    /// False when contact fell back to a linear estimate or the dynamic mesh
-    /// could not meet the target used to generate the occasional forces.
+    /// False for contact fallback, initial-stiffness-only bilinear stops or
+    /// a dynamic mesh that missed the target for these occasional forces.
     #[serde(default = "verified_by_default")]
     pub verified: bool,
     pub governing_ratio: f64,
@@ -169,6 +169,12 @@ pub struct OccasionalStressResult {
     /// the support load sheet can refuse a result from another (or an edited) model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_fingerprint: Option<String>,
+}
+
+// The occasional solves and modal histories all use K1. A small ratio
+// cannot establish that no stop yielded during the load excursion.
+pub(crate) fn uses_initial_stop_stiffness(net: &PipingNetwork) -> bool {
+    net.stress_data.bilinear_stops.values().any(|stops| !stops.is_empty())
 }
 
 impl OccasionalStressResult {
@@ -1385,7 +1391,7 @@ pub fn solve_slug_occasional(
             bend_cases: Vec::new(),
             governing_bend_node: None,
             governing_ratio: 0.0,
-            passed: true,
+            passed: !uses_initial_stop_stiffness(net),
         });
     }
 
@@ -2358,7 +2364,11 @@ pub(crate) fn evaluate_occasional_results(
             .fold(0.0_f64, f64::max)
     };
     let displacements = occasional_displacements(net, compiled, sus_results, occ_list, unsigned_occ);
-    let verified = !warnings
+    let initial_only = uses_initial_stop_stiffness(net);
+    if initial_only {
+        warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
+    let verified = !initial_only && !warnings
         .iter()
         .any(|w| w.starts_with(LINEAR_FALLBACK) || w.starts_with(SUSTAINED_FALLBACK));
     let passed = edge_results.iter().all(|e| e.passed);
