@@ -2054,13 +2054,18 @@ mod tests {
     /// `max_flips` freeze, which the Newton solve no longer has.)
     #[test]
     fn a_solve_cut_short_is_not_converged() {
-        // One iteration, linearized in the seeded status (rests closed and stuck at the
-        // undeformed position), of a case that needs three.
-        let res = solve_contact_3d(&ContactInput3D {
-            max_iter: Some(1),
-            ..l_frame_input(0.02, 5.0, 0.0, 0.3)
-        })
-        .expect("contact solve");
+        // The planar case now recovers with one iteration per attempt.
+        let mut input = l_frame_input(0.02, 5.0, 0.0, 0.3);
+        input.max_iter = Some(1);
+        let recovered = solve_contact_3d(&input).unwrap();
+        assert!(recovered.converged);
+        for (ground, pipe) in [(103, 3), (104, 4)] {
+            rest_conditions(&recovered, ground, pipe, 0.3).unwrap();
+        }
+        // A transverse load also requires resolving the slip direction.
+        let SolverLoad3D::Nodal(tip) = &mut input.solver.loads[1] else { panic!("expected tip load") };
+        tip.fy = 2.;
+        let res = solve_contact_3d(&input).unwrap();
         assert!(!res.converged, "a solve cut short was reported converged");
         assert!(!res.residual.violating_gaps.is_empty(), "{:?}", res.residual);
         for g in &res.gap_status {
@@ -2069,7 +2074,8 @@ mod tests {
         assert!(res.residual.normal_kn.max(res.residual.friction_kn) > 1e-3, "{:?}", res.residual);
         assert!(res.diagnostics.iter().any(|d| d.contains("not converged")));
         // The same case, given its iterations, converges.
-        assert!(solve_l_frame(0.02, 5.0, 0.0, 0.3).converged);
+        input.max_iter = Some(60);
+        assert!(solve_contact_3d(&input).unwrap().converged);
     }
 
     #[test]
