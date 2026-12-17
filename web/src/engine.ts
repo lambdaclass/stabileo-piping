@@ -472,7 +472,7 @@ export class PipingEngine {
     // Never treat parse/validation errors or a user-supplied evaluation as a valid solve.
     const details = response.details as { validatedGeometry?: boolean; format?: string } | undefined;
     const review = response.status === "error" && details?.validatedGeometry === true &&
-      (details.format === "cii" || (details.format === "json" && JSON.parse(content).importFormat === "cii"));
+      (details.format === "stress" || details.format === "cii" || (details.format === "json" && JSON.parse(content).importFormat === "cii"));
     const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);

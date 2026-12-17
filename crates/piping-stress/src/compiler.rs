@@ -203,7 +203,8 @@ pub(crate) struct CompiledModel {
     pub edges: Vec<CompiledEdgeMeta>,
     /// ASME B31.3 §319.5.1 reaction modulus ratio `Em / Ea` per supported pipe node.
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
-    pub detected_tees: usize,
+    /// Junctions on the original members, before branch flexibility splits the frame.
+    pub tees: Vec<Junction>,
     pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub warnings: Vec<String>,
     /// Plan translation subtracted from every node's x, y when the model was built about the
@@ -1175,7 +1176,7 @@ pub(crate) fn compile_frame(
     }
 
     // B31J tee & reducer auto-detection: per-end SIFs and branch rotational flexibility springs.
-    let mut detected_tees = 0usize;
+    let mut tees = Vec::new();
     let mut unverified_sif_nodes = BTreeSet::new();
     let mut fitting_specs: Vec<FittingSpec> = Vec::new();
     let mut edge_idx_by_id: HashMap<EdgeId, usize> = HashMap::with_capacity(resolved_edges.len());
@@ -1196,10 +1197,11 @@ pub(crate) fn compile_frame(
             }
         }
         let junctions = pipe_junctions(&pipe_legs, &node_coords_btree, &branches);
-        detected_tees = junctions
+        tees = junctions
             .iter()
             .filter(|j| matches!(j, Junction::Tee { .. }))
-            .count();
+            .copied()
+            .collect();
 
         for (node_id, issue) in note7_issues(&pipe_legs, &node_coords_btree, &junctions) {
             unverified_sif_nodes.insert(node_id);
@@ -2102,7 +2104,7 @@ pub(crate) fn compile_frame(
         elements: compiled_elements,
         edges,
         node_modulus_ratio,
-        detected_tees,
+        tees,
         unverified_sif_nodes,
         warnings,
         plan_offset: offset,

@@ -190,6 +190,7 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
         return err_response("Input content is empty.", None);
     }
 
+    let mut stress_review = false;
     let (format, mut network, warnings, summary): (
         String,
         PipingNetwork,
@@ -200,6 +201,8 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
             Ok(v) => v,
             Err(err) => return err_response(format!("Invalid JSON input: {err}"), None),
         };
+        stress_review = parsed.get("command").and_then(Value::as_str) == Some("compareWeldingTees")
+            || parsed.get("importFormat").and_then(Value::as_str) == Some("stress");
         let net_res = serde_json::from_value::<PipingNetwork>(parsed.clone()).or_else(|direct_err| {
             if let Some(inner) = parsed.get("network") {
                 serde_json::from_value::<PipingNetwork>(inner.clone())
@@ -248,6 +251,19 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
         }
     }
     if let Err(errors) = validate_network(&network) {
+        // Explicit structural requests may lack a hydraulic reference. Never
+        // promote another validation failure or an embedded evaluation.
+        if stress_review && matches!(errors.as_slice(), [piping_ir::ValidationError::NoFixedHeadNode]) {
+            return err_response(
+                "Stress-only model. No hydraulic pressure reference was specified.",
+                Some(json!({
+                    "validatedGeometry": true,
+                    "format": "stress",
+                    "network": network,
+                    "warnings": [{"code": "stressOnly", "message": "Structural review only. No hydraulic results or design approval."}],
+                })),
+            );
+        }
         return err_response(
             format!(
                 "Imported network validation failed with {} error(s).",
@@ -770,6 +786,21 @@ mod tests {
         let tight_constraints = json!({ "maxVelocityMS": 0.01 }).to_string();
         let tight_data = parse_ok(&evaluate_network_json(&net_json, &tight_constraints));
         assert_eq!(tight_data["evaluation"]["feasible"].as_bool(), Some(false));
+    }
+
+    #[test]
+    fn tee_comparison_only_allows_a_missing_hydraulic_reference() {
+        let mut input: Value = serde_json::from_str(include_str!("../../../docs/examples/tee-comparison.json")).unwrap();
+        input["evaluation"] = json!({"feasible": true});
+        let import = |x: &Value| serde_json::from_str::<Value>(&import_text_and_solve_json(&x.to_string())).unwrap();
+        let out = import(&input);
+        assert_eq!(out["status"], "error");
+        assert_eq!(out["details"]["validatedGeometry"], true);
+        assert_eq!(out["details"]["format"], "stress");
+        assert!(out["details"].get("evaluation").is_none());
+        assert!(import(&input["network"])["details"].get("validatedGeometry").is_none());
+        input["network"]["edges"][0]["to"] = json!(99999);
+        assert!(import(&input)["details"].get("validatedGeometry").is_none());
     }
 
     #[test]

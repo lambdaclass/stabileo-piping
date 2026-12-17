@@ -8,13 +8,14 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 | Scope | State | What is available |
 |---|---|---|
-| LambdaClass main · `427fa80` | Integrated through [#69](https://github.com/lambdaclass/stabileo-piping/pull/69) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
+| LambdaClass main · `fe051c6` | Integrated through [#71](https://github.com/lambdaclass/stabileo-piping/pull/71) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
 | Core verification · #67 | Merged into main | Large-rotation review including B31J tees, load cycles, dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Engineering review · #68 | Merged into main | NRC NRG4 reference correction, operating-range review, member diagrams, mode shapes and network revision comparison. |
 | Core 2.0 · pressure and contact | Merged into main | [Sustained friction and lift-off reference](CORE_2_PRESSURE_CONTACT.md) |
 | Core 3.0 · verification | Analytical benchmarks | [Pressure elbow, sliding reversals and transient refinement](CORE_3_VALIDATION.md) |
 | Structural Coupling 1.0 | Static diagnostic | [Bidirectional static review](STRUCTURAL_COUPLING.md) with anchor and frictionless rest connections. Independent of design approval. |
+| Core 4.0 · welding tees | Diagnostic | [Tutorial A comparison](CORE_4_TEE_COMPARISON.md) with two frames, three stress bases, CSV and JSON. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 No CI configuration was added.
@@ -53,6 +54,8 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 - **Delta 02** contains 12 nodes and 11 elements including a thermal expansion loop. The reference model compares V-302 at node 12 with a fixed restraint and shell flexibility. The controlling local ratios are 40.90% and 40.73% respectively. Six pipe runs exceed the suggested support spacing. This comparison does not qualify either vessel or the entire line. The embedded report is a snapshot. Recalculate after editing.
 
 ## Verification and open risks
+
+- **Core 4.0 historical comparison.** The release workspace passed 707 tests with 6 ignored. Clippy passed with warnings denied. The web suite passed 128 tests. All 11 welding tee quantities are within the original limits under the historical Tutorial A assumptions. The unchanged baseline remains at 196 of 207. A fresh B31J comparison in CAESAR II is open.
 
 - **Core 3.0 local verification.** The release workspace passed 699 tests with 6 ignored. Targeted web tests cover rack equilibrium, history, rotations and pressure-sensitive behavior. The [new references](CORE_3_VALIDATION.md) and the [linear rack test](STRUCTURAL_COUPLING.md) bring the local manual run to 1,745 of 1,756 quantities within tolerance across 28 suites. All 200 regular benchmarks passed. The 11 exceptions remain in the two Tutorial A comparisons. See the [generated manual](VV_MANUAL.md) for source identification and comparison records.
 
@@ -250,7 +253,7 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
-| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Match tee and reducer definitions. |
+| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Historical tee comparison reproduced. Match B31J and reducer definitions in fresh exports. |
 | 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. Elbow displacement component and sliding reversals checked. Full pressure-cycle stress and coupled contact paths remain open. |
 | 103 | Time-history verification | Partial | P0 | Contact fallback and coarse steps covered. Validate modal sensitivity independently. |
 | 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. |

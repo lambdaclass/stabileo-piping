@@ -1189,7 +1189,7 @@ fn evaluate_compiled_results(
         warnings,
         solver_diagnostics,
         pump_checks,
-        detected_tees: compiled.detected_tees,
+        detected_tees: compiled.tees.len(),
         unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
         friction_enveloped: false,
         pipeline,

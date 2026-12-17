@@ -161,6 +161,12 @@ pub enum Command {
         steps_per_leg: usize,
         cycles: usize,
     },
+    /// Diagnostic only. Compare declared welding tees against the historical Tutorial A convention.
+    CompareWeldingTees {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+    },
     /// Bidirectional pipe/rack equilibrium at anchors and frictionless vertical rests. Diagnostic only.
     ReviewRackCoupling {
         network: PipingNetwork,
@@ -1630,6 +1636,20 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "compareWeldingTees",
+                "description": "Compare B31J-2017 with the historical Appendix D welding tee convention used in Tutorial A for one condition. Diagnostic only. No design verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "compareWeldingTees" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" }
+                    },
+                    "required": ["command", "network", "conditionId"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "reviewRackCoupling",
                 "description": "Review two-way SUS and OPE equilibrium on a linear Stabileo rack. Anchor and frictionless vertical rest attachments. No design verdict.",
                 "inputSchema": {
@@ -2777,6 +2797,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
         }
         Command::ReviewLoadPath { network, condition_id, steps_per_leg, cycles } => {
             from_result(piping_stress::review_load_path(&network, &condition_id, steps_per_leg, cycles))
+        }
+        Command::CompareWeldingTees { network, condition_id } => {
+            from_result(piping_stress::tee_comparison::compare(&network, &condition_id))
         }
         Command::ReviewRackCoupling { network, condition_id, study } => {
             from_result(piping_stress::rack_coupling::review(&network, &condition_id, &study))

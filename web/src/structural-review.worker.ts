@@ -75,6 +75,7 @@ self.onmessage = async ({data: request}) => {
     const result = JSON.parse(execute_command_json(JSON.stringify(request)));
     if (result.status !== "ok") throw new Error(result.message || "Structural solve failed");
     if (request.command === "reviewRackCoupling") self.postMessage({rack:result.data});
+    else if (request.command === "compareWeldingTees") self.postMessage({tees:result.data});
     else if (request.command === "reviewLoadPath") self.postMessage({path:result.data});
     else if (request.command === "reviewLargeRotation") self.postMessage({rotation:result.data});
     else self.postMessage({summary: summarize(result.data, request.network.conditions[0]?.id ?? "DEFAULT")});
