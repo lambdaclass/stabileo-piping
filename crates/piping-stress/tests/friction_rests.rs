@@ -331,3 +331,34 @@ fn pressure_contact_reference() {
         }
     }
 }
+
+/// A stuck starting state cycles for this sustained load, even in 16 increments.
+/// Check the sliding solution at the requested friction, including equilibrium.
+#[test]
+fn three_bearings_slide_under_transverse_sustained_loads() {
+    let mut net = line(&[
+        SupportKind::Anchor,
+        SupportKind::Rest { friction: 0.3 },
+        SupportKind::Rest { friction: 0.3 },
+        SupportKind::Rest { friction: 0.1 },
+    ], 129.);
+    net.nodes[3].position[0] = 13.;
+    net.conditions[0].pressure_pa = 10_000.;
+    for (node, (x, y)) in net.nodes[1..].iter_mut().zip([(-0.5, -1.), (2., 0.), (-2., 2.)]) {
+        node.external_load_kn = Some([x, y, 0., 0., 0., 0.]);
+    }
+    let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+    let r = solve_stress(&net, &opts).unwrap();
+    assert!(r.converged, "{:?}", r.warnings);
+    let force = |id| r.reactions.iter().find(|a| a.node_id == id).unwrap().sus_force_kn;
+    let [mut sum_x, mut sum_y, _] = force(1);
+    for (id, mu, expected_y) in [(2, 0.3, -0.708), (3, 0.3, -0.616), (4, 0.1, -0.043)] {
+        let [x, y, z] = force(id);
+        assert!(z > 0. && (x.hypot(y) - mu * z).abs() < 1e-6);
+        assert!((y - expected_y).abs() < 0.001);
+        sum_x += x;
+        sum_y += y;
+    }
+    assert!((sum_x - 0.5).abs() < 1e-7 && (sum_y + 1.).abs() < 1e-7);
+    assert!(r.certificate.max_ratio_upper_bound.is_none());
+}

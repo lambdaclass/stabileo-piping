@@ -1491,6 +1491,31 @@ fn solve_with_holds(
     let mut u = sys.u0.clone();
     let (mut solved, mut iterations) =
         newton(&sys, gaps, &mut u, 1.0, &offsets0, &held, Some(&initial), max_iter, newton_tol);
+    // Several bearings can slide in different directions. A stuck seed can
+    // then cycle even at very small load fractions. Try a frictionless seed
+    // at full load before introducing a proportional loading history.
+    let mut friction_retry = false;
+    if !solved && previous.is_none() && held.iter().any(|h| matches!(h, Hold::Normal(true))) {
+        let mut trial = gaps.to_vec();
+        for (g, hold) in trial.iter_mut().zip(&held) {
+            if matches!(hold, Hold::Normal(true)) {
+                g.friction = None;
+                g.friction_coefficient = None;
+            }
+        }
+        let mut candidate = sys.u0.clone();
+        let (ok, it) = newton(&sys, &trial, &mut candidate, 1., &offsets0, &held, Some(&initial), max_iter, newton_tol);
+        iterations += it;
+        if ok {
+            let (ok, it) = newton(&sys, gaps, &mut candidate, 1., &offsets0, &held, None, max_iter, newton_tol);
+            iterations += it;
+            if ok {
+                u = candidate;
+                solved = true;
+                friction_retry = true;
+            }
+        }
+    }
     let mut offsets = offsets0.clone();
     let mut steps_used = 1;
     if let Some(previous) = previous.filter(|_| !solved) {
@@ -1629,7 +1654,9 @@ fn solve_with_holds(
         let mut min_margin = f64::INFINITY;
         let mut sliding_residual = 0.0_f64;
         for (gi, g) in gaps.iter().enumerate() {
-            if matches!(held[gi], Hold::Frozen(_) | Hold::Normal(false)) {
+            // A closed bearing needs a positive compression margin even without
+            // friction. The public fully frozen solve still exempts prescribed gaps.
+            if held_flag[gi] && (!settle_held_friction || !st.closed[gi]) {
                 continue;
             }
             let k = g.stiffness;
@@ -1672,6 +1699,9 @@ fn solve_with_holds(
     });
 
     let mut diagnostics = Vec::new();
+    if friction_retry {
+        diagnostics.push("Contact solved at full friction after restarting from a frictionless estimate.".into());
+    }
     if steps_used > 1 {
         diagnostics.push(format!(
             "Contact solved in {steps_used} load increments (the direct solve did not converge); friction follows a proportional load path."
@@ -2114,6 +2144,10 @@ mod tests {
         assert!(pulled.converged && z < 0. && x.hypot(y) < 1e-8);
         assert!(pulled.diagnostics.iter().any(|d| d.contains("held closed")));
         assert!(!pulled.certificate.unwrap().state_confirmed);
+        input.gap_elements[0].friction = None;
+        let smooth = solve_contact_step(&input, None).unwrap();
+        assert!(smooth.converged && reaction(&smooth, 100)[2] < 0.);
+        assert_eq!(smooth.certificate.unwrap().unconfirmed_gaps, vec![7]);
     }
 
     #[test]

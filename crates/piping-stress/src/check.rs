@@ -2868,7 +2868,7 @@ fn contact_stress_certificate(
         gaps.sort_unstable();
         gaps.dedup();
         let mut cert = uncertified(format!(
-            "Final contact state linear systems certified (OPE {ob:.1e} m, SUS {sb:.1e} m), but the support state of gap(s) {gaps:?} is within the error bound of switching, so the state is not confirmed"
+            "Final contact state linear systems certified (OPE {ob:.1e} m, SUS {sb:.1e} m), but a positive contact margin could not be confirmed for gap(s) {gaps:?}. Check for held bearings in tension or a contact state near switching."
         ));
         cert.abs_disp_bound_m = Some(ob.max(sb));
         return (cert, None);

@@ -45,6 +45,14 @@ Use kN and metres. For this span the normal penalty stiffness is inside the solv
 
 The test repeats both input orders with elongation enabled and disabled. It checks forces in kN, translations in mm and ranges in MPa to an absolute tolerance of 10⁻⁷ in each displayed unit. A separate two-axis test checks sliding, normal tension and the certificate.
 
+## Three sliding bearings
+
+The regression `three_bearings_slide_under_transverse_sustained_loads` uses the same section and material. A line anchored at 0 m has rests at 5, 10 and 13 m. The friction coefficients are 0.3, 0.3 and 0.1 respectively. Horizontal loads (Fx, Fy) in kN are (−0.5, −1), (2, 0) and (−2, 2). The operating temperature is 150 °C and pressure is 0.01 MPa with axial pressure elongation enabled.
+
+Starting from sticking bearings can stall even when all three should slide. A held sustained solve that stalls now tries a full-load displacement estimate with the held bearings temporarily frictionless. The solver restores their actual friction and repeats Newton from that estimate with the original reference offsets. Only the full-friction solution undergoes the final equilibrium and contact checks. If the restart fails, the existing incremental retries remain available. The restart never replaces a previous history step.
+
+The independent bar and beam comparison gives transverse forces of approximately −0.708, −0.616 and −0.043 kN. The regression checks those forces, both horizontal force balances and each friction limit. A prescribed closed bearing in tension cannot confirm a positive compression margin, even if its friction coefficient is zero.
+
 ## Scope and next checks
 
 This is a small-displacement equilibrium check with the documented penalty springs. It verifies the implementation of the current range formula. A zero displacement stress range does not establish that a pressure cycle is acceptable. Pairs with different effective pressures still require independent review and cannot grant approval. The equal-pressure HIGH to LIFT pair checks that a change of support state alone is handled separately.
