@@ -119,3 +119,50 @@ test('occasional reports preserve verification through the case list, summary an
     assert.equal(buildReport('elements', bundle, set, units, [key])[0].caption, row.codeCheck);
   }
 });
+
+test('pressure cycle remains unverified through save, stress report and CSV', async t => {
+  const page = await open(t);
+  await load(page, 'Pressure cycle', network => {
+    const first = {...network.conditions[0],id:'LOW',temperatureC:network.installTemperatureC,pressurePa:500000};
+    network.conditions = [first,{...first,id:'HIGH',pressurePa:1000000}];
+  });
+  const bundle = await save(page);
+  assert.equal(bundle.evaluation.overallPass,false);
+  assert.equal(bundle.evaluation.stress.conditionRanges[0].verified,false);
+  assert.match(bundle.report,/INCOMPLETE \(range\)/);
+  assert.match(bundle.report,/Pressure differs on E/);
+  const set = buildLoadCases(bundle, []);
+  const key = 'range:LOW:HIGH';
+  const row = set.cases.find(lc => lc.key === key);
+  assert.equal(row.verified,false);
+  const tables = buildReport('summary',bundle,set,{head:name=>name,fmt:String},[key]);
+  assert.match(tablesToCsv(tables),/INCOMPLETE/);
+});
+
+test('an unverified pressure cycle alone is incomplete, while a real overload still fails', async t => {
+  const page = await open(t);
+  for (const [temperatureC, verdict] of [[60, 'incomplete'], [350, 'fail']]) {
+    await load(page, 'Pressure review ' + temperatureC, network => {
+      network.obstacles = [];
+      network.stressData = {};
+      network.nodes = [0, 2, 4].map((x, i) => ({
+        id: i+1, position: [x, 0, 0], support: {kind: 'anchor'},
+        hydraulic: i ? {kind: 'junction', demand_m3_s: i === 2 ? 0.001 : 0} : {kind: 'reservoir', total_head_m: 80},
+      }));
+      network.edges = [1, 2].map(id => ({
+        id, from: id, to: id+1, material: network.edges[0].material,
+        kind: {...network.edges[0].kind, bend_radius_m: undefined},
+      }));
+      const first = {...network.conditions[0], id: 'A', pressurePa: 1000000, temperatureC};
+      network.conditions = [first, {...first, id: 'B', temperatureC: 40, pressurePa: 500000}];
+    });
+    const {evaluation, report} = await save(page);
+    assert.equal(evaluation.feasible, false);
+    assert.equal(evaluation.overallPass, false);
+    assert.equal(evaluation.stress.conditionRanges[0].verified, false);
+    assert.equal(evaluation.designVerdict, verdict, JSON.stringify(evaluation.violations));
+    const review = page.locator('#issues-list [data-severity="range"]');
+    assert.match(await review.textContent(), /Incomplete.*Review.*Operating range/s);
+    assert.match(report, new RegExp('Design Check:[*][*] ' + verdict.toUpperCase()));
+  }
+});

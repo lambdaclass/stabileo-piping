@@ -355,7 +355,7 @@ pub fn element_checks(
         se.computed = Some(es.se_mpa);
         se.allowable = Some(es.sa_mpa);
         se.ratio = Some(es.se_ratio);
-        se.pass = stress.sif_check(edge, es.se_ratio <= 1.0);
+        se.pass = stress.sif_check(edge, es.se_ratio <= 1.0).filter(|pass| !pass || stress.ranges_verified());
         se.load_case = match &es.se_range {
             Some(r) => format!(
                 "EXP: {} → condition {}",

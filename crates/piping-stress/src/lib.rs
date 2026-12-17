@@ -8,6 +8,7 @@ pub use bilinear::history::{review_load_path, History as LoadPathHistory};
 mod check;
 mod compiler;
 pub mod diagnostics;
+pub mod diagrams;
 pub mod dynamics;
 pub mod external_pressure;
 pub mod flange_design;
@@ -424,6 +425,9 @@ pub struct RangeEdgeStress {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConditionRangeStresses {
+    /// A numerical range can still require a separate pressure-cycle review.
+    #[serde(default = "default_true")]
+    pub verified: bool,
     pub from_condition: String,
     pub to_condition: String,
     pub edges: Vec<RangeEdgeStress>,
@@ -616,6 +620,10 @@ impl SolverDiagnostic {
         Some(rest.split_once(", ")?.1.trim())
     }
 
+    pub fn is_unverified_range(&self) -> bool {
+        self.code == "UnverifiedOperatingRange"
+    }
+
     /// Whether the numbers behind it may be wrong for this model, so that a passing check
     /// cannot be signed until someone reviews it: any solver error, a failed equilibrium or
     /// residual check, a stiffness that is not positive definite, displacements beyond the
@@ -625,6 +633,9 @@ impl SolverDiagnostic {
     /// Second-order amplification is a [`caution`](Self::is_caution), not a block: a hot
     /// straight run between anchors reaches it, and the program has no P-Delta solve to clear it.
     pub fn needs_review(&self) -> bool {
+        if self.is_unverified_range() {
+            return true;
+        }
         self.severity == "error"
             || matches!(
                 self.code.as_str(),
@@ -760,6 +771,12 @@ pub struct StressResult {
 }
 
 impl StressResult {
+    /// The numerical envelope is retained even when a pair cannot be signed off.
+    pub fn ranges_verified(&self) -> bool {
+        !self.solver_diagnostics.iter().any(SolverDiagnostic::is_unverified_range)
+            && self.condition_ranges.iter().all(|r| r.verified)
+    }
+
     /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
     pub fn sif_check(&self, edge: &piping_ir::PipingEdge, passed: bool) -> Option<bool> {
         let pending = self.unverified_sif_nodes.contains(&edge.from)
@@ -2959,6 +2976,24 @@ mod tests {
             stress_data: Default::default(),
             obstacles: vec![],
         }
+    }
+
+    #[test]
+    fn incompatible_condition_frames_cannot_pass_with_a_missing_range() {
+        let mut net = straight_anchored(100);
+        net.conditions.push(OperatingCondition { id: "OPE2".into(), ..net.conditions[0].clone() });
+        let opts = StressOptions::default();
+        let mut runs: Vec<_> = net.conditions.iter()
+            .map(|cond| check::solve_condition(&net, cond, &opts).unwrap())
+            .collect();
+        assert!(runs.iter().all(|(r, _)| r.passed));
+        // Simulate a different structural discretization after both solves succeeded.
+        runs[1].1.compiled.elements[0].solver_element_id += 1;
+        let result = check::envelope_conditions(&net, &opts, &runs, 0, None).unwrap();
+        assert!(result.condition_ranges.is_empty());
+        assert!(!result.ranges_verified() && !result.passed);
+        assert!(result.solver_diagnostics.iter().any(|d| d.is_unverified_range()
+            && d.cases == ["OPE1", "OPE2"] && d.message.contains("could not be evaluated")));
     }
 
     fn pump_line(pump_from_rest: bool) -> PipingNetwork {

@@ -2062,3 +2062,14 @@ dialog.modal-card:not([open]) { display: none; }
 .path-review .issue-sev { display: none; }
 .path-review .issue-element { overflow-wrap: anywhere; }
 .path-review select { max-width: 160px; margin-right: 6px; }
+
+.review-panel, .member-plot { display:grid; gap:8px; font-size:12px; min-width:0; }
+.review-controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; font-size:12px; }
+.review-controls :is(input, select) { width:auto; max-width:min(280px,100%); min-width:0; }
+.member-plot { max-width:850px; font-variant-numeric:tabular-nums; }
+.member-plot svg { display:block; width:100%; fill:currentColor; cursor:crosshair; }
+.member-plot input { width:79%; margin:0 0 0 11.6%; }
+.member-plot output { font-weight:600; text-align:center; }
+.revision-table { table-layout:fixed; width:100%; }
+.revision-table.data-table td { overflow-wrap:anywhere; white-space:normal; text-align:left; vertical-align:top; }
+.revision-table th:nth-child(-n+2) { width:13%; }

@@ -1,3 +1,6 @@
+import { memberPanel } from "./member-diagram.ts";
+import { modalControls } from "./modal-playback.ts";
+import { revisionPanel } from "./revisions.ts";
 import { StructuralReview } from "./structural-review.ts";
 import { reviewReducers } from "./reducer-review.ts";
 import {bindWorkbenchLayout} from "./workbench-layout.ts";
@@ -124,7 +127,7 @@ function readStoredUnits(): UnitSystem {
 /** Display name of the check that raised an issue. */
 function issueSourceLabel(source: string): string {
   const labels: Record<string, string> = {
-    stress: "B31.3", api610: "API 610", supports: "Supports", hydraulics: "Hydraulics",
+    stress: "B31.3", range: "Operating range", api610: "API 610", supports: "Supports", hydraulics: "Hydraulics",
     thermal: "Thermal", contact: "Supports · contact", clearance: "Clearance",
   };
   return labels[source.toLowerCase()] ?? source;
@@ -794,6 +797,10 @@ class PipingWorkbenchApp {
     }, true);
     byId("pump-result-grid").addEventListener("change", () => this.selectReviewPump());
     byId("btn-pump-loads").onclick = () => this.showResults("pumps");
+    byId("btn-member-diagram").onclick = () => this.openReviewPanel("Member diagrams",
+      memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
+    byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
+      revisionPanel(this.bundle.network, this.history));
     byId("btn-case-stress").onclick = () => this.setStressScope("case");
     byId("btn-envelope").onclick = () => this.setStressScope("envelope");
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-stress-scope]")) {
@@ -1559,6 +1566,7 @@ class PipingWorkbenchApp {
   }
 
   private switchTab(tab: DockTab): void {
+    if (tab !== "tool") this.viewer.clearMode();
     this.setDrawingFocus(false);
     if (this.layout === "drawing") this.setLayout("split");
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
@@ -1756,6 +1764,7 @@ class PipingWorkbenchApp {
   }
 
   private openDockTool(tool: DockTool, title: string): void {
+    this.viewer.clearMode();
     this.dockTool = tool;
     for (const section of byId("tab-tool").querySelectorAll<HTMLElement>(".dock-tool")) {
       section.hidden = section.id !== `${tool}-tool`;
@@ -1769,6 +1778,8 @@ class PipingWorkbenchApp {
   }
 
   private closeDockTool(restoreFocus = true): void {
+    this.viewer.clearMode();
+    if (this.dockTool === "command") byId("command-result").replaceChildren();
     this.dockTool = null;
     byId("tab-button-tool").hidden = true;
     if (this.dockTab !== "tool") return;
@@ -2128,7 +2139,7 @@ class PipingWorkbenchApp {
       const pending = stress.unverifiedSifNodes;
       // The optimizer minimizes cost against the sustained stress only; spans, deflection and the
       // other load cases are checked afterwards. When that check fails, say so and offer the way back.
-      const verdict = feasible
+      const verdict = this.rangeReviewOnly ? "requires independent operating range verification" : feasible
         ? pending.length ? `review required: ${sifReview(pending).slice(0, -1)}` : "passes the full evaluation"
         : `fails the full evaluation (see Issues): the optimizer weighs sustained stress only, not spans or the other cases${passedBefore ? "; the line passed before, Undo restores it" : ""}`;
       this.toast(
@@ -2281,6 +2292,11 @@ class PipingWorkbenchApp {
       : this.stressBadge(r.passed);
   }
 
+  private get rangeReviewOnly(): boolean {
+    const evaluation = this.bundle.evaluation;
+    return !evaluation.feasible && evaluation.designVerdict === "incomplete";
+  }
+
   private stressBadge(passed: boolean): string {
     const pending = this.bundle.evaluation.stress.unverifiedSifNodes;
     const verdict = stressVerdict(passed, pending);
@@ -2374,6 +2390,13 @@ class PipingWorkbenchApp {
 
   // ── Docked commands ───────────────────────────────────────────────
 
+  private openReviewPanel(title: string, panel: HTMLElement): void {
+    byId("command-result").replaceChildren(panel);
+    byId("command-actions").hidden = true;
+    byId("command-title").textContent = title;
+    this.openDockTool("command", title);
+  }
+
   private openCommandTool(command: NetworkCommand): void {
     const network = this.bundle.network;
     const out = byId<HTMLElement>("command-result");
@@ -2409,6 +2432,7 @@ class PipingWorkbenchApp {
     runButton.className = "btn btn-primary";
     runButton.textContent = "Run";
     const run = async () => {
+      this.viewer.clearMode();
       clearActions();
       runButton.disabled = true;
       results.textContent = "Running solver…";
@@ -2420,6 +2444,7 @@ class PipingWorkbenchApp {
         if (results.parentElement !== out) return;
         this.recordOccasional(command, data);
         const { download, updatedNetwork } = renderCommandResult(command, data, results);
+        if (command === "solveModal") modalControls(results, data, this.viewer);
         if (download) {
           downloadButton.textContent = download.label;
           downloadButton.onclick = () => downloadText(`${slugify(network.name)}.${download.extension}`, download.text, download.mime);
@@ -3396,13 +3421,13 @@ class PipingWorkbenchApp {
     const pending = stress.unverifiedSifNodes;
     const notes = [this.solveState === "preview" ? "Static preview" : "", !stress.converged ? "Solver not converged" : "",
       pumps.length ? `API 610: ${pumps.map(p => p.label).join(", ")} — see Pump loads` : "",
-      pending.length ? `${stressVerdict(stress.pass, pending)}: ${sifReview(pending)}` : "",
+      pending.length ? `${this.rangeReviewOnly ? "INCOMPLETE" : stressVerdict(stress.pass, pending)}: ${sifReview(pending)}` : "",
       stress.elements.some(e => !e.pressureThicknessOk) ? "Wall thickness flagged" : "",
       stress.elements.some(e => e.temperatureWithinLimits === false) ? "Temperature outside material limits" : "",
-      !stress.pass && stress.maxRatio <= 1 && !pumps.length ? "Stress check failed · see Issues" : ""].filter(Boolean);
+      this.rangeReviewOnly ? "INCOMPLETE · verify operating range" : !stress.pass && stress.maxRatio <= 1 && !pumps.length ? "Stress check failed · see Issues" : ""].filter(Boolean);
     verdict.hidden = this.resultGrid !== "stress" || !notes.length;
     verdict.textContent = notes.length ? `Line checks · ${notes.join(" · ")}` : "";
-    verdict.dataset.tone = !stress.pass ? "fail" : pending.length ? "warn" : "neutral";
+    verdict.dataset.tone = this.rangeReviewOnly ? "warn" : !stress.pass ? "fail" : pending.length ? "warn" : "neutral";
     this.setGridRows("stress-summary", governing.map((item) => `<tr class="clickable" data-select-edge="${item.id}">
       <td>${item.name}</td><td>${this.rowButton(`E${item.id}`, edgeNames.get(item.id) || undefined)}</td>
       <td class="num"><span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(item.ratio)}"></span>${ratio(item.ratio)}</span></td></tr>`),
@@ -4384,7 +4409,7 @@ class PipingWorkbenchApp {
     const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
       <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
-        · verdict ${stressVerdict(stress.pass, stress.unverifiedSifNodes)} ${sifReview(stress.unverifiedSifNodes)}</p>
+        · verdict ${this.rangeReviewOnly ? "INCOMPLETE (range)" : stressVerdict(stress.pass, stress.unverifiedSifNodes)} ${sifReview(stress.unverifiedSifNodes)}</p>
       ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets())).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
     document.body.classList.add("printing-report");
     window.print();
@@ -4506,7 +4531,7 @@ class PipingWorkbenchApp {
 
     const hydDot = hc.certified ? "ok" : "fail";
     const pending = evaluation.stress.unverifiedSifNodes;
-    const stressDot = !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
+    const stressDot = this.rangeReviewOnly ? "warn" : !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
     const clrDot =
       clr.collisionCount > 0 ? "fail" : evaluation.longSpanEdges.length > 0 ? "warn" : "ok";
 
@@ -4594,11 +4619,11 @@ class PipingWorkbenchApp {
       list.append(empty);
     }
 
-    for (const [severity, label] of [["fail", "Fail"], ["warn", "Warning"], ["info", "Info"]] as const) {
-      const group = issues.filter((issue) => issue.severity === severity);
+    for (const [severity, label] of [["fail", "Fail"], ["range", "Incomplete"], ["warn", "Warning"], ["info", "Info"]] as const) {
+      const group = issues.filter(issue => (issue.source === "range" ? "range" : issue.severity) === severity);
       if (!group.length) continue;
       const section = document.createElement("details");
-      section.className = `issue-group ${severity}`;
+      section.className = `issue-group ${severity === "range" ? "warn" : severity}`;
       section.dataset.severity = severity;
       section.open = openSections.get(severity) ?? severity !== "info";
       const summary = document.createElement("summary");
@@ -4613,7 +4638,7 @@ class PipingWorkbenchApp {
     const network = this.bundle.network;
     const target = issueTarget(issue, network);
     const row = target ? document.createElement("button") : document.createElement("div");
-    row.className = `issue-item ${issue.severity}`;
+    row.className = `issue-item ${issue.source === "range" ? "warn" : issue.severity}`;
     const cell = (className: string, text: string) => {
       const span = document.createElement("span");
       span.className = className;
@@ -4644,7 +4669,7 @@ class PipingWorkbenchApp {
     message = message.charAt(0).toUpperCase() + message.slice(1);
     const severityLabel = { fail: "Fail", warn: "Warning", info: "Info" }[issue.severity];
     row.append(
-      cell("issue-sev", severityLabel),
+      cell("issue-sev", issue.source === "range" ? "Review" : severityLabel),
       cell("issue-source", issueSourceLabel(issue.source)),
       cell("issue-element", element || "—"),
       cell("issue-message", message),

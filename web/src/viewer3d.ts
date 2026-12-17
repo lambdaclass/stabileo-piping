@@ -1,3 +1,4 @@
+import type { ModalPlayback } from "./modal-playback.ts";
 import { FlowMarkers, type FlowMarker } from "./flow-markers.ts";
 import {signature} from "./view-signature.ts";
 import { getPipeOdM } from "./pipe-od.ts";
@@ -890,6 +891,19 @@ export class PipingViewer3D {
   // Public API
   // ---------------------------------------------------------------------------
 
+  private playback?: ModalPlayback;
+
+  public playMode(create: (scene: THREE.Scene) => ModalPlayback): ModalPlayback {
+    this.clearMode();
+    this.playback = create(this.scene);
+    return this.playback;
+  }
+
+  public clearMode(): void {
+    this.playback?.dispose();
+    this.playback = undefined;
+  }
+
   public setBundle(bundle: PipingBundle, preserveCamera = false, resultsAvailable = true): void {
     // The caller may have edited the previous network in place, so the ids seen last time are
     // kept apart rather than read from the old bundle.
@@ -1749,6 +1763,7 @@ export class PipingViewer3D {
   }
 
   public dispose(): void {
+    this.clearMode();
     if (this.disposed) return;
     this.disposed = true;
 
@@ -4046,6 +4061,7 @@ export class PipingViewer3D {
     this.rafId = requestAnimationFrame(() => this.animate());
 
     const now = performance.now();
+    this.playback?.update(now, this.hiddenEdges, this.isolated);
     if (this.cameraAnim) {
       this.labelsDirty = true;
       const elapsed = now - this.cameraAnim.startTime;

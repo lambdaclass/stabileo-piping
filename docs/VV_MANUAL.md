@@ -13,11 +13,11 @@ This manual collects the evidence, produced by the repository's own automated te
 | Item | Value |
 |---|---|
 | Software | stabileo-piping v2 (workspace version 0.1.0) |
-| Source revision | `bf1377e1094b7c5a13daf89a1a76b6d2d96791d6` |
+| Source revision | `63b17b188b26797a670bb3ab3f1f8a5ba74237ce` |
 | Structural engine | `https://github.com/lambdaclass/stabileo @ a0907d2684642a7da5ea5bd40df24c2465477d1c` |
 | Compiler | `rustc 1.99.1 (58cf8f9c3 2026-10-13)` |
 | Build profile | release |
-| Generated on | 2026-12-16 |
+| Generated on | 2026-12-17 |
 
 The source revision is the commit the tests were run on. A commit that only updates this file is therefore one commit later than the revision above.
 
@@ -79,14 +79,14 @@ Tests marked `#[ignore]` are **known disagreements**: the comparison is kept, th
 | [appendix_s](#appendix-s) | published example | 16 / 16 | 0 | 67 | 67 |
 | [flange_design](#flange-design) | published example | 4 / 4 | 0 | 42 | 42 |
 | [caesar_tutorial_a](#caesar-tutorial-a) | code-to-code | 12 / 12 | 2 | 207 | 196 |
-| [nrc_benchmarks](#nrc-benchmarks) | code-to-code | 6 / 6 | 1 | 136 | 135 |
+| [nrc_benchmarks](#nrc-benchmarks) | code-to-code | 7 / 7 | 0 | 145 | 145 |
 | [calculix_references](#calculix-references) | code-to-code | 5 / 5 | 0 | 197 | 197 |
 | [epanet_reference](#epanet-reference) | code-to-code | 4 / 4 | 0 | 62 | 62 |
 | [multiphase_reference](#multiphase-reference) | published example | 7 / 7 | 0 | 39 | 39 |
 | [epanet_benchmarks](#epanet-benchmarks) | consistency | 4 / 4 | 0 | 86 | 86 |
-| **Total** | | **183 / 183** | **3** | **1515** | **1503** |
+| **Total** | | **184 / 184** | **2** | **1524** | **1513** |
 
-All 183 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
+All 184 benchmark tests that are not marked as known disagreements pass. Quantities outside tolerance belong to the known disagreements (section 6).
 
 Suites whose tests compare through assertions without the recording helpers appear with their tests but no quantity table; their pass/fail status is still that of the test.
 
@@ -2186,8 +2186,8 @@ Suites whose tests compare through assertions without the recording helpers appe
 | `nrg4_nodal_displacements` | — | pass |
 | `nrg4_anchor_reactions` | — | pass |
 | `nrg4_element_forces` | — | pass |
-| `nrg4_bending_stresses` | — | pass |
-| `nrg4_bending_stress_node6` | Node 6 sits on the 6-7-8 stretch, whose source geometry is ambiguous (printed chords 67.2/68.6 in vs 67.88 in for a clean R=48 bend). The two published programs differ there by 12% between themselves (EPIPE 2628 psi vs CAESAR II 2970 psi); ours is 3094 psi, i.e. 4.2% from CAESAR II but 17.7% from EPIPE, so the EPIPE comparison is ignored. | known disagreement |
+| `nrg4_stresses` | — | pass |
+| `nrg4_node6_published_loads_and_stresses_agree` | The published EPIPE and Spence anchor loads, carried by statics along the straight legs to node 6, give the stresses of BNL Table 4-4 there. The check does not use our solver. | pass |
 | `nrg2_hovgaard_bend_natural_frequencies` | — | pass |
 
 <details><summary><code>nrg1_hovgaard_bend_thermal_end_reactions</code>: 51 quantities, 51 inside tolerance</summary>
@@ -2334,24 +2334,33 @@ Suites whose tests compare through assertions without the recording helpers appe
 
 </details>
 
-<details><summary><code>nrg4_bending_stresses</code>: 6 quantities, 6 inside tolerance</summary>
+<details><summary><code>nrg4_stresses</code>: 12 quantities, 12 inside tolerance</summary>
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
 | node 2 bend stress vs CAESAR II [psi] | 13221.0 | 13631.6 | 410.580 | 3.106% | rel 5% | yes |
-| node 2 bend stress vs EPIPE [psi] | 13258.0 | 13631.6 | 373.580 | 2.818% | rel 5% | yes |
+| node 2 longitudinal stress + vs EPIPE [psi] | 13258.2 | 13507.0 | 248.781 | 1.876% | rel 5% | yes |
+| node 2 longitudinal stress - vs EPIPE [psi] | -13503.7 | -13756.2 | -252.459 | 1.870% | rel 5% | yes |
+| node 6 bend stress vs CAESAR II [psi] | 2970.00 | 3093.93 | 123.926 | 4.173% | rel 5% | yes |
+| node 6 longitudinal stress + vs EPIPE [psi] | 2628.98 | 2610.37 | -18.6073 | 0.708% | rel 5% | yes |
+| node 6 longitudinal stress - vs EPIPE [psi] | -3603.53 | -3577.48 | 26.0515 | 0.723% | rel 5% | yes |
 | node 8 bend stress vs CAESAR II [psi] | 26558.0 | 27073.9 | 515.918 | 1.943% | rel 5% | yes |
-| node 8 bend stress vs EPIPE [psi] | 26116.0 | 27073.9 | 957.918 | 3.668% | rel 5% | yes |
+| node 8 longitudinal stress + vs EPIPE [psi] | 26116.1 | 26579.3 | 463.227 | 1.774% | rel 5% | yes |
+| node 8 longitudinal stress - vs EPIPE [psi] | -27090.7 | -27568.5 | -477.820 | 1.764% | rel 5% | yes |
 | node 12 bend stress vs CAESAR II [psi] | 4629.00 | 4644.95 | 15.9482 | 0.345% | rel 5% | yes |
-| node 12 bend stress vs EPIPE [psi] | 4506.00 | 4644.95 | 138.948 | 3.084% | rel 5% | yes |
+| node 12 longitudinal stress + vs EPIPE [psi] | 4506.77 | 4520.37 | 13.5993 | 0.302% | rel 5% | yes |
+| node 12 longitudinal stress - vs EPIPE [psi] | -4752.26 | -4769.53 | -17.2670 | 0.363% | rel 5% | yes |
 
 </details>
 
-<details><summary><code>nrg4_bending_stress_node6</code>: 1 quantities, 0 inside tolerance (known disagreement)</summary>
+<details><summary><code>nrg4_node6_published_loads_and_stresses_agree</code>: 4 quantities, 4 inside tolerance</summary>
 
 | Quantity | Reference D | Computed S | E = S − D | \|E\|/\|D\| | Tolerance | In |
 |---|---:|---:|---:|---:|---|---|
-| node 6 bend stress vs EPIPE [psi] | 2628.00 | 3093.93 | 465.926 | 17.729% | rel 5% | **no** |
+| node 6 longitudinal stress + from EPIPE anchor loads [psi] | 2628.98 | 2629.61 | 0.632835 | 0.024% | rel 0.5% | yes |
+| node 6 longitudinal stress - from EPIPE anchor loads [psi] | -3603.53 | -3604.17 | -0.638634 | 0.018% | rel 0.5% | yes |
+| node 6 longitudinal stress + from Spence anchor loads [psi] | 2628.98 | 2632.70 | 3.72270 | 0.142% | rel 0.5% | yes |
+| node 6 longitudinal stress - from Spence anchor loads [psi] | -3603.53 | -3607.26 | -3.72850 | 0.103% | rel 0.5% | yes |
 
 </details>
 
@@ -2916,7 +2925,6 @@ Benchmarks kept in the suite but marked `#[ignore]`, with the reason recorded in
 |---|---|---|
 | `caesar_tutorial_a` | `tutorial_a_expansion_check_as_reported_by_the_solver` | CAESAR II Tutorial A uses Appendix D tee factors, including run i_o 2.328 vs B31J 1.000 |
 | `caesar_tutorial_a` | `tutorial_a_welding_tee_sifs` | disagrees with CAESAR II Tutorial A: welding tee i_i/i_o run 2.125/1.000, branch 1.567/1.985 vs 1.996/2.328 (B31J-2017 vs B31.3 Appendix D; run i_o = max(0.816, 1.0) per B31J General Note (b)(1), checked) |
-| `nrc_benchmarks` | `nrg4_bending_stress_node6` | disagrees with EPIPE at node 6: ours 3094 psi vs EPIPE 2628 psi (17.7%), but CAESAR II prints 2970 psi there (ours 4.2% from it); the 6-7-8 source stretch is ambiguous (printed chords 67.2/68.6 in vs 67.88 in for R=48), so the published values themselves spread 12% |
 
 ## 7. Known limitations
 
@@ -2970,7 +2978,7 @@ As of 2026-12-14, the automatic junction checks below populate `stress.unverifie
 - The structural time history of `analyzeSurge` (`timeHistory`) keeps supports linear, adds no residual flexibility or missing mass for the truncated modes, and leaves out the hoop stress of the transient pressure. Its edge `passed` flags require both an estimate within the occasional allowable and no reported verification issues. Missing sustained contact, a limited mesh, a sensitive modal peak or coarse sampling prevents a pass. The diagnostics cannot establish convergence. Its network response has not been compared with an independent program. See `docs/surge-time-history.md`.
 - Nodal displacements (`StressResult::displacements`, per condition in `condition_displacements`) are those of the network nodes; a bend corner, which the arc replaces in the frame model, is reported at the bend's near, mid and far points instead. Under the friction envelope they are those of the case with friction, not an envelope. Occasional results carry them (`OccasionalStressResult::displacements`: sustained, occasional and combined; where the case was also solved with one-way supports free to lift, each point takes the solve with its largest combined translation, and a response spectrum gives magnitudes), and so do hydrotest results (`HydrotestResult::displacements`) and the pipeline-code occasional results, per condition (`PipelineOccasionalResult::condition_displacements`); the web viewer has a displacement table but no deformed-shape view.
 - ASME B31.3-2022 Appendix S, Example 3 (within the vendors' ±6% except one leg, kept here for the model inputs it needed): the anchor moments come out 177.7 against 180 kN·m, the 20/320 tees 220 against 224 MPa, the 30/40/330/340 tees 109.5–109.7 against 110 MPa, the branch runs 37.1 against 35.2 MPa (+5%); the branch side of the 330/340 tees reads 122.8 MPa per case (245.6 against 220 MPa for the reversal, +12%, conservative), against the single value the tables give each tee. Two model inputs that the text leaves open were chosen to match the published results: the meters (Table S303.3 "meter" components, 120–130 and 220–230) are rigid components with their 8 890 N weights, as Table S303.7.1 Note (1) points to; and the node 310 anchor leg is 1.52 m, the mirror of node 10's, not the 3.05 m of Table S303.3, because the published tables give both anchors the same 180 kN·m with Fx = 0, which a 3.05 m leg cannot produce (the anchors then carry a Z shear and differ by 22%). Figure S303.1 does not dimension that leg. Before the branch flexibility was placed on the run surface (B31J Figure 1-6), the anchor moments and the tee ranges were 7–9% under; with pipe meters and the 3.05 m leg, 19–32% under. Tests: `appendix_s_example_3_operating_case_1_ranges`, `appendix_s_example_3_operating_case_2_mirrors_case_1`, `appendix_s_example_3_node_310_anchor_moment_range` and `appendix_s_example_3_far_tee_and_branch_stress_ranges`, at 6%.
-- NRC benchmark NRG4 (BNL-NUREG-21241-R2 Problem 4, Spence's pipe work): the bending stress at node 6 comes out 3094 psi against EPIPE's published 2628 psi (+17.7%), while CAESAR II prints 2970 psi at the same node (ours is +4.2% from it) and the node-6 displacements match the published values within 0.5%. The 6-7-8 source stretch is ambiguous — Table 4-1 prints chords of 67.2/68.6 in against the 67.88 in of a clean R = 48 in bend, node 7 at (274, −49, 216) off the (276, −48, 216) tangent point, and Table 4-3 lists elements 6 and 7 as bends — so the two published programs themselves spread 12% at that node. Read as a source-ambiguity / modelling difference, not a solver defect. Regression test: `nrg4_bending_stress_node6` (ignored) in `crates/piping-stress/tests/nrc_benchmarks.rs`.
+- NRC benchmark NRG4 (BNL-NUREG-21241-R2 Problem 4, Spence's pipe work): no open difference. An earlier comparison reported +17.7% at node 6 because it set our bending stress against EPIPE's 2628 psi. That value is the positive longitudinal stress of BNL Table 4-4, which includes axial compression. Like for like, the difference is 0.7% (2610 psi against 2629, and −3577 against −3604). Carrying the published EPIPE and Spence anchor loads to node 6 by statics gives the same stresses within 0.15%. CAESAR II prints bending alone, 2970 psi against our 3094 (4.2%). Tests: `nrg4_stresses` and `nrg4_node6_published_loads_and_stresses_agree` in `crates/piping-stress/tests/nrc_benchmarks.rs`.
 
 #### ASME B31.3-2022 §302.3 and Table A-1M: open gaps
 
@@ -3034,10 +3042,12 @@ Modelling limits found while building the benchmark: a node cannot sit on an elb
 - The importer synthesizes operating cases from same-index T/P/D/F fields. Source analysis combinations, blank versus explicit zero loads and temperatures, the temperature-versus-strain cutoff, DISPLMNT unit conventions, and the P1 fallback need confirmation for other exporters. Only operating cases receive imported nodal forces and moments. Imported pressure and temperature do not change source-code provenance. The solver reports B31.3-2022 checks and B31J-2017 fitting factors.
 - ALLOWBLS is readable for inspection, but allowable stress, material identity, thermal curves and entered hot/cold elastic properties do not override the A106 Gr B stress material model. The importer warns about source corrosion allowance. The CII value is not passed to the solver's corrosion option. Mill tolerance, cladding, refractory and thermal bowing are not transferred.
 - Expansion joints, uniform loads, wind/wave data, offsets, nozzle and equipment flexibility, flange and equipment auxiliaries, and source node names are not modeled. Reducers are split into two straight, uniform sections. RIGID subtype is reported but not modeled. BEND special fitting wall and weld data are ignored, and so are the miter points of a `.cii` bend: the neutral file's field position for them is not confirmed (the XML input export names NUM_MITER and is read). The bend flexibility factor entered on a bend (KFACTOR) replaces the B31J k when it comes from an XML input export, which names the field; the neutral file's field position for it is not confirmed, so a `.cii` bend still reports it among the ignored data. The automatic bend-station marker is assumed to denote the midpoint. Bends with ambiguous adjacency or insufficient tangents can remain straight.
-- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, one-way snubbers, spring types) are unsupported. Double-acting snubbers (XSNB, YSNB, ZSNB) become `StressModelData::snubbers` along their axis, with their stiffness when it is below CAESAR II's rigid value; a gap or friction on them is dropped with a warning (`ciiSnubber`). The export writes axis-aligned snubbers back as XSNB, YSNB and ZSNB and reports any other. A double-acting bilinear restraint (X2 … RZ2) is held with its first stiffness K1 throughout (`ciiBilinear`); the [structural review](CAESAR_COMPARISON.md#structural-review-for-e-and-f) retains Fy and K2 and flags the initial-slope approximation. The solver does not follow the post-yield branch. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. A rigid, gapless X, Y, Z, RX, RY or RZ restraint whose connecting node is another, coincident pipe node becomes a link between the two nodes in that DOF (`StressModelData::node_links`, a zero-length connector; `ciiNodeLink`), which models a hinge or swivel; a piping segment reached only through such a connecting node is placed on its partner node (a connecting-node restraint couples the two nodes wherever they are, so the placement changes no result). Other connecting nodes are treated as ground. A displacement given on the off-pipe connecting node of a rigid anchor moves the anchored pipe node (`ciiDisplacementVia`); other off-pipe equipment displacements can be approximated at the element endpoint. A branch connection SIF type (codes 1–6) at a node where fewer than three pipes meet is reported (`ciiBranchWithoutBranch`) and not applied: every B31J Table 1-1 run SIF depends on the branch size d/D. Unsized hangers need further input.
+- SIF&TEES codes 1–6 supply branch type and codes 11–13 a joint SIF (threaded, double-welded slip-on and lap-joint flange). Codes 7–10 and 14–17, user overrides and reinforcement/fitting geometry are reported without transferring those inputs. Skewed and specialized restraints (rods, one-way snubbers, spring types) are unsupported. Double-acting snubbers (XSNB, YSNB, ZSNB) become `StressModelData::snubbers` along their axis, with their stiffness when it is below CAESAR II's rigid value; a gap or friction on them is dropped with a warning (`ciiSnubber`). The export writes axis-aligned snubbers back as XSNB, YSNB and ZSNB and reports any other. A double-acting bilinear restraint (X2 … RZ2) is held with its first stiffness K1 throughout (`ciiBilinear`); the [structural review](CAESAR_COMPARISON.md#structural-review-for-e-and-f) retains Fy and K2 and flags the initial-slope approximation. An [optional static solve](CAESAR_COMPARISON.md#static-bilinear-review) uses the second slope, without hysteresis or large rotations. One-way translations of a general restraint are contact gaps that lift off; some mixed supports still use bilateral approximations. A guide with direction cosines along one horizontal axis restrains only that axis on a vertical pipe (based on a CAESAR II output that shows no load on the other axis; the CAESAR II manual was not available to confirm the convention), and a rest at a guided node of a vertical pipe is kept as a bilateral vertical restraint, with a warning, instead of being dropped. A rigid, gapless X, Y, Z, RX, RY or RZ restraint whose connecting node is another, coincident pipe node becomes a link between the two nodes in that DOF (`StressModelData::node_links`, a zero-length connector; `ciiNodeLink`), which models a hinge or swivel; a piping segment reached only through such a connecting node is placed on its partner node (a connecting-node restraint couples the two nodes wherever they are, so the placement changes no result). Other connecting nodes are treated as ground. A displacement given on the off-pipe connecting node of a rigid anchor moves the anchored pipe node (`ciiDisplacementVia`); other off-pipe equipment displacements can be approximated at the element endpoint. A branch connection SIF type (codes 1–6) at a node where fewer than three pipes meet is reported (`ciiBranchWithoutBranch`) and not applied: every B31J Table 1-1 run SIF depends on the branch size d/D. Unsized hangers need further input.
 - The ignored corpus harness runs with `CII_REAL_DIR=/path/to/files cargo test -p piping-stress --release real_cii_import_and_solve -- --ignored --nocapture`. It checks force balance of the sustained solution against the assembled model gravity. This check does not validate source weight, convergence or CAESAR parity. Some real models fail the contact convergence or stiffness conditioning checks. BM_CII comparison uses the two local reports via `pdftotext` when they are next to the source file.
 
 #### CAESAR II XML exports
+
+The [cycle review](CAESAR_COMPARISON.md#load-and-unload-cycles) adds stop and friction memory under linear frame kinematics. The separate [3D rotation review](CAESAR_COMPARISON.md#large-rotations-of-mechanical-frames) accepts compatible mechanical frames. The combined large-motion response of E and F remains unverified. Neither diagnostic modifies the code check.
 
 `piping_interop::caesar_xml` reads CAESAR II's XML input export (mapped onto the neutral-file records and imported through the same path) and its XML output export (displacements, restraint loads, element stresses, hanger table). The ignored harness `caesar_xml_benchmarks` in `crates/piping-stress/src/caesar_xml_bench.rs` compares our solve with the output, per load case, when `CAESAR_XML_DIR` points at local exports; the exports are not in the repository. See the [current paired runs](CAESAR_COMPARISON.md#six-xml-models) for the results with the tee fittings kept active. Historical results with plain junctions used different assumptions. Three larger models (model D, 96 elements; models E and F, 287 and 244 elements with swivel joints modeled as connecting-node restraints and bilinear rotational restraints) were added on 2026-12-10; their results are below. Several jobs exported to one folder are paired by name (`<job>_INPUT.XML`, `<job>_OUTPUT.XML`).
 
@@ -3058,7 +3068,7 @@ Differences that remain:
 - The XML input export carries no reducer records. An element is read as an ASME B16.9 reducer (`ciiXmlReducerInferred`) when it is straight pipe followed by a single pipe of another listed size, its length along that pipe is the Table 11 end-to-end length H (±1 mm) and its offset across it is nil or (D1 − D2)/2. Model D's four reducers are found that way and its 10 × 6 reducer then carries CAESAR II's B31J item 3.1 SIF (1.674). The reducer's own entries are not exported either: model D's 6 × 3 reducers had α = 24.45° entered (Note (11)'s default gives 53.6°, so SIF 1.872 against CAESAR II's 1.463, S_E +28% at one expander) and its 10 × 8 a small-end wall of 12.7 mm against the 15.09 mm pipe (SIF 1.534 against 1.452). The XML cannot tell such a reducer from one modeled as plain pipe: the first of the four earlier models has a 12 × 10 eccentric reducer left as pipe in CAESAR II, which and now takes SIF 1.466 here (S_E +18.7% at that element).
 - CAESAR II applies a weldolet's run SIF at a node with no branch pipe, taking d = D (model D: 2.333 at three such nodes). B31J gives no run SIF without the branch size; those nodes are reported and get 1.0.
 - An equal tee whose branch is the rounded metric OD of the run (168.3 against 168.275 mm) was a branch over its run and got no SIF; within ASME B36.10M's rounding of metric ODs (0.1 mm up to 16 in., 1 mm above) the branch is now the run size (model D, SIF 1.953 as in CAESAR II).
-- Model E's operating case with a 2.2 m imposed lift of two anchors and models E and F at the bilinear restraints: CAESAR II's swivels yield at Fy (one of model F's sits at its Fy of 1.535 kN·m in every case) and turn up to 73°, where ours are held with K1, so that case is not comparable (74% translation, forces several times CAESAR II's) and the moments at the swivels differ in every case.
+- Model E's operating case with a 2.2 m imposed lift of two anchors and models E and F at the bilinear restraints: CAESAR II's swivels yield at Fy (one of model F's sits at its Fy of 1.535 kN·m in every case) and turn up to 73°, where the default solve holds K1, so that baseline is not comparable (74% translation, forces several times CAESAR II's) and the moments at the swivels differ in every case.
 - Model F's cold operating case (weight, pressure and 5 °C, 16 °C below installation), along horizontal runs carried by one-way rests with μ = 0.6 and no guides, did not converge in the support contact (a node moved 970 mm against CAESAR II's 0.8 mm). With most rests sliding the runs are close to a mechanism, the Newton matrix is nearly singular, and the watchdog step, which took the full Newton step whenever no step lowered the residual, jumped by metres and cycled. The watchdog now takes the candidate step that raises the residual least, and the stress checks allow one Newton iteration per gap (at least 60), since the iteration can turn about one rest to sliding per step. The case now converges: largest translation error 0.65 mm against CAESAR II's largest 4.67 mm (rms 3.4 %), and its sustained case 0.31 mm of 3.83 mm. The other models' results are unchanged. `long_lines_on_many_sliding_rests_converge` covers lines of this kind.
 
 Fixed while building the comparison: the sustained case held the operating friction (sliding direction and stick reference) along with the support contact, carrying thermal friction loads into S_L and the sustained reactions; Appendix S, para. S302.6.3, says every sustained condition excludes thermal effects. S_a added |F| to the pressure thrust; §320.2 defines F_a as including the pressure force, so the two now add with their signs. A rest plus guide on a vertical pipe lost the rest, and a guide with direction cosines restrained both horizontal axes. An imported rigid element was the pipe's OD with a wall capped at the solid section, only 2–3 times as stiff as the pipe; CAESAR II's rigid keeps the bore and takes ten times the wall, which its printed rotations and moments across a rigid reproduce (rotation about Y within 0.00432°, J backed out at 1.188e8 against 1.1877e8 mm⁴). One-way translations of a general restraint (`+Y`, `+Z`) were held both ways; they are now contact gaps that lift off (`StressModelData::one_way_dofs`). Straight elements and leftover bend tangents shorter than 1% of the pipe OD are joined into their neighbours on import (`ciiShortElement`): at 0.2–1 mm they took the stiffness matrix to a scaled condition number of 1.3e14, and they add no flexibility. Threaded joints, double-welded slip-on and lap-joint flanges (SIF&TEES types 11–13) now carry their B31J Table 1-1 SIF (items 5.1, 4.7, 4.8: 2.3, 1.2, 1.6) on the pipe ends at their node (`StressModelData::joints`). On 2026-12-10: the Bourdon strain used the thin-wall form and acted in the operating state only; the XML restraint `TYPE`s 9 and 12 (guide and limit stop with placeholder cosines) and 31–33 (RX2–RZ2) were skipped, which left models E and F as mechanisms with their swivels grounded; XML `DISPLACEMENTS` were not read; and the harness let a case without `D` inherit the first nonzero displacement.
@@ -3072,7 +3082,7 @@ ASME B31.3-2022 Appendix S, Example 1, was listed here as 23% low at the node 30
 ## 8. Reproducing this manual
 
 ```sh
-git checkout bf1377e1094b7c5a13daf89a1a76b6d2d96791d6
+git checkout 63b17b188b26797a670bb3ab3f1f8a5ba74237ce
 cargo test --workspace --release            # every test, benchmarks included
 cargo run --release -p piping-vv --bin vv-manual   # reruns the benchmarks and rewrites this file
 ```

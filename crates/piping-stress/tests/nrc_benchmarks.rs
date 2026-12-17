@@ -788,7 +788,8 @@ fn nrg1_hovgaard_bend_thermal_end_reactions() {
 //   Anchor element 1 end-I (BNL Table 4-6, lb and in-lb), EPIPE vs Spence:
 //     EPIPE  FX 10066 FY 39963 FZ 7121  TX 1443657 MY -1490620 MZ 5813935
 //     Spence FX 10065 FY 39963 FZ 7123.7 TX 1442200 MY -1490900 MZ 5814300
-//   Bending stresses (psi), CAESAR II V&V manual NRG4 with its EPIPE row:
+//   Stresses (psi), CAESAR II V&V manual NRG4 with its EPIPE row (see `nrg4_stresses`: the
+//   EPIPE row is the positive longitudinal stress of BNL Table 4-4, not bending alone):
 //     node 2: 13221 / 13258; node 6: 2970 / 2628; node 8: 26558 / 26116;
 //     node 12: 4629 / 4506.
 
@@ -852,7 +853,7 @@ fn nrg4_model() -> BuiltModel {
 /// LEAVING the node when there is one (at a bend tangent point the leaving
 /// straight's local x is the true tangent, so torsion is not polluted by the
 /// last chord's 5.6 deg frame tilt). Returns (axial lb, torsion ft-lb,
-/// bending ft-lb, shear lb) as magnitudes.
+/// bending ft-lb, shear lb). Axial is signed, tension positive. The rest are magnitudes.
 fn nrg4_forces_at(model: &BuiltModel, res: &AnalysisResults3D, pos_in: [f64; 3]) -> (f64, f64, f64, f64) {
     let target = [pos_in[0] * IN_M, pos_in[1] * IN_M, pos_in[2] * IN_M];
     let elem = model
@@ -878,7 +879,7 @@ fn nrg4_forces_at(model: &BuiltModel, res: &AnalysisResults3D, pos_in: [f64; 3])
         (f.n_start, f.mx_start, f.my_start, f.mz_start, f.vy_start, f.vz_start)
     };
     (
-        n.abs() / LB_KN,
+        n / LB_KN,
         mx.abs() / FTLB_KNM,
         my.hypot(mz) / FTLB_KNM,
         vy.hypot(vz) / LB_KN,
@@ -973,7 +974,8 @@ fn nrg4_element_forces() {
         ("19", [846.0, 242.0, 327.0], [7121.0, 105187.0, 444586.0, 41217.0], [7026.0, 104315.0, 441272.0]),
     ];
     for (name, pos_in, ep, ca) in cases {
-        let (ax, tq, bd, sh) = nrg4_forces_at(&model, &res, pos_in);
+        let (n, tq, bd, sh) = nrg4_forces_at(&model, &res, pos_in);
+        let ax = n.abs();
         println!("NRG4 node {name}: ours axial {ax:.0} lb, torsion {tq:.0} ft-lb, bending {bd:.0} ft-lb, shear {sh:.0} lb");
         // axial, bending, shear vs EPIPE and CAESAR II
         check(&format!("node {name} axial vs EPIPE [lb]"), ax, ep[0], TOL_FORCE);
@@ -990,45 +992,53 @@ fn nrg4_element_forces() {
 }
 
 #[test]
-fn nrg4_bending_stresses() {
+fn nrg4_stresses() {
     let model = nrg4_model();
     let res = solve(&model);
-    // Bending stress = M_bend / Z at the node section (SIF = 1 here since
-    // h^(2/3) = 2.83 floors both i_in and i_out at 1.0). Published (psi),
-    // CAESAR II V&V manual NRG4 with its EPIPE row:
-    //   node 2: 13221 / 13258; node 6: 2970 / 2628; node 8: 26558 / 26116;
-    //   node 12: 4629 / 4506.
-    let (_a, _i, _j, z_m3) = annulus(NRG4_OD_M, NRG4_WALL_M);
-    let cases: [(&str, [f64; 3], f64, f64); 3] = [
-        ("2", [0.0, 0.0, 90.0], 13221.0, 13258.0),
-        ("8", [324.0, -96.0, 216.0], 26558.0, 26116.0),
-        ("12", [396.0, 72.0, 264.0], 4629.0, 4506.0),
+    // SIF = 1 here since h^(2/3) = 2.83 floors both i_in and i_out at 1.0. The CAESAR II V&V
+    // manual lists both programs under "bending stresses", but the rows hold different
+    // quantities. Its own are M/Z. EPIPE's are the positive longitudinal stress of BNL Table 4-4,
+    // axial included: M/Z + N/A, with N < 0 here. EPIPE's moments and axial forces of Table 4-3
+    // reproduce them. (node, position in, CAESAR II M/Z, EPIPE longitudinal +/-), psi.
+    let (area, _i, _j, z_m3) = annulus(NRG4_OD_M, NRG4_WALL_M);
+    let cases: [(&str, [f64; 3], f64, [f64; 2]); 4] = [
+        ("2", [0.0, 0.0, 90.0], 13221.0, [13258.22, -13503.70]),
+        ("6", [228.0, 0.0, 216.0], 2970.0, [2628.98, -3603.53]),
+        ("8", [324.0, -96.0, 216.0], 26558.0, [26116.12, -27090.67]),
+        ("12", [396.0, 72.0, 264.0], 4629.0, [4506.77, -4752.26]),
     ];
-    for (name, pos_in, ca, ep) in cases {
-        let (_ax, _tq, bd_ftlb, _sh) = nrg4_forces_at(&model, &res, pos_in);
-        let sigma_kpa = bd_ftlb * FTLB_KNM / z_m3; // kN*m / m^3 = kN/m^2 = kPa
-        let sigma_psi = sigma_kpa / 6.894_757_293;
-        println!("NRG4 node {name}: ours bending stress {sigma_psi:.0} psi");
-        check(&format!("node {name} bend stress vs CAESAR II [psi]"), sigma_psi, ca, 0.05);
-        check(&format!("node {name} bend stress vs EPIPE [psi]"), sigma_psi, ep, 0.05);
+    let to_psi = |kpa: f64| kpa / 6.894_757_293;
+    for (name, pos_in, caesar, epipe) in cases {
+        let (axial_lb, _tq, bd_ftlb, _sh) = nrg4_forces_at(&model, &res, pos_in);
+        let bending = to_psi(bd_ftlb * FTLB_KNM / z_m3);
+        let axial = to_psi(axial_lb * LB_KN / area);
+        println!("NRG4 node {name}: ours bending {bending:.0} psi, axial {axial:.0} psi");
+        check(&format!("node {name} bend stress vs CAESAR II [psi]"), bending, caesar, 0.05);
+        check(&format!("node {name} longitudinal stress + vs EPIPE [psi]"), axial + bending, epipe[0], 0.05);
+        check(&format!("node {name} longitudinal stress - vs EPIPE [psi]"), axial - bending, epipe[1], 0.05);
     }
 }
 
-/// Node 6 sits on the 6-7-8 stretch, whose source geometry is ambiguous
-/// (printed chords 67.2/68.6 in vs 67.88 in for a clean R=48 bend). The two
-/// published programs differ there by 12% between themselves (EPIPE 2628 psi
-/// vs CAESAR II 2970 psi); ours is 3094 psi, i.e. 4.2% from CAESAR II but
-/// 17.7% from EPIPE, so the EPIPE comparison is ignored.
+/// The published EPIPE and Spence anchor loads, carried by statics along the straight legs to
+/// node 6, give the stresses of BNL Table 4-4 there. The check does not use our solver.
 #[test]
-#[ignore = "disagrees with EPIPE at node 6: ours 3094 psi vs EPIPE 2628 psi (17.7%), but CAESAR II prints 2970 psi there (ours 4.2% from it); the 6-7-8 source stretch is ambiguous (printed chords 67.2/68.6 in vs 67.88 in for R=48), so the published values themselves spread 12%"]
-fn nrg4_bending_stress_node6() {
-    let model = nrg4_model();
-    let res = solve(&model);
-    let (_a, _i, _j, z_m3) = annulus(NRG4_OD_M, NRG4_WALL_M);
-    let (_ax, _tq, bd_ftlb, _sh) = nrg4_forces_at(&model, &res, [228.0, 0.0, 216.0]);
-    let sigma_psi = bd_ftlb * FTLB_KNM / z_m3 / 6.894_757_293;
-    println!("NRG4 node 6: ours bending stress {sigma_psi:.0} psi (EPIPE 2628, CAESAR II 2970)");
-    check("node 6 bend stress vs EPIPE [psi]", sigma_psi, 2628.0, 0.05);
+fn nrg4_node6_published_loads_and_stresses_agree() {
+    let (d, bore) = (12.75_f64, 7.625_f64);
+    let area = PI / 4.0 * (d.powi(2) - bore.powi(2));
+    let z = PI / 32.0 * (d.powi(4) - bore.powi(4)) / d;
+    let at = [228.0, 0.0, 216.0];
+    // Global anchor force (lb) and moment (in-lb) from Table 4-6, as in `nrg4_anchor_reactions`.
+    for (who, r, m) in [
+        ("EPIPE", [39963.0, 7121.0, 10066.0], [-1490620.0, 5813935.0, 1443657.0]),
+        ("Spence", [39963.0, 7123.7, 10065.0], [-1490900.0, 5814300.0, 1442200.0]),
+    ] {
+        // The pipe leaves node 6 along X.
+        let my = m[1] - (at[2] * r[0] - at[0] * r[2]);
+        let mz = m[2] - (at[0] * r[1] - at[1] * r[0]);
+        let (bending, axial) = (f64::hypot(my, mz) / z, -r[0] / area);
+        check(&format!("node 6 longitudinal stress + from {who} anchor loads [psi]"), axial + bending, 2628.98, 0.005);
+        check(&format!("node 6 longitudinal stress - from {who} anchor loads [psi]"), axial - bending, -3603.53, 0.005);
+    }
 }
 
 // ===========================================================================
