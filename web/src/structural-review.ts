@@ -104,7 +104,11 @@ export class StructuralReview {
     }
   }
 
-  reset(network?: PipingNetwork, collapsed = false, teeReview = false): void {
+  get selectedConditionId(): string {
+    return this.condition.value;
+  }
+
+  reset(network?: PipingNetwork, collapsed = false, teeReview = false, conditionId?: string): void {
     const toggle = document.getElementById("toggle-structural-review")!;
     toggle.hidden = !collapsed || !network;
     this.root.hidden = !network || collapsed;
@@ -122,6 +126,7 @@ export class StructuralReview {
         c.pressurePa !== 0 && "pressure"].filter(Boolean).join(" / ");
       return option;
     }));
+    if (conditionId && network?.conditions.some(c => c.id === conditionId)) this.condition.value = conditionId;
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
     for (const option of Array.from(this.stiffness.options).slice(2)) option.disabled = !this.condition.length;
     this.rackFile.value = "";

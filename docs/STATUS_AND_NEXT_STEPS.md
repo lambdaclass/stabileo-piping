@@ -55,7 +55,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- **Core 4.0 historical comparison.** The release workspace passed 707 tests with 6 ignored. Clippy passed with warnings denied. The web suite passed 128 tests. All 11 welding tee quantities are within the original limits under the historical Tutorial A assumptions. The unchanged baseline remains at 196 of 207. A fresh B31J comparison in CAESAR II is open.
+- **Core 4.0 historical comparison.** The release workspace passed 712 tests with 6 ignored. Clippy passed with warnings denied. The initial web suite passed 128 tests. Follow-up tests cover changes in contact between frames, multiple operating conditions, rigid and skewed tee legs, condition selection, MCP and recovery of structural drafts. The historical Tutorial A diagnostic matches one pair of factors repeated on five legs and one run-end stress range within the original tolerances. The unchanged baseline remains at 196 of 207. A fresh B31J comparison in CAESAR II is open.
 
 - **Core 3.0 local verification.** The release workspace passed 699 tests with 6 ignored. Targeted web tests cover rack equilibrium, history, rotations and pressure-sensitive behavior. The [new references](CORE_3_VALIDATION.md) and the [linear rack test](STRUCTURAL_COUPLING.md) bring the local manual run to 1,745 of 1,756 quantities within tolerance across 28 suites. All 200 regular benchmarks passed. The 11 exceptions remain in the two Tutorial A comparisons. See the [generated manual](VV_MANUAL.md) for source identification and comparison records.
 

@@ -1,6 +1,11 @@
 import type { Issue } from "./types.ts";
 
 type Factors = { inPlane: number; outPlane: number };
+type Contact = {
+  nodeId: number; gapId: number;
+  flexibleSusClosed: boolean; flexibleOpeClosed: boolean;
+  rigidSusClosed: boolean; rigidOpeClosed: boolean;
+};
 type Range = { seMpa: number; bendingMpa: number; nominalZM3: number; deltaMxyzKnm: number[] };
 type Leg = {
   nodeId: number; edgeId: number; side: "run" | "branch";
@@ -16,18 +21,25 @@ export interface TeeComparison {
   referenceBasis: string;
   historicalBasis: string;
   legs: Leg[];
+  contacts: Contact[];
   warnings: string[];
+}
+
+function contactText(c: Contact): string {
+  const state = (closed: boolean) => closed ? "closed" : "open";
+  return `N${c.nodeId} · gap ${c.gapId} · flexible ${state(c.flexibleSusClosed)} → ${state(c.flexibleOpeClosed)} · rigid ${state(c.rigidSusClosed)} → ${state(c.rigidOpeClosed)}`;
 }
 
 // Keep all three bases and full precision regardless of the display selection.
 function csv(data: TeeComparison): string {
+  const contacts = data.contacts.map(contactText).join(" | ");
   const header = ["Network","Condition","Node","Edge","Side","Run OD (m)","Run wall (m)","h",
     "B31J-2017 in","B31J-2017 out","Appendix D in","Appendix D out",
     "B31J edge SE (MPa)","Governing SUS","Historical run SE (MPa)","Historical run SE with flexible tees (MPa)",
-    "Reference scope","Historical scope"];
+    "Reference scope","Historical scope","Contact states (installed SUS to OPE)"];
   const rows = data.legs.map(l => [data.networkFingerprint,data.conditionId,l.nodeId,l.edgeId,l.side,
     l.runOdM,l.runWallM,l.h,l.b31j.inPlane,l.b31j.outPlane,l.appendixD.inPlane,l.appendixD.outPlane,
-    l.edgeSeMpa,l.edgeSupportState,l.historicalRun?.seMpa,l.flexibleRun?.seMpa,data.referenceBasis,data.historicalBasis]);
+    l.edgeSeMpa,l.edgeSupportState,l.historicalRun?.seMpa,l.flexibleRun?.seMpa,data.referenceBasis,data.historicalBasis,contacts]);
   const cell = (x: string | number | null | undefined) => {
     if (typeof x !== "string") return x ?? "";
     const safe = /^[\s]*[=+@-]/.test(x) ? "'" + x : x;
@@ -71,10 +83,10 @@ export function showTees(root: HTMLElement, data: TeeComparison, row: (issue: Is
     const standard = basis.value === "standard";
     const flexible = basis.value === "flexible";
     const psi = unit.value === "psi";
-    note.textContent = standard
+    note.textContent = `${data.conditionId} only. Excludes ranges between conditions. ` + (standard
       ? "B31J-2017 · Sᴇ governs anywhere on the edge. The factors shown are local to the tee. Select Appendix D for the historical run end."
       : (flexible ? "Sensitivity only · B31J frame with historical factors." : "Tutorial A · Rigid tees with historical factors.") +
-        " Run end only, OPE − installed SUS. Nominal section, bending and torsion. Branch stress excluded.";
+        " Run end only, OPE − installed SUS. Nominal section, bending and torsion. Branch stress excluded.");
     table.replaceChildren();
     const header = table.createTHead().insertRow();
     for (const label of ["Tee / edge","Leg","h","B31J in","B31J out","App. D in","App. D out","SUS", (standard ? "Edge" : "Run end") + " Sᴇ · " + unit.value]) {
@@ -107,7 +119,24 @@ export function showTees(root: HTMLElement, data: TeeComparison, row: (issue: Is
   };
   basis.onchange = unit.onchange = render;
   render();
-  root.append(tools,note,scroll);
+  root.append(tools,note);
+  if (data.contacts.length) {
+    const changed = data.contacts.filter(c => c.flexibleOpeClosed !== c.rigidOpeClosed || c.flexibleSusClosed !== c.rigidSusClosed);
+    const details = document.createElement("details");
+    const summary = document.createElement("summary");
+    summary.textContent = changed.length
+      ? `Contact differs at ${changed.length} of ${data.contacts.length} gaps. Differences include support redistribution.`
+      : `Matching contact states (${data.contacts.length} gaps)`;
+    details.open = changed.length > 0;
+    details.append(summary);
+    for (const contact of changed.length ? changed : data.contacts) {
+      const line = document.createElement("div");
+      line.textContent = "Installed SUS → OPE · " + contactText(contact);
+      details.append(line);
+    }
+    root.append(details);
+  }
+  root.append(scroll);
   if (data.warnings.length) {
     const details = document.createElement("details");
     const summary = document.createElement("summary");

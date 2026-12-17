@@ -2,13 +2,19 @@ import type { PipingNetwork, PipingBundle } from "./types";
 import { parseReportInfo, type ReportInfo } from "./report-info.ts";
 
 /** Source assumptions belong to the model, not to any particular solve. */
-export type ImportNotes = Pick<PipingBundle, "importFormat" | "importWarnings">;
+export type ImportNotes = Pick<PipingBundle, "importFormat" | "importWarnings" | "teeConditionId">;
 
 export function importNotes(source: ImportNotes): ImportNotes {
   const importFormat = typeof source.importFormat === "string" ? source.importFormat : undefined;
   const importWarnings = Array.isArray(source.importWarnings)
     ? source.importWarnings.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
-  return importWarnings.length ? { importFormat, importWarnings } : {};
+  const notes: ImportNotes = {};
+  if (typeof source.teeConditionId === "string") notes.teeConditionId = source.teeConditionId;
+  if (importWarnings.length) return { ...notes, importFormat, importWarnings };
+  // A validated structural draft needs its format to reopen even when
+  // the importer had no source warnings to preserve.
+  if (importFormat === "stress" || importFormat === "cii") notes.importFormat = importFormat;
+  return notes;
 }
 
 /** One accepted state of the model: the network as JSON and what changed to reach it. */

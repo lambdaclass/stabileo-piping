@@ -64,8 +64,8 @@ See the [engineering status and feature roadmap](docs/STATUS_AND_NEXT_STEPS.md) 
 
 - The Rust workspace keeps **6** tests outside its default run. Two document differences with
   CAESAR II Tutorial A. Three require local CAESAR II inputs and one regenerates EPANET fixtures.
-  A [separate diagnostic](docs/CORE_4_TEE_COMPARISON.md) reproduces the eleven historical tee
-  quantities within their original tolerances.
+  A [separate diagnostic](docs/CORE_4_TEE_COMPARISON.md) reproduces one pair of historical tee factors
+  on five legs and one run-end stress range within the original tolerances.
   The NRC NRG4 longitudinal stress comparison runs in the default suite. See the
   [validation snapshot](docs/STATUS_AND_NEXT_STEPS.md#verification-and-open-risks) for dated test counts.
 - **1,745 of 1,756** quantities fall within tolerance in the [verification manual](docs/VV_MANUAL.md). Its 28 suites cover

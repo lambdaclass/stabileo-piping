@@ -286,7 +286,7 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
                 message,
                 Some(json!({
                     "validatedGeometry": true,
-                    "format": format,
+                    "format": if stress_review { "stress" } else { format.as_str() },
                     "warnings": warnings,
                     "summary": summary,
                     "network": network,
@@ -801,6 +801,26 @@ mod tests {
         assert!(import(&input["network"])["details"].get("validatedGeometry").is_none());
         input["network"]["edges"][0]["to"] = json!(99999);
         assert!(import(&input)["details"].get("validatedGeometry").is_none());
+    }
+
+    #[test]
+    fn validated_stress_draft_retains_its_kind_after_a_coupled_failure() {
+        let mut input: Value = serde_json::from_str(include_str!("../../../docs/examples/tee-comparison.json")).unwrap();
+        let net = &mut input["network"];
+        net["nodes"][0]["hydraulic"] = json!({"kind":"reservoir", "total_head_m":20.});
+        for edge in net["edges"].as_array_mut().unwrap() {
+            if edge["kind"]["kind"] == "valve" {
+                edge["kind"]["open"] = json!(false);
+            }
+        }
+        let draft = json!({"network":net,"importFormat":"stress"});
+        for file in [input, draft] {
+            let out: Value = serde_json::from_str(&import_text_and_solve_json(&file.to_string())).unwrap();
+            assert_eq!(out["status"], "error");
+            assert_eq!(out["details"]["validatedGeometry"], true);
+            assert_eq!(out["details"]["format"], "stress");
+            assert!(out["details"].get("evaluation").is_none());
+        }
     }
 
     #[test]

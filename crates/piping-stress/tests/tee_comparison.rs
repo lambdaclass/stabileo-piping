@@ -111,3 +111,66 @@ fn nominal_run_wall_controls_all_legs_including_reduced_branches() {
         assert!((leg.appendix_d.out_plane - 2.02403214).abs() < 1e-8);
     }
 }
+
+#[test]
+fn reports_contact_redistribution_across_tee_frames() {
+    let mut net = example();
+    let node = net.nodes.iter_mut().find(|n| n.id == 40).unwrap();
+    node.imposed_displacement_m.as_mut().unwrap()[2] = 0.00116756;
+    let review = compare(&net, "T1P1").unwrap();
+    let c = review.contacts.iter().find(|c| c.node_id == 35).unwrap();
+    assert!(c.flexible_sus_closed && c.rigid_sus_closed);
+    assert!(c.flexible_ope_closed && !c.rigid_ope_closed);
+    assert!(review
+        .warnings
+        .iter()
+        .any(|w| w.contains("N35") && w.contains("redistribution")));
+}
+
+#[test]
+fn selected_tee_condition_excludes_cross_condition_ranges() {
+    let mut net = example();
+    let mut cold = net.conditions[0].clone();
+    cold.id = "T2".into();
+    cold.temperature_c = -20.;
+    net.conditions.push(cold);
+    let review = compare(&net, "T1P1").unwrap();
+    let envelope = solve_stress(&net, &StressOptions::default()).unwrap();
+    let e1 = envelope.edges.iter().find(|e| e.edge_id == 1).unwrap();
+    assert!((review.legs[0].edge_se_mpa / PSI - 11514.88).abs() < 0.1);
+    assert!(e1.se_mpa > review.legs[0].edge_se_mpa);
+}
+
+#[test]
+fn rigid_tee_leg_is_out_of_scope() {
+    let mut net = example();
+    let mut section = net.stress_data.sections[&16];
+    section.od_m = 0.2191;
+    section.wall_m = 0.00818;
+    section.bend_flanged_ends = 0;
+    section.rigid_mass_kg = Some(15.);
+    net.stress_data.sections.insert(2, section);
+    let error = compare(&net, "T1P1").unwrap_err();
+    assert!(error.contains("rigid leg E2"), "{error}");
+}
+
+#[test]
+fn slightly_skewed_run_keeps_the_full_bending_moment() {
+    let mut net = example();
+    let n15 = net.nodes.iter_mut().find(|n| n.id == 15).unwrap();
+    // N10 to N15 is vertical, and the branch is along X. Tilt the
+    // second run out of the XZ plane within the collinearity tolerance.
+    n15.position[1] = 0.1778 * 0.9_f64.to_radians().tan();
+    let review = compare(&net, "T1P1").unwrap();
+    let leg = review.legs.iter().find(|l| l.edge_id == 2).unwrap();
+    for range in [&leg.historical_run, &leg.flexible_run] {
+        let r = range.as_ref().unwrap();
+        let [_, my, mz] = r.delta_mxyz_knm;
+        // With the run in YZ, the projected plane normal lies
+        // along local Y for this near-vertical member.
+        let expected = (leg.appendix_d.in_plane * my).hypot(leg.appendix_d.out_plane * mz)
+            / r.nominal_z_m3
+            / 1000.;
+        assert!((r.bending_mpa - expected).abs() < 1e-9, "{r:?} {expected}");
+    }
+}

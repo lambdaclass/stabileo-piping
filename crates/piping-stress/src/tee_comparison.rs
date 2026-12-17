@@ -20,7 +20,19 @@ pub struct TeeComparison {
     pub reference_basis: &'static str,
     pub historical_basis: &'static str,
     pub legs: Vec<TeeLeg>,
+    pub contacts: Vec<TeeContact>,
     pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TeeContact {
+    pub node_id: usize,
+    pub gap_id: usize,
+    pub flexible_ope_closed: bool,
+    pub rigid_ope_closed: bool,
+    pub flexible_sus_closed: bool,
+    pub rigid_sus_closed: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -34,7 +46,7 @@ pub struct TeeLeg {
     pub h: f64,
     pub b31j: Factors,
     pub appendix_d: Factors,
-    /// The regular stress check's governing value anywhere on this edge.
+    /// Governing value anywhere on this edge for the selected condition only.
     pub edge_se_mpa: f64,
     pub edge_support_state: Option<SustainedSupportState>,
     /// Local to this end. Reduced branch effective sections are outside this comparison.
@@ -84,6 +96,13 @@ fn run_range(
     let sus = moments(case.sus_installed.as_ref().unwrap_or(&case.sus))?;
     let [mt, my, mz] = std::array::from_fn(|i| ope[i] - sus[i]);
     // The normal to the tee plane is the axis of in-plane bending.
+    // The second run can be slightly skewed. Normalize its transverse
+    // projection just as the design solver does.
+    let len = ny.hypot(nz);
+    if !len.is_finite() || len <= f64::EPSILON {
+        return Err(format!("Invalid tee plane for member {id}"));
+    }
+    let (ny, nz) = (ny / len, nz / len);
     let mi = ny * my + nz * mz;
     let mo = -nz * my + ny * mz;
     let bending = (factors.in_plane * mi).hypot(factors.out_plane * mo);
@@ -146,6 +165,34 @@ pub fn compare(net: &PipingNetwork, condition_id: &str) -> Result<TeeComparison,
     if !case.converged {
         return Err("Historical support contact did not converge.".into());
     }
+    let mut contacts = vec![];
+    for gap in &model.gap_elements {
+        let pattern = |solution: &SolvedCases| -> Result<(bool, bool), String> {
+            let (ope, sus) = solution
+                .contacts
+                .as_ref()
+                .ok_or("Missing tee contact results")?;
+            let closed = |state: &crate::support_contact::ContactState| {
+                state
+                    .gaps
+                    .iter()
+                    .find(|g| g.id == gap.id)
+                    .map(|g| g.closed)
+                    .ok_or_else(|| format!("Missing contact for gap {}", gap.id))
+            };
+            Ok((closed(ope)?, closed(sus)?))
+        };
+        let (flexible_ope_closed, flexible_sus_closed) = pattern(&standard.cases[0])?;
+        let (rigid_ope_closed, rigid_sus_closed) = pattern(case)?;
+        contacts.push(TeeContact {
+            node_id: gap.node_j,
+            gap_id: gap.id,
+            flexible_ope_closed,
+            rigid_ope_closed,
+            flexible_sus_closed,
+            rigid_sus_closed,
+        });
+    }
     let mut legs = vec![];
     for &junction in &model.tees {
         let Junction::Tee {
@@ -193,6 +240,14 @@ pub fn compare(net: &PipingNetwork, condition_id: &str) -> Result<TeeComparison,
         for id in [run[0], run[1], branch] {
             let meta = member(id)?;
             let edge_id = meta.edge_id;
+            if net
+                .stress_data
+                .sections
+                .get(&edge_id)
+                .is_some_and(|s| s.rigid_mass_kg.is_some())
+            {
+                return Err(format!("N{node_id}: rigid leg E{edge_id} has no pipe stress and is outside this comparison."));
+            }
             let element = rigid
                 .compiled
                 .ope_input
@@ -256,6 +311,13 @@ pub fn compare(net: &PipingNetwork, condition_id: &str) -> Result<TeeComparison,
     }
     legs.sort_by_key(|leg| (leg.node_id, leg.edge_id));
     let mut warnings = check.warnings;
+    for c in &contacts {
+        if c.flexible_ope_closed != c.rigid_ope_closed
+            || c.flexible_sus_closed != c.rigid_sus_closed
+        {
+            warnings.push(format!("N{}: gap {} changes contact between tee models. Differences include support redistribution.", c.node_id, c.gap_id));
+        }
+    }
     let mut diagnostics = check.solver_diagnostics;
     for (label, result) in [
         ("Rigid SUS", Some(&case.sus)),
@@ -285,6 +347,6 @@ pub fn compare(net: &PipingNetwork, condition_id: &str) -> Result<TeeComparison,
         network_fingerprint: network_fingerprint(net), condition_id: condition_id.into(),
         reference_basis: "B31J-2017 · default stress options · governing edge range for this condition",
         historical_basis: "B31.3 Appendix D · Tutorial A welding tees only · rigid tees · run end OPE minus installed SUS · nominal Z · bending and torsion only · diagnostic, no design verdict",
-        legs, warnings,
+        legs, contacts, warnings,
     })
 }

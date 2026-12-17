@@ -644,6 +644,7 @@ export interface PipingBundle {
   report?: string;
   importFormat?: string;
   importWarnings?: string[];
+  teeConditionId?: string;
 }
 
 export interface OccasionalEdgeResult {
