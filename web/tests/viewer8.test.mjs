@@ -1,6 +1,7 @@
 import {test} from "node:test";
 import assert from "node:assert/strict";
-import {OrthographicCamera,PerspectiveCamera,Vector3} from "three";
+import {OrthographicCamera,PerspectiveCamera,Vector3,Vector4} from "three";
+import {clipDraftLink} from "../src/direct-move.ts";
 import {ViewportControls} from "../src/viewport-controls.ts";
 import {open,save} from "./workbench.mjs";
 import {buildSupport} from "../src/viewer-components.ts";
@@ -57,6 +58,70 @@ test("guide and stop faces move by the specified clearance on either side",()=>{
       assert.ok(Math.abs(b[i]-a[i]-.007)<1e-7,kind+" "+vertical+" "+a+" "+b);
     }
   }
+});
+
+test("Move clips links at the near plane before projecting a neighbour behind the eye",()=>{
+  const camera=new PerspectiveCamera(45,1,.1,100);
+  const clip=z=>new Vector4(.01,0,z,1).applyMatrix4(camera.projectionMatrix);
+  const [,end]=clipDraftLink(clip(-1),clip(1));
+  assert.ok(end.w>0 && Math.abs(end.z/end.w+1)<1e-10);
+  assert.ok(end.x/end.w>0 && end.x/end.w<1);
+  assert.equal(clipDraftLink(clip(1),clip(2)),undefined);
+});
+
+test("Move hides end-on axes, clips points behind the eye and preserves unrelated views",async t=>{
+  const p=await open(t);
+  await p.setViewportSize({width:1440,height:820});
+  await p.selectOption("#quick-select","node:4");
+  await p.selectOption("#case-select","ope:OPE1");
+  await p.click("#btn-deformed");
+  await p.click("#btn-move-node");
+  assert.equal(await p.getAttribute("#btn-deformed","aria-pressed"),"true");
+  await p.selectOption("#quick-select","node:14");
+  await p.click("#btn-move-node");
+  await p.click('[data-preset="top"]');
+  await p.waitForFunction(()=>document.querySelector('[aria-label="Drag Z"]').hidden);
+  assert.equal(await p.locator(".move-overlay line:not([stroke-dasharray]):visible").count(),2);
+  assert.equal(await p.getByLabel("Drag X").isVisible(),true);
+  await p.click('[data-preset="front"]');
+  await p.waitForFunction(()=>document.querySelector('[aria-label="Drag Y"]').hidden);
+  await p.click("#btn-projection");
+  const y=p.getByLabel("Move Y (m)");
+  const initial=await y.inputValue();
+  await y.fill("-500");
+  assert.equal(await p.locator(".move-handle:visible").count(),0);
+  assert.equal(await p.locator(".move-overlay svg").isVisible(),false);
+  await y.fill(initial);
+  assert.ok(await p.getByLabel("Drag Z").isVisible());
+});
+
+test("Move protects the selected station from deletion and allows immediate undo",async t=>{
+  const p=await open(t);
+  await p.selectOption("#quick-select","edge:14");
+  await p.locator("#btn-ed-split").evaluate(b=>b.click());
+  await p.waitForSelector('#btn-ed-merge:enabled',{state:"attached"});
+  const before=(await save(p)).network;
+  await p.click("#btn-move-node");
+  const box=await p.getByLabel("Drag Z").boundingBox();
+  await p.mouse.move(box.x+13,box.y+13);
+  await p.mouse.down();
+  await p.mouse.move(box.x+13,box.y-12);
+  await p.mouse.up();
+  for(const key of ["Delete","Backspace"]) {
+    await p.keyboard.press(key);
+    assert.ok(await p.locator(".move-draft").isVisible());
+  }
+  assert.deepEqual((await save(p)).network,before);
+  const result=await p.evaluate(()=>{
+    const undo=document.querySelector("#btn-undo");
+    document.querySelector(".move-draft").requestSubmit();
+    const title=undo.title;
+    undo.click();
+    return title;
+  });
+  assert.match(result,/unsolved edit/);
+  await p.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  assert.deepEqual((await save(p)).network,before);
 });
 
 test("Move previews and cancels a drag, rejects a collapsed pipe, solves and undoes",async t=>{

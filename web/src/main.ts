@@ -482,7 +482,7 @@ class PipingWorkbenchApp {
   /** The next loaded bundle starts a new history (a new model, not an edit of this one). */
   private historyResetPending = true;
   private autosavePaused = false;
-  private restoringHistory = false;
+  private solveGeneration = 0;
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
@@ -796,11 +796,12 @@ class PipingWorkbenchApp {
     byId("btn-move-node").onclick = () => {
       const move = this.viewer.move;
       if (move.active) { move.close(); return; }
-      this.sideReview.close();
-      this.viewer.clearMode();
-      this.viewer.measure.setActive(false);
-      if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
-      const issue = move.edit(this.bundle.network,this.selection,(node,position,gap)=>{
+      const issue = move.edit(this.bundle.network,this.selection,()=>{
+        this.sideReview.close();
+        this.viewer.clearMode();
+        this.viewer.measure.setActive(false);
+        if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+      },(node,position,gap)=>{
         node.position = position;
         if (gap!=null && (node.support.kind==="guide" || node.support.kind==="lineStop")) node.support.clearanceM = gap;
         this.renderedEditorKey = "";
@@ -1241,10 +1242,6 @@ class PipingWorkbenchApp {
       this.scheduleLiveResolve();
     });
     byId<HTMLButtonElement>("btn-solve").addEventListener("click", () => {
-      if (this.solveTimer !== null) {
-        window.clearTimeout(this.solveTimer);
-        this.solveTimer = null;
-      }
       void this.resolveCurrentNetwork(true, true);
     });
 
@@ -1424,7 +1421,10 @@ class PipingWorkbenchApp {
       return;
     }
     if (command || e.altKey) return;
-    if ((this.viewer.measure.active || this.runs.active) && (e.key === "Delete" || e.key === "Backspace")) return;
+    if ((this.viewer.move.active || this.viewer.measure.active || this.runs.active) && (e.key === "Delete" || e.key === "Backspace")) {
+      e.preventDefault();
+      return;
+    }
     const preset = (name: string) => document.querySelector<HTMLButtonElement>(`[data-preset="${name}"]`)?.click();
     const display = (key: string) => {
       const input = document.querySelector<HTMLInputElement>(`[data-display="${key}"]`);
@@ -2097,35 +2097,51 @@ class PipingWorkbenchApp {
     if (Number.isFinite(tInst)) net.installTemperatureC = tInst;
   }
 
+  private cancelPendingSolve(): void {
+    this.solveGeneration++;
+    if (this.solveTimer !== null) window.clearTimeout(this.solveTimer);
+    this.solveTimer = null;
+  }
+
   private scheduleLiveResolve(): void {
+    this.cancelPendingSolve();
     this.clearPreviousChecks();
     this.setSolveState("ready");
-    if (this.solveTimer !== null) window.clearTimeout(this.solveTimer);
+    this.syncHistoryButtons();
     this.solveTimer = window.setTimeout(() => {
       this.solveTimer = null;
       void this.resolveCurrentNetwork(true);
     }, 220);
   }
 
-  private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false): Promise<void> {
+  private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false, restoringHistory = false): Promise<void> {
+    this.cancelPendingSolve();
+    const generation = this.solveGeneration;
+    const stale = () => generation !== this.solveGeneration;
     this.clearPreviousChecks();
     this.setSolveState("solving");
+    let applying = false;
     try {
       // Only a structural draft accepted by WASM can advance draft history.
       // Invalid edits and failed edits of solved models keep the last good save.
-      if (this.stressDraft || (this.restoringHistory && this.history.current?.notes.importFormat === "stress")) {
+      if (this.stressDraft || (restoringHistory && this.history.current?.notes.importFormat === "stress")) {
         const draft = await engine.importText(JSON.stringify({
           importFormat: "stress", network: toWasmNetwork(this.bundle.network),
         }));
+        if (stale()) return;
         if (draft.solveError) {
-          this.loadBundle(draft.bundle, preserveCamera, 0, true, draft.solveError);
+          applying = true;
+          this.loadBundle(draft.bundle, preserveCamera, 0, true, draft.solveError, restoringHistory);
           return;
         }
       }
       const res = await engine.evaluate(this.bundle.network);
-      this.loadBundle(res.bundle, preserveCamera, res.solveMs);
+      if (stale()) return;
+      applying = true;
+      this.loadBundle(res.bundle, preserveCamera, res.solveMs, undefined, undefined, restoringHistory);
       if (showResults) this.showResults("stress");
     } catch (err) {
+      if (!applying && stale()) return;
       const message = err instanceof Error ? err.message : String(err);
       this.validateCatalog(this.bundle.network);
       this.viewer.setBundle(this.bundle, true, false);
@@ -2962,11 +2978,8 @@ class PipingWorkbenchApp {
 
   // ── Bundle State & Rendering ──────────────────────────────────────
 
-  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string): void {
-    if (this.solveTimer !== null) {
-      window.clearTimeout(this.solveTimer);
-      this.solveTimer = null;
-    }
+  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string, restoringHistory = false): void {
+    this.cancelPendingSolve();
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
@@ -3026,7 +3039,7 @@ class PipingWorkbenchApp {
     if (!preserveCamera) this.viewer.setVesselNozzles([]);
     this.validateCatalog(bundle.network);
     this.viewer.setBundle(bundle, preserveCamera, !solveError);
-    if (this.restoringHistory && !this.catalog && this.history.current?.snapshot === snapshotNetwork(bundle.network)) {
+    if (restoringHistory && !this.catalog && this.history.current?.snapshot === snapshotNetwork(bundle.network)) {
       const previous = this.catalogHistory.get(this.history.current);
       if (previous) this.applyCatalog(previous, true);
     }
@@ -3046,7 +3059,7 @@ class PipingWorkbenchApp {
       this.renderStatusCounts();
       byId("case-count").textContent = "0";
       this.syncTableSelection();
-      this.recordHistory();
+      this.recordHistory(restoringHistory);
       return;
     }
     this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
@@ -3061,7 +3074,7 @@ class PipingWorkbenchApp {
     this.renderStatusCounts();
     this.rebuildCases();
     this.syncTableSelection();
-    this.recordHistory();
+    this.recordHistory(restoringHistory);
   }
 
   private showStorageWarning(): void {
@@ -3097,13 +3110,13 @@ class PipingWorkbenchApp {
   }
 
   /** Records the model state just loaded (a new model, an edit, or an undo/redo step) and autosaves it. */
-  private recordHistory(): void {
+  private recordHistory(restoringHistory: boolean): void {
     const network = this.bundle.network;
     const snapshot = snapshotNetwork(network);
     if (this.historyResetPending) {
       this.history.reset(snapshot, importNotes(this.bundle));
       this.historyResetPending = false;
-    } else if (!this.restoringHistory) {
+    } else if (!restoringHistory) {
       const before = this.history.current;
       this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model", importNotes(this.bundle));
     }
@@ -3148,13 +3161,9 @@ class PipingWorkbenchApp {
       snapshot = entry.snapshot;
       message = entry.label;
     }
-    this.restoringHistory = true;
     this.bundle.network = JSON.parse(snapshot);
     this.renderedEditorKey = "";
-    void this.resolveCurrentNetwork(true).finally(() => {
-      this.restoringHistory = false;
-      this.syncHistoryButtons();
-    });
+    void this.resolveCurrentNetwork(true, false, true);
     this.toast("ok", direction < 0 ? "Undo" : "Redo", message);
   }
 

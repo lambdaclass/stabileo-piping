@@ -848,8 +848,9 @@ export function buildSupport(
     const riser = Math.abs(tangent.z) > .95;
     if (riser) {
       add(cylZ(1.32*r,1.32*r,-.4*r,.4*r,28));
-      for (const side of [-1,1]) for (const x of [-1,1]) {
-        add(box(.65*r,1.45*r,.26*r,x*1.42*r,0,side*(.53*r+clearance)),plateC);
+      for (const side of [-1,1]) {
+        for (const x of [-1,1]) add(box(.65*r,1.45*r,.26*r,x*1.42*r,0,side*(.53*r+clearance)),plateC);
+        arrow(new THREE.Vector3(1.42*r,0,side*(.75*r+clearance)),new THREE.Vector3(0,0,-side),1.1*r);
       }
     } else {
       add(cylX(1.25*r,1.25*r,-.4*r,.4*r,28));

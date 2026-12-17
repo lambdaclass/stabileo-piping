@@ -3877,7 +3877,7 @@ export class PipingViewer3D {
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
     const fraction = (ev.clientX - rect.left) / rect.width;
-    this.pointerNdc.x = (this.splitLabels ? (fraction*2)%1 : fraction) * 2 - 1;
+    this.pointerNdc.x = (this.splitLabels ? 2*fraction - (fraction < .5 ? 0 : 1) : fraction) * 2 - 1;
     this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const ray = this.raycaster.ray;

@@ -1,4 +1,4 @@
-import { Camera, Raycaster, Vector2, Vector3 } from "three";
+import { Camera, Raycaster, Vector2, Vector3, Vector4 } from "three";
 import { isArcPiece } from "./stress-data.ts";
 import type { PipingNetwork, PipingNode, SelectionTarget, Vec3 } from "./types.ts";
 
@@ -6,6 +6,24 @@ const axes = ["X","Y","Z"];
 const colors = ["#ff7468","#64e4a6","#71bdff"];
 const basis = axes.map((_,i)=>new Vector3().setComponent(i,1));
 const distance = (a: Vec3,b: Vec3) => Math.hypot(...a.map((v,i)=>v-b[i]));
+
+// Below this angle a pixel can represent over ten times the normal travel.
+// Use the same cutoff for showing the handle and accepting a drag.
+const minSinSquared = .01;
+
+// Clip the preview before perspective division. A neighbour can be behind
+// the camera even if the edited point is visible.
+export function clipDraftLink(a:Vector4, b:Vector4): [Vector4,Vector4] | undefined {
+  let lo=0, hi=1;
+  for (const axis of ["x","y","z"] as const) for (const sign of [-1,1]) {
+    const from=a.w+sign*a[axis], to=b.w+sign*b[axis];
+    if (from<0 && to<0) return;
+    if (from<0) lo=Math.max(lo,from/(from-to));
+    if (to<0) hi=Math.min(hi,from/(from-to));
+    if (lo>hi) return;
+  }
+  return [a.clone().lerp(b,lo),a.clone().lerp(b,hi)];
+}
 
 function line(color: string, dashed=false) {
   const item = document.createElementNS("http://www.w3.org/2000/svg","line");
@@ -23,7 +41,9 @@ export class DirectMove {
   private render?: () => void;
   get active() { return !this.host.hidden; }
 
-  constructor(stage: HTMLElement, private camera:()=>Camera) {
+  private readonly camera: () => Camera;
+  constructor(stage: HTMLElement, camera: () => Camera) {
+    this.camera = camera;
     this.host.className = "move-overlay";
     this.host.hidden = true;
     stage.append(this.host);
@@ -38,7 +58,7 @@ export class DirectMove {
 
   draw() { this.render?.(); }
 
-  edit(net:PipingNetwork, selection:SelectionTarget, apply:(node:PipingNode,xyz:Vec3,gap?:number)=>void) {
+  edit(net:PipingNetwork, selection:SelectionTarget, onOpen:()=>void, apply:(node:PipingNode,xyz:Vec3,gap?:number)=>void) {
     const nodes = new Map(net.nodes.map(n=>[n.id,n]));
     const edge = selection?.kind==="edge" ? net.edges.find(e=>e.id===selection.id) : undefined;
     const id = selection?.kind==="node" ? selection.id : edge?.to;
@@ -48,6 +68,7 @@ export class DirectMove {
     const editable = (node:number) => connected(node).every(e=>e.kind.kind==="pipe" && !isArcPiece(net,e.id));
     const initial = options.find(editable);
     if (initial==null) return "Pick a station away from equipment, valves and imported bend arcs.";
+    onOpen();
     this.close();
     this.host.hidden = false;
     this.trigger.setAttribute("aria-pressed","true");
@@ -106,25 +127,39 @@ export class DirectMove {
       svg.replaceChildren(...links,...arms);
       this.render = () => {
         const draft = xyz();
-        if (!draft.every(Number.isFinite)) { svg.style.visibility="hidden"; handles.forEach(h=>h.hidden=true); return; }
-        svg.style.visibility="visible";
         const w = this.host.clientWidth, h = this.host.clientHeight;
         const camera = this.camera();
-        const project = (v:Vector3) => {
-          v.project(camera);
-          return new Vector2((v.x+1)*w/2,(1-v.y)*h/2);
-        };
-        const center = project(new Vector3(...draft));
-        const segment = (l: SVGLineElement, end:Vector2) => {
-          l.setAttribute("x1",String(center.x)); l.setAttribute("y1",String(center.y));
+        const clip = (p:Vec3) => new Vector4(...p,1).applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix);
+        const screen = (v:Vector4) => new Vector2((v.x/v.w+1)*w/2,(1-v.y/v.w)*h/2);
+        const point = clip(draft);
+        if (!draft.every(Number.isFinite) || !(point.w>0 && Math.abs(point.z)<=point.w)) {
+          svg.style.visibility="hidden";
+          handles.forEach(handle=>handle.hidden=true);
+          return;
+        }
+        svg.style.visibility="visible";
+        const center = screen(point);
+        const segment = (l: SVGLineElement, start:Vector2, end:Vector2) => {
+          l.setAttribute("x1",String(start.x)); l.setAttribute("y1",String(start.y));
           l.setAttribute("x2",String(end.x)); l.setAttribute("y2",String(end.y));
         };
-        neighbours.forEach((p,i)=>segment(links[i],project(new Vector3(...p))));
+        neighbours.forEach((p,i)=>{
+          const visible = clipDraftLink(point,clip(p));
+          links[i].style.display = visible ? "" : "none";
+          if (visible) segment(links[i],screen(visible[0]),screen(visible[1]));
+        });
+        const ray = new Raycaster();
+        ray.setFromCamera(new Vector2(point.x/point.w,point.y/point.w),camera);
         handles.forEach((handle,i)=>{
-          const axis = project(new Vector3(...draft).addScaledVector(basis[i],.01)).sub(center);
-          handle.hidden = axis.lengthSq()<1e-10;
+          const dot = ray.ray.direction.dot(basis[i]);
+          handle.hidden = 1-dot*dot < minSinSquared;
+          arms[i].style.display = handle.hidden ? "none" : "";
+          if (handle.hidden) return;
+          // Project the derivative at the station without stepping past the eye.
+          const v = new Vector4(...basis[i].toArray(),0).applyMatrix4(camera.matrixWorldInverse).applyMatrix4(camera.projectionMatrix);
+          const axis = new Vector2((v.x*point.w-point.x*v.w)*w, (point.y*v.w-v.y*point.w)*h);
           const end = axis.normalize().multiplyScalar(74).add(center);
-          segment(arms[i],end);
+          segment(arms[i],center,end);
           handle.style.transform = "translate("+end.x+"px,"+end.y+"px)";
         });
         panel.classList.toggle("at-left",center.x>w-350 && w>610);
@@ -152,19 +187,22 @@ export class DirectMove {
       };
       handles.forEach((handle,i)=>{
         handle.onpointerdown = e => {
-          if (e.button!==0) return;
+          if (e.button!==0 || handle.hidden) return;
           e.preventDefault();
           const start = new Vector3(...xyz());
           const camera = this.camera().clone();
           const rect = this.host.getBoundingClientRect();
           const axis = basis[i];
+          // The button is offset from the station. Track the cursor delta at
+          // the projected station, so pressing the button cannot move the point.
+          const anchor = start.clone().project(camera);
           // Closest point on the global axis to the cursor ray (also in perspective).
           const offset = (event:PointerEvent) => {
             const ray = new Raycaster();
-            ray.setFromCamera(new Vector2(2*(event.clientX-rect.left)/rect.width-1,1-2*(event.clientY-rect.top)/rect.height),camera);
+            ray.setFromCamera(new Vector2(anchor.x+2*(event.clientX-e.clientX)/rect.width,anchor.y-2*(event.clientY-e.clientY)/rect.height),camera);
             const {origin,direction} = ray.ray;
             const dot = direction.dot(axis);
-            if (1-dot*dot < 1e-6) return undefined;
+            if (1-dot*dot < minSinSquared) return undefined;
             const v = origin.sub(start);
             return (v.dot(axis)-dot*v.dot(direction))/(1-dot*dot);
           };
