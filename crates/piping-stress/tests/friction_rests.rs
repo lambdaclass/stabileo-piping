@@ -206,3 +206,227 @@ fn the_middle_of_a_long_line_locks() {
         assert!(reaction(&res, i)[0].abs() <= MU * normal[i - 1] && dx_mm(&res, i).abs() < 5e-3, "node {i}");
     }
 }
+/// Cantilever under weight with one unilateral prop. Three independent OPE states
+/// exercise axial pressure strain, friction below and at its limit, and lift-off.
+/// The closed form uses the documented contact springs, not a rigid prop.
+#[test]
+fn pressure_contact_reference() {
+    let (ea, w) = section();
+    let pipe = lookup_pipe(150, "40").unwrap();
+    let ka = ea / SPAN;
+    let kb = 3. * E_MPA * 1000. * pipe.moment_of_inertia_m4 / SPAN.powi(3);
+    let kn = 10_000. * kb;
+    let kt = MU * kn;
+    // The tip displacement wL^4/(8EI) is equivalent to a tip load 3wL/8.
+    let seat = 3. * w * SPAN / 8.;
+    let mut net = line(&[SupportKind::Anchor, SupportKind::Rest { friction: MU }], 0.);
+    let condition = |id: &str, pressure_pa| OperatingCondition {
+        id: id.into(),
+        name: id.into(),
+        temperature_c: T_INSTALL,
+        pressure_pa,
+        cycles: 7000,
+    };
+    net.conditions = vec![
+        condition("LOW", 10_000.),
+        condition("HIGH", 1_000_000.),
+        condition("LIFT", 1_000_000.),
+    ];
+    net.stress_data
+        .cases
+        .entry("LIFT".into())
+        .or_default()
+        .loads
+        .insert(2, [0., 0., 2. * seat, 0., 0., 0.]);
+
+    for enable_bourdon in [false, true] {
+        for _ in 0..2 {
+            net.conditions.reverse();
+            let opts = StressOptions {
+                enable_bourdon,
+                ..Default::default()
+            };
+            let result = solve_stress(&net, &opts).unwrap();
+            assert!(result.converged && !result.passed && !result.ranges_verified());
+            assert_eq!(result.condition_ranges.len(), 3);
+            for pair in &result.condition_ranges {
+                // At fixed contact the sustained and operating loads are identical.
+                // With lift-off the held SUS is a free cantilever. Only the upward
+                // tip force remains in the difference, giving M = 2·seat·L.
+                let lifts = pair.from_condition == "LIFT" || pair.to_condition == "LIFT";
+                let expected = if lifts {
+                    2. * seat * SPAN / pipe.section_modulus_m3 / 1000.
+                } else {
+                    0.
+                };
+                let actual = pair.edges[0].se_mpa;
+                assert!(
+                    (actual - expected).abs() < 1e-7,
+                    "{} to {}: {actual} vs {expected} MPa",
+                    pair.from_condition,
+                    pair.to_condition
+                );
+                let changes_pressure = pair.from_condition == "LOW" || pair.to_condition == "LOW";
+                assert_eq!(pair.verified, !changes_pressure);
+            }
+            for c in &net.conditions {
+                let lifted = c.id == "LIFT";
+                let applied = if lifted { 2. * seat } else { 0. };
+                let z = (applied - seat) / (kb + if lifted { 0. } else { kn });
+                let normal = (-kn * z).max(0.);
+                // Restrained closed-end force (1 - 2ν) p A_bore, ν = 0.3.
+                let pressure = if enable_bourdon {
+                    0.4 * c.pressure_pa * pipe.area_bore_m2 / 1000.
+                } else {
+                    0.
+                };
+                let trial = pressure * kt / (ka + kt);
+                let friction = trial.min(MU * normal);
+                let x = (pressure - friction) / ka;
+                if enable_bourdon && !lifted {
+                    assert_eq!(trial > MU * normal, c.id == "HIGH");
+                }
+                let rx = &result
+                    .condition_reactions
+                    .iter()
+                    .find(|r| r.condition_id == c.id)
+                    .unwrap()
+                    .reactions;
+                let rest = rx.iter().find(|r| r.node_id == 2).unwrap();
+                // The installed SUS has the prop seated even when OPE lifts it.
+                let seated_normal = seat * kn / (kn + kb);
+                let sustained = trial.min(MU * seated_normal);
+                let held = rest.sus_held_force_kn.unwrap_or(rest.sus_force_kn);
+                let force = |node| rx.iter().find(|r| r.node_id == node).unwrap().ope_force_kn;
+                let tip = result
+                    .condition_displacements
+                    .iter()
+                    .find(|r| r.condition_id == c.id)
+                    .unwrap()
+                    .displacements
+                    .iter()
+                    .find(|d| d.node_id == 2)
+                    .unwrap()
+                    .ope
+                    .translation_m;
+                for (label, expected, actual) in [
+                    ("installed SUS Fx (kN)", -sustained, rest.sus_force_kn[0]),
+                    ("installed SUS Fz (kN)", seated_normal, rest.sus_force_kn[2]),
+                    ("held SUS Fx (kN)", -friction, held[0]),
+                    ("held SUS Fz (kN)", normal, held[2]),
+                    ("support Fz (kN)", normal, force(2)[2]),
+                    ("support Fx (kN)", -friction, force(2)[0]),
+                    ("anchor Fx (kN)", friction, force(1)[0]),
+                    ("anchor Fz (kN)", w * SPAN - applied - normal, force(1)[2]),
+                    ("tip X (mm)", x * 1000., tip[0] * 1000.),
+                    ("tip Z (mm)", z * 1000., tip[2] * 1000.),
+                ] {
+                    assert!(
+                        (expected - actual).abs() < 1e-7,
+                        "{} {enable_bourdon} {label}: {expected} vs {actual}",
+                        c.id
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// A stuck starting state cycles for this sustained load, even in 16 increments.
+/// Check the sliding solution at the requested friction, including equilibrium.
+#[test]
+fn three_bearings_slide_under_transverse_sustained_loads() {
+    let mut net = line(&[
+        SupportKind::Anchor,
+        SupportKind::Rest { friction: 0.3 },
+        SupportKind::Rest { friction: 0.3 },
+        SupportKind::Rest { friction: 0.1 },
+    ], 129.);
+    net.nodes[3].position[0] = 13.;
+    net.conditions[0].pressure_pa = 10_000.;
+    for (node, (x, y)) in net.nodes[1..].iter_mut().zip([(-0.5, -1.), (2., 0.), (-2., 2.)]) {
+        node.external_load_kn = Some([x, y, 0., 0., 0., 0.]);
+    }
+    let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+    let r = solve_stress(&net, &opts).unwrap();
+    assert!(r.converged, "{:?}", r.warnings);
+    let force = |id| r.reactions.iter().find(|a| a.node_id == id).unwrap().sus_force_kn;
+    let [mut sum_x, mut sum_y, _] = force(1);
+    for (id, mu, expected_y) in [(2, 0.3, -0.708), (3, 0.3, -0.616), (4, 0.1, -0.043)] {
+        let [x, y, z] = force(id);
+        assert!(z > 0. && (x.hypot(y) - mu * z).abs() < 1e-6);
+        assert!((y - expected_y).abs() < 0.001);
+        sum_x += x;
+        sum_y += y;
+    }
+    assert!((sum_x - 0.5).abs() < 1e-7 && (sum_y + 1.).abs() < 1e-7);
+    assert!(r.certificate.max_ratio_upper_bound.is_none());
+}
+
+#[test]
+fn held_tension_certifies_only_the_prescribed_model_and_warns_with_or_without_friction() {
+    for friction in [0., 0.3] {
+        let mut net = line(&[SupportKind::Anchor, SupportKind::Rest { friction }], 0.);
+        net.conditions[0].pressure_pa = 1e6;
+        net.nodes[1].external_load_kn = Some([2., 1.5, 2., 0., 0., 0.]);
+        net.stress_data.cases.entry("HOT".into()).or_default().loads.insert(2, [0., 0., -5., 0., 0., 0.]);
+        let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+        let result = solve_stress(&net, &opts).unwrap();
+        let tip = result.reactions.iter().find(|r| r.node_id == 2).unwrap();
+        let [x, y, z] = tip.sus_held_force_kn.unwrap();
+        assert!(result.converged && z < -1. && x.hypot(y) < 1e-8);
+        assert!(result.warnings.iter().any(|w| w.contains("held closed")));
+        assert!(result.certificate.linear_certified, "{:?}", result.certificate);
+    }
+}
+
+/// The last bearing seats under an operating-only force. In sustained
+/// service the drop leg lifts off, so changing its friction cannot affect
+/// the installed solution. A failed iterate used to conceal this lift-off.
+#[test]
+fn free_sustained_solve_retains_lift_off_after_friction_restart() {
+    let mut net = line(&[
+        SupportKind::Anchor,
+        SupportKind::Rest { friction: 0.1 },
+        SupportKind::Free,
+        SupportKind::Rest { friction: 0.6 },
+    ], 0.);
+    net.nodes[1].position[0] = 5.8756636411842855;
+    net.nodes[2].position[0] = 8.798246911589596;
+    net.nodes[3].position = [8.798246911589596, 0., -5.413155691495777];
+    net.conditions[0].pressure_pa = 1e6;
+    net.nodes[3].external_load_kn = Some([2.5296371215182303, 0.43710218289926717, 0.3816129706955391, 0., 0., 0.]);
+    net.stress_data.cases.entry("HOT".into()).or_default().loads.insert(
+        4, [-2.4502510337628096, -1.1230039887091905, -2.4882925134524747, 0., 0., 0.],
+    );
+    let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+    let result = solve_stress(&net, &opts).unwrap();
+    assert!(result.converged, "{:?}", result.warnings);
+    let tip = result.reactions.iter().find(|r| r.node_id == 4).unwrap();
+    assert!(tip.ope_force_kn[2] > 0. && tip.sus_held_force_kn.unwrap()[2] < -3.);
+    assert!(tip.sus_force_kn.iter().all(|f| f.abs() < 1e-7));
+    let anchor = result.reactions.iter().find(|r| r.node_id == 1).unwrap();
+    assert!((anchor.sus_force_kn[2] - 3.111).abs() < 0.001);
+    assert!((result.edges[0].sl_mpa - 49.93).abs() < 0.01);
+    assert_eq!(result.edges[0].se_support_state, Some(piping_stress::SustainedSupportState::Installed));
+    // Removing friction at N4 is equivalent only in the lifted state.
+    // N4 carries load in OPE, so changing mu there also changes the range.
+    assert!((result.edges[0].se_mpa - 51.614).abs() < 0.001);
+    net.nodes[3].support = SupportKind::Rest { friction: 0. };
+    let smooth = solve_stress(&net, &opts).unwrap();
+    assert!((smooth.edges[0].sl_mpa - result.edges[0].sl_mpa).abs() < 1e-6);
+    assert!((smooth.edges[0].se_mpa - 69.365).abs() < 0.001);
+
+    net.stress_data.cases.clear();
+    for friction in [0.6, 0.] {
+        net.nodes[3].support = SupportKind::Rest { friction };
+        let free = solve_stress(&net, &opts).unwrap();
+        assert!(free.converged, "{:?}", free.warnings);
+        for r in &result.reactions {
+            let other = free.reactions.iter().find(|a| a.node_id == r.node_id).unwrap();
+            for (a, b) in r.sus_force_kn.iter().zip(other.ope_force_kn) {
+                assert!((a - b).abs() < 1e-6);
+            }
+        }
+    }
+}

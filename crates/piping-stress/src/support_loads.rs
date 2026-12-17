@@ -194,8 +194,8 @@ pub struct SheetSupport {
     /// `(1 − 2C/3)·Em/Ea` of ASME B31.3 §319.5.1 at this support. Not applied to any column.
     pub operating_reaction_factor: f64,
     /// Largest component of `Do + So + Af + Ff − OPE` (kN or kN·m): zero where the support
-    /// state of the installed sustained solve is the operating one, nonzero where a support
-    /// lifts off or seats between installation and operation.
+    /// states of the installed and held frictionless sustained solves agree.
+    /// Lift-off or seating can redistribute loads even to other supports.
     pub closure_residual: f64,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<SheetGap>,
@@ -272,7 +272,7 @@ fn seated_state(gaps: &[GapElement]) -> ContactState {
 }
 
 /// The operating support state held into a sustained solve: contact as in the operating
-/// state, friction stuck at the installed position (as the stress check's held SUS).
+/// state, with no friction in this load category.
 fn held(state: &ContactState) -> ContactState {
     ContactState {
         gaps: state
@@ -473,11 +473,13 @@ fn case(
 ///
 /// With one-way or friction supports (`use_nonlinear_contact`), with `SUSi` the sustained solve
 /// with the installed support state (vertical bearings seated, every gap free to settle):
-/// - `Do` = weight and spring presets alone, in the support state of `SUSi` held fixed (so
-///   `Do + So = SUSi` exactly); `Do = SUSi` when the model has no other sustained load.
+/// - `SUSi₀` repeats the installed sustained solve without friction. The reference
+///   column `SUS` and gap records still come from `SUSi` with actual friction.
+/// - `Do` = weight and spring presets alone, with the normal states of `SUSi₀` held
+///   and no friction. With no other sustained load, `Do = SUSi₀`.
 /// - `De`, `Dt` = the weight with empty pipe and with the test medium, each solved like `SUSi`
 ///   (installed state, free to settle) on its own.
-/// - `So` = `SUSi − Do`, only when there are external sustained forces or Bourdon elongation.
+/// - `So` = `SUSi₀ − Do`, only when there are external sustained forces or Bourdon elongation.
 /// - `Af` = `OPE₀ − SUSh₀`: the operating solve without friction minus the sustained solve
 ///   without friction in the support state of `OPE₀` held (horizontal guides and stops free to
 ///   settle), the same held state the stress check uses for S_E. Thermal, pressure
@@ -486,7 +488,7 @@ fn case(
 /// - `W`, `E`, other occasional: the pure occasional solve with linear (bilateral) supports,
 ///   as `solve_occasional`; rests that would lift off are listed in `warnings`.
 ///
-/// So `Do + So + Af + Ff = OPE + (SUSi − SUSh₀)`: the sum is the operating load wherever the
+/// So `Do + So + Af + Ff = OPE + (SUSi₀ − SUSh₀)`: the sum is the operating load wherever the
 /// installed and the held operating support states agree (`closure_residual` says where not).
 /// Without nonlinear supports every case is linear and the categories superpose exactly.
 pub fn support_load_sheet(
@@ -524,16 +526,33 @@ pub fn support_load_sheet(
         "SUS (installed)",
         &mut warnings,
     )?;
+    // Ff already includes the entire operating friction contribution. Using
+    // SUSi here would add sustained friction a second time and could even
+    // freeze a pressure-induced slip direction into the weight-only solve.
+    let installed_zero = if has_friction {
+        Some(solve(
+            &c,
+            &c.sus_input,
+            &zero,
+            Start::Seated,
+            Preset::Sustained,
+            "SUS (installed, mu = 0)",
+            &mut warnings,
+        )?)
+    } else {
+        None
+    };
+    let sus_i0 = installed_zero.as_ref().unwrap_or(&sus_i);
     let other_sustained = c.sus_input.loads.len() != c.dead_loads.len();
     let d_o = if other_sustained {
-        let start = match &sus_i.state {
+        let start = match &sus_i0.state {
             Some(s) => Start::Frozen(s.clone()),
             None => Start::Seated,
         };
         Some(solve(
             &c,
             &with_loads(&c.sus_input, &c.dead_loads),
-            &gaps,
+            &zero,
             start,
             Preset::Sustained,
             "Do",
@@ -542,7 +561,7 @@ pub fn support_load_sheet(
     } else {
         None
     };
-    let d_o_rxn = d_o.as_ref().map_or(&sus_i.rxn, |s| &s.rxn);
+    let d_o_rxn = d_o.as_ref().map_or(&sus_i0.rxn, |s| &s.rxn);
 
     // Empty and test-filled weight, each in its own installed state.
     let lock_springs = !sheet.springs_free_in_test;
@@ -617,20 +636,12 @@ pub fn support_load_sheet(
         }
         Some(_) => {
             warnings.push("OPE (mu = 0) did not settle cleanly; Af is taken from the installed sustained state.".into());
-            Some(solve(
-                &c,
-                &c.sus_input,
-                &zero,
-                Start::Seated,
-                Preset::Sustained,
-                "SUS (mu = 0)",
-                &mut warnings,
-            )?)
+            None
         }
         // Linear model: one sustained solve.
         None => None,
     };
-    let sus_h0_rxn = sus_h0.as_ref().map_or(&sus_i.rxn, |s| &s.rxn);
+    let sus_h0_rxn = sus_h0.as_ref().map_or(&sus_i0.rxn, |s| &s.rxn);
 
     // Occasional cases.
     let mut occ = Vec::new();
@@ -726,9 +737,9 @@ pub fn support_load_sheet(
             SheetCategory::OperatingDead,
             "Operating dead load (pipe + contents + insulation)",
             if other_sustained {
-                "Weight and spring presets, in the installed sustained support state held fixed"
+                "Weight and spring presets without friction, holding the installed frictionless sustained contact pattern"
             } else {
-                "Sustained solve (weight and spring presets), installed support state"
+                "Sustained solve (weight and spring presets) without friction, installed support state"
             },
             Some("permanent"),
         ),
@@ -758,7 +769,7 @@ pub fn support_load_sheet(
             "So",
             SheetCategory::OtherSustained,
             "Other sustained loads (external forces, pressure elongation)",
-            "SUS (installed) minus Do, same support state",
+            "Installed sustained solve without friction minus Do, same contact pattern",
             Some("other"),
         ));
     }
@@ -803,7 +814,7 @@ pub fn support_load_sheet(
             .ok_or_else(|| format!("Missing node {node_id}"))?;
         let (kind, mu) = support_type(&node.support);
         let do_ = at(d_o_rxn, node_id);
-        let so = minus(at(&sus_i.rxn, node_id), do_);
+        let so = minus(at(&sus_i0.rxn, node_id), do_);
         let af = minus(at(&ope0_ref.rxn, node_id), at(sus_h0_rxn, node_id));
         let ff = minus(at(&ope.rxn, node_id), at(&ope0_ref.rxn, node_id));
         let total = at(&ope.rxn, node_id);
@@ -867,7 +878,9 @@ pub fn support_load_sheet(
                 .into(),
         );
     }
-    if !has_friction {
+    if has_friction {
+        notes.push("Do + So is the installed sustained load without friction. Ff includes all operating friction. The SUS reference includes sustained friction and can differ from Do + So.".into());
+    } else {
         notes.push("No support has friction: Ff is zero.".into());
     }
     if sheet.occasional.is_empty() {
@@ -891,6 +904,7 @@ pub fn support_load_sheet(
     }
     let converged = [
         Some(&sus_i),
+        installed_zero.as_ref(),
         d_o.as_ref(),
         Some(&d_e),
         Some(&d_t),
