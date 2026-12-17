@@ -408,14 +408,29 @@ fn units_from_xml(
     Ok((factors, labels))
 }
 
+/// An ambiguous size change in source coordinates. Matching the dimensions alone
+/// does not establish what fitting the author intended.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReducerCandidate {
+    pub from: usize,
+    pub to: usize,
+    pub inlet_od_mm: f64,
+    pub outlet_od_mm: f64,
+    pub length_mm: f64,
+    pub eccentric: bool,
+}
+
 /// Options for reading a CAESAR II XML input export.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct CaesarXmlOptions {
     /// Take elements whose length and size pair match ASME B16.9 Table 11 as reducers. The XML
     /// export drops reducer records, so this recovers them, but it also turns a run the modeller
     /// left as plain pipe into a reducer. Off by default: the model is read as entered, and the
     /// candidates are listed in a warning.
     pub infer_b169_reducers: bool,
+    /// Only these directed source node pairs. Mutually exclusive with inferring all.
+    pub reducer_elements: Vec<[usize; 2]>,
 }
 
 /// Map a CAESAR II XML input export onto the neutral-file structure, with the default
@@ -783,34 +798,7 @@ pub fn parse_caesar_input_xml_with(
             None,
         ));
     }
-    if !options.infer_b169_reducers {
-        let candidates = infer_b169_reducers(&mut raw.clone(), &factors);
-        if !candidates.is_empty() {
-            raw.format_warnings.push(ImportWarning::new(
-                "ciiXmlReducerCandidates",
-                format!(
-                    "The XML export has no reducer records; these elements match an ASME B16.9 Table 11 reducer and were kept as plain pipe (enable B16.9 reducer inference to take them as reducers): {}",
-                    candidates.join(", ")
-                ),
-                None,
-            ));
-        }
-    }
-    let reducers = if options.infer_b169_reducers {
-        infer_b169_reducers(&mut raw, &factors)
-    } else {
-        Vec::new()
-    };
-    if !reducers.is_empty() {
-        raw.format_warnings.push(ImportWarning::new(
-            "ciiXmlReducerInferred",
-            format!(
-                "The XML export has no reducer records; taken as ASME B16.9 reducers (Table 11 end-to-end length, concentric or eccentric): {}",
-                reducers.join(", ")
-            ),
-            None,
-        ));
-    }
+    apply_reducer_choices(&mut raw, &factors, options)?;
     raw.format_warnings.extend(warnings);
     raw.format_warnings.push(ImportWarning::new(
         "ciiXmlInput",
@@ -869,10 +857,25 @@ fn same_od_mm(a: f64, b: f64) -> bool {
 /// * its length along the next element is the table's end-to-end length H (±1 mm), and its
 ///   offset across it is nil (concentric) or `(D1 − D2)/2` (eccentric, flat side), ±1 mm.
 ///
-/// Returns the elements taken.
-fn infer_b169_reducers(raw: &mut CiiRaw, factors: &[f64; 22]) -> Vec<String> {
+/// Reject stale or ambiguous choices rather than silently changing other elements.
+fn apply_reducer_choices(
+    raw: &mut CiiRaw,
+    factors: &[f64; 22],
+    options: CaesarXmlOptions,
+) -> Result<(), String> {
+    let mut selected = std::collections::BTreeSet::new();
+    for pair in options.reducer_elements {
+        if options.infer_b169_reducers {
+            return Err("Choose either inferB169Reducers or reducerElements, not both".into());
+        }
+        if !selected.insert(pair) {
+            return Err(format!("Duplicate reducer element {}-{}", pair[0], pair[1]));
+        }
+    }
     let mm = |v: f64, slot: usize| v / factors[slot] * 25.4;
     let mut taken = Vec::new();
+    let mut kept = Vec::new();
+    let mut candidates = Vec::new();
     for k in 0..raw.elements.len() {
         let e = &raw.elements[k];
         let aux = &e.aux;
@@ -912,14 +915,27 @@ fn infer_b169_reducers(raw: &mut CiiRaw, factors: &[f64; 22]) -> Vec<String> {
             continue;
         }
         let (od, wall) = (next.od, next.wall);
-        taken.push(format!(
+        let label = format!(
             "{}-{} ({:.1} x {:.1} mm{})",
             e.from,
             e.to,
             d1,
             d2,
             if across > 1.0 { ", eccentric" } else { "" }
-        ));
+        );
+        if !options.infer_b169_reducers && !selected.remove(&[e.from, e.to]) {
+            kept.push(label);
+            candidates.push(ReducerCandidate {
+                from: e.from,
+                to: e.to,
+                inlet_od_mm: d1,
+                outlet_od_mm: d2,
+                length_mm: along,
+                eccentric: across > 1.0,
+            });
+            continue;
+        }
+        taken.push(label);
         raw.reducers.push(CiiReducer {
             od,
             wall,
@@ -927,7 +943,26 @@ fn infer_b169_reducers(raw: &mut CiiRaw, factors: &[f64; 22]) -> Vec<String> {
         });
         raw.elements[k].aux.reducer = raw.reducers.len();
     }
-    taken
+    if let Some([from, to]) = selected.first() {
+        return Err(format!("Element {from}-{to} is not a B16.9 reducer candidate in this input"));
+    }
+    if !kept.is_empty() {
+        let mut warning = ImportWarning::new(
+            "ciiXmlReducerCandidates",
+            format!("XML omits reducer records. B16.9 size changes kept as plain pipe: {}", kept.join(", ")),
+            None,
+        );
+        warning.reducer_candidates = candidates;
+        raw.format_warnings.push(warning);
+    }
+    if !taken.is_empty() {
+        raw.format_warnings.push(ImportWarning::new(
+            "ciiXmlReducerInferred",
+            format!("XML omits reducer records. Inferred B16.9 reducers from dimensions: {}", taken.join(", ")),
+            None,
+        ));
+    }
+    Ok(())
 }
 
 /// Import a CAESAR II XML input export into a [`piping_ir::PipingNetwork`].
@@ -1423,10 +1458,27 @@ mod tests {
             .iter()
             .any(|w| w.code == "ciiXmlReducerInferred"));
 
+        assert_eq!(listed.reducer_candidates.len(), 3);
+        assert!(listed.reducer_candidates[0].eccentric);
+        let choose = |pairs| parse_caesar_input_xml_with(&xml, CaesarXmlOptions {
+            reducer_elements: pairs,
+            ..Default::default()
+        });
+        let partial = choose(vec![[60, 70]]).unwrap();
+        assert_eq!(partial.reducers.len(), 1);
+        assert_eq!(partial.elements[5].aux.reducer, 1);
+        assert_eq!(partial.elements[1].aux.reducer, 0);
+        assert_eq!(partial.elements[7].aux.reducer, 0);
+        assert_eq!(partial.format_warnings.iter().map(|w| w.reducer_candidates.len()).sum::<usize>(), 2);
+        assert!(choose(vec![[70, 60]]).is_err());
+        assert!(choose(vec![[60, 70], [60, 70]]).is_err());
+        assert!(choose(vec![[40, 50]]).is_err());
+
         let raw = parse_caesar_input_xml_with(
             &xml,
             CaesarXmlOptions {
                 infer_b169_reducers: true,
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1554,6 +1606,10 @@ mod tests {
             }]
         );
         let at = |id| net.nodes.iter().find(|n| n.id == id).unwrap().position;
+        let stop = &net.stress_data.bilinear_stops[&40][0];
+        assert_eq!(stop.dof, 3);
+        assert!((stop.yield_load.unwrap() - 1.0).abs() < 1e-5);
+        assert!((stop.second_stiffness - 0.057296).abs() < 1e-5);
         assert_eq!(at(30), at(40));
         assert!(piping_ir::validate_network(net).is_ok());
         let guide = &net.nodes.iter().find(|n| n.id == 50).unwrap().support;

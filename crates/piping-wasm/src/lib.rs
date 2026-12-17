@@ -168,11 +168,14 @@ pub fn import_text_and_solve_json(content: &str) -> String {
 }
 
 /// Import options for [`import_text_and_solve_with_options_json`].
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 struct ImportTextOptions {
     /// CAESAR II XML input: read B16.9 Table 11 reducer lengths as reducers.
     infer_b169_reducers: bool,
+    reducer_elements: Vec<[usize; 2]>,
+    /// Display name for an otherwise anonymous CAESAR II import.
+    cii_name: Option<String>,
 }
 
 /// [`import_text_and_solve_json`] with options as JSON (`{"inferB169Reducers": bool}`).
@@ -187,7 +190,7 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
         return err_response("Input content is empty.", None);
     }
 
-    let (format, network, warnings, summary): (
+    let (format, mut network, warnings, summary): (
         String,
         PipingNetwork,
         Vec<ImportWarning>,
@@ -213,13 +216,14 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
             }
         }
     } else {
-        let imported = if options.infer_b169_reducers
+        let imported = if (options.infer_b169_reducers || !options.reducer_elements.is_empty())
             && piping_interop::caesar_xml::is_caesar_input_xml(content)
         {
             piping_interop::caesar_xml::import_caesar_input_xml_with(
                 content,
                 piping_interop::caesar_xml::CaesarXmlOptions {
-                    infer_b169_reducers: true,
+                    infer_b169_reducers: options.infer_b169_reducers,
+                    reducer_elements: options.reducer_elements,
                 },
             )
         } else {
@@ -238,6 +242,11 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
         }
     };
 
+    if format == "cii" && network.name == "Imported CAESAR II" {
+        if let Some(name) = options.cii_name.filter(|s| !s.trim().is_empty()) {
+            network.name = name;
+        }
+    }
     if let Err(errors) = validate_network(&network) {
         return err_response(
             format!(
@@ -260,6 +269,7 @@ pub fn import_text_and_solve_with_options_json(content: &str, options_json: &str
             return err_response(
                 message,
                 Some(json!({
+                    "validatedGeometry": true,
                     "format": format,
                     "warnings": warnings,
                     "summary": summary,

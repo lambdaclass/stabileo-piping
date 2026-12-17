@@ -146,6 +146,10 @@ fn anchor_movements_enter_y() {
     let r = &screen_eq16(&net, &StressOptions::default()).unwrap()[0];
     let (y, _) = by_hand(a, b, a + b, mv);
     record("y with a moving far anchor (mm)", y, r.y_mm.unwrap());
+    net.nodes[2].imposed_displacement_m = Some(mv);
+    net.stress_data.cases.get_mut("HOT").unwrap().movements.insert(3, [None; 6]);
+    let fallback = screen_eq16(&net, &StressOptions::default()).unwrap();
+    assert_eq!(fallback[0].y_mm, r.y_mm);
 }
 
 #[test]

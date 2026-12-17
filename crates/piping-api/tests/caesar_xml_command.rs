@@ -85,3 +85,22 @@ fn import_caesar_xml_infers_reducers_only_on_request() {
     assert!(!codes(&inferred).iter().any(|c| c == "ciiXmlReducerCandidates"));
     assert_eq!(reducer_midpoints(&inferred), 1);
 }
+
+#[test]
+fn import_caesar_xml_requires_matching_directed_reducer_choices() {
+    let xml = reducer_xml();
+    let plain = import(json!({"command":"importCaesarXml","content":xml}));
+    let warning = plain["warnings"].as_array().unwrap().iter()
+        .find(|w| w["code"] == "ciiXmlReducerCandidates").unwrap();
+    let c = &warning["reducerCandidates"][0];
+    assert_eq!(c["from"], 20);
+    assert_eq!(c["to"], 30);
+    assert_eq!(c["eccentric"], false);
+    let selected = import(json!({"command":"importCaesarXml","content":xml,"reducerElements":[[20,30]]}));
+    assert_eq!(reducer_midpoints(&selected), 1);
+    for (all, pairs) in [(false, json!([[30,20]])), (true, json!([[20,30]]))] {
+        let request = json!({"command":"importCaesarXml","content":xml,"inferB169Reducers":all,"reducerElements":pairs});
+        let response: Value = serde_json::from_str(&execute_json(&request.to_string())).unwrap();
+        assert_eq!(response["status"], "error", "{response}");
+    }
+}

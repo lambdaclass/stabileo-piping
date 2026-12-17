@@ -358,6 +358,22 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   setText(summary, "p", parts.join(" · "));
   out.append(summary);
 
+  const history = record(data.structuralHistory);
+  if (Array.isArray(history.timesS) && history.verified !== true) {
+    const causes: Record<string, string> = {
+      bilinearInitialStiffness: "Bilinear stops use initial stiffness only. Verify post-yield movement",
+      sustainedContactFallback: "Sustained support contact could not be verified",
+      spanMeshLimit: "The modal mesh reached its refinement limit",
+      modeSensitive: "Peak stress is sensitive to the number of modes",
+      coarseTimeStep: "The time step is too large for the retained modes",
+    };
+    const issues = Array.isArray(history.verificationIssues) ? history.verificationIssues : [];
+    const reason = history.verified === false
+      ? issues.map(key => causes[String(key)] ?? String(key)).join(". ") || "Review the solver warnings"
+      : "Verification data missing. Recalculate with the current engine";
+    resultSummary(out, "Unverified", "Structural history · " + reason + ".");
+  }
+
   const j = record(field(data, "joukowsky"));
   if (Object.keys(j).length) {
     const crit = field(j, "criticalTimeS");
@@ -429,7 +445,6 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     [0, 1, 2, 3, 4, 5, 6, 7],
   );
   surgeProtections(out, data, nodeName);
-  const history = record(data.structuralHistory);
   if (Array.isArray(history.timesS)) renderStructuralHistory(out, history, nodeName);
   surgeLoads(out, data, nodeName);
   const assumptions = Array.isArray(data.assumptions) ? data.assumptions : [];
@@ -641,9 +656,10 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
     surgeChart(out, mid, [{ label: `Damper ${i+1} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
   });
   setText(out, "h4", "Peak combined stress by edge", "surge-subtitle");
-  resultTable(out, ["Edge","t (s)","SUS (MPa)","Transient (MPa)","Total (MPa)","Limit (MPa)","Use (%)"],
+  resultTable(out, ["Edge","t (s)","SUS (MPa)","Transient (MPa)","Total (MPa)","Limit (MPa)","Use (%)","Check"],
     rows(h.edgePeaks).sort((a,b) => Number(b.ratio)-Number(a.ratio)).map(e => [
-      cell(e.edgeId,0),cell(e.timeS,5),cell(e.slMpa),cell(e.sOccMpa),cell(e.totalStressMpa),cell(e.allowableMpa),cell(e.ratio,2,100)
+      cell(e.edgeId,0),cell(e.timeS,5),cell(e.slMpa),cell(e.sOccMpa),cell(e.totalStressMpa),cell(e.allowableMpa),cell(e.ratio,2,100),
+      Number(e.ratio) > 1 ? "Over limit" : h.verified === true && e.passed === true ? "Within limit" : "Unverified"
     ]), [1,2,3,4,5,6]);
   setText(out, "h4", "Dynamic support reactions at peak force · excludes SUS", "surge-subtitle");
   resultTable(out, ["Node","t (s)","Fx (kN)","Fy (kN)","Fz (kN)","Mx (kN·m)","My (kN·m)","Mz (kN·m)"],
@@ -667,6 +683,7 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
         `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together.`,
     );
     out.append(line);
+    if (occ.verified === false) renderWarnings(out, occ.warnings);
   }
   // Per-leg factors from the modal frequencies (computeDlf), keyed by the leg's end nodes.
   const dlfInfo = record(field(data, "dynamicLoadFactors"));
@@ -675,6 +692,7 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
     dlfByLeg.set(`${field(l, "startNode")}:${field(l, "endNode")}`, Number(field(l, "dynamicLoadFactor")));
   }
   if (dlfByLeg.size) {
+    renderWarnings(out, dlfInfo.warnings);
     const freqs = Array.isArray(dlfInfo.frequenciesHz) ? (dlfInfo.frequenciesHz as number[]) : [];
     const note = document.createElement("p");
     note.className = "empty-hint";
@@ -715,7 +733,8 @@ function renderOccasional(out: HTMLElement, data: RecordData): void {
   const edges = rows(data.edges).sort((a, b) => Number(b.ratio) - Number(a.ratio));
   resultTable(out, ["Edge", "Sustained (MPa)", "Occasional (MPa)", "Combined (MPa)", "Allowable (MPa)", "Use (%)", "Check"],
     edges.map((edge) => [cell(field(edge, "edgeId"), 0), cell(field(edge, "slMpa")), cell(field(edge, "sOccMpa")),
-      cell(field(edge, "totalStressMpa")), cell(field(edge, "allowableMpa")), cell(edge.ratio, 1, 100), verdict(edge.passed)]), [0, 1, 2, 3, 4, 5]);
+      cell(field(edge, "totalStressMpa")), cell(field(edge, "allowableMpa")), cell(edge.ratio, 1, 100),
+      data.verified === false && Number(edge.ratio) <= 1 ? "Unverified" : verdict(edge.passed)]), [0, 1, 2, 3, 4, 5]);
   const moves = rows(data.displacements)
     .map((d) => ({ d, size: Math.hypot(...(numbers(field(record(d.combined), "translationM")))) }))
     .sort((a, b) => b.size - a.size)

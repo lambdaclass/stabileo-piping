@@ -150,8 +150,8 @@ pub struct OccasionalStressResult {
     pub k_factor: f64,
     /// Every edge within its allowable and the case [`Self::verified`].
     pub passed: bool,
-    /// False when the model has one-way supports and the solves that let them lift could not
-    /// be made: the stresses are those of the linear solve, with a warning.
+    /// False for contact fallback, initial-stiffness-only bilinear stops or
+    /// a dynamic mesh that missed the target for these occasional forces.
     #[serde(default = "verified_by_default")]
     pub verified: bool,
     pub governing_ratio: f64,
@@ -169,6 +169,32 @@ pub struct OccasionalStressResult {
     /// the support load sheet can refuse a result from another (or an edited) model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub network_fingerprint: Option<String>,
+}
+
+// The occasional solves and modal histories all use K1. A small ratio
+// cannot establish that no stop yielded during the load excursion.
+pub(crate) fn uses_initial_stop_stiffness(net: &PipingNetwork) -> bool {
+    net.stress_data.bilinear_stops.values().any(|stops| !stops.is_empty())
+}
+
+impl OccasionalStressResult {
+    /// Keep stresses, reactions and ratios for diagnosis, but never present an
+    /// edge as passing when its loading or sustained baseline is unverified.
+    fn invalidate(&mut self) {
+        self.verified = false;
+        self.passed = false;
+        for edge in &mut self.edges {
+            edge.passed = false;
+        }
+    }
+
+    /// Applies only to loads that depend on the limited modal basis.
+    pub fn invalidate_for_mesh_limit(&mut self) {
+        self.invalidate();
+        self.warnings.push(
+            "The modal mesh reached its refinement limit. Verify the frequencies before accepting these occasional loads.".into(),
+        );
+    }
 }
 
 fn verified_by_default() -> bool {
@@ -1365,7 +1391,7 @@ pub fn solve_slug_occasional(
             bend_cases: Vec::new(),
             governing_bend_node: None,
             governing_ratio: 0.0,
-            passed: true,
+            passed: !uses_initial_stop_stiffness(net),
         });
     }
 
@@ -1733,8 +1759,20 @@ pub(crate) fn contact_sustained_cases(
     compiled: &CompiledModel,
     warnings: &mut Vec<String>,
 ) -> Result<Vec<AnalysisResults3D>, String> {
+    Ok(sustained_contact_outcome(net, cond, opts, compiled, warnings)?.unwrap_or_default())
+}
+
+/// None means that the requested contact solve failed. Some(empty) means no
+/// contact solve was needed. Keep these distinct for time-history verdicts.
+pub(crate) fn sustained_contact_outcome(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    compiled: &CompiledModel,
+    warnings: &mut Vec<String>,
+) -> Result<Option<Vec<AnalysisResults3D>>, String> {
     if !opts.use_nonlinear_contact {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let contact_opts = StressOptions {
         use_nonlinear_contact: true,
@@ -1744,7 +1782,7 @@ pub(crate) fn contact_sustained_cases(
     };
     let (res, sol) = crate::check::solve_condition(net, cond, &contact_opts)?;
     if !sol.compiled.use_nonlinear_contact {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let members = |c: &CompiledModel| -> Vec<(usize, EdgeId)> {
         let mut m: Vec<_> = c.elements.iter().map(|e| (e.solver_element_id, e.edge_id)).collect();
@@ -1756,13 +1794,13 @@ pub(crate) fn contact_sustained_cases(
         if !warnings.contains(&msg) {
             warnings.push(msg);
         }
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    Ok(sol
+    Ok(Some(sol
         .cases
         .into_iter()
         .flat_map(|c| std::iter::once(c.sus).chain(c.sus_installed))
-        .collect())
+        .collect()))
 }
 
 /// The occasional load with its sign reversed, or `None` for a load kind the occasional
@@ -2326,12 +2364,16 @@ pub(crate) fn evaluate_occasional_results(
             .fold(0.0_f64, f64::max)
     };
     let displacements = occasional_displacements(net, compiled, sus_results, occ_list, unsigned_occ);
-    let verified = !warnings
+    let initial_only = uses_initial_stop_stiffness(net);
+    if initial_only {
+        warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
+    let verified = !initial_only && !warnings
         .iter()
         .any(|w| w.starts_with(LINEAR_FALLBACK) || w.starts_with(SUSTAINED_FALLBACK));
-    let passed = verified && edge_results.iter().all(|e| e.passed);
+    let passed = edge_results.iter().all(|e| e.passed);
 
-    Ok(OccasionalStressResult {
+    let mut result = OccasionalStressResult {
         case_name,
         k_factor,
         passed,
@@ -2344,7 +2386,11 @@ pub(crate) fn evaluate_occasional_results(
         displacements,
         warnings,
         network_fingerprint: Some(network_fingerprint(net)),
-    })
+    };
+    if !verified {
+        result.invalidate();
+    }
+    Ok(result)
 }
 
 /// [`OccasionalDisplacementResult`] of every report point: `sus` plus, of the solves in
@@ -2621,6 +2667,34 @@ mod tests {
     }
 
     #[test]
+    fn sustained_contact_distinguishes_disabled_from_unmapped() {
+        let net = anchored_span_with_mid_rest();
+        let cond = &net.conditions[0];
+        let linear = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
+        let mut model = compile_network(&net, cond, &linear).unwrap();
+        let mut warnings = Vec::new();
+        let disabled = sustained_contact_outcome(&net, cond, &linear, &model, &mut warnings).unwrap();
+        assert!(disabled.unwrap().is_empty());
+        let opts = StressOptions { use_nonlinear_contact: true, ..linear };
+        let solved = sustained_contact_outcome(&net, cond, &opts, &model, &mut warnings).unwrap();
+        assert!(!solved.unwrap().is_empty());
+        model.elements.pop();
+        assert!(sustained_contact_outcome(&net, cond, &opts, &model, &mut warnings).unwrap().is_none());
+        assert!(warnings.iter().any(|w| w.starts_with(SUSTAINED_FALLBACK)));
+    }
+
+    #[test]
+    fn span_mesh_limit_is_reported_only_when_needed() {
+        let net = cantilever_network(12.0, 150, Fluid::water_20c());
+        for (hz, capped) in [(10.0, false), (10000.0, true)] {
+            let opts = StressOptions { span_mesh_hz: Some(hz), ..StressOptions::default() };
+            let model = compile_network(&net, &net.conditions[0], &opts).unwrap();
+            assert_eq!(model.span_mesh_limited, capped);
+            assert_eq!(model.warnings.iter().any(|w| w.contains("64 divisions")), capped);
+        }
+    }
+
+    #[test]
     fn a_case_whose_contact_solves_fail_is_not_verified() {
         let net = anchored_span_with_mid_rest();
         let opts = StressOptions { use_nonlinear_contact: false, ..StressOptions::default() };
@@ -2637,7 +2711,7 @@ mod tests {
         assert!(plain.verified && plain.passed);
         linear_fallback(&mut warnings, "the SUS + OCC contact solve did not converge");
         let fallback = eval(warnings);
-        assert!(fallback.edges.iter().all(|e| e.passed));
+        assert!(fallback.edges.iter().all(|e| e.ratio <= 1.0 && !e.passed));
         assert!(!fallback.verified && !fallback.passed);
     }
 

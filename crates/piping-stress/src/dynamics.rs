@@ -81,6 +81,9 @@ pub struct PipeModeSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModalAnalysisResult {
+    /// The straight-span mesh or its frequency target hit a refinement limit.
+    #[serde(default)]
+    pub span_mesh_limited: bool,
     pub modes: Vec<PipeModeSummary>,
     /// Lowest positive natural frequency `f_1` (Hz).
     pub fundamental_frequency_hz: f64,
@@ -368,8 +371,8 @@ pub fn solve_modal_piping(
     net: &PipingNetwork,
     opts: &ModalOptions,
 ) -> Result<ModalAnalysisResult, String> {
-    let (_, _, raw_modal, mut warnings) = run_raw_modal(net, opts)?;
-    let summary = summarize_modal(&raw_modal, opts, &mut warnings);
+    let (compiled, _, raw_modal, mut warnings) = run_raw_modal(net, opts)?;
+    let summary = summarize_modal(&raw_modal, opts, compiled.span_mesh_limited, &mut warnings);
     Ok(summary)
 }
 
@@ -398,8 +401,8 @@ pub(crate) fn solve_response_spectrum_with(
 
     validate_spectrum_spec(spectrum)?;
 
-    let (_, _, raw_modal, warnings) = run_raw_modal(net, modal_opts)?;
-    spectrum_from_modal(net, modal_opts, spectrum, dir, &spectral_acceleration, &raw_modal, warnings)
+    let (compiled, _, raw_modal, warnings) = run_raw_modal(net, modal_opts)?;
+    spectrum_from_modal(net, modal_opts, spectrum, dir, &spectral_acceleration, &raw_modal, compiled.span_mesh_limited, warnings)
 }
 
 fn validate_spectrum_spec(spectrum: &ResponseSpectrumSpec) -> Result<(), String> {
@@ -440,9 +443,10 @@ fn spectrum_from_modal(
     dir: [f64; 3],
     spectral_acceleration: &impl Fn(f64) -> f64,
     raw_modal: &ModalResult3D,
+    span_mesh_limited: bool,
     mut warnings: Vec<String>,
 ) -> Result<ResponseSpectrumResult, String> {
-    let modal = summarize_modal(raw_modal, modal_opts, &mut warnings);
+    let modal = summarize_modal(raw_modal, modal_opts, span_mesh_limited, &mut warnings);
 
     let n_modes = raw_modal.modes.len();
     let omegas: Vec<f64> = raw_modal.modes.iter().map(|m| m.omega).collect();
@@ -620,7 +624,7 @@ fn run_modal_on(
     // The pipes are divided for the highest mode solved. A coarse mesh overestimates it, so the
     // target rises by steps until it covers the modes found.
     let mut hz = FIRST_SPAN_MESH_HZ;
-    let (compiled, solver_input, densities, modal_res) = loop {
+    let (mut compiled, solver_input, densities, modal_res) = loop {
         let linear_opts = StressOptions {
             use_nonlinear_contact: false,
             certify_linear: false,
@@ -638,9 +642,16 @@ fn run_modal_on(
         if highest <= hz || hz >= MAX_SPAN_MESH_HZ {
             break (compiled, solver_input, densities, solved?);
         }
-        hz = highest.min(hz * SPAN_MESH_STEP);
+        hz = highest.min(hz * SPAN_MESH_STEP).min(MAX_SPAN_MESH_HZ);
     };
     let mut warnings = compiled.warnings.clone();
+    let highest = modal_res.modes.iter().map(|m| m.frequency).fold(0.0, f64::max);
+    if highest > hz {
+        compiled.span_mesh_limited = true;
+        warnings.push(format!(
+            "Dynamic mesh target capped at {hz:.0} Hz below the highest solved mode ({highest:.2} Hz). Subdivide and verify frequency convergence."
+        ));
+    }
 
     if let Some(ref diag) = modal_res.finite_spectrum_diagnostic {
         warnings.push(diag.clone());
@@ -813,6 +824,7 @@ fn build_modal_solver_input(
 fn summarize_modal(
     raw: &ModalResult3D,
     opts: &ModalOptions,
+    span_mesh_limited: bool,
     warnings: &mut Vec<String>,
 ) -> ModalAnalysisResult {
     let mut modes = Vec::with_capacity(raw.modes.len());
@@ -861,6 +873,7 @@ fn summarize_modal(
     }
 
     ModalAnalysisResult {
+        span_mesh_limited,
         modes,
         fundamental_frequency_hz,
         total_mass_kg,
@@ -952,6 +965,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         dir,
         &sa_of,
         &raw_modal,
+        compiled.span_mesh_limited,
         warnings.clone(),
     )?;
     if raw_modal.modes.is_empty() {
@@ -1021,7 +1035,7 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         raw_modal.modes.len(),
         spectrum.combination_rule
     ));
-    let occasional = crate::occasional::evaluate_occasional_results(
+    let mut occasional = crate::occasional::evaluate_occasional_results(
         &compiled,
         &sus_results,
         &contact_sus,
@@ -1033,6 +1047,9 @@ pub(crate) fn solve_response_spectrum_occasional_with(
         warnings,
         true,
     )?;
+    if compiled.span_mesh_limited {
+        occasional.invalidate_for_mesh_limit();
+    }
     Ok(SpectrumOccasionalResult { spectrum: spec, occasional })
 }
 

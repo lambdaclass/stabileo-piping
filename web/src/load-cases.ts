@@ -66,6 +66,8 @@ export interface LoadCase {
   description: string;
   /** Code check applied (citations as in the engine source). */
   codeCheck: string;
+  /** A numerical ratio is still available when the underlying solve was unverified. */
+  verified?: boolean;
   stresses?: CaseEdgeStress[];
   stressNA?: string;
   /** Short status when there are no stresses, e.g. "no code check" or "see L3". */
@@ -408,7 +410,8 @@ export function buildLoadCases(
       type: "OCC",
       conditionId: conds[0].id,
       description: `Sustained (${conds[0].name || conds[0].id}) + ${rec.title}`,
-      codeCheck: `${CODE_OCC}, k = ${r.kFactor.toFixed(2)}`,
+      verified: r.verified,
+      codeCheck: `${r.verified === false ? "Unverified · " : ""}${CODE_OCC}, k = ${r.kFactor.toFixed(2)}`,
       stresses: r.edges.map((e) => {
         const env = stress.elements.find((x) => x.edgeId === e.edgeId);
         return {

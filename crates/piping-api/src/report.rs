@@ -128,6 +128,9 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
         }
     }
     let stress = &eval.stress;
+    if !stress.bilinear_screens.is_empty() {
+        gap("bilinear restraints held at initial stiffness", Some(piping_stress::BILINEAR_LIMITATION.into()));
+    }
     let cert = &stress.certificate;
     if !stress.converged {
         gap("stress solve did not converge", None);
@@ -794,6 +797,7 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     for p in pumps {
         for n in &p.nozzles {
             let face = match n.face {
+                Api610Face::Unknown => "—",
                 Api610Face::Top => "Top",
                 Api610Face::Side => "Side",
                 Api610Face::End => "End",

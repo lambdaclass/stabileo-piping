@@ -35,8 +35,9 @@
 //! eq. (1a) (`CAESAR_XML_SA_EQ1B` switches to eq. (1b)), and under B31.3-2022 the 90° bend k from
 //! 1.3/h and the bend SIF as its sustained index.
 //!
-//! A model whose B31J tee fittings push it past the solver's conditioning limit is solved
-//! again with plain tee junctions (noted); `CAESAR_XML_NO_TEE_FITTINGS` does that up front.
+//! `CAESAR_XML_BILINEAR` runs the static two-slope diagnostic on models with bilinear stops.
+//! Conditioning errors fail the run. For sensitivity only, `CAESAR_XML_NO_TEE_FITTINGS`
+//! requests plain junctions and `CAESAR_XML_BRANCHES` sets explicit branch types by node.
 //! `CAESAR_XML_INFER_REDUCERS` takes elements that match an ASME B16.9 Table 11 reducer as
 //! reducers (the XML export has no reducer records; off by default, as in the importer).
 
@@ -556,12 +557,12 @@ impl Ours<'_> {
 
     /// Load on the restraints at `node` (the negative of the support force on the pipe), N
     /// and N m in CAESAR II axes.
-    fn restraint_load(&self, source: &Source, node: usize) -> ([f64; 3], [f64; 3]) {
+    fn restraint_load(&self, source: &Source, node: usize) -> Option<([f64; 3], [f64; 3])> {
         match source {
             Source::Ope(c) | Source::Sus(c) => {
-                let Some(r) = self.reactions(c).iter().find(|r| r.node_id == node) else {
-                    return ([0.0; 3], [0.0; 3]);
-                };
+                // An internal CNODE restraint can have no support reaction record.
+                // A missing record must not be scored as a zero load.
+                let r = self.reactions(c).iter().find(|r| r.node_id == node)?;
                 let (f, m) = if matches!(source, Source::Ope(_)) {
                     // Our operating reactions scale the range from the sustained state (held
                     // in the operating support state) by `(1 - 2C/3)·Em/Ea` (ASME B31.3
@@ -582,18 +583,18 @@ impl Ours<'_> {
                 } else {
                     (r.sus_force_kn, r.sus_moment_knm)
                 };
-                (
+                Some((
                     self.axes(f.map(|v| -v * 1000.0)),
                     self.axes(m.map(|v| -v * 1000.0)),
-                )
+                ))
             }
             Source::Diff(a, b) => {
-                let (fa, ma) = self.restraint_load(a, node);
-                let (fb, mb) = self.restraint_load(b, node);
-                (
+                let (fa, ma) = self.restraint_load(a, node)?;
+                let (fb, mb) = self.restraint_load(b, node)?;
+                Some((
                     std::array::from_fn(|i| fa[i] - fb[i]),
                     std::array::from_fn(|i| ma[i] - mb[i]),
-                )
+                ))
             }
         }
     }
@@ -605,27 +606,34 @@ impl Ours<'_> {
 
 #[derive(Default)]
 struct Stat {
-    items: Vec<(String, f64, f64)>,
+    // Label, reference, prediction and signed scalar error or vector distance.
+    items: Vec<(String, f64, f64, f64)>,
 }
 
 impl Stat {
     fn push(&mut self, label: String, caesar: f64, ours: f64) {
-        self.items.push((label, caesar, ours));
+        self.items.push((label, caesar, ours, ours - caesar));
+    }
+
+    fn push_vector(&mut self, label: String, caesar: [f64; 3], ours: [f64; 3]) {
+        let norm = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+        let distance = norm(std::array::from_fn(|i| ours[i] - caesar[i]));
+        self.items.push((label, norm(caesar), norm(ours), distance));
     }
 
     fn reference(&self) -> f64 {
         self.items.iter().map(|i| i.1.abs()).fold(0.0, f64::max)
     }
 
-    fn worst(&self) -> Option<&(String, f64, f64)> {
+    fn worst(&self) -> Option<&(String, f64, f64, f64)> {
         self.items
             .iter()
-            .max_by(|a, b| (a.2 - a.1).abs().total_cmp(&(b.2 - b.1).abs()))
+            .max_by(|a, b| a.3.abs().total_cmp(&b.3.abs()))
     }
 
     fn rms(&self) -> f64 {
         let n = self.items.len().max(1) as f64;
-        (self.items.iter().map(|i| (i.2 - i.1).powi(2)).sum::<f64>() / n).sqrt()
+        (self.items.iter().map(|i| i.3.powi(2)).sum::<f64>() / n).sqrt()
     }
 
     /// Largest error relative to the item's own CAESAR value, over items above 10% of the
@@ -635,18 +643,28 @@ impl Stat {
         self.items
             .iter()
             .filter(|i| i.1.abs() >= floor && i.1 != 0.0)
-            .map(|i| ((i.2 - i.1) / i.1).abs())
+            .map(|i| (i.3 / i.1).abs())
             .fold(0.0, f64::max)
     }
 }
 
+#[test]
+fn vector_error_does_not_change_the_reported_prediction() {
+    let mut stat = Stat::default();
+    stat.push_vector("reversal".into(), [3.0, 4.0, 0.0], [-3.0, -4.0, 0.0]);
+    let (_, reference, ours, error) = *stat.worst().unwrap();
+    assert_eq!((reference, ours, error), (5.0, 5.0, 10.0));
+    assert_eq!(stat.rms(), 10.0);
+    assert_eq!(stat.max_rel_significant(), 2.0);
+}
+
 fn print_stat(case: &str, what: &str, unit: &str, scale: f64, stat: &Stat) {
-    let Some((label, c, o)) = stat.worst() else {
+    let Some((label, c, o, err)) = stat.worst() else {
         println!("  {case:<26} {what:<10} (nothing to compare)");
         return;
     };
     let reference = stat.reference() * scale;
-    let max_err = (o - c).abs() * scale;
+    let max_err = err.abs() * scale;
     let pct = |v: f64| {
         if reference > 0.0 {
             format!("{:>6.2}%", 100.0 * v / reference)
@@ -665,12 +683,12 @@ fn print_stat(case: &str, what: &str, unit: &str, scale: f64, stat: &Stat) {
         o * scale,
     );
     if std::env::var_os("CAESAR_XML_VERBOSE").is_some() {
-        for (label, c, o) in &stat.items {
+        for (label, c, o, err) in &stat.items {
             println!(
                 "      {label:<24} C={:>12.4} ours={:>12.4} err={:>10.4}",
                 c * scale,
                 o * scale,
-                (o - c) * scale
+                err * scale
             );
         }
     }
@@ -1012,6 +1030,11 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
     // reducer-length run as plain pipe.
     let options = CaesarXmlOptions {
         infer_b169_reducers: std::env::var_os("CAESAR_XML_INFER_REDUCERS").is_some(),
+        reducer_elements: std::env::var("CAESAR_XML_REDUCER_ELEMENTS")
+            .ok()
+            .map(|s| serde_json::from_str(&s).map_err(|e| format!("Invalid reducer node pairs: {e}")))
+            .transpose()?
+            .unwrap_or_default(),
     };
     let mut raw = parse_caesar_input_xml_with(&read(&model.input)?, options)?;
     let mut notes = Vec::new();
@@ -1106,20 +1129,34 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             .collect::<Vec<_>>()
             .join("; ")
     );
+    if let Ok(raw) = std::env::var("CAESAR_XML_BRANCHES") {
+        if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
+            return Err("Cannot override branches with fittings disabled".into());
+        }
+        let overrides: std::collections::BTreeMap<piping_ir::NodeId, piping_ir::BranchType> =
+            serde_json::from_str(&raw).map_err(|e| format!("CAESAR_XML_BRANCHES: {e}"))?;
+        for (id, kind) in overrides {
+            if net.edges.iter().filter(|e| e.from == id || e.to == id).count() != 3 {
+                return Err(format!("Expected a three-leg junction at node {id}"));
+            }
+            println!("  note: sensitivity override at node {id}: {kind:?}");
+            net.stress_data.branches.insert(id, kind);
+        }
+    }
     if std::env::var_os("CAESAR_XML_NO_TEE_FITTINGS").is_some() {
         opts.enable_tee_fittings = false;
         println!("  note: B31J tee fittings off (CAESAR_XML_NO_TEE_FITTINGS)");
     }
     let start = std::time::Instant::now();
-    let result = match solve_stress(&net, &opts) {
-        Err(e) if opts.enable_tee_fittings && e.contains("condition number") => {
-            // The rigid connectors of the B31J tee fittings can push a model past the
-            // solver's conditioning limit; solve again with plain tee junctions.
-            println!("  note: retried without B31J tee fittings after: {e}");
-            opts.enable_tee_fittings = false;
-            solve_stress(&net, &opts)?
-        }
-        r => r?,
+    // Never change the model after a conditioning failure. Plain junctions
+    // remain available as an explicitly requested sensitivity study above.
+    let result = if std::env::var_os("CAESAR_XML_BILINEAR").is_some()
+        && !net.stress_data.bilinear_stops.is_empty()
+    {
+        println!("  note: static bilinear backbone, small displacements, no unloading history");
+        crate::solve_bilinear_stress(&net, &opts)?
+    } else {
+        solve_stress(&net, &opts)?
     };
     println!(
         "  solve: converged={} max_ratio={:.3} time={:.2}s",
@@ -1226,19 +1263,8 @@ fn compare_case(
                 let _ = f.write_all(line.as_bytes());
             }
         }
-        let norm = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
-        let diff = |a: [f64; 3], b: [f64; 3]| norm(std::array::from_fn(|i| a[i] - b[i]));
-        // Vector comparison: CAESAR magnitude against it plus our error magnitude.
-        translation.push(
-            format!("node {node}"),
-            norm(d.translation_m),
-            norm(d.translation_m) + diff(t, d.translation_m),
-        );
-        rotation.push(
-            format!("node {node}"),
-            norm(d.rotation_rad),
-            norm(d.rotation_rad) + diff(r, d.rotation_rad),
-        );
+        translation.push_vector(format!("node {node}"), d.translation_m, t);
+        rotation.push_vector(format!("node {node}"), d.rotation_rad, r);
     }
 
     let mut force = Stat::default();
@@ -1259,7 +1285,10 @@ fn compare_case(
             restraints_unmatched.push(node.to_string());
             continue;
         }
-        let (of, om) = ours.restraint_load(source, node);
+        let Some((of, om)) = ours.restraint_load(source, node) else {
+            restraints_unmatched.push(format!("{node} (missing reaction)"));
+            continue;
+        };
         let label = format!("node {node} {}", types.join("+"));
         for i in 0..3 {
             force.push(format!("{label} F{}", ["X", "Y", "Z"][i]), f[i], of[i]);
@@ -1487,7 +1516,7 @@ fn compare_case(
     }
     if !restraints_unmatched.is_empty() {
         println!(
-            "  {name:<26} restraints at nodes {} not compared: not in our model (joined on import)",
+            "  {name:<26} restraints not compared (missing node or reaction): {}",
             restraints_unmatched.join(", ")
         );
     }

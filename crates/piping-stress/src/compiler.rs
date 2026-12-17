@@ -32,8 +32,13 @@ const BEND_CHORDS: usize = 8;
 /// Stiffness multiplier applied to rigidized valve and pump frame sections (`a, iy, iz, j`).
 pub const RIGID_STIFFNESS_FACTOR: f64 = 100.0;
 
-/// Zero-length connector translational rigidity (kN/m) for B31J branch rotational springs.
-const FITTING_RIGID_TRANS_STIFFNESS: f64 = 1.0e12;
+/// Penalty for snubbers and rigid DOFs on structural node links.
+const RIGID_LINK_STIFFNESS: f64 = 1.0e12;
+
+/// B31J tee translations only. Several coincident legs compound the penalty at the
+/// junction. 2.5e11 kN/m limits slip to 4 nm per 1000 kN while avoiding excessive
+/// stiffness contrast with long flexible runs. Rotations use the fitting properties.
+const TEE_TRANSLATION_KN_M: f64 = 2.5e11;
 
 /// Closed-end internal pressure (Bourdon) axial strain of a pipe, from the elastic (Lamé)
 /// solution of a closed thick-walled cylinder: the axial stress `σ_z = P·d²/(D² − d²)` (end
@@ -230,6 +235,8 @@ pub(crate) struct CompiledModel {
     pub snubbers: Vec<CompiledSnubber>,
     /// [`StressOptions::span_mesh_hz`] the straight pipes were divided for.
     pub span_mesh_hz: Option<f64>,
+    /// A requested dynamic mesh target could not be met.
+    pub span_mesh_limited: bool,
 }
 
 /// A snubber of the solver model: an axial connector of stiffness `k_kn_m` along the unit
@@ -316,6 +323,19 @@ pub(crate) fn compile_network(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<CompiledModel, String> {
+    compile_frame(net, cond, opts, None)
+}
+
+/// Only the mechanical review requests uniform spatial refinement. Keep
+/// imported stations intact and apply all mesh changes before snubber IDs
+/// are allocated.
+pub(crate) fn compile_frame(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    divisions: Option<usize>,
+) -> Result<CompiledModel, String> {
+    let bend_chords = divisions.map_or(BEND_CHORDS, |d| d.max(BEND_CHORDS).next_multiple_of(2));
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Piping network must contain at least one node and one edge".into());
     }
@@ -706,14 +726,14 @@ pub(crate) fn compile_network(
         let e_t_raw = sub3(r2, scale3(e_r, dot3(r2, e_r)));
         let e_t = normalize3(e_t_raw);
 
-        let mut arc_node_ids = Vec::with_capacity(BEND_CHORDS + 1);
-        for k in 0..=BEND_CHORDS {
+        let mut arc_node_ids = Vec::with_capacity(bend_chords + 1);
+        for k in 0..=bend_chords {
             let pos = if k == 0 {
                 t1
-            } else if k == BEND_CHORDS {
+            } else if k == bend_chords {
                 t2
             } else {
-                let phi = deflection * (k as f64 / BEND_CHORDS as f64);
+                let phi = deflection * (k as f64 / bend_chords as f64);
                 add3(
                     center,
                     scale3(
@@ -731,7 +751,7 @@ pub(crate) fn compile_network(
         trimmed_corners.insert(corner_id);
         bend_points.push((
             corner_id,
-            [arc_node_ids[0], arc_node_ids[BEND_CHORDS / 2], arc_node_ids[BEND_CHORDS]],
+            [arc_node_ids[0], arc_node_ids[bend_chords / 2], arc_node_ids[bend_chords]],
         ));
         let t1_id = arc_node_ids[0];
         let t2_id = *arc_node_ids.last().unwrap();
@@ -845,6 +865,57 @@ pub(crate) fn compile_network(
             i_out,
             normal: cross3(e_r, e_t),
         });
+    }
+
+    // An imported edge can be just one chord of a longer bend. Its
+    // endpoints are physical stations and its angle field describes the
+    // whole bend. Derive the angle of this piece from its chord and radius.
+    let mut arc_pieces = HashMap::new();
+    if divisions.is_some() {
+        for (idx, re) in resolved_edges.iter().enumerate() {
+            let Some(arc) = net.stress_data.sections.get(&re.edge.id).and_then(|s| s.bend_arc) else { continue };
+            if override_from[idx].is_some() || override_to[idx].is_some() {
+                return Err(format!("E{}: imported bend chord also trimmed by a bend", re.edge.id));
+            }
+            let start = node_map[&re.edge.from].position;
+            let end = node_map[&re.edge.to].position;
+            let chord = sub3(end, start);
+            let length = norm3(chord);
+            // CII stations round each coordinate to the nearest micrometre.
+            // Test distances before normalization. Two rounded endpoints can
+            // change the chord vector by up to sqrt(3) micrometres.
+            let tol_m = 3_f64.sqrt() * 1e-6 + length * 1e-10;
+            let diameter = 2. * arc.radius_m;
+            if !(length > tol_m && diameter.is_finite() && diameter > tol_m
+                && length <= diameter + tol_m
+                && (norm3(arc.normal) - 1.).abs() < 1e-6
+                && dot3(chord, arc.normal).abs() <= tol_m) {
+                return Err(format!("E{}: invalid bend radius, chord or oriented normal", re.edge.id));
+            }
+            let unit = scale3(chord, 1. / length);
+            let angle = 2. * (length / diameter).min(1.).asin();
+            let whole = arc.angle_rad.unwrap_or(angle);
+            // The chord bound stays well-conditioned near a semicircle.
+            if !(whole > 0. && whole <= PI + 1e-6
+                && length <= diameter * (0.5 * whole.min(PI)).sin() + tol_m) {
+                return Err(format!("E{}: inconsistent bend angle", re.edge.id));
+            }
+            let parts = ((bend_chords as f64 * angle / whole - 1e-8).ceil() as usize).clamp(2, bend_chords);
+            let side = normalize3(cross3(arc.normal, unit));
+            let mid = scale3(add3(start, end), 0.5);
+            let mut ids = vec![re.edge.from];
+            for k in 1..parts {
+                let t = (k as f64 / parts as f64 - 0.5) * angle;
+                let x = arc.radius_m * t.sin();
+                // Difference of cosines in a stable form for short arcs.
+                let y = -2. * arc.radius_m * (0.25 * angle + 0.5 * t).sin() * (0.25 * angle - 0.5 * t).sin();
+                extra_nodes.push((next_node_id, add3(mid, add3(scale3(unit, x), scale3(side, y)))));
+                ids.push(next_node_id);
+                next_node_id += 1;
+            }
+            ids.push(re.edge.to);
+            arc_pieces.insert(idx, ids);
+        }
     }
 
     // Build solver node map.
@@ -1070,13 +1141,19 @@ pub(crate) fn compile_network(
                     normal: arc.normal,
                 }
             });
-        push_element(ni, nj, re, arc.as_ref());
+        if let Some(ids) = arc_pieces.get(&idx) {
+            for pair in ids.windows(2) {
+                push_element(pair[0], pair[1], re, arc.as_ref());
+            }
+        } else {
+            push_element(ni, nj, re, arc.as_ref());
+        }
     }
 
-    // 8-chord bend arcs with B31J flexibility_factor and SIFs.
+    // Circular bend arcs with B31J flexibility_factor and SIFs.
     for bend in &accepted_bends {
         let re = &resolved_edges[bend.incoming_edge_idx];
-        for seg in 0..BEND_CHORDS {
+        for seg in 0..bend_chords {
             push_element(
                 bend.arc_node_ids[seg],
                 bend.arc_node_ids[seg + 1],
@@ -1197,7 +1274,7 @@ pub(crate) fn compile_network(
                 }
             }
             let translation = fittings_of(&node_fittings, |eid| elem_fitting_pipe.get(&eid).copied());
-            for f in translation.fittings.iter().filter(|f| !f.directional) {
+            for f in translation.fittings.iter().filter(|f| !f.directional && (divisions.is_none() || f.axes.is_none())) {
                 warnings.push(format!(
                     "Node {}: B31J branch connection is not aligned with the global axes; its branch flexibility uses k_ib about every axis instead of k_ib, k_ob and k_tb in their directions.",
                     f.node_id
@@ -1352,9 +1429,7 @@ pub(crate) fn compile_network(
         if trimmed_corners.contains(&nid) {
             continue;
         }
-        let movement = stress_case
-            .and_then(|case| case.movements.get(&nid))
-            .copied();
+        let movement = stress_case.and_then(|case| case.movement(nid));
         let imposed = n.imposed_displacement_m.filter(|_| movement.is_none());
         let one_way = one_way_of(n).filter(|_| use_nonlinear_contact);
         match n.support {
@@ -1481,7 +1556,7 @@ pub(crate) fn compile_network(
                         with_case_movement(sup.clone(), values.map(|v| v.map(|_| 0.0))),
                         with_case_movement(sup, values),
                     ),
-                    None => (sup.clone(), sup),
+                    None => (sup.clone(), with_imposed_disp(sup, imposed)),
                 };
                 sus_supports.insert(sid.to_string(), sus);
                 ope_supports.insert(sid.to_string(), ope);
@@ -1790,7 +1865,8 @@ pub(crate) fn compile_network(
             &fitting_specs,
             &mut sus_next_node,
             &mut sus_next_conn,
-        );
+            divisions.is_some(),
+        )?;
 
         let mut ope_next_node = next_node_id;
         let mut ope_next_conn = 1usize;
@@ -1799,7 +1875,8 @@ pub(crate) fn compile_network(
             &fitting_specs,
             &mut ope_next_node,
             &mut ope_next_conn,
-        );
+            divisions.is_some(),
+        )?;
         debug_assert_eq!(rigid_lengths, ope_rigid_lengths);
 
         // B31J-2017 Table 1-1 Note (1): with do/Do > 0.5 the branch SIFs apply at the
@@ -1958,15 +2035,39 @@ pub(crate) fn compile_network(
         }
     }
 
+    let mut span_mesh_limited = false;
     if let Some(hz) = opts.span_mesh_hz {
-        divide_spans(
-            hz,
+        let limited = divide_spans(
+            SpanMesh::Dynamic(hz),
             [&mut sus_input, &mut ope_input],
             &mut dead_loads,
             &mut compiled_elements,
             &edges,
             &mut branch_rigid_lengths,
         );
+        span_mesh_limited = !limited.is_empty();
+        if span_mesh_limited {
+            warnings.push(format!(
+                "Dynamic mesh capped at {MAX_SPAN_DIVISIONS} divisions on edge(s) {limited:?}. The {hz:.2} Hz target was not met. Subdivide and verify frequency convergence."
+            ));
+        }
+    }
+
+    if let Some(count) = divisions {
+        // The pinned 3D solver uses linear connector axes even at finite
+        // rotations. Increasing load increments cannot correct those axes.
+        // Tees use a short member here (see `apply_fittings`); node links remain.
+        if !ope_input.connectors.is_empty() {
+            return Err("3D rotation review excludes node links. Their connector axes do not follow the deformed frame.".into());
+        }
+        let spans = compiled_elements.iter().filter(|m| !m.is_bend
+            && !branch_rigid_lengths.iter().any(|r| r.rigid_id == m.solver_element_id)).count();
+        let refined = ope_input.nodes.len() + spans * (count - 1);
+        if refined > 600 {
+            return Err(format!("Rotation review needs {refined} nodes. Reduce divisions or use a smaller frame (600 node limit)."));
+        }
+        divide_spans(SpanMesh::Uniform(count), [&mut sus_input, &mut ope_input],
+            &mut dead_loads, &mut compiled_elements, &edges, &mut branch_rigid_lengths);
     }
 
     let snubbers = compile_snubbers(net, &sus_input, &ope_input, &mut ground_to_pipe)?;
@@ -1992,6 +2093,7 @@ pub(crate) fn compile_network(
         branch_rigid_lengths,
         snubbers,
         span_mesh_hz: opts.span_mesh_hz,
+        span_mesh_limited,
     })
 }
 
@@ -2001,17 +2103,20 @@ const MAX_ELEMENT_PHASE_RAD: f64 = std::f64::consts::FRAC_PI_2;
 /// Most elements a straight pipe is divided into.
 const MAX_SPAN_DIVISIONS: f64 = 64.0;
 
-/// Divides the straight pipes into elements short enough for bending waves of `hz`
+enum SpanMesh { Dynamic(f64), Uniform(usize) }
+
+/// Divides the straight pipes uniformly or into elements short enough for bending waves of `hz`
 /// (β⁴ = m·ω²/EI). Each part repeats the uniform loads and the section of the whole, and only
 /// the end parts keep its SIFs. Bends already have their chords.
 fn divide_spans(
-    hz: f64,
+    mesh: SpanMesh,
     mut inputs: [&mut SolverInput3D; 2],
     dead_loads: &mut Vec<SolverLoad3D>,
     elements: &mut Vec<CompiledElementMeta>,
     edges: &[CompiledEdgeMeta],
     rigid_lengths: &mut [BranchRigidLength],
-) {
+) -> Vec<EdgeId> {
+    let mut limited = Vec::new();
     let mut next_node = inputs.iter().flat_map(|i| i.nodes.values().map(|n| n.id)).max().unwrap_or(0) + 1;
     let mut next_member = inputs
         .iter()
@@ -2019,8 +2124,7 @@ fn divide_spans(
         .max()
         .unwrap_or(0)
         + 1;
-    let mass_t_m: HashMap<EdgeId, f64> = edges.iter().map(|e| (e.edge_id, e.weight_kn_m / GRAVITY)).collect();
-    let omega = 2.0 * std::f64::consts::PI * hz;
+    let weights: HashMap<EdgeId, f64> = edges.iter().map(|e| (e.edge_id, e.weight_kn_m)).collect();
 
     for idx in 0..elements.len() {
         let meta = elements[idx].clone();
@@ -2042,8 +2146,18 @@ fn divide_spans(
         let (a, b) = ([a.x, a.y, a.z], [b.x, b.y, b.z]);
         let length = norm3([b[0] - a[0], b[1] - a[1], b[2] - a[2]]);
         let ei = material.e * 1000.0 * section.iy.min(section.iz);
-        let beta = (mass_t_m.get(&meta.edge_id).copied().unwrap_or(0.0) * omega * omega / ei).powf(0.25);
-        let parts = (beta * length / MAX_ELEMENT_PHASE_RAD).ceil().min(MAX_SPAN_DIVISIONS);
+        let requested = match mesh {
+            SpanMesh::Uniform(count) => count as f64,
+            SpanMesh::Dynamic(hz) => {
+                let omega = 2.0 * std::f64::consts::PI * hz;
+                let beta = (weights[&meta.edge_id] / GRAVITY * omega * omega / ei).powf(0.25);
+                (beta * length / MAX_ELEMENT_PHASE_RAD).ceil()
+            }
+        };
+        if requested > MAX_SPAN_DIVISIONS {
+            limited.push(meta.edge_id);
+        }
+        let parts = requested.min(MAX_SPAN_DIVISIONS);
         if !(parts > 1.0) {
             continue;
         }
@@ -2054,12 +2168,24 @@ fn divide_spans(
         let ids: Vec<usize> = std::iter::once(id).chain(next_member..next_member + parts - 1).collect();
         next_node += parts - 1;
         next_member += parts - 1;
+        let positions: Vec<Vec3> = (0..=parts).map(|k| {
+            if k == parts { return b; }
+            let t = k as f64 / parts as f64;
+            std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
+        }).collect();
+        // At |ex.z| = 0.999, rounding alone can switch the local Y/Z
+        // reference. Project weight on the actual axes of every piece,
+        // including the first one, for SUS, OPE and dead loads alike.
+        let gravity: Vec<Vec3> = positions.windows(2).map(|pair| {
+            let [x, y, z] = pair[0];
+            let [u, v, w] = pair[1];
+            let (ex, ey, ez) = compute_local_axes_3d(x, y, z, u, v, w, None, None, None, None, false);
+            [ex, ey, ez].map(|axis| -weights[&meta.edge_id] * axis[2])
+        }).collect();
         for input in &mut inputs {
             let Some(whole) = input.elements.remove(&key) else { continue };
-            for (k, &n) in nodes.iter().enumerate() {
-                let t = (k + 1) as f64 / parts as f64;
-                let at: [f64; 3] = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t);
-                input.nodes.insert(n.to_string(), SolverNode3D { id: n, x: at[0], y: at[1], z: at[2] });
+            for (&n, &[x, y, z]) in nodes.iter().zip(&positions[1..]) {
+                input.nodes.insert(n.to_string(), SolverNode3D { id: n, x, y, z });
             }
             for (k, &part) in ids.iter().enumerate() {
                 let (first, last) = (k == 0, k + 1 == parts);
@@ -2079,9 +2205,9 @@ fn divide_spans(
                     },
                 );
             }
-            repeat_loads(&mut input.loads, &ids);
+            repeat_loads(&mut input.loads, &ids, &gravity);
         }
-        repeat_loads(dead_loads, &ids);
+        repeat_loads(dead_loads, &ids, &gravity);
 
         for (k, &part) in ids.iter().enumerate() {
             let (first, last) = (k == 0, k + 1 == parts);
@@ -2104,27 +2230,46 @@ fn divide_spans(
             r.branch_id = ids[parts - 1];
         }
     }
+    limited
 }
 
 /// Repeats the uniform loads of element `ids[0]` on the other elements it was divided into.
-fn repeat_loads(loads: &mut Vec<SolverLoad3D>, ids: &[usize]) {
-    let whole: Vec<SolverLoad3D> = loads
-        .iter()
-        .filter(|l| match l {
-            SolverLoad3D::Distributed(q) => q.element_id == ids[0],
-            SolverLoad3D::Thermal(t) => t.element_id == ids[0],
-            _ => false,
-        })
-        .cloned()
-        .collect();
-    for &element_id in &ids[1..] {
-        loads.extend(whole.iter().map(|l| match l {
-            SolverLoad3D::Distributed(q) => {
-                SolverLoad3D::Distributed(SolverDistributedLoad3D { element_id, ..q.clone() })
+fn repeat_loads(loads: &mut Vec<SolverLoad3D>, ids: &[usize], gravity: &[Vec3]) {
+    let original = loads.len();
+    for i in 0..original {
+        match &loads[i] {
+            SolverLoad3D::Distributed(q) if q.element_id == ids[0] => {
+                // The compiler emits only uniform, full-span gravity here.
+                for (&element_id, &[x, y, z]) in ids.iter().zip(gravity) {
+                    let load = SolverLoad3D::Distributed(SolverDistributedLoad3D {
+                        element_id,
+                        q_xi: x,
+                        q_xj: x,
+                        q_yi: y,
+                        q_yj: y,
+                        q_zi: z,
+                        q_zj: z,
+                        a: None,
+                        b: None,
+                    });
+                    if element_id == ids[0] {
+                        loads[i] = load;
+                    } else {
+                        loads.push(load);
+                    }
+                }
             }
-            SolverLoad3D::Thermal(t) => SolverLoad3D::Thermal(SolverThermalLoad3D { element_id, ..t.clone() }),
-            other => other.clone(),
-        }));
+            SolverLoad3D::Thermal(t) if t.element_id == ids[0] => {
+                let t = t.clone();
+                loads.extend(ids[1..].iter().map(|&element_id| {
+                    SolverLoad3D::Thermal(SolverThermalLoad3D {
+                        element_id,
+                        ..t.clone()
+                    })
+                }));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2157,7 +2302,7 @@ fn compile_snubbers(
             if !(len.is_finite() && len > 0.0) {
                 return Err(format!("Snubber at node {pipe}: give a nonzero, finite direction"));
             }
-            let k_kn_m = s.stiffness_kn_m.unwrap_or(FITTING_RIGID_TRANS_STIFFNESS);
+            let k_kn_m = s.stiffness_kn_m.unwrap_or(RIGID_LINK_STIFFNESS);
             if !(k_kn_m.is_finite() && k_kn_m > 0.0) {
                 return Err(format!("Snubber at node {pipe}: stiffness {k_kn_m} kN/m must be positive and finite"));
             }
@@ -2278,12 +2423,16 @@ impl CompiledModel {
 /// carries the branch's thermal strain, so the branch keeps its length, and no weight (B31J
 /// Figure C-2-3: "rigid element, zero weight"). It runs in the branch element's direction, so
 /// the two share their local axes. Returns, per fitting, the rigid element id.
+///
+/// With `turning`, for finite rotations, one short member replaces both the rigid length and the
+/// connector. See [`turning_tee`].
 pub(crate) fn apply_fittings(
     input: &mut SolverInput3D,
     fittings: &[FittingSpec],
     next_node_id: &mut usize,
     next_connector_id: &mut usize,
-) -> Vec<Option<usize>> {
+    turning: bool,
+) -> Result<Vec<Option<usize>>, String> {
     let mut next_elem_id = input.elements.values().map(|e| e.id).max().unwrap_or(0) + 1;
     let mut next_sec_id = input.sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
     let mut rigid_ids = Vec::with_capacity(fittings.len());
@@ -2305,6 +2454,25 @@ pub(crate) fn apply_fittings(
         };
         let d = [far_at.x - at.x, far_at.y - at.y, far_at.z - at.z];
         let len = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+        if turning {
+            let (twin, section_id) = (*next_node_id, next_sec_id);
+            let (node, section, member) =
+                turning_tee(input, f, &elem, &at, d.map(|c| c / len), len, (twin, section_id, next_elem_id))?;
+            *next_node_id += 1;
+            next_sec_id += 1;
+            next_elem_id += 1;
+            let branch = input.elements.get_mut(&elem_key).expect("element looked up above");
+            if branch.node_i == f.node_id {
+                branch.node_i = twin;
+            } else {
+                branch.node_j = twin;
+            }
+            input.loads.extend(turning_tee_weight(input, f, &elem, twin));
+            input.nodes.insert(twin.to_string(), node);
+            input.sections.insert(section_id.to_string(), section);
+            input.elements.insert(member.id.to_string(), member);
+            continue;
+        }
         let offset = f.surface_offset_m;
         // The node the connector starts from: the intersection point, or the run surface.
         let mut base = f.node_id;
@@ -2387,7 +2555,115 @@ pub(crate) fn apply_fittings(
         *next_connector_id += 1;
         input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, base, twin) });
     }
-    rigid_ids
+    Ok(rigid_ids)
+}
+
+/// Tee flexibility for a finite-rotation frame: a member one run diameter long, centred on the run
+/// surface, from the intersection point into the branch. `ids` are its far node, section and member.
+///
+/// The connector of the linear model cannot be used there. Its axes stay global, and its
+/// translational penalty and the stiffened rigid length put rounding above the solver's force
+/// tolerance. A member turns with the joint and needs neither.
+///
+/// Half of it stands for the rigid length and the other half for branch pipe. Each rotation
+/// therefore takes the B31J joint compliance `1/k` plus that of half its length of pipe, and
+/// the axial stiffness only the latter. Local y is the in-plane bending axis. Only the pipe half
+/// has weight ([`turning_tee_weight`]). Branches no longer than the member are refused.
+fn turning_tee(
+    input: &SolverInput3D,
+    f: &FittingSpec,
+    pipe: &SolverElement3D,
+    at: &SolverNode3D,
+    along: [f64; 3],
+    branch_length: f64,
+    (twin, section_id, member_id): (usize, usize, usize),
+) -> Result<(SolverNode3D, SolverSection3D, SolverElement3D), String> {
+    let half = f.surface_offset_m;
+    let length = 2.0 * half;
+    if !(half > 0.0 && branch_length > length) {
+        return Err(format!(
+            "Node {}: the first branch member is {:.1} mm long. 3D rotation review needs more than one run diameter ({:.1} mm) to represent the tee.",
+            f.node_id,
+            branch_length * 1e3,
+            length * 1e3
+        ));
+    }
+    let (Some(section), Some(material)) = (
+        input.sections.get(&pipe.section_id.to_string()),
+        input.materials.get(&pipe.material_id.to_string()),
+    ) else {
+        return Err(format!("Node {}: the tee branch has no section or material", f.node_id));
+    };
+    let e = material.e * 1000.0;
+    let g = e / (2.0 * (1.0 + material.nu));
+    let [k_in, k_out, k_t] = f.joint_stiffness_knm_per_rad;
+    let series = |k: f64, modulus: f64, inertia: f64| length / (modulus / k + half / inertia);
+    let normal = f.axes.map(|a| a.normal);
+    Ok((
+        SolverNode3D {
+            id: twin,
+            x: at.x + along[0] * length,
+            y: at.y + along[1] * length,
+            z: at.z + along[2] * length,
+        },
+        SolverSection3D {
+            id: section_id,
+            name: section.name.as_ref().map(|n| format!("{n} (B31J branch flexibility)")),
+            a: 2.0 * section.a,
+            iy: series(k_in, e, section.iy),
+            iz: series(k_out, e, section.iz),
+            j: series(k_t, g, section.j),
+            ..section.clone()
+        },
+        SolverElement3D {
+            id: member_id,
+            node_i: f.node_id,
+            node_j: twin,
+            section_id,
+            release_my_start: false,
+            release_my_end: false,
+            release_mz_start: false,
+            release_mz_end: false,
+            release_t_start: false,
+            release_t_end: false,
+            local_yx: normal.map(|n| n[0]),
+            local_yy: normal.map(|n| n[1]),
+            local_yz: normal.map(|n| n[2]),
+            roll_angle: None,
+            ..pipe.clone()
+        },
+    ))
+}
+
+/// Weight of the branch pipe that a [`turning_tee`] replaces, its outer half, as nodal loads with
+/// the same resultant and first moment. Call before moving the branch end: the uniform loads are
+/// in the local axes of `branch`. `CompiledModel::dead_loads` does not include it.
+fn turning_tee_weight(
+    input: &SolverInput3D,
+    f: &FittingSpec,
+    branch: &SolverElement3D,
+    twin: usize,
+) -> Vec<SolverLoad3D> {
+    let [a, b] = [branch.node_i, branch.node_j].map(|n| &input.nodes[&n.to_string()]);
+    let (x, y, z) = compute_local_axes_3d(a.x, a.y, a.z, b.x, b.y, b.z, None, None, None, None, false);
+    let mut out = Vec::new();
+    for load in &input.loads {
+        let SolverLoad3D::Distributed(q) = load else { continue };
+        if q.element_id != branch.id {
+            continue;
+        }
+        let force: [f64; 3] = std::array::from_fn(|i| {
+            f.surface_offset_m * (x[i] * q.q_xi + y[i] * q.q_yi + z[i] * q.q_zi)
+        });
+        // The centre of the outer half is at three quarters of the member.
+        for (node_id, share) in [(f.node_id, 0.25), (twin, 0.75)] {
+            let [fx, fy, fz] = scale3(force, share);
+            out.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
+                node_id, fx, fy, fz, mx: 0.0, my: 0.0, mz: 0.0, bw: None,
+            }));
+        }
+    }
+    out
 }
 
 /// Largest distance between the nodes of a [`piping_ir::NodeLink`] (a link is zero-length).
@@ -2399,7 +2675,7 @@ const NODE_LINK_MAX_OFFSET_M: f64 = 1e-3;
 fn link_connector(id: usize, link: &piping_ir::NodeLink) -> ConnectorElement {
     let k = |dof: usize| {
         if link.dofs[dof] {
-            FITTING_RIGID_TRANS_STIFFNESS
+            RIGID_LINK_STIFFNESS
         } else {
             0.0
         }
@@ -2426,9 +2702,9 @@ fn fitting_connector(f: &FittingSpec, node_i: usize, node_j: usize) -> Connector
         id: 0,
         node_i,
         node_j,
-        k_axial: FITTING_RIGID_TRANS_STIFFNESS,
-        k_shear: FITTING_RIGID_TRANS_STIFFNESS,
-        k_shear_z: FITTING_RIGID_TRANS_STIFFNESS,
+        k_axial: TEE_TRANSLATION_KN_M,
+        k_shear: TEE_TRANSLATION_KN_M,
+        k_shear_z: TEE_TRANSLATION_KN_M,
         k_moment: kx,
         k_bend_y: kz,
         k_bend_z: ky,
@@ -2579,6 +2855,77 @@ fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
         normal_z: None,
         is_inclined: None,
     }
+}
+
+/// A history or rotation review must not silently lose a prescribed axis.
+/// Case movements prescribe the pipe DOF, including Some(0). The legacy
+/// translation vector instead moves an existing restraint or contact ground.
+pub(crate) fn check_review_movements(
+    net: &PipingNetwork,
+    condition: &str,
+    model: &CompiledModel,
+) -> Result<(), String> {
+    let case = net.stress_data.cases.get(condition);
+    let axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
+    // Both the static backbone and cycle solver start from SUS, which has
+    // no prescribed OPE travel. Check the active inputs before the first step.
+    for (&id, stops) in &net.stress_data.bilinear_stops {
+        let movement = case.and_then(|c| c.movement(id));
+        let imposed = net.nodes.iter().find(|n| n.id == id).and_then(|n| n.imposed_displacement_m);
+        for stop in stops {
+            let axis = stop.dof;
+            let prescribed = match movement {
+                Some(values) => values.get(axis).is_some_and(Option::is_some),
+                None => imposed.is_some_and(|v| axis < 3 && v[axis] != 0.),
+            };
+            if prescribed {
+                return Err(format!("{condition} N{id} {}: prescribed movements on a bilinear stop axis are unsupported.", axes[axis]));
+            }
+        }
+    }
+    if let Some(case) = case {
+        for (&id, motion) in &case.movements {
+            for (axis, &value) in motion.iter().enumerate() {
+                let Some(value) = value else { continue };
+                let represented = model.ope_input.supports.values().any(|s| {
+                    s.node_id == id
+                        && s.is_inclined != Some(true)
+                        && [s.rx, s.ry, s.rz, s.rrx, s.rry, s.rrz][axis]
+                        && [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz][axis].unwrap_or(0.) == value
+                });
+                if !represented || !value.is_finite() {
+                    return Err(format!("{condition} N{id} {}: prescribed movements require a matching restrained pipe axis. Check the support and any trimmed bend corner.", axes[axis]));
+                }
+            }
+        }
+    }
+    for node in &net.nodes {
+        let Some(values) = node.imposed_displacement_m else {
+            continue;
+        };
+        let id = node.id;
+        if case.and_then(|c| c.movement(id)).is_some() {
+            continue; // Condition-specific values override the node default.
+        }
+        for (axis, value) in values.into_iter().enumerate() {
+            if value == 0. {
+                continue;
+            }
+            let represented = model.ope_input.supports.values().any(|s| {
+                let on_pipe = s.node_id == id;
+                let on_ground = model.ground_to_pipe.get(&s.node_id) == Some(&id)
+                    && model
+                        .gap_elements
+                        .iter()
+                        .any(|g| g.node_i == s.node_id && g.carries_translation(axis));
+                (on_pipe || on_ground) && [s.dx, s.dy, s.dz][axis] == Some(value)
+            });
+            if !represented || !value.is_finite() {
+                return Err(format!("{condition} N{id} {}: prescribed movements cannot be applied to this support. Check the restrained axes.", axes[axis]));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverSupport3D {
@@ -2949,7 +3296,7 @@ mod tests {
 
     #[test]
     fn branch_connector_stiffness_acts_about_the_global_axis_it_names() {
-        // Node 1 is fixed; the branch connector joins it to a coincident node 2 loaded by a unit
+        // Node 1 is fixed; the branch connector joins it to a coincident node 2 loaded by 1000 kN and a unit
         // moment about each global axis in turn. Node 2 must rotate 1/K about that axis only.
         let stiffness = [1.0e4, 2.0e4, 5.0e4];
         let fitting = FittingSpec {
@@ -2957,6 +3304,8 @@ mod tests {
             node_id: 1,
             stiffness_knm_per_rad: stiffness,
             directional: true,
+            axes: None,
+            joint_stiffness_knm_per_rad: [0.0; 3],
             surface_offset_m: 0.0,
             sif_at_intersection: false,
         };
@@ -3013,9 +3362,9 @@ mod tests {
             m[axis] = 1.0;
             let loads = vec![SolverLoad3D::Nodal(SolverNodalLoad3D {
                 node_id: 2,
-                fx: 0.0,
-                fy: 0.0,
-                fz: 0.0,
+                fx: 1000.0 * m[0],
+                fy: 1000.0 * m[1],
+                fz: 1000.0 * m[2],
                 mx: m[0],
                 my: m[1],
                 mz: m[2],
@@ -3025,6 +3374,8 @@ mod tests {
             input.connectors.insert("1".into(), ConnectorElement { id: 1, ..fitting_connector(&fitting, 1, 2) });
             let res = solve_3d(&input).unwrap();
             let d = res.displacements.iter().find(|d| d.node_id == 2).unwrap();
+            let slip = [d.ux, d.uy, d.uz];
+            assert!((slip[axis] - 4e-9).abs() < 1e-15, "axis {axis}: {slip:?}");
             let rot = [d.rx, d.ry, d.rz];
             assert!(
                 (rot[axis] * stiffness[axis] - 1.0).abs() < 1e-6,

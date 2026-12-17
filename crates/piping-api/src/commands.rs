@@ -139,8 +139,27 @@ pub enum Command {
     /// Run 3D linear-elastic ASME B31.3 piping stress analysis (sustained SL, expansion SE/SA, support reactions).
     SolveStress {
         network: PipingNetwork,
+        #[serde(default, rename = "bilinearBackbone")]
+        bilinear_backbone: bool,
         #[serde(default)]
         options: StressOptions,
+    },
+    /// Quasi-static SUS to OPE and back, with stop slip and contact history. Linear geometry. No design verdict.
+    ReviewLoadPath {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+        #[serde(rename = "stepsPerLeg")]
+        steps_per_leg: usize,
+        cycles: usize,
+    },
+    /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.
+    ReviewLargeRotation {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+        increments: usize,
+        divisions: usize,
     },
     /// Check the line against a pipeline code (ASME B31.4 liquids, ASME B31.8 gas).
     CheckPipelineCode {
@@ -227,6 +246,8 @@ pub enum Command {
         /// Read elements matching ASME B16.9 Table 11 reducer lengths as reducers (off by default).
         #[serde(default, rename = "inferB169Reducers", alias = "infer_b169_reducers")]
         infer_b169_reducers: bool,
+        #[serde(default, rename = "reducerElements", alias = "reducer_elements")]
+        reducer_elements: Vec<[usize; 2]>,
     },
     /// Run ASME B31.3 §302.3.6 occasional load-case stress analysis (seismic, wind, relief thrust).
     SolveOccasional {
@@ -855,6 +876,8 @@ fn surge_with_stress(
         )?);
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
+    let mut modal_warnings = Vec::new();
+    let mut span_mesh_limited = false;
     let mut computed: Option<(Vec<f64>, Vec<f64>)> = None;
     if let (true, Some(check)) = (compute_dlf, stress) {
         if !(check.damping.is_finite() && (0.0..1.0).contains(&check.damping)) {
@@ -886,6 +909,8 @@ fn surge_with_stress(
                 })
             })
             .collect();
+        span_mesh_limited = modal.span_mesh_limited;
+        modal_warnings = modal.warnings;
         computed = Some((dlfs, freqs));
     }
     if !options.record_leg_forces {
@@ -928,7 +953,10 @@ fn surge_with_stress(
             k_factor: None,
         },
     };
-    let occasional = solve_occasional(network, &cond, &load_case, &check.options.clone().unwrap_or_default())?;
+    let mut occasional = solve_occasional(network, &cond, &load_case, &check.options.clone().unwrap_or_default())?;
+    if span_mesh_limited {
+        occasional.invalidate_for_mesh_limit();
+    }
     if let Value::Object(map) = &mut data {
         map.insert("surgeLoadCase".into(), serde_json::to_value(&load_case).map_err(|e| e.to_string())?);
         if let Some((dlfs, freqs)) = &computed {
@@ -947,7 +975,7 @@ fn surge_with_stress(
                 .collect();
             map.insert(
                 "dynamicLoadFactors".into(),
-                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping }),
+                serde_json::json!({ "legs": legs, "frequenciesHz": freqs, "damping": check.damping, "spanMeshLimited": span_mesh_limited, "warnings": modal_warnings }),
             );
         }
         map.insert("occasionalStress".into(), serde_json::to_value(&occasional).map_err(|e| e.to_string())?);
@@ -1513,7 +1541,7 @@ pub fn describe_tools() -> Value {
                             "description": "Optional occasional stress check of the surge leg forces.",
                             "properties": {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
-                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check." },
+                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues before interpreting edgePeaks." },
                                 "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
@@ -1547,10 +1575,43 @@ pub fn describe_tools() -> Value {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "const": "solveStress" },
+                        "bilinearBackbone": { "type": "boolean", "default": false, "description": "Static two-slope review of grounded bilinear stops. Small displacements, independent states, no sign-off." },
                         "network": network_schema,
                         "options": stress_options_schema
                     },
                     "required": ["command", "network"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "reviewLoadPath",
+                "description": "Quasi-static SUS to OPE and back, with stop slip and contact history. Linear geometry. No design verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "reviewLoadPath" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" },
+                        "stepsPerLeg": { "type": "integer", "minimum": 1, "maximum": 32 },
+                        "cycles": { "type": "integer", "minimum": 1, "maximum": 4 }
+                    },
+                    "required": ["command", "network", "conditionId", "stepsPerLeg", "cycles"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "reviewLargeRotation",
+                "description": "3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "reviewLargeRotation" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" },
+                        "increments": { "type": "integer", "minimum": 1, "maximum": 64 },
+                        "divisions": { "type": "integer", "minimum": 2, "maximum": 64 }
+                    },
+                    "required": ["command", "network", "conditionId", "increments", "divisions"],
                     "additionalProperties": false
                 }
             },
@@ -1810,7 +1871,12 @@ pub fn describe_tools() -> Value {
                         },
                         "inferB169Reducers": {
                             "type": "boolean",
-                            "description": "Read elements whose length and size pair match ASME B16.9 Table 11 as concentric reducers. Default false."
+                            "description": "Read elements whose length and size pair match ASME B16.9 Table 11 as reducers. Default false."
+                        },
+                        "reducerElements": {
+                            "type": "array",
+                            "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "integer", "minimum": 0}},
+                            "description": "Only these candidate [from, to] node pairs from the XML. Leave inferB169Reducers false."
                         }
                     },
                     "required": ["command", "content"],
@@ -2637,7 +2703,17 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 details: None,
             },
         },
-        Command::SolveStress { network, options } => from_result(solve_stress(&network, &options)),
+        Command::SolveStress { network, options, bilinear_backbone } => from_result(if bilinear_backbone {
+            piping_stress::solve_bilinear_stress(&network, &options)
+        } else {
+            solve_stress(&network, &options)
+        }),
+        Command::ReviewLoadPath { network, condition_id, steps_per_leg, cycles } => {
+            from_result(piping_stress::review_load_path(&network, &condition_id, steps_per_leg, cycles))
+        }
+        Command::ReviewLargeRotation { network, condition_id, increments, divisions } => {
+            from_result(piping_stress::rotation::review_large_rotation(&network, &condition_id, increments, divisions))
+        }
         Command::CheckPipelineCode {
             network,
             pipeline,
@@ -2819,10 +2895,12 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::ImportCaesarXml {
             content,
             infer_b169_reducers,
+            reducer_elements,
         } => from_result(import_caesar_input_xml_with(
             &content,
             CaesarXmlOptions {
                 infer_b169_reducers,
+                reducer_elements,
             },
         )),
         Command::SolveOccasional {
@@ -3076,12 +3154,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
             shaft_axis,
             pump_center,
         } => {
-            if !shaft_axis.iter().all(|v| v.is_finite())
-                || shaft_axis[0].hypot(shaft_axis[1]) == 0.0
-            {
+            if let Some(reason) = piping_stress::api610::shaft_issue(shaft_axis) {
                 return CommandResponse::Error {
-                    message: "shaftAxis must be a finite vector with a non-zero horizontal component."
-                        .into(),
+                    message: format!("shaftAxis: {reason}"),
                     details: None,
                 };
             }

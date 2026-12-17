@@ -144,3 +144,20 @@
   #open-commands,#toggle-theme { padding-inline:2px; }
   #isolation-note { top:54px; max-width:76%; }
 }
+
+#reducer-review {
+  width:min(640px,94vw); padding:18px; background:var(--bg-surface); color:var(--text);
+  font:13px var(--font-sans); border:var(--rule); border-radius:6px; box-shadow:0 16px 52px #05162660;
+}
+#reducer-review::backdrop { background:#04152178; }
+#reducer-review header { color:var(--active); font-weight:600; }
+#reducer-review h2 { margin:6px 0; font-size:18px; }
+#reducer-review p { line-height:1.5; margin:6px 0 12px; }
+#reducer-review .reducer-scroll { overflow:auto; max-height:42vh; border:var(--rule); }
+#reducer-review tbody tr { cursor:pointer; }
+#reducer-review tbody tr:has(:checked) { background:var(--bg-selection, #1499ae22); }
+#reducer-review th, #reducer-review td { padding:7px; text-align:left; white-space:nowrap; }
+#reducer-review input { accent-color:var(--active); }
+#reducer-review footer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-top:16px; }
+#reducer-review output { margin-right:auto; color:var(--text-muted); }
+#reducer-review button { padding:6px 10px; cursor:pointer; }

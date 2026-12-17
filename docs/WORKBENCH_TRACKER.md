@@ -11,9 +11,15 @@ Actualizado el 16 de diciembre de 2026. LambdaClass integró el [PR 64](https://
 - [PR 65](https://github.com/lambdaclass/stabileo-piping/pull/65) · Integrado en `6bc7b62`. Incluye las seis entregas de Viewer 6.0, WB4-10 y dos ensayos de IV4-08.
 - IV4-07 tiene dos etapas posteriores al PR 65. Viewer 7.0 compara componentes de piping entre sí. Para Viewer 8.0 queda el contraste con geometría de fabricante. IV4-08 y STR-05 comparten un objetivo independiente, validar la interacción con un rack de varios apoyos.
 
+## Local industrial import review
+
+- [Six CAESAR II inputs](CAESAR_COMPARISON.md#workbench-review) opened in Chromium. A, B and D returned results with issues. C, E and F retained geometry without results. Follow-up work covers matrix conditioning, missing hydraulic references and bilinear restraint behavior.
+- Reducer review uses directed source node pairs. Split members share a continuous taper where the connected pipe geometry supports it. The display menu separates collision rings and minimum line width from the model data.
+- [Regression checks](../web/tests/caesar-review.test.mjs) cover cancellation, selection, geometry-only save and reload, pressure references, minimum strokes and matching faces.
+
 ## Industrial Viewer 7.0
 
-Rama `feat/industrial-viewer-7-piping-clearances` con la corrección `892ad38` del PR 65. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
+[PR 66](https://github.com/lambdaclass/stabileo-piping/pull/66) merged into main at `50cae41`. [Guía y datos del ejemplo](INDUSTRIAL_VIEWER_7.md) · [Pruebas](../web/tests/piping-scan.test.mjs) · [Capturas](../web/tests/viewer7-screens.mjs)
 
 | ID | Estado | Entrega | Verificación |
 |---|---|---|---|

@@ -197,3 +197,19 @@ fn cantilever_transient_tip_step_matches_closed_form() {
     let tip = 2.*scale/(modal.total_mass_kg/L)/modal.modes[0].omega_rad_s.powi(2);
     record("transient step tip, m",tip,*h.max_displacement_m.last().unwrap(),tol);
 }
+
+#[test]
+fn coarse_time_history_keeps_estimates_without_passing_edges() {
+    use piping_stress::dynamics::transient::{solve, LegHistory, VerificationIssue};
+    let net = cantilever();
+    let opts = ModalOptions { num_modes: 2, ..Default::default() };
+    let thrusts = [[0., 0.], [0., 1.]];
+    for (step, coarse) in [(0.00001, false), (1., true)] {
+        let leg = LegHistory { nodes: [1, SEGMENTS + 1], axis: [0., 1., 0.], thrusts: &thrusts };
+        let h = solve(&net, &net.conditions[0], &StressOptions::default(), &opts, &[0., step], &[leg], &[]).unwrap();
+        assert_eq!(h.verification_issues.contains(&VerificationIssue::CoarseTimeStep), coarse);
+        assert_eq!(h.verified, !coarse);
+        assert!(!h.edge_peaks.is_empty());
+        assert!(h.edge_peaks.iter().all(|e| e.stress.ratio < 1.0 && e.stress.passed == h.verified));
+    }
+}

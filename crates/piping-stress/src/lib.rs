@@ -3,6 +3,8 @@
 pub mod api610;
 pub mod b31j;
 pub mod cirsoc;
+mod bilinear;
+pub use bilinear::history::{review_load_path, History as LoadPathHistory};
 mod check;
 mod compiler;
 pub mod diagnostics;
@@ -17,6 +19,7 @@ pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
 pub mod screening;
+pub mod rotation;
 pub mod springs;
 pub mod support_contact;
 pub mod stabileo_export;
@@ -558,6 +561,37 @@ pub struct StressCertificate {
     pub max_ratio_upper_bound: Option<f64>,
 }
 
+/// Magnitudes of the unscaled support reaction at a bilinear stop.
+/// A nodal resultant may include other restraints. Even below Fy this is only a screen.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BilinearScreen {
+    pub node_id: NodeId,
+    pub dof: usize,
+    pub condition_id: String,
+    pub frictionless_repeat: bool,
+    /// Present only in a static backbone review. Signed motion in m or rad.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backbone: Option<BackboneMotion>,
+    pub yield_load: Option<f64>,
+    /// None if the threshold or either reaction is unavailable. A false value
+    /// only covers the two sampled load states, not the path between them.
+    pub at_or_above_yield: Option<bool>,
+    pub sustained: Option<f64>,
+    pub operating: Option<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackboneMotion {
+    pub sustained: f64,
+    pub operating: f64,
+    pub second_stiffness: f64,
+}
+
+pub const BILINEAR_LIMITATION: &str =
+    "Bilinear restraints use initial stiffness only. Review nodal reactions against Fy and verify post-yield movement before sign-off.";
+
 /// A warning or error that the structural solver attached to one of the solves behind a
 /// result: conditioning, excessive displacement, equilibrium residual, or a limitation the
 /// engine knows it has. Informational notes (solver path, timings) are left out.
@@ -663,6 +697,9 @@ pub(crate) fn absorb_solver_diagnostics(into: &mut Vec<SolverDiagnostic>, from: 
 #[serde(rename_all = "camelCase")]
 pub struct StressResult {
     pub converged: bool,
+    /// Diagnostic reactions, retained separately for every condition and friction variant.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub bilinear_screens: Vec<BilinearScreen>,
     /// Junctions where the automatic SIF check was skipped or used factors outside its limits.
     /// A passing numerical check does not clear these nodes for engineering sign-off.
     #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
@@ -734,6 +771,19 @@ impl StressResult {
 /// Solves sustained (`SUS`) and operating (`OPE`) 3D structural cases for a
 /// `PipingNetwork` and evaluates ASME B31.3 stresses and support reactions.
 pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressResult, String> {
+    solve_static(net, opts, false)
+}
+
+/// Diagnostic static backbone only. This cannot provide a design pass or a
+/// bound on the nonlinear solution. Other commands retain the initial slope.
+pub fn solve_bilinear_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressResult, String> {
+    if net.stress_data.bilinear_stops.values().all(Vec::is_empty) {
+        return Err("No bilinear stops in this model. Reimport the source if needed.".into());
+    }
+    solve_static(net, opts, true)
+}
+
+fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Result<StressResult, String> {
     if net.conditions.is_empty() {
         let fallback = OperatingCondition {
             id: "DEFAULT".into(),
@@ -742,7 +792,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
             pressure_pa: 0.0,
             cycles: 7_000,
         };
-        let mut res = check::solve_and_check_condition(net, &fallback, opts)?;
+        let mut res = check::solve_and_check_condition(net, &fallback, opts, backbone)?;
         res.warnings.push(
             "No operating conditions defined; evaluated at install temperature with zero pressure."
                 .into(),
@@ -751,7 +801,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     }
 
     if net.conditions.len() == 1 {
-        return check::solve_and_check_condition(net, &net.conditions[0], opts);
+        return check::solve_and_check_condition(net, &net.conditions[0], opts, backbone);
     }
 
     // Evaluate all operating conditions and return the governing condition (highest stress ratio).
@@ -762,7 +812,7 @@ pub fn solve_stress(net: &PipingNetwork, opts: &StressOptions) -> Result<StressR
     // condition and every displacement range between two conditions (`check::envelope_conditions`).
     let mut sols = Vec::with_capacity(net.conditions.len());
     for cond in &net.conditions {
-        sols.push(check::solve_solution(net, cond, opts)?);
+        sols.push(check::solve_solution(net, cond, opts, backbone)?);
     }
     // §302.3.5(d): S_L in the eq. (1b) S_A is the largest of every support condition.
     let mut floor_warnings = Vec::new();
@@ -2005,6 +2055,886 @@ mod tests {
         assert_eq!(d("HighDiagonalRatio", "warning", "High diagonal ratio 1.20e9").known_issue_id(), None);
         assert!(d("ExcessiveDisplacement", "warning", "Displacement 3 m").needs_review());
         assert!(d("Anything", "error", "Solve failed").needs_review());
+    }
+
+    #[test]
+    fn initial_slope_is_unverified_even_below_yield_and_keeps_each_condition() {
+        let mut n = straight_anchored(100);
+        let opts = StressOptions::default();
+        let original = solve_stress(&n, &opts).unwrap();
+        assert!(original.passed);
+        let mut second = n.conditions[0].clone();
+        second.id = "OPE2".into();
+        n.conditions.push(second);
+        n.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof: 4,
+            yield_load: Some(1e6),
+            second_stiffness: 0.1,
+        }]);
+        let result = solve_stress(&n, &opts).unwrap();
+        assert!(result.converged && !result.passed);
+        assert!(!diagnostics::audit_stress_result(&n, &result, &opts).signable);
+        assert_eq!(result.bilinear_screens.len(), 2);
+        for (row, cond) in result.bilinear_screens.iter().zip(&n.conditions) {
+            assert_eq!(row.condition_id, cond.id);
+            assert_eq!(row.at_or_above_yield, Some(false));
+            assert!(row.sustained.unwrap() > 0.0 && row.operating.unwrap() < row.yield_load.unwrap());
+            assert!((row.sustained.unwrap() - original.reactions[0].sus_moment_knm[1].abs()).abs() < 1e-8);
+        }
+        assert!(result.warnings.iter().any(|w| w == BILINEAR_LIMITATION));
+    }
+
+    #[test]
+    fn swivel_screen_uses_raw_torque_and_does_not_invent_missing_thresholds() {
+        let mut n = straight_anchored(100);
+        // A 2 kN m end torque is reacted in full by the single fixed root.
+        n.stress_data.cases.entry("OPE1".into()).or_default().loads
+            .insert(2, [0.0, 0.0, 0.0, -2.0, 0.0, 0.0]);
+        let stop = piping_ir::BilinearStop { dof: 3, yield_load: Some(1.5), second_stiffness: 0.1 };
+        n.stress_data.bilinear_stops.insert(1, vec![stop]);
+        let opts = StressOptions { cold_spring_fraction: 0.6, ..Default::default() };
+        let result = solve_stress(&n, &opts).unwrap();
+        let row = &result.bilinear_screens[0];
+        assert!(row.sustained.unwrap() < 1e-8);
+        assert!((row.operating.unwrap() - 2.0).abs() < 1e-8);
+        assert!(result.reactions[0].ope_moment_knm[0].abs() < 1.5);
+        assert_eq!(row.at_or_above_yield, Some(true));
+        n.stress_data.bilinear_stops.get_mut(&1).unwrap()[0].yield_load = None;
+        let unknown = solve_stress(&n, &opts).unwrap();
+        assert_eq!(unknown.bilinear_screens[0].at_or_above_yield, None);
+        assert!(!unknown.passed);
+    }
+
+    fn restrained_axis(dof: usize, initial: Option<f64>, k2: f64, load: f64) -> PipingNetwork {
+        let mut net = straight_anchored(100);
+        let mut stiffness = [0.0; 6];
+        stiffness[dof] = initial.unwrap_or(0.0);
+        net.nodes[0].support = SupportKind::Flexible {
+            k_trans_kn_m: [stiffness[0], stiffness[1], stiffness[2]],
+            k_rot_knm_rad: [stiffness[3], stiffness[4], stiffness[5]],
+        };
+        let mut fixed = [true; 6];
+        fixed[dof] = initial.is_none();
+        net.stress_data.fixed_dofs.insert(1, fixed);
+        net.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof, yield_load: Some(1.0), second_stiffness: k2,
+        }]);
+        let mut forces = [0.0; 6];
+        forces[dof] = load;
+        net.stress_data.cases.entry("OPE1".into()).or_default().loads.insert(2, forces);
+        net
+    }
+
+    #[test]
+    fn backbone_and_cycles_refuse_motion_on_a_stop_before_yield() {
+        for initial in [Some(1e5), None] {
+            let mut net = restrained_axis(1, initial, 10., 0.);
+            net.nodes[1].support = SupportKind::Anchor;
+            for dy in [0.02, 0.1] {
+                net.nodes[0].imposed_displacement_m = Some([0., dy, 0.]);
+                for err in [
+                    solve_bilinear_stress(&net, &StressOptions::default()).unwrap_err(),
+                    review_load_path(&net, "OPE1", 4, 2).unwrap_err(),
+                ] {
+                    assert!(err.contains("N1 Y") && err.contains("prescribed movements"), "{err}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backbone_reproduces_signed_two_slope_response_and_reaction_balance() {
+        // Single supported end, so the prescribed load goes entirely through
+        // the stop. Self-weight does not act in X, Y or torsion about X.
+        for dof in [0, 1, 3] {
+            for initial in [Some(2000.0), None] {
+                for load in [-2.0_f64, -1.0, -0.75, 0.0, 0.75, 1.0, 2.0] {
+                    let net = restrained_axis(dof, initial, 100.0, load);
+                    let r = solve_bilinear_stress(&net, &StressOptions::default()).unwrap();
+                    assert!(r.converged && !r.passed && !r.certificate.linear_certified);
+                    assert!(r.certificate.max_ratio_upper_bound.is_none());
+                    let row = &r.bilinear_screens[0];
+                    let u = row.backbone.as_ref().unwrap();
+                    let expected = load.signum() * (initial.map_or(0.0, |k| load.abs().min(1.0) / k)
+                        + (load.abs() - 1.0).max(0.0) / 100.0);
+                    assert!((u.operating - expected).abs() < 1e-9, "{load}, {dof}: {row:?}");
+                    assert!(u.sustained.abs() < 1e-9);
+                    assert!((row.operating.unwrap() - load.abs()).abs() < 1e-7, "{load}, {dof}: {row:?}");
+                    assert_eq!(row.at_or_above_yield, Some(load.abs() >= 1.0), "{row:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn backbone_flat_branch_transfers_excess_to_the_other_anchor() {
+        let mut net = restrained_axis(3, None, 0.0, 0.0);
+        net.nodes[1].support = SupportKind::Anchor;
+        net.nodes[0].external_load_kn = Some([0.0,0.0,0.0,3.0,0.0,0.0]);
+        let r = solve_bilinear_stress(&net, &StressOptions::default()).unwrap();
+        let mx = |id| r.reactions.iter().find(|r| r.node_id == id).unwrap().sus_moment_knm[0];
+        assert!((mx(1) + 1.0).abs() < 1e-7);
+        assert!((mx(2) + 2.0).abs() < 1e-7);
+        assert!(r.bilinear_screens[0].backbone.as_ref().unwrap().sustained > 0.0);
+    }
+
+    #[test]
+    fn backbone_rejects_unstable_or_ambiguous_stops_without_a_linear_retry() {
+        let mut net = restrained_axis(3, None, 0.0, 2.0);
+        let run = |net: &PipingNetwork| solve_bilinear_stress(net, &StressOptions::default());
+        assert!(run(&net).is_err()); // no torsion restraint after release
+        let stops = |n: &mut PipingNetwork| n.stress_data.bilinear_stops.remove(&1).unwrap();
+        let mut row = stops(&mut net).remove(0);
+        for k2 in [-1.0, f64::NAN] {
+            row.second_stiffness = k2;
+            net.stress_data.bilinear_stops.insert(1, vec![row.clone()]);
+            assert!(run(&net).is_err());
+        }
+        row.second_stiffness = 1.0;
+        net.stress_data.bilinear_stops.insert(1, vec![row.clone(), row.clone()]);
+        assert!(run(&net).unwrap_err().contains("duplicate"));
+        row.yield_load = None;
+        net.stress_data.bilinear_stops.insert(1, vec![row]);
+        assert!(run(&net).unwrap_err().contains("yield load"));
+    }
+
+    #[test]
+    fn backbone_resolves_contact_and_friction_for_each_trial_and_envelope_case() {
+        let mut net = restrained_axis(0, Some(2000.0), 100.0, 2.0);
+        net.nodes[1].support = SupportKind::Rest { friction: 0.3 };
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        let opts = StressOptions { friction_envelope: true, ..Default::default() };
+        let r = solve_bilinear_stress(&net, &opts).unwrap();
+        assert!(r.used_nonlinear_contact && r.friction_enveloped && !r.passed);
+        let [sliding, free] = &r.bilinear_screens[..] else { panic!("expected two friction cases") };
+        assert!(!sliding.frictionless_repeat && free.frictionless_repeat);
+        assert!((free.operating.unwrap() - 2.0).abs() < 1e-6);
+        let sliding_force = sliding.operating.unwrap();
+        assert!((1.0..2.0).contains(&sliding_force), "{sliding:?}");
+        let travel = sliding.backbone.as_ref().unwrap().operating;
+        assert!((sliding_force - 1.0 - 100.0 * (travel - 0.0005)).abs() < 1e-6);
+        assert!(travel < free.backbone.as_ref().unwrap().operating);
+    }
+
+    #[test]
+    fn path_stop_reversal_retains_slip_and_dissipates_only_while_sliding() {
+        for dof in [0, 3] {
+            for initial in [Some(2000.0), None] {
+                for sign in [-1.0, 1.0] {
+                    let net = restrained_axis(dof, initial, 100.0, 3.0 * sign);
+                    let h = review_load_path(&net, "OPE1", 6, 2).unwrap();
+                    assert_eq!(h.steps.len(), 25);
+                    let knee = initial.map_or(0., |k| 1. / k);
+                    let q = 1. - 100. * knee;
+                    let row = |i: usize| &h.steps[i].stops[0];
+                    let close = |a: f64, b: f64| {
+                        assert!((a - b).abs() < 1e-7, "{a} vs {b}, {dof} {initial:?}")
+                    };
+                    for (i, step) in h.steps.iter().enumerate() {
+                        close(row(i).reaction, -sign * 3. * step.factor);
+                        if i > 0 {
+                            assert!(row(i).dissipation_kj >= row(i - 1).dissipation_kj);
+                        }
+                    }
+                    for peak in [6, 18] {
+                        close(row(peak).travel, sign * (0.02 + knee));
+                        close(row(peak).slip, sign * 0.02);
+                        close(row(peak + 1).travel, sign * (0.02 + 0.5 * knee));
+                        close(row(peak + 1).dissipation_kj, row(peak).dissipation_kj);
+                        close(row(peak + 6).travel, sign * (0.01 - knee));
+                        assert_eq!(row(peak + 6).branch, -sign as i8);
+                    }
+                    close(row(12).dissipation_kj, 0.03 * q);
+                    close(row(24).dissipation_kj, 0.05 * q);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn path_friction_returns_with_a_residual_even_without_bilinear_stops() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net.nodes[1].support = SupportKind::Rest { friction: 0.35 };
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .loads
+            .insert(2, [50., 0., 0., 0., 0., 0.]);
+        let path = review_load_path(&net, "OPE1", 4, 2).unwrap();
+        assert_eq!(path.steps[4].sliding_gaps, 1);
+        let residual = path.steps[8].max_shift_m;
+        assert!(residual > 1e-10 && residual < path.steps[4].max_shift_m);
+        assert!((residual - path.steps[16].max_shift_m).abs() < 1e-10);
+        net.nodes[1].support = SupportKind::Rest { friction: 0. };
+        let free = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        assert!(free.steps[8].max_shift_m < 1e-12);
+        assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4)
+            .unwrap_err()
+            .contains("gap"));
+    }
+
+    #[test]
+    fn path_reseating_friction_opposes_return_after_lift_off() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net.stress_data.cases.entry("OPE1".into()).or_default().loads
+            .insert(2, [0., 1., 0.5, 0., 0., 0.]);
+        net.nodes[1].support = SupportKind::Rest { friction: 0. };
+        let free = review_load_path(&net, "OPE1", 4, 1).unwrap().steps[1].max_shift_m;
+        net.nodes[1].support = SupportKind::Rest { friction: 0.35 };
+        for n in [4, 8, 16] {
+            let path = review_load_path(&net, "OPE1", n, 1).unwrap();
+            let back = &path.steps[2 * n - n / 4];
+            assert_eq!(path.steps[n].closed_gaps, 0);
+            assert!(path.steps[n / 4].max_shift_m < free);
+            assert_eq!(back.sliding_gaps, 1);
+            assert!(back.max_shift_m > free);
+        }
+    }
+
+    #[test]
+    fn path_guide_first_contact_does_not_recover_free_tangential_travel() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net.nodes[1].position = [0., 0., 2.];
+        net.nodes[1].support = SupportKind::Guide { clearance_m: 0.022, friction: 0.3 };
+        net.stress_data.cases.entry("OPE1".into()).or_default().loads
+            .insert(2, [10., 2., 0., 0., 0., 0.]);
+        let h = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        assert_eq!(h.steps[2].closed_gaps, 0);
+        assert_eq!(h.steps[3].closed_gaps, 1);
+        // At half load the free travel ratio y/x is 2/10.
+        let free_y = h.steps[2].max_shift_m / 26f64.sqrt();
+        assert!(h.steps[3].max_shift_m >= 0.022_f64.hypot(free_y) - 1e-6);
+    }
+
+    #[test]
+    fn path_very_stiff_stops_do_not_chatter_on_reversal() {
+        for dof in [0, 3] {
+            let net = restrained_axis(dof, Some(1e12), 100., 3.);
+            let h = review_load_path(&net, "OPE1", 6, 2).unwrap();
+            for step in h.steps {
+                assert!((step.stops[0].reaction + 3. * step.factor).abs() < 1e-4);
+            }
+        }
+    }
+
+    #[test]
+    fn path_stop_linear_limit_imposed_travel_and_invalid_inputs() {
+        let mut net = restrained_axis(3, Some(49.), 49., 3.);
+        let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
+        assert!(h
+            .steps
+            .iter()
+            .all(|s| s.stops[0].slip == 0. && s.stops[0].dissipation_kj == 0.));
+        assert!(review_load_path(&net, "OPE1", 0, 1).is_err());
+        assert!(review_load_path(&net, "OPE1", 4, 5).is_err());
+        assert!(review_load_path(&net, "other", 4, 1).is_err());
+        net = straight_anchored(100);
+        net.nodes[0].imposed_displacement_m = Some([0., 0.1, 0.]);
+        let h = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        for step in &h.steps {
+            assert!((step.max_shift_m - step.factor * 0.1).abs() < 1e-4);
+        }
+        let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
+        assert!(err.contains("prescribed movements") && err.contains("thermal"));
+        let mut net = restrained_axis(3, None, 0., 2.);
+        assert!(review_load_path(&net, "OPE1", 1, 1).is_err());
+        net.conditions.push(net.conditions[0].clone());
+        assert!(review_load_path(&net, "OPE1", 1, 1).is_err());
+    }
+
+    #[test]
+    fn path_rotation_cantilever_approaches_circular_arc() {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err().contains("pressure strain"));
+        net.conditions[0].pressure_pa = 0.;
+        let model =
+            compiler::compile_network(&net, &net.conditions[0], &StressOptions::default()).unwrap();
+        let frame = &model.ope_input;
+        let section = frame.sections.values().next().unwrap();
+        let ei = frame.materials.values().next().unwrap().e * 1000. * section.iz;
+        // End moment M = EI/L imposes one radian of bending over two metres.
+        // Gravity also acts out of plane. Compare in-plane motion only.
+        net.nodes[1].external_load_kn = Some([0., 0., 0., 0., 0., ei / 2.]);
+        let mut last = f64::INFINITY;
+        for divisions in [4, 8, 16, 32] {
+            let r = rotation::review_large_rotation(&net, "OPE1", 16, divisions).unwrap();
+            if divisions == 32 {
+                assert!(r.warnings.iter().all(|m| !m.contains("NL-3") && !m.contains("Sparse Cholesky solver")));
+            }
+            let tip = r.nodes.iter().find(|n| n.node_id == Some(2)).unwrap();
+            let [x, y, _] = tip.translation_m;
+            let err = (x - 2. * (1f64.sin() - 1.)).hypot(y - 2. * (1. - 1f64.cos()));
+            assert!(err < last, "{tip:?}, err={err} last={last}");
+            assert!((tip.linear_m[1] - 1.).abs() < 1e-5 && tip.difference_m > 0.3);
+            last = err;
+        }
+        assert!(last < 0.001, "{last}");
+    }
+
+    fn cold_frame() -> PipingNetwork {
+        let mut net = straight_anchored(100);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions[0].pressure_pa = 0.;
+        net
+    }
+
+    #[test]
+    fn rotation_review_rejects_mixed_hard_rotation_axes() {
+        let mut net = cold_frame();
+        net.nodes[1].support = SupportKind::Flexible {
+            k_trans_kn_m: [0.; 3],
+            k_rot_knm_rad: [0.; 3],
+        };
+        for mask in 1..7 {
+            let fixed = std::array::from_fn(|i| (mask << 3) & (1 << i) != 0);
+            net.stress_data.fixed_dofs.insert(2, fixed);
+            let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
+            assert!(err.contains("partial rotational"), "{err}");
+        }
+        net.stress_data.fixed_dofs.clear();
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .movements
+            .insert(2, [None, None, None, Some(0.), None, None]);
+        let err = rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap_err();
+        assert!(err.contains("partial rotational"), "{err}");
+        net.stress_data.cases.clear();
+        net.stress_data
+            .fixed_dofs
+            .insert(2, [false, false, false, true, true, true]);
+        rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap();
+    }
+
+    #[test]
+    fn rotation_and_cycles_never_drop_prescribed_axes() {
+        for support in [
+            SupportKind::Free,
+            SupportKind::Spring {
+                rate_kn_m: 10.,
+                cold_load_kn: None,
+            },
+            SupportKind::Rest { friction: 0. },
+            SupportKind::Guide {
+                clearance_m: 0.,
+                friction: 0.,
+            },
+            SupportKind::LineStop {
+                clearance_m: 0.,
+                friction: 0.,
+            },
+        ] {
+            let mut net = cold_frame();
+            net.nodes[1].support = support;
+            for value in [0., 0.025] {
+                net.stress_data
+                    .cases
+                    .entry("OPE1".into())
+                    .or_default()
+                    .movements
+                    .insert(2, [None, Some(value), None, None, None, None]);
+                let err = review_load_path(&net, "OPE1", 2, 1).unwrap_err();
+                assert!(
+                    err.contains("N2 Y") && err.contains("prescribed movements"),
+                    "{err}"
+                );
+                assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4).is_err());
+            }
+        }
+        let mut net = cold_frame();
+        net.nodes.push(make_node(3, [2., 2., 0.], SupportKind::Anchor));
+        net.edges = vec![pipe_edge(1, 1, 2, 100, Some(0.25)), pipe_edge(2, 2, 3, 100, None)];
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .movements
+            .insert(2, [Some(0.), None, None, None, None, None]);
+        assert!(review_load_path(&net, "OPE1", 2, 1).unwrap_err().contains("N2 X"));
+        assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4)
+            .unwrap_err()
+            .contains("N2 X"));
+    }
+
+    #[test]
+    fn path_flexible_fixed_axis_follows_imposed_travel_and_case_zero_overrides() {
+        let mut net = cold_frame();
+        net.nodes[1].support = SupportKind::Flexible {
+            k_trans_kn_m: [0.; 3],
+            k_rot_knm_rad: [0.; 3],
+        };
+        net.nodes[1].imposed_displacement_m = Some([0., 0.02, 0.]);
+        assert!(review_load_path(&net, "OPE1", 2, 1).unwrap_err().contains("N2 Y"));
+        net.stress_data
+            .fixed_dofs
+            .insert(2, [false, true, true, false, false, false]);
+        let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
+        for step in h.steps {
+            assert!((step.max_shift_m - step.factor * 0.02).abs() < 1e-9);
+        }
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .movements
+            .insert(2, [None, Some(0.), None, None, None, None]);
+        let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
+        assert!(h.steps.iter().all(|step| step.max_shift_m < 1e-9));
+        rotation::review_large_rotation(&net, "OPE1", 8, 4).unwrap();
+    }
+
+    #[test]
+    fn rotation_rounded_oblique_bend_stays_on_the_oriented_side() {
+        let mut net = cold_frame();
+        // First eighth of a 150 mm bend turning (80,60,50) toward (-30,90,70).
+        net.nodes[1].position = [0.013206, 0.011333, 0.009381];
+        let normal = [-0.026161243211816815, -0.6191494226796652, 0.7848372963545052];
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: 0.1143,
+                wall_m: 0.00602,
+                corrosion_allowance_m: None,
+                fluid_density_kg_m3: 998.,
+                rigid_mass_kg: None,
+                insulation_thickness_m: 0.,
+                insulation_density_kg_m3: 0.,
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+                bend_arc: Some(piping_ir::StressBendArc {
+                    radius_m: 0.15,
+                    normal,
+                    angle_rad: Some(1.0551260134364382),
+                }),
+            },
+        );
+        let compile = |net: &PipingNetwork| {
+            compiler::compile_frame(net, &net.conditions[0], &StressOptions::default(), Some(8))
+        };
+        let frame = compile(&net).unwrap();
+        let mid = &frame.ope_input.nodes["3"];
+        assert!(mid.x > net.nodes[1].position[0] * 0.5);
+        let arc = net
+            .stress_data
+            .sections
+            .get_mut(&1)
+            .unwrap()
+            .bend_arc
+            .as_mut()
+            .unwrap();
+        arc.angle_rad = Some(0.13189075167955477); // rounded chord exceeds ideal by 0.36 μm
+        compile(&net).unwrap();
+        net.stress_data
+            .sections
+            .get_mut(&1)
+            .unwrap()
+            .bend_arc
+            .as_mut()
+            .unwrap()
+            .angle_rad = Some(0.12);
+        assert!(compile(&net).unwrap_err().contains("inconsistent bend angle"));
+        net.nodes[1].position[2] += 0.00001;
+        assert!(compile(&net).unwrap_err().contains("oriented normal"));
+    }
+
+    #[test]
+    fn rotation_gravity_does_not_turn_at_the_local_axis_switch() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [0., 0.13413053343664805, 2.997];
+        let frame =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(7)).unwrap();
+        let mut dead = frame.sus_input.clone();
+        dead.loads = frame.dead_loads;
+        for mut input in [frame.sus_input, frame.ope_input, dead] {
+            rotation::lump_gravity(&mut input).unwrap();
+            let mut total = 0.;
+            for f in input.loads {
+                let dedaliano_engine::types::SolverLoad3D::Nodal(f) = f else {
+                    panic!()
+                };
+                assert!(f.fx.abs() < 1e-12 && f.fy.abs() < 1e-12, "{f:?}");
+                total += f.fz;
+            }
+            assert!((total + 3. * frame.edges[0].weight_kn_m).abs() < 1e-10);
+        }
+        let r = rotation::review_large_rotation(&net, "OPE1", 8, 7).unwrap();
+        assert!(r.nodes.iter().all(|n| n.translation_m[0].abs() < 1e-10));
+    }
+
+    #[test]
+    fn rotation_refuses_unrepresented_inputs_node_links_and_short_branches() {
+        let reject = |net: &PipingNetwork, why: &str| {
+            let err = rotation::review_large_rotation(net, "OPE1", 16, 4).unwrap_err();
+            assert!(err.contains(why), "{err}");
+        };
+        let mut net = cold_frame();
+        net.conditions[0].pressure_pa = -100000.;
+        reject(&net, "pressure");
+        net = cold_frame();
+        net.nodes[1].imposed_displacement_m = Some([0., 0.25, -0.15]);
+        reject(&net, "prescribed movements");
+        net = cold_frame();
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .movements
+            .insert(2, [Some(0.2), None, None, None, None, None]);
+        reject(&net, "prescribed movements");
+        net = cold_frame();
+        net.nodes[1].support = SupportKind::Flexible {
+            k_trans_kn_m: [0.; 3],
+            k_rot_knm_rad: [100.; 3],
+        };
+        reject(&net, "rotational springs");
+        net = cold_frame();
+        net.nodes
+            .push(make_node(3, [2., 0., 0.], SupportKind::Free));
+        net.nodes
+            .push(make_node(4, [4., 0., 0.], SupportKind::Anchor));
+        net.edges.push(pipe_edge(2, 3, 4, 100, None));
+        net.stress_data.node_links.push(piping_ir::NodeLink {
+            a: 2,
+            b: 3,
+            dofs: [true; 6],
+        });
+        reject(&net, "node links");
+        net = cold_frame();
+        net.nodes
+            .push(make_node(3, [4., 0., 0.], SupportKind::Anchor));
+        net.nodes
+            .push(make_node(4, [2., 0.1, 0.], SupportKind::Free));
+        net.edges.push(pipe_edge(2, 2, 3, 100, None));
+        net.edges.push(pipe_edge(3, 2, 4, 50, None));
+        reject(&net, "more than one run diameter");
+    }
+
+    /// A cold tee in the XY plane turned by `yaw`: run 1-2-3 along X, branch 2-4 to `branch`
+    /// (relative to node 2). Only node 1 is anchored.
+    fn cantilevered_tee(half_run: f64, branch: [f64; 3], yaw: f64) -> PipingNetwork {
+        let (s, c) = yaw.sin_cos();
+        let turn = |p: [f64; 3]| [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]];
+        let mut net = cold_frame();
+        net.nodes[1] = make_node(2, turn([half_run, 0., 0.]), SupportKind::Free);
+        net.nodes.push(make_node(3, turn([2. * half_run, 0., 0.]), SupportKind::Free));
+        net.nodes.push(make_node(
+            4,
+            turn([half_run + branch[0], branch[1], branch[2]]),
+            SupportKind::Free,
+        ));
+        net.edges = vec![
+            pipe_edge(1, 1, 2, 50, None),
+            pipe_edge(2, 2, 3, 50, None),
+            pipe_edge(3, 2, 4, 50, None),
+        ];
+        net
+    }
+
+    fn motion_at(r: &rotation::RotationReview, id: usize) -> [f64; 3] {
+        r.nodes.iter().find(|n| n.node_id == Some(id)).unwrap().translation_m
+    }
+
+    #[test]
+    fn rotation_tee_reaches_full_load_for_every_increment_count() {
+        // The joint turns about 3° and 43°. The connector model stalled in most of these runs.
+        for (half_run, branch) in [(3., 2.), (8., 4.)] {
+            let net = cantilevered_tee(half_run, [0., branch, 0.], 0.);
+            let mut tips = vec![];
+            for n in [1, 2, 4, 8, 16, 32, 64] {
+                let r = rotation::review_large_rotation(&net, "OPE1", n, 4)
+                    .unwrap_or_else(|e| panic!("{half_run} m, {n} increments: {e}"));
+                assert!(!r.warnings.iter().any(|w| w.contains("is nearly vertical")));
+                assert!(r.warnings.iter().filter(|w| w.contains("near global Y")).count() <= 1);
+                tips.push(motion_at(&r, 4));
+            }
+            for tip in &tips {
+                assert!((0..3).all(|i| (tip[i] - tips[0][i]).abs() < 1e-7), "{tips:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn rotation_tee_does_not_depend_on_the_global_axes() {
+        let yaw = 30_f64.to_radians();
+        let solve = |yaw| {
+            rotation::review_large_rotation(&cantilevered_tee(5., [0., 8., 0.], yaw), "OPE1", 8, 4).unwrap()
+        };
+        let (plain, turned) = (solve(0.), solve(yaw));
+        assert!(!turned.warnings.iter().any(|w| w.contains("not aligned with the global axes")));
+        let (s, c) = yaw.sin_cos();
+        for id in [2, 3, 4] {
+            let [x, y, z] = motion_at(&plain, id);
+            let got = motion_at(&turned, id);
+            for (g, want) in got.iter().zip([c * x - s * y, s * x + c * y, z]) {
+                assert!((g - want).abs() < 1e-7, "node {id}: {got:?}");
+            }
+        }
+        assert!(motion_at(&plain, 4)[2] < -3.);
+    }
+
+    #[test]
+    fn rotation_tee_agrees_with_the_linear_connector_model() {
+        use dedaliano_engine::solver::linear::solve_3d;
+        let net = cantilevered_tee(3., [0., 2., 0.], 0.);
+        let tip = |model: compiler::CompiledModel| {
+            let r = solve_3d(&model.ope_input).unwrap();
+            let d = r.displacements.iter().find(|d| d.node_id == 4).unwrap();
+            [d.ux, d.uy, d.uz, d.rx, d.ry, d.rz]
+        };
+        let opts = StressOptions::default();
+        let connector = tip(compiler::compile_network(&net, &net.conditions[0], &opts).unwrap());
+        let member = tip(compiler::compile_frame(&net, &net.conditions[0], &opts, Some(4)).unwrap());
+        for dof in [2, 3, 4] {
+            let error = (member[dof] / connector[dof] - 1.).abs();
+            assert!(error < 1e-4, "DOF {dof}: {member:?} vs {connector:?}");
+        }
+    }
+
+    /// The relative rotation across the tee must follow the B31J stiffness in axes that turned
+    /// with the joint. The moment comes from the loads beyond it in their deformed positions, not
+    /// from solver end forces.
+    #[test]
+    fn rotation_tee_follows_b31j_stiffness_in_axes_that_turn_with_the_joint() {
+        use dedaliano_engine::{solver::solve_corotational_3d, types::SolverLoad3D};
+        type V = [f64; 3];
+        let dot = |a: V, b: V| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+        let cross = |a: V, b: V| {
+            [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+        };
+        // Rodrigues' formula for the rotation vector `t`.
+        let turn = |t: V, v: V| -> V {
+            let angle = dot(t, t).sqrt();
+            let k = t.map(|c| c / angle);
+            let (s, c) = angle.sin_cos();
+            let (kxv, kv) = (cross(k, v), dot(k, v));
+            std::array::from_fn(|i| v[i] * c + kxv[i] * s + k[i] * kv * (1. - c))
+        };
+        let yaw = 20_f64.to_radians();
+        let mut net = cantilevered_tee(8., [0., 4., 0.], yaw);
+        // An offset end loads the branch in torsion as well.
+        let end = net.nodes[3].position;
+        net.nodes.push(make_node(5, [end[0] + 1., end[1], end[2] + 0.5], SupportKind::Free));
+        net.edges.push(pipe_edge(4, 4, 5, 50, None));
+        let mut model =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8)).unwrap();
+        rotation::lump_gravity(&mut model.ope_input).unwrap();
+        let frame = &model.ope_input;
+        assert!(frame.connectors.is_empty());
+        let result = solve_corotational_3d(frame, 60, 1e-7, 8, false).unwrap();
+        assert!(result.converged && result.load_factor == 1.);
+
+        let branch: Vec<_> = model.elements.iter().filter(|m| m.edge_id >= 3).collect();
+        let outer: std::collections::BTreeSet<usize> = branch
+            .iter()
+            .map(|m| &frame.elements[&m.solver_element_id.to_string()])
+            .flat_map(|e| [e.node_i, e.node_j])
+            .collect();
+        let joint = frame
+            .elements
+            .values()
+            .find(|e| e.node_i == 2 && outer.contains(&e.node_j))
+            .unwrap();
+        let disp = |id| result.results.displacements.iter().find(|d| d.node_id == id).unwrap();
+        let place = |id: usize| -> V {
+            let (n, d) = (&frame.nodes[&id.to_string()], disp(id));
+            [n.x + d.ux, n.y + d.uy, n.z + d.uz]
+        };
+        let (a, b) = (place(joint.node_i), place(joint.node_j));
+        let middle: V = std::array::from_fn(|i| 0.5 * (a[i] + b[i]));
+        let mut moment = [0.; 3];
+        for load in &frame.loads {
+            let SolverLoad3D::Nodal(f) = load else { panic!("expected nodal gravity") };
+            if outer.contains(&f.node_id) {
+                let p = place(f.node_id);
+                let m = cross(std::array::from_fn(|i| p[i] - middle[i]), [f.fx, f.fy, f.fz]);
+                moment = std::array::from_fn(|i| moment[i] + m[i]);
+            }
+        }
+
+        // Branch, in-plane and out-of-plane axes of the undeformed tee.
+        let (s, c) = yaw.sin_cos();
+        let along = [-s, c, 0.];
+        let normal = [0., 0., 1.];
+        let axes = [along, normal, cross(along, normal)];
+        let spin = |id| [disp(id).rx, disp(id).ry, disp(id).rz];
+        let (near, far) = (spin(joint.node_i), spin(joint.node_j));
+        assert!(dot(near, near).sqrt() > 0.7, "the joint turns by {near:?} rad");
+        let (p, q) = (axes.map(|v| turn(near, v)), axes.map(|v| turn(far, v)));
+        // Small relative rotation about each turned axis.
+        let relative = [
+            0.5 * (dot(q[1], p[2]) - dot(q[2], p[1])),
+            0.5 * (dot(q[2], p[0]) - dot(q[0], p[2])),
+            0.5 * (dot(q[0], p[1]) - dot(q[1], p[0])),
+        ];
+        let pipe = &frame.sections[&frame.elements[&branch[0].solver_element_id.to_string()].section_id.to_string()];
+        let material = &frame.materials[&joint.material_id.to_string()];
+        let e = material.e * 1000.;
+        let g = e / (2. * (1. + material.nu));
+        let half = 0.5 * 0.0603;
+        // Torsion, in-plane and out-of-plane stiffness from the connector of the linear model,
+        // whose branch lies on global Y before the yaw.
+        let straight = cantilevered_tee(8., [0., 4., 0.], 0.);
+        let linear =
+            compiler::compile_network(&straight, &straight.conditions[0], &StressOptions::default()).unwrap();
+        let connector = linear.ope_input.connectors.values().next().unwrap();
+        let k = [connector.k_bend_z, connector.k_bend_y, connector.k_moment];
+        for i in 0..3 {
+            let rigidity = [g * pipe.j, e * pipe.iy, e * pipe.iz][i];
+            let want = dot(moment, p[i]) * (1. / k[i] + half / rigidity);
+            assert!(want.abs() > 1e-5, "axis {i} carries no moment: {want}");
+            assert!((relative[i] - want).abs() < 0.01 * want.abs(), "axis {i}: {} vs {want}", relative[i]);
+        }
+    }
+
+    #[test]
+    fn rotation_fixed_span_includes_midspan_and_keeps_snubber_ids_separate() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [12., 0., 0.];
+        net.nodes[1].support = SupportKind::Anchor;
+        net.edges[0] = pipe_edge(1, 1, 2, 25, None);
+        net.stress_data.snubbers.insert(
+            2,
+            vec![piping_ir::Snubber {
+                direction: [0., 1., 0.],
+                stiffness_kn_m: None,
+            }],
+        );
+        let frame =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8))
+                .unwrap();
+        let snubber = &frame.snubbers[0];
+        assert!(!frame
+            .ope_input
+            .nodes
+            .contains_key(&snubber.ground.to_string()));
+        assert!(!frame
+            .ope_input
+            .elements
+            .contains_key(&snubber.connector.to_string()));
+        assert!(rotation::review_large_rotation(&net, "OPE1", 16, 1).is_err());
+        let r = rotation::review_large_rotation(&net, "OPE1", 16, 8).unwrap();
+        assert_eq!(r.nodes.len(), 9);
+        let peak = &r.nodes[0];
+        assert_eq!(peak.node_id, None);
+        assert_eq!(peak.edge_id, Some(1));
+        assert_eq!(peak.position_m, [6., 0., 0.]);
+        assert!(peak.difference_m > 1e-4);
+        assert!(peak.translation_m[2] < 0.);
+        assert_eq!(r.geometry.unwrap().original_length_m, 1.5);
+    }
+
+    #[test]
+    fn rotation_and_history_track_the_trimmed_corner_and_refine_the_bend() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [4., 0., 0.];
+        net.nodes
+            .push(make_node(3, [4., 4., 0.], SupportKind::Anchor));
+        net.edges = vec![
+            pipe_edge(1, 1, 2, 50, Some(0.25)),
+            pipe_edge(2, 2, 3, 50, None),
+        ];
+        net.stress_data
+            .cases
+            .entry("OPE1".into())
+            .or_default()
+            .loads
+            .insert(1, [0.; 6]);
+        let mut first = 0;
+        for divisions in [8, 16] {
+            let r = rotation::review_large_rotation(&net, "OPE1", 16, divisions).unwrap();
+            assert_eq!(r.bend_elements, divisions);
+            assert!(r.nodes.len() > first);
+            first = r.nodes.len();
+            assert!(r.nodes[0].difference_m > 0.);
+            assert_eq!(
+                r.nodes
+                    .iter()
+                    .filter(|x| x.node_id == Some(2) && x.bend_point.is_some())
+                    .count(),
+                3
+            );
+        }
+        net.conditions[0].temperature_c = 80.;
+        let h = review_load_path(&net, "OPE1", 2, 1).unwrap();
+        let peak = &h.steps[2];
+        assert!(peak.max_shift_m > 0.001);
+        assert!(peak.shift_node == Some(2) || peak.shift_edge == Some(1));
+        assert!(h.steps[4].max_shift_m < 1e-9);
+    }
+
+    #[test]
+    fn rotation_refines_an_imported_chord_on_its_circle() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [1., 1., 0.];
+        net.stress_data.sections.insert(
+            1,
+            piping_ir::StressSection {
+                od_m: 0.1143,
+                wall_m: 0.00602,
+                corrosion_allowance_m: None,
+                fluid_density_kg_m3: 998.,
+                rigid_mass_kg: None,
+                insulation_thickness_m: 0.,
+                insulation_density_kg_m3: 0.,
+                bend_arc: Some(piping_ir::StressBendArc {
+                    radius_m: 1.,
+                    normal: [0., 0., 1.],
+                    angle_rad: Some(std::f64::consts::FRAC_PI_2),
+                }),
+                bend_flanged_ends: 0,
+                bend_flexibility_factor: None,
+            },
+        );
+        let mut first = None;
+        for divisions in [8, 16] {
+            let r = rotation::review_large_rotation(&net, "OPE1", 8, divisions).unwrap();
+            assert_eq!(r.bend_elements, divisions);
+            assert!(r.geometry.unwrap().is_bend);
+            for n in &r.nodes {
+                let [x, y, z] = n.position_m;
+                assert!((x.hypot(y - 1.) - 1.).abs() < 1e-10 && z == 0.);
+            }
+            let tip = r
+                .nodes
+                .iter()
+                .find(|x| x.node_id == Some(2))
+                .unwrap()
+                .translation_m;
+            assert_ne!(first, Some(tip));
+            first = Some(tip);
+        }
+    }
+
+    #[test]
+    fn rotation_gravity_is_vertical_and_preserves_total_weight() {
+        let mut net = cold_frame();
+        net.nodes[1].position = [2., 3., 4.];
+        let mut frame =
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8))
+                .unwrap();
+        rotation::lump_gravity(&mut frame.ope_input).unwrap();
+        let mut fz = 0.;
+        let mut moment = 0.;
+        for f in frame.ope_input.loads {
+            let dedaliano_engine::types::SolverLoad3D::Nodal(f) = f else {
+                panic!()
+            };
+            assert!(f.fx.abs() < 1e-12 && f.fy.abs() < 1e-12);
+            assert_eq!([f.mx, f.my, f.mz], [0.; 3]);
+            fz += f.fz;
+            moment += frame.ope_input.nodes[&f.node_id.to_string()].x * f.fz;
+        }
+        assert!((fz + 29f64.sqrt() * frame.edges[0].weight_kn_m).abs() < 1e-10);
+        assert!((moment - fz).abs() < 1e-10);
     }
 
     fn straight_anchored(dn: u32) -> PipingNetwork {

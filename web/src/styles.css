@@ -2022,3 +2022,43 @@ dialog.modal-card:not([open]) { display: none; }
 .kv-item { display: flex; gap: 6px; }
 .kv-item span { color: var(--muted, #5b6b76); }
 .preview-moves, .preview-failures { margin: 4px 0 10px; padding-left: 18px; }
+
+#structural-review {
+  font-size: 12px;
+  padding: 6px 0;
+  color: var(--text);
+}
+#structural-review > .review-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+  margin: 0 0 5px;
+}
+#structural-review .review-controls label:not([hidden]) { display: inline-flex; gap: 4px; align-items: center; }
+#structural-review .review-controls span { display: flex; gap: 5px; }
+#structural-review .review-controls select { width: auto; font: inherit; }
+#structural-review > span { color: var(--warn); }
+#structural-review > div { display: grid; gap: 3px; margin-top: 6px; }
+#structural-review summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
+
+#structural-review .path-review {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  gap: 12px;
+  align-items: center;
+  font-variant-numeric: tabular-nums;
+  border-block: 1px solid var(--border);
+  padding: 6px 0;
+}
+.path-review svg { width: 100%; max-height: 210px; display: block; }
+.path-review input[type="range"] { width: min(190px, 45%); vertical-align: middle; margin: 0 10px; }
+.path-review strong { display: inline-block; margin: 4px 0; }
+.path-review .btn { margin: 3px 4px 5px 0; }
+@media (max-width: 900px) {
+  #structural-review .path-review { grid-template-columns: minmax(0, 1fr); }
+}
+.path-review .issue-item { grid-template-columns: 70px minmax(62px, 104px) 1fr; gap: 6px; }
+.path-review .issue-sev { display: none; }
+.path-review .issue-element { overflow-wrap: anywhere; }
+.path-review select { max-width: 160px; margin-right: 6px; }

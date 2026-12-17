@@ -177,6 +177,9 @@ pub fn evaluate_coupled(
     if !stress.converged {
         issues.fail("stress", "The stress solution did not converge.".to_string());
     }
+    if !stress.bilinear_screens.is_empty() {
+        issues.fail("stress", piping_stress::BILINEAR_LIMITATION.into());
+    }
     if stress.max_ratio > constraints.max_stress_ratio + 1e-9 {
         let governing = stress
             .edges
@@ -273,8 +276,8 @@ pub fn evaluate_coupled(
     }
     for w in &stress.warnings {
         let lower = w.to_ascii_lowercase();
-        if lower.starts_with("api 610") {
-            // Already reported from `pump_checks`.
+        if lower.starts_with("api 610") || w == piping_stress::BILINEAR_LIMITATION {
+            // Already reported from structured checks.
             continue;
         }
         let source = if lower.contains("held state")
@@ -750,6 +753,23 @@ mod tests {
             stress_data: Default::default(),
             obstacles: vec![],
         }
+    }
+
+    #[test]
+    fn coupled_design_cannot_pass_with_an_initial_slope_only() {
+        let mut net = anchored_hot_water_line(2.0);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        let constraints = CoupledConstraints::default();
+        let baseline = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(baseline.feasible, "{:?}", baseline.violations);
+        net.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof: 4,
+            yield_load: Some(1000.0),
+            second_stiffness: 1.0,
+        }]);
+        let review = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(!review.feasible);
+        assert_eq!(review.violations, [piping_stress::BILINEAR_LIMITATION]);
     }
 
     fn hot_and_ambient_line() -> PipingNetwork {

@@ -2931,7 +2931,14 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                     let k = ((r.restraint_type - 36) % 3) as usize;
                     let rot = r.restraint_type >= 39;
                     let mut dofs = [false; 6];
-                    dofs[if rot { 3 } else { 0 } + axis_map[k]] = true;
+                    let dof = if rot { 3 } else { 0 } + axis_map[k];
+                    dofs[dof] = true;
+                    let fy = if rot { moment_nm(r.friction) } else { force_n(r.friction) } / 1000.0;
+                    stress_data.bilinear_stops.entry(node_id).or_default().push(piping_ir::BilinearStop {
+                        dof,
+                        yield_load: (fy.is_finite() && fy > 0.0).then_some(fy),
+                        second_stiffness: if rot { rot_stiffness_knm_rad(r.gap) } else { stiffness_kn_m(r.gap) },
+                    });
                     bilinear.push(format!("{} (Fy {})", at, r.friction));
                     Some(CiiRestraintPart {
                         kind: CiiPartKind::Custom(dofs),
@@ -2976,7 +2983,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         warnings.push(ImportWarning::new(
             "ciiBilinear",
             format!(
-                "Bilinear restraints held with their first stiffness K1; the yield load Fy and the stiffness K2 beyond it are not modeled: {}",
+                "Bilinear restraints use initial stiffness K1 by default. Fy and K2 are retained for the optional static review: {}",
                 bilinear.join(", ")
             ),
             None,
@@ -3636,6 +3643,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         .stress_data
         .fixed_dofs
         .retain(|id, _| live_nodes.contains(id));
+    network.stress_data.bilinear_stops.retain(|id, _| live_nodes.contains(id));
     network
         .stress_data
         .one_way_dofs

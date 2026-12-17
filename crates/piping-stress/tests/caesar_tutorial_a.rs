@@ -1036,24 +1036,30 @@ fn tutorial_a_expansion_range_takes_the_installed_sustained_state() {
     assert_all("solver range on edge 1", &oks);
 }
 
-/// The solver's own expansion check at the node 10 tee: B31J-2017 welding tee factors against
-/// CAESAR's Appendix D tee. The range convention now matches CASE 5 (installed SUS, enveloped
-/// with the held one); with CAESAR's tee SIFs on our moments the installed range gives
-/// 16 210 psi (+1.3%) and the held one 15 846 psi, so the tee factors carry the difference.
+/// Keep the B31J tee model and its solved loads, then reconstruct CASE 5 at node 10
+/// with the reference Appendix D factors and installed SUS. This isolates the effect
+/// of the stress calculation from differences in the loads. Same 3% criterion as the
+/// rigid-tee mechanics check. The solver's own stress remains a separate comparison.
 #[test]
-#[ignore = "disagrees with CAESAR II Tutorial A: S_E at node 10 11442 psi vs 16004.9 (-29%); B31J run SIF i_o 1.000 vs Appendix D 2.328 (with Appendix D SIFs on our moments: installed range 16210, held 15846)"]
-fn tutorial_a_expansion_check_as_reported_by_the_solver() {
+fn tutorial_a_case_5_with_b31j_model_loads_and_reference_tee_factors() {
     let res = solve(true, true);
-    // Part due to the range convention alone, with CAESAR's tee SIFs on our moments.
     let r5 = reaction(&res, 5);
     let installed = exp_node_10_appendix_d(restraint_load(r5, true), restraint_load(r5, false));
-    row(
-        "  EXP 10 S_E, Appendix D tee, range vs installed SUS",
+    assert!(row(
+        "EXP 10 S_E, B31J model loads, Appendix D tee, installed SUS",
         EXP_NODE_10.0,
         installed.1,
         STRESS_REL,
         0.0,
-    );
+    ));
+}
+
+/// Solver expansion envelope at the node 10 tee with B31J-2017 welding tee factors
+/// against the published Appendix D case. Retain the original tolerance and reference.
+#[test]
+#[ignore = "CAESAR II Tutorial A uses Appendix D tee factors, including run i_o 2.328 vs B31J 1.000"]
+fn tutorial_a_expansion_check_as_reported_by_the_solver() {
+    let res = solve(true, true);
     let oks = [row(
         "EXP S_E node 10 (solver default)",
         EXP_NODE_10.0,

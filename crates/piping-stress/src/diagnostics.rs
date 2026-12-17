@@ -557,6 +557,17 @@ pub fn audit_stress_result(
             issues.push(PipingIssue { kind: PipingIssueKind::StressRatioUnverified, items: vec![], message });
         }
     }
+    if !result.bilinear_screens.is_empty() {
+        issues.push(PipingIssue {
+            kind: PipingIssueKind::NoVerdict,
+            items: net.stress_data.bilinear_stops.keys().map(|id| format!("N{id}")).collect(),
+            message: if result.bilinear_screens.iter().any(|s| s.backbone.is_some()) {
+                crate::bilinear::LIMITATION
+            } else {
+                crate::BILINEAR_LIMITATION
+            }.into(),
+        });
+    }
     // A future solver check must never be silently signed off if its reason is not mapped yet.
     if (!result.passed || !result.max_ratio.is_finite()) && issues.is_empty()
         && !edge_passed.contains(&Some(false))

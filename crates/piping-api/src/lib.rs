@@ -156,7 +156,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 54);
+        assert_eq!(tools.len(), 56);
 
         let names: Vec<&str> = tools
             .iter()
@@ -174,6 +174,8 @@ mod tests {
             "evaluateFluidProperties",
             "analyzeMultiphase",
             "solveStress",
+            "reviewLoadPath",
+            "reviewLargeRotation",
             "solveCoupled",
             "optimizeDiameters",
             "placeSupports",
@@ -593,6 +595,130 @@ mod tests {
             request["stress"]["dampers"] = json!([{"nodeId":node,"axis":axis,"dampingNsM":c,"deadbandMS":deadband}]);
             let response = execute_json(&request.to_string());
             assert!(response.contains(msg),"{response}");
+        }
+    }
+
+    #[test]
+    fn bilinear_stops_withhold_occasional_and_history_passes() {
+        let mut net = pump_to_vessel_example();
+        net.nodes[0].support = piping_ir::SupportKind::Flexible {
+            k_trans_kn_m: [0.; 3], k_rot_knm_rad: [1e5, 0., 0.],
+        };
+        net.stress_data.fixed_dofs.insert(1, [true, true, true, false, true, true]);
+        let run = |model: &piping_ir::PipingNetwork, mut request: Value| {
+            request["network"] = json!(model);
+            parse_ok_response(&execute_json(&request.to_string()))
+        };
+        let seismic = json!({
+            "command":"solveOccasional", "conditionIndex":0,
+            "loadCase":{"name":"Small earthquake","accelerationG":[0.01,0.,0.],"kFactor":1.33}
+        });
+        let linear = run(&net, seismic.clone());
+        assert_eq!(linear["passed"], true);
+        net.stress_data.bilinear_stops.insert(1, vec![piping_ir::BilinearStop {
+            dof: 3, yield_load: Some(100.), second_stiffness: 10.,
+        }]);
+        let check = |case: &Value, key: &str| {
+            assert_eq!(case["verified"], false);
+            let edges = case[key].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() <= 1.));
+            assert!(edges.iter().all(|e| e["passed"] == false));
+            assert!(case["warnings"].as_array().unwrap().iter().any(|w| w == piping_stress::BILINEAR_LIMITATION));
+        };
+        let static_case = run(&net, seismic);
+        assert_eq!(static_case["governingRatio"], linear["governingRatio"]);
+        assert_eq!(static_case["passed"], false);
+        check(&static_case, "edges");
+        let spectrum = run(&net, json!({
+            "command":"solveResponseSpectrumOccasional","modalOptions":{"numModes":2},"spectrum":{}
+        }));
+        assert_eq!(spectrum["occasional"]["passed"], false);
+        check(&spectrum["occasional"], "edges");
+        let surge = run(&net, json!({
+            "command":"analyzeSurge",
+            "event":{"kind":"valveClosure","edgeId":11,"closureTimeS":0.05},
+            "options":{"durationS":0.2,"minReaches":4},
+            "stress":{"dynamicLoadFactor":2.0,"timeHistory":true,"modes":2}
+        }));
+        assert_eq!(surge["occasionalStress"]["passed"], false);
+        check(&surge["occasionalStress"], "edges");
+        check(&surge["structuralHistory"], "edgePeaks");
+        assert!(surge["structuralHistory"]["verificationIssues"].as_array().unwrap()
+            .contains(&json!("bilinearInitialStiffness")));
+    }
+
+    #[test]
+    fn dynamic_mesh_limit_blocks_only_checks_using_the_limited_modes() {
+        let mut net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        // Force the last span past the 64-element cap at the initial mesh frequency.
+        net["nodes"][16]["position"][0] = json!(420.0);
+        let run = |stress: Value| {
+            parse_ok_response(&execute_json(&json!({
+                "command": "analyzeSurge", "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "options": { "durationS": 0.2, "minReaches": 4 },
+                "stress": stress
+            }).to_string()))
+        };
+        let check_unverified = |case: &Value, key: &str| {
+            assert_eq!(case["verified"], false);
+            let edges = case[key].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() <= 1.0));
+            assert!(edges.iter().all(|e| e["passed"] == false));
+        };
+        let dynamic = run(json!({"computeDlf": true, "timeHistory": true, "modes": 2}));
+        let history = &dynamic["structuralHistory"];
+        assert!(history["verificationIssues"].as_array().unwrap().contains(&json!("spanMeshLimit")));
+        check_unverified(history, "edgePeaks");
+        assert_eq!(dynamic["dynamicLoadFactors"]["spanMeshLimited"], true);
+        assert_eq!(dynamic["occasionalStress"]["passed"], false);
+        check_unverified(&dynamic["occasionalStress"], "edges");
+
+        // Fixed DLF does not depend on the modal solve, even if requested alongside it.
+        let fixed = run(json!({"dynamicLoadFactor": 2.0, "timeHistory": true, "modes": 2}));
+        check_unverified(&fixed["structuralHistory"], "edgePeaks");
+        assert_eq!(fixed["occasionalStress"]["verified"], true);
+        assert_eq!(fixed["pass"], dynamic["pass"]);
+
+        let spectrum = parse_ok_response(&execute_json(&json!({
+            "command": "solveResponseSpectrumOccasional", "network": net,
+            "modalOptions": {"numModes":2}, "spectrum": {}
+        }).to_string()));
+        assert_eq!(spectrum["spectrum"]["modal"]["spanMeshLimited"], true);
+        assert_eq!(spectrum["occasional"]["passed"], false);
+        check_unverified(&spectrum["occasional"], "edges");
+    }
+
+    #[test]
+    fn dynamic_history_reports_contact_fallback_separately_from_linear_by_choice() {
+        let mut net = parse_ok_response(&execute_json(
+            &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
+        ));
+        // Artificially high friction exercises a nonconvergent contact solve.
+        for node in net["nodes"].as_array_mut().unwrap() {
+            if let Some(friction) = node["support"].get_mut("friction") {
+                *friction = json!(10.0);
+            }
+        }
+        for nonlinear in [true, false] {
+            let data = parse_ok_response(&execute_json(&json!({
+                "command": "analyzeSurge", "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "options": { "durationS": 0.1, "minReaches": 4 },
+                "stress": { "timeHistory": true, "modes": 2, "dynamicLoadFactor": 0,
+                            "options": { "useNonlinearContact": nonlinear } }
+            }).to_string()));
+            let history = &data["structuralHistory"];
+            let issues = history["verificationIssues"].as_array().unwrap();
+            assert_eq!(issues.contains(&json!("sustainedContactFallback")), nonlinear, "{issues:?}");
+            if nonlinear {
+                assert_eq!(history["verified"], false);
+                let edges = history["edgePeaks"].as_array().unwrap();
+                assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() < 1.0));
+                assert!(edges.iter().all(|e| e["passed"] == false));
+            }
         }
     }
 
@@ -1814,6 +1940,28 @@ SUPPORT
             assert_eq!(data["audit"]["signable"], false);
             net.conditions.reverse();
         }
+    }
+
+    #[test]
+    fn audit_distinguishes_a_declared_vertical_shaft_from_missing_geometry() {
+        let mut net = pump_to_vessel_example();
+        for id in [4, 6] {
+            net.stress_data.pumps.insert(id, piping_ir::PumpGeometry {
+                shaft_axis: Some([0., 0., 1.]),
+                center_m: None,
+            });
+        }
+        let data = parse_ok_response(&execute_json(&json!({
+            "command": "auditStress", "network": net
+        }).to_string()));
+        assert_eq!(data["audit"]["signable"], false);
+        let issues = data["audit"]["issues"].as_array().unwrap();
+        let issue = issues.iter().find(|i| i["kind"] == "api610Unevaluated").unwrap();
+        assert_eq!(issue["items"].as_array().unwrap().len(), 2);
+        let stress = piping_stress::solve_stress(&net, &Default::default()).unwrap();
+        assert!(stress.pump_checks.iter().all(|p| p.passed.is_none() && !p.shaft_inferred));
+        assert!(stress.warnings.iter().any(|w| w.contains("shaft axis is vertical")));
+        assert!(!stress.warnings.iter().any(|w| w.contains("shaft axis and centre are not given")));
     }
 
     #[test]

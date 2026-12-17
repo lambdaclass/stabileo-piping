@@ -64,3 +64,18 @@ export function reducerShell(a:V,b:V,axis:V,r0:number,r1:number,seg:number) {
   g.computeVertexNormals();
   return g;
 }
+
+/** An imported reducer is two straight analysis members with a synthetic midpoint.
+ * Recover parallel end planes from the adjacent run. Refuse edited or ambiguous
+ * geometry rather than moving a connection to make the fitting look plausible. */
+export function importedTaper(start: V, mid: V, end: V, inlet: number, outlet: number, reference: V) {
+  const delta = end.clone().sub(start);
+  const axis = reference.clone().normalize();
+  if (axis.dot(delta) < 0) axis.negate();
+  const length = axis.dot(delta);
+  const offset = delta.clone().addScaledVector(axis, -length).length();
+  if (length <= 1e-6 || Math.abs(inlet - outlet) < 1e-6 ||
+      start.clone().lerp(end, .5).distanceTo(mid) > 1e-6 ||
+      (offset > .001 && Math.abs(offset - Math.abs(inlet - outlet) / 2) > .001)) return;
+  return {axis, midOd: (inlet + outlet) / 2, eccentric: offset > .001};
+}

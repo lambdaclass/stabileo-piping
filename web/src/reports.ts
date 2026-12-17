@@ -37,8 +37,8 @@ export interface ReportTable {
 
 const c = (text: string | number, extra: Partial<Cell> = {}): Cell => ({ text: String(text), ...extra });
 /** A failed check takes precedence over an open SIF review, never the reverse. */
-export function stressVerdict(passed: boolean, pending: readonly number[]): "FAIL" | "INCOMPLETE" | "PASS" {
-  return !passed ? "FAIL" : pending.length ? "INCOMPLETE" : "PASS";
+export function stressVerdict(passed: boolean, pending: readonly number[], verified = true): "FAIL" | "INCOMPLETE" | "PASS" {
+  return !passed ? "FAIL" : !verified || pending.length ? "INCOMPLETE" : "PASS";
 }
 
 export function sifReview(nodes: readonly number[]): string {
@@ -238,13 +238,14 @@ export function buildReport(
       const rows = set.cases.map((lc) => {
         const g = caseGoverning(lc);
         const edge = g ? edges.get(g.edgeId) : undefined;
+        const verdict = g && stressVerdict(g.ratio <= 1, pending, lc.verified);
         return [
           c(lc.name), c(lc.combo), c(lc.type), c(lc.codeCheck),
           g ? c(u.fmt("stress", g.stressMpa)) : c("n/a", { tone: "muted" }),
           g ? c(u.fmt("stress", g.allowableMpa)) : c("—", { tone: "muted" }),
           g ? c(pct(g.ratio), { ratio: g.ratio }) : c("—", { tone: "muted" }),
           g ? c(edge ? `${edge.from}–${edge.to}` : `E${g.edgeId}`) : c("—", { tone: "muted" }),
-          g ? c(stressVerdict(g.ratio <= 1, pending), { tone: g.ratio > 1 ? "fail" : pending.length ? "warn" : undefined })
+          verdict ? c(verdict, { tone: verdict === "FAIL" ? "fail" : verdict === "INCOMPLETE" ? "warn" : undefined })
             : c(lc.stressStatus ?? "not available", { tone: "muted" }),
         ];
       });

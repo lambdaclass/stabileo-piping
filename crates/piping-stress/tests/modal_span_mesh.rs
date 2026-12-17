@@ -137,3 +137,16 @@ fn spectrum_stresses_do_not_depend_on_how_the_span_is_drawn() {
     assert!(one > 10.0 && (one / many - 1.0).abs() < 0.01, "{one} vs {many} MPa");
     assert!((shear_one / shear_many - 1.0).abs() < 0.01, "{shear_one} vs {shear_many} kN");
 }
+
+/// A short cantilever reaches the frequency cap without needing 64 elements.
+/// This exercises the frequency safeguard separately from the long-span limit.
+#[test]
+fn high_frequency_modes_mark_the_modal_mesh_as_limited() {
+    let mut net = line(1, SupportKind::Free);
+    let opts = ModalOptions::default();
+    assert!(!solve_modal_piping(&net, &opts).unwrap().span_mesh_limited);
+    net.nodes[1].position[0] = 0.1;
+    let result = solve_modal_piping(&net, &opts).unwrap();
+    assert!(result.span_mesh_limited);
+    assert!(result.warnings.iter().any(|w| w.contains("capped at 10000 Hz")));
+}

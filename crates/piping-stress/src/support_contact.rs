@@ -88,6 +88,13 @@ pub struct GapElement {
 }
 
 impl GapElement {
+    pub(crate) fn carries_translation(&self, axis: usize) -> bool {
+        let (a, b) = self.friction_axes();
+        self.normal()[axis] != 0.
+            || (self.mu().is_some_and(|mu| mu > 0.)
+                && [a, b].into_iter().flatten().any(|v| v[axis] != 0.))
+    }
+
     fn normal(&self) -> [f64; 3] {
         match self.frame {
             Some(f) => f[0],
@@ -1239,6 +1246,15 @@ pub struct ContactResidual {
 
 /// Solve a piping model with one-way support gaps and Coulomb friction.
 pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, String> {
+    solve_contact_step(input, None)
+}
+
+/// With an explicit previous step, numerical retries must not introduce a
+/// second, artificial friction history by loading again from the origin.
+pub(crate) fn solve_contact_step(
+    input: &ContactInput3D,
+    previous: Option<&HashMap<usize, [f64; 3]>>,
+) -> Result<ContactResult3D, String> {
     let gaps = &input.gap_elements;
     if gaps.is_empty() {
         let results = solve_3d(&input.solver)?;
@@ -1421,7 +1437,7 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
             (u0, c)
         }
     };
-    let sys = Condensed {
+    let mut sys = Condensed {
         n: u0.len(),
         u0,
         c,
@@ -1444,10 +1460,37 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
         newton(&sys, gaps, &mut u, 1.0, &offsets0, &held, Some(&initial), max_iter, newton_tol);
     let mut offsets = offsets0.clone();
     let mut steps_used = 1;
+    if let Some(previous) = previous.filter(|_| !solved) {
+        // Start at the previous equilibrium and remove its residual against
+        // the new loads in stages. Only the last stage is a physical solve.
+        // Keep the slider offsets, ground motion and trial stop state fixed.
+        let start: Vec<_> = nodes.iter().flat_map(|id| previous.get(id).copied().unwrap_or_default()).collect();
+        let (residual, _, _) = sys.eval(gaps, &start, 1., &offsets0, &held, false);
+        let target = sys.u0.clone();
+        for count in [1usize, 4, 16, 64] {
+            let mut candidate = start.clone();
+            for k in 1..=count {
+                let scale = 1. - k as f64 / count as f64;
+                for ((load, end), r) in sys.u0.iter_mut().zip(&target).zip(&residual) {
+                    *load = end + scale * r;
+                }
+                let (ok, it) = newton(&sys, gaps, &mut candidate, 1., &offsets0, &held, None, max_iter, newton_tol);
+                iterations += it;
+                if !ok { break; }
+                if k == count {
+                    solved = true;
+                    u = candidate;
+                    break;
+                }
+            }
+            if solved { break; }
+        }
+        sys.u0 = target;
+    }
     // Fallback: apply the loads in increments, carrying the friction history from step to
     // step (a proportional load path). Each step starts close to its solution.
     for steps in [4usize, 16] {
-        if solved {
+        if solved || previous.is_some() {
             break;
         }
         let mut uk = vec![0.0; sys.n];
@@ -1722,6 +1765,14 @@ pub fn solve_contact_3d(input: &ContactInput3D) -> Result<ContactResult3D, Strin
                             second.map_or(st.offset_2[gi], |b| rel(gi, b, &u) - st.slip_2[gi] * e),
                         )
                     }
+                    // A detached pipe is free to travel along both tangents.
+                    // Start the next history step at its last open position,
+                    // including ground motion. Independent static solves keep
+                    // their existing contact-state convention.
+                    (Some(a), false) if previous.is_some() && !st.closed[gi] && !held_flag[gi] => (
+                        rel(gi, a, &u),
+                        second.map_or(st.offset_2[gi], |b| rel(gi, b, &u)),
+                    ),
                     _ => (st.offset[gi], st.offset_2[gi]),
                 };
                 GapStateEntry {

@@ -40,6 +40,9 @@ pub struct LegHistory<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
+    /// No known failure of the checks listed below. This is not a convergence proof.
+    pub verified: bool,
+    pub verification_issues: Vec<VerificationIssue>,
     pub edge_peaks: Vec<EdgePeak>,
     pub governing_ratio: Vec<f64>,
     /// Diagnostic only. A smaller basis cannot prove convergence of the larger one.
@@ -54,6 +57,26 @@ pub struct History {
     pub damper_forces_n: Vec<Vec<f64>>,
     pub warnings: Vec<String>,
 }
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum VerificationIssue {
+    BilinearInitialStiffness,
+    SustainedContactFallback,
+    SpanMeshLimit,
+    ModeSensitive,
+    CoarseTimeStep,
+}
+
+// Retain all estimates for diagnosis. Never let a sub-limit ratio stand
+// on its own as a passing edge when the history needs review.
+fn verify_peaks(peaks: &mut [EdgePeak], issues: &[VerificationIssue]) -> bool {
+    let verified = issues.is_empty();
+    for peak in peaks {
+        peak.stress.passed = verified && peak.stress.ratio <= 1.0;
+    }
+    verified
+}
+
 fn dot(x: &[f64], y: &[f64]) -> f64 {
     x.iter().zip(y).map(|(a, b)| a * b).sum()
 }
@@ -133,7 +156,7 @@ pub fn solve(
         return Err("Invalid transient samples".into());
     }
     let (compiled, input, rho, raw, mut warnings) = run_modal_on(net, cond, opts, modal)?;
-    summarize_modal(&raw, modal, &mut warnings);
+    summarize_modal(&raw, modal, compiled.span_mesh_limited, &mut warnings);
     let dofs = DofNumbering::build_3d(&input);
     let mass = assemble_mass_matrix_3d_sparse_block(&input, &dofs, &rho, dofs.n_total);
     let prepared = prepare_static_3d(&input)?;
@@ -243,7 +266,19 @@ pub fn solve(
         }
     }
     let sus = solve_3d(&compiled.sus_input)?;
-    let contact = occasional::contact_sustained_cases(net, cond, opts, &compiled, &mut warnings)?;
+    let mut verification_issues = Vec::new();
+    if occasional::uses_initial_stop_stiffness(net) {
+        verification_issues.push(VerificationIssue::BilinearInitialStiffness);
+        warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
+    if compiled.span_mesh_limited {
+        verification_issues.push(VerificationIssue::SpanMeshLimit);
+    }
+    let contact = occasional::sustained_contact_outcome(net, cond, opts, &compiled, &mut warnings)?
+        .unwrap_or_else(|| {
+            verification_issues.push(VerificationIssue::SustainedContactFallback);
+            Vec::new()
+        });
     let mut state = basis[0].clone();
     for mode in &basis {
         if !mode
@@ -441,15 +476,19 @@ pub fn solve(
     let peak_ratio = ratios.iter().copied().fold(0., f64::max);
     if let Some(low) = reduced_peak {
         if (peak_ratio - low).abs() > 0.05 * peak_ratio || (low <= 1.) != (peak_ratio <= 1.) {
+            verification_issues.push(VerificationIssue::ModeSensitive);
             warnings.push(format!("Mode-sensitive stress: peak utilization {:.2}% with {reduced} modes and {:.2}% with {n}. Increase mode count and refine the time grid before using these results.",100.*low,100.*peak_ratio));
         }
     }
     warnings.push("Modal truncation excludes residual flexibility and missing mass. Verify stress and device force convergence independently. Hydraulic feedback and transient wall pressure stresses are excluded.".into());
     if max_step * w.iter().copied().fold(0., f64::max) > 2. * PI / 20. {
+        verification_issues.push(VerificationIssue::CoarseTimeStep);
         warnings.push("Fewer than 20 samples per shortest retained period. Refine the hydraulic time grid and check convergence.".into());
     }
     warnings.push("Linear supports, viscous dampers with velocity deadband. Forces sampled at interval midpoints. Static occasional stresses exclude transient response.".into());
     Ok(History {
+        verified: verify_peaks(&mut edge_peaks, &verification_issues),
+        verification_issues,
         edge_peaks,
         governing_ratio: ratios,
         reduced_modes: reduced,
@@ -519,4 +558,31 @@ fn coupled_devices_dissipate_energy_and_converge_in_time() {
     let coarse = run(50);
     let fine = run(100);
     assert!(fine < coarse / 3.9 && fine < 0.0001);
+}
+
+#[test]
+fn unverified_history_preserves_stresses_but_never_returns_passing_edges() {
+    let peak = |ratio| EdgePeak {
+        time_s: 1.0,
+        stress: OccasionalEdgeResult {
+            edge_id: 1, sl_mpa: 25.0, s_occ_mpa: ratio * 100.0 - 25.0,
+            total_stress_mpa: ratio * 100.0, allowable_mpa: 100.0, ratio, passed: ratio <= 1.0,
+        },
+    };
+    let mut edges = [peak(0.5), peak(1.0), peak(1.1)];
+    assert!(verify_peaks(&mut edges, &[]));
+    assert!(edges[0].stress.passed && edges[1].stress.passed && !edges[2].stress.passed);
+    for issue in [
+        VerificationIssue::BilinearInitialStiffness,
+        VerificationIssue::SustainedContactFallback,
+        VerificationIssue::SpanMeshLimit,
+        VerificationIssue::ModeSensitive,
+        VerificationIssue::CoarseTimeStep,
+    ] {
+        let mut edges = [peak(0.5), peak(1.0), peak(1.1)];
+        assert!(!verify_peaks(&mut edges, &[issue]));
+        assert!(edges.iter().all(|e| !e.stress.passed));
+        assert_eq!(edges[0].stress.ratio, 0.5);
+        assert_eq!(edges[2].stress.s_occ_mpa, peak(1.1).stress.s_occ_mpa);
+    }
 }

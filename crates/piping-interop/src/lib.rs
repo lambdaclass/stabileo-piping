@@ -37,13 +37,16 @@ pub enum ImportFormat {
 }
 
 /// Structured warning or assumption recorded during import.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ImportWarning {
     pub code: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<usize>,
+    /// Source element identifiers, before the importer splits and renumbers pipes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reducer_candidates: Vec<caesar_xml::ReducerCandidate>,
 }
 
 impl ImportWarning {
@@ -52,6 +55,7 @@ impl ImportWarning {
             code: code.into(),
             message: message.into(),
             line,
+            reducer_candidates: Vec::new(),
         }
     }
 }

@@ -17,6 +17,7 @@ function add<T extends keyof HTMLElementTagNameMap>(parent: HTMLElement, tag: T,
 
 // Identify the solver's governing value; never infer a verdict from rounded display values.
 export function pumpCriterion(p: PumpCheck): string {
+  if (p.nozzles?.some(n => n.face === "unknown")) return "Unsupported shaft";
   if (!p.basis) return "Basis unavailable";
   const basis = p.basis === "table5" ? "Table 5" : "Annex F";
   if (p.ratio == null) return basis;
@@ -51,9 +52,10 @@ function centreLimits(p: PumpCheck): PumpLoads {
 
 function matrix(parent: HTMLElement, p: PumpCheck, units: Units) {
   const table = add(parent, "table");
-  table.setAttribute("aria-label", "API 610 loads in pump axes");
+  const plantAxes = p.nozzles?.some(n => n.face === "unknown");
+  table.setAttribute("aria-label", plantAxes ? "Loads in plant axes" : "API 610 loads in pump axes");
   const head = table.createTHead().insertRow();
-  add(head, "th", "Pump axes");
+  add(head, "th", plantAxes ? "Plant axes" : "Pump axes");
   add(head, "th", "Load / limit");
   for (const key of axes) add(head, "th", axisName(key));
 
@@ -135,7 +137,11 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     governing.textContent = `${pumpCriterion(p)} · ${ratio(p.ratio)}`;
     detail.replaceChildren();
     if (p.requiresPurchaserApproval) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
-    if (p.nozzles?.length || p.centre) {
+    if (p.nozzles?.some(n => n.face === "unknown")) {
+      add(detail, "div", p.diagnostics?.[0] ?? "Unsupported shaft. Loads shown in plant axes.", "pr-strip pr-warn");
+      add(detail, "div", `Plant axes · F (${units.label("force")}) · M (${units.label("moment")}) · r resultant`, "pr-strip pr-meta");
+      matrix(detail, p, units);
+    } else if (p.nozzles?.length || p.centre) {
       add(detail, "div", `X shaft · Y transverse · Z up   |   F (${units.label("force")}) · M (${units.label("moment")}) · r resultant   |   Table 5 ${ratio(p.table5)} · Annex F ${ratio(p.annexF)} · Ratio limit 1.000`, "pr-strip pr-meta");
       matrix(detail, p, units);
       const footer = add(detail, "div", "", "pr-strip pr-meta");

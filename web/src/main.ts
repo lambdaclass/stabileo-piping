@@ -1,3 +1,5 @@
+import { StructuralReview } from "./structural-review.ts";
+import { reviewReducers } from "./reducer-review.ts";
 import {bindWorkbenchLayout} from "./workbench-layout.ts";
 import { bindMotion } from "./rack-motion.ts";
 import { catalogFile, editCatalog } from "./catalog-editor.ts";
@@ -23,8 +25,8 @@ import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, wit
 import { ModelHistory, type HistoryEntry, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
-import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type ImportOptions, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
-import { checkModelInputs, collectIssues, issueTarget } from "./issues.ts";
+import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
+import { checkModelInputs, collectIssues, importIssues, issueTarget, missingHeadIssues } from "./issues.ts";
 import {
   buildLoadCases,
   caseCombination,
@@ -408,6 +410,11 @@ class PipingWorkbenchApp {
   private dockTool: DockTool | null = null;
   private solveState: SolveState = "loading";
   private solveError?: string;
+  private structuralReview = new StructuralReview(issue => this.createIssueRow(issue), visible => {
+    if (this.solveState !== "failed" || this.bundle.importFormat !== "cii") return;
+    byId("solve-status-text").textContent = visible ? "Stress only · Issues" : "Geometry only · Issues";
+    byId("engine-status-text").textContent = visible ? "Stress only · no sign-off" : "Geometry only · no coupled results";
+  });
   private selection: SelectionTarget = null;
   private showLabels = true;
   private layout: "drawing" | "split" | "table" = "drawing";
@@ -589,16 +596,19 @@ class PipingWorkbenchApp {
       try {
         const saved = parseAutosave(raw);
         if (!saved) throw new Error("Invalid autosave");
-        const res = await engine.evaluate(saved.network);
+        const res = saved.importFormat === "cii"
+          ? await engine.importText(JSON.stringify({network: toWasmNetwork(saved.network), importFormat: "cii"}))
+          : await engine.evaluate(saved.network);
+        const problem = "solveError" in res && typeof res.solveError === "string" ? res.solveError : undefined;
         Object.assign(res.bundle, importNotes(saved));
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
-        this.loadBundle(res.bundle, false, res.solveMs);
+        this.loadBundle(res.bundle, false, problem ? 0 : res.solveMs, false, problem);
         this.updateExampleSelection();
         const at = saved.savedAt ? new Date(saved.savedAt) : null;
         const when = at && !Number.isNaN(at.getTime())
           ? at.toLocaleString("en-GB", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "earlier";
-        this.toast("ok", "Session restored", `${saved.network.name} (autosaved ${when}).`, {
+        this.toast(problem ? "warn" : "ok", problem ? "Geometry restored · no results" : "Session restored", `${saved.network.name} (autosaved ${when}).`, {
           label: "Open the example instead",
           run: () => void this.loadExample("pump-to-vessel"),
         });
@@ -1909,16 +1919,28 @@ class PipingWorkbenchApp {
     byId("example-summary").title = name ? `Built-in examples · ${label}` : "Built-in examples";
   }
 
+  private importRevision = 0;
+
   private async importFile(file: File): Promise<void> {
+    const revision = ++this.importRevision;
     try {
-      await this.importContent(file.name, await file.text());
+      const content = await file.text();
+      if (revision === this.importRevision) await this.importContent(file.name, content, revision);
     } catch (err) {
       this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err));
     }
   }
 
-  private async importContent(name: string, content: string, options: ImportOptions = {}): Promise<void> {
-    const res = await engine.importText(content, options);
+  private async importContent(name: string, content: string, revision: number): Promise<void> {
+    const ciiName = name.replace(/\.(xml|cii)$/i, "");
+    let res = await engine.importText(content, {ciiName});
+    if (revision !== this.importRevision) return;
+    if (res.reducerCandidates?.length) {
+      const reducerElements = await reviewReducers(res.reducerCandidates);
+      if (!reducerElements || revision !== this.importRevision) return;
+      if (reducerElements.length) res = await engine.importText(content, {ciiName, reducerElements});
+      if (revision !== this.importRevision) return;
+    }
     try {
       const saved = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
       this.reportInfo = parseReportInfo(saved?.reportInfo);
@@ -1936,22 +1958,14 @@ class PipingWorkbenchApp {
     this.renderedEditorKey = "";
     this.updateExampleSelection();
     this.historyResetPending = true;
-    this.loadBundle(res.bundle, false, res.solveMs);
+    this.loadBundle(res.bundle, false, res.solveError ? 0 : res.solveMs, false, res.solveError);
+    if (res.solveError) {
+      this.toast("warn", "Geometry only · no coupled results", "Open Issues to review the solve error and import assumptions.");
+      return;
+    }
     const detail = `${name} (${res.bundle.network.edges.length} segs · ${Math.round(res.solveMs)} ms)`;
     const xml = /\.xml$/i.test(name) || content.trimStart().startsWith("<");
     const title = `Imported ${res.format === "cii" && xml ? "CAESAR II XML" : res.format.toUpperCase()}`;
-    // CAESAR II XML carries no reducer records; offer to read B16.9 reducer lengths as reducers.
-    if (res.warningCodes.includes("ciiXmlReducerCandidates") && !options.inferB169Reducers) {
-      this.toast("warn", title, `${detail}. Some elements match ASME B16.9 reducer lengths and were kept as pipe.`, {
-        label: "Read as reducers",
-        run: () => {
-          this.importContent(name, content, { ...options, inferB169Reducers: true }).catch((err) =>
-            this.toast("fail", "Import Error", err instanceof Error ? err.message : String(err)),
-          );
-        },
-      });
-      return;
-    }
     const n = res.bundle.importWarnings?.length ?? res.warnings.length;
     this.toast(n > 0 ? "warn" : "ok", title, n > 0 ? `${detail}. ${n} import warning${n === 1 ? "" : "s"}: see Issues.` : detail);
   }
@@ -2263,7 +2277,7 @@ class PipingWorkbenchApp {
 
   private occasionalBadge(r: OccasionalStressResult): string {
     return r.verified === false && r.governingRatio <= 1
-      ? `<span class="verdict-badge incomplete" title="Solved with the one-way supports held both ways; see the warnings.">INCOMPLETE</span>`
+      ? `<span class="verdict-badge incomplete" title="Unverified load case. See the solver warnings.">INCOMPLETE</span>`
       : this.stressBadge(r.passed);
   }
 
@@ -2290,7 +2304,9 @@ class PipingWorkbenchApp {
             <td class="num">${e.slMpa.toFixed(1)}</td>
             <td class="num">${e.sOccMpa.toFixed(1)}</td>
             <td class="num">${(e.ratio * 100).toFixed(1)}%</td>
-            <td class="center">${this.stressDot(e.edgeId, e.passed)}</td>
+            <td class="center">${r.verified === false && e.ratio <= 1
+              ? '<span class="status-dot-sm warn" title="Unverified load case"></span>'
+              : this.stressDot(e.edgeId, e.passed)}</td>
           </tr>`,
       )
       .join("");
@@ -2833,7 +2849,7 @@ class PipingWorkbenchApp {
 
   // ── Bundle State & Rendering ──────────────────────────────────────
 
-  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending): void {
+  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string): void {
     if (this.solveTimer !== null) {
       window.clearTimeout(this.solveTimer);
       this.solveTimer = null;
@@ -2895,7 +2911,7 @@ class PipingWorkbenchApp {
     this.viewer.setSelection(this.selection);
     if (!preserveCamera) this.viewer.setVesselNozzles([]);
     this.validateCatalog(bundle.network);
-    this.viewer.setBundle(bundle, preserveCamera);
+    this.viewer.setBundle(bundle, preserveCamera, !solveError);
     if (this.restoringHistory && !this.catalog && this.history.current?.snapshot === snapshotNetwork(bundle.network)) {
       const previous = this.catalogHistory.get(this.history.current);
       if (previous) this.applyCatalog(previous, true);
@@ -2904,6 +2920,21 @@ class PipingWorkbenchApp {
     this.syncIsolation();
     byId<HTMLButtonElement>("btn-zoom-selection").disabled = !this.selection;
 
+    if (solveError) {
+      this.caseSet = {basic: [], cases: []};
+      this.selectedCaseKey = undefined;
+      byId("case-select").replaceChildren();
+      byId("report-case-select").replaceChildren();
+      this.setSolveState("failed", solveError);
+      this.renderInputGrids();
+      this.renderQuickSelectAndAddForm();
+      this.renderSelectedEditor(false);
+      this.renderStatusCounts();
+      byId("case-count").textContent = "0";
+      this.syncTableSelection();
+      this.recordHistory();
+      return;
+    }
     this.setSolveState(engine.mode === "wasm" ? "solved" : "preview");
     this.renderCertificates();
     this.renderInputGrids();
@@ -3042,6 +3073,7 @@ class PipingWorkbenchApp {
     const hasResults = state === "solved" || state === "preview";
     const issues = hasResults ? collectIssues(this.bundle) : problem ? [
       { severity: "fail", source: "Solve", message: problem } satisfies Issue,
+      ...missingHeadIssues(this.bundle.network), ...importIssues(this.bundle),
     ] : [];
     const hasIssues = [...issues, ...this.inputIssues].some((issue) => issue.severity !== "info");
     const label = {
@@ -3053,7 +3085,16 @@ class PipingWorkbenchApp {
     chip.disabled = state === "loading" || state === "solving" || state === "preview" || (state === "solved" && !hasIssues);
     chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
       : state === "solved" && hasIssues ? "Open issues" : "";
-    byId("solve-status-text").textContent = label;
+    const geometryOnly = state === "failed" && this.bundle.importFormat === "cii";
+    const canReview = geometryOnly && engine.mode === "wasm" && issues.some(i => i.source === "Hydraulics");
+    const optionalReview = state === "solved" && engine.mode === "wasm";
+    this.structuralReview.reset(canReview || optionalReview ? this.bundle.network : undefined, optionalReview);
+    byId("solve-status-text").textContent = geometryOnly ? "Geometry only · Issues" : label;
+    if (geometryOnly) {
+      chip.title = problem ?? "Open solve error";
+      byId("engine-status-text").textContent = "Geometry only · no coupled results";
+    }
+    for (const id of ["btn-report-csv", "btn-report-csv-all"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
     byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
     for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
       byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
@@ -4586,7 +4627,7 @@ class PipingWorkbenchApp {
         ? network.edges.find((e) => e.id === target.id)
         : target.kind === "node" ? network.nodes.find((n) => n.id === target.id) : undefined;
       const id = `${target.kind === "edge" ? "E" : "N"}${target.id}`;
-      element = item?.name ? `${id} · ${item.name}` : id;
+      element = item?.name && item.name !== id ? `${id} · ${item.name}` : id;
       // A message that lists several runs points at the first; say how many more.
       const listed = issue.edgeId == null && issue.nodeId == null
         ? new Set(issue.message.match(/\bE\d+\b/g) ?? []) : new Set<string>();

@@ -25,13 +25,38 @@ The snubbers of the model (`stressData.snubbers`) are another thing: rigid, or w
 ## Results: `structuralHistory`
 
 - `timesS`, `maxDisplacementM`, `governingRatio`: one sample per hydraulic step, the initial state included. The displacement is the largest translation over the model's nodes; the node can change from one instant to the next.
-- `edgePeaks`: for each edge, the instant of its largest utilization with S_L, S_occ, their sum and the occasional allowable. Member forces are summed over the modes with their sign before the stresses are evaluated. The evaluation is that of the occasional check (ASME B31.3 §302.3.6, k = 1.33). `passed` only compares that ratio with 1.
+- `edgePeaks`: for each edge, the instant of its largest utilization with S_L, S_occ, their sum and the occasional allowable. Member forces are summed over the modes with their sign before the stresses are evaluated. The evaluation is that of the occasional check (ASME B31.3 §302.3.6, k = 1.33). An edge has `passed: true` only if the history is verified and its ratio is at most 1. An unverified estimate keeps the ratio, stresses and peak time for diagnosis.
+- `verified` and `verificationIssues` describe the structural history independently of the hydraulic pressure check. Treat older results without these fields as unverified. The following conditions block all edge passes.
+
+| Issue | When it occurs | Follow-up |
+|---|---|---|
+| `bilinearInitialStiffness` | The model includes bilinear stops. The dynamic response uses only the initial stiffness. | Check yielding and post-yield travel separately. The same limitation blocks occasional and spectrum stress approval even with a fixed load factor. |
+| `sustainedContactFallback` | Requested sustained contact failed or could not be mapped to the modal mesh. | Check restraints and resolve the sustained case. Deliberately linear supports do not trigger this issue. |
+| `spanMeshLimit` | A straight pipe needed more than 64 elements or a solved mode exceeded the 10 kHz refinement target. | Subdivide long spans and compare frequencies. |
+| `modeSensitive` | The reduced basis changes the peak ratio by more than 5% of the full peak, or changes the limit verdict. | Repeat with more modes and compare peak forces and stresses. |
+| `coarseTimeStep` | The largest integration interval exceeds 1/20 of the shortest retained period. | Refine the hydraulic time grid. |
+
+A true flag means that none of these diagnostics fired. It cannot establish convergence, particularly when no reduced basis is available. Check the time grid and modal truncation independently.
 - `damperForcesN`: one row per damper, in input order: the force on the pipe along the given axis at the midpoint of each step, so one sample fewer than `timesS`.
 - `supportPeaks`: for each support, the dynamic force (kN) at the instant of its largest norm and the moment (kN·m) at that same instant. Sustained reactions are not included, and the largest moment can occur at another time.
 - `frequenciesHz`, `reducedModes`, `reducedPeakRatio`: a second integration with about half of the modes, never splitting a repeated frequency. A warning is given when the two peaks differ by more than 5 % or fall on opposite sides of 1. It indicates sensitivity to the mode count; it does not prove convergence.
 - `warnings`.
 
 The hydraulic `pass` and the optional static check `occasionalStress` are independent of the time history. The DLF does not multiply the forces integrated here.
+
+### How to interpret a limited mesh
+
+Check `dynamicLoadFactors.spanMeshLimited` for computed factors and `spanMeshLimited` in the modal result for a spectrum. When the modal mesh reaches a limit, the occasional check using those modes reports `verified: false`. Both case and edge passes are withheld. A fixed factor does not use those modes, so an issue in the optional history alone leaves that static check unchanged.
+
+The workbench highlights history issues beside the hydraulic verdict. An unverified ratio below the limit remains available for diagnosis. A ratio above the limit still displays as over limit. The occasional summary and CSV use INCOMPLETE for unverified checks within the limit and FAIL for overloads.
+
+To repeat the regression tests, build the current WASM and web app first, then run from the repository root.
+
+```sh
+cargo test --release --locked -p piping-api --lib dynamic_
+cargo test --release --locked -p piping-stress --test modal_span_mesh
+(cd web && node --test tests/verification.test.mjs)
+```
 
 ## Method
 
