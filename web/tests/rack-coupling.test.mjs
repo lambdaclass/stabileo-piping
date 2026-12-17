@@ -1,0 +1,52 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { download, open, save } from "./workbench.mjs";
+
+const example = "../docs/examples/rack-coupling.json";
+
+test("rack review uses the active pipe, exports both cases and drops stale results", async t => {
+  const p = await open(t);
+  const request = JSON.parse(await readFile(example, "utf8"));
+  await p.setInputFiles("#file-upload", example);
+  await p.waitForFunction(name => document.querySelector("#network-title").textContent === name, request.network.name);
+  const before = await save(p);
+  await p.click("#tab-button-issues");
+  await p.click("#toggle-structural-review");
+  const panel = p.locator("#structural-review");
+  const mode = panel.getByLabel("Structural analysis mode");
+  await mode.selectOption("rack");
+  assert.equal(await panel.getByLabel("Frictionless").isHidden(), true);
+  const file = panel.getByLabel("Rack study JSON");
+  const run = panel.getByRole("button", {name:"Solve rack"});
+  const exportButton = panel.getByRole("button", {name:"Export rack results"});
+  await run.click();
+  assert.match(await panel.innerText(), /Choose a rack study/);
+  // A second model inside the selected study must not replace the open network.
+  const choose = input => file.setInputFiles({name:"frame.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify(input))});
+  await choose({...request, network:{}, conditionId:"OTHER"});
+  await run.click();
+  await p.waitForFunction(() => document.querySelector("#structural-review .review-controls button").textContent !== "Cancel");
+  assert.match(await panel.innerText(), /Rack equilibrium · HOT/);
+  assert.equal(await panel.locator("tbody tr").count(), 6);
+  assert.match(await panel.locator('tr[data-contact="lifted"]').innerText(), /2\.408/);
+  const report = JSON.parse(await download(p, () => exportButton.click()));
+  assert.deepEqual(report.rackNodes, [3,4,5]);
+  assert.equal(report.stiffness.length, 324);
+  assert.equal(report.cases[0].connections[2].state, "seated");
+  assert.equal(report.cases[1].connections[2].state, "lifted");
+  assert.equal(report.passed, undefined);
+  assert.ok(report.cases[1].maxForceResidualKn < 1e-6);
+  await choose({...request.study, attachments:request.study.attachments.slice(0,2)});
+  assert.equal(await exportButton.count(), 0);
+  assert.equal(await panel.locator("tbody tr").count(), 0);
+  await run.click();
+  await panel.getByText(/Missing rack attachment/).waitFor();
+  assert.equal(await exportButton.count(), 0);
+  await file.setInputFiles(example);
+  await run.click();
+  await mode.selectOption("initial");
+  assert.equal(await file.isHidden(), true);
+  assert.equal(await exportButton.count(), 0);
+  assert.deepEqual((await save(p)).network, before.network);
+});

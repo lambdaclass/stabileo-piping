@@ -1,3 +1,4 @@
+import { showRackReview, type RackReview } from "./rack-coupling.ts";
 import { showPath, showRotation, type LoadPath, type RotationReview } from "./load-path.ts";
 import type { StructuralSummary } from "./structural-review.worker.ts";
 import type { Issue, PipingNetwork } from "./types.ts";
@@ -34,12 +35,15 @@ export class StructuralReview {
   private steps = document.createElement("select");
   private repeats = document.createElement("select");
   private hold = document.createElement("input");
+  private rackFile = document.createElement("input");
+  private movementAvailable = false;
   private frictionless = document.createElement("input");
   private jumps = document.createElement("span");
   private status = document.createElement("span");
   private output = document.createElement("div");
 
-  constructor(private row: (issue: Issue) => HTMLElement, private active: (visible: boolean) => void) {
+  constructor(private row: (issue: Issue) => HTMLElement, private active: (visible: boolean) => void,
+    private download: (name: string, text: string, mime: string) => void) {
     this.action.className = "btn btn-xs btn-primary";
     this.action.type = "button";
     this.status.setAttribute("role", "status");
@@ -48,6 +52,11 @@ export class StructuralReview {
     this.stiffness.add(new Option("K1 → K2 · Static review", "backbone"));
     this.stiffness.add(new Option("Load / unload · Linear geometry", "history"));
     this.stiffness.add(new Option("Large rotations · Mechanical 3D", "rotation"));
+    this.stiffness.add(new Option("Rack coupling · Static 3D", "rack"));
+    this.rackFile.type = "file";
+    this.rackFile.accept = ".json,application/json";
+    this.rackFile.setAttribute("aria-label","Rack study JSON");
+    this.rackFile.title = "Choose a rack study JSON with frame and attachments. The current pipe model is used.";
     this.condition.setAttribute("aria-label","Review condition");
     const check = (input: HTMLInputElement, text: string) => {
       const label = document.createElement("label");
@@ -58,7 +67,7 @@ export class StructuralReview {
     const controls = document.createElement("div");
     controls.className = "review-controls";
     controls.append(this.stiffness, this.condition, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
-      check(this.frictionless, "Frictionless"), this.action, this.jumps);
+      check(this.frictionless, "Frictionless"), this.rackFile, this.action, this.jumps);
     controls.onchange = e => {
       if (e.target === this.stiffness) this.configure();
       this.clear();
@@ -69,11 +78,15 @@ export class StructuralReview {
   private configure(): void {
     const mode = this.stiffness.value;
     const rotation = mode === "rotation";
-    this.frictionless.parentElement!.hidden = rotation || !this.condition.length;
+    const rack = mode === "rack";
+    this.rackFile.hidden = !rack;
+    this.hold.parentElement!.hidden = rack || !this.movementAvailable;
+    this.frictionless.parentElement!.hidden = rack || rotation || !this.condition.length;
     for (const o of this.condition.options) {
       o.textContent = o.value + (rotation && o.dataset.limit ? " · check " + o.dataset.limit : "");
     }
-    this.condition.hidden = this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation;
+    this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation;
+    this.condition.hidden = this.steps.hidden && !rack;
     const options = (select: HTMLSelectElement, label: string, choices: number[], suffix: string, value: number) => {
       select.setAttribute("aria-label",label);
       select.replaceChildren(...choices.map(n => new Option(n+" "+suffix,String(n))));
@@ -108,16 +121,19 @@ export class StructuralReview {
     }));
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
     this.stiffness.options[2].disabled = this.stiffness.options[3].disabled = !this.condition.length;
+    this.stiffness.options[4].disabled = !this.condition.length;
+    this.rackFile.value = "";
+    this.movementAvailable = !!network && hasMovement(network);
     this.stiffness.value = "initial";
     this.configure();
     this.clear();
     this.hold.checked = this.frictionless.checked = false;
-    this.hold.parentElement!.hidden = !network || !hasMovement(network);
     this.action.onclick = network ? () => this.run(network) : null;
   }
 
   private actionLabel(): string {
-    return this.stiffness.value === "history" ? "Run cycles"
+    return this.stiffness.value === "rack" ? "Solve rack"
+      : this.stiffness.value === "history" ? "Run cycles"
       : this.stiffness.value === "rotation" ? "Compare rotations" : "Run stress only";
   }
 
@@ -128,11 +144,26 @@ export class StructuralReview {
     this.output.replaceChildren();
     this.active(false);
     this.action.textContent = this.actionLabel();
-    this.status.textContent = this.stiffness.value === "history"
+    this.status.textContent = this.stiffness.value === "rack"
+      ? "Choose a rack study JSON. Uses the current pipe model and selected condition. Anchors and frictionless rests only. Exclude pipe loads from the rack."
+      : this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
       : this.stiffness.value === "rotation"
       ? "Zero-pressure mechanical frames only. Excludes thermal strain, imposed motion, gaps, node links, rotational springs, partial rotational restraints and bilinear stops."
       : "Use prescribed temperatures and pressures. No hydraulic results or design approval.";
+  }
+
+  private layoutButton(): HTMLButtonElement {
+    const layout = document.createElement("button");
+    layout.className = "btn btn-xs";
+    layout.type = "button";
+    layout.textContent = "Expand / split";
+    layout.title = "Switch between the full data table and the split view";
+    layout.onclick = () => {
+      const expanded = document.getElementById("workspace")?.dataset.layout === "table";
+      document.querySelector<HTMLButtonElement>(expanded ? 'button[data-layout="split"]' : 'button[data-layout="table"]')?.click();
+    };
+    return layout;
   }
 
   private run(network: PipingNetwork): void {
@@ -159,22 +190,26 @@ export class StructuralReview {
       worker.onerror = () => {
         if (this.worker === worker) finish("Structural worker failed. No results available.");
       };
-      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
+      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; rack?: RackReview; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
         if (this.worker !== worker) return;
+        if (data.rack) {
+          const review = data.rack;
+          finish(`Rack equilibrium · ${review.conditionId} · ${this.rackFile.files?.[0]?.name} · Diagnostic only · No sign-off`);
+          this.active(true);
+          showRackReview(this.output, review, this.row);
+          const exportButton = document.createElement("button");
+          exportButton.type = "button";
+          exportButton.className = "btn btn-xs";
+          exportButton.textContent = "Export rack results";
+          exportButton.onclick = () => this.download("rack-equilibrium.json", JSON.stringify(review,null,2), "application/json");
+          this.jumps.append(exportButton, this.layoutButton());
+          return;
+        }
         if (data.path || data.rotation) {
           const scope = data.path ? "Load history · Linear geometry · See plot below" : "3D corotational frame";
           finish(scope + " · Diagnostic only · No sign-off" + (this.hold.checked ? " · Movements held at zero" : "") + (data.path && this.frictionless.checked ? " · μ=0" : ""));
           this.active(true);
-          const layout = document.createElement("button");
-          layout.className = "btn btn-xs";
-          layout.type = "button";
-          layout.textContent = "Expand / split";
-          layout.title = "Switch between the full data table and the split view";
-          layout.onclick = () => {
-            const expanded = document.getElementById("workspace")?.dataset.layout === "table";
-            document.querySelector<HTMLButtonElement>(expanded ? 'button[data-layout="split"]' : 'button[data-layout="table"]')?.click();
-          };
-          this.jumps.append(layout);
+          this.jumps.append(this.layoutButton());
           if (data.path) showPath(this.output,data.path,this.row);
           if (data.rotation) showRotation(this.output,data.rotation,this.row);
           return;
@@ -184,6 +219,12 @@ export class StructuralReview {
         this.active(true);
         this.show(data.summary);
       };
+      if (this.stiffness.value === "rack") {
+        const file = this.rackFile.files?.[0];
+        if (!file) return finish("Choose a rack study JSON with frame and attachments first.");
+        worker.postMessage({command:"reviewRackCoupling", conditionId:this.condition.value, file, network:toWasmNetwork(network)});
+        return;
+      }
       const scenario = stressScenario(network, {
         holdMovements: this.hold.checked, frictionless: this.frictionless.checked && this.stiffness.value !== "rotation",
       });

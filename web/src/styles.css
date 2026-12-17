@@ -2039,8 +2039,43 @@ dialog.modal-card:not([open]) { display: none; }
 #structural-review .review-controls span { display: flex; gap: 5px; }
 #structural-review .review-controls select { width: auto; font: inherit; }
 #structural-review > span { color: var(--warn); }
-#structural-review > div { display: grid; gap: 3px; margin-top: 6px; }
+#structural-review > div { display: grid; gap: 3px; margin-top: 6px; min-width: 0; grid-template-columns: minmax(0, 1fr); }
 #structural-review summary { cursor: pointer; font-weight: 600; padding: 5px 0; }
+
+#structural-review .review-controls input[type=file] { width: 215px; max-width: 100%; font: inherit; }
+#structural-review .rack-coupling { width: 100%; font-variant-numeric: tabular-nums; white-space: nowrap; }
+#structural-review .rack-coupling :is(td,th) { text-align: right; }
+#structural-review .rack-coupling :is(td,th):nth-child(-n+3) { text-align: left; }
+#structural-review .rack-coupling tr[data-contact=lifted] td:nth-child(3) { color: var(--warn); font-weight: 600; }
+#structural-review .rack-summary {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px 12px;
+  padding: 3px 6px;
+  background: var(--bg-subtle);
+  font-variant-numeric: tabular-nums;
+}
+#structural-review .rack-summary button { color: var(--warn); font-weight: 600; }
+#structural-review .rack-coupling th:nth-child(4) { text-align: center; }
+#structural-review .rack-travel {
+  min-width: 92px;
+  position: relative;
+  height: 17px;
+  background: linear-gradient(var(--border),var(--border)) center / 1px 100% no-repeat,
+              linear-gradient(var(--border),var(--border)) center / 100% 1px no-repeat;
+}
+#structural-review .rack-travel::before,
+#structural-review .rack-travel::after {
+  content: "";
+  position: absolute;
+  transform: translate(-50%,-50%);
+  width: 7px;
+  height: 7px;
+}
+#structural-review .rack-travel::before { left: var(--seat); top: 74%; background: var(--text-muted); }
+#structural-review .rack-travel::after { left: var(--pipe); top: 26%; background: var(--accent); border-radius: 50%; }
+#structural-review tr[data-contact=lifted] .rack-travel::after { background: var(--warn); }
 
 #structural-review .path-review {
   display: grid;

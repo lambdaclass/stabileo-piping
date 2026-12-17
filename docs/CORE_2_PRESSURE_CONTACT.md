@@ -78,4 +78,4 @@ The reference totals `SUS` and `OPE` retain actual friction. Consequently `Do + 
 
 This is a small-displacement equilibrium check with the documented penalty springs. It verifies the implementation of the current range formula. A zero displacement stress range does not establish that a pressure cycle is acceptable. Pairs with different effective pressures still require independent review and cannot grant approval. The equal-pressure HIGH to LIFT pair checks that a change of support state alone is handled separately.
 
-The [Core 3.0 references](CORE_3_VALIDATION.md) cover an elbow, two sliding rests on load reversal and transient sampling. An independent pressure-cycle reference remains open.
+The [Core 3.0 references](CORE_3_VALIDATION.md) cover an elbow, two sliding rests on load reversal and transient sampling. The [rack study](STRUCTURAL_COUPLING.md) covers one-way transfer and two-way equilibrium at three points. Industrial rack and independent pressure-cycle comparisons remain open.

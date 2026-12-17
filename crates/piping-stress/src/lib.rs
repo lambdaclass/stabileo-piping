@@ -19,6 +19,7 @@ pub mod joints;
 pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
+pub mod rack_coupling;
 pub mod screening;
 pub mod rotation;
 pub mod springs;

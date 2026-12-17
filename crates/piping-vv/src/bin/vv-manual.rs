@@ -86,6 +86,13 @@ const SUITES: &[Suite] = &[
         referent: "Closed-form Euler–Bernoulli solutions with axial deformation, small displacements: fixed straight pipe under uniform heating, cantilevers, guided cantilever, L-bend by the force method, fixed–fixed beam under weight, with mesh refinement: the same quantity appears once per mesh density.",
     },
     Suite {
+        id: "rack_condensation",
+        package: "piping-stress",
+        class: Class::Analytical,
+        title: "Three attachment points on a linear rack",
+        referent: "One-way transfer of operating loads to a cantilever. Compare the condensed stiffness to the full analytical flexibility including cross terms. See docs/STRUCTURAL_COUPLING.md.",
+    },
+    Suite {
         id: "pressure_elbow",
         package: "piping-stress",
         class: Class::Analytical,
