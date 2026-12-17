@@ -18,6 +18,8 @@ import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
 import "./desk.css";
+import "./review-side.css";
+import { ReviewSide } from "./review-side.ts";
 import {bindWorkbenchTools, openContextMenu, type Action} from "./workbench-tools.ts";
 import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
 import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
@@ -414,11 +416,38 @@ class PipingWorkbenchApp {
   private solveState: SolveState = "loading";
   private solveError?: string;
   private stressDraft?: "validated" | "invalid";
+  private sideReview = new ReviewSide((pick, zoom) => {
+    this.handleSelect(pick);
+    if (zoom) {
+      if (pick.kind === "edge") this.viewer.focusEdge(pick.id);
+      else this.viewer.focusNode(pick.id);
+    }
+  }, marks => this.viewer.setReviewMarks(marks), () => this.units);
   private structuralReview = new StructuralReview(issue => this.createIssueRow(issue), visible => {
+    if (!visible) this.sideReview.close();
     if (this.solveState !== "failed" || (this.bundle.importFormat !== "cii" && this.bundle.importFormat !== "stress")) return;
     byId("solve-status-text").textContent = visible ? "Stress only · Issues" : "Geometry only · Issues";
     byId("engine-status-text").textContent = visible ? "Stress only · no sign-off" : "Geometry only · no coupled results";
-  }, downloadText);
+  }, downloadText, (tees, automatic) => {
+    if (this.drawingFocus || this.dockTab !== "issues" || this.layout === "drawing"
+        || window.innerWidth < (automatic ? 1300 : 1000)) return;
+    this.viewer.clearMode();
+    if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+    this.viewer.move.close();
+    this.sideReview.tees(tees, id => this.bundle.network.nodes.some(n => n.id === id && n.support.kind === "rest"), () => {
+      this.sideReview.close();
+      byId("structural-review").scrollIntoView({block:"nearest"});
+    });
+    this.viewer.resize();
+    if (automatic) this.viewer.setViewPreset("fit");
+  }, (path,source,scope) => {
+    this.viewer.clearMode();
+    if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+    this.viewer.move.close();
+    this.sideReview.contacts(path,source,id=>this.bundle.network.nodes.some(n=>n.id===id && n.support.kind==="rest"),scope);
+    this.viewer.resize();
+    this.viewer.setViewPreset("fit");
+  });
   private selection: SelectionTarget = null;
   private showLabels = true;
   private layout: "drawing" | "split" | "table" = "drawing";
@@ -438,6 +467,7 @@ class PipingWorkbenchApp {
   private deformAuto = true;
   private deformScale = 1;
   private deformAnimated = false;
+  private splitCases = false;
   private readonly history = new ModelHistory();
   /** Report title block (project, client, document, sign-offs); saved with the model file. */
   private reportInfo: ReportInfo | undefined;
@@ -659,6 +689,7 @@ class PipingWorkbenchApp {
   // Mask the workspace chrome without changing the dock, ribbon or panel preferences.
   private setDrawingFocus(on: boolean): void {
     if (on === this.drawingFocus) return;
+    this.sideReview.close();
     this.drawingFocus = on;
     byId("app").classList.toggle("drawing-focus", on);
     const button = byId("toggle-focus");
@@ -673,6 +704,7 @@ class PipingWorkbenchApp {
   }
 
   private setPanel(panel: "project" | "properties", open: boolean): void {
+    this.sideReview.close();
     if (open && window.innerWidth < 1000) this.setPanel(panel === "project" ? "properties" : "project", false);
     if (panel === "properties" && !open && this.showSupportLegend && innerWidth >= 1140 && !document.fullscreenElement) {
       this.showSupportLegend = false;
@@ -709,6 +741,8 @@ class PipingWorkbenchApp {
   }
 
   private activateWorkspace(stage: Workspace): void {
+    this.viewer.move.close();
+    this.sideReview.close();
     const previous = byId("app").dataset.stage;
     // Leave room for the drawing and its contextual inspector on laptops.
     if (previous !== stage) {
@@ -759,7 +793,30 @@ class PipingWorkbenchApp {
         byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
       };
     }
+    byId("btn-move-node").onclick = () => {
+      const move = this.viewer.move;
+      if (move.active) { move.close(); return; }
+      this.sideReview.close();
+      this.viewer.clearMode();
+      this.viewer.measure.setActive(false);
+      if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+      const issue = move.edit(this.bundle.network,this.selection,(node,position,gap)=>{
+        node.position = position;
+        if (gap!=null && (node.support.kind==="guide" || node.support.kind==="lineStop")) node.support.clearanceM = gap;
+        this.renderedEditorKey = "";
+        this.scheduleLiveResolve();
+      });
+      if (issue) this.toast("warn","Move point",issue);
+    };
     byId("deform-compare").onchange = () => this.applyCase();
+    byId("btn-compare-split").onclick = () => {
+      this.splitCases = !this.splitCases;
+      this.applyCase();
+    };
+    byId("btn-measure").addEventListener("click", () => {
+      this.viewer.move.close();
+      if (this.splitCases) { this.splitCases = false; this.applyCase(); }
+    }, true);
     byId("toggle-focus").onclick = () => this.setDrawingFocus(!this.drawingFocus);
     const toggle = byId("toggle-ribbon");
     const ribbon = byId("ribbon");
@@ -1305,6 +1362,11 @@ class PipingWorkbenchApp {
       return;
     }
     if (e.key === "Escape") {
+      if (this.viewer.move.active) { this.viewer.move.close(); return; }
+      if (this.sideReview.open && !this.viewer.measure.active && !document.querySelector(".modal-backdrop:not([hidden])")) {
+        this.sideReview.close();
+        return;
+      }
       if (this.viewer.measure.active) this.viewer.measure.setActive(false);
       this.setGroupPicking(false);
       document.querySelectorAll<HTMLElement>(".modal-backdrop").forEach((m) => {
@@ -1523,6 +1585,7 @@ class PipingWorkbenchApp {
   }
 
   private setLayout(layout: "drawing" | "split" | "table"): void {
+    this.sideReview.close();
     this.layout = layout;
     const collapsed = layout === "drawing";
     byId("workspace").dataset.layout = layout;
@@ -1568,6 +1631,8 @@ class PipingWorkbenchApp {
   }
 
   private switchTab(tab: DockTab): void {
+    this.viewer.move.close();
+    this.sideReview.close();
     if (tab !== "tool") this.viewer.clearMode();
     this.setDrawingFocus(false);
     if (this.layout === "drawing") this.setLayout("split");
@@ -3109,6 +3174,9 @@ class PipingWorkbenchApp {
   }
 
   private setSolveState(state: SolveState, problem?: string): void {
+    this.sideReview.close();
+    this.viewer.move.close();
+    byId<HTMLButtonElement>("btn-move-node").disabled = ["loading","solving","ready","preview"].includes(state);
     this.solveState = state;
     const updating=state==="ready" || state==="solving" || state==="loading";
     if(updating) this.clearance.clear();
@@ -3164,6 +3232,8 @@ class PipingWorkbenchApp {
     byId("case-hud").hidden = !hasResults;
     this.viewer.setResultsAvailable(hasResults);
     if (!hasResults) {
+      this.splitCases = false;
+      this.viewer.setSplitCases();
       this.viewer.setDeformedShape(null);
       this.viewer.setCaseRatios(null);
       this.viewer.setCaseDisplacements(null);
@@ -3468,7 +3538,28 @@ class PipingWorkbenchApp {
     byId<HTMLSelectElement>("case-select").addEventListener("change", (e) => {
       this.selectCase((e.currentTarget as HTMLSelectElement).value);
     });
+    byId("btn-vectors").onclick = () => {
+      this.viewer.move.close();
+      if (this.sideReview.reactionCase) { this.sideReview.close(); return; }
+      const cases = this.caseSet.cases;
+      const lc = this.selectedCase();
+      const primary = lc?.reactions?.length ? lc :
+        cases.find(c => c.reactions?.length && c.conditionId === lc?.conditionId) ?? cases.find(c=>c.reactions?.length);
+      if (!primary) return;
+      this.setDrawingFocus(false);
+      this.viewer.clearMode();
+      this.showDeformed = false;
+      this.selectCase(primary.key);
+      this.sideReview.reactions(cases,primary,this.units,key=>this.selectCase(key),()=>{
+        this.sideReview.close();
+        byId("btn-reactions").click();
+      });
+      this.viewer.resize();
+      this.viewer.setViewPreset("fit");
+    };
     byId<HTMLButtonElement>("btn-deformed").addEventListener("click", () => {
+      this.viewer.move.close();
+      this.sideReview.close();
       this.showDeformed = !this.showDeformed;
       if (this.showDeformed) this.scope = "case";
       this.applyCase();
@@ -3502,6 +3593,7 @@ class PipingWorkbenchApp {
       this.renderSupportLegend();
     });
     byId<HTMLButtonElement>("btn-units").addEventListener("click", () => {
+      this.sideReview.close();
       this.units = new Units(this.units.system === "SI" ? "English" : "SI");
       try {
         window.localStorage.setItem(UNITS_KEY, this.units.system);
@@ -3995,8 +4087,6 @@ class PipingWorkbenchApp {
     this.renderLoadInspector();
     this.viewer.setCaseDisplacements(hasResults ? lc?.displacements ?? null : null);
     const points = hasResults && this.showDeformed ? lc?.displacements ?? null : null;
-    if (this.deformAuto) this.deformScale = this.viewer.autoDeformScale(points ?? lc?.displacements ?? null);
-    this.viewer.setDeformedScale(this.deformScale);
     const compare = byId<HTMLSelectElement>("deform-compare");
     const alternatives = this.caseSet.cases.filter(c => c.displacements?.length && c.key !== lc?.key);
     const other = alternatives.find(c => c.key === compare.value);
@@ -4004,7 +4094,24 @@ class PipingWorkbenchApp {
       new Option("◆ " + c.name + " " + c.type + " · " + caseCombination(c), c.key)));
     compare.value = other?.key ?? "";
     compare.classList.toggle("comparing", !!other);
-    this.viewer.setDeformedShape(points, points ? other?.displacements : null);
+    const comparison = points ? other?.displacements : undefined;
+    if (this.deformAuto) this.deformScale = this.viewer.autoDeformScale(lc?.displacements, comparison);
+    this.viewer.setDeformedShape(points, comparison, this.deformScale);
+    const split = byId<HTMLButtonElement>("btn-compare-split");
+    split.disabled = !points || !other;
+    if (split.disabled) this.splitCases = false;
+    split.setAttribute("aria-pressed",String(this.splitCases));
+    const label = (c:LoadCase) => {
+      const peak = c.displacements!.reduce((v,p)=>Math.max(v,Math.hypot(...p.disp.translationM)),0);
+      const value = this.units.fmt("displacement",peak,3)+" "+this.units.label("displacement");
+      return [c.name+" "+c.type,c.conditionId,c.variantOf?"held":null,"Max |u| "+value,
+        c.verified===false?"Unverified":null].filter(Boolean).join(" · ");
+    };
+    this.viewer.setSplitCases(this.splitCases && lc && other ? [label(lc),label(other)] : undefined);
+    const vectors = byId<HTMLButtonElement>("btn-vectors");
+    vectors.disabled = !hasResults || !this.bundle.evaluation.stress.converged || !this.caseSet.cases.some(c=>c.reactions?.length);
+    const compared = this.sideReview.reactionCase;
+    if (compared && (vectors.disabled || compared !== lc)) this.sideReview.close();
     const deformedButton = byId<HTMLButtonElement>("btn-deformed");
     deformedButton.setAttribute("aria-pressed", String(this.showDeformed));
     deformedButton.disabled = !lc?.displacements;
@@ -5552,7 +5659,7 @@ class PipingWorkbenchApp {
       </div>
       <div class="form-grid-2">
         <label class="field"><span>${supKind === "spring" ? "Rate (kN/m)" : "Friction μ"}</span><input type="number" id="ed-n-sup-param" step="0.05" min="0" value="${supParam}" ${supKind === "free" || supKind === "anchor" ? "disabled" : ""} /></label>
-        <label class="field" title="Total free play before the guide (lateral) or line stop (axial) takes load"><span>Gap (mm)</span><input type="number" id="ed-n-sup-gap" step="1" min="0" value="${+gapMm.toFixed(2)}" ${hasGap(supKind) ? "" : "disabled"} /></label>
+        <label class="field" title="Clearance on each side of the guide (lateral) or line stop (axial)"><span>Gap (mm)</span><input type="number" id="ed-n-sup-gap" step="any" min="0" value="${gapMm}" ${hasGap(supKind) ? "" : "disabled"} /></label>
       </div>
       <div class="form-grid-2">
         <label class="field">
@@ -5613,7 +5720,7 @@ class PipingWorkbenchApp {
         (field.previousElementSibling as HTMLElement).textContent = sk === "spring" ? "Rate (kN/m)" : "Friction μ";
         gapField.disabled = !hasGap(sk);
         const fresh = node.support;
-        gapField.value = fresh.kind === "guide" || fresh.kind === "lineStop" ? String(+((fresh.clearanceM ?? 0) * 1000).toFixed(2)) : "0";
+        gapField.value = fresh.kind === "guide" || fresh.kind === "lineStop" ? String((fresh.clearanceM ?? 0) * 1000) : "0";
       }
       else if (support.kind === "rest") support.friction = param;
       else if (support.kind === "guide" || support.kind === "lineStop") {
@@ -5891,6 +5998,7 @@ class PipingWorkbenchApp {
     document.querySelectorAll<HTMLInputElement>("[data-display]").forEach((input) => {
       const key = input.dataset.display as keyof ViewerDisplayOptions | undefined;
       if (key && typeof d[key] === "boolean") input.checked = Boolean(d[key]);
+      if (key==="inspection") input.disabled = d.finish!=="studio";
     });
     for (const button of document.querySelectorAll<HTMLButtonElement>("[data-finish]")) {
       button.setAttribute("aria-pressed", String(button.dataset.finish === d.finish));
@@ -5910,6 +6018,7 @@ class PipingWorkbenchApp {
 
   private handleSelect(target: SelectionTarget, reveal = false, keepGroup = false): void {
     if (!keepGroup) this.setGroupPicking(false);
+    this.viewer.move.close();
     this.selection = target;
     if (this.showSupportLegend) {
       if (target && target.kind !== "node") this.showSupportLegend = false;
@@ -5924,7 +6033,8 @@ class PipingWorkbenchApp {
     this.renderReviewContext();
     // Picking a point while drawing makes it the start of the next leg.
     if (target?.kind === "node") this.setAppendFrom(target.id);
-    if (target && !this.keepDrawingWide && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
+    if (target && target.kind !== "obstacle") this.sideReview.follow(target);
+    if (target && !this.sideReview.open && !this.keepDrawingWide && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
     if (target?.kind === "edge" && this.rankedRuns.length) {
       const rank = this.rankedRuns.findIndex(([id]) => id === target.id);
       if (rank >= 0) this.reviewIndex = rank;

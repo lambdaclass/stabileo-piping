@@ -470,8 +470,18 @@ export function buildPump(
   const yG1=yB1+Rc*1.12;
   const guardMid=(yG1+yB1)/2;
   steel(cylY(.17*Rc,.17*Rc,yB1,yG1,seg),HEX.bolt);
-  paint(cylY(.43*Rc,.43*Rc,yB1+.05*Rc,yG1-.05*Rc,seg),0xe7a42b);
-  for(let i=0;i<7;i++) paint(ring(.432*Rc,.021*Rc,guardMid+(i-3)*Rc*.126),0x835521);
+  // Split coupling, open slotted guard and two stiffening hoops.
+  for (const sign of [-1,1]) {
+    const y=guardMid+sign*.135*Rc;
+    steel(cylY(.31*Rc,.31*Rc,y-.105*Rc,y+.105*Rc,seg),0x475461);
+    steel(cylY(.245*Rc,.245*Rc,y-.19*Rc,y+.19*Rc,seg),0x273c4a);
+    paint(cylY(.48*Rc,.48*Rc,y+sign*.31*Rc-.045*Rc,y+sign*.31*Rc+.045*Rc,seg),0xe49615);
+  }
+  for(let i=0;i<18;i++) {
+    const slat=box(.104*Rc,.86*Rc,.032*Rc,0,guardMid,.458*Rc);
+    paint(slat.rotateY(i*Math.PI/9),0xffb423);
+  }
+  for(const d of [-.36,0,.36]) paint(ring(.472*Rc,.025*Rc,guardMid+d*Rc),0xf5a219);
   for(const sign of [-1,1]) paint(box(.1*Rc,.94*Rc,.57*Rc,sign*.37*Rc,guardMid,-.28*Rc),0xe7a42b);
   const Rm=Rc*.82, yM1=yG1+Rc*2.42, mid=(yM1+yG1)/2;
   paint(cylY(Rm,Rm,yG1,yM1,seg+8));
@@ -500,6 +510,23 @@ export function buildPump(
     steel(cylZ(.045*Rm,.045*Rm,1.58*Rm,1.64*Rm,6,x*Rm,mid+d*Rm),HEX.bolt);
   for(const d of [-.24,.24]) steel(cylX(.111*Rm,.111*Rm,-.71*Rm,-.49*Rm,8).translate(0,mid+d*Rm,1.28*Rm),0xb2a581);
 
+  // Armoured conduit from the terminal gland to the skid. Keep the exit
+  // tangent to the gland and the run inside the illustrated skid envelope.
+  const cable = new THREE.CatmullRomCurve3([
+    [-.69,-.24,1.28],[-1.02,-.24,1.28],[-1.29,-.24,1.07],
+    [-1.34,-.24,.48],[-1.34,-.24,-.96],[-1.34,.02,-1.37],[-1.34,.91,-1.49],
+  ].map(([x,y,z]) => new THREE.Vector3(x*Rm,mid+y*Rm,z*Rm)));
+  paint(new THREE.TubeGeometry(cable,24,.068*Rm,8,false),0x202e39);
+  for(const y of [-.24,.24]) {
+    steel(cylX(.124*Rm,.124*Rm,-.76*Rm,-.69*Rm,6).translate(0,mid+y*Rm,1.28*Rm),0xb89a61);
+  }
+  // Cast ribs at each foot, inspection covers and grease points.
+  for (const sign of [-1,1]) {
+    const x=sign*.49*Rc;
+    cast(box(.1*Rc,.16*Rc,.52*Rc,x,0,-.96*Rc));
+    steel(cylX(.16*Rc,.16*Rc,sign*.37*Rc,sign*.48*Rc,12).translate(0,yB0+.58*Rc,0),0x344956);
+    steel(cylX(.105*Rc,.105*Rc,sign*.47*Rc,sign*.50*Rc,12).translate(0,yB0+.58*Rc,0),0xc79848);
+  }
   const zBase=-Rc*1.32, yBase0=-Wc/2-Rc*.4,yBase1=rear+Rc*.23;
   const baseWidth=Math.max(Rc*2.5,need*.6),baseLength=yBase1-yBase0,baseMid=(yBase0+yBase1)/2;
   for(const side of [-1,1]) {
@@ -518,10 +545,17 @@ export function buildPump(
   for (const side of [-1, 1]) {
     const x = side * (baseWidth / 2 - Rc * 0.18);
     sink.add("metal", box(Rc * 0.26, baseLength, Rc * 0.16, x, baseMid, zBase - Rc * 0.16), frame, fixed(HEX.supportPlate), key);
-    for (const y of [yBase0 + Rc * 0.2, yBase1 - Rc * 0.2]) {
-      const nut = cylZ(Rc * 0.095, Rc * 0.095, zBase, zBase + Rc * 0.09, 6);
-      nut.translate(x, y, 0);
-      sink.add("metal", nut, frame, fixed(HEX.bolt), key);
+  }
+  // Recessed channels between skid runners, cross ties and levelling studs.
+  for (const y of [yBase0+.12*Rc,guardMid,yBase1-.12*Rc]) {
+    steel(box(baseWidth-.61*Rc,.12*Rc,.15*Rc,0,y,zBase-.16*Rc),0x344957);
+  }
+  for(const sign of [-1,1]) {
+    const x=sign*(baseWidth/2-.18*Rc);
+    for(const y of [yBase0+.2*Rc,yBase1-.2*Rc,guardMid]) {
+      steel(cylZ(.145*Rc,.145*Rc,zBase,zBase+.027*Rc,14,x,y));
+      steel(cylZ(.096*Rc,.096*Rc,zBase+.026*Rc,zBase+.116*Rc,6,x,y),0x536576);
+      steel(cylZ(.052*Rc,.052*Rc,zBase+.116*Rc,zBase+.19*Rc,12,x,y));
     }
   }
   const localBounds=new THREE.Box3(new THREE.Vector3(-baseWidth*.53,yBase0,zBase-.34*Rc),
@@ -689,9 +723,10 @@ export function buildSupport(
   colorHex: number,
   key: string,
   posts: boolean,
+  clearance = 0,
 ): void {
   const horiz = new THREE.Vector3(tangent.x, tangent.y, 0);
-  const frame = horiz.lengthSq() > 1e-5 ? makeFrame(anchor, horiz) : makeFrame(anchor, new THREE.Vector3(1, 0, 0));
+  const frame = Math.abs(tangent.z) <= .95 && horiz.lengthSq() > 1e-5 ? makeFrame(anchor, horiz) : makeFrame(anchor, new THREE.Vector3(1, 0, 0));
   const sym = fixed(colorHex);
   const post = fixed(HEX.post);
   const plateC = fixed(HEX.supportPlate);
@@ -768,7 +803,14 @@ export function buildSupport(
     add(box(r * 3.2, r * 3.2, r * 0.3, 0, 0, -r * 2.35), plateC);
     holdDowns(-r * 2.2);
   } else if (kind === "rest") {
-    add(box(r * 2.4, r * 2.6, r * 0.4, 0, 0, -r * 1.2));
+    // The shoe is free to slide on a separate stainless bearing surface.
+    add(box(2.45*r,2.62*r,.075*r,0,0,-1.3625*r),fixed(0x8197a8));
+    add(box(2.28*r,2.37*r,.065*r,0,0,-1.2925*r),fixed(0x364658));
+    add(box(2.15*r,2.2*r,.14*r,0,0,-1.19*r));
+    for (const sx of [-1,1]) for (const sy of [-1,1]) {
+      add(box(.115*r,.26*r,.43*r,sx*.83*r,sy*.76*r,-.905*r),plateC);
+      if (sx>0) add(cylX(.038*r,.038*r,-.94*r,.94*r,8).translate(0,sy*.94*r,-1.1*r),fixed(HEX.weld));
+    }
     // Open saddle bears on the lower arc without suggesting a hold-down clamp.
     const saddle = new THREE.Shape();
     saddle.absarc(0, 0, r, -Math.PI * 0.82, -Math.PI * 0.18, false);
@@ -781,23 +823,47 @@ export function buildSupport(
     stanchion(-r * 1.4);
     arrow(new THREE.Vector3(r * 1.9, 0, -r * 0.95), new THREE.Vector3(0, 0, 1));
   } else if (kind === "guide") {
-    add(box(r * 2.0, r * 3.2, r * 0.4, 0, 0, -r * 1.2));
-    for (const side of [-1,1]) {
-      add(box(1.55*r,.07*r,1.4*r,0,side*1.27*r,-.05*r),plateC);
-      for (const x of [-.58,.58]) add(cylZ(.12*r,.12*r,.8*r,.94*r,6,x*r,side*1.45*r),fixed(HEX.bolt));
+    // Inner wear-plate faces sit at the pipe radius plus the specified gap.
+    const face = r + clearance;
+    const riser = Math.abs(tangent.z) > .95;
+    const axes = riser ? [0, Math.PI/2] : [0];
+    if (!riser) {
+      add(box(2.35*r,2*(face+.57*r),.32*r,0,0,-1.24*r));
+      add(box(1.96*r,1.75*r,.08*r,0,0,-1.04*r),plateC);
     }
-    for (const sy of [-1, 1]) {
-      add(box(r * 1.6, r * 0.3, r * 2.0, 0, sy * r * 1.45, -r * 0.2));
-      arrow(new THREE.Vector3(0, sy * r * 1.7, r * 1.4), new THREE.Vector3(0, -sy, 0), r * 1.1);
+    for (const angle of axes) for (const side of [-1,1]) {
+      const at = (d:number)=>side*(face+d*r);
+      add(box(1.68*r,.08*r,1.42*r,0,at(.04),0).rotateZ(angle),plateC);
+      add(box(1.8*r,.23*r,1.92*r,0,at(.195),-.12*r).rotateZ(angle));
+      for (const x of [-.61,.61]) {
+        add(box(.12*r,.24*r,1.18*r,x*r,at(.43),-.49*r).rotateZ(angle),plateC);
+        add(cylZ(.11*r,.11*r,.84*r,.96*r,6,x*r,at(.19)).rotateZ(angle),fixed(HEX.bolt));
+      }
+      arrow(new THREE.Vector3(0,side*(face+.57*r),1.33*r).applyAxisAngle(new THREE.Vector3(0,0,1),angle),
+        new THREE.Vector3(0,-side,0).applyAxisAngle(new THREE.Vector3(0,0,1),angle),1.1*r);
     }
-    stanchion(-r * 1.4);
+    if (!riser) stanchion(-1.4*r);
   } else if (kind === "lineStop") {
-    add(cylX(r * 1.25, r * 1.25, -r * 0.4, r * 0.4, 20));
-    for (const sx of [-1, 1]) {
-      add(box(r * 0.36, r * 2.3, r * 1.2, sx * r * 0.85, 0, -r * 1.0));
-      arrow(new THREE.Vector3(sx * r * 1.1, 0, r * 1.6), new THREE.Vector3(-sx, 0, 0), r * 1.1);
+    // The nominal gap is between the collar and each stop, not its centre.
+    const riser = Math.abs(tangent.z) > .95;
+    if (riser) {
+      add(cylZ(1.32*r,1.32*r,-.4*r,.4*r,28));
+      for (const side of [-1,1]) for (const x of [-1,1]) {
+        add(box(.65*r,1.45*r,.26*r,x*1.42*r,0,side*(.53*r+clearance)),plateC);
+      }
+    } else {
+      add(cylX(1.25*r,1.25*r,-.4*r,.4*r,28));
+      add(box(2.6*r+2*clearance,2.5*r,.35*r,0,0,-1.425*r),plateC);
+      for (const side of [-1,1]) {
+        const face = side*(.4*r+clearance);
+        add(box(.08*r,2.1*r,.25*r,face+side*.04*r,0,-1.125*r),fixed(HEX.flange));
+        add(box(.32*r,2.3*r,.25*r,face+side*.24*r,0,-1.125*r));
+        for (const y of [-.86,.86])
+          add(cylZ(.125*r,.125*r,-r,-.85*r,6,face+side*.25*r,y*r),fixed(HEX.bolt));
+        arrow(new THREE.Vector3(face+side*.8*r,0,1.6*r),new THREE.Vector3(-side,0,0),1.1*r);
+      }
+      stanchion(-1.6*r);
     }
-    stanchion(-r * 1.6);
   } else if (kind === "spring") {
     add(cylX(r * 1.18, r * 1.18, -r * 0.35, r * 0.35, 20));
     add(cylZ(r * 0.13, r * 0.13, r * 1.1, r * 3.4, 10), post);

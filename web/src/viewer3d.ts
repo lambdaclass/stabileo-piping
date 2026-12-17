@@ -1,3 +1,5 @@
+import { DirectMove } from "./direct-move.ts";
+import { ReviewOverlay, type ReviewMark } from "./review-overlay.ts";
 import type { ModalPlayback } from "./modal-playback.ts";
 import { FlowMarkers, type FlowMarker } from "./flow-markers.ts";
 import {signature} from "./view-signature.ts";
@@ -233,6 +235,7 @@ export interface ViewerDisplayOptions {
   /** OD × wall and material of each element. */
   lineLabels: boolean;
   insulation: boolean;
+  inspection: boolean;
   shadows: boolean;
   /** Depth-tested centre strokes for runs narrower than two pixels in a plant overview. */
   overviewLines: boolean;
@@ -258,6 +261,7 @@ export const DEFAULT_DISPLAY: ViewerDisplayOptions = {
   dimensions: false,
   lineLabels: false,
   insulation: true,
+  inspection: false,
   shadows: true,
   overviewLines: true,
   collisionRings: true,
@@ -514,6 +518,13 @@ interface CenterlineRange {
 
 export class PipingViewer3D {
   private readonly stage: HTMLElement;
+  private readonly reviewOverlay: ReviewOverlay;
+  public readonly move: DirectMove;
+
+  public setReviewMarks(marks: ReviewMark[]) {
+    this.reviewOverlay.set(marks);
+    this.labelsDirty = true;
+  }
   public readonly measure: NodeMeasure;
   private readonly gizmoCanvas: HTMLCanvasElement;
   private readonly tooltip: HTMLElement;
@@ -640,7 +651,7 @@ export class PipingViewer3D {
   }
   private deformAnimated = false;
   /** Vertex positions of the deformed mesh at zero and full scale, interpolated each frame. */
-  private deformAnim: { base: Float32Array; target: Float32Array; attr: THREE.BufferAttribute; start: number } | null = null;
+  private deformAnim: { base: Float32Array; target: Float32Array; attr: THREE.BufferAttribute; start: number }[] = [];
 
   private obstacleVisuals = new Map<string, ObstacleVisual>();
   private highlightedObstacle: ObstacleVisual | null = null;
@@ -696,6 +707,7 @@ export class PipingViewer3D {
     callbacks: Viewer3DCallbacks,
   ) {
     this.stage = stage;
+    this.reviewOverlay = new ReviewOverlay(stage);
     this.gizmoCanvas = gizmoCanvas;
     this.tooltip = tooltip;
     this.callbacks = callbacks;
@@ -758,7 +770,11 @@ export class PipingViewer3D {
       zIndex: "4",
     });
     stage.insertBefore(this.labelsOverlay, canvas.nextSibling);
+    this.move = new DirectMove(stage,()=>this.camera);
     this.measure = new NodeMeasure(stage);
+    this.splitLegend.className = "split-legend";
+    this.splitLegend.hidden = true;
+    stage.append(this.splitLegend);
 
     this.selectionCard = document.createElement("div");
     this.selectionCard.className = "viewer-selection-card";
@@ -781,6 +797,7 @@ export class PipingViewer3D {
     this.scene.add(this.keyLight.target);
 
     this.fillLight = new THREE.DirectionalLight(0xe8f0ff, 0.28);
+    this.fillLight.target = this.keyLight.target;
     this.fillLight.position.set(-24, 26, 18);
     this.scene.add(this.fillLight);
     // Separate the back edges of jackets and motor housings from dark steel.
@@ -947,11 +964,11 @@ export class PipingViewer3D {
       // Re-render at export resolution, without changing CSS size, camera or fit.
       this.renderer.setPixelRatio(scale);
       this.camera.updateMatrixWorld();
-      this.updateLabelsProjection();
+      if (!this.splitLabels) this.updateLabelsProjection();
       out = this.composeSheet(caption, legend);
     } finally {
       this.renderer.setPixelRatio(previous);
-      this.renderer.render(this.scene,this.camera);
+      this.renderFrame();
     }
     return await new Promise<Blob>((resolve, reject) =>
       out.toBlob(blob => blob ? resolve(blob) : reject(new Error("The browser could not encode the image.")), "image/png"));
@@ -960,7 +977,7 @@ export class PipingViewer3D {
   private composeSheet(caption: string, legend?: { title: string; items: { color: string; label: string }[] }) {
     this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
     const gl = this.renderer.domElement;
     const ratio = gl.width / Math.max(1, gl.clientWidth);
     const line = Math.round(26 * ratio);
@@ -1003,38 +1020,52 @@ export class PipingViewer3D {
     ctx.fillStyle = "#ffffff";
     ctx.fillRect(0, 0, out.width, out.height);
     ctx.drawImage(gl, 0, 0);
-    const origin = gl.getBoundingClientRect();
-    for (const leader of this.labelsOverlay.querySelectorAll<HTMLElement>(".tag-leader:not([hidden])")) {
-      const style = getComputedStyle(leader);
-      const m = new DOMMatrix(style.transform);
-      ctx.beginPath();
-      ctx.strokeStyle = style.backgroundColor;
-      ctx.lineWidth = ratio;
-      ctx.moveTo(m.e*ratio,m.f*ratio);
-      const w = parseFloat(style.width);
-      ctx.lineTo((m.e+m.a*w)*ratio,(m.f+m.b*w)*ratio);
-      ctx.stroke();
-    }
-    for (const el of this.labelsOverlay.querySelectorAll<HTMLElement>(".viewer-label")) {
-      const style = getComputedStyle(el);
-      if (el.hidden || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
-      const r = el.getBoundingClientRect();
-      if (r.width === 0 || r.right < origin.left || r.left > origin.right || r.bottom < origin.top || r.top > origin.bottom) continue;
-      const [x, y, w, h] = [(r.left - origin.left) * ratio, (r.top - origin.top) * ratio, r.width * ratio, r.height * ratio];
-      ctx.fillStyle = style.backgroundColor;
-      ctx.strokeStyle = style.borderTopColor;
-      ctx.lineWidth = Math.max(1, parseFloat(style.borderTopWidth) * ratio);
-      ctx.beginPath();
-      ctx.roundRect(x, y, w, h, parseFloat(style.borderTopLeftRadius) * ratio || 0);
-      ctx.fill();
-      if (parseFloat(style.borderTopWidth) > 0) ctx.stroke();
-      ctx.fillStyle = style.color;
-      ctx.font = `${style.fontWeight} ${parseFloat(style.fontSize) * ratio}px ${style.fontFamily}`;
+    if (this.splitLabels) {
+      ctx.save();
+      ctx.font = "600 "+(12*ratio)+"px system-ui";
       ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
-      ctx.fillText(el.textContent ?? "", x + w / 2, y + h / 2 + 0.5 * ratio);
+      ctx.fillStyle = "#142532";
+      ctx.fillRect(0,0,gl.width,line);
+      ctx.fillRect(gl.width/2,0,ratio,gl.height);
+      this.splitLabels.forEach((label,i)=>{
+        ctx.fillStyle = i ? "#68efdb" : "#ff96bc";
+        ctx.fillText(label,gl.width*(.25+.5*i),18*ratio,gl.width/2-12*ratio);
+      });
+      ctx.restore();
+    } else {
+      const origin = gl.getBoundingClientRect();
+      for (const leader of this.labelsOverlay.querySelectorAll<HTMLElement>(".tag-leader:not([hidden])")) {
+        const style = getComputedStyle(leader);
+        const m = new DOMMatrix(style.transform);
+        ctx.beginPath();
+        ctx.strokeStyle = style.backgroundColor;
+        ctx.lineWidth = ratio;
+        ctx.moveTo(m.e*ratio,m.f*ratio);
+        const w = parseFloat(style.width);
+        ctx.lineTo((m.e+m.a*w)*ratio,(m.f+m.b*w)*ratio);
+        ctx.stroke();
+      }
+      for (const el of this.labelsOverlay.querySelectorAll<HTMLElement>(".viewer-label")) {
+        const style = getComputedStyle(el);
+        if (el.hidden || style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width === 0 || r.right < origin.left || r.left > origin.right || r.bottom < origin.top || r.top > origin.bottom) continue;
+        const [x, y, w, h] = [(r.left - origin.left) * ratio, (r.top - origin.top) * ratio, r.width * ratio, r.height * ratio];
+        ctx.fillStyle = style.backgroundColor;
+        ctx.strokeStyle = style.borderTopColor;
+        ctx.lineWidth = Math.max(1, parseFloat(style.borderTopWidth) * ratio);
+        ctx.beginPath();
+        ctx.roundRect(x, y, w, h, parseFloat(style.borderTopLeftRadius) * ratio || 0);
+        ctx.fill();
+        if (parseFloat(style.borderTopWidth) > 0) ctx.stroke();
+        ctx.fillStyle = style.color;
+        ctx.font = `${style.fontWeight} ${parseFloat(style.fontSize) * ratio}px ${style.fontFamily}`;
+        ctx.textAlign = "center";
+        ctx.textBaseline = "middle";
+        ctx.fillText(el.textContent ?? "", x + w / 2, y + h / 2 + 0.5 * ratio);
+      }
+      this.measure.capture(ctx, this.camera, gl.width, gl.height);
     }
-    this.measure.capture(ctx, this.camera, gl.width, gl.height);
     ctx.fillStyle = "#f4f6f8";
     ctx.fillRect(0, gl.height, out.width, strip);
     ctx.fillStyle = "#33424d";
@@ -1160,7 +1191,8 @@ export class PipingViewer3D {
   }
 
   /** Shows the deformed shape for these points (undeformed shape ghosted), or hides it. */
-  public setDeformedShape(points: CasePoint[] | null, comparison: CasePoint[] | null = null): void {
+  public setDeformedShape(points: CasePoint[] | null, comparison: CasePoint[] | null = null, scale = this.deformScale): void {
+    this.deformScale = scale;
     this.comparePoints = comparison;
     this.deformPoints = points && points.length ? points : null;
     this.rebuildDeformed();
@@ -1179,8 +1211,9 @@ export class PipingViewer3D {
     this.rebuildDeformed();
   }
 
-  public autoDeformScale(points: CasePoint[] | null): number {
-    const max = (points ?? []).reduce((m, p) => Math.max(m, Math.hypot(...p.disp.translationM)), 0);
+  public autoDeformScale(...cases: (CasePoint[] | undefined)[]): number {
+    let max = 0;
+    for (const points of cases) for (const p of points ?? []) max = Math.max(max,Math.hypot(...p.disp.translationM));
     return max > 1e-12 ? Math.max(1, niceFloor((0.08 * this.boundsDiag) / max)) : 1;
   }
 
@@ -1334,7 +1367,7 @@ export class PipingViewer3D {
     selector.className = "pick-window";
     let start: {x: number; y: number; id: number} | null = null;
     canvas.addEventListener("pointerdown", e => {
-      if (e.button !== 0 || !e.shiftKey || this.measure.active || start) return;
+      if (this.splitLabels || e.button !== 0 || !e.shiftKey || this.measure.active || start) return;
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);
       start = {x:e.clientX, y:e.clientY, id:e.pointerId};
@@ -1741,23 +1774,72 @@ export class PipingViewer3D {
     return [this.headRange[0], this.headRange[1]];
   }
 
-  public resize(): void {
+  private splitLabels?: [string,string];
+  private readonly splitLegend = document.createElement("div");
+
+  private get paneWidth() {
+    return this.splitLabels ? this.viewWidth/2 : this.viewWidth;
+  }
+
+  public setSplitCases(labels?: [string,string]) {
+    const changed = Boolean(labels) !== Boolean(this.splitLabels);
+    this.splitLabels = labels;
+    this.stage.classList.toggle("case-split", !!labels);
+    this.splitLegend.hidden = !labels;
+    this.splitLegend.replaceChildren(...(labels ?? []).map(label => {
+      const badge = document.createElement("span");
+      badge.textContent = badge.title = label;
+      return badge;
+    }));
+    if (!changed) return;
+    if (labels) { this.move.close(); this.measure.setActive(false); }
+    this.resize(true);
+    if (this.bundle) this.applyCameraPreset("fit", false);
+  }
+
+  // One camera, projection and clipping volume for both panes. Only the
+  // displayed displacement mesh changes between the two draws.
+  private renderFrame() {
+    const r = this.renderer;
+    if (!this.splitLabels) {
+      r.render(this.scene,this.camera);
+      return;
+    }
+    const meshes = this.deformedGroup.children;
+    const w = Math.floor(this.viewWidth/2);
+    r.setScissorTest(true);
+    try {
+      for (const i of [0,1]) {
+        const width = i ? this.viewWidth-w : w;
+        r.setViewport(i*w,0,width,this.viewHeight);
+        r.setScissor(i*w,0,width,this.viewHeight);
+        meshes.forEach((m,j)=>{ m.visible = i===j; });
+        r.render(this.scene,this.camera);
+      }
+    } finally {
+      meshes.forEach(m=>{m.visible=true;});
+      r.setScissorTest(false);
+      r.setViewport(0,0,this.viewWidth,this.viewHeight);
+    }
+  }
+
+  public resize(force = false): void {
     if (this.disposed) return;
     const width = Math.max(1, this.stage.clientWidth);
     const height = Math.max(1, this.stage.clientHeight);
-    if (width === this.viewWidth && height === this.viewHeight) return;
+    if (!force && width === this.viewWidth && height === this.viewHeight) return;
     this.viewWidth = width;
     this.viewHeight = height;
     if (this.camera instanceof THREE.OrthographicCamera) {
-      this.camera.right = width / height / 2;
+      this.camera.right = this.paneWidth / height / 2;
       this.camera.left = -this.camera.right;
     } else {
-      this.camera.aspect = width / height;
+      this.camera.aspect = this.paneWidth / height;
     }
     this.camera.updateProjectionMatrix();
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     this.renderer.setSize(width, height, false);
-    this.matCenterline.resolution.set(width, height);
+    this.matCenterline.resolution.set(this.paneWidth, height);
     this.labelsDirty = true;
     if (this.bundle && this.framingPreset) this.applyCameraPreset(this.framingPreset, false);
   }
@@ -1794,6 +1876,7 @@ export class PipingViewer3D {
 
     this.markDistance();
     this.showEnvelopes();
+    this.move.close();
     this.measure.dispose();
     this.labelsOverlay.remove();
     this.selectionCard.remove();
@@ -1966,7 +2049,7 @@ export class PipingViewer3D {
   }
 
   private makeCamera(): THREE.OrthographicCamera | THREE.PerspectiveCamera {
-    const aspect = this.viewWidth / this.viewHeight;
+    const aspect = this.paneWidth / this.viewHeight;
     return this.display.orthographic
       ? new THREE.OrthographicCamera(-aspect / 2, aspect / 2, 0.5, -0.5, 0.01, 5000)
       : new THREE.PerspectiveCamera(24, aspect, 0.05, 5000);
@@ -2128,8 +2211,8 @@ export class PipingViewer3D {
     const coords = new THREE.Vector3();
     for (const point of points) projected.expandByPoint(coords.set(point.dot(right), point.dot(up), point.dot(dir)));
     const span = projected.getSize(new THREE.Vector3());
-    const inset=Math.min(panelWidth,this.viewWidth*.55);
-    const height = Math.max(span.y / 0.82, span.x * this.viewHeight / (this.viewWidth-inset) / 0.89, 0.1);
+    const inset=Math.min(panelWidth,this.paneWidth*.55);
+    const height = Math.max(span.y / 0.82, span.x * this.viewHeight / (this.paneWidth-inset) / 0.89, 0.1);
     const zoom = this.camera instanceof THREE.OrthographicCamera ? 1 / height : 1;
     projected.getCenter(coords);
     if(inset) coords.x+=height*inset/(2*this.viewHeight);
@@ -2888,7 +2971,8 @@ export class PipingViewer3D {
         // Frame the restraint at the actual elbow midpoint independently of post height.
         const hanger = node.support.kind === "spring";
         const center = at.clone().addScaledVector(WORLD_Z, r * (hanger ? 2.5 : -0.8));
-        const span = r * (hanger ? 8 : 5);
+        const clearance = "clearanceM" in node.support ? Math.max(0,node.support.clearanceM ?? 0) : 0;
+        const span = r * (hanger ? 8 : 5) + 2*clearance;
         this.supportDetails.set(node.id, new THREE.Box3().setFromCenterAndSize(center, new THREE.Vector3(span, span, span)));
         // A boundary condition at a pump face does not imply a second foundation.
         // Show a narrow restraint band on the flange and retain the support tag.
@@ -2902,17 +2986,34 @@ export class PipingViewer3D {
             fixed(SUPPORT_COLOR.get(node.support.kind)!),key);
           continue;
         }
-        if(!item?.family.endsWith("Hanger")) buildSupport(sink, node.support.kind, at, tangent, r, this.boundsMinZ, maxPost(r), SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44, key, this.display.posts);
-        const frame = makeFrame(at, new THREE.Vector3(tangent.x, tangent.y, 0).lengthSq() > 1e-5 ? new THREE.Vector3(tangent.x, tangent.y, 0) : new THREE.Vector3(1, 0, 0));
+        // Match the compiler's aligned average run direction, including
+        // the global X/Y convention for guides on near-vertical risers.
+        let run = tangent;
+        const directional = node.support.kind==="guide" || node.support.kind==="lineStop";
+        if (directional && inc.length) {
+          const first = geoms.get(inc[0].id)!.dir;
+          const sum = new THREE.Vector3();
+          for (const e of inc) {
+            const dir = geoms.get(e.id)!.dir;
+            sum.addScaledVector(dir,dir.dot(first)<0?-1:1);
+          }
+          run = sum.lengthSq()>1e-12 ? sum.normalize() : first;
+        }
+        if (!item?.family.endsWith("Hanger")) buildSupport(sink,node.support.kind,at,run,r,this.boundsMinZ,
+          maxPost(r),SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44,key,this.display.posts,clearance);
+        const riser = directional && Math.abs(run.z)>.95;
+        const frame = makeFrame(at,Math.abs(run.z)>.95 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(run.x,run.y,0));
+        const halfX=1.6*r+(node.support.kind==="lineStop" || riser ? clearance : 0);
+        const halfY=1.8*r+(node.support.kind==="guide" ? clearance : 0);
         // An anchor has a foot, not a post to grade. A ground-height hit box would
         // intercept clicks on the entire vertical pipe immediately below that anchor.
-        const depth = node.support.kind === "anchor" ? 2.5 * r : node.support.kind === "spring" ? 1.2 * r
+        const depth = riser ? 1.6*r+clearance : node.support.kind === "anchor" ? 2.5 * r : node.support.kind === "spring" ? 1.2 * r
           : node.support.kind === "flexible" ? 3.4 * r : !this.display.posts ? 1.6 * r : Math.min(maxPost(r) + 1.6 * r, Math.max(3.6 * r, at.z - this.boundsMinZ));
         this.pickPrims.push({
           kind: "obb",
           inv: frame.invert(),
-          box: new THREE.Box3(new THREE.Vector3(-r * 1.6, -r * 1.8, -depth),
-            new THREE.Vector3(r * 1.6, r * 1.8, node.support.kind === "spring" ? r * 6 : r * 1.4)),
+          box: new THREE.Box3(new THREE.Vector3(-halfX,-halfY,-depth),
+            new THREE.Vector3(halfX,halfY,riser ? depth : node.support.kind === "spring" ? r*6 : r*1.4)),
           target,
         });
       }
@@ -3078,16 +3179,22 @@ export class PipingViewer3D {
     const outlined = style === "edges" && !ghost;
     const xray = style === "xray" && !ghost;
     const studio = this.display.finish === "studio" && this.colorMode === "model";
-    this.scene.environmentIntensity = studio ? .88 : .62;
-    this.keyLight.shadow.radius = studio ? 4 : 3;
-    (this.shadowGround.material as THREE.ShadowMaterial).opacity = studio ? .32 : .24;
+    const inspection = studio && this.display.inspection;
+    this.keyLight.intensity = inspection ? 2.15 : 1.8;
+    this.fillLight.intensity = inspection ? .86 : .28;
+    this.fillLight.color.setHex(inspection ? 0xa2d8ff : 0xe8f0ff);
+    this.matSupport.metalness = studio ? .38 : .12;
+    this.matSupport.roughness = studio ? .44 : .52;
+    this.scene.environmentIntensity = inspection ? .68 : studio ? .88 : .62;
+    this.keyLight.shadow.radius = inspection ? 2 : studio ? 4 : 3;
+    (this.shadowGround.material as THREE.ShadowMaterial).opacity = inspection ? .45 : studio ? .32 : .24;
     for (const group of [this.solidGroup,this.supportGroup]) {
       for (const mesh of group.children) mesh.receiveShadow = studio && shadows && mesh.castShadow;
     }
-    this.matMetal.roughness = studio ? 0.30 : 0.36;
+    this.matMetal.roughness = inspection ? .23 : studio ? 0.30 : 0.36;
     this.rim.value = outlined ? 0.88 : this.display.drafting ? 0.44 : 0;
     this.matMetal.metalness = studio ? 0.62 : this.display.drafting ? 0.38 : 0.5;
-    this.matPaint.roughness = studio ? 0.39 : this.display.drafting ? 0.33 : 0.49;
+    this.matPaint.roughness = inspection ? .31 : studio ? 0.39 : this.display.drafting ? 0.33 : 0.49;
     this.keyLight.castShadow = this.shadowGround.visible = !ghost && shadows && (style === "solid" || outlined);
     const opacity = (mat: THREE.Material, value: number, writeDepth = true) => {
       if (mat.transparent !== (value < 1)) mat.needsUpdate = true;
@@ -3122,7 +3229,7 @@ export class PipingViewer3D {
 
   private rebuildDeformed(): void {
     disposeObjectTree(this.deformedGroup, this.sharedMaterials);
-    this.deformAnim = null;
+    this.deformAnim = [];
     const points = this.deformPoints;
     if (!points || !this.bundle || !this.lookup) {
       this.syncFinishes();
@@ -3132,19 +3239,22 @@ export class PipingViewer3D {
     const mesh = this.buildDeformedMesh(points, this.deformScale);
     if (!mesh) return;
     this.deformedGroup.add(mesh);
-    if (this.comparePoints) {
-      const other = this.buildDeformedMesh(this.comparePoints, this.deformScale, 0x2ccaba);
-      if (other) this.deformedGroup.add(other);
-    }
+    const other = this.comparePoints && this.buildDeformedMesh(this.comparePoints, this.deformScale, 0x2ccaba);
+    if (other) this.deformedGroup.add(other);
     if (!this.deformAnimated) return;
-    // Same tessellation at zero scale gives the same vertex count, so the frames only interpolate.
-    const rest = this.buildDeformedMesh(points, 0);
-    const attr = mesh.geometry.getAttribute("position") as THREE.BufferAttribute;
-    const base = rest?.geometry.getAttribute("position").array;
-    if (rest) rest.geometry.dispose();
-    if (!base || base.length !== attr.array.length) return;
-    mesh.frustumCulled = false;
-    this.deformAnim = { base: Float32Array.from(base), target: Float32Array.from(attr.array), attr, start: performance.now() };
+    const start = performance.now();
+    const animate = (surface:THREE.Mesh, stations:CasePoint[]) => {
+      const rest = this.buildDeformedMesh(stations, 0);
+      if (!rest) return;
+      const attr = surface.geometry.getAttribute("position") as THREE.BufferAttribute;
+      const base = rest.geometry.getAttribute("position").array;
+      rest.geometry.dispose();
+      if (base.length !== attr.array.length) return;
+      surface.frustumCulled = false;
+      this.deformAnim.push({base:Float32Array.from(base),target:Float32Array.from(attr.array),attr,start});
+    };
+    animate(mesh,points);
+    if (other && this.comparePoints) animate(other,this.comparePoints);
   }
 
   private buildDeformedMesh(points: CasePoint[], scale: number, tint = COLOR_DEFORMED): THREE.Mesh | null {
@@ -3765,7 +3875,8 @@ export class PipingViewer3D {
     if (this.pickPrims.length === 0) return null;
     const rect = this.renderer.domElement.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    this.pointerNdc.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
+    const fraction = (ev.clientX - rect.left) / rect.width;
+    this.pointerNdc.x = (this.splitLabels ? (fraction*2)%1 : fraction) * 2 - 1;
     this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
     this.raycaster.setFromCamera(this.pointerNdc, this.camera);
     const ray = this.raycaster.ray;
@@ -4074,8 +4185,7 @@ export class PipingViewer3D {
       if (t >= 1) this.cameraAnim = null;
     }
 
-    if (this.deformAnim) {
-      const { base, target, attr, start } = this.deformAnim;
+    for (const { base, target, attr, start } of this.deformAnim) {
       const f = 0.5 - 0.5 * Math.cos(((now - start) / DEFORM_PERIOD_MS) * 2 * Math.PI);
       const out = attr.array as Float32Array;
       for (let i = 0; i < out.length; i++) out[i] = base[i] + f * (target[i] - base[i]);
@@ -4085,12 +4195,16 @@ export class PipingViewer3D {
     this.controls.update();
     this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
-    this.renderer.render(this.scene, this.camera);
+    this.renderFrame();
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);
     if (this.labelsDirty && now >= this.nextLabelLayout) {
+      this.move.draw();
       this.updateDrawingInfo();
-      this.updateLabelsProjection();
+      if (!this.splitLabels) this.updateLabelsProjection();
+      this.reviewOverlay.draw(this.camera, this.bundle?.network.nodes ?? [], (id,p) =>
+        !this.hiddenNodes.has(id) && (!this.section || this.section.contains(p))
+        && (!this.isolated || this.isolated.has("node:" + id)));
       this.labelsDirty = false;
       this.nextLabelLayout = now + 40;
     }

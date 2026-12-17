@@ -27,7 +27,24 @@ pub struct StopPoint {
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
+pub struct GapSample {
+    pub gap_id: usize,
+    pub node_id: NodeId,
+    pub closed: bool,
+    pub sliding: bool,
+    /// Positive clearance along the gap normal including its initial clearance.
+    pub opening_m: f64,
+    pub initial_gap_m: f64,
+    /// Global unit normal, positive away from the bearing face.
+    pub normal: [f64; 3],
+    /// Signed pipe motion relative to ground, before the contact penalty is clipped.
+    pub relative_m: f64,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Step {
+    pub contacts: Vec<GapSample>,
     pub factor: f64,
     pub stops: Vec<StopPoint>,
     pub closed_gaps: usize,
@@ -321,6 +338,36 @@ pub fn review_load_path(
                 dissipation_kj: loss[i],
             });
         }
+        // Both solver lists follow input order. Check the correspondence before
+        // attributing a gap to a station, then reset slip for the next increment.
+        let mut contacts = Vec::with_capacity(input.gap_elements.len());
+        for (i, gap) in input.gap_elements.iter().enumerate() {
+            let Some((status, state)) = out
+                .gap_status
+                .get(i)
+                .zip(out.state.gaps.get(i))
+                .filter(|(status, state)| status.id == gap.id && state.id == gap.id)
+            else {
+                return Err(format!(
+                    "Load path step {index}: contact record missing for gap {}",
+                    gap.id
+                ));
+            };
+            contacts.push(GapSample {
+                gap_id: gap.id,
+                node_id: gap.node_j,
+                closed: state.closed,
+                sliding: state.closed && (state.slip != 0. || state.slip_2 != 0.),
+                initial_gap_m: gap.initial_gap,
+                normal: gap.normal(),
+                relative_m: status.displacement,
+                opening_m: if state.closed {
+                    0.
+                } else {
+                    (gap.initial_gap + status.displacement).max(0.)
+                },
+            });
+        }
         steps.push(Step {
             factor,
             stops: rows,
@@ -331,13 +378,9 @@ pub fn review_load_path(
             shift_position_m: peak.position,
             geometry,
             axial,
-            closed_gaps: out.state.gaps.iter().filter(|g| g.closed).count(),
-            sliding_gaps: out
-                .state
-                .gaps
-                .iter()
-                .filter(|g| g.closed && (g.slip != 0. || g.slip_2 != 0.))
-                .count(),
+            closed_gaps: contacts.iter().filter(|g| g.closed).count(),
+            sliding_gaps: contacts.iter().filter(|g| g.sliding).count(),
+            contacts,
         });
         // Carry converged offsets, test stick again even after sliding.
         for g in &mut out.state.gaps {

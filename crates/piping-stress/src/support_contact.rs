@@ -95,7 +95,7 @@ impl GapElement {
                 && [a, b].into_iter().flatten().any(|v| v[axis] != 0.))
     }
 
-    fn normal(&self) -> [f64; 3] {
+    pub(crate) fn normal(&self) -> [f64; 3] {
         match self.frame {
             Some(f) => f[0],
             None => axis(self.direction),

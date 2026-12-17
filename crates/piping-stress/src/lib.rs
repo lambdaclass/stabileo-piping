@@ -2309,6 +2309,12 @@ mod tests {
             let path = review_load_path(&net, "OPE1", n, 1).unwrap();
             let back = &path.steps[2 * n - n / 4];
             assert_eq!(path.steps[n].closed_gaps, 0);
+            let lifted = &path.steps[n].contacts[0];
+            assert_eq!(lifted.node_id, 2);
+            assert!(!lifted.closed && !lifted.sliding && lifted.opening_m > 0.);
+            let seated = &back.contacts[0];
+            assert_eq!(seated.gap_id, lifted.gap_id);
+            assert!(seated.closed && seated.sliding && seated.opening_m == 0.);
             assert!(path.steps[n / 4].max_shift_m < free);
             assert_eq!(back.sliding_gaps, 1);
             assert!(back.max_shift_m > free);
@@ -2325,6 +2331,22 @@ mod tests {
         net.stress_data.cases.entry("OPE1".into()).or_default().loads
             .insert(2, [10., 2., 0., 0., 0., 0.]);
         let h = review_load_path(&net, "OPE1", 4, 1).unwrap();
+        assert_eq!(h.steps[0].contacts.len(), 4);
+        for sample in &h.steps[0].contacts {
+            assert_eq!(sample.node_id, 2);
+            assert!(!sample.closed && (sample.opening_m - 0.022).abs() < 1e-9);
+        }
+        for step in &h.steps {
+            let faces = &step.contacts;
+            for pair in faces.chunks_exact(2) {
+                assert_eq!(pair[0].normal, pair[1].normal.map(|v| -v));
+                assert!((pair[0].relative_m + pair[1].relative_m).abs() < 1e-12);
+                for gap in pair {
+                    assert_eq!(gap.initial_gap_m, 0.022);
+                    assert!((gap.opening_m - (0.022 + gap.relative_m).max(0.)).abs() < 1e-9);
+                }
+            }
+        }
         assert_eq!(h.steps[2].closed_gaps, 0);
         assert_eq!(h.steps[3].closed_gaps, 1);
         // At half load the free travel ratio y/x is 2/10.
