@@ -292,7 +292,7 @@
                 <button type="button" id="btn-title-block" title="Project, client, document number, revision and sign-offs printed at the top of the reports">Title block…</button>
                 <button type="button" id="btn-export-md">Report .md</button>
                 <button type="button" id="btn-export-html" title="The same report as a printable HTML page (open it and use the browser's Save as PDF)">Report .html</button>
-                <button type="button" id="btn-export-png" title="The 3D view as it is now, with its tags and a caption, for a report or an e-mail">View image .png</button>
+                <button type="button" id="btn-export-png" title="Export the 3D view with case labels and a caption. Reaction arrows and contact markers are screen-only.">View image .png</button>
                 <button type="button" data-network-command="renderIsometricSvg">Isometric SVG</button>
                 <button type="button" data-network-command="generateBom">BOM</button>
                 <button type="button" data-network-command="exportPcf">Export PCF</button>
@@ -307,6 +307,7 @@
       <input type="file" id="file-upload" accept=".pcf,.cii,.xml,.json,application/json,application/xml,text/xml,text/plain" hidden />
 
       <main class="workspace" id="workspace">
+        <aside id="review-side" aria-label="Model review" hidden></aside>
         <aside id="project" class="work-panel" aria-label="Project explorer">
           <div class="side-grip" id="project-grip" tabindex="0" role="separator" aria-orientation="vertical" aria-controls="project" aria-label="Resize explorer" title="Drag to resize · Double-click to reset"></div>
           <div class="panel-heading"><svg class="ui-icon"><use href="#icon-layers"/></svg>Model explorer<button data-close="project" aria-label="Hide project explorer">×</button></div>
@@ -407,12 +408,14 @@
               <span class="case-hud-label">Case</span>
               <select id="case-select" class="select-compact" aria-label="Load case shown in the viewport and tables"></select>
             </label>
+            <button type="button" class="cam-btn open-review-side" id="btn-vectors" aria-pressed="false" title="Compare support reaction vectors on the undeformed model">Vectors</button>
             <button type="button" class="cam-btn" id="btn-deformed" aria-pressed="false" title="Show the deformed shape of the selected case">Deformed</button>
             <span class="deform-controls" id="deform-controls" hidden>
               <input type="range" id="deform-scale" min="0" max="4" step="0.01" value="2" aria-label="Deformation scale factor" />
               <output id="deform-scale-value" for="deform-scale">×1</output>
               <button type="button" class="cam-btn" id="btn-deform-auto" title="Automatic scale factor">Auto</button>
               <select id="deform-compare" class="select-compact" aria-label="Compare displacement case" title="Pink shows the active case. Teal shows the second case at the same scale."></select>
+              <button type="button" class="cam-btn" id="btn-compare-split" title="Show the two deformation cases in synchronized views" aria-pressed="false" disabled>Side by side</button>
               <button type="button" class="cam-btn" id="btn-deform-animate" aria-pressed="false" title="Animate between the undeformed and the deformed shape (A)">Animate</button>
             </span>
           </div>
@@ -444,6 +447,7 @@
               >
                 Zoom sel.
               </button>
+              <button type="button" class="cam-btn" id="btn-move-node" aria-pressed="false" title="Select a point or pipe to edit its coordinates on the model">Move</button>
               <button type="button" class="cam-btn" id="btn-measure" aria-pressed="false" aria-controls="measure-panel"
                 title="Measure between undeformed model nodes (M)">Measure</button>
               <button type="button" class="cam-btn" id="btn-isolate" aria-pressed="false"
@@ -478,6 +482,7 @@
                     <button data-finish="cad" title="High-contrast component colors">CAD</button>
                     <button data-finish="paper" title="White background for print">Paper</button>
                   </div>
+                  <label title="Cool rim light and satin metal for close inspection in Studio"><input type="checkbox" data-display="inspection" /> Inspection lighting</label>
                   <label><input type="checkbox" data-display="drafting" checked /> Dark background</label>
                   <label title="From the current hydraulic solution"><input type="checkbox" data-display="flow" /> Flow direction on model</label>
                   <label><input type="checkbox" data-display="orthographic" checked /> Orthographic projection</label>

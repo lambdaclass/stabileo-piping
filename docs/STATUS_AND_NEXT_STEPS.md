@@ -8,7 +8,7 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 | Scope | State | What is available |
 |---|---|---|
-| LambdaClass main · `fe051c6` | Integrated through [#71](https://github.com/lambdaclass/stabileo-piping/pull/71) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
+| LambdaClass main · `05dc490` | Integrated through [#72](https://github.com/lambdaclass/stabileo-piping/pull/72) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
 | Core verification · #67 | Merged into main | Large-rotation review including B31J tees, load cycles, dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Engineering review · #68 | Merged into main | NRC NRG4 reference correction, operating-range review, member diagrams, mode shapes and network revision comparison. |
@@ -16,6 +16,7 @@ The workbench can solve and review a piping network locally in the browser. It i
 | Core 3.0 · verification | Analytical benchmarks | [Pressure elbow, sliding reversals and transient refinement](CORE_3_VALIDATION.md) |
 | Structural Coupling 1.0 | Static diagnostic | [Bidirectional static review](STRUCTURAL_COUPLING.md) with anchor and frictionless rest connections. Independent of design approval. |
 | Core 4.0 · welding tees | Diagnostic | [Tutorial A comparison](CORE_4_TEE_COMPARISON.md) with two frames, three stress bases, CSV and JSON. |
+| [Industrial Viewer 8 and Workbench 5](INDUSTRIAL_VIEWER_8.md) | In development | Side review, reaction vectors, contact playback, nominal restraints, linked 3D views and point editing. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 No CI configuration was added.
@@ -141,7 +142,7 @@ Keep dimensions and provenance separate from appearance. A detailed model may st
 | 021 | Metallic materials | Partial | P3 | Calibrate Studio roughness and reflectivity against reference materials. |
 | 022 | Steel and painted finishes | Partial | P3 | Separate stainless, carbon, galvanized and painted surfaces. |
 | 023 | Shadows and occlusion | Partial | P3 | Add ambient occlusion to the existing contact shadows. |
-| 024 | Studio lighting | Partial | P3 | Expose light direction, intensity and environment controls. |
+| 024 | Studio lighting | Partial | P3 | Studio inspection lighting adjusts fill, contrast and material response. Independent light controls remain open. |
 | 025 | Antialiasing | Partial | P3 | Compare edge quality and GPU cost at different display scales. |
 | 026 | Technical outlines | Ready | P3 | Use edge and line modes for a clearer technical view. |
 | 027 | Insulation and cladding | Ready | P2 | Display the declared thickness and outer jacket. |
@@ -150,7 +151,7 @@ Keep dimensions and provenance separate from appearance. A detailed model may st
 | 030 | White drawing mode | Ready | P3 | Use Paper for a light technical drawing and image export. |
 | 031 | Pump orientation | Partial | P1 | Validate a distinct vertical-shaft family and its nozzle directions. |
 | 032 | Double-suction pumps | Open | P2 | Add split-case geometry and its connection layout. |
-| 033 | Motors and couplings | Partial | P2 | Use full vendor dimensions beyond the current nominal envelopes. |
+| 033 | Motors and couplings | Partial | P2 | Ventilated coupling guard, terminal conduit, skid ties and studs. Vendor dimensions remain open. |
 | 034 | Compressors | Open | P3 | Add equipment families with explicit nozzle locations and orientations. |
 | 035 | Shell-and-tube exchangers | Partial | P2 | Extend the shell and supports with heads, bundles and nozzles. |
 | 036 | Horizontal and vertical vessels | Partial | P2 | Add internals and full vessel families to the schematic nozzle view. |
@@ -169,20 +170,20 @@ Start with support geometry that affects clearance and movement. Editing tools n
 | 042 | Editable pipe shoes | Partial | P2 | Expose shoe width, height, length and attachment details. |
 | 043 | Clamps and U-bolts | Partial | P2 | Expand the existing U-bolt, plate and nut geometry into clamp families. |
 | 044 | Baseplates and gussets | Ready | P2 | Inspect schematic plates, stiffeners and gussets. |
-| 045 | Lateral guides | Partial | P1 | Drive the drawn clearance from the gap used in the calculation. |
-| 046 | Axial stops | Partial | P1 | Show the actual gap at the stop in the 3D model. |
+| 045 | Lateral guides | Ready | P1 | Nominal guide faces on horizontal runs and risers use the entered gap. Review individual contact faces in load cycles. |
+| 046 | Axial stops | Ready | P1 | Nominal stop plates use the entered clearance from the collar. |
 | 047 | Variable and constant springs | Partial | P2 | Show travel and remaining stroke by operating condition. |
 | 048 | Articulated hangers | Partial | P2 | Add pins, clevises and articulated rod ends. |
-| 049 | Relative support movement | Partial | P1 | Display compatible rack and piping displacements at each support. |
+| 049 | Relative support movement | Partial | P1 | Load cycles show relative pipe-to-seat motion on the solver normal. Extend to coupled rack motion. |
 | 050 | Parametric support library | Partial | P2 | Save and reuse complete assemblies with dimensions and revisions. |
 | 051 | Support IDs and drawings | Partial | P2 | Generate individual fabrication sheets from tagged supports. |
 | 052 | Snapping | Partial | P2 | Extend node snaps to centers, faces and intersections. |
-| 053 | XYZ manipulator | Open | P2 | Move connected equipment with constrained handles and a preview. |
-| 054 | Direct length editing | Partial | P2 | Let users edit a 3D dimension as well as table coordinate deltas. |
+| 053 | XYZ manipulator | Partial | P2 | Move a pipe station along global axes with a draft preview. Equipment transforms remain open. |
+| 054 | Direct length editing | Ready | P2 | Edit the straight chord length with one endpoint fixed. Review the other runs connected to the moved point. |
 | 055 | Multiple selection | Ready | P2 | Use window selection, groups and selection-based actions. |
 | 056 | Assembly transforms | Open | P2 | Copy, move, rotate and mirror groups with explicit connection rules. |
 | 057 | Custom work planes | Open | P3 | Set an origin and axes for local modeling. |
-| 058 | Four synchronized views | Open | P3 | Show plan, front, side and 3D with shared selection. |
+| 058 | Four synchronized views | Partial | P3 | Two synchronized deformation views share one camera. Four independent orientations remain open. |
 | 059 | Filled section cuts | Open | P3 | Cap clipped solids and distinguish materials on cut faces. |
 | 060 | Technical annotations | Partial | P2 | Store notes, leaders and markup with the project. |
 | 061 | First-person navigation | Open | P3 | Walk through the plant and inspect access routes. |
@@ -196,7 +197,7 @@ Prioritize changes that speed up repeated engineering work. Existing shortcuts, 
 | 062 | Resizable and detachable panels | Partial | P2 | Allow independent panel windows beyond the current resizing and compact overlays. |
 | 063 | Custom workspace layouts | Ready | P2 | Save panel arrangements and restore them for different tasks. |
 | 064 | Component context menus | Ready | P2 | Use actions specific to the selected pipe, device or support. |
-| 065 | Floating property bar | Open | P2 | Edit key fields near a selection while keeping the model visible. |
+| 065 | Floating property bar | Partial | P2 | Edit node coordinates, run length and guide or stop gap on the model. More component fields remain open. |
 | 066 | Spreadsheet-style editing | Partial | P2 | Add rectangular paste, fill and range validation to editable tables and grouped material changes. |
 | 067 | Keyboard commands | Ready | P2 | Find actions in the command palette and use the assigned shortcuts. |
 | 068 | Hierarchical model tree | Ready | P2 | Navigate equipment, systems, lines, supports and cases. |
@@ -220,11 +221,11 @@ Make the governing case, units, sign convention and scale visible wherever an en
 | 079 | Bending and torsion diagrams | Ready | P2 | Inspect My, Mz and T with extrema, station cursor and separate local frames. |
 | 080 | Temperature maps | Open | P2 | Color the thermal field by case with units and range. |
 | 081 | Velocity and direction | Ready | P2 | Read the velocity legend and follow flow arrows. |
-| 082 | Side-by-side cases | Partial | P2 | Add synchronized result views and signed differences to the current deformation overlay. |
-| 083 | Scaled support reactions | Partial | P2 | Extend the nozzle vectors to support forces with a shared scale. |
+| 082 | Side-by-side cases | Ready | P2 | Compare signed reaction components or show deformed shapes in two synchronized views at one scale. |
+| 083 | Scaled support reactions | Ready | P2 | Compare two support force or moment cases at a shared scale on the undeformed model. |
 | 084 | Critical regions | Ready | P1 | Navigate ranked issues, highlighted elements and governing cases. |
-| 085 | Support lift-off | Partial | P1 | Highlight contact changes in the scene as well as in the support sheet. |
-| 086 | Gap opening and closing | Open | P2 | Animate gap states only where the analysis provides the history. |
+| 085 | Support lift-off | Partial | P1 | Lift-off markers in tee and load-path reviews. Extend direct overlays to the standard support sheet. |
+| 086 | Gap opening and closing | Ready | P2 | Replay solved contact states and gap openings from load cycles, with a trace for each gap. |
 | 087 | Node history plots | Partial | P2 | Open time series directly from any node with available results. |
 
 ### 06 · Integration with Stabileo Structure

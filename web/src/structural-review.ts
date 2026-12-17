@@ -44,7 +44,9 @@ export class StructuralReview {
   private output = document.createElement("div");
 
   constructor(private row: (issue: Issue) => HTMLElement, private active: (visible: boolean) => void,
-    private download: (name: string, text: string, mime: string) => void) {
+    private download: (name: string, text: string, mime: string) => void,
+    private side: (tees: TeeComparison, automatic: boolean) => void,
+    private playback: (path: LoadPath, source: HTMLInputElement, scope:string) => void) {
     this.action.className = "btn btn-xs btn-primary";
     this.action.type = "button";
     this.status.setAttribute("role", "status");
@@ -206,7 +208,15 @@ export class StructuralReview {
           finish(`Welding tees · ${data.tees.conditionId} · Diagnostic only · No design verdict`);
           this.active(true);
           this.jumps.append(this.layoutButton());
-          showTees(this.output, data.tees, this.row, this.download);
+          const tees = data.tees;
+          showTees(this.output, tees, this.row, this.download);
+          const side = document.createElement("button");
+          side.type = "button";
+          side.className = "btn btn-xs open-review-side";
+          side.textContent = "Side review";
+          side.onclick = () => this.side(tees, false);
+          this.jumps.append(side);
+          this.side(tees, true);
           return;
         }
         if (data.rack) {
@@ -227,7 +237,18 @@ export class StructuralReview {
           finish(scope + " · Diagnostic only · No sign-off" + (this.hold.checked ? " · Movements held at zero" : "") + (data.path && this.frictionless.checked ? " · μ=0" : ""));
           this.active(true);
           this.jumps.append(this.layoutButton());
-          if (data.path) showPath(this.output,data.path,this.row);
+          if (data.path) {
+            const path = data.path;
+            const source = showPath(this.output,path,this.row);
+            if (path.steps[0].contacts?.length) {
+              const play = document.createElement("button");
+              play.type = "button";
+              play.className = "btn btn-xs open-review-side";
+              play.textContent = "View contacts";
+              play.onclick = () => this.playback(path,source,this.status.textContent!.replace(" · See plot below",""));
+              this.jumps.append(play);
+            }
+          }
           if (data.rotation) showRotation(this.output,data.rotation,this.row);
           return;
         }

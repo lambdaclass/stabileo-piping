@@ -9,6 +9,7 @@ interface Stop {
   branch: number; dissipationKj: number;
 }
 interface Step {
+  contacts: {nodeId:number; gapId:number; closed:boolean; sliding:boolean; openingM:number; normal:number[]; initialGapM:number; relativeM:number}[];
   factor: number; stops: Stop[]; closedGaps: number; slidingGaps: number;
   maxShiftM: number; shiftNode: number | null; shiftEdge: number | null;
   shiftBendPoint: string | null; shiftPositionM: number[]; geometry?: Chord; axial?: Chord;
@@ -194,4 +195,5 @@ export function showPath(root: HTMLElement, path: LoadPath, row: Row) {
   root.append(box);
   render();
   notes(root,path.warnings,row);
+  return slider;
 }
