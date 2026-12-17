@@ -161,6 +161,13 @@ pub enum Command {
         steps_per_leg: usize,
         cycles: usize,
     },
+    /// Bidirectional pipe/rack equilibrium at anchors and frictionless vertical rests. Diagnostic only.
+    ReviewRackCoupling {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+        study: Box<piping_stress::rack_coupling::RackStudy>,
+    },
     /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.
     ReviewLargeRotation {
         network: PipingNetwork,
@@ -1623,6 +1630,40 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "reviewRackCoupling",
+                "description": "Review two-way SUS and OPE equilibrium on a linear Stabileo rack. Anchor and frictionless vertical rest attachments. No design verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "reviewRackCoupling" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" },
+                        "study": {
+                            "type": "object",
+                            "properties": {
+                                "frame": { "type": "object", "description": "Stabileo SolverInput3D. Right-handed frame, m, kN, MPa. Exclude pipe loads. The same rack loads act in SUS and OPE." },
+                                "placement": { "type": "object", "description": "Pipe to rack, originM, rotationZDeg and translationM." },
+                                "enableBourdon": { "type": "boolean" },
+                                "attachments": { "type": "array", "minItems": 1, "maxItems": 32, "items": {
+                                    "type": "object",
+                                    "properties": {
+                                        "pipeNode": { "type": "integer", "minimum": 0 },
+                                        "rackNode": { "type": "integer", "minimum": 0 },
+                                        "offsetM": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
+                                    },
+                                    "required": ["pipeNode", "rackNode"],
+                                    "additionalProperties": false
+                                }}
+                            },
+                            "required": ["frame","attachments"],
+                            "additionalProperties": false
+                        }
+                    },
+                    "required": ["command","network","conditionId","study"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "reviewLargeRotation",
                 "description": "3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.",
                 "inputSchema": {
@@ -2736,6 +2777,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
         }
         Command::ReviewLoadPath { network, condition_id, steps_per_leg, cycles } => {
             from_result(piping_stress::review_load_path(&network, &condition_id, steps_per_leg, cycles))
+        }
+        Command::ReviewRackCoupling { network, condition_id, study } => {
+            from_result(piping_stress::rack_coupling::review(&network, &condition_id, &study))
         }
         Command::ReviewLargeRotation { network, condition_id, increments, divisions } => {
             from_result(piping_stress::rotation::review_large_rotation(&network, &condition_id, increments, divisions))

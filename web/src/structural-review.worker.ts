@@ -63,9 +63,19 @@ export type StructuralSummary = ReturnType<typeof summarize>;
 self.onmessage = async ({data: request}) => {
   try {
     await initWasm();
+    if (request.command === "reviewRackCoupling") {
+      const input = JSON.parse(await request.file.text());
+      // Only take the structural study. A saved request must never replace the active pipe model.
+      request.study = input?.study ?? input;
+      delete request.file;
+      if (!request.study?.frame || !Array.isArray(request.study.attachments)) {
+        throw new Error("Expected a rack study JSON with frame and attachments.");
+      }
+    }
     const result = JSON.parse(execute_command_json(JSON.stringify(request)));
     if (result.status !== "ok") throw new Error(result.message || "Structural solve failed");
-    if (request.command === "reviewLoadPath") self.postMessage({path:result.data});
+    if (request.command === "reviewRackCoupling") self.postMessage({rack:result.data});
+    else if (request.command === "reviewLoadPath") self.postMessage({path:result.data});
     else if (request.command === "reviewLargeRotation") self.postMessage({rotation:result.data});
     else self.postMessage({summary: summarize(result.data, request.network.conditions[0]?.id ?? "DEFAULT")});
   } catch (error) {

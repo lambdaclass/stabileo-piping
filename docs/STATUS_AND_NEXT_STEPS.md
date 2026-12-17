@@ -14,6 +14,7 @@ The workbench can solve and review a piping network locally in the browser. It i
 | Engineering review · #68 | Merged into main | NRC NRG4 reference correction, operating-range review, member diagrams, mode shapes and network revision comparison. |
 | Core 2.0 · pressure and contact | Merged into main | [Sustained friction and lift-off reference](CORE_2_PRESSURE_CONTACT.md) |
 | Core 3.0 · verification | Analytical benchmarks | [Pressure elbow, sliding reversals and transient refinement](CORE_3_VALIDATION.md) |
+| Structural Coupling 1.0 | Static diagnostic | [Bidirectional static review](STRUCTURAL_COUPLING.md) with anchor and frictionless rest connections. Independent of design approval. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 No CI configuration was added.
@@ -28,7 +29,7 @@ No CI configuration was added.
 | Stress and supports | B31.3 sustained, expansion and occasional checks, contact, friction, support reactions, SIF diagnostics and audit tools. Partial B31.4/B31.8 checks | Resolve reference discrepancies and audit changing pressure, contact and code applicability. Preserve explicit limitations when inputs are missing. |
 | Dynamics | Modal, response spectrum, load factors, transient response, damping, deformed views and local mode animation | Independent network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
 | Equipment loads | Pump nozzle review and local vessel shell analysis | Implement and validate the vertical pump check. Validate nozzle flexibility against an independent shell model. |
-| Rack integration | Structural reference, support load export, displacement comparison, clearance review and analytical coupling tests | Independent multi-support benchmark before automatic stiffness transfer, coupled iteration or joint optimization |
+| Rack integration | Structural reference, support load export, displacement comparison, clearance review and two-way static equilibrium in the review tool | Braced rack comparison, friction, load combinations, capacity and joint optimization |
 | Clearance | Viewer 6 checks the rack. Viewer 7 checks declared paths, rims, boxes and cylinders against each other, with filters and JSON evidence. | Validate coverage, exclusions, omitted parts and geometry uncertainty. Positive distance still needs comparison with the project minimum. |
 | Deliverables | Reports, print, isometrics, material lists, support loads, PCF and CAESAR II exchange | Verify downstream round trips, improve dimensioning, weld and spool schedules, fabrication drawings, revision quantities and IFC/DXF workflows |
 
@@ -53,7 +54,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- **Core 3.0 verification.** The [analytical references](CORE_3_VALIDATION.md) cover pressure-dependent elbow response, sliding reversals and transient sampling. Support force sensitivity is reported separately from stress verification.
+- **Core 3.0 local verification.** The release workspace passed 699 tests with 6 ignored. Targeted web tests cover rack equilibrium, history, rotations and pressure-sensitive behavior. The [new references](CORE_3_VALIDATION.md) and the [linear rack test](STRUCTURAL_COUPLING.md) bring the local manual run to 1,745 of 1,756 quantities within tolerance across 28 suites. All 200 regular benchmarks passed. The 11 exceptions remain in the two Tutorial A comparisons. See the [generated manual](VV_MANUAL.md) for source identification and comparison records.
 
 - **Core 2.0 verification.** The release-mode Rust workspace passed 680 tests with 6 ignored. Workspace Clippy passed with warnings denied. The new analytical and contact tests cover pressure elongation, sticking, sliding, lift-off and a held bearing in tension.
 
@@ -74,7 +75,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 | P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Confirm the branch types at nodes 35 and 40 in C. Check the imposed movements case by case and obtain independent loading and unloading curves for E and F. Verify the combined finite-rotation formulation before interpreting forces. |
 | P0 | Validate the core independently | Retain the API, browser and CSV checks. Extend the [symmetric three-arm comparison](CORE_3_BRANCHED_TRANSIENT.md) to asymmetric networks, damping and moment sensitivity. |
 | P0 | Audit engineering verdicts | Resolve pressure-range assumptions and confirm Tutorial A against a CAESAR II run with B31J tee factors, review unsupported vertical pump cases and document every accepted exception. |
-| P1 | Validate equipment and rack interaction | Compare independent shell and multi-support models. Record directions, units, loads, displacements, force balance and stiffness coupling before automating feedback. |
+| P1 | Validate equipment and rack interaction | Compare independent shell and industrial pipe/rack models. Include bracing, multiple contact switches and friction before automating feedback in design checks. |
 | P1 | Validate scale and coverage | Run representative large models. Record solve time, memory, viewport responsiveness, missed components, false negatives and export consistency. |
 | P2 | Expand deliverables and authoring | Prioritize traceable dimensions and parts, support and nozzle schedules, revision comparison and downstream file acceptance with real reviewers. |
 
@@ -237,9 +238,9 @@ The critical test is a round trip from reactions to structural response and back
 | 093 | Pipe-to-pipe clashes | Ready | P1 | Viewer 7 adds automatic scans, reversible joint exclusions and JSON evidence. |
 | 094 | Equipment and accessory clashes | Partial | P1 | Rack envelopes are integrated. Viewer 7 adds component pairs. Verify vendor solid coverage separately. |
 | 095 | Automatic support links | Partial | P1 | Persist geometric matches and flag moved or ambiguous targets. |
-| 096 | Rack stiffness per support | Open | P1 | Extract restraint response for each attachment in a common frame. |
-| 097 | 6 by 6 stiffness transfer | Open | P1 | Preserve translation, rotation, units and off-diagonal coupling terms. |
-| 098 | Iterative coupled solution | Open | P1 | Track equilibrium, displacement residuals and convergence across supports. |
+| 096 | Rack stiffness per support | Partial | P1 | Attachment mappings, motion and equilibrium diagnostics available for linear frames. Extend to constrained interfaces. |
+| 097 | Coupled stiffness transfer | Partial | P1 | Full cross terms, frame transforms, offsets and condensed loads in the diagnostic. Constrained axes remain open. |
+| 098 | Iterative coupled solution | Partial | P1 | Two-way static solution with contact updates and residuals. Validate a braced rack and frictional paths. |
 | 099 | Member verification | Open | P2 | Check structural member capacity under the transferred load combinations. |
 | 100 | Joint optimization | Open | P3 | Compare rack sections and support layouts after validating the coupled solution. |
 

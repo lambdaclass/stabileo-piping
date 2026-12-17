@@ -417,7 +417,7 @@ class PipingWorkbenchApp {
     if (this.solveState !== "failed" || this.bundle.importFormat !== "cii") return;
     byId("solve-status-text").textContent = visible ? "Stress only · Issues" : "Geometry only · Issues";
     byId("engine-status-text").textContent = visible ? "Stress only · no sign-off" : "Geometry only · no coupled results";
-  });
+  }, downloadText);
   private selection: SelectionTarget = null;
   private showLabels = true;
   private layout: "drawing" | "split" | "table" = "drawing";

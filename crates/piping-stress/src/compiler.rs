@@ -323,19 +323,30 @@ pub(crate) fn compile_network(
     cond: &OperatingCondition,
     opts: &StressOptions,
 ) -> Result<CompiledModel, String> {
-    compile_frame(net, cond, opts, None)
+    compile_frame(net, cond, opts, FrameMode::Standard)
 }
 
-/// Only the mechanical review requests uniform spatial refinement. Keep
-/// imported stations intact and apply all mesh changes before snubber IDs
-/// are allocated.
+/// Subdividing straight spans for static coupling must not select the
+/// mechanical-only tee model or the corotational solver's mesh limits.
+#[derive(Clone, Copy)]
+pub(crate) enum FrameMode {
+    Standard,
+    StaticRack,
+    LargeRotation(usize),
+}
+
+/// Keep imported stations intact and apply mesh changes before allocating snubber IDs.
 pub(crate) fn compile_frame(
     net: &PipingNetwork,
     cond: &OperatingCondition,
     opts: &StressOptions,
-    divisions: Option<usize>,
+    mode: FrameMode,
 ) -> Result<CompiledModel, String> {
-    let bend_chords = divisions.map_or(BEND_CHORDS, |d| d.max(BEND_CHORDS).next_multiple_of(2));
+    let turning = matches!(mode, FrameMode::LargeRotation(_));
+    let bend_chords = match mode {
+        FrameMode::LargeRotation(d) => d.max(BEND_CHORDS).next_multiple_of(2),
+        _ => BEND_CHORDS,
+    };
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Piping network must contain at least one node and one edge".into());
     }
@@ -871,7 +882,7 @@ pub(crate) fn compile_frame(
     // endpoints are physical stations and its angle field describes the
     // whole bend. Derive the angle of this piece from its chord and radius.
     let mut arc_pieces = HashMap::new();
-    if divisions.is_some() {
+    if turning {
         for (idx, re) in resolved_edges.iter().enumerate() {
             let Some(arc) = net.stress_data.sections.get(&re.edge.id).and_then(|s| s.bend_arc) else { continue };
             if override_from[idx].is_some() || override_to[idx].is_some() {
@@ -1274,7 +1285,7 @@ pub(crate) fn compile_frame(
                 }
             }
             let translation = fittings_of(&node_fittings, |eid| elem_fitting_pipe.get(&eid).copied());
-            for f in translation.fittings.iter().filter(|f| !f.directional && (divisions.is_none() || f.axes.is_none())) {
+            for f in translation.fittings.iter().filter(|f| !f.directional && (!turning || f.axes.is_none())) {
                 warnings.push(format!(
                     "Node {}: B31J branch connection is not aligned with the global axes; its branch flexibility uses k_ib about every axis instead of k_ib, k_ob and k_tb in their directions.",
                     f.node_id
@@ -1865,7 +1876,7 @@ pub(crate) fn compile_frame(
             &fitting_specs,
             &mut sus_next_node,
             &mut sus_next_conn,
-            divisions.is_some(),
+            turning,
         )?;
 
         let mut ope_next_node = next_node_id;
@@ -1875,7 +1886,7 @@ pub(crate) fn compile_frame(
             &fitting_specs,
             &mut ope_next_node,
             &mut ope_next_conn,
-            divisions.is_some(),
+            turning,
         )?;
         debug_assert_eq!(rigid_lengths, ope_rigid_lengths);
 
@@ -2053,7 +2064,7 @@ pub(crate) fn compile_frame(
         }
     }
 
-    if let Some(count) = divisions {
+    if let FrameMode::LargeRotation(count) = mode {
         // The pinned 3D solver uses linear connector axes even at finite
         // rotations. Increasing load increments cannot correct those axes.
         // Tees use a short member here (see `apply_fittings`); node links remain.
@@ -2066,6 +2077,15 @@ pub(crate) fn compile_frame(
         if refined > 600 {
             return Err(format!("Rotation review needs {refined} nodes. Reduce divisions or use a smaller frame (600 node limit)."));
         }
+    }
+    // A pipe clamped at both ends needs a free interior station even in a
+    // single-span rack study. Keep the ordinary static connectors and loads.
+    let span_divisions = match mode {
+        FrameMode::Standard => None,
+        FrameMode::StaticRack => Some(2),
+        FrameMode::LargeRotation(count) => Some(count),
+    };
+    if let Some(count) = span_divisions {
         divide_spans(SpanMesh::Uniform(count), [&mut sus_input, &mut ope_input],
             &mut dead_loads, &mut compiled_elements, &edges, &mut branch_rigid_lengths);
     }

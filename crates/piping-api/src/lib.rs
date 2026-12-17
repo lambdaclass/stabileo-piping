@@ -145,6 +145,28 @@ mod tests {
     }
 
     #[test]
+    fn rack_review_keeps_two_cases_and_never_signs_off_a_design() {
+        let request = include_str!("../../../docs/examples/rack-coupling.json");
+        let a = parse_ok_response(&execute_json(request));
+        let b = parse_ok_response(&execute_json(request));
+        assert_eq!(a["studyFingerprint"], b["studyFingerprint"]);
+        assert_eq!(a["rackNodes"], serde_json::json!([3, 4, 5]));
+        assert_eq!(a["stiffness"].as_array().unwrap().len(), 18 * 18);
+        assert_eq!(a["cases"][0]["connections"][2]["state"], "seated");
+        assert_eq!(a["cases"][1]["connections"][2]["state"], "lifted");
+        assert!(a.get("passed").is_none() && a.get("evaluation").is_none());
+        let mut changed: Value = serde_json::from_str(request).unwrap();
+        changed["study"]["frame"]["loads"][0]["data"]["fz"] = serde_json::json!(-1.);
+        let c = parse_ok_response(&execute_json(&changed.to_string()));
+        assert_ne!(a["studyFingerprint"], c["studyFingerprint"]);
+        assert_eq!(a["networkFingerprint"], c["networkFingerprint"]);
+        changed["study"]["attachments"][0]["rackNode"] = serde_json::json!(4);
+        let error: Value = serde_json::from_str(&execute_json(&changed.to_string())).unwrap();
+        assert_eq!(error["status"], "error");
+        assert!(error.get("data").is_none());
+    }
+
+    #[test]
     fn describe_tools_returns_mcp_manifest_for_all_commands() {
         let out = execute_json(r#"{"command":"describeTools"}"#);
         let data = parse_ok_response(&out);
@@ -156,7 +178,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 57);
+        assert_eq!(tools.len(), 58);
 
         let names: Vec<&str> = tools
             .iter()
@@ -177,6 +199,7 @@ mod tests {
             "memberDiagram",
             "reviewLoadPath",
             "reviewLargeRotation",
+            "reviewRackCoupling",
             "solveCoupled",
             "optimizeDiameters",
             "placeSupports",

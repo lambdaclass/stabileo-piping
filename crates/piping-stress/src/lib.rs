@@ -19,6 +19,7 @@ pub mod joints;
 pub mod nozzles;
 pub mod occasional;
 pub mod pipeline_codes;
+pub mod rack_coupling;
 pub mod screening;
 pub mod rotation;
 pub mod springs;
@@ -2535,7 +2536,7 @@ mod tests {
             },
         );
         let compile = |net: &PipingNetwork| {
-            compiler::compile_frame(net, &net.conditions[0], &StressOptions::default(), Some(8))
+            compiler::compile_frame(net, &net.conditions[0], &StressOptions::default(), compiler::FrameMode::LargeRotation(8))
         };
         let frame = compile(&net).unwrap();
         let mid = &frame.ope_input.nodes["3"];
@@ -2568,7 +2569,7 @@ mod tests {
         let mut net = cold_frame();
         net.nodes[1].position = [0., 0.13413053343664805, 2.997];
         let frame =
-            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(7)).unwrap();
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), compiler::FrameMode::LargeRotation(7)).unwrap();
         let mut dead = frame.sus_input.clone();
         dead.loads = frame.dead_loads;
         for mut input in [frame.sus_input, frame.ope_input, dead] {
@@ -2709,7 +2710,7 @@ mod tests {
         };
         let opts = StressOptions::default();
         let connector = tip(compiler::compile_network(&net, &net.conditions[0], &opts).unwrap());
-        let member = tip(compiler::compile_frame(&net, &net.conditions[0], &opts, Some(4)).unwrap());
+        let member = tip(compiler::compile_frame(&net, &net.conditions[0], &opts, compiler::FrameMode::LargeRotation(4)).unwrap());
         for dof in [2, 3, 4] {
             let error = (member[dof] / connector[dof] - 1.).abs();
             assert!(error < 1e-4, "DOF {dof}: {member:?} vs {connector:?}");
@@ -2742,7 +2743,7 @@ mod tests {
         net.nodes.push(make_node(5, [end[0] + 1., end[1], end[2] + 0.5], SupportKind::Free));
         net.edges.push(pipe_edge(4, 4, 5, 50, None));
         let mut model =
-            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8)).unwrap();
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), compiler::FrameMode::LargeRotation(8)).unwrap();
         rotation::lump_gravity(&mut model.ope_input).unwrap();
         let frame = &model.ope_input;
         assert!(frame.connectors.is_empty());
@@ -2826,7 +2827,7 @@ mod tests {
             }],
         );
         let frame =
-            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8))
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), compiler::FrameMode::LargeRotation(8))
                 .unwrap();
         let snubber = &frame.snubbers[0];
         assert!(!frame
@@ -2936,7 +2937,7 @@ mod tests {
         let mut net = cold_frame();
         net.nodes[1].position = [2., 3., 4.];
         let mut frame =
-            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), Some(8))
+            compiler::compile_frame(&net, &net.conditions[0], &StressOptions::default(), compiler::FrameMode::LargeRotation(8))
                 .unwrap();
         rotation::lump_gravity(&mut frame.ope_input).unwrap();
         let mut fz = 0.;

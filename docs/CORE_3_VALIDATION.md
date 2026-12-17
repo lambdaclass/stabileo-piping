@@ -83,3 +83,4 @@ cargo run --release --locked -p piping-vv --bin vv-manual -- --out target/core3-
 1. Match the two outstanding [CAESAR II Tutorial A](CAESAR_COMPARISON.md) comparisons using identical tee assumptions, load combinations and support states. Keep the original published comparison intact.
 2. Obtain a pressure-cycle reference that separates pressure stress, pressure elongation and pressure-dependent bend flexibility. Retain the approval block until the full range is reviewed.
 3. Extend the [three-arm transient](CORE_3_BRANCHED_TRANSIENT.md) to asymmetric systems. The new diagnostic flags changes in peak support force magnitude separately from stress utilization. Compare loading and unloading with changing contact and independent E/F data.
+4. For rack flexibility, see the separate [three-attachment investigation](STRUCTURAL_COUPLING.md).

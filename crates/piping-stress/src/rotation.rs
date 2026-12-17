@@ -4,7 +4,7 @@ use crate::{
         condition,
         history::{chord_extremes, stations, Chord},
     },
-    compiler::{check_review_movements, compile_frame},
+    compiler::{check_review_movements, compile_frame, FrameMode},
     BendPoint, StressOptions,
 };
 use dedaliano_engine::{
@@ -100,7 +100,7 @@ pub fn review_large_rotation(
     {
         return Err("3D rotation review excludes bilinear stops. Use the linear-geometry load path to review stop history.".into());
     }
-    let mut model = compile_frame(net, cond, &StressOptions::default(), Some(divisions))?;
+    let mut model = compile_frame(net, cond, &StressOptions::default(), FrameMode::LargeRotation(divisions))?;
     let frame = &model.ope_input;
     let mut excluded = vec![];
     if model
