@@ -3,8 +3,12 @@
 //! For a fixed contact set r is affine. Solve the interface system directly,
 //! then re-solve both frames independently and check compatibility and balance.
 use crate::{
-    bilinear::condition, compiler::compile_frame, occasional::network_fingerprint,
-    stabileo_export::StabileoPlacement, tees::cross3, StressOptions,
+    bilinear::condition,
+    compiler::{compile_frame, FrameMode},
+    occasional::network_fingerprint,
+    stabileo_export::StabileoPlacement,
+    tees::cross3,
+    StressOptions,
 };
 use dedaliano_engine::{
     linalg::cholesky_solve,
@@ -133,6 +137,18 @@ fn ports(net: &PipingNetwork, study: &RackStudy, id: &str) -> Result<Vec<Port>, 
         || rack.supports.values().any(|s| s.is_inclined == Some(true))
     {
         return Err("Use a right-handed straight frame rack without multipoint constraints or inclined supports".into());
+    }
+    for load in &rack.loads {
+        match load {
+            SolverLoad3D::Nodal(n) if n.bw.unwrap_or_default() == 0. => {}
+            SolverLoad3D::Distributed(_)
+            | SolverLoad3D::PointOnElement(_)
+            | SolverLoad3D::Thermal(_) => {}
+            SolverLoad3D::Bimoment(_) | SolverLoad3D::Nodal(_) => {
+                return Err("Rack coupling excludes bimoments (six DOFs per node)".into());
+            }
+            _ => return Err("Rack coupling accepts only frame loads".into()),
+        }
     }
     if !net.stress_data.bilinear_stops.is_empty()
         || !net.stress_data.one_way_dofs.is_empty()
@@ -502,8 +518,7 @@ pub fn review(
         enable_bourdon: study.enable_bourdon,
         ..Default::default()
     };
-    // Keep a free interior station even for a single pipe clamped at both ends.
-    let model = compile_frame(net, cond, &opts, Some(2))?;
+    let model = compile_frame(net, cond, &opts, FrameMode::StaticRack)?;
     if !model.gap_elements.is_empty() {
         return Err("Unexpected pipe restraint in rack review".into());
     }
@@ -538,6 +553,7 @@ pub fn review(
     let condensed_load: Vec<_> = order.iter().map(|&i| reduced.f_condensed[i]).collect();
     let mut warnings: BTreeSet<_> = model.warnings.into_iter().collect();
     warnings.insert("Diagnostic only. Linear frame equilibrium with rigid anchors and frictionless vertical rests. No stress or capacity verdict.".into());
+    warnings.insert("Pipe stiffness and reactions use the reference modulus without hot modulus scaling. Include rack self-weight explicitly in the frame loads.".into());
     for d in reduced.structured_diagnostics {
         if d.severity == Severity::Error {
             return Err(d.message);

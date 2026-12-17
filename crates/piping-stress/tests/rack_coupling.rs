@@ -170,6 +170,25 @@ fn rejects_incomplete_or_unsupported_models() {
         "six free",
     );
     invalid(|_, s| s.frame.supports.clear(), "");
+    invalid(
+        |_, s| {
+            s.frame.loads.push(
+                serde_json::from_value(serde_json::json!({
+                    "type": "bimoment", "data": { "nodeId": 3, "bimoment": 2.0 }
+                }))
+                .unwrap(),
+            );
+        },
+        "bimoments",
+    );
+    invalid(
+        |_, s| {
+            if let dedaliano_engine::types::SolverLoad3D::Nodal(load) = &mut s.frame.loads[0] {
+                load.bw = Some(1.);
+            }
+        },
+        "bimoments",
+    );
 }
 
 #[test]
@@ -202,4 +221,89 @@ fn two_anchors_share_thermal_thrust_with_the_rack_and_approach_the_rigid_limit()
             near(axial / (ea * strain), 1., 1e-4);
         }
     }
+}
+
+#[test]
+fn stiff_rack_preserves_static_tee_thermal_and_bourdon_reactions() {
+    use piping_stress::{solve_stress, StressOptions};
+    let (mut net, mut study) = fixture();
+    net.stress_data = Default::default();
+    net.nodes[1].support = SupportKind::Free;
+    net.nodes[2].support = SupportKind::Anchor;
+    let mut tip = net.nodes[2].clone();
+    tip.id = 4;
+    tip.name = Some("Branch anchor".into());
+    tip.position = [3., 1., 0.];
+    net.nodes.push(tip);
+    let mut branch = net.edges[1].clone();
+    branch.id = 3;
+    branch.to = 4;
+    branch.name = Some("Branch".into());
+    net.edges.push(branch);
+    study.attachments[1].pipe_node = 3;
+    study.attachments[2].pipe_node = 4;
+    let rack = &mut study.frame;
+    rack.loads.clear();
+    rack.nodes.get_mut("4").unwrap().x = 8.;
+    rack.nodes.get_mut("5").unwrap().x = 5.;
+    rack.elements.get_mut("4").unwrap().node_i = 3;
+    rack.materials.get_mut("1").unwrap().e = 2e10;
+    let section = rack.sections.get_mut("1").unwrap();
+    section.a = 1.;
+    section.iy = 1.;
+    section.iz = 1.;
+    section.j = 1.;
+    for length in [1., 0.15] {
+        net.nodes[3].position[1] = length;
+        study.frame.nodes.get_mut("5").unwrap().y = length;
+        for (temp, pressure, case) in [(121., 0., 1), (21., 8e6, 0)] {
+            net.conditions[0].temperature_c = temp;
+            net.conditions[0].pressure_pa = pressure;
+            let fixed = solve_stress(
+                &net,
+                &StressOptions {
+                    use_nonlinear_contact: false,
+                    enable_bourdon: true,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let tip = fixed.reactions.iter().find(|r| r.node_id == 4).unwrap();
+            let fy = if case == 1 {
+                tip.ope_force_kn[1]
+            } else {
+                tip.sus_force_kn[1]
+            };
+            assert!(fy.abs() > 0.01);
+            let coupled = review(&net, "HOT", &study).unwrap();
+            near(coupled.cases[case].connections[2].on_pipe[1], fy, 1e-5);
+        }
+    }
+}
+
+#[test]
+fn static_rack_has_no_rotation_review_node_cutoff() {
+    let (mut net, mut study) = fixture();
+    net.stress_data = Default::default();
+    net.nodes[1].support = SupportKind::Free;
+    net.nodes[2].support = SupportKind::Anchor;
+    study.attachments.remove(1);
+    // 310 spans with one interior station each would exceed the 600-node rotation limit.
+    let mut node = net.nodes[1].clone();
+    let mut edge = net.edges[0].clone();
+    net.nodes.remove(1);
+    net.edges.clear();
+    for i in 1..=310 {
+        edge.id = i;
+        edge.to = if i == 310 { 3 } else { i + 3 };
+        if i < 310 {
+            node.id = edge.to;
+            node.position[0] = 6. * i as f64 / 310.;
+            net.nodes.push(node.clone());
+        }
+        net.edges.push(edge.clone());
+        edge.from = edge.to;
+    }
+    let r = review(&net, "HOT", &study).unwrap();
+    assert_eq!(r.cases.len(), 2);
 }
