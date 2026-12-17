@@ -362,3 +362,71 @@ fn three_bearings_slide_under_transverse_sustained_loads() {
     assert!((sum_x - 0.5).abs() < 1e-7 && (sum_y + 1.).abs() < 1e-7);
     assert!(r.certificate.max_ratio_upper_bound.is_none());
 }
+
+#[test]
+fn held_tension_certifies_only_the_prescribed_model_and_warns_with_or_without_friction() {
+    for friction in [0., 0.3] {
+        let mut net = line(&[SupportKind::Anchor, SupportKind::Rest { friction }], 0.);
+        net.conditions[0].pressure_pa = 1e6;
+        net.nodes[1].external_load_kn = Some([2., 1.5, 2., 0., 0., 0.]);
+        net.stress_data.cases.entry("HOT".into()).or_default().loads.insert(2, [0., 0., -5., 0., 0., 0.]);
+        let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+        let result = solve_stress(&net, &opts).unwrap();
+        let tip = result.reactions.iter().find(|r| r.node_id == 2).unwrap();
+        let [x, y, z] = tip.sus_held_force_kn.unwrap();
+        assert!(result.converged && z < -1. && x.hypot(y) < 1e-8);
+        assert!(result.warnings.iter().any(|w| w.contains("held closed")));
+        assert!(result.certificate.linear_certified, "{:?}", result.certificate);
+    }
+}
+
+/// The last bearing seats under an operating-only force. In sustained
+/// service the drop leg lifts off, so changing its friction cannot affect
+/// the installed solution. A failed iterate used to conceal this lift-off.
+#[test]
+fn free_sustained_solve_retains_lift_off_after_friction_restart() {
+    let mut net = line(&[
+        SupportKind::Anchor,
+        SupportKind::Rest { friction: 0.1 },
+        SupportKind::Free,
+        SupportKind::Rest { friction: 0.6 },
+    ], 0.);
+    net.nodes[1].position[0] = 5.8756636411842855;
+    net.nodes[2].position[0] = 8.798246911589596;
+    net.nodes[3].position = [8.798246911589596, 0., -5.413155691495777];
+    net.conditions[0].pressure_pa = 1e6;
+    net.nodes[3].external_load_kn = Some([2.5296371215182303, 0.43710218289926717, 0.3816129706955391, 0., 0., 0.]);
+    net.stress_data.cases.entry("HOT".into()).or_default().loads.insert(
+        4, [-2.4502510337628096, -1.1230039887091905, -2.4882925134524747, 0., 0., 0.],
+    );
+    let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+    let result = solve_stress(&net, &opts).unwrap();
+    assert!(result.converged, "{:?}", result.warnings);
+    let tip = result.reactions.iter().find(|r| r.node_id == 4).unwrap();
+    assert!(tip.ope_force_kn[2] > 0. && tip.sus_held_force_kn.unwrap()[2] < -3.);
+    assert!(tip.sus_force_kn.iter().all(|f| f.abs() < 1e-7));
+    let anchor = result.reactions.iter().find(|r| r.node_id == 1).unwrap();
+    assert!((anchor.sus_force_kn[2] - 3.111).abs() < 0.001);
+    assert!((result.edges[0].sl_mpa - 49.93).abs() < 0.01);
+    assert_eq!(result.edges[0].se_support_state, Some(piping_stress::SustainedSupportState::Installed));
+    // Removing friction at N4 is equivalent only in the lifted state.
+    // N4 carries load in OPE, so changing mu there also changes the range.
+    assert!((result.edges[0].se_mpa - 51.614).abs() < 0.001);
+    net.nodes[3].support = SupportKind::Rest { friction: 0. };
+    let smooth = solve_stress(&net, &opts).unwrap();
+    assert!((smooth.edges[0].sl_mpa - result.edges[0].sl_mpa).abs() < 1e-6);
+    assert!((smooth.edges[0].se_mpa - 69.365).abs() < 0.001);
+
+    net.stress_data.cases.clear();
+    for friction in [0.6, 0.] {
+        net.nodes[3].support = SupportKind::Rest { friction };
+        let free = solve_stress(&net, &opts).unwrap();
+        assert!(free.converged, "{:?}", free.warnings);
+        for r in &result.reactions {
+            let other = free.reactions.iter().find(|a| a.node_id == r.node_id).unwrap();
+            for (a, b) in r.sus_force_kn.iter().zip(other.ope_force_kn) {
+                assert!((a - b).abs() < 1e-6);
+            }
+        }
+    }
+}

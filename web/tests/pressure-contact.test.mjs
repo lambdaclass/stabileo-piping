@@ -22,3 +22,37 @@ test("pressure alone cannot create excess sustained friction or a displacement r
   assert.equal(pair("HIGH", "LIFT").verified, true);
   assert.ok(Math.abs(pair("HIGH", "LIFT").edges[0].seMpa - 61.90668926) < 1e-7);
 });
+
+test("operating stick cannot certify a stress bound when held sustained friction slides", async () => {
+  await init({ module_or_path: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
+  const request = JSON.parse(readFileSync(new URL("../../docs/examples/pressure-contact.json", import.meta.url), "utf8"));
+  request.network.conditions = request.network.conditions.filter(c => c.id === "HIGH");
+  // An operating-only force almost cancels the restrained pressure thrust.
+  request.network.stressData.cases = { HIGH: { loads: { 2: [-7.45, 0, 0, 0, 0, 0] } } };
+  const { status, error, data } = JSON.parse(execute_command_json(JSON.stringify(request)));
+  assert.equal(status, "ok", error);
+  const tip = data.reactions.find(r => r.nodeId === 2);
+  assert.ok(Math.abs(tip.opeForceKn[0]) < 0.01);
+  assert.ok(Math.abs(tip.susForceKn[0] + 0.3 * tip.susForceKn[2]) < 1e-7);
+  assert.equal(data.converged, true);
+  assert.equal(data.certificate.linearCertified, true);
+  assert.ok(data.certificate.maxRatioUpperBound == null);
+  assert.match(data.certificate.note, /sliding friction/);
+});
+
+test("support sheet counts operating friction once, with zero horizontal dead load", async () => {
+  await init({ module_or_path: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
+  const request = JSON.parse(readFileSync(new URL("../../docs/examples/pressure-contact.json", import.meta.url), "utf8"));
+  request.command = "supportLoadSheet";
+  for (const conditionIndex of [0, 1]) {
+    const { status, error, data } = JSON.parse(execute_command_json(JSON.stringify({ ...request, conditionIndex })));
+    assert.equal(status, "ok", error);
+    assert.equal(data.converged, true);
+    const tip = data.supports.find(r => r.nodeId === 2);
+    const fx = id => tip.loads[data.cases.findIndex(c => c.id === id)][0];
+    assert.ok(Math.abs(fx("Do")) < 1e-7);
+    assert.ok(fx("Ff") > 0.04);
+    assert.ok(Math.abs(fx("Ff") - fx("OPE")) < 1e-7);
+    assert.ok(data.supports.every(r => r.closureResidual < 1e-7));
+  }
+});

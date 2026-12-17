@@ -643,3 +643,35 @@ fn envelope_takes_each_component_from_its_governing_condition() {
     assert!(support_load_envelope(&[sheets[0].clone(), short]).unwrap_err().contains("loads for"));
     assert!(support_load_envelope(&[]).is_err());
 }
+
+#[test]
+fn pressure_friction_enters_the_operating_sum_once_and_never_as_weight() {
+    let request: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/examples/pressure-contact.json")).unwrap();
+    let net: PipingNetwork = serde_json::from_value(request["network"].clone()).unwrap();
+    let opts = StressOptions { enable_bourdon: true, ..Default::default() };
+    for condition in &net.conditions {
+        let s = support_load_sheet(&net, condition, &opts, &Default::default()).unwrap();
+        assert!(s.converged, "{:?}", s.warnings);
+        assert!(!s.warnings.iter().any(|w| w.starts_with("Do: Held state")));
+        for r in &s.supports {
+            for column in ["Do", "So", "Af"] {
+                assert!(load(&s, r.node_id, column)[0].abs() < 1e-7, "{column} at {}", r.node_id);
+            }
+            let ff = load(&s, r.node_id, "Ff")[0];
+            assert!((ff - load(&s, r.node_id, "OPE")[0]).abs() < 1e-7);
+            if condition.id != "LIFT" {
+                assert!(r.closure_residual < 1e-7, "{r:?}");
+                assert!((ff - load(&s, r.node_id, "SUS")[0]).abs() < 1e-7);
+            }
+        }
+        let sus = load(&s, 2, "SUS");
+        assert!(sus[0] > 0.);
+        if condition.id == "HIGH" {
+            close("sliding pressure friction", sus[0], -0.3 * sus[2], 1e-6);
+        } else if condition.id == "LIFT" {
+            assert!(load(&s, 2, "Ff")[0].abs() < 1e-7);
+            assert!(s.supports.iter().any(|r| r.closure_residual > 0.1));
+        }
+    }
+}

@@ -49,9 +49,30 @@ The test repeats both input orders with elongation enabled and disabled. It chec
 
 The regression `three_bearings_slide_under_transverse_sustained_loads` uses the same section and material. A line anchored at 0 m has rests at 5, 10 and 13 m. The friction coefficients are 0.3, 0.3 and 0.1 respectively. Horizontal loads (Fx, Fy) in kN are (−0.5, −1), (2, 0) and (−2, 2). The operating temperature is 150 °C and pressure is 0.01 MPa with axial pressure elongation enabled.
 
-Starting from sticking bearings can stall even when all three should slide. A held sustained solve that stalls now tries a full-load displacement estimate with the held bearings temporarily frictionless. The solver restores their actual friction and repeats Newton from that estimate with the original reference offsets. Only the full-friction solution undergoes the final equilibrium and contact checks. If the restart fails, the existing incremental retries remain available. The restart never replaces a previous history step.
+Starting from sticking bearings can stall even when all three should slide. A stalled direct solve now tries a full-load displacement estimate with friction temporarily removed from bearings that can settle their tangential forces. This applies to operating, installed and held sustained solves. Explicitly frozen slip directions are preserved. The solver restores their actual friction and repeats Newton from that estimate with the original reference offsets. Only the full-friction solution undergoes the final equilibrium and contact checks. If the restart fails, the existing incremental retries remain available. The restart never replaces a previous history step.
 
-The independent bar and beam comparison gives transverse forces of approximately −0.708, −0.616 and −0.043 kN. The regression checks those forces, both horizontal force balances and each friction limit. A prescribed closed bearing in tension cannot confirm a positive compression margin, even if its friction coefficient is zero.
+The independent bar and beam comparison gives transverse forces of approximately −0.708, −0.616 and −0.043 kN. The regression checks those forces, both horizontal force balances and each friction limit.
+
+## Prescribed normal force and lift-off
+
+When a prescribed closed bearing pulls, its friction capacity is zero. Even at zero tangential travel it contributes no tangential stiffness. The numerical certificate checks that the sign of the normal force stays fixed throughout the displacement error bound. In tension, that certifies only the imposed linear model and its zero friction capacity. The held-state warning remains because a unilateral bearing cannot physically pull. A sign change within the bound prevents confirmation. This distinction applies with and without friction.
+
+The installed solution must converge before the solver can decide that it duplicates the held solution. An unconverged installed iterate prevents a pass and a stress ratio bound even if its open and closed flags match the operating pattern.
+
+The drop-leg regression in [friction_rests.rs](../crates/piping-stress/tests/friction_rests.rs) exercises a bearing at N4 that seats in operation and lifts off under sustained loads. The installed reaction is zero at N4 and 3.111 kN vertically at the anchor. With μ = 0.6 at N4 the first span gives 49.93 MPa sustained stress and 51.61 MPa displacement stress range. Removing friction at N4 leaves the installed forces unchanged but changes the operating reactions and the range to 69.36 MPa. These are regression values, without independent validation of the complete model.
+
+To cross-check the 51.61 MPa range, subtract the installed anchor reactions from the operating ones. The distributed weight cancels. At the far end of the 5.875664 m first span, transport the anchor moment difference to that section using ΔMy + L ΔFz and ΔMz − L ΔFy. With the nominal 168.3 × 7.11 mm section and unit intensification factors, the combined axial, bending and torsion range is 51.6144 MPa there and 33.2447 MPa at the anchor.
+
+## Support load sheet
+
+Run the same example with `command` set to `supportLoadSheet` and `conditionIndex` set to 0, 1 or 2. The operating categories separate friction once.
+
+- `Do` takes the weight with the normal support pattern from the frictionless installed sustained solve.
+- `So` takes the remainder of that frictionless sustained solve. It includes the response to pressure elongation when enabled.
+- `Af` takes the frictionless operating increment relative to the frictionless sustained solve with the operating support pattern held.
+- `Ff` takes the entire difference between operating loads with and without friction.
+
+The reference totals `SUS` and `OPE` retain actual friction. Consequently `Do + So` can differ from `SUS`. For HIGH, N2 has zero horizontal dead load and +0.258553 kN horizontal friction on the support. The category sum matches OPE for LOW and HIGH. LIFT retains a closure residual because the installed and held support patterns differ.
 
 ## Scope and next checks
 

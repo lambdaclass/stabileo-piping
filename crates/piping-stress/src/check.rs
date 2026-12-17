@@ -2716,8 +2716,8 @@ fn solve_nonlinear_cases(
     // support conditions". The held solve above is the operating support scenario (Appendix S
     // Table S302.6.2, Sustained Condition 3). The installed scenario (Condition 2) is the
     // same sustained loads with every support free to settle from the seated state. It is
-    // solved too, and kept only when its vertical support state differs from the held one
-    // (otherwise both solves are the same).
+    // solved too. Only a converged installed solve can establish that its
+    // support pattern matches the held one. A failed iterate is not evidence.
     let installed = if can_hold_from_ope && !gap_elements.is_empty() {
         let inst_in = ContactInput3D {
             solver: sus_input.clone(),
@@ -2738,7 +2738,7 @@ fn solve_nonlinear_cases(
                 .map(|e| (e.id, e.closed))
                 .collect()
         };
-        if vertical(&inst.state) != vertical(&sus_contact.state) {
+        if !inst.converged || vertical(&inst.state) != vertical(&sus_contact.state) {
             push_contact_diagnostics("SUS (installed supports)", &inst.diagnostics, warnings);
             Some(inst)
         } else {
@@ -2755,6 +2755,11 @@ fn solve_nonlinear_cases(
         contact_stress_certificate(ope_contact.certificate.as_ref(), sus_contact.certificate.as_ref());
     if let Some(inst) = &installed {
         add_installed_certificate(&mut certificate, &mut bounds, inst.certificate.as_ref());
+    }
+    if !converged {
+        bounds = None;
+        certificate.linear_certified = false;
+        certificate.note = "Contact did not converge in every required solve. No stress ratio bound is available.".into();
     }
     if backbone.is_some() {
         certificate.note = crate::bilinear::LIMITATION.into();
@@ -2868,14 +2873,14 @@ fn contact_stress_certificate(
         gaps.sort_unstable();
         gaps.dedup();
         let mut cert = uncertified(format!(
-            "Final contact state linear systems certified (OPE {ob:.1e} m, SUS {sb:.1e} m), but a positive contact margin could not be confirmed for gap(s) {gaps:?}. Check for held bearings in tension or a contact state near switching."
+            "Final contact state linear systems certified (OPE {ob:.1e} m, SUS {sb:.1e} m), but a positive contact margin could not be confirmed for gap(s) {gaps:?}. Check for a change of contact or friction regime within the displacement bound."
         ));
         cert.abs_disp_bound_m = Some(ob.max(sb));
         return (cert, None);
     }
     let held = ope.held_gaps + sus.held_gaps;
     let held_note = if held > 0 {
-        format!("; {held} gap normal state(s) prescribed from operation (see any Held state warnings)")
+        format!("; {held} gap normal state(s) prescribed from operation (the certificate does not establish physical seating, see Held state warnings)")
     } else {
         String::new()
     };
@@ -2904,7 +2909,7 @@ fn contact_stress_certificate(
             abs_disp_bound_m: Some(ob.max(sb)),
             rel_disp_bound: None,
             note: format!(
-                "Certified final contact state: OPE and SUS linear systems certified (|du| <= {ob:.1e} m, {sb:.1e} m) and every non-held support state confirmed (smallest margin {margin}){sliding_note}{held_note}{ratio_note}"
+                "Certified final contact state: OPE and SUS linear systems certified (|du| <= {ob:.1e} m, {sb:.1e} m) and all checked contact and friction states confirmed (smallest margin {margin}){sliding_note}{held_note}{ratio_note}"
             ),
             max_ratio_upper_bound: None,
         },

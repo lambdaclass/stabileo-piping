@@ -219,7 +219,10 @@ pub struct ContactResult3D {
 /// Sliding friction cannot be confirmed that way (its trial force equals `μN` by
 /// construction); instead `sliding_residual` bounds how far the applied friction is from
 /// `μN` at the certified solution. Fully frozen gaps are excluded. A sustained
-/// solve that holds only the normal still checks friction on closed bearings. Nothing here claims the contact solution is unique.
+/// solve with prescribed normal status checks which side of zero the normal
+/// force occupies. In tension it must stay strictly negative within the bound,
+/// with no friction springs or sliding loads. This certifies the prescribed
+/// model only. It does not establish physical seating or uniqueness.
 #[derive(Debug, Clone)]
 pub struct ContactCertificate {
     pub linear: Certificate,
@@ -816,6 +819,11 @@ fn gap_force(g: &GapElement, du: [f64; 3], off: (f64, f64), held: Hold) -> ([f64
     let (Some(mu), Some(a)) = (g.mu(), first) else {
         return (f, t, Status { closed: true, slip: (0.0, 0.0) });
     };
+    // A prescribed closed bearing can pull, but then it has no friction
+    // capacity, including at zero tangential travel (no stick stiffness).
+    if matches!(held, Hold::Normal(true)) && n_lin <= 0.0 {
+        return (f, t, Status { closed: true, slip: (0.0, 0.0) });
+    }
     let normal = n_lin.max(0.0);
     let w1 = dot(a, du) - off.0;
     let w2 = second.map_or(0.0, |b| dot(b, du) - off.1);
@@ -1213,6 +1221,7 @@ fn gap_violation(
     off: (f64, f64),
     du: [f64; 3],
     du_iter: [f64; 3],
+    no_capacity: bool,
 ) -> (f64, f64) {
     let k = g.stiffness;
     let pen = -dot(g.normal(), du) - g.initial_gap;
@@ -1224,7 +1233,9 @@ fn gap_violation(
     let b = second.unwrap_or([0.0; 3]);
     let w = (dot(a, du) - off.0, second.map_or(0.0, |b| dot(b, du) - off.1));
     // Applied tangential force (components along a, b), as the final model applies it.
-    let applied = if slip == (0.0, 0.0) {
+    let applied = if no_capacity {
+        (0.0, 0.0)
+    } else if slip == (0.0, 0.0) {
         (-mu * k * w.0, -mu * k * w.1)
     } else {
         let n_used = (k * (-dot(g.normal(), du_iter) - g.initial_gap)).max(0.0);
@@ -1356,7 +1367,7 @@ fn solve_with_holds(
         [uj[0] - ui[0], uj[1] - ui[1], uj[2] - ui[2]]
     };
 
-    let build = |st: &GapIter, u: &HashMap<usize, [f64; 3]>| -> (Vec<Spring>, Vec<SlideLoad>) {
+    let build = |st: &GapIter, u: &HashMap<usize, [f64; 3]>, no_capacity: &[bool]| {
         let mut springs = Vec::new();
         let mut slides = Vec::new();
         for (gi, g) in gaps.iter().enumerate() {
@@ -1370,6 +1381,9 @@ fn solve_with_holds(
                 k: g.stiffness,
                 offset: -g.initial_gap,
             });
+            if no_capacity[gi] {
+                continue;
+            }
             let (first, second) = g.friction_axes();
             let (Some(mu), Some(a)) = (g.mu(), first) else { continue };
             let stuck = st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0;
@@ -1476,7 +1490,10 @@ fn solve_with_holds(
         .map(|gi| {
             if !held_flag[gi] {
                 Hold::Free
-            } else if settle_held_friction && gaps[gi].mu().is_some_and(|mu| mu > 0.) {
+            } else if settle_held_friction
+                && gaps[gi].mu().is_some_and(|mu| mu > 0.)
+                && gaps[gi].friction_axes().0.is_some()
+            {
                 Hold::Normal(st.closed[gi])
             } else {
                 initial[gi]
@@ -1495,10 +1512,15 @@ fn solve_with_holds(
     // then cycle even at very small load fractions. Try a frictionless seed
     // at full load before introducing a proportional loading history.
     let mut friction_retry = false;
-    if !solved && previous.is_none() && held.iter().any(|h| matches!(h, Hold::Normal(true))) {
+    let retryable = |g: &GapElement, hold: &Hold| {
+        matches!(hold, Hold::Free | Hold::Normal(true))
+            && g.mu().is_some_and(|mu| mu > 0.)
+            && g.friction_axes().0.is_some()
+    };
+    if !solved && previous.is_none() && gaps.iter().zip(&held).any(|(g, h)| retryable(g, h)) {
         let mut trial = gaps.to_vec();
         for (g, hold) in trial.iter_mut().zip(&held) {
-            if matches!(hold, Hold::Normal(true)) {
+            if retryable(g, hold) {
                 g.friction = None;
                 g.friction_coefficient = None;
             }
@@ -1595,7 +1617,12 @@ fn solve_with_holds(
         .collect();
 
     // Final solve in the final state.
-    let (springs, slides) = build(&st, &u);
+    // Keep the exact branch used to assemble the final linear model for
+    // its independent residual, force reporting and certificate.
+    let no_capacity: Vec<bool> = (0..ng)
+        .map(|gi| settle_held_friction && held_flag[gi] && st.closed[gi] && normal_force(gi, &u) == 0.)
+        .collect();
+    let (springs, slides) = build(&st, &u, &no_capacity);
     let (model, spring_nodes) = state_model(&prep, gaps, &springs, &slides);
     let (raw, linear_cert) = if input.certify {
         match certify_linear_3d(&model) {
@@ -1622,6 +1649,7 @@ fn solve_with_holds(
             (st.offset[gi], st.offset_2[gi]),
             du_of(gi, &u),
             du_of(gi, &u_iter),
+            no_capacity[gi],
         );
         // A held bearing may pull by design, but its friction must still satisfy μ max(N, 0).
         let normal_v = if held_flag[gi] { 0.0 } else { normal_v };
@@ -1654,17 +1682,17 @@ fn solve_with_holds(
         let mut min_margin = f64::INFINITY;
         let mut sliding_residual = 0.0_f64;
         for (gi, g) in gaps.iter().enumerate() {
-            // A closed bearing needs a positive compression margin even without
-            // friction. The public fully frozen solve still exempts prescribed gaps.
+            // The public fully frozen solve still exempts prescribed gaps.
             if held_flag[gi] && (!settle_held_friction || !st.closed[gi]) {
                 continue;
             }
             let k = g.stiffness;
             let penetration = -rel(gi, g.normal(), &u) - g.initial_gap;
-            let mut margin = if st.closed[gi] { penetration - b } else { -penetration - b };
+            let compressive = st.closed[gi] && !no_capacity[gi];
+            let mut margin = if compressive { penetration - b } else { -penetration - b };
             let (first, second) = g.friction_axes();
-            if let (true, Some(mu), Some(a)) = (st.closed[gi], g.mu(), first) {
-                let n = k * penetration;
+            if let (true, Some(mu), Some(a)) = (compressive, g.mu().filter(|m| *m > 0.), first) {
+                let n = (k * penetration).max(0.);
                 let stuck = st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0;
                 let dirs = if second.is_some() { 2.0_f64 } else { 1.0 };
                 if stuck {
@@ -1675,7 +1703,15 @@ fn solve_with_holds(
                 } else {
                     // The sliding load used the normal force of the last iterate.
                     let n_used = normal_force(gi, &u_iter);
-                    sliding_residual = sliding_residual.max(mu * ((n_used - n).abs() + k * b));
+                    // Keep k*b explicit in compression, even when adding b
+                    // to penetration would round back to the same number.
+                    let error = if penetration >= 0. {
+                        (n_used - n).abs() + k * b
+                    } else {
+                        let high = k * (penetration + b).max(0.);
+                        n_used.max((high - n_used).abs())
+                    };
+                    sliding_residual = sliding_residual.max(mu * error);
                 }
             }
             min_margin = min_margin.min(margin);
@@ -1798,7 +1834,7 @@ fn solve_with_holds(
             let penetration = if closed { (-relative - g.initial_gap).max(0.0) } else { 0.0 };
             let stuck = st.slip[gi] == 0.0 && st.slip_2[gi] == 0.0;
             let (first, second) = g.friction_axes();
-            let ff = |axis: Option<[f64; 3]>, slip: f64, offset: f64| match (closed, g.mu(), axis) {
+            let ff = |axis: Option<[f64; 3]>, slip: f64, offset: f64| match (closed && !no_capacity[gi], g.mu(), axis) {
                 (true, Some(mu), Some(d)) if stuck => mu * g.stiffness * (rel(gi, d, &u) - offset),
                 (true, Some(mu), Some(_)) => slip * mu * normal_force(gi, &u_iter),
                 _ => 0.0,
@@ -2143,11 +2179,25 @@ mod tests {
         let [x, y, z] = reaction(&pulled, 100);
         assert!(pulled.converged && z < 0. && x.hypot(y) < 1e-8);
         assert!(pulled.diagnostics.iter().any(|d| d.contains("held closed")));
-        assert!(!pulled.certificate.unwrap().state_confirmed);
+        let cert = pulled.certificate.unwrap();
+        assert!(cert.state_confirmed && cert.min_margin > 0.);
+        assert_eq!(cert.sliding_residual, 0.);
+        assert_eq!(pulled.gap_status[0].friction_force, 0.);
+        assert_eq!(pulled.gap_status[0].friction_force_2, 0.);
+
+        // No tangential displacement: a zero force alone would not detect
+        // a fictitious sticking spring in the Newton or final linear model.
+        input.solver = cantilever(0., 0., 10.);
+        let gap = &input.gap_elements[0];
+        let (_, tangent, _) = gap_force(gap, [0., 0., 1e-5], (0., 0.), Hold::Normal(true));
+        assert_eq!((tangent[0][0], tangent[1][1]), (0., 0.));
+        let vertical = solve_contact_step(&input, None).unwrap().certificate.unwrap();
         input.gap_elements[0].friction = None;
         let smooth = solve_contact_step(&input, None).unwrap();
         assert!(smooth.converged && reaction(&smooth, 100)[2] < 0.);
-        assert_eq!(smooth.certificate.unwrap().unconfirmed_gaps, vec![7]);
+        let smooth = smooth.certificate.unwrap();
+        assert!(smooth.state_confirmed && vertical.state_confirmed);
+        assert_eq!(vertical.linear.abs_bound(), smooth.linear.abs_bound());
     }
 
     #[test]
