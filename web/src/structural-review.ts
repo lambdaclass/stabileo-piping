@@ -131,7 +131,7 @@ export class StructuralReview {
     this.status.textContent = this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
       : this.stiffness.value === "rotation"
-      ? "Zero-pressure mechanical frames only. Excludes thermal strain, imposed motion, gaps, connectors, rotational springs and bilinear stops."
+      ? "Zero-pressure mechanical frames only. Excludes thermal strain, imposed motion, gaps, connectors, rotational springs, partial rotational restraints and bilinear stops."
       : "Use prescribed temperatures and pressures. No hydraulic results or design approval.";
   }
 

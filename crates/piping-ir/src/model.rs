@@ -804,7 +804,8 @@ pub struct StressSection {
 pub struct StressBendArc {
     /// Bend centerline radius (m).
     pub radius_m: f64,
-    /// Global unit normal to the bend plane.
+    /// Global unit normal oriented by the right-hand rule along the edge
+    /// from its start to its end. Reverse the normal when reversing the edge.
     pub normal: Vec3,
     /// Angle of the whole bend this arc belongs to (rad), when the source gives it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

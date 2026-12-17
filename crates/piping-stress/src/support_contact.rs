@@ -88,6 +88,13 @@ pub struct GapElement {
 }
 
 impl GapElement {
+    pub(crate) fn carries_translation(&self, axis: usize) -> bool {
+        let (a, b) = self.friction_axes();
+        self.normal()[axis] != 0.
+            || (self.mu().is_some_and(|mu| mu > 0.)
+                && [a, b].into_iter().flatten().any(|v| v[axis] != 0.))
+    }
+
     fn normal(&self) -> [f64; 3] {
         match self.frame {
             Some(f) => f[0],

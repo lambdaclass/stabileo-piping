@@ -2,7 +2,7 @@
 use super::{reaction, solve_step, stops, ContactInput3D};
 use crate::{
     check::{report_points, seated_state},
-    compiler::{compile_network, CompiledModel},
+    compiler::{check_review_movements, compile_network, CompiledModel},
     support_contact::contact_max_iter,
     BendPoint, StressOptions,
 };
@@ -230,6 +230,7 @@ pub fn review_load_path(
     }
     let condition = super::condition(net, condition_id)?;
     let model = compile_network(net, condition, &StressOptions::default())?;
+    check_review_movements(net, condition_id, &model)?;
     let points = stations(net, &model);
     let mut input = ContactInput3D {
         solver: model.sus_input.clone(),

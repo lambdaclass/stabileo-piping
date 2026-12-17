@@ -881,15 +881,23 @@ pub(crate) fn compile_frame(
             let end = node_map[&re.edge.to].position;
             let chord = sub3(end, start);
             let length = norm3(chord);
-            let ratio = 0.5 * length / arc.radius_m;
-            let unit = normalize3(chord);
-            if !(length > 0. && ratio > 0. && ratio <= 1. + 1e-10
-                && (norm3(arc.normal) - 1.).abs() < 1e-6 && dot3(unit, arc.normal).abs() < 1e-6) {
+            // CII stations round each coordinate to the nearest micrometre.
+            // Test distances before normalization. Two rounded endpoints can
+            // change the chord vector by up to sqrt(3) micrometres.
+            let tol_m = 3_f64.sqrt() * 1e-6 + length * 1e-10;
+            let diameter = 2. * arc.radius_m;
+            if !(length > tol_m && diameter.is_finite() && diameter > tol_m
+                && length <= diameter + tol_m
+                && (norm3(arc.normal) - 1.).abs() < 1e-6
+                && dot3(chord, arc.normal).abs() <= tol_m) {
                 return Err(format!("E{}: invalid bend radius, chord or oriented normal", re.edge.id));
             }
-            let angle = 2. * ratio.min(1.).asin();
+            let unit = scale3(chord, 1. / length);
+            let angle = 2. * (length / diameter).min(1.).asin();
             let whole = arc.angle_rad.unwrap_or(angle);
-            if !(whole.is_finite() && whole + 1e-6 >= angle && whole <= std::f64::consts::PI + 1e-6) {
+            // The chord bound stays well-conditioned near a semicircle.
+            if !(whole > 0. && whole <= PI + 1e-6
+                && length <= diameter * (0.5 * whole.min(PI)).sin() + tol_m) {
                 return Err(format!("E{}: inconsistent bend angle", re.edge.id));
             }
             let parts = ((bend_chords as f64 * angle / whole - 1e-8).ceil() as usize).clamp(2, bend_chords);
@@ -1423,6 +1431,7 @@ pub(crate) fn compile_frame(
         }
         let movement = stress_case
             .and_then(|case| case.movements.get(&nid))
+            .filter(|values| values.iter().any(Option::is_some))
             .copied();
         let imposed = n.imposed_displacement_m.filter(|_| movement.is_none());
         let one_way = one_way_of(n).filter(|_| use_nonlinear_contact);
@@ -1550,7 +1559,7 @@ pub(crate) fn compile_frame(
                         with_case_movement(sup.clone(), values.map(|v| v.map(|_| 0.0))),
                         with_case_movement(sup, values),
                     ),
-                    None => (sup.clone(), sup),
+                    None => (sup.clone(), with_imposed_disp(sup, imposed)),
                 };
                 sus_supports.insert(sid.to_string(), sus);
                 ope_supports.insert(sid.to_string(), ope);
@@ -2115,7 +2124,7 @@ fn divide_spans(
         .max()
         .unwrap_or(0)
         + 1;
-    let mass_t_m: HashMap<EdgeId, f64> = edges.iter().map(|e| (e.edge_id, e.weight_kn_m / GRAVITY)).collect();
+    let weights: HashMap<EdgeId, f64> = edges.iter().map(|e| (e.edge_id, e.weight_kn_m)).collect();
 
     for idx in 0..elements.len() {
         let meta = elements[idx].clone();
@@ -2141,7 +2150,7 @@ fn divide_spans(
             SpanMesh::Uniform(count) => count as f64,
             SpanMesh::Dynamic(hz) => {
                 let omega = 2.0 * std::f64::consts::PI * hz;
-                let beta = (mass_t_m.get(&meta.edge_id).copied().unwrap_or(0.0) * omega * omega / ei).powf(0.25);
+                let beta = (weights[&meta.edge_id] / GRAVITY * omega * omega / ei).powf(0.25);
                 (beta * length / MAX_ELEMENT_PHASE_RAD).ceil()
             }
         };
@@ -2159,12 +2168,24 @@ fn divide_spans(
         let ids: Vec<usize> = std::iter::once(id).chain(next_member..next_member + parts - 1).collect();
         next_node += parts - 1;
         next_member += parts - 1;
+        let positions: Vec<Vec3> = (0..=parts).map(|k| {
+            if k == parts { return b; }
+            let t = k as f64 / parts as f64;
+            std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t)
+        }).collect();
+        // At |ex.z| = 0.999, rounding alone can switch the local Y/Z
+        // reference. Project weight on the actual axes of every piece,
+        // including the first one, for SUS, OPE and dead loads alike.
+        let gravity: Vec<Vec3> = positions.windows(2).map(|pair| {
+            let [x, y, z] = pair[0];
+            let [u, v, w] = pair[1];
+            let (ex, ey, ez) = compute_local_axes_3d(x, y, z, u, v, w, None, None, None, None, false);
+            [ex, ey, ez].map(|axis| -weights[&meta.edge_id] * axis[2])
+        }).collect();
         for input in &mut inputs {
             let Some(whole) = input.elements.remove(&key) else { continue };
-            for (k, &n) in nodes.iter().enumerate() {
-                let t = (k + 1) as f64 / parts as f64;
-                let at: [f64; 3] = std::array::from_fn(|c| a[c] + (b[c] - a[c]) * t);
-                input.nodes.insert(n.to_string(), SolverNode3D { id: n, x: at[0], y: at[1], z: at[2] });
+            for (&n, &[x, y, z]) in nodes.iter().zip(&positions[1..]) {
+                input.nodes.insert(n.to_string(), SolverNode3D { id: n, x, y, z });
             }
             for (k, &part) in ids.iter().enumerate() {
                 let (first, last) = (k == 0, k + 1 == parts);
@@ -2184,9 +2205,9 @@ fn divide_spans(
                     },
                 );
             }
-            repeat_loads(&mut input.loads, &ids);
+            repeat_loads(&mut input.loads, &ids, &gravity);
         }
-        repeat_loads(dead_loads, &ids);
+        repeat_loads(dead_loads, &ids, &gravity);
 
         for (k, &part) in ids.iter().enumerate() {
             let (first, last) = (k == 0, k + 1 == parts);
@@ -2213,24 +2234,42 @@ fn divide_spans(
 }
 
 /// Repeats the uniform loads of element `ids[0]` on the other elements it was divided into.
-fn repeat_loads(loads: &mut Vec<SolverLoad3D>, ids: &[usize]) {
-    let whole: Vec<SolverLoad3D> = loads
-        .iter()
-        .filter(|l| match l {
-            SolverLoad3D::Distributed(q) => q.element_id == ids[0],
-            SolverLoad3D::Thermal(t) => t.element_id == ids[0],
-            _ => false,
-        })
-        .cloned()
-        .collect();
-    for &element_id in &ids[1..] {
-        loads.extend(whole.iter().map(|l| match l {
-            SolverLoad3D::Distributed(q) => {
-                SolverLoad3D::Distributed(SolverDistributedLoad3D { element_id, ..q.clone() })
+fn repeat_loads(loads: &mut Vec<SolverLoad3D>, ids: &[usize], gravity: &[Vec3]) {
+    let original = loads.len();
+    for i in 0..original {
+        match &loads[i] {
+            SolverLoad3D::Distributed(q) if q.element_id == ids[0] => {
+                // The compiler emits only uniform, full-span gravity here.
+                for (&element_id, &[x, y, z]) in ids.iter().zip(gravity) {
+                    let load = SolverLoad3D::Distributed(SolverDistributedLoad3D {
+                        element_id,
+                        q_xi: x,
+                        q_xj: x,
+                        q_yi: y,
+                        q_yj: y,
+                        q_zi: z,
+                        q_zj: z,
+                        a: None,
+                        b: None,
+                    });
+                    if element_id == ids[0] {
+                        loads[i] = load;
+                    } else {
+                        loads.push(load);
+                    }
+                }
             }
-            SolverLoad3D::Thermal(t) => SolverLoad3D::Thermal(SolverThermalLoad3D { element_id, ..t.clone() }),
-            other => other.clone(),
-        }));
+            SolverLoad3D::Thermal(t) if t.element_id == ids[0] => {
+                let t = t.clone();
+                loads.extend(ids[1..].iter().map(|&element_id| {
+                    SolverLoad3D::Thermal(SolverThermalLoad3D {
+                        element_id,
+                        ..t.clone()
+                    })
+                }));
+            }
+            _ => {}
+        }
     }
 }
 
@@ -2685,6 +2724,64 @@ fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
         normal_z: None,
         is_inclined: None,
     }
+}
+
+/// A history or rotation review must not silently lose a prescribed axis.
+/// Case movements prescribe the pipe DOF, including Some(0). The legacy
+/// translation vector instead moves an existing restraint or contact ground.
+pub(crate) fn check_review_movements(
+    net: &PipingNetwork,
+    condition: &str,
+    model: &CompiledModel,
+) -> Result<(), String> {
+    let case = net.stress_data.cases.get(condition);
+    let axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
+    if let Some(case) = case {
+        for (&id, motion) in &case.movements {
+            for (axis, &value) in motion.iter().enumerate() {
+                let Some(value) = value else { continue };
+                let represented = model.ope_input.supports.values().any(|s| {
+                    s.node_id == id
+                        && s.is_inclined != Some(true)
+                        && [s.rx, s.ry, s.rz, s.rrx, s.rry, s.rrz][axis]
+                        && [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz][axis].unwrap_or(0.) == value
+                });
+                if !represented || !value.is_finite() {
+                    return Err(format!("{condition} N{id} {}: prescribed movements require a matching restrained pipe axis. Check the support and any trimmed bend corner.", axes[axis]));
+                }
+            }
+        }
+    }
+    for node in &net.nodes {
+        let Some(values) = node.imposed_displacement_m else {
+            continue;
+        };
+        let id = node.id;
+        if case
+            .and_then(|c| c.movements.get(&id))
+            .is_some_and(|v| v.iter().any(Option::is_some))
+        {
+            continue; // Condition-specific values override the node default.
+        }
+        for (axis, value) in values.into_iter().enumerate() {
+            if value == 0. {
+                continue;
+            }
+            let represented = model.ope_input.supports.values().any(|s| {
+                let on_pipe = s.node_id == id;
+                let on_ground = model.ground_to_pipe.get(&s.node_id) == Some(&id)
+                    && model
+                        .gap_elements
+                        .iter()
+                        .any(|g| g.node_i == s.node_id && g.carries_translation(axis));
+                (on_pipe || on_ground) && [s.dx, s.dy, s.dz][axis] == Some(value)
+            });
+            if !represented || !value.is_finite() {
+                return Err(format!("{condition} N{id} {}: prescribed movements cannot be applied to this support. Check the restrained axes.", axes[axis]));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverSupport3D {

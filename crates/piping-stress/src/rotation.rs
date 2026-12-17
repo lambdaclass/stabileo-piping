@@ -4,7 +4,7 @@ use crate::{
         condition,
         history::{chord_extremes, stations, Chord},
     },
-    compiler::compile_frame,
+    compiler::{check_review_movements, compile_frame},
     BendPoint, StressOptions,
 };
 use dedaliano_engine::{
@@ -100,16 +100,6 @@ pub fn review_large_rotation(
     {
         return Err("3D rotation review excludes bilinear stops. Use the linear-geometry load path to review stop history.".into());
     }
-    let raw_motion = net.nodes.iter().any(|n| {
-        n.imposed_displacement_m
-            .is_some_and(|v| v.iter().any(|&x| x != 0.))
-    }) || net.stress_data.cases.get(condition_id).is_some_and(|case| {
-        case.movements
-            .values()
-            .flatten()
-            .flatten()
-            .any(|&x| x != 0.)
-    });
     let mut model = compile_frame(net, cond, &StressOptions::default(), Some(divisions))?;
     let frame = &model.ope_input;
     let mut excluded = vec![];
@@ -131,14 +121,17 @@ pub fn review_large_rotation(
     {
         excluded.push("rotational springs with fixed axes");
     }
-    if raw_motion
-        || frame.supports.values().any(|s| {
-            [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz]
-                .into_iter()
-                .flatten()
-                .any(|v| v != 0.)
-        })
-    {
+    // A component of a finite rotation vector is not an independent
+    // fixed-axis hinge. Only fully fixed or fully free rotations are supported.
+    if frame.supports.values().any(|s| s.rrx != s.rry || s.rry != s.rrz) {
+        excluded.push("partial rotational restraints");
+    }
+    if frame.supports.values().any(|s| {
+        [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz]
+            .into_iter()
+            .flatten()
+            .any(|v| v != 0.)
+    }) {
         excluded.push("prescribed movements");
     }
     if !model.gap_elements.is_empty() {
@@ -150,6 +143,8 @@ pub fn review_large_rotation(
             excluded.join(", ")
         ));
     }
+    check_review_movements(net, condition_id, &model)
+        .map_err(|why| format!("3D rotation review excludes unrepresented inputs. {why}"))?;
     lump_gravity(&mut model.ope_input)?;
     let points = stations(net, &model);
     let frame = &model.ope_input;
