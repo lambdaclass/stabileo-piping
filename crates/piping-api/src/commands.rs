@@ -144,6 +144,14 @@ pub enum Command {
         #[serde(default)]
         options: StressOptions,
     },
+    /// Signed local member actions for one edge and operating condition.
+    MemberDiagram {
+        network: PipingNetwork,
+        #[serde(rename = "conditionId")]
+        condition_id: String,
+        #[serde(rename = "edgeId")]
+        edge_id: usize,
+    },
     /// Quasi-static SUS to OPE and back, with stop slip and contact history. Linear geometry. No design verdict.
     ReviewLoadPath {
         network: PipingNetwork,
@@ -1584,6 +1592,21 @@ pub fn describe_tools() -> Value {
                 }
             },
             {
+                "name": "memberDiagram",
+                "description": "Signed local section actions for one edge, with default stress options. Diagnostic only.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "memberDiagram" },
+                        "network": network_schema,
+                        "conditionId": { "type": "string" },
+                        "edgeId": { "type": "integer", "minimum": 0 }
+                    },
+                    "required": ["command", "network", "conditionId", "edgeId"],
+                    "additionalProperties": false
+                }
+            },
+            {
                 "name": "reviewLoadPath",
                 "description": "Quasi-static SUS to OPE and back, with stop slip and contact history. Linear geometry. No design verdict.",
                 "inputSchema": {
@@ -2708,6 +2731,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
         } else {
             solve_stress(&network, &options)
         }),
+        Command::MemberDiagram { network, condition_id, edge_id } => {
+            from_result(piping_stress::diagrams::member_diagram(&network, &condition_id, edge_id))
+        }
         Command::ReviewLoadPath { network, condition_id, steps_per_leg, cycles } => {
             from_result(piping_stress::review_load_path(&network, &condition_id, steps_per_leg, cycles))
         }

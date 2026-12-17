@@ -1,3 +1,6 @@
+import { memberPanel } from "./member-diagram.ts";
+import { modalControls } from "./modal-playback.ts";
+import { revisionPanel } from "./revisions.ts";
 import { StructuralReview } from "./structural-review.ts";
 import { reviewReducers } from "./reducer-review.ts";
 import {bindWorkbenchLayout} from "./workbench-layout.ts";
@@ -794,6 +797,10 @@ class PipingWorkbenchApp {
     }, true);
     byId("pump-result-grid").addEventListener("change", () => this.selectReviewPump());
     byId("btn-pump-loads").onclick = () => this.showResults("pumps");
+    byId("btn-member-diagram").onclick = () => this.openReviewPanel("Member diagrams",
+      memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
+    byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
+      revisionPanel(this.bundle.network, this.history));
     byId("btn-case-stress").onclick = () => this.setStressScope("case");
     byId("btn-envelope").onclick = () => this.setStressScope("envelope");
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-stress-scope]")) {
@@ -1559,6 +1566,7 @@ class PipingWorkbenchApp {
   }
 
   private switchTab(tab: DockTab): void {
+    if (tab !== "tool") this.viewer.clearMode();
     this.setDrawingFocus(false);
     if (this.layout === "drawing") this.setLayout("split");
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
@@ -1756,6 +1764,7 @@ class PipingWorkbenchApp {
   }
 
   private openDockTool(tool: DockTool, title: string): void {
+    this.viewer.clearMode();
     this.dockTool = tool;
     for (const section of byId("tab-tool").querySelectorAll<HTMLElement>(".dock-tool")) {
       section.hidden = section.id !== `${tool}-tool`;
@@ -1769,6 +1778,8 @@ class PipingWorkbenchApp {
   }
 
   private closeDockTool(restoreFocus = true): void {
+    this.viewer.clearMode();
+    if (this.dockTool === "command") byId("command-result").replaceChildren();
     this.dockTool = null;
     byId("tab-button-tool").hidden = true;
     if (this.dockTab !== "tool") return;
@@ -2374,6 +2385,13 @@ class PipingWorkbenchApp {
 
   // ── Docked commands ───────────────────────────────────────────────
 
+  private openReviewPanel(title: string, panel: HTMLElement): void {
+    byId("command-result").replaceChildren(panel);
+    byId("command-actions").hidden = true;
+    byId("command-title").textContent = title;
+    this.openDockTool("command", title);
+  }
+
   private openCommandTool(command: NetworkCommand): void {
     const network = this.bundle.network;
     const out = byId<HTMLElement>("command-result");
@@ -2409,6 +2427,7 @@ class PipingWorkbenchApp {
     runButton.className = "btn btn-primary";
     runButton.textContent = "Run";
     const run = async () => {
+      this.viewer.clearMode();
       clearActions();
       runButton.disabled = true;
       results.textContent = "Running solver…";
@@ -2420,6 +2439,7 @@ class PipingWorkbenchApp {
         if (results.parentElement !== out) return;
         this.recordOccasional(command, data);
         const { download, updatedNetwork } = renderCommandResult(command, data, results);
+        if (command === "solveModal") modalControls(results, data, this.viewer);
         if (download) {
           downloadButton.textContent = download.label;
           downloadButton.onclick = () => downloadText(`${slugify(network.name)}.${download.extension}`, download.text, download.mime);

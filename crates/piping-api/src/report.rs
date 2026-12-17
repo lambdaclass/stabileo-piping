@@ -1032,6 +1032,7 @@ fn write_stress_section(
             let wall = if es.pressure_thickness_ok { "OK" } else { "FAIL" };
             let passed = es.wall_and_temperature_ok() && es.governing_ratio <= 1.0;
             let status = match stress.sif_check(edge, passed) {
+                Some(true) if !stress.ranges_verified() => "INCOMPLETE (range)",
                 Some(true) => "PASS",
                 Some(false) => "FAIL",
                 None => "INCOMPLETE (SIF)",

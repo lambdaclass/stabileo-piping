@@ -465,6 +465,7 @@ export interface RangeEdgeStress {
 
 /** Displacement stress range of every edge between two operating conditions. */
 export interface ConditionRangeStresses {
+  verified?: boolean;
   fromCondition: string;
   toCondition: string;
   edges: RangeEdgeStress[];
@@ -1552,6 +1553,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     conditionRanges: asArray(stressRaw.conditionRanges ?? stressRaw.condition_ranges).map((entry) => {
       const c = asRec(entry);
       return {
+        verified: c.verified !== false,
         fromCondition: asStr(c.fromCondition ?? c.from_condition, ""),
         toCondition: asStr(c.toCondition ?? c.to_condition, ""),
         edges: asArray(c.edges).map((el) => {

@@ -282,3 +282,86 @@ fn greatest_range_takes_f_from_the_equivalent_cycles_of_eq_1d() {
     let hot_only = solve_stress(&anchored_line(vec![condition("HOT", HOT_C)]), &opts).unwrap();
     assert!(hot_only.edges.iter().all(|e| e.se_equivalent_cycles.is_none()));
 }
+
+#[test]
+fn pressure_cycle_retains_the_numbers_but_requires_review() {
+    let mut net = anchored_line(vec![condition("LOW", INSTALL_C), condition("HIGH", INSTALL_C)]);
+    net.conditions[1].pressure_pa = 2_000_000.;
+    let mut opts = StressOptions { enable_bourdon: true, ..Default::default() };
+    let r = solve_stress(&net, &opts).unwrap();
+    assert!(r.converged && r.max_ratio < 1. && !r.passed && !r.ranges_verified());
+    assert!(r.condition_ranges[0].edges.iter().all(|e| e.se_mpa.abs() < 1e-8));
+
+    // The two OPE axial reactions differ even though each OPE minus SUS is zero.
+    // Restrained closed-end section, 1 MPa step, nu = 0.3.
+    let pipe = piping_ir::lookup_pipe(150, "40").unwrap();
+    let bore = pipe.od_m - 2. * pipe.wall_m;
+    let expected_kn = 1000. * (1. - 2. * 0.3) * std::f64::consts::PI * bore.powi(2) / 4.;
+    let rx = |i: usize| r.condition_reactions[i].reactions.iter()
+        .find(|r| r.node_id == 1).unwrap().ope_force_kn[0];
+    assert!(((rx(1) - rx(0)).abs() - expected_kn).abs() < 1e-7);
+    opts.edge_pressures_pa = [(1, 1e6), (2, 1e6)].into_iter().collect();
+    let matched = solve_stress(&net, &opts).unwrap();
+    assert!(matched.passed && matched.ranges_verified());
+    opts.edge_pressures_pa_by_condition.insert("LOW".into(), [(2, 0.)].into_iter().collect());
+    let changed = solve_stress(&net, &opts).unwrap();
+    assert!(!changed.passed && changed.warnings.iter().any(|w| w.contains("Pressure differs on E2")));
+}
+
+#[test]
+fn pressure_review_survives_friction_envelopes_and_lift_off() {
+    let mut net = anchored_line(vec![condition("SEATED", INSTALL_C), condition("LIFT", INSTALL_C)]);
+    net.nodes[1].support = SupportKind::Rest { friction: 0.3 };
+    net.stress_data.cases.entry("LIFT".into()).or_default().loads.insert(2, [0., 0., 6., 0., 0., 0.]);
+    net.conditions[1].pressure_pa = 1.2e6;
+    let opts = StressOptions { friction_envelope: true, ..Default::default() };
+    for _ in 0..2 {
+        let r = solve_stress(&net, &opts).unwrap();
+        assert!(r.converged && r.friction_enveloped && !r.passed && !r.ranges_verified());
+        assert!(r.condition_ranges[0].edges.iter().any(|e| e.se_support_state.is_some()));
+        net.conditions.reverse();
+    }
+}
+
+#[test]
+fn member_actions_keep_applied_torque_and_distributed_gravity_separate() {
+    use piping_stress::diagrams::member_diagram;
+    let mut line = anchored_line(vec![condition("REF", INSTALL_C)]);
+    line.nodes.pop();
+    line.edges.pop();
+    line.nodes[1].external_load_kn = Some([0., 0., 0., 3., 0., 0.]);
+    let diagram = member_diagram(&line, "REF", 1).unwrap();
+    assert_eq!(diagram.cases.len(), 2);
+    let member = &diagram.cases[0].members[0];
+    assert_eq!(member.length_m, 5.);
+    assert_eq!(member.cuts.len(), 6);
+    let torque = &member.cuts["torsion"];
+    assert!((torque[0][1].abs() - 3.).abs() < 1e-8);
+    assert!(torque.iter().all(|p| (p[1] - torque[0][1]).abs() < 1e-8));
+    let moment = &member.cuts["momentY"];
+    assert!(moment[0][1].abs() > 0.1);
+    assert!(moment.last().unwrap()[1].abs() < 1e-8);
+    assert!((moment[10][1] - moment[0][1] / 4.).abs() < 1e-8);
+    assert!(member_diagram(&line, "REF", 99).is_err());
+    assert!(member_diagram(&line, "UNKNOWN", 1).is_err());
+}
+
+#[test]
+fn modal_display_keeps_interior_stations_and_normalizes_translations() {
+    use piping_stress::dynamics::{solve_modal_piping, ModalOptions};
+    let line = anchored_line(vec![condition("REF", INSTALL_C)]);
+    let result = solve_modal_piping(&line, &ModalOptions { num_modes: 3, ..Default::default() }).unwrap();
+    let mesh = result.shape_mesh.unwrap();
+    assert!(mesh.members.len() > line.edges.len());
+    assert_eq!(mesh.shapes.len(), 3);
+    for shape in mesh.shapes {
+        assert_eq!(shape.len(), mesh.positions_m.len());
+        let peak = shape.iter().map(|v| v[0].hypot(v[1]).hypot(v[2])).fold(0_f64, f64::max);
+        assert!((peak - 1.).abs() < 1e-9);
+        for (i, p) in mesh.positions_m.iter().enumerate() {
+            if p[0] == 0. || p[0] == 10. {
+                assert_eq!(shape[i], [0.; 3]);
+            }
+        }
+    }
+}

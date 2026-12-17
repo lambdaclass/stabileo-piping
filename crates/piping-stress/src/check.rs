@@ -1936,6 +1936,7 @@ pub(crate) fn envelope_conditions(
     let mut warnings = out.warnings.clone();
     for (res, _) in runs {
         out.unverified_sif_nodes.extend(&res.unverified_sif_nodes);
+        crate::absorb_solver_diagnostics(&mut out.solver_diagnostics, res.solver_diagnostics.clone());
         for w in &res.warnings {
             if !warnings.contains(w) {
                 warnings.push(w.clone());
@@ -1978,16 +1979,36 @@ pub(crate) fn envelope_conditions(
         }
         ranges.push((None, sol.cond.id.as_str(), per_edge));
     }
+    let mut pending = std::collections::BTreeSet::new();
     for i in 0..runs.len() {
         for j in i + 1..runs.len() {
             let (a, b) = (&runs[i].1, &runs[j].1);
-            match operating_range(net, opts, a, b, floors)? {
-                Some(per_edge) => ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge)),
-                None => warnings.push(format!(
-                    "Conditions '{}' and '{}' compile to different structural models; the displacement stress range between them was not evaluated.",
-                    a.cond.id, b.cond.id
-                )),
-            }
+            let review = match operating_range(net, opts, a, b, floors)? {
+                Some(per_edge) => {
+                    ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge));
+                    // Compare effective member pressures after all overrides. A local
+                    // pressure change can redistribute reactions throughout the frame.
+                    let pressures: HashMap<_, _> = b.compiled.edges.iter()
+                        .map(|e| (e.edge_id, e.pressure_pa)).collect();
+                    let mut changed = a.compiled.edges.iter()
+                        .filter(|e| pressures.get(&e.edge_id) != Some(&e.pressure_pa));
+                    let Some(first) = changed.next() else { continue };
+                    format!(
+                        "Pressure differs on E{} ({} to {} Pa) and {} other edges. The displacement range subtracts each sustained state. Verify the pressure cycle and support states before sign-off.",
+                        first.edge_id, first.pressure_pa, pressures[&first.edge_id], changed.count()
+                    )
+                }
+                None => "The structural models differ. The displacement stress range could not be evaluated.".into(),
+            };
+            let diagnostic = crate::SolverDiagnostic {
+                cases: vec![a.cond.id.clone(), b.cond.id.clone()],
+                code: "UnverifiedOperatingRange".into(),
+                severity: "warning".into(),
+                message: review,
+            };
+            warnings.push(diagnostic.summary());
+            out.solver_diagnostics.push(diagnostic);
+            pending.insert((a.cond.id.as_str(), b.cond.id.as_str()));
         }
     }
 
@@ -2093,6 +2114,7 @@ pub(crate) fn envelope_conditions(
     out.max_ratio = max_sl_ratio.max(max_se_ratio);
     out.max_displacement_m = runs.iter().map(|(r, _)| r.max_displacement_m).fold(0.0, f64::max);
     out.passed = out.passed
+        && pending.is_empty()
         && runs.iter().all(|(r, _)| r.passed)
         && out.converged
         && out.max_ratio <= 1.0
@@ -2143,6 +2165,10 @@ pub(crate) fn envelope_conditions(
                 .collect();
             edges.sort_by_key(|e| e.edge_id);
             Some(ConditionRangeStresses {
+                verified: !pending.contains(&(from, *to))
+                    && runs.iter().all(|(result, sol)| {
+                        result.converged || (sol.cond.id != from && sol.cond.id != *to)
+                    }),
                 from_condition: from.to_owned(),
                 to_condition: (*to).to_owned(),
                 edges,

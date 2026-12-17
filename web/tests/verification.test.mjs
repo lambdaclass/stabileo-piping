@@ -119,3 +119,22 @@ test('occasional reports preserve verification through the case list, summary an
     assert.equal(buildReport('elements', bundle, set, units, [key])[0].caption, row.codeCheck);
   }
 });
+
+test('pressure cycle remains unverified through save, stress report and CSV', async t => {
+  const page = await open(t);
+  await load(page, 'Pressure cycle', network => {
+    const first = {...network.conditions[0],id:'LOW',temperatureC:network.installTemperatureC,pressurePa:500000};
+    network.conditions = [first,{...first,id:'HIGH',pressurePa:1000000}];
+  });
+  const bundle = await save(page);
+  assert.equal(bundle.evaluation.overallPass,false);
+  assert.equal(bundle.evaluation.stress.conditionRanges[0].verified,false);
+  assert.match(bundle.report,/INCOMPLETE \(range\)/);
+  assert.match(bundle.report,/Pressure differs on E/);
+  const set = buildLoadCases(bundle, []);
+  const key = 'range:LOW:HIGH';
+  const row = set.cases.find(lc => lc.key === key);
+  assert.equal(row.verified,false);
+  const tables = buildReport('summary',bundle,set,{head:name=>name,fmt:String},[key]);
+  assert.match(tablesToCsv(tables),/INCOMPLETE/);
+});

@@ -786,6 +786,10 @@ export class PipingEngine {
     return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadEnvelope;
   }
 
+  public memberDiagram(network: PipingNetwork, conditionId: string, edgeId: number): Promise<unknown> {
+    return this.runCommand({ command: "memberDiagram", network: toWasmNetwork(network), conditionId, edgeId });
+  }
+
   public async runNetworkCommand(network: PipingNetwork, request: CommandRequest): Promise<unknown> {
     return this.runCommand(networkCommandPayload(network, request));
   }

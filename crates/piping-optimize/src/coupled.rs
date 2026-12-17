@@ -137,6 +137,7 @@ pub fn evaluate_coupled(
         stress_opts.auto_check_api610 = true;
     }
 
+    let mut hydraulic_defaults = Vec::new();
     if constraints.couple_edge_pressures && hydraulics.converged {
         let node_pressures: HashMap<NodeId, f64> = hydraulics
             .nodes
@@ -148,7 +149,10 @@ pub fn evaluate_coupled(
                 (node_pressures.get(&edge.from), node_pressures.get(&edge.to))
             {
                 let p_mean = (0.5 * (pf + pt)).max(0.0);
-                stress_opts.edge_pressures_pa.entry(edge.id).or_insert(p_mean);
+                stress_opts.edge_pressures_pa.entry(edge.id).or_insert_with(|| {
+                    hydraulic_defaults.push(edge.id);
+                    p_mean
+                });
             }
         }
     }
@@ -172,7 +176,8 @@ pub fn evaluate_coupled(
         issues.warn("hydraulics", w.clone());
     }
     let thermal = evaluate_thermal(net, &hydraulics, constraints, &mut stress_opts, &mut issues)?;
-    let stress = solve_stress(net, &stress_opts)?;
+    let mut stress = solve_stress(net, &stress_opts)?;
+    review_shared_pressures(net, &stress_opts, &hydraulic_defaults, &mut stress);
 
     if !stress.converged {
         issues.fail("stress", "The stress solution did not converge.".to_string());
@@ -276,7 +281,9 @@ pub fn evaluate_coupled(
     }
     for w in &stress.warnings {
         let lower = w.to_ascii_lowercase();
-        if lower.starts_with("api 610") || w == piping_stress::BILINEAR_LIMITATION {
+        if lower.starts_with("api 610") || w == piping_stress::BILINEAR_LIMITATION
+            || stress.solver_diagnostics.iter().any(|d| d.is_unverified_range() && d.summary() == *w)
+        {
             // Already reported from structured checks.
             continue;
         }
@@ -296,6 +303,10 @@ pub fn evaluate_coupled(
     // review; the rest are notes, one line per kind.
     let mut notes: Vec<(String, usize, String)> = Vec::new();
     for d in &stress.solver_diagnostics {
+        if d.is_unverified_range() {
+            issues.fail("stress", d.summary());
+            continue;
+        }
         if d.needs_review() || d.is_caution() {
             issues.warn("solver", d.summary());
             continue;
@@ -422,6 +433,48 @@ pub fn evaluate_coupled(
 struct ThermalEvaluation {
     hottest_profile: Option<ThermalResult>,
     uncertified_conditions: Vec<String>,
+}
+
+// A single steady hydraulic field can mask different declared pressures. Keep
+// the actual solve unchanged and identify which operating cycle it cannot prove.
+fn review_shared_pressures(net: &PipingNetwork, opts: &StressOptions, defaults: &[EdgeId], stress: &mut StressResult) {
+    if defaults.is_empty() || stress.condition_ranges.is_empty() {
+        return;
+    }
+    let conditions: HashMap<_, _> = net.conditions.iter().map(|c| (c.id.as_str(), c)).collect();
+    for pair in &mut stress.condition_ranges {
+        if !pair.verified {
+            continue;
+        }
+        let a = conditions[pair.from_condition.as_str()];
+        let b = conditions[pair.to_condition.as_str()];
+        let declared = |id: &str, nominal: f64, edge: EdgeId| {
+            opts.edge_pressures_pa_by_condition.get(id).and_then(|m| m.get(&edge)).copied()
+                .or_else(|| net.stress_data.cases.get(id)?.edges.get(&edge).map(|e| e.pressure_pa))
+                .unwrap_or(nominal)
+        };
+        for &edge in defaults {
+            let pa = declared(&a.id, a.pressure_pa, edge);
+            let pb = declared(&b.id, b.pressure_pa, edge);
+            if pa == pb {
+                continue;
+            }
+            let diagnostic = piping_stress::SolverDiagnostic {
+                code: "UnverifiedOperatingRange".into(),
+                cases: vec![a.id.clone(), b.id.clone()],
+                severity: "warning".into(),
+                message: format!(
+                    "Pressure differs on E{edge} in the inputs ({pa} to {pb} Pa). Shared hydraulic pressure ({:.1} Pa) masks this cycle. Review the range with condition-specific pressures.",
+                    opts.edge_pressures_pa[&edge]
+                ),
+            };
+            pair.verified = false;
+            stress.passed = false;
+            stress.warnings.push(diagnostic.summary());
+            stress.solver_diagnostics.push(diagnostic);
+            break;
+        }
+    }
 }
 
 fn evaluate_thermal(
@@ -753,6 +806,31 @@ mod tests {
             stress_data: Default::default(),
             obstacles: vec![],
         }
+    }
+
+    #[test]
+    fn shared_hydraulic_pressure_cannot_hide_a_declared_cycle() {
+        let mut net = anchored_hot_water_line(2.0);
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        net.conditions.push(OperatingCondition {
+            id: "OTHER".into(), pressure_pa: 1_000_000., ..net.conditions[0].clone()
+        });
+        let mut constraints = CoupledConstraints::default();
+        let masked = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(!masked.feasible && !masked.stress.passed && !masked.stress.ranges_verified());
+        assert_eq!(masked.violations.len(), 1);
+        assert!(masked.violations[0].contains("Shared hydraulic pressure"));
+        constraints.couple_edge_pressures = false;
+        let explicit = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(!explicit.feasible && !explicit.stress.ranges_verified());
+        assert!(!explicit.violations[0].contains("Shared hydraulic pressure"));
+        constraints.couple_edge_pressures = true;
+        constraints.stress_options = Some(StressOptions {
+            edge_pressures_pa: [(1, 1e6), (2, 1e6)].into_iter().collect(),
+            ..Default::default()
+        });
+        let fixed = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(fixed.feasible && fixed.stress.ranges_verified());
     }
 
     #[test]

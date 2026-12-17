@@ -40,6 +40,10 @@ export class ModelHistory {
     return true;
   }
 
+  previous(): Pick<HistoryEntry, "snapshot" | "label">[] {
+    return this.entries.slice(0, this.index).reverse().map(({snapshot,label}) => ({snapshot,label}));
+  }
+
   get current(): HistoryEntry | undefined {
     return this.entries[this.index];
   }

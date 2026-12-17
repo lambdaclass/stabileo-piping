@@ -81,6 +81,9 @@ pub struct PipeModeSummary {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModalAnalysisResult {
+    /// Optional display geometry, excluded from spectrum and transient summaries.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape_mesh: Option<ShapeMesh>,
     /// The straight-span mesh or its frequency target hit a refinement limit.
     #[serde(default)]
     pub span_mesh_limited: bool,
@@ -365,6 +368,54 @@ pub fn cqc_correlation(omega_i: f64, omega_j: f64, xi_i: f64, xi_j: f64) -> f64 
     }
 }
 
+/// Display stations include span subdivisions and trimmed elbows. Indices are
+/// shared by all modes. No physical vibration amplitudes are implied.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeMesh {
+    pub positions_m: Vec<[f64; 3]>,
+    /// [edge id, start station index, end station index]
+    pub members: Vec<[usize; 3]>,
+    /// Translation vectors scaled to unit peak per mode, in summary order.
+    pub shapes: Vec<Vec<[f64; 3]>>,
+}
+
+fn shape_mesh(compiled: &CompiledModel, raw: &ModalResult3D) -> ShapeMesh {
+    let frame = &compiled.sus_input;
+    let mut positions_m = Vec::new();
+    let mut indices = HashMap::new();
+    let mut station = |id: usize| {
+        *indices.entry(id).or_insert_with(|| {
+            let n = &frame.nodes[&id.to_string()];
+            positions_m.push([n.x + compiled.plan_offset[0], n.y + compiled.plan_offset[1], n.z]);
+            positions_m.len() - 1
+        })
+    };
+    let members = compiled.elements.iter().map(|m| {
+        let e = &frame.elements[&m.solver_element_id.to_string()];
+        [m.edge_id, station(e.node_i), station(e.node_j)]
+    }).collect();
+    // Bound serialization cost for large jobs without truncating an eigenvector.
+    let limit = 250_000 / positions_m.len().max(1);
+    let shapes = raw.modes.iter().take(limit).map(|mode| {
+        let mut offsets = vec![[0.; 3]; indices.len()];
+        let mut peak = 0_f64;
+        for d in &mode.displacements {
+            if let Some(&i) = indices.get(&d.node_id) {
+                offsets[i] = [d.ux, d.uy, d.uz];
+                peak = peak.max(d.ux.hypot(d.uy).hypot(d.uz));
+            }
+        }
+        if peak > 0. {
+            for value in offsets.iter_mut().flatten() {
+                *value /= peak;
+            }
+        }
+        offsets
+    }).collect();
+    ShapeMesh { positions_m, members, shapes }
+}
+
 /// Runs a 3D natural-frequency and mode-shape analysis of a `PipingNetwork` using
 /// `dedaliano-engine`'s sparse Lanczos consistent-mass eigensolver.
 pub fn solve_modal_piping(
@@ -372,7 +423,12 @@ pub fn solve_modal_piping(
     opts: &ModalOptions,
 ) -> Result<ModalAnalysisResult, String> {
     let (compiled, _, raw_modal, mut warnings) = run_raw_modal(net, opts)?;
-    let summary = summarize_modal(&raw_modal, opts, compiled.span_mesh_limited, &mut warnings);
+    let mut summary = summarize_modal(&raw_modal, opts, compiled.span_mesh_limited, &mut warnings);
+    let mesh = shape_mesh(&compiled, &raw_modal);
+    if mesh.shapes.len() < summary.modes.len() {
+        summary.warnings.push(format!("Animation available for the first {} modes due to mesh size.", mesh.shapes.len()));
+    }
+    summary.shape_mesh = Some(mesh);
     Ok(summary)
 }
 
@@ -873,6 +929,7 @@ fn summarize_modal(
     }
 
     ModalAnalysisResult {
+        shape_mesh: None,
         span_mesh_limited,
         modes,
         fundamental_frequency_hz,
