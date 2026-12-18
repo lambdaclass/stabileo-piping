@@ -2680,11 +2680,12 @@ class PipingWorkbenchApp {
     const dynamics = form.querySelector<HTMLFieldSetElement>("#surge-dynamics")!;
     const reaches = form.querySelector<HTMLInputElement>("#surge-reaches")!;
     const probes = form.querySelector<HTMLInputElement>("#surge-probes")!;
-    const probeIds = () => probes.value.trim() ? probes.value.trim().split(/[,\s]+/).map(Number) : [];
+    const probeIds = () => probes.value.split(/[,\s]+/).filter(Boolean)
+      .map(token => /^\d+$/.test(token) ? Number(token) : NaN);
     probes.oninput = () => {
       const ids = probeIds();
       const valid = ids.length <= 3 && new Set(ids).size === ids.length
-        && ids.every(id => network.nodes.some(node => node.id === id));
+        && ids.every(id => Number.isSafeInteger(id) && network.nodes.some(node => node.id === id));
       probes.setCustomValidity(valid ? "" : "Enter up to three different node IDs from this model.");
     };
     history.onchange = () => {
@@ -4556,11 +4557,18 @@ class PipingWorkbenchApp {
         const sheets = [];
         // Pure occasional reactions use the 21 °C modulus, so a wind or seismic run of one
         // condition is the same W or E column in every condition's sheet.
-        const occasional = this.occasionalRuns.map((run) => ({
+        const omitted = this.occasionalRuns.filter(run => run.result.verified !== true).map(run => run.title);
+        const occasional = this.occasionalRuns.filter(run => run.result.verified === true).map((run) => ({
           kind: run.kind === "WIN" ? ("wind" as const) : ("seismic" as const),
           result: run.result,
         }));
-        for (let i = 0; i < count; i++) sheets.push(await engine.supportLoadSheet(bundle.network, i, occasional));
+        for (let i = 0; i < count; i++) {
+          const sheet = await engine.supportLoadSheet(bundle.network, i, occasional);
+          if (omitted.length) {
+            sheet.warnings.push(`Unverified occasional cases omitted from the sheet and transfers: ${omitted.join(", ")}.`);
+          }
+          sheets.push(sheet);
+        }
         state.sheets = sheets;
         state.status = undefined;
         if (sheets.length > 1) {
