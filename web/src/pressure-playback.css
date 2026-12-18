@@ -4,6 +4,7 @@
 .cycle-bar button:hover { border-color: #77e0d6; }
 .cycle-bar :disabled { opacity: .5; cursor: default; }
 .cycle-bar .cycle-play { background: #77e0d6; color: #0a2938; min-width: 56px; }
+.cycle-omitted { flex-basis:100%; color:#ffcf85; }
 .cycle-bar output { font: 11px var(--font-mono); min-width: 19ch; text-align:center; }
 .cycle-key { position:absolute; right:46px; bottom:12px; color:white; font:12px var(--font-sans); background:#0b2437ed; padding:10px 12px; border:1px solid #53758a; border-radius:7px; pointer-events:none; line-height:1.5; }
 .cycle-key b { letter-spacing:1px; color:#83ece1; font-size:10px; display:block; }

@@ -5,7 +5,7 @@ import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import type { PipingViewer3D } from "./viewer3d.ts";
 import type { PipingNetwork } from "./types.ts";
 import { stationPanel, type WavePipe, type Probe } from "./wave-stations.ts";
-import { pickStation } from "./wave-pick.ts";
+import { pickStation, stationPoint } from "./wave-pick.ts";
 import "./wave-playback.css";
 
 const cold = new THREE.Color("#1676f6"), zero = new THREE.Color("#cad7dd"), hot = new THREE.Color("#ef481b");
@@ -38,12 +38,7 @@ function stationPath(points: THREE.Vector3[], fractions: number[], origin: THREE
       a.copy(b);
     }
   }
-  const at = (fraction: number) => {
-    const d = fraction * length;
-    const i = distance.findIndex((v, k) => k > 0 && v >= d && v > distance[k - 1]);
-    if (i < 0) return points[0].clone();
-    return new THREE.Vector3().lerpVectors(points[i - 1], points[i], (d - distance[i - 1]) / (distance[i] - distance[i - 1]));
-  };
+  const at = (fraction:number) => stationPoint({points,distance},fraction);
   return { positions, stations, at, points, distance };
 }
 
@@ -169,6 +164,9 @@ export function waveControls(out: HTMLElement, data: unknown, viewer: PipingView
       }
     }
   }
+  // A visual floor keeps sub-millimetre residuals near the neutral colour.
+  // Preserve actual head values for readouts, comparisons and exports.
+  const limit = peak === 0 ? 0 : Math.max(0.001, peak);
   const root = document.createElement("div");
   root.className = "wave-review";
   root.innerHTML = `<div class="wave-overview"><button class="btn btn-primary" type="button">View wave in 3D</button>
@@ -181,11 +179,12 @@ export function waveControls(out: HTMLElement, data: unknown, viewer: PipingView
   const peakId = pipes[peakPipe].edgeId;
   info.textContent = peak === 0 ? "No change in recorded head." :
     `Largest sampled |ΔH| ${number(peak)} m · E${peakId} at ${number(times[peakFrame])} s`;
+  if (limit > peak) info.textContent += " · Colour scale minimum ±0.001 m";
   toggle.onclick = () => {
     if (!panel.hidden) return viewer.clearMode();
     prepare();
     viewer.playMode((scene): WavePlayback | undefined => {
-      const layer = waveLayer(scene, viewer, pipes, peak);
+      const layer = waveLayer(scene, viewer, pipes, limit);
       if (!layer) {
         info.textContent = "A sampled pipe has no drawable path. Review its geometry and catalog.";
         return;
@@ -207,8 +206,8 @@ export function waveControls(out: HTMLElement, data: unknown, viewer: PipingView
       slider.max = String(last);
       const time = bar.querySelector("output")!;
       const [low, high] = bar.querySelectorAll("span");
-      low.textContent = signed(-peak);
-      high.textContent = signed(peak);
+      low.textContent = signed(-limit);
+      high.textContent = signed(limit);
       bar.querySelector("i")!.hidden = peak === 0;
       const stage = document.getElementById("viewport-stage")!;
       stage.closest(".model-frame")!.after(bar);
@@ -259,7 +258,7 @@ export function waveControls(out: HTMLElement, data: unknown, viewer: PipingView
       toPeak.onclick = () => { seek(peakFrame); stations.inspect(peakPipe, peakStation); };
       play.onclick = () => {
         if (started !== undefined) return pause();
-        if (frame === last || frame === peakFrame) show(0);
+        if (frame === last) show(0);
         started = performance.now() - times[frame] / times[last] * 12000;
         play.textContent = "Pause";
       };
@@ -278,8 +277,7 @@ export function waveControls(out: HTMLElement, data: unknown, viewer: PipingView
             event.clientX-rect.left,event.clientY-rect.top,contains);
           if (!pick) return leave();
           const pipe = pipes[pick.pipe], f = pipe.fractions[pick.station];
-          const pos = layer.runs[pick.pipe].at(f);
-          if (!contains(pos) || Math.abs(pos.project(camera).z)>1) return leave();
+          const pos = layer.runs[pick.pipe].at(f).project(camera);
           if (commit) {
             pause();
             stations.inspect(pick.pipe,pick.station,placing);

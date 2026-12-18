@@ -3,10 +3,13 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { download, open } from "./workbench.mjs";
 
-async function openWave(t, path) {
+async function openWave(t, path, equalHeads=false) {
   const page = await open(t);
   const {network, event, options} = JSON.parse(await readFile(path, "utf8"));
-  await page.setInputFiles("#file-upload", path);
+  if (equalHeads) {
+    for (const node of network.nodes) if (node.hydraulic.kind==="reservoir") node.hydraulic.total_head_m=250;
+    await page.setInputFiles("#file-upload",{name:"equal.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({network,event,options}))});
+  } else await page.setInputFiles("#file-upload", path);
   await page.waitForFunction(name => document.querySelector("#network-title").textContent === name, network.name);
   await page.locator("#btn-open-surge").evaluate(button => button.click());
   await page.selectOption("#surge-event", "valve:" + event.edgeId);
@@ -37,6 +40,9 @@ test("two ends at the same junction cannot report travel time between different 
   await frame(a,0);
   await frame(b,Number(await b.getAttribute("max")));
   assert.equal(await lag.innerText(),"Same station");
+  assert.equal(await page.getByLabel("Mark A at cursor").isDisabled(),true);
+  assert.equal(await page.getByLabel("Mark B at cursor").isDisabled(),true);
+  assert.equal(await page.locator(".wave-trace .wave-arrival").count(),0);
   const csv = await download(page, () => page.getByText("Export comparison CSV").click());
   assert.equal(csv.split("\r\n")[1].split(",").at(-1),"");
   await frame(a, Math.round(0.76 * Number(await a.getAttribute("max"))));
@@ -52,6 +58,12 @@ test("pressure wave follows recorded stations, reflects and clears with the stud
   const read = page.locator(".probe-A output");
   const legend = await bar.locator(".wave-scale").textContent();
   assert.equal(await time.getAttribute("max"), "300");
+  await bar.locator(".wave-peak").click();
+  const peak = Number(await time.inputValue());
+  assert.ok(peak>0 && peak<300);
+  await bar.locator(".wave-play").click();
+  await bar.locator(".wave-play").click();
+  assert.ok(Number(await time.inputValue())>=peak);
   assert.equal(await station.getAttribute("max"), "60");
   await frame(station,60);
   await frame(time,0);
@@ -119,6 +131,18 @@ test("pressure wave follows recorded stations, reflects and clears with the stud
   assert.equal(await lag.innerText(),"Threshold not reached");
   await threshold.fill("0");
   assert.equal(await lag.innerText(),"Enter a positive threshold");
+  await frame(time,120);
+  await page.getByLabel("Mark A at cursor").click();
+  await frame(time,135);
+  await page.getByLabel("Mark B at cursor").click();
+  assert.match(await lag.innerText(), /\+0\.15 s/);
+  const manualRow=(await pair())[1].split(",");
+  assert.equal(manualRow.at(-2),"");
+  assert.ok(Math.abs(+manualRow.at(-1)-.15)<1e-9);
+  await frame(second,15);
+  assert.equal(await lag.innerText(),"Same station");
+  assert.ok(!(await pair())[1].includes("manual"));
+  await frame(second,60);
   await threshold.fill("10");
   await page.locator(".probe-B .wave-extremes button").first().click();
   const valve = records.map(r=>Number(r.a_delta_head_m));
@@ -188,4 +212,11 @@ test("direct picks stay on the wave and leave selection and playback intact", as
   await arm("A");
   await bar.getByLabel("Close wave playback").click();
   assert.equal(await page.locator(".wave-placing,.wave-snap,.wave-prompt").count(),0);
+});
+
+test("sub-millimetre head noise does not saturate the wave colours", async t => {
+  const {page} = await openWave(t,"../docs/examples/surge-line.json",true);
+  const scale = page.locator(".wave-scale span");
+  assert.deepEqual(await scale.allTextContents(),["-0.001","+0.001"]);
+  assert.match(await page.locator(".wave-overview span").innerText(),/minimum ±0.001 m/);
 });

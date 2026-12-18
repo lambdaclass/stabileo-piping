@@ -24,9 +24,13 @@ function layer(scene: THREE.Scene, viewer: PipingViewer3D, net: PipingNetwork, d
   const bounds = new THREE.Box3().setFromPoints([...nodes.values()]);
   const origin = bounds.getCenter(vector());
   let count = 0, peakStress = 0, peakMotion = 0;
+  const omitted:number[] = [];
   const runs = net.edges.flatMap(e=>{
     const points = viewer.runPath(e.id)?.points;
-    if (!points?.length) return [];
+    if (!points?.length) {
+      if (e.kind.kind === "pipe") omitted.push(e.id);
+      return [];
+    }
     nodes.set(e.from,points[0]);
     nodes.set(e.to,points[points.length-1]);
     count += points.length-1;
@@ -36,7 +40,10 @@ function layer(scene: THREE.Scene, viewer: PipingViewer3D, net: PipingNetwork, d
     for (const s of step.stresses ?? []) peakStress = Math.max(peakStress,s.vonMisesMpa);
     for (const m of step.motions ?? []) peakMotion = Math.max(peakMotion,Math.hypot(...m.displacementM));
   }
-  const auto = peakMotion > 0 ? Math.max(1, Math.round(.06 * bounds.getSize(vector()).length()/peakMotion)) : 1;
+  // Keep sub-micrometre motions at true scale. Never magnify a tiny
+  // contact penetration into a macroscopic kink on a long line.
+  const auto = peakMotion >= 1e-6
+    ? Math.min(1000,Math.max(1,Math.round(.06 * bounds.getSize(vector()).length()/peakMotion))) : 1;
   const colors = new Float32Array(6*count), positions = new Float32Array(6*count);
   const geometry = new LineSegmentsGeometry().setPositions(positions).setColors(colors);
   const material = new LineMaterial({linewidth:6, vertexColors:true, transparent:true,
@@ -51,7 +58,7 @@ function layer(scene: THREE.Scene, viewer: PipingViewer3D, net: PipingNetwork, d
   const motions = new Map<number,number[]>();
   let frame = -1, scale = 0;
   return {
-    auto,peakStress,peakMotion,
+    auto,peakStress,peakMotion,omitted,
     midpoint(id:number) {
       const run=runs.find(r=>r.edge.id===id);
       if (!run?.visible) return;
@@ -159,6 +166,16 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
   key.innerHTML = `<b>PRESSURE CYCLE</b><span>Diagnostic only</span>
     <section><strong>Nominal von Mises · MPa</strong><i></i><div>0<span>${fmt(pipes.peakStress)}</span></div></section>
     <div class="cycle-max"></div><div class="cycle-travel"></div>`;
+  const missing = pipes.omitted;
+  const omission = missing.length ? "No 3D trace for "+missing.slice(0,3).map(id=>"E"+id).join(", ")+
+    (missing.length>3 ? " +"+(missing.length-3) : "") : "";
+  if (omission) {
+    const notice=document.createElement("div");
+    notice.className="cycle-omitted";
+    notice.textContent=omission+" · Check geometry and catalogue reducers. Peaks include all solved pipes.";
+    notice.title=missing.map(id=>"E"+id).join(", ");
+    bar.append(notice);
+  }
   stage.append(key);
   key.querySelector("section")!.hidden = !data.steps[0].stresses?.length;
   const stress = key.querySelector<HTMLElement>(".cycle-max")!;
@@ -286,8 +303,9 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
       }
     },
     pressureLegend:()=>({
-      title:(data.steps[frame].stresses.length ? "Nominal von Mises" : "Contact and motion")+" · Step "+frame+" · "+fmt(data.steps[frame].pressurePa/1e6)+" MPa · Motion ×"+scale.value,
+      title:(data.steps[frame].stresses.length ? "Nominal von Mises" : "Contact and motion")+" · Step "+frame+" · "+fmt(data.steps[frame].pressurePa/1e6)+" MPa · Motion "+scale.selectedOptions[0].text,
       items:[...(data.steps[frame].stresses?.length ? palette.map((color,k)=>({color,label:fmt(k*pipes.peakStress/3)+" MPa"})):[]),
+        ...(omission ? [{label:omission,color:"#a6b9cb"}] : []),
         ...Object.entries(stateColor).map(([label,color])=>({color,label}))],
     }),
     dispose() { pause(); pipes.dispose(); bar.remove(); key.remove(); overlay.remove(); onClear(); },

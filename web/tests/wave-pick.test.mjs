@@ -33,3 +33,18 @@ test("perspective picks correct foreshortening, reject hidden or behind-camera p
   assert.equal(pick([path([[-1,0,2],[1,0,2]])],perspective,[0,0,-3]),undefined);
   assert.deepEqual(pick([path([[-1,0,2],[1,0,-6]])],perspective,[0,0,-2]),{pipe:0,station:2});
 });
+
+test("the retained station must be on screen and inside the section before ranking hits",()=>{
+  const wide=path([[-12,0,-2],[12,0,-2]],[0,1]);
+  assert.equal(pick([wide],ortho,[0.1,0,-2]),undefined);
+  assert.equal(pick([wide],perspective,[0.1,0,-2]),undefined);
+  const vertical=path([[0,-9,-2],[0,9,-2]],[0,1]);
+  assert.equal(pick([vertical],ortho,[0,.1,-2]),undefined);
+  const front=path([[-4,0,-2],[4,0,-2]],[0,1]);
+  const rear=path([[-4,0,-5],[4,0,-5]]);
+  const inside=p=>Math.abs(p.x)<=1;
+  assert.equal(pick([front],ortho,[.1,0,-2],inside),undefined);
+  for (const paths of [[front,rear],[rear,front]]) {
+    assert.deepEqual(pick(paths,ortho,[.1,0,-2],inside),{pipe:paths.indexOf(rear),station:2});
+  }
+});

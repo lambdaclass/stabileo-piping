@@ -412,6 +412,13 @@ fn solve_history(
         let model = compile_network(net, &current, &opts)?;
         if index == 0 {
             check_review_movements(net, &a.id, &model)?;
+            if model
+                .edges
+                .iter()
+                .any(|edge| edge.corrosion_allowance_m > 0.)
+            {
+                warnings.insert("Nominal wall stresses and ranges ignore the specified corrosion allowance. Review the reduced wall separately.".into());
+            }
             if model.gap_elements.is_empty() {
                 return Err("Pressure cycle needs at least one contact gap".into());
             }

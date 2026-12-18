@@ -279,3 +279,38 @@ fn excluded_rigid_component_preserves_motions_and_contact_without_fabricating_st
         assert_eq!(step.motions[1].displacement_m, step.contacts[0].relative_m);
     }
 }
+
+#[test]
+fn nominal_wall_warns_for_line_and_section_corrosion_allowances() {
+    let mut net = line();
+    let solve = |net: &PipingNetwork| review_pressure_cycle(net, "LOW", "HIGH", 4, 1).unwrap();
+    let baseline = solve(&net);
+    assert!(!baseline.warnings.iter().any(|w| w.contains("corrosion")));
+    net.stress_data.corrosion_allowance_m = Some(0.003);
+    let line_allowance = solve(&net);
+    net.stress_data.corrosion_allowance_m = None;
+    net.stress_data.sections.insert(
+        1,
+        serde_json::from_value(serde_json::json!({
+            "odM":0.1683,"wallM":0.00711,"fluidDensityKgM3":998.2,"corrosionAllowanceM":0.003
+        }))
+        .unwrap(),
+    );
+    for path in [line_allowance, solve(&net)] {
+        assert_eq!(
+            path.warnings
+                .iter()
+                .filter(|w| w.contains("corrosion allowance"))
+                .count(),
+            1
+        );
+        assert!(!path.stress_ranges.is_empty());
+    }
+    net.stress_data
+        .sections
+        .get_mut(&1)
+        .unwrap()
+        .corrosion_allowance_m = Some(0.);
+    net.stress_data.corrosion_allowance_m = Some(0.003);
+    assert!(!solve(&net).warnings.iter().any(|w| w.contains("corrosion")));
+}

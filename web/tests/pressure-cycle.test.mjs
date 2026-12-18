@@ -150,7 +150,10 @@ test("a pipe range selects both governing frames and shares one pressure history
   row.slice(11,14).forEach((v,i)=>assert.ok(Math.abs(Number(v)-[0,1,0][i])<1e-12));
   assert.deepEqual(row.slice(14,16),['"LOW"','"HIGH"']);
   assert.match(row[16], /Nominal diagnostic only/);
-  assert.equal((await csv("stresses")).length, 65*4+1);
+  const peaks=await csv("stresses");
+  assert.equal(peaks.length,65*4+1);
+  assert.match(peaks[0],/peak_von_mises_MPa,radial_x,radial_y,radial_z/);
+  assert.ok(Math.abs(Math.hypot(...peaks[1].split(",").slice(8,11).map(Number))-1)<1e-12);
   assert.equal((await csv("motions")).length, 65*5+1);
   await panel.getByRole("button",{name:"View cycle in 3D"}).click();
   const bar = p.getByRole("group",{name:"Pressure cycle playback"});
@@ -182,6 +185,10 @@ test("a pipe range selects both governing frames and shares one pressure history
   const labels = await p.evaluate(()=>window.pressureLabels.join(" "));
   assert.match(labels,/Nominal von Mises · Step 16 · 8 MPa · Motion ×1/);
   assert.match(labels,/Pressure cycle · Diagnostic only/);
+  await bar.getByLabel("Pressure motion scale").selectOption("0");
+  await p.evaluate(()=>window.pressureLabels=[]);
+  await Promise.all([p.waitForEvent("download"),p.locator("#btn-export-png").evaluate(b=>b.click())]);
+  assert.match(await p.evaluate(()=>window.pressureLabels.join(" ")), /Motion Off/);
   await bar.getByText("Next change").click();
   assert.equal(await step.inputValue(),await slider.inputValue());
   assert.match(await slider.getAttribute("aria-valuetext"),/slide|stick/);
@@ -211,4 +218,53 @@ test("a rigid-only line retains pressure playback without a stress scale or arti
   await p.getByLabel("Close pressure playback").click();
   assert.equal(await p.locator(".cycle-labels,.cycle-key,.cycle-bar").count(),0);
   assert.equal(await panel.getByRole("button",{name:"View cycle in 3D"}).getAttribute("aria-pressed"),"false");
+});
+
+test("a restrained line shows sub-micrometre bearing motion at true scale",async t=>{
+  const p=await open(t);
+  const request=JSON.parse(await readFile("../docs/examples/pressure-contact.json","utf8"));
+  const net=request.network;
+  net.nodes[1].position=[2.5,0,0];
+  net.nodes.push({...net.nodes[0],id:3,name:"End",position:[5,0,0],hydraulic:{kind:"junction",demand_m3_s:0.001}});
+  net.edges.push({...net.edges[0],id:2,from:2,to:3});
+  net.stressData.corrosionAllowanceM=0.003;
+  await p.setInputFiles("#file-upload",{name:"rigid-support.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(request))});
+  await p.waitForFunction(name=>document.querySelector("#network-title").textContent===name,net.name);
+  await p.click("#tab-button-issues");
+  await p.click("#toggle-structural-review");
+  const panel=p.locator("#structural-review");
+  await panel.getByLabel("Structural analysis mode").selectOption("pressure");
+  await panel.getByRole("button",{name:"Run pressure cycle"}).click();
+  await panel.getByRole("button",{name:"View cycle in 3D"}).click();
+  assert.match(await panel.innerText(),/corrosion allowance/);
+  assert.equal(await p.getByLabel("Pressure motion scale").inputValue(),"1");
+  assert.match(await p.locator(".cycle-travel").innerText(),/0\.00025/);
+});
+
+test("a catalogue reducer omitted from the 3D trace remains available in the pressure panel", async t=>{
+  const p=await open(t);
+  const request=JSON.parse(await readFile("../docs/examples/pressure-contact.json","utf8"));
+  const net=request.network;
+  for (const [id,x] of [[3,2],[4,2.3]]) {
+    net.nodes.push({id,name:"Face "+id,position:[x,0,0],support:{kind:"free"},hydraulic:{kind:"junction",demand_m3_s:0}});
+  }
+  const edge=net.edges[0];
+  edge.to=3;
+  net.edges.push({...edge,id:2,from:3,to:4},{...edge,id:3,from:4,to:2,kind:{...edge.kind,dn:100}});
+  await p.setInputFiles("#file-upload",{name:"line.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(request))});
+  await p.waitForFunction(name=>document.querySelector("#network-title").textContent===name,net.name);
+  const catalog={spec:"DEMO",source:"Test fixture",revision:"A",reducers:[
+    {edge:2,family:"concentric",inletOdM:0.1683,outletOdM:0.1143,axis:[1,0,0]},
+  ]};
+  await p.setInputFiles("#catalog-file",{name:"fixture.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(catalog))});
+  await p.waitForFunction(()=>document.querySelector("#catalog-status").textContent.includes("1 reducers"),null,{timeout:5000});
+  await p.click("#tab-button-issues");
+  await p.click("#toggle-structural-review");
+  const panel=p.locator("#structural-review");
+  await panel.getByLabel("Structural analysis mode").selectOption("pressure");
+  await panel.getByRole("button",{name:"Run pressure cycle"}).click();
+  await panel.getByRole("button",{name:"View cycle in 3D"}).click();
+  assert.match(await p.locator(".cycle-omitted").innerText(),/No 3D trace for E2/);
+  await panel.getByLabel("Pressure stress pipe").selectOption("2");
+  assert.match(await panel.locator(".cycle-pair strong").innerText(),/MPa/);
 });

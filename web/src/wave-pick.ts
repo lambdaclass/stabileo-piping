@@ -7,11 +7,19 @@ export interface PickPath {
   visible: boolean;
 }
 
+// Use the same centreline interpolation for the preview, hit test and mark.
+export function stationPoint({points,distance}: Pick<PickPath,"points"|"distance">, fraction:number) {
+  const d = fraction * distance[distance.length-1];
+  const i = distance.findIndex((v,k) => k > 0 && v >= d && v > distance[k-1]);
+  return i < 0 ? points[0].clone() :
+    new Vector3().lerpVectors(points[i-1],points[i],(d-distance[i-1])/(distance[i]-distance[i-1]));
+}
+
 // Pick on the drawn path, then snap along that pipe to a retained sample.
 // Work in CSS pixels so the hit area is stable at any zoom or pixel density.
 export function pickStation(paths: PickPath[], camera: Camera, width: number, height: number,
   x: number, y: number, contains: (point: Vector3) => boolean) {
-  if (width <= 0 || height <= 0) return;
+  if (width <= 0 || height <= 0 || x<0 || y<0 || x>width || y>height) return;
   const transform = new Matrix4().multiplyMatrices(camera.projectionMatrix, camera.matrixWorldInverse);
   const a = new Vector4(), b = new Vector4(), point = new Vector3();
   let best: { pipe:number; station:number; error:number; depth:number } | undefined;
@@ -51,6 +59,12 @@ export function pickStation(paths: PickPath[], camera: Camera, width: number, he
         else right=mid;
       }
       const station = fraction <= (fractions[left]+fractions[right])/2 ? left : right;
+      // An invisible snapped sample cannot win a depth tie and mask a
+      // visible sample on a pipe behind it.
+      const snap = stationPoint(run,fractions[station]);
+      if (!contains(snap)) continue;
+      const clip = a.set(snap.x,snap.y,snap.z,1).applyMatrix4(transform);
+      if (!(clip.w > 0 && Math.max(Math.abs(clip.x),Math.abs(clip.y),Math.abs(clip.z)) <= clip.w)) continue;
       best = {pipe,station,error,depth};
     }
   }

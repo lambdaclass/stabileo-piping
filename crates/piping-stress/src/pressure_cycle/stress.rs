@@ -210,11 +210,17 @@ impl Load {
             (-sign * self.my).atan2(sign * self.mz)
         };
         let (sin, cos) = angle.sin_cos();
+        let degrees = angle.to_degrees().rem_euclid(360.);
         Location {
             element_id: member.id,
             end,
             surface,
-            angle_deg: angle.to_degrees().rem_euclid(360.),
+            // Canonical zero covers negative zero and rounding up to 360°.
+            angle_deg: if degrees == 0. || degrees == 360. {
+                0.
+            } else {
+                degrees
+            },
             radial_direction: std::array::from_fn(|i| member.ey[i] * cos + member.ez[i] * sin),
         }
     }

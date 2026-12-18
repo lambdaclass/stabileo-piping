@@ -122,11 +122,14 @@ export function stationPanel(panel: HTMLElement, pipes: WavePipe[], times: numbe
     const node = endNode(a.point);
     return node !== undefined && node === endNode(b.point);
   }
+  const validThreshold = () => Number.isFinite(threshold.valueAsNumber) && threshold.valueAsNumber > 0;
   function plot() {
     trace.replaceChildren();
     const chart = surgeChart(trace, times, probes().map(p => p.series), "ΔH (m)")!;
     const h = threshold.valueAsNumber;
-    const valid = Number.isFinite(h) && h > 0;
+    const valid = validThreshold();
+    const same = !b.card.hidden && sameStation();
+    if (same) a.manual = b.manual = -1;
     threshold.setAttribute("aria-invalid", String(!valid));
     for (const [i,p] of probes().entries()) {
       for (const k of new Set([p.min,p.max])) {
@@ -134,19 +137,18 @@ export function stationPanel(panel: HTMLElement, pipes: WavePipe[], times: numbe
       }
       if (b.card.hidden) continue;
       // Preserve actual sample times, including an irregular last interval.
-      p.mark = p.manual >= 0 ? p.manual : valid ? p.series.values.findIndex(v => Math.abs(v) >= h) : -1;
+      p.mark = same ? -1 : p.manual >= 0 ? p.manual : valid ? p.series.values.findIndex(v => Math.abs(v) >= h) : -1;
       const time = p.mark < 0 ? "—" : fmt(times[p.mark]) + " s";
-      p.pick.disabled = !valid;
+      p.pick.disabled = same;
       p.pick.textContent = p.id + (p.manual >= 0 ? "* " : " ") + time;
       if (p.mark >= 0) chart.mark(i,p.mark,"arrival",p.id + " · " + time);
     }
     const measured = a.mark >= 0 && b.mark >= 0;
     const manual = a.manual >= 0 || b.manual >= 0;
-    const same = sameStation();
-    timing.querySelector("strong")!.textContent = same ? "Same station" : !valid ? "Enter a positive threshold" :
+    timing.querySelector("strong")!.textContent = same ? "Same station" : !valid && !measured ? "Enter a positive threshold" :
       measured ? `Δt B − A   ${signed(times[b.mark] - times[a.mark])} s` : "Threshold not reached";
     reset.disabled = !manual;
-    timing.querySelector("small")!.textContent = manual ? "* Manual mark. Check both marks on the same wave front." :
+    timing.querySelector("small")!.textContent = same ? "Choose two different stations to measure delay." : manual ? "* Manual mark. Check both marks on the same wave front." :
       "Click A or B time to mark the cursor. Check both crossings belong to the same front.";
     cursor = chart.cursor(seek);
     show(frame);
@@ -194,7 +196,7 @@ export function stationPanel(panel: HTMLElement, pipes: WavePipe[], times: numbe
       const mode = p.manual >= 0 ? "manual" : p.mark >= 0 ? "first_crossing" : "unavailable";
       return (k:number) => [...loc,p.series.values[k],times[p.mark] ?? "",mode];
     });
-    times.forEach((t,k) => lines.push([t,...rows[0](k),...rows[1](k),threshold.valueAsNumber > 0 ? threshold.value : "",lag].join(",")));
+    times.forEach((t,k) => lines.push([t,...rows[0](k),...rows[1](k),validThreshold() ? threshold.value : "",lag].join(",")));
     download("wave-comparison.csv",lines.join("\r\n"),"text/csv");
   };
   plot();
