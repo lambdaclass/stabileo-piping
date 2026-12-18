@@ -1,4 +1,5 @@
 import { memberPanel } from "./member-diagram.ts";
+import { waveControls } from "./wave-playback.ts";
 import { modalControls } from "./modal-playback.ts";
 import { revisionPanel } from "./revisions.ts";
 import { StructuralReview } from "./structural-review.ts";
@@ -424,7 +425,7 @@ class PipingWorkbenchApp {
     }
   }, marks => this.viewer.setReviewMarks(marks), () => this.units);
   private structuralReview = new StructuralReview(issue => this.createIssueRow(issue), visible => {
-    if (!visible) this.sideReview.close();
+    if (!visible) { this.sideReview.close(); this.viewer.clearPressure(); }
     if (this.solveState !== "failed" || (this.bundle.importFormat !== "cii" && this.bundle.importFormat !== "stress")) return;
     byId("solve-status-text").textContent = visible ? "Stress only · Issues" : "Geometry only · Issues";
     byId("engine-status-text").textContent = visible ? "Stress only · no sign-off" : "Geometry only · no coupled results";
@@ -447,6 +448,14 @@ class PipingWorkbenchApp {
     this.sideReview.contacts(path,source,id=>this.bundle.network.nodes.some(n=>n.id===id && n.support.kind==="rest"),scope);
     this.viewer.resize();
     this.viewer.setViewPreset("fit");
+  }, () => {
+    this.sideReview.close();
+    this.viewer.move.close();
+    this.viewer.measure.setActive(false);
+    if (this.layout === "table") this.setLayout("split");
+    if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+    this.setMode("model", false);
+    return this.viewer;
   });
   private selection: SelectionTarget = null;
   private showLabels = true;
@@ -1359,6 +1368,7 @@ class PipingWorkbenchApp {
       return;
     }
     if (e.key === "Escape") {
+      if (this.viewer.wavePicker) { this.viewer.wavePicker.cancelPick(); return; }
       if (this.viewer.move.active) { this.viewer.move.close(); return; }
       if (this.sideReview.open && !this.viewer.measure.active && !document.querySelector(".modal-backdrop:not([hidden])")) {
         this.sideReview.close();
@@ -1421,7 +1431,7 @@ class PipingWorkbenchApp {
       return;
     }
     if (command || e.altKey) return;
-    if ((this.viewer.move.active || this.viewer.measure.active || this.runs.active) && (e.key === "Delete" || e.key === "Backspace")) {
+    if ((this.viewer.wavePicker || this.viewer.move.active || this.viewer.measure.active || this.runs.active) && (e.key === "Delete" || e.key === "Backspace")) {
       e.preventDefault();
       return;
     }
@@ -1633,7 +1643,7 @@ class PipingWorkbenchApp {
   private switchTab(tab: DockTab): void {
     this.viewer.move.close();
     this.sideReview.close();
-    if (tab !== "tool") this.viewer.clearMode();
+    if (tab !== "tool" || this.viewer.pressurePlayback) this.viewer.clearMode();
     this.setDrawingFocus(false);
     if (this.layout === "drawing") this.setLayout("split");
     if (tab === "line" || tab === "supports") this.activateWorkspace("model");
@@ -1872,6 +1882,7 @@ class PipingWorkbenchApp {
   }
 
   private setMode(mode: ViewColorMode, syncTable = true): void {
+    this.viewer.clearPressure();
     if (mode !== "stress" && this.band !== undefined) {
       this.band = undefined;
       this.viewer.setStressBand();
@@ -2656,6 +2667,7 @@ class PipingWorkbenchApp {
         <label class="field"><span>Target samples</span><input id="surge-points" type="number" min="1" placeholder="800" title="Approximate sample count for exported histories. This does not change the solver time step." /></label>
       </fieldset>
       <label class="field"><span>Pipe stress DLF</span><input type="number" id="surge-dlf" min="0" step="any" value="2" title="Dynamic load factor on the peak leg forces for the B31.3 occasional check; 0 skips the check." /></label>
+      <label class="field field-check"><input type="checkbox" id="surge-wave" checked /><span>Record 3D wave</span></label>
       <label class="field field-check"><input type="checkbox" id="surge-history" /><span>Structural time history</span></label>
       <fieldset id="surge-dynamics" hidden disabled>
         <legend>Modal response · linear supports</legend>
@@ -2734,11 +2746,13 @@ class PipingWorkbenchApp {
     let surgeGeneration = 0;
     const invalidateSurge = () => {
       surgeGeneration++;
+      this.viewer.clearWave();
       results.replaceChildren();
     };
     form.addEventListener("input", invalidateSurge);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
+      this.viewer.clearWave();
       const generation = ++surgeGeneration;
       const [kind, id] = select.value.split(":");
       const edgeId = Number(id);
@@ -2779,6 +2793,7 @@ class PipingWorkbenchApp {
       if (value("points") > 0) options.maxHistoryPoints = value("points");
       options.demandModel = form.querySelector<HTMLSelectElement>("#surge-demand")!.value;
       options.historyNodes = probeIds();
+      options.recordWaveProfile = form.querySelector<HTMLInputElement>("#surge-wave")!.checked;
       const dampers = Array.from(dynamics.querySelectorAll(".surge-device"), row => {
         const [x,y,z,dampingNsM,deadband] = Array.from(row.querySelectorAll("input"), input => input.valueAsNumber);
         return { nodeId: Number(row.querySelector("select")!.value), axis: [x,y,z], dampingNsM, deadbandMS: deadband / 1000 };
@@ -2793,7 +2808,15 @@ class PipingWorkbenchApp {
             : modalInput.checked || dlf > 0 ? stress : undefined,
         )
         .then((data) => {
-          if (generation === surgeGeneration) renderSurge(results, data, nodeName, downloadText);
+          if (generation !== surgeGeneration || !results.isConnected) return;
+          renderSurge(results, data, nodeName, downloadText);
+          waveControls(results, data, this.viewer, network, downloadText, () => {
+            if (this.layout === "table") this.setLayout("split");
+            this.viewer.move.close();
+            this.sideReview.close();
+            if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+            this.setMode("model");
+          });
         })
         .catch((err: unknown) => {
           if (generation !== surgeGeneration) return;
@@ -2923,6 +2946,11 @@ class PipingWorkbenchApp {
       }
     }
     switch (command) {
+      case "reviewPressureCycle": {
+        const from = network.conditions.find(c => c.id === this.structuralReview.selectedConditionId) ?? network.conditions[0];
+        const to = network.conditions.find(c => c.temperatureC === from?.temperatureC && c.pressurePa !== from.pressurePa);
+        return { ...base, fromCondition: from?.id ?? "", toCondition: to?.id ?? "", stepsPerLeg: 8, cycles: 2 };
+      }
       case "compareWeldingTees":
         return { ...base, conditionId: this.structuralReview.selectedConditionId || network.conditions[0]?.id || "" };
       case "loadExample":
@@ -4125,6 +4153,7 @@ class PipingWorkbenchApp {
 
   /** Pushes the selected case to the viewport, the case tables, the legend and the reports. */
   private applyCase(): void {
+    this.viewer.clearPressure();
     const lc = this.selectedCase();
     const hasResults = this.solveState === "solved" || this.solveState === "preview";
     byId<HTMLSelectElement>("case-select").value = this.selectedCaseKey ?? "";
@@ -6295,7 +6324,7 @@ ${svg.slice(svg.indexOf("<svg"))}
       const lc = this.selectedCase();
       const context = this.mode === "stress" && this.scope === "envelope" ? this.stressBasis()
         : lc ? `${lc.name} ${lc.type} · ${caseCombination(lc)}` : "";
-      const parts = [this.bundle.network.name, context, this.colorModeCaption(),
+      const parts = [this.bundle.network.name, ...(this.viewer.pressurePlayback ? ["Pressure cycle · Diagnostic only"] : this.viewer.waveLegend ? ["Water hammer"] : [context, this.colorModeCaption()]),
         this.viewer.isIsolated ? "Isolated · "+this.viewer.isolationName : "", localToday()];
       // The colour legend under the view, read from the one on screen.
       const legendEl = byId<HTMLElement>("color-legend");

@@ -102,7 +102,7 @@ impl GapElement {
         }
     }
 
-    fn friction_axes(&self) -> (Option<[f64; 3]>, Option<[f64; 3]>) {
+    pub(crate) fn friction_axes(&self) -> (Option<[f64; 3]>, Option<[f64; 3]>) {
         match self.frame {
             Some(f) => (Some(f[1]), Some(f[2])),
             None => (
@@ -112,7 +112,7 @@ impl GapElement {
         }
     }
 
-    fn mu(&self) -> Option<f64> {
+    pub(crate) fn mu(&self) -> Option<f64> {
         self.friction.or(self.friction_coefficient)
     }
 }

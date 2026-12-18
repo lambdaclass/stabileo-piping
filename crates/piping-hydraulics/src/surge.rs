@@ -53,6 +53,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::gga::{HydraulicResult, ValveStatus};
 
+mod wave_profile;
+use wave_profile::WaveRecorder;
+pub use wave_profile::{PipeWaveProfile, WaveProfile};
+
 /// Bulk modulus of water at 20 °C, Pa.
 pub const WATER_BULK_MODULUS_PA: f64 = 2.19e9;
 /// ASME B31.3 §302.2.4 (a): pressure may exceed the rating by 33 % for short events.
@@ -227,6 +231,10 @@ pub struct SurgeOptions {
     /// Nodes whose head history is returned. Default: the nodes of the event edge.
     pub history_nodes: Vec<NodeId>,
     pub max_history_points: usize,
+    /// Record signed head changes along each pipe at the node-history times.
+    /// Off by default. Spatial sampling retains both ends within a fixed output budget.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub record_wave_profile: bool,
     /// Open surge tanks (standpipes) connected without throttling at junctions.
     pub surge_tanks: Vec<SurgeTank>,
     /// Air inlet valves (vacuum breakers) at junctions: they admit air when the pressure
@@ -502,6 +510,7 @@ impl Default for SurgeOptions {
             occasional_pressure_factor: B31_3_OCCASIONAL_PRESSURE_FACTOR,
             history_nodes: Vec::new(),
             max_history_points: 800,
+            record_wave_profile: false,
             surge_tanks: Vec::new(),
             air_valves: Vec::new(),
             air_vessels: Vec::new(),
@@ -678,6 +687,9 @@ pub struct SurgeResult {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leg_force_times_s: Vec<f64>,
     pub history: Vec<NodeHistory>,
+    /// Spatial samples of the transient at `historyTimesS`, when requested and available.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wave_profile: Option<WaveProfile>,
     pub column_separation: Option<ColumnSeparation>,
     #[serde(default)]
     pub cavities: CavitySummary,
@@ -1423,6 +1435,13 @@ fn analyze_surge_impl(
     let stride = (steps / opts.max_history_points.max(1)).max(1);
     let mut history_times = vec![0.0];
     let mut history: Vec<Vec<f64>> = history_nodes.iter().map(|&n| vec![model.head[n]]).collect();
+    let mut wave = if opts.record_wave_profile {
+        // Count t=0 and the final step even when it falls between stride multiples.
+        let frames = steps.div_ceil(stride).saturating_add(1);
+        WaveRecorder::new(&model.pipes, frames, &mut warnings, &mut assumptions)
+    } else {
+        None
+    };
 
     let n_nodes = model.node_ids.len();
     let mut node_max: Vec<(f64, f64)> = model.head.iter().map(|&h| (h, 0.0)).collect();
@@ -1759,6 +1778,12 @@ fn analyze_surge_impl(
         }
         if step % stride == 0 || step == steps {
             history_times.push(t);
+            if let Some(recorder) = &mut wave {
+                if let Err(reason) = recorder.sample(&model.pipes) {
+                    warnings.push(reason);
+                    wave = None;
+                }
+            }
             if let Some(i) = valve {
                 valve_flow_history_m3_s.push(model.lumped[i].q);
             }
@@ -1969,6 +1994,7 @@ fn analyze_surge_impl(
         pipes,
         nodes,
         history_times_s: history_times,
+        wave_profile: wave.map(|recorder| recorder.profile),
         valve_flow_history_m3_s,
         history: history_nodes
             .iter()
@@ -3268,6 +3294,30 @@ mod tests {
             closure_time_s: 0.0,
             exponent: 1.0,
             start_time_s: 0.0,
+        }
+    }
+
+    #[test]
+    fn wave_profile_skips_an_oversized_history_before_allocating_samples() {
+        let net = reservoir_pipe_valve(600., 150., 149., 2., 0.);
+        let steady = solve_hydraulics(&net, &HydraulicOptions::default()).unwrap();
+        let mut warnings = Vec::new();
+        let mut assumptions = Vec::new();
+        let model = compile(
+            &net,
+            &steady,
+            &SurgeOptions::default(),
+            21.,
+            &mut warnings,
+            &mut assumptions,
+        )
+        .unwrap();
+        for frames in [500_001, usize::MAX] {
+            warnings.clear();
+            assert!(
+                WaveRecorder::new(&model.pipes, frames, &mut warnings, &mut assumptions).is_none()
+            );
+            assert!(warnings.iter().any(|w| w.contains("Wave profile omitted")));
         }
     }
 

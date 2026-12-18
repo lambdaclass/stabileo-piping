@@ -1,5 +1,7 @@
+import type { PressurePlayback } from "./pressure-playback.ts";
 import { DirectMove } from "./direct-move.ts";
 import { ReviewOverlay, type ReviewMark } from "./review-overlay.ts";
+import type { WavePlayback } from "./wave-playback.ts";
 import type { ModalPlayback } from "./modal-playback.ts";
 import { FlowMarkers, type FlowMarker } from "./flow-markers.ts";
 import {signature} from "./view-signature.ts";
@@ -885,6 +887,7 @@ export class PipingViewer3D {
       this.framingPreset = null;
     };
     this.onControlsChangeBound = () => {
+      this.wavePicker?.leave();
       this.labelsDirty = true;
     };
     this.onGizmoClickBound = (ev) => this.handleGizmoClick(ev);
@@ -908,17 +911,45 @@ export class PipingViewer3D {
   // Public API
   // ---------------------------------------------------------------------------
 
-  private playback?: ModalPlayback;
+  private playback?: ModalPlayback | WavePlayback | PressurePlayback;
 
-  public playMode(create: (scene: THREE.Scene) => ModalPlayback): ModalPlayback {
+  public get pressurePlayback() {
+    return this.playback && "pressureLegend" in this.playback ? this.playback : undefined;
+  }
+
+  public clearPressure() {
+    if (this.pressurePlayback) this.clearMode();
+  }
+
+  private drawPressureLabels() {
+    this.pressurePlayback?.labels(this.camera, this.labelsDirty, p=>!this.section || this.section.contains(p), (id, p) => !this.hiddenNodes.has(id)
+      && (!this.section || this.section.contains(p)) && (!this.isolated || this.isolated.has("node:" + id)));
+  }
+
+  public get wavePicker() {
+    return this.playback && "placing" in this.playback && this.playback.placing() ? this.playback : undefined;
+  }
+
+  public get waveLegend() {
+    return this.playback && "waveLegend" in this.playback ? this.playback.waveLegend() : undefined;
+  }
+
+  public clearWave() {
+    if (this.playback && "waveLegend" in this.playback) this.clearMode();
+  }
+
+  public playMode<T extends ModalPlayback | WavePlayback | PressurePlayback | undefined>(create: (scene: THREE.Scene) => T): T {
     this.clearMode();
-    this.playback = create(this.scene);
-    return this.playback;
+    const playback = create(this.scene);
+    this.playback = playback;
+    this.syncFlow();
+    return playback;
   }
 
   public clearMode(): void {
     this.playback?.dispose();
     this.playback = undefined;
+    this.syncFlow();
   }
 
   public setBundle(bundle: PipingBundle, preserveCamera = false, resultsAvailable = true): void {
@@ -965,7 +996,9 @@ export class PipingViewer3D {
       this.renderer.setPixelRatio(scale);
       this.camera.updateMatrixWorld();
       if (!this.splitLabels) this.updateLabelsProjection();
-      out = this.composeSheet(caption, legend);
+      this.playback?.update(performance.now(), this.hiddenEdges, this.isolated);
+      this.drawPressureLabels();
+      out = this.composeSheet(caption, this.pressurePlayback?.pressureLegend() ?? this.waveLegend ?? legend);
     } finally {
       this.renderer.setPixelRatio(previous);
       this.renderFrame();
@@ -1065,6 +1098,7 @@ export class PipingViewer3D {
         ctx.fillText(el.textContent ?? "", x + w / 2, y + h / 2 + 0.5 * ratio);
       }
       this.measure.capture(ctx, this.camera, gl.width, gl.height);
+      if (this.pressurePlayback) ctx.drawImage(this.pressurePlayback.overlay,0,0,gl.width,gl.height);
     }
     ctx.fillStyle = "#f4f6f8";
     ctx.fillRect(0, gl.height, out.width, strip);
@@ -1102,6 +1136,7 @@ export class PipingViewer3D {
   }
 
   public setColorMode(mode: ViewColorMode): void {
+    if (mode !== "model") this.clearWave();
     const changeFinish = (this.colorMode === "model") !== (mode === "model");
     this.colorMode = mode;
     if (changeFinish) this.syncFinishes();
@@ -1194,6 +1229,7 @@ export class PipingViewer3D {
   public setDeformedShape(points: CasePoint[] | null, comparison: CasePoint[] | null = null, scale = this.deformScale): void {
     this.deformScale = scale;
     this.comparePoints = comparison;
+    if (points?.length) this.clearWave();
     this.deformPoints = points && points.length ? points : null;
     this.rebuildDeformed();
   }
@@ -1367,7 +1403,7 @@ export class PipingViewer3D {
     selector.className = "pick-window";
     let start: {x: number; y: number; id: number} | null = null;
     canvas.addEventListener("pointerdown", e => {
-      if (this.splitLabels || e.button !== 0 || !e.shiftKey || this.measure.active || start) return;
+      if (this.splitLabels || e.button !== 0 || !e.shiftKey || this.measure.active || this.wavePicker || start) return;
       e.stopImmediatePropagation();
       canvas.setPointerCapture(e.pointerId);
       start = {x:e.clientX, y:e.clientY, id:e.pointerId};
@@ -2327,7 +2363,7 @@ export class PipingViewer3D {
 
   private syncFlow(): void {
     const hydraulic = this.colorMode === "velocity" || this.colorMode === "head";
-    this.flowArrowsGroup.visible = this.resultsAvailable && !this.deformPoints &&
+    this.flowArrowsGroup.visible = this.resultsAvailable && !this.deformPoints && !this.pressurePlayback && !this.waveLegend &&
       (hydraulic || (this.display.flow && (this.colorMode === "model" || this.colorMode === "property")));
   }
 
@@ -3944,6 +3980,13 @@ export class PipingViewer3D {
       else this.showTargetTooltip(ev, { kind: "node", id: node });
       return;
     }
+    const picker = this.wavePicker;
+    if (picker) {
+      if (this.hoveredKey !== null) this.handlePointerLeave();
+      this.hideTooltip();
+      picker.point(ev,this.camera,false,v=>!this.section || this.section.contains(v));
+      return;
+    }
     const hit = this.raycastPointer(ev);
     const key = targetKey(hit);
     this.renderer.domElement.style.cursor = hit ? "pointer" : "grab";
@@ -3969,10 +4012,16 @@ export class PipingViewer3D {
       if (id !== undefined) this.measure.pick(id);
       return;
     }
+    const picker = this.wavePicker;
+    if (picker) {
+      picker.point(ev,this.camera,true,v=>!this.section || this.section.contains(v));
+      return;
+    }
     this.callbacks.onSelect(this.raycastPointer(ev), ev.ctrlKey || ev.metaKey);
   }
 
   private handlePointerLeave(): void {
+    this.wavePicker?.leave();
     if (this.hoveredKey !== null) {
       const previous = this.hoveredKey;
       this.hoveredKey = null;
@@ -4199,6 +4248,7 @@ export class PipingViewer3D {
     this.renderFrame();
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);
+    this.drawPressureLabels();
     if (this.labelsDirty && now >= this.nextLabelLayout) {
       this.move.draw();
       this.updateDrawingInfo();

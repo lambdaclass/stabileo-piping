@@ -1,3 +1,5 @@
+import type { PipingViewer3D } from "./viewer3d.ts";
+import { showPressureCycle, type PressureCycle } from "./pressure-cycle.ts";
 import { showTees, type TeeComparison } from "./tee-comparison.ts";
 import { showRackReview, type RackReview } from "./rack-coupling.ts";
 import { showPath, showRotation, type LoadPath, type RotationReview } from "./load-path.ts";
@@ -33,6 +35,7 @@ export class StructuralReview {
   private action = document.createElement("button");
   private stiffness = document.createElement("select");
   private condition = document.createElement("select");
+  private destination = document.createElement("select");
   private steps = document.createElement("select");
   private repeats = document.createElement("select");
   private hold = document.createElement("input");
@@ -46,7 +49,8 @@ export class StructuralReview {
   constructor(private row: (issue: Issue) => HTMLElement, private active: (visible: boolean) => void,
     private download: (name: string, text: string, mime: string) => void,
     private side: (tees: TeeComparison, automatic: boolean) => void,
-    private playback: (path: LoadPath, source: HTMLInputElement, scope:string) => void) {
+    private playback: (path: LoadPath, source: HTMLInputElement, scope:string) => void,
+    private preparePressure: () => PipingViewer3D) {
     this.action.className = "btn btn-xs btn-primary";
     this.action.type = "button";
     this.status.setAttribute("role", "status");
@@ -57,6 +61,8 @@ export class StructuralReview {
     this.stiffness.add(new Option("Large rotations · Mechanical 3D", "rotation"));
     this.stiffness.add(new Option("Rack coupling · Static 3D", "rack"));
     this.stiffness.add(new Option("Welding tees · B31J / Appendix D", "tees"));
+    this.stiffness.add(new Option("Pressure cycle · Stress and contact", "pressure"));
+    this.destination.setAttribute("aria-label", "Pressure destination");
     this.rackFile.type = "file";
     this.rackFile.accept = ".json,application/json";
     this.rackFile.setAttribute("aria-label","Rack study JSON");
@@ -70,27 +76,42 @@ export class StructuralReview {
     };
     const controls = document.createElement("div");
     controls.className = "review-controls";
-    controls.append(this.stiffness, this.condition, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
+    controls.append(this.stiffness, this.condition, this.destination, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
       check(this.frictionless, "Frictionless"), this.rackFile, this.action, this.jumps);
     controls.onchange = e => {
       if (e.target === this.stiffness) this.configure();
+      if (e.target === this.condition) this.syncDestination();
       this.clear();
     };
     this.root.append(controls, this.status, this.output);
   }
 
+  private syncDestination(): void {
+    const start = this.condition.selectedOptions[0];
+    for (const o of this.destination.options) {
+      o.disabled = !start || o.dataset.pressure === start.dataset.pressure || o.dataset.temperature !== start.dataset.temperature;
+    }
+    if (!this.destination.selectedOptions.length || this.destination.selectedOptions[0].disabled) {
+      this.destination.selectedIndex = Array.from(this.destination.options).findIndex(o => !o.disabled);
+    }
+    this.action.disabled = this.stiffness.value === "pressure" && this.destination.selectedIndex < 0;
+  }
+
   private configure(): void {
     const mode = this.stiffness.value;
+    const pressure = mode === "pressure";
+    this.destination.hidden = !pressure;
+    this.syncDestination();
     const rotation = mode === "rotation";
     const rack = mode === "rack";
     const tees = mode === "tees";
     this.rackFile.hidden = !rack;
-    this.hold.parentElement!.hidden = rack || tees || !this.movementAvailable;
-    this.frictionless.parentElement!.hidden = rack || tees || rotation || !this.condition.length;
+    this.hold.parentElement!.hidden = pressure || rack || tees || !this.movementAvailable;
+    this.frictionless.parentElement!.hidden = pressure || rack || tees || rotation || !this.condition.length;
     for (const o of this.condition.options) {
-      o.textContent = o.value + (rotation && o.dataset.limit ? " · check " + o.dataset.limit : "");
+      o.textContent = pressure ? `From ${o.value} · ${o.dataset.pressure} MPa` : o.value + (rotation && o.dataset.limit ? " · check " + o.dataset.limit : "");
     }
-    this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation;
+    this.steps.hidden = this.repeats.hidden = mode !== "history" && !rotation && !pressure;
     this.condition.hidden = this.steps.hidden && !rack && !tees;
     const options = (select: HTMLSelectElement, label: string, choices: number[], suffix: string, value: number) => {
       select.setAttribute("aria-label",label);
@@ -101,8 +122,8 @@ export class StructuralReview {
       options(this.steps,"Load increments",[4,8,16,32,64],"increments",16);
       options(this.repeats,"Member divisions",[2,4,8,16,32,64],"divisions",4);
     } else {
-      options(this.steps,"Steps per leg",[2,4,8,16,32],"steps / leg",4);
-      options(this.repeats,"Cycle count",[1,2,3,4],"× SUS → OPE → SUS",2);
+      options(this.steps,"Steps per leg",[2,4,8,16,32],"steps / leg",pressure ? 8 : 4);
+      options(this.repeats,"Cycle count",[1,2,3,4],pressure ? "× round trip" : "× SUS → OPE → SUS",2);
     }
   }
 
@@ -124,9 +145,16 @@ export class StructuralReview {
       const option = new Option(c.id,c.id);
       // Edge overrides may change the actual strain. The compiler decides
       // eligibility. The selector only flags the condition defaults.
+      option.dataset.pressure = String(c.pressurePa / 1e6);
+      option.dataset.temperature = String(c.temperatureC);
       option.dataset.limit = [c.temperatureC !== network?.installTemperatureC && "temperature",
         c.pressurePa !== 0 && "pressure"].filter(Boolean).join(" / ");
       return option;
+    }));
+    this.destination.replaceChildren(...Array.from(this.condition.options, o => {
+      const target = o.cloneNode(true) as HTMLOptionElement;
+      target.textContent = `To ${o.value} · ${o.dataset.pressure} MPa`;
+      return target;
     }));
     if (conditionId && network?.conditions.some(c => c.id === conditionId)) this.condition.value = conditionId;
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
@@ -141,6 +169,7 @@ export class StructuralReview {
   }
 
   private actionLabel(): string {
+    if (this.stiffness.value === "pressure") return "Run pressure cycle";
     if (this.stiffness.value === "tees") return "Compare tees";
     return this.stiffness.value === "rack" ? "Solve rack"
       : this.stiffness.value === "history" ? "Run cycles"
@@ -154,7 +183,10 @@ export class StructuralReview {
     this.output.replaceChildren();
     this.active(false);
     this.action.textContent = this.actionLabel();
-    this.status.textContent = this.stiffness.value === "tees"
+    this.status.textContent = this.stiffness.value === "pressure"
+      ? this.action.disabled ? "Choose a starting condition with a second pressure at the same temperature."
+        : "Vary pressure only. Loads, movements and friction settings must match. Bourdon elongation on. No design verdict."
+      : this.stiffness.value === "tees"
       ? "Compare declared welding tees under B31J-2017 and the historical Tutorial A convention. Default stress options. Design settings stay unchanged."
       : this.stiffness.value === "rack"
       ? "Choose a rack study JSON. Uses the current pipe model and selected condition. For friction include frictionStepsPerLeg. Rough guides and stops also need tangentialStiffnessKnM. Set faceFriction on the attachment for side faces. Exclude pipe loads from the rack."
@@ -202,8 +234,16 @@ export class StructuralReview {
       worker.onerror = () => {
         if (this.worker === worker) finish("Structural worker failed. No results available.");
       };
-      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; rack?: RackReview; tees?: TeeComparison; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
+      worker.onmessage = ({data}: MessageEvent<{summary?: StructuralSummary; pressure?: PressureCycle; rack?: RackReview; tees?: TeeComparison; path?: LoadPath; rotation?: RotationReview; error?: string}>) => {
         if (this.worker !== worker) return;
+        if (data.pressure) {
+          const cycle = data.pressure;
+          finish(`Pressure cycle · ${cycle.fromCondition} → ${cycle.toCondition} → ${cycle.fromCondition} · Diagnostic only · No design verdict`);
+          this.active(true);
+          this.jumps.append(this.layoutButton());
+          showPressureCycle(this.output, cycle, this.row, this.download, network, this.preparePressure);
+          return;
+        }
         if (data.tees) {
           finish(`Welding tees · ${data.tees.conditionId} · Diagnostic only · No design verdict`);
           this.active(true);
@@ -257,6 +297,12 @@ export class StructuralReview {
         this.active(true);
         this.show(data.summary);
       };
+      if (this.stiffness.value === "pressure") {
+        worker.postMessage({command:"reviewPressureCycle", fromCondition:this.condition.value,
+          toCondition:this.destination.value, stepsPerLeg:Number(this.steps.value),
+          cycles:Number(this.repeats.value), network:toWasmNetwork(network)});
+        return;
+      }
       if (this.stiffness.value === "tees") {
         worker.postMessage({command:"compareWeldingTees", conditionId:this.condition.value, network:toWasmNetwork(network)});
         return;

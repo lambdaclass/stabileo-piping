@@ -161,6 +161,17 @@ pub enum Command {
         steps_per_leg: usize,
         cycles: usize,
     },
+    /// Pressure-only cycle with contact memory and nominal pipe stresses. No design verdict.
+    ReviewPressureCycle {
+        network: PipingNetwork,
+        #[serde(rename = "fromCondition")]
+        from_condition: String,
+        #[serde(rename = "toCondition")]
+        to_condition: String,
+        #[serde(rename = "stepsPerLeg")]
+        steps_per_leg: usize,
+        cycles: usize,
+    },
     /// Diagnostic only. Compare declared welding tees against the historical Tutorial A convention.
     CompareWeldingTees {
         network: PipingNetwork,
@@ -1578,7 +1589,7 @@ pub fn describe_tools() -> Value {
                         },
                         "options": {
                             "type": "object",
-                            "description": "Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN and endThrustsN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
+                            "description": "Optional SurgeOptions: durationS, fluidBulkModulusPa (2.19e9), restraint (anchoredUpstream | anchoredThroughout | expansionJoints), cavityModel (none | dvcm, default dvcm), cavityWeight (0.5 to 1, default 0.5), waveSpeedMS override, minReaches (4), maxReachSteps (3e7), temperatureC, corrosionAllowanceM, millTolerance (0.125), weldJointFactor (1), occasionalPressureFactor (1.33), historyNodes, maxHistoryPoints, recordWaveProfile (default false, returns per-pipe deltaHeadM at historyTimesS, spatial subsampling or omission above one million samples), surgeTanks ([{nodeId, areaM2, heightM?, orificeAreaM2?, orificeLossK? (2.6)}], open standpipes at junctions, optionally throttled), airValves ([nodeId], vacuum breakers at junctions with free air flow; need dvcm), sizedAirValves ([{nodeId, inflowDiameterM, outflowDiameterM, dischargeCoefficient? (0.6), airTemperatureC? (20)}], air valves with finite orifices: isothermal pocket and subsonic/sonic orifice mass flow, Wylie & Streeter §3.6; a small outflow orifice cushions the slam), airVessels ([{nodeId, gasVolumeM3, totalVolumeM3?, polytropicExponent? (1.2), orificeAreaM2?, orificeLossK?}], hydropneumatic vessels), recordLegForces (false; adds legForceTimesS and per-leg forceHistoryN and endThrustsN). Protections go on junctions without valves or pumps; next to a pump, add a short pipe."
                         },
                         "hydraulicOptions": {
                             "type": "object",
@@ -1659,6 +1670,23 @@ pub fn describe_tools() -> Value {
                         "cycles": { "type": "integer", "minimum": 1, "maximum": 4 }
                     },
                     "required": ["command", "network", "conditionId", "stepsPerLeg", "cycles"],
+                    "additionalProperties": false
+                }
+            },
+            {
+                "name": "reviewPressureCycle",
+                "description": "Cycle between two operating pressures with Bourdon elongation and contact memory. Use distinct pressures, equal temperatures and matching non-pressure loads. Requires contact supports. Quasi-static diagnostic. Reports nodal motion and, where available, nominal pipe-end von Mises stress and same-point stress tensor ranges. No code or fatigue verdict.",
+                "inputSchema": {
+                    "type": "object",
+                    "properties": {
+                        "command": { "type": "string", "const": "reviewPressureCycle" },
+                        "network": network_schema,
+                        "fromCondition": { "type": "string" },
+                        "toCondition": { "type": "string" },
+                        "stepsPerLeg": { "type": "integer", "minimum": 2, "maximum": 32 },
+                        "cycles": { "type": "integer", "minimum": 1, "maximum": 4 }
+                    },
+                    "required": ["command", "network", "fromCondition", "toCondition", "stepsPerLeg", "cycles"],
                     "additionalProperties": false
                 }
             },
@@ -2830,6 +2858,19 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::ReviewLoadPath { network, condition_id, steps_per_leg, cycles } => {
             from_result(piping_stress::review_load_path(&network, &condition_id, steps_per_leg, cycles))
         }
+        Command::ReviewPressureCycle {
+            network,
+            from_condition,
+            to_condition,
+            steps_per_leg,
+            cycles,
+        } => from_result(piping_stress::pressure_cycle::review_pressure_cycle(
+            &network,
+            &from_condition,
+            &to_condition,
+            steps_per_leg,
+            cycles,
+        )),
         Command::CompareWeldingTees { network, condition_id } => {
             from_result(piping_stress::tee_comparison::compare(&network, &condition_id))
         }

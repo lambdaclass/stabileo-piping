@@ -158,6 +158,52 @@ mod tests {
     }
 
     #[test]
+    fn pressure_cycle_exports_a_diagnostic_and_rejects_incompatible_loads() {
+        let input: Value =
+            serde_json::from_str(include_str!("../../../docs/examples/pressure-contact.json"))
+                .unwrap();
+        let mut req = serde_json::json!({
+            "command": "reviewPressureCycle", "network": input["network"],
+            "fromCondition": "LOW", "toCondition": "HIGH", "stepsPerLeg": 8, "cycles": 2
+        });
+        let data = parse_ok_response(&execute_json(&req.to_string()));
+        assert!(data.get("passed").is_none() && data.get("evaluation").is_none());
+        let steps = data["steps"].as_array().unwrap();
+        assert_eq!(steps.len(), 33);
+        assert_eq!(steps[8]["pressurePa"].as_f64(), Some(1e6));
+        for step in steps {
+            let motions = step["motions"].as_array().unwrap();
+            assert_eq!(
+                motions.len(),
+                input["network"]["nodes"].as_array().unwrap().len()
+            );
+            assert_eq!(motions[0]["displacementM"].as_array().unwrap().len(), 3);
+            assert!(step["stresses"][0]["vonMisesMpa"].as_f64().unwrap() > 0.);
+        }
+        let range = &data["stressRanges"][0];
+        assert_eq!(range["edgeId"], steps[0]["stresses"][0]["edgeId"]);
+        assert!(range["rangeMpa"].as_f64().unwrap() > 0.);
+        assert!(range["fromStep"].as_u64().unwrap() < range["toStep"].as_u64().unwrap());
+        assert!(range["angleDeg"].is_number());
+        assert_eq!(steps[32]["pressurePa"].as_f64(), Some(1e4));
+        let shear = |i: usize| steps[i]["contacts"][0]["frictionKn"][0].as_f64().unwrap();
+        assert!(shear(8) * shear(16) < 0.);
+        for (field, value) in [
+            ("stepsPerLeg", serde_json::json!(1)),
+            ("cycles", serde_json::json!(5)),
+            ("toCondition", serde_json::json!("LIFT")),
+            ("toCondition", serde_json::json!("LOW")),
+        ] {
+            let saved = req[field].take();
+            req[field] = value;
+            let error: Value = serde_json::from_str(&execute_json(&req.to_string())).unwrap();
+            assert_eq!(error["status"], "error");
+            assert!(error.get("data").is_none());
+            req[field] = saved;
+        }
+    }
+
+    #[test]
     fn rack_review_keeps_two_cases_and_never_signs_off_a_design() {
         let request = include_str!("../../../docs/examples/rack-coupling.json");
         let a = parse_ok_response(&execute_json(request));
@@ -191,7 +237,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 59);
+        assert_eq!(tools.len(), 60);
 
         let names: Vec<&str> = tools
             .iter()
@@ -211,6 +257,7 @@ mod tests {
             "solveStress",
             "memberDiagram",
             "reviewLoadPath",
+            "reviewPressureCycle",
             "reviewLargeRotation",
             "compareWeldingTees",
             "reviewRackCoupling",

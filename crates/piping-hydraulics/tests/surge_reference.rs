@@ -180,3 +180,111 @@ fn valve_history_follows_orientation_and_decimation_including_final_step() {
     let older: SurgeResult = serde_json::from_value(json).unwrap();
     assert!(older.valve_flow_history_m3_s.is_empty());
 }
+
+#[test]
+fn wave_profile_follows_the_resolved_front_and_its_reflection_in_either_orientation() {
+    let mut r: Request = serde_json::from_str(LINE).unwrap();
+    r.options.min_reaches = 120;
+    let plain = run(&r);
+    assert!(plain.wave_profile.is_none());
+    assert!(serde_json::to_value(&plain)
+        .unwrap()
+        .get("waveProfile")
+        .is_none());
+    let mut options = serde_json::to_value(&r.options).unwrap();
+    assert!(options.get("recordWaveProfile").is_none());
+    options["recordWaveProfile"] = true.into();
+    r.options = serde_json::from_value(options).unwrap();
+    let mut recorded = run(&r);
+    let profile = recorded.wave_profile.take().unwrap();
+    assert_eq!(recorded, plain);
+    assert_eq!(profile.pipes.len(), 1); // The valve is lumped.
+    let pipe = &profile.pipes[0];
+    assert_eq!(pipe.edge_id, 1);
+    assert_eq!(pipe.fractions.len(), 121);
+    assert_eq!(pipe.fractions[60], 0.5);
+    let rows = &pipe.delta_head_m;
+    assert_eq!(rows.len(), recorded.history_times_s.len());
+    assert!(rows[0].iter().all(|&v| v == 0.));
+    // The valve moves after 0.1 s. In 0.3 s its disturbance travels 300 m
+    // to the midpoint. A reflected rarefaction then returns from the reservoir.
+    let first = rows.iter().position(|row| row[60].abs() > 1e-6).unwrap();
+    close(
+        "wave arrival",
+        recorded.history_times_s[first],
+        0.4 + recorded.time_step_s,
+        1e-12,
+    );
+    assert!(rows[first][60] > 0.);
+    assert!(rows.iter().skip(first).any(|row| row[60] < -1.));
+
+    let e = &mut r.network.edges[0];
+    std::mem::swap(&mut e.from, &mut e.to);
+    r.options.max_history_points = 53;
+    let reversed = run(&r);
+    assert_eq!(
+        reversed.history_times_s.last(),
+        plain.history_times_s.last()
+    );
+    let json = serde_json::to_value(&reversed).unwrap();
+    let p = &json["waveProfile"]["pipes"][0];
+    assert_eq!(p["edgeId"], 1);
+    assert_eq!(p["fractions"][0], 0.);
+    let rev = p["deltaHeadM"].as_array().unwrap();
+    assert_eq!(rev.len(), reversed.history_times_s.len());
+    for (&time, row) in reversed.history_times_s.iter().zip(rev) {
+        let j = (time / recorded.time_step_s).round() as usize;
+        for (a, b) in row.as_array().unwrap().iter().zip(rows[j].iter().rev()) {
+            close("reverse direction", a.as_f64().unwrap(), *b, 1e-7);
+        }
+    }
+}
+
+#[test]
+fn wave_profile_bounds_output_and_keeps_both_ends_of_every_branch_at_every_probe_time() {
+    let mut r: Request = serde_json::from_str(BRANCH).unwrap();
+    r.options.record_wave_profile = true;
+    r.options.history_nodes = vec![1, 2, 4, 5];
+    let result = run(&r);
+    let profiles = &result.wave_profile.as_ref().unwrap().pipes;
+    assert_eq!(profiles.len(), 3);
+    assert!(result
+        .assumptions
+        .iter()
+        .any(|s| s.contains("Wave profile uses a stride")));
+    let mut count = 0;
+    for p in profiles {
+        let edge = r.network.edges.iter().find(|e| e.id == p.edge_id).unwrap();
+        let n = result
+            .pipes
+            .iter()
+            .find(|s| s.edge_id == p.edge_id)
+            .unwrap()
+            .reaches;
+        assert_eq!(p.fractions.first(), Some(&0.));
+        assert_eq!(p.fractions.last(), Some(&1.));
+        assert!(p.fractions.windows(2).all(|w| w[1] > w[0]));
+        for x in &p.fractions {
+            let i = x * n as f64;
+            close("station lies on MOC grid", i, i.round(), 1e-10);
+        }
+        let probe = |id| {
+            &result
+                .history
+                .iter()
+                .find(|h| h.node_id == id)
+                .unwrap()
+                .head_m
+        };
+        let (a, b) = (probe(edge.from), probe(edge.to));
+        assert_eq!(p.delta_head_m.len(), result.history_times_s.len());
+        for (k, row) in p.delta_head_m.iter().enumerate() {
+            count += row.len();
+            assert_eq!(row.len(), p.fractions.len());
+            assert!(row.iter().all(|v| v.is_finite()));
+            assert_eq!(row[0], a[k] - a[0]);
+            assert_eq!(row[row.len() - 1], b[k] - b[0]);
+        }
+    }
+    assert!(count <= 1_000_000);
+}
