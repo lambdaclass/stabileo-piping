@@ -81,7 +81,12 @@ test("Move hides end-on axes, clips points behind the eye and preserves unrelate
   await p.click("#btn-move-node");
   await p.click('[data-preset="top"]');
   await p.waitForFunction(()=>document.querySelector('[aria-label="Drag Z"]').hidden);
-  assert.equal(await p.locator(".move-overlay line:not([stroke-dasharray]):visible").count(),2);
+  // At the end of the top-view animation an axis-aligned SVG line has
+  // zero bounding-box width or height, even with a visible stroke.
+  const arms = await p.locator(".move-overlay line:not([stroke-dasharray])").evaluateAll(lines =>
+    lines.map(line => line.checkVisibility() && line.getTotalLength() > 0 &&
+      getComputedStyle(line).visibility === "visible"));
+  assert.deepEqual(arms, [true, true, false]);
   assert.equal(await p.getByLabel("Drag X").isVisible(),true);
   await p.click('[data-preset="front"]');
   await p.waitForFunction(()=>document.querySelector('[aria-label="Drag Y"]').hidden);

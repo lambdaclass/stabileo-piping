@@ -167,7 +167,7 @@ pub enum Command {
         #[serde(rename = "conditionId")]
         condition_id: String,
     },
-    /// Bidirectional pipe/rack equilibrium at anchors and frictionless vertical rests. Diagnostic only.
+    /// Bidirectional pipe/rack equilibrium at anchors, rests, guides, stops and springs with optional Coulomb cycles. Diagnostic only.
     ReviewRackCoupling {
         network: PipingNetwork,
         #[serde(rename = "conditionId")]
@@ -1261,6 +1261,33 @@ fn provenance_ejma() -> CodeProvenance {
 
 /// Return MCP-compatible tool definitions describing every command in the protocol.
 pub fn describe_tools() -> Value {
+    let positive = json!({"type":"number","exclusiveMinimum":0});
+    let triple = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
+    let member_screen = json!({
+        "type":"object","additionalProperties":false,"required":["limits"],
+        "description":"Optional diagnostic at case endpoints. Cover each rack element once. Supply project limits in local axes. No stability or code verdict.",
+        "properties":{
+            "limits":{"type":"array","minItems":1,"items":{
+                "type":"object","additionalProperties":false,
+                "required":["members","tensionKn","compressionKn","shearYKn","shearZKn","torsionKnm","bendingYKnm","bendingZKnm"],
+                "properties":{
+                    "members":{"type":"array","minItems":1,"uniqueItems":true,"items":{"type":"integer","minimum":0}},
+                    "tensionKn":positive,"compressionKn":positive,"shearYKn":positive,"shearZKn":positive,
+                    "torsionKnm":positive,"bendingYKnm":positive,"bendingZKnm":positive
+                }
+            }},
+            "combinations":{"type":"array","maxItems":12,"items":{
+                "type":"object","additionalProperties":false,"required":["name","additionalLoads"],
+                "properties":{
+                    "name":{"type":"string","minLength":1},
+                    "additionalLoads":{"type":"array","minItems":1,"description":"Already combined nodal loads added to the base frame in rack axes. Each combination re-solves contact independently.",
+                        "items":{"type":"object","additionalProperties":false,"required":["rackNode","forceKn","momentKnm"],
+                        "properties":{"rackNode":{"type":"integer","minimum":0},"forceKn":triple,"momentKnm":triple}}
+                    }
+                }
+            }}
+        }
+    });
     let network_schema = json!({
         "type": "object",
         "description": "PipingNetwork IR with legacy fluid constants and optional fluid.propertyModel. Edge hydraulicData can contain temperatureC, pressureAbsPa, fittings and pumpCurve. See hydraulicCatalogs for model and point formats. A tee fitting at a node is attached to the incident edge for the chosen path."
@@ -1651,7 +1678,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "reviewRackCoupling",
-                "description": "Review two-way SUS and OPE equilibrium on a linear Stabileo rack. Anchor and frictionless vertical rest attachments. No design verdict.",
+                "description": "Review two-way SUS and OPE equilibrium on a linear Stabileo rack. Anchors, rests, guides, line stops and translational springs. Incremental Coulomb cycles with per-face friction. Supply tangentialStiffnessKnM for friction on guides and stops. No design verdict.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1664,11 +1691,16 @@ pub fn describe_tools() -> Value {
                                 "frame": { "type": "object", "description": "Stabileo SolverInput3D. Right-handed frame, m, kN, MPa. Exclude pipe loads. The same rack loads act in SUS and OPE." },
                                 "placement": { "type": "object", "description": "Pipe to rack, originM, rotationZDeg and translationM." },
                                 "enableBourdon": { "type": "boolean" },
+                                "memberScreen": member_screen,
+                                "frictionStepsPerLeg": { "type": "integer", "minimum": 2, "maximum": 32, "description": "Required with positive friction. Initial SUS, load to OPE and unload to SUS." },
+                                "frictionCycles": { "type": "integer", "minimum": 1, "maximum": 4 },
+                                "tangentialStiffnessKnM": { "type": "number", "exclusiveMinimum": 0, "description": "Elastic shear stiffness per rough contact in kN/m." },
                                 "attachments": { "type": "array", "minItems": 1, "maxItems": 32, "items": {
                                     "type": "object",
                                     "properties": {
                                         "pipeNode": { "type": "integer", "minimum": 0 },
                                         "rackNode": { "type": "integer", "minimum": 0 },
+                                        "faceFriction": { "type": "number", "minimum": 0, "description": "Coulomb coefficient for guide or line stop faces." },
                                         "offsetM": { "type": "array", "minItems": 3, "maxItems": 3, "items": { "type": "number" } }
                                     },
                                     "required": ["pipeNode", "rackNode"],
