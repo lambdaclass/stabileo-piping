@@ -39,7 +39,7 @@ use crate::support_opt::{SupportLocks, ADDED_SUPPORT_FRICTION};
 #[serde(rename_all = "camelCase", default)]
 pub struct ExactSupportOptions {
     /// Nodes that may get a rest. Empty: every free or rest node not on a pump (its nozzle
-    /// loads are not in the model) and not protected; bend corners are dropped.
+    /// loads are not in the model) and not protected. Destinations of pipes declaring a positive bend radius are excluded.
     pub candidates: Vec<NodeId>,
     /// Preserve these supports. Explicit candidates cannot overlap this list or declared bends.
     pub protected_nodes: Vec<NodeId>,
@@ -521,9 +521,12 @@ pub fn optimize_supports_exact(
     let locks = SupportLocks::new(net, &opts.protected_nodes);
     for &id in &opts.candidates {
         if locks.contains(id) {
-            return Err(format!(
-                "optimizeSupportsExact: candidate N{id} is protected by protectedNodes or a declared bend radius"
-            ));
+            let reason = if opts.protected_nodes.contains(&id) {
+                "listed in protectedNodes"
+            } else {
+                "the destination of a pipe with a declared positive bend radius"
+            };
+            return Err(format!("optimizeSupportsExact: candidate N{id} is {reason}"));
         }
     }
     let mut notes = Vec::new();

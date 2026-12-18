@@ -45,7 +45,7 @@ pub struct SupportOptimizationOptions {
     pub max_evaluations: usize,
     /// Anchors usually stand for equipment connections; leave them alone unless allowed.
     pub allow_anchor_changes: bool,
-    /// Preserve these support assignments, including free nodes. Declared bend corners are always locked.
+    /// Preserve these support assignments, including free nodes. Every pipe with a positive bend radius also locks its destination.
     pub protected_nodes: Vec<NodeId>,
 }
 
@@ -450,7 +450,7 @@ pub fn optimize_supports(
         evaluations: search.evaluations,
         budget_exhausted: search.exhausted(),
         method: format!(
-            "Local search on the exact coupled evaluation from two starts: the given layout, and the span-minimal rest layout (editable rests freed, then rests on eligible nodes within reach of each span limit). Each start runs greedy repair (add/upgrade one support while failures remain) and best-improvement pruning (remove or downgrade the support that saves the most without adding a failure, a review warning or excess). Protected nodes and declared bend corners keep their original supports. The better result is kept ({}). Result is a local optimum, not a proven global one.{span_hint}",
+            "Local search on the exact coupled evaluation from two starts: the given layout, and the span-minimal rest layout (editable rests freed, then rests on eligible nodes within reach of each span limit). Each start runs greedy repair (add/upgrade one support while failures remain) and best-improvement pruning (remove or downgrade the support that saves the most without adding a failure, a review warning or excess). Protected nodes and destinations of pipes with a positive bend radius keep their original supports. The better result is kept ({}). Result is a local optimum, not a proven global one.{span_hint}",
             if restarted { "span-minimal start won" } else { "given layout kept" }
         ),
         network: best.network,

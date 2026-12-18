@@ -367,6 +367,12 @@ fn support_long_runs_with(net: &mut PipingNetwork, placement: RestPlacement<'_>)
                 .iter()
                 .rev()
                 .find(|c| c.pos > last_at + 1e-6 && c.pos - last_at <= max_span + 1e-6)
+                .or_else(|| match placement {
+                    // Keep the unavoidable gap in the evaluated span list, but
+                    // start a new span at the first eligible seat beyond it.
+                    RestPlacement::ExistingNodes(_) => candidates.iter().find(|c| c.pos > last_at + 1e-6),
+                    RestPlacement::OffsetOntoStraight => None,
+                })
                 .copied();
             let Some(RestCandidate { pos, k, on_edge }) = pick else { break }; // the span stays flagged
             match on_edge {

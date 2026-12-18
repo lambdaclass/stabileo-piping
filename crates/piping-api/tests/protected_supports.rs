@@ -117,7 +117,7 @@ fn explicit_exact_candidates_cannot_override_protection() {
     assert_eq!(result["status"], "error");
     let message = result["message"].as_str().unwrap();
     assert!(
-        message.contains("N5") && message.contains("protected"),
+        message.contains("N5") && message.contains("protectedNodes") && !message.contains("bend"),
         "{message}"
     );
     let automatic = call(
@@ -142,7 +142,7 @@ fn explicit_exact_candidates_cannot_suppress_a_declared_bend() {
     assert_eq!(result["status"], "error");
     let message = result["message"].as_str().unwrap();
     assert!(
-        message.contains("N5") && message.contains("bend"),
+        message.contains("N5") && message.contains("bend") && !message.contains("protectedNodes"),
         "{message}"
     );
 }
@@ -162,4 +162,56 @@ fn remaining_spans_without_explicit_locks_suggest_straight_pipe_placement() {
         .as_str()
         .unwrap()
         .contains("try placeSupports"));
+}
+
+#[test]
+fn relayout_continues_after_a_locked_gap_without_hiding_it() {
+    let mut net = line(false);
+    net["nodes"][1]["support"] = json!({"kind":"rest","friction":0.41});
+    // No repair moves. Only the span restart can add supports. Even with
+    // rests at N3 and N6, the locked gap is 6.54 m against a 5.2 m limit.
+    let result = call(json!({"command":"optimizeSupports", "network":net,
+        "options":{"maxAdded":0,"protectedNodes":[2,4,5]}}));
+    assert_eq!(result["status"], "ok", "{}", result["message"]);
+    let out = &result["data"];
+    assert_eq!(out["evaluation"]["feasible"], false);
+    assert_eq!(out["evaluation"]["longSpanEdges"], json!([3, 4, 5]));
+    for i in [1, 3, 4] {
+        assert_eq!(
+            out["network"]["nodes"][i]["support"],
+            net["nodes"][i]["support"]
+        );
+    }
+    let changes = out["changes"].as_array().unwrap();
+    assert!(changes.iter().all(
+        |c| c["phase"] == "relayout" && ![json!(2), json!(4), json!(5)].contains(&c["nodeId"])
+    ));
+    assert!(changes.iter().any(|c| c["nodeId"] == 6));
+    assert!(changes.iter().any(|c| c["nodeId"] == 7 || c["nodeId"] == 8));
+}
+
+#[test]
+fn automatic_exact_candidates_skip_the_declared_elbow() {
+    let result = call(json!({"command":"optimizeSupportsExact","network":line(true)}));
+    assert_eq!(result["status"], "ok", "{}", result["message"]);
+    let out = &result["data"];
+    assert!(!out["candidates"].as_array().unwrap().contains(&json!(5)));
+    assert_eq!(out["network"]["nodes"][4]["support"]["kind"], "free");
+}
+
+#[test]
+fn exact_layout_preserves_existing_protected_rest_in_both_candidate_modes() {
+    let mut net = line(false);
+    net["nodes"][4]["support"] = json!({"kind":"rest","friction":0.41});
+    for candidates in [vec![], vec![3, 7]] {
+        let result = call(json!({"command":"optimizeSupportsExact", "network":net,
+            "options":{"protectedNodes":[5], "candidates":candidates}}));
+        assert_eq!(result["status"], "ok", "{}", result["message"]);
+        let out = &result["data"];
+        assert!(!out["candidates"].as_array().unwrap().contains(&json!(5)));
+        assert_eq!(
+            out["network"]["nodes"][4]["support"],
+            net["nodes"][4]["support"]
+        );
+    }
 }
