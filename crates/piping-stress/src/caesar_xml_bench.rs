@@ -31,6 +31,9 @@
 //! the sustained index CAESAR II prints there. Where a CAESAR II bend has no station at its
 //! near tangent, its stress there is rebuilt by statics from its element end forces.
 //!
+//! `CAESAR_XML_TEE_ENDS` compares EXP tee factors by leg, endpoint and plane. This
+//! keeps a neighbouring bend or tee from masking a local factor in the run maximum.
+//!
 //! The Code choices CAESAR II made are read from the output and set in `StressOptions`: S_A by
 //! eq. (1a) (`CAESAR_XML_SA_EQ1B` switches to eq. (1b)), and under B31.3-2022 the 90° bend k from
 //! 1.3/h and the bend SIF as its sustained index.
@@ -55,6 +58,8 @@ use piping_ir::{OperatingCondition, PipingNetwork, StressCase};
 use crate::{
     solve_stress, BendPoint, EdgeStressResult, NodalDisplacement, StressOptions, StressResult,
 };
+
+mod tee_ends;
 
 const N_PER_LBF: f64 = 4.448_222;
 
@@ -1169,6 +1174,9 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             println!("  solver: {w}");
         }
     }
+    if !result.converged {
+        return Err("Unconverged model excluded from the XML comparison".into());
+    }
     let ours = Ours {
         result: &result,
         single: net.conditions.len() == 1,
@@ -1191,6 +1199,9 @@ fn run_model(model: &ModelFiles) -> Result<ModelReport, String> {
             .collect::<Vec<_>>(),
         &common,
     );
+    if std::env::var_os("CAESAR_XML_TEE_ENDS").is_some() {
+        tee_ends::report(&net, &opts, &out, &common, &our_runs)?;
+    }
     let stations = Stations {
         edges: net
             .edges
@@ -1328,6 +1339,9 @@ fn compare_case(
                         || (r.from_condition == *ca && r.to_condition == *cb)
                 })
                 .map(|r| {
+                    if !r.verified {
+                        println!("  {name:<26} UNVERIFIED operating range, diagnostic values only");
+                    }
                     r.edges
                         .iter()
                         .map(|e| (e.edge_id, (e.se_mpa, e.sa_mpa)))

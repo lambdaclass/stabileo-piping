@@ -78,3 +78,30 @@ test("pressure-stiffened elbow keeps the displacement component separate from pr
     assert.ok(Math.abs(high.susForceKn[0] - (enableBourdon ? -0.02791562 : 0)) < 1e-7);
   }
 });
+
+test("moving guide changes contact face without clearing pressure review", async () => {
+  await init({ module_or_path: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
+  const request = readFileSync(new URL("../../docs/examples/pressure-guide.json", import.meta.url), "utf8");
+  const { status, error, data } = JSON.parse(execute_command_json(request));
+  assert.equal(status, "ok", error);
+  assert.equal(data.usedNonlinearContact, true);
+  assert.equal(data.converged, true);
+  assert.equal(data.passed, false);
+  // Signed reactions on the pipe from the two-sided compatibility calculation in pressure_elbow.rs.
+  for (const [id, sus, ope] of [
+    ["COLD_LOW", 0, 0.22168910],
+    ["COLD_HIGH", -0.01106848, 0.20226210],
+    ["HOT_LOW", 0, 0],
+    ["HOT_HIGH", -0.01106848, -0.00657731],
+  ]) {
+    const tip = data.conditionReactions.find(c => c.conditionId === id).reactions.find(r => r.nodeId === 3);
+    assert.ok(Math.abs(tip.susForceKn[0] - sus) < 1e-7, id + " SUS");
+    assert.ok(Math.abs(tip.opeForceKn[0] - ope) < 1e-7, id + " OPE");
+  }
+  const { conditions } = JSON.parse(request).network;
+  const pressure = id => conditions.find(c => c.id === id).pressurePa;
+  assert.equal(data.conditionRanges.length, 6);
+  for (const pair of data.conditionRanges) {
+    assert.equal(pair.verified, pressure(pair.fromCondition) === pressure(pair.toCondition));
+  }
+});

@@ -288,7 +288,8 @@ export function buildReport(
       return cases.map((lc) => ({
         title: `Restraint loads — ${caseTitle(lc)}`,
         caption: lc.reactions
-          ? "Global axes, Z up. Load exerted by the support on the pipe."
+          ? (lc.verified === false ? "Unverified load case. Review the solver warnings before using these reactions. " : "")
+            + "Global axes, Z up. Load exerted by the support on the pipe."
             + (lc.type === "OPE" ? " Operating reactions per §319.5.1 (Em/Ea, cold spring) as the engine reports them." : "")
           : lc.reactionsNA,
         columns: ["Node", "Type", u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),

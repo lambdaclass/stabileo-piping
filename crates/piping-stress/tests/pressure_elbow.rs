@@ -131,6 +131,13 @@ fn restrained_elbow_by_virtual_work() {
     }
 }
 
+// Peak displacement stress in MPa at the bend and on the outlet tangent.
+fn displacement_ranges(df: f64, sif: f64) -> [(usize, f64); 2] {
+    let bend = df * ((PI / 32.).cos() / AREA + sif * 2. / Z) / 1000.;
+    let outlet = df * (2. - R) / Z / 1000.;
+    [(1, bend), (2, outlet)]
+}
+
 /// The displacement component of all six pairs survives reversal and removal of Bourdon strain.
 /// A numerical match never clears the separate review required by a change of pressure.
 #[test]
@@ -156,9 +163,7 @@ fn displacement_component_with_pressure_stiffening() {
                     * (thermal_strain(a) / chord_flexibility(ka).0
                         - thermal_strain(b) / chord_flexibility(kb).0)
                         .abs();
-                let bend = df * ((PI / 32.).cos() / AREA + ia.max(ib) * 2. / Z) / 1000.;
-                let outlet = df * (2. - R) / Z / 1000.;
-                for (edge, expected) in [(1, bend), (2, outlet)] {
+                for (edge, expected) in displacement_ranges(df, ia.max(ib)) {
                     let actual = pair
                         .edges
                         .iter()
@@ -168,6 +173,116 @@ fn displacement_component_with_pressure_stiffening() {
                     let name =
                         format!("{a} to {b}, Bourdon {bourdon}, E{edge} displacement range [MPa]");
                     check(&name, expected, actual, Tol::Abs(1e-7));
+                }
+            }
+        }
+    }
+}
+
+/// Independent scalar compatibility at the outlet. Gravity and the vertical seat
+/// decouple from the horizontal problem because this guide has zero friction.
+fn guide_response(id: &str, bourdon: bool, movement: f64, operating: bool) -> [f64; 3] {
+    let (p, k, _) = factors(id);
+    let (xx, xy) = chord_flexibility(k);
+    let pressure = if bourdon {
+        0.4 * p * PI * ID * ID / (4. * E * AREA)
+    } else {
+        0.
+    };
+    let strain = pressure + if operating { thermal_strain(id) } else { 0. };
+    let travel = 3. * strain - if operating { movement } else { 0. };
+    let overtravel = travel.signum() * (travel.abs() - 0.00015).max(0.);
+    // Path between N1 and N3, including eight chords and both cut-back tangents.
+    let span = 5. - 2. * R + 16. * R * (PI / 32.).sin();
+    let kn = 10_000. * 3. * E * I / span.powi(3);
+    let fx = -overtravel / (xx + 1. / kn);
+    [fx, 3. * strain + xx * fx, 2. * strain + xy * fx]
+}
+
+#[test]
+fn pressure_elbow_with_moving_guide_changes_contact_face() {
+    let q: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/examples/pressure-guide.json")).unwrap();
+    let mut net: PipingNetwork = serde_json::from_value(q["network"].clone()).unwrap();
+    let mut opts: StressOptions = serde_json::from_value(q["options"].clone()).unwrap();
+    let movement = net.nodes[2].imposed_displacement_m.unwrap()[0];
+    assert_eq!(movement, 0.0022);
+    for dx in [movement, 0.] {
+        net.nodes[2].imposed_displacement_m = Some([dx, 0., 0.]);
+        for bourdon in [true, false] {
+            opts.enable_bourdon = bourdon;
+            let result = solve_stress(&net, &opts).unwrap();
+            assert!(result.used_nonlinear_contact && result.converged && !result.passed);
+            assert_eq!(result.condition_reactions.len(), 4);
+            let near = |case: &str, name: &str, actual: f64, expected: f64, tol: f64| {
+                assert!(
+                    (actual - expected).abs() <= tol,
+                    "{case}, guide dx={dx}, Bourdon={bourdon}, {name}: expected {expected}, got {actual}"
+                );
+            };
+            for c in &result.condition_reactions {
+                let id = &c.condition_id;
+                let guide = c.reactions.iter().find(|r| r.node_id == 3).unwrap();
+                let anchor = c.reactions.iter().find(|r| r.node_id == 1).unwrap();
+                let d = result
+                    .condition_displacements
+                    .iter()
+                    .find(|d| d.condition_id == *id)
+                    .unwrap()
+                    .displacements
+                    .iter()
+                    .find(|d| d.node_id == 3)
+                    .unwrap();
+                for (operating, force, base, moment, u) in [
+                    (
+                        false,
+                        guide.sus_force_kn,
+                        anchor.sus_force_kn,
+                        anchor.sus_moment_knm,
+                        d.sus.translation_m,
+                    ),
+                    (
+                        true,
+                        guide.ope_force_kn,
+                        anchor.ope_force_kn,
+                        anchor.ope_moment_knm,
+                        d.ope.translation_m,
+                    ),
+                ] {
+                    let case = format!("{id} {}", if operating { "OPE" } else { "SUS" });
+                    let [fx, ux, uy] = guide_response(id, bourdon, dx, operating);
+                    near(&case, "guide Fx", force[0], fx, 1e-8);
+                    near(&case, "anchor Fx", base[0], -fx, 1e-8);
+                    near(&case, "anchor Mz", moment[2], 2. * fx, 1e-8);
+                    near(&case, "guide Ux", u[0], ux, 1e-10);
+                    near(&case, "guide Uy", u[1], uy, 1e-10);
+                }
+            }
+            assert_eq!(result.condition_ranges.len(), 6);
+            for pair in &result.condition_ranges {
+                let (a, b) = (&pair.from_condition, &pair.to_condition);
+                let (pa, _, ia) = factors(a);
+                let (pb, _, ib) = factors(b);
+                assert_eq!(pair.verified, pa == pb);
+                let increment = |id: &str| {
+                    guide_response(id, bourdon, dx, true)[0]
+                        - guide_response(id, bourdon, dx, false)[0]
+                };
+                let df = (increment(a) - increment(b)).abs();
+                for (edge, expected) in displacement_ranges(df, ia.max(ib)) {
+                    let actual = pair
+                        .edges
+                        .iter()
+                        .find(|e| e.edge_id == edge)
+                        .unwrap()
+                        .se_mpa;
+                    near(
+                        &format!("{a} to {b}"),
+                        &format!("E{edge} S_E"),
+                        actual,
+                        expected,
+                        1e-7,
+                    );
                 }
             }
         }

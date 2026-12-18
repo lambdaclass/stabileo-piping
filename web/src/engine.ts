@@ -1,4 +1,5 @@
 import type { ReducerCandidate } from "./reducer-review.ts";
+import { parseOccasional } from "./load-cases.ts";
 import initWasm, * as wasmApi from "./wasm/piping_wasm.js";
 import {
   DEFAULT_CONSTRAINTS,
@@ -690,28 +691,10 @@ export class PipingEngine {
         kFactor,
       },
     });
-    const raw = unwrapEnvelope(wasmApi.execute_command_json(cmd)) as Record<string, unknown>;
-    const solveMs = performance.now() - t0;
-    this.lastSolveMs = solveMs;
-    return {
-      result: {
-        caseName: typeof raw.caseName === "string" ? raw.caseName : caseName,
-        kFactor: typeof raw.kFactor === "number" ? raw.kFactor : kFactor,
-        passed: Boolean(raw.passed),
-        verified: raw.verified !== false,
-        governingRatio: typeof raw.governingRatio === "number" ? raw.governingRatio : 0,
-        maxDisplacementM: typeof raw.maxDisplacementM === "number" ? raw.maxDisplacementM : 0,
-        maxOccDisplacementM:
-          typeof raw.maxOccDisplacementM === "number" ? raw.maxOccDisplacementM : 0,
-        edges: Array.isArray(raw.edges) ? (raw.edges as OccasionalStressResult["edges"]) : [],
-        reactions: Array.isArray(raw.reactions) ? (raw.reactions as OccasionalStressResult["reactions"]) : [],
-        warnings: Array.isArray(raw.warnings)
-          ? raw.warnings.filter((w): w is string => typeof w === "string")
-          : [],
-        ...(typeof raw.networkFingerprint === "string" ? { networkFingerprint: raw.networkFingerprint } : {}),
-      },
-      solveMs,
-    };
+    const result = parseOccasional(unwrapEnvelope(wasmApi.execute_command_json(cmd)), caseName, kFactor);
+    if (!result) throw new Error("Missing occasional stress results.");
+    this.lastSolveMs = performance.now() - t0;
+    return { result, solveMs: this.lastSolveMs };
   }
 
   public async solveHydrotest(

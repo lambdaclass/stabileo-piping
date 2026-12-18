@@ -2052,7 +2052,9 @@ export interface SupportLoadSheet {
   notes: string[];
   warnings: string[];
   /** The loads as Stabileo model code (`stabileo-model 1`). */
-  stabileoFragment: string;
+  stabileoFragment?: string;
+  transferIssue?: string;
+  initialStiffnessOnly?: boolean;
 }
 
 /** Support loads enveloped over the sheets of several operating conditions (`supportLoadEnvelope`). */

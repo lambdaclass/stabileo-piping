@@ -699,6 +699,9 @@ pub fn stabileo_export(
     sheet: &SupportLoadSheet,
     options: &StabileoExportOptions,
 ) -> Result<StabileoExport, String> {
+    if let Some(issue) = sheet.transfer_issue() {
+        return Err(format!("Stabileo export unavailable. {issue}"));
+    }
     let placement = options.placement.clone();
     for v in placement
         .origin_m

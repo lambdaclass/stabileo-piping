@@ -89,6 +89,7 @@ fn sheet(points: &[[f64; 3]], load: [f64; 6]) -> SupportLoadSheet {
         nonlinear_supports: false,
         superposable: true,
         converged: true,
+        initial_stiffness_only: false,
         test_density_kg_m3: 998.2,
         notes: vec![],
         warnings: vec![],
@@ -427,4 +428,19 @@ fn structural_reference_uses_the_export_frame_and_omits_offset_members() {
     assert_eq!(preview["members"][2]["attrs"]["rollAngle"], 30);
     assert_eq!(preview["members"][2]["start"][0], 6.0);
     assert!(structural_preview("stabileo-model 1\nmode 2d").is_err());
+}
+
+#[test]
+fn diagnostic_sheets_cannot_be_reexported_or_enveloped() {
+    let good = sheet(&[[0., 0., 5.]], [1.; 6]);
+    for initial in [false, true] {
+        let mut blocked = good.clone();
+        blocked.converged = initial;
+        blocked.initial_stiffness_only = initial;
+        let saved = serde_json::to_string(&blocked).unwrap();
+        let reopened = serde_json::from_str(&saved).unwrap();
+        assert!(stabileo_export(&reopened, &with_model()).is_err());
+        assert!(piping_stress::support_loads::stabileo_fragment(&reopened, None).is_empty());
+        assert!(piping_stress::support_loads::support_load_envelope(&[good.clone(), reopened]).is_err());
+    }
 }

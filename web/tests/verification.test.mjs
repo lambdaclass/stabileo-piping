@@ -1,8 +1,9 @@
+import {readFile} from "node:fs/promises";
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {buildLoadCases} from '../src/load-cases.ts';
+import {buildLoadCases, parseOccasional} from '../src/load-cases.ts';
 import {buildReport, tablesToCsv} from '../src/reports.ts';
-import {open, save} from './workbench.mjs';
+import {download, open, save} from './workbench.mjs';
 
 async function load(page, name, edit) {
   const {network} = await save(page);
@@ -63,8 +64,19 @@ test('transient review separates pressure and stress, retains overloads and clea
   assert.ok(await result.getByRole('cell', {name:'Unverified',exact:true}).count());
   assert.equal(await result.getByRole('cell', {name:'Within limit',exact:true}).count(), 0);
   await solveHistory(page, 20, 16);
+  const peaks = result.locator("table").filter({hasText: "Mode check"});
+  assert.equal(await peaks.count(), 2);
+  assert.match(await peaks.first().innerText(), /Full \(kN\)/);
+  assert.match(await peaks.last().innerText(), /Full \(kN·m\)/);
+  for (const table of await peaks.all()) {
+    assert.match(await table.innerText(), /Review|Below threshold/);
+  }
   assert.doesNotMatch(await result.innerText(), /Unverified|time step is too large/);
   assert.ok(await result.getByRole('cell', {name:'Within limit',exact:true}).count());
+  await solveHistory(page, 1, 16);
+  assert.match(await result.innerText(), /Support loads not compared/);
+  assert.ok(await result.getByRole('cell', {name:'Not compared',exact:true}).count());
+  assert.equal(await result.getByRole('cell', {name:'Below threshold',exact:true}).count(), 0);
 });
 
 test('the mesh cap is visible at the top of the history and in the computed DLF review', async t => {
@@ -77,6 +89,12 @@ test('the mesh cap is visible at the top of the history and in the computed DLF 
   assert.match(await result.innerText(), /64 divisions on edge.*17/);
   assert.match(await result.innerText(), /Verify the frequencies before accepting/);
   assert.doesNotMatch(await result.innerText(), /Within limit/);
+  const button = result.getByRole('button', {name: 'Export reaction differences CSV'});
+  const csv = await download(page, () => button.click());
+  const [header,...loads] = csv.trim().split(/\r?\n/).map(line => line.split(','));
+  assert.deepEqual(header.slice(-3), ['stress_verified', 'stress_issues', 'load_mode_check']);
+  assert.ok(loads.length > 0);
+  assert.ok(loads.every(row => row.at(-3) === 'false' && row.at(-2).split('|').includes('spanMeshLimit')));
 });
 
 test('vertical shafts keep the loads in plant axes without a horizontal pump verdict', async t => {
@@ -107,8 +125,13 @@ test('occasional reports preserve verification through the case list, summary an
     evaluation: {stress: {elements: [], reactions: [], displacements: [], unverifiedSifNodes: []}},
   };
   const units = {head: name => name, fmt: String};
-  for (const [verified, ratio, verdict] of [[false, 0.8, 'INCOMPLETE'], [false, 1.2, 'FAIL'], [true, 0.8, 'PASS']]) {
-    const result = {verified, kFactor: 1.33, edges: [{edgeId: 4, totalStressMpa: ratio*100, allowableMpa: 100, ratio}]};
+  for (const [verified, ratio, verdict] of [[false, 0.8, 'INCOMPLETE'], [undefined, 0.8, 'INCOMPLETE'], [false, 1.2, 'FAIL'], [true, 0.8, 'PASS']]) {
+    const result = parseOccasional({verified, passed:true, kFactor: 1.33,
+      edges: [{edgeId: 4, totalStressMpa: ratio*100, allowableMpa: 100, ratio, passed:true}],
+      reactions:[{nodeId:1, occForceKn:[1,2,3], occMomentKnm:[0,0,0], combinedForceKn:[1,2,4], combinedMomentKnm:[0,0,0]}],
+    }, 'Wind');
+    assert.equal(result.passed, verified === true);
+    assert.equal(result.edges[0].passed, verified === true);
     const set = buildLoadCases(bundle, [{source: 'wind', kind: 'WIN', title: 'Wind', result}]);
     const key = 'occ:wind';
     const row = set.cases.find(lc => lc.key === key);
@@ -117,6 +140,10 @@ test('occasional reports preserve verification through the case list, summary an
     assert.equal(tables[0].rows.at(-1).at(-1).text, verdict);
     assert.ok(tablesToCsv(tables).includes(verdict));
     assert.equal(buildReport('elements', bundle, set, units, [key])[0].caption, row.codeCheck);
+    for (const source of ['occonly:wind', key]) {
+      const reactions = buildReport('restraints', bundle, set, units, [source]);
+      assert.equal(tablesToCsv(reactions).includes('Unverified load case'), !verified);
+    }
   }
 });
 
@@ -165,4 +192,161 @@ test('an unverified pressure cycle alone is incomplete, while a real overload st
     assert.match(await review.textContent(), /Incomplete.*Review.*Operating range/s);
     assert.match(report, new RegExp('Design Check:[*][*] ' + verdict.toUpperCase()));
   }
+});
+
+test("delayed quadratic closure plots signed valve flow and clears its CSV on edit", async t => {
+  const page = await open(t);
+  await openHistory(page);
+  await page.fill("#surge-start","0.04");
+  await page.fill("#surge-exponent","2");
+  const results = await solveHistory(page, 8, 16);
+  await results.getByRole("img",{name:/Valve E11.*L\/s/}).waitFor();
+  const button = results.getByRole("button",{name:"Export valve flow CSV"});
+  const [header,...samples] = (await download(page, () => button.click())).trim().split(/\r?\n/);
+  assert.equal(header, "time_s,edge_id,flow_m3_s");
+  const rows = samples.map(s => s.split(",").map(Number));
+  assert.ok(rows.length > 10);
+  assert.ok(rows.every(([t,id,q]) => id === 11 && Number.isFinite(q) && (t < 0.09 || q === 0)));
+  assert.ok(rows.some(([t,,q]) => t > 0.02 && t < 0.04 && q > 0));
+  assert.ok(rows.some(([t,,q]) => t > 0.09 && q === 0));
+  await page.fill("#surge-exponent","1");
+  assert.equal(await button.count(),0);
+});
+
+test("both hydraulic reference projects reproduce the valve samples without a structural solve", async t => {
+  const page = await open(t);
+  for (const [model, flow] of [["line",8.38886], ["branch",8.11659]]) {
+    const file = `../docs/examples/surge-${model}.json`;
+    const {network, options, event} = JSON.parse(await readFile(file, "utf8"));
+    await page.setInputFiles("#file-upload", file);
+    await page.waitForFunction(name => document.querySelector("#network-title").textContent === name, network.name);
+    await page.locator("#btn-open-surge").evaluate(button => button.click());
+    await page.selectOption("#surge-event", "valve:" + event.edgeId);
+    await page.selectOption("#surge-demand", options.demandModel);
+    await page.fill("#surge-probes", "99999");
+    assert.equal(await page.locator("#surge-probes").evaluate(input => input.checkValidity()), false);
+    for (const [id, v] of Object.entries({
+      tc:event.closureTimeS, start:event.startTimeS, exponent:event.exponent,
+      reaches:options.minReaches, speed:options.waveSpeedMS, duration:options.durationS,
+      points:options.maxHistoryPoints, probes:options.historyNodes.join(", "), dlf:0,
+    })) await page.fill("#surge-" + id, String(v));
+    await page.click(".surge-form button[type=submit]");
+    const results = page.locator(".surge-results");
+    const button = results.getByRole("button", {name:"Export valve flow CSV"});
+    await button.waitFor({timeout:10000});
+    assert.equal(await results.locator(".surge-chart").first().locator("path.series").count(), options.historyNodes.length);
+    const readable = await results.locator(".surge-chart").evaluateAll(charts => charts.map(chart => {
+      const labels = [...chart.querySelectorAll("text.tick")];
+      const unit = labels.find(label => ["H (m)", "L/s"].includes(label.textContent)).getBBox();
+      return labels.filter(label => label.textContent.endsWith(" s")).every(label => {
+        const box = label.getBBox();
+        return box.x + box.width <= chart.viewBox.baseVal.width;
+      }) && unit.y + unit.height < labels[4].getBBox().y;
+    }));
+    assert.deepEqual(readable, [true, true]);
+    const csv = await download(page, () => button.click());
+    const samples = csv.trim().split(/\r?\n/).slice(1).map(line => line.split(",").map(Number));
+    assert.equal(samples.length, 3001);
+    assert.ok(Math.abs(samples[200][2] * 1000 - flow) < 0.00001);
+    assert.ok(samples[299][2] > 0);
+    assert.equal(samples[300][2], 0);
+    await page.fill("#surge-speed", "1100");
+    assert.equal(await button.count(), 0);
+  }
+});
+
+test("damper loads CSV ties both bases to device inputs and disappears on removal", async t => {
+  const page = await open(t);
+  await openHistory(page);
+  await page.click("#surge-add-device");
+  const device = page.locator(".surge-device");
+  await device.locator("select").selectOption("13");
+  const inputs = device.locator("input");
+  await inputs.nth(2).fill("1");
+  await inputs.nth(3).fill("10000");
+  await inputs.nth(4).fill("0.25");
+  const out = await solveHistory(page, 8, 16);
+  const button = out.getByRole("button", {name:"Export damper loads CSV"});
+  const contents = await download(page, () => button.click());
+  const [header,...rows] = contents.trim().split(/\r?\n/).map(s => s.split(","));
+  assert.equal(header[12], "dissipated_energy_J");
+  assert.deepEqual(header.slice(-3), ['stress_verified','stress_issues','load_mode_check']);
+  assert.equal(rows.length, 2);
+  for (const [i,r] of rows.entries()) {
+    assert.deepEqual(r.slice(0,7).map(Number), [1,13,1,0,1,10000,0.00025]);
+    assert.equal(r[8], i ? "reduced" : "full");
+    assert.equal(+r[9], i ? 4 : 8);
+    assert.ok(+r[11] > 0 && +r[11] < 0.2 && +r[12] > 0);
+    assert.equal(r.length,header.length);
+    assert.ok(+r[13] > 0 && +r[13] < 0.2);
+    assert.equal(Math.abs(+r[15] - +r[14]), +r[16]);
+    assert.equal(r[17], String(+r[16] > Math.max(0.05 * Math.abs(+rows[0][10]),0.001)));
+    assert.equal(r[7] === 'Review', r[17] === 'true' || r[18] === 'true');
+    assert.equal(r.at(-1), r[7] === 'Review' ? 'review' : 'withinThreshold');
+  }
+  assert.equal(await out.getByText("Review damper loads", {exact:true}).count(), rows[0][7] === "Review" ? 1 : 0);
+  const table = out.locator("table").filter({hasText:"Energy (J)"});
+  assert.match(await table.innerText(), /N13/);
+  assert.ok((await table.innerText()).includes(Number(rows[0][10]).toFixed(3)));
+  await solveHistory(page, 20, 1);
+  const coarse = (await download(page, () => button.click())).trim().split(/\r?\n/).slice(1);
+  assert.equal(coarse.length,2);
+  assert.ok(coarse.every(line => line.split(',').at(-3) === 'false' && line.includes('coarseTimeStep')));
+  await device.getByRole("button",{name:"Remove"}).click();
+  assert.equal(await button.count(),0);
+});
+
+test("support difference export preserves the simultaneous signed vectors and clears on edits", async t => {
+  const page = await open(t);
+  await openHistory(page);
+  const result = await solveHistory(page, 8, 16);
+  const exportButton = result.getByRole("button",{name:"Export reaction differences CSV"});
+  const csv = await download(page, () => exportButton.click());
+  const [header,...rows] = csv.trim().split(/\r?\n/).map(line => line.split(","));
+  assert.equal(header[14],"vector_review");
+  assert.deepEqual(header.slice(-3), ['stress_verified','stress_issues','load_mode_check']);
+  const table = result.locator(".reaction-differences tbody");
+  assert.equal(await table.locator("tr").count(),rows.length);
+  assert.ok(rows.length > 0);
+  for (const row of rows) {
+    assert.equal(row.length, header.length);
+    assert.equal(row.at(-1), 'review');
+    assert.deepEqual(row.slice(3,5), ["4","8"]);
+    assert.ok(+row[5] > 0 && +row[5] < 0.2);
+    const magnitude = Math.hypot(...[0,1,2].map(i => row[i+9] - row[i+6]));
+    assert.ok(Math.abs(magnitude-row[12]) < 1e-9);
+    assert.equal(row[14], String(magnitude > Math.max(0.05*row[13],1e-6)));
+  }
+  const flagged = rows.filter(r => r[14] === "true");
+  assert.equal(await table.locator("tr.sensitive").count(),flagged.length);
+  assert.ok(flagged.length);
+  await page.fill("#surge-modes","1");
+  assert.equal(await exportButton.count(),0);
+  await solveHistory(page, 1, 16);
+  assert.equal(await exportButton.count(),0);
+  assert.match(await result.innerText(), /Support loads not compared/);
+});
+
+test('initial-slope support loads remain inspectable without a structural transfer', async t => {
+  const page = await open(t);
+  await load(page, 'Support transfer with a bilinear stop', network => {
+    network.nodes[0].support = {kind:'flexible',k_trans_kn_m:[0,0,0],k_rot_knm_rad:[1e5,0,0]};
+    network.stressData = {...network.stressData,
+      fixedDofs:{1:[true,true,true,false,true,true]},
+      bilinearStops:{1:[{dof:3,yieldLoad:100,secondStiffness:10}]}};
+  });
+  await page.click('[data-workspace="deliverables"]');
+  await page.selectOption('#report-select','supportLoads');
+  await page.waitForSelector('#btn-report-sheet-json:enabled');
+  assert.ok(await page.isDisabled('#btn-report-stabileo'));
+  const result=JSON.parse(await download(page,()=>page.click('#btn-report-sheet-json')));
+  for(const sheet of [result].flat()) {
+    assert.ok(sheet.supports.length);
+    assert.equal(sheet.initialStiffnessOnly,true);
+    assert.match(sheet.transferIssue,/initial stiffness/);
+    assert.equal(sheet.stabileoFragment,undefined);
+  }
+  await page.fill('#stabileo-dx','1');
+  await page.getByText(/Stabileo export unavailable.*initial stiffness/).first().waitFor({state:"attached"});
+  assert.ok(await page.isDisabled('#btn-report-stabileo'));
 });

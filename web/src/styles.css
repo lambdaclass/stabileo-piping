@@ -1171,7 +1171,7 @@ textarea:focus {
 .surge-chart .s0 { stroke: #2563eb; }
 .surge-chart .s1 { stroke: #c2410c; }
 .surge-chart .s2 { stroke: #15803d; }
-.surge-legend { display: flex; gap: 16px; margin: 0; font-size: 12px; color: var(--text-muted); }
+.surge-legend { display: flex; flex-wrap: wrap; gap: 16px; margin: 0; font-size: 12px; color: var(--text-muted); }
 .surge-legend .key::before {
   content: "";
   display: inline-block;
@@ -2003,7 +2003,7 @@ dialog.modal-card:not([open]) { display: none; }
 #points-table input.cell-input[data-point-name] { text-align: left; font-family: var(--font-sans); min-width: 110px; }
 
 /* Structural time history of a surge event. */
-#surge-dynamics:not([hidden]), .surge-device {
+#surge-sampling, #surge-dynamics:not([hidden]), .surge-device {
   display: flex;
   align-items: end;
   gap: 10px;
@@ -2014,6 +2014,7 @@ dialog.modal-card:not([open]) { display: none; }
   padding: 10px;
   border-radius: 6px;
 }
+#surge-sampling .field { flex: 1 1 150px; }
 .surge-device .field { flex: 1 1 95px; min-width: 0; }
 .surge-device input, .surge-device select { width: 100%; }
 
@@ -2116,3 +2117,13 @@ dialog.modal-card:not([open]) { display: none; }
 #structural-review .tee-comparison:not([data-basis="standard"]) td:is(:nth-child(6),:nth-child(7)),
 #structural-review .tee-comparison td:last-child { font-weight: 650; background: color-mix(in srgb, var(--active) 9%, transparent); }
 #structural-review .rack-summary select { font: inherit; width: auto; max-width: 100%; }
+.surge-results .reaction-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.surge-results .reaction-differences { min-width: 0; }
+.surge-results .reaction-differences td { white-space: nowrap; font-variant-numeric: tabular-nums; }
+.surge-results .reaction-differences .sensitive td:nth-child(3) { color: var(--warn); font-weight: 600; }

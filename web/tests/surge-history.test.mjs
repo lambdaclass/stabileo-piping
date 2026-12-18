@@ -27,6 +27,11 @@ function solve(modes, minReaches, dampers = [damper], net = network) {
   const h = data.structuralHistory;
   assert.ok(Array.isArray(h.verificationIssues));
   assert.equal(h.verified, h.verificationIssues.length === 0);
+  const expected = checks => !checks.length ? "notCompared" : checks.some(Boolean) ? "review" : "withinThreshold";
+  assert.equal(h.supportModeCheck, expected(h.supportSensitivity.map(row =>
+    row.forceSensitive || row.momentSensitive || row.forceDifference.sensitive || row.momentDifference.sensitive)));
+  assert.equal(h.damperModeCheck, expected(h.damperSummaries.filter(row => row.reduced).map(row =>
+    row.forceSensitive || row.forceDifference.sensitive)));
   for (const edge of h.edgePeaks) assert.equal(edge.passed, h.verified && edge.ratio <= 1);
   assert.equal(h.timesS.length, data.steps + 1);
   assert.equal(h.governingRatio.length, h.timesS.length);
@@ -72,4 +77,83 @@ test("the model's own snubbers hold the pipe in the time history", () => {
   const reaction = snubbed.supportPeaks.find((s) => s.nodeId === 13);
   assert.ok(Math.abs(reaction.forceKn[0]) > 0);
   assert.notEqual(peak(snubbed.maxDisplacementM), peak(free.maxDisplacementM));
+});
+
+test("support comparisons preserve both simultaneous peak sets from the smaller basis", () => {
+  // Both solves stay on the initial 10 Hz mesh. Higher counts can refine the
+  // standalone mesh differently from the reduced basis of a larger solve.
+  const h = solve(4, 16);
+  const reduced = solve(h.reducedModes, 16);
+  const delta = h.damperSummaries[0].forceDifference;
+  const differences = h.damperForcesN[0].map((v,i) => Math.abs(v - reduced.damperForcesN[0][i]));
+  const k = differences.indexOf(peak(differences));
+  assert.ok(Math.abs(delta.magnitudeN - differences[k]) < 1e-6);
+  assert.ok(Math.abs(delta.timeS - (h.timesS[k] + h.timesS[k + 1]) / 2) < 1e-12);
+  assert.equal(delta.fullN, h.damperForcesN[0][k]);
+  assert.ok(Math.abs(delta.reducedN - reduced.damperForcesN[0][k]) < 1e-6);
+  assert.equal(delta.sensitive, delta.magnitudeN > Math.max(0.001, 0.05 * peak(h.damperForcesN[0])));
+  assert.ok(h.frequenciesHz.at(-1) < 10);
+  assert.equal(h.reducedModes, 2);
+  assert.equal(h.supportSensitivity.length, h.supportPeaks.length);
+  assert.ok(h.supportSensitivity.length > 0);
+  const norm = v => Math.hypot(...v);
+  let differentTimes = false;
+  for (const row of h.supportSensitivity) {
+    const atNode = s => s.nodeId === row.nodeId;
+    const force = h.supportPeaks.find(atNode), moment = h.supportMomentPeaks.find(atNode);
+    assert.ok(norm(force.forceKn) >= norm(moment.forceKn));
+    assert.ok(norm(moment.momentKnm) >= norm(force.momentKnm));
+    differentTimes ||= force.timeS !== moment.timeS;
+    for (const [small, standalone, full, vector, sensitive] of [
+      [row.reducedForcePeak, reduced.supportPeaks.find(atNode), force, "forceKn", row.forceSensitive],
+      [row.reducedMomentPeak, reduced.supportMomentPeaks.find(atNode), moment, "momentKnm", row.momentSensitive],
+    ]) {
+      const magnitude = norm(full[vector]);
+      const difference = vector === "forceKn" ? row.forceDifference : row.momentDifference;
+      const delta = norm(difference.full.map((x,i) => x - difference.reduced[i]));
+      assert.ok(Math.abs(delta - difference.magnitude) < 1e-10);
+      assert.ok(norm(difference.full) <= magnitude + 1e-10);
+      assert.ok(norm(difference.reduced) <= norm(small[vector]) + 1e-10);
+      assert.ok(delta + 1e-10 >= Math.abs(magnitude - norm(small[vector])));
+      assert.equal(difference.sensitive, delta > Math.max(0.05 * magnitude, 1e-6));
+      assert.ok(h.timesS.slice(1).some((t,i) => (t + h.timesS[i])/2 === difference.timeS));
+      assert.equal(sensitive, Math.abs(magnitude - norm(small[vector])) > Math.max(0.05 * magnitude, 1e-6));
+      assert.equal(small.nodeId, row.nodeId);
+      assert.equal(small.timeS, standalone.timeS);
+      for (const key of ["forceKn", "momentKnm"]) {
+        small[key].forEach((x, i) => assert.ok(Math.abs(x - standalone[key][i]) < 1e-6, key));
+      }
+    }
+  }
+  assert.ok(differentTimes);
+  const single = solve(1, 16);
+  assert.deepEqual(single.supportSensitivity, []);
+  assert.equal(single.supportMomentPeaks.length, single.supportPeaks.length);
+});
+
+test("damper summaries retain signed peaks, midpoint time and work in both axis directions", () => {
+  const device = { ...damper, deadbandMS: 0.00025 };
+  const direct = solve(8, 16, [device]);
+  const reverse = solve(8, 16, [{ ...device, axis: [-2, 0, -2] }]);
+  const [row] = direct.damperSummaries;
+  assert.deepEqual(row.device, device);
+  const forces = direct.damperForcesN[0], times = direct.timesS;
+  const j = forces.findIndex(f => Math.abs(f) === peak(forces));
+  assert.equal(row.full.peakForceN, forces[j]);
+  assert.ok(Math.abs(row.full.peakTimeS - (times[j]+times[j+1])/2) < 1e-12);
+  // Independent check from the inverse force law at active samples.
+  const work = forces.reduce((sum, f, i) => sum + Math.abs(f) *
+      (device.deadbandMS + Math.abs(f)/device.dampingNsM) * (times[i+1]-times[i]), 0);
+  assert.ok(work > 0 && Math.abs(row.full.dissipatedEnergyJ/work - 1) < 1e-8);
+  const flipped = reverse.damperSummaries[0];
+  for (const basis of ["full","reduced"]) {
+    assert.ok(Math.abs(row[basis].peakForceN + flipped[basis].peakForceN) < 1e-7);
+    assert.ok(Math.abs(row[basis].dissipatedEnergyJ - flipped[basis].dissipatedEnergyJ) < 1e-8);
+  }
+  assert.equal(row.forceSensitive, Math.abs(peak(forces) - Math.abs(row.reduced.peakForceN)) >
+    Math.max(0.001, 0.05*peak(forces)));
+  const [single] = solve(1, 16, [device]).damperSummaries;
+  assert.equal(single.reduced, null);
+  assert.equal(single.forceSensitive, null);
+  assert.equal(single.forceDifference, null);
 });

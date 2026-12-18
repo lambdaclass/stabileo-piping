@@ -2634,7 +2634,9 @@ class PipingWorkbenchApp {
       <label class="field"><span>Event</span><select id="surge-event">${events
         .map((e) => `<option value="${e.value}">${escapeHtml(e.label)}</option>`)
         .join("")}</select></label>
-      <label class="field"><span>Closure time (s)</span><input type="number" id="surge-tc" min="0" step="any" value="2" /></label>
+      <label class="field"><span>Closure time (s)</span><input type="number" id="surge-tc" min="0" step="any" value="2" required /></label>
+      <label class="field"><span>Closure start (s)</span><input type="number" id="surge-start" min="0" step="any" value="0" required /></label>
+      <label class="field"><span>Opening exponent</span><input type="number" id="surge-exponent" min="0" step="any" value="1" required title="Positive exponent of remaining closure time. 1 gives linear opening area. Flow also depends on head." /></label>
       <label class="field"><span>Pump WR² (kg·m²)</span><input type="number" id="surge-wr2" min="0" step="any" placeholder="zero inertia" title="Rotating inertia of pump, coupling and motor. Empty: the head drops to zero at once (worst downsurge)." /></label>
       <label class="field"><span>Pump speed (rpm)</span><input type="number" id="surge-rpm" min="1" step="any" value="1480" title="Rated speed, used with the inertia." /></label>
       <label class="field"><span>Protection</span><select id="surge-protect"><option value="">None</option>${protections
@@ -2644,14 +2646,21 @@ class PipingWorkbenchApp {
       <label class="field"><span>Gas volume (m³)</span><input type="number" id="surge-gas" min="0.001" step="any" value="1" title="Air vessel gas volume at the steady state (p·V^1.2 = constant)." /></label>
       <label class="field"><span>Air in / out (mm)</span><span class="field-pair"><input type="number" id="surge-air-in" min="0.1" step="any" value="50" title="Inflow orifice diameter of the air valve." /><input type="number" id="surge-air-out" min="0.1" step="any" value="5" title="Outflow orifice diameter: small cushions the column's return (anti-slam)." /></span></label>
       <label class="field"><span>Orifice area (m²)</span><input type="number" id="surge-orifice" min="0" step="any" placeholder="none" title="Throttling orifice between the line and the tank or vessel (loss K = 2.6 on the orifice velocity head). Empty: no throttling." /></label>
+      <fieldset id="surge-sampling">
+        <legend>Hydraulic model and sampling</legend>
+        <label class="field"><span>Wave speed (m/s)</span><input id="surge-speed" type="number" min="0.000001" step="any" placeholder="Calculated per pipe" title="Override wave speed for all pipes. Leave empty to calculate it for each pipe." /></label>
+        <label class="field"><span>Withdrawal</span><select id="surge-demand"><option value="orifice">Pressure dependent</option><option value="constant">Constant flow</option></select></label>
+        <label class="field"><span>Minimum pipe reaches</span><input type="number" id="surge-reaches" min="1" placeholder="4" title="Subdivisions in the pipe with the shortest travel time. Double to check the peaks." /></label>
+        <label class="field"><span>Duration (s)</span><input type="number" id="surge-duration" min="0.000001" step="any" placeholder="Automatic" /></label>
+        <label class="field"><span>Head probes · node IDs</span><input id="surge-probes" type="text" placeholder="Event endpoints" title="Enter up to three node numbers separated by commas or spaces." /></label>
+        <label class="field"><span>Target samples</span><input id="surge-points" type="number" min="1" placeholder="800" title="Approximate sample count for exported histories. This does not change the solver time step." /></label>
+      </fieldset>
       <label class="field"><span>Pipe stress DLF</span><input type="number" id="surge-dlf" min="0" step="any" value="2" title="Dynamic load factor on the peak leg forces for the B31.3 occasional check; 0 skips the check." /></label>
       <label class="field field-check"><input type="checkbox" id="surge-history" /><span>Structural time history</span></label>
       <fieldset id="surge-dynamics" hidden disabled>
         <legend>Modal response · linear supports</legend>
         <label class="field"><span>Modes</span><input type="number" id="surge-modes" min="1" value="20" required /></label>
         <label class="field"><span>Damping (%)</span><input type="number" id="surge-damping" min="0" max="99.99" step="any" value="3" required /></label>
-        <label class="field"><span>Minimum pipe reaches</span><input type="number" id="surge-reaches" min="1" value="16" required title="Subdivisions of the shortest pipe. They set the time step; double them and compare the peaks." /></label>
-        <label class="field"><span>Duration (s)</span><input type="number" id="surge-duration" min="0.000001" step="any" placeholder="Automatic" /></label>
         <button type="button" class="btn" id="surge-add-device">Add viscous damper</button>
       </fieldset>
       <label class="field field-check"><input type="checkbox" id="surge-dlf-modal" /><span>DLF per leg from the piping modes</span></label>
@@ -2661,14 +2670,30 @@ class PipingWorkbenchApp {
     out.append(form, results);
     const select = form.querySelector<HTMLSelectElement>("#surge-event")!;
     const tcInput = form.querySelector<HTMLInputElement>("#surge-tc")!;
+    const startInput = form.querySelector<HTMLInputElement>("#surge-start")!;
+    const exponentInput = form.querySelector<HTMLInputElement>("#surge-exponent")!;
+    exponentInput.oninput = () => exponentInput.setCustomValidity(exponentInput.valueAsNumber > 0 ? "" : "Enter a positive closure exponent.");
     const dlfInput = form.querySelector<HTMLInputElement>("#surge-dlf")!;
     const wr2Input = form.querySelector<HTMLInputElement>("#surge-wr2")!;
     const rpmInput = form.querySelector<HTMLInputElement>("#surge-rpm")!;
     const history = form.querySelector<HTMLInputElement>("#surge-history")!;
     const dynamics = form.querySelector<HTMLFieldSetElement>("#surge-dynamics")!;
-    history.onchange = () => { dynamics.hidden = dynamics.disabled = !history.checked; };
+    const reaches = form.querySelector<HTMLInputElement>("#surge-reaches")!;
+    const probes = form.querySelector<HTMLInputElement>("#surge-probes")!;
+    const probeIds = () => probes.value.trim() ? probes.value.trim().split(/[,\s]+/).map(Number) : [];
+    probes.oninput = () => {
+      const ids = probeIds();
+      const valid = ids.length <= 3 && new Set(ids).size === ids.length
+        && ids.every(id => network.nodes.some(node => node.id === id));
+      probes.setCustomValidity(valid ? "" : "Enter up to three different node IDs from this model.");
+    };
+    history.onchange = () => {
+      dynamics.hidden = dynamics.disabled = !history.checked;
+      reaches.placeholder = history.checked ? "16" : "4";
+    };
     const addDevice = dynamics.querySelector<HTMLButtonElement>("#surge-add-device")!;
     addDevice.onclick = () => {
+      invalidateSurge();
       const row = document.createElement("div");
       row.className = "surge-device";
       row.innerHTML = `
@@ -2678,7 +2703,7 @@ class PipingWorkbenchApp {
         <label class="field"><span>Damping (N·s/m)</span><input type="number" min="0.000001" step="any" required /></label>
         <label class="field"><span>Deadband (mm/s)</span><input type="number" min="0" step="any" value="0" required /></label>
         <button type="button" class="btn">Remove</button>`;
-      row.querySelector("button")!.onclick = () => row.remove();
+      row.querySelector("button")!.onclick = () => { row.remove(); invalidateSurge(); };
       dynamics.insertBefore(row, addDevice);
     };
     const modalInput = form.querySelector<HTMLInputElement>("#surge-dlf-modal")!;
@@ -2691,7 +2716,7 @@ class PipingWorkbenchApp {
     const airInInput = form.querySelector<HTMLInputElement>("#surge-air-in")!;
     const airOutInput = form.querySelector<HTMLInputElement>("#surge-air-out")!;
     const syncTc = () => {
-      tcInput.disabled = select.value.startsWith("pump:");
+      tcInput.disabled = startInput.disabled = exponentInput.disabled = select.value.startsWith("pump:");
       wr2Input.disabled = !select.value.startsWith("pump:");
       rpmInput.disabled = wr2Input.disabled;
       dlfInput.disabled = modalInput.checked;
@@ -2705,14 +2730,21 @@ class PipingWorkbenchApp {
     protectSelect.addEventListener("change", syncTc);
     modalInput.addEventListener("change", syncTc);
     syncTc();
+    let surgeGeneration = 0;
+    const invalidateSurge = () => {
+      surgeGeneration++;
+      results.replaceChildren();
+    };
+    form.addEventListener("input", invalidateSurge);
     form.addEventListener("submit", (ev) => {
       ev.preventDefault();
+      const generation = ++surgeGeneration;
       const [kind, id] = select.value.split(":");
       const edgeId = Number(id);
       const closureTimeS = Math.max(0, Number(tcInput.value) || 0);
       const event: SurgeEventInput =
         kind === "valve"
-          ? { kind: "valveClosure", edgeId, closureTimeS }
+          ? { kind: "valveClosure", edgeId, closureTimeS, startTimeS: startInput.valueAsNumber, exponent: exponentInput.valueAsNumber }
           : Number(wr2Input.value) > 0 && Number(rpmInput.value) > 0
             ? { kind: "pumpTrip", edgeId, inertia: { inertiaKgM2: Number(wr2Input.value), speedRpm: Number(rpmInput.value) } }
             : { kind: "pumpTrip", edgeId };
@@ -2737,12 +2769,15 @@ class PipingWorkbenchApp {
       if (protKind === "vessel") {
         options.airVessels = [{ nodeId: Number(protId), gasVolumeM3: Math.max(1e-3, Number(gasInput.value) || 1), ...throttle }];
       }
-      const value = (id: string) => dynamics.querySelector<HTMLInputElement>("#surge-" + id)!.valueAsNumber;
+      const value = (id: string) => form.querySelector<HTMLInputElement>("#surge-" + id)!.valueAsNumber;
       const stress = modalInput.checked ? { computeDlf: true } : { dynamicLoadFactor: dlf };
-      if (history.checked) {
-        options.minReaches = value("reaches");
-        if (value("duration") > 0) options.durationS = value("duration");
-      }
+      if (reaches.value !== "") options.minReaches = reaches.valueAsNumber;
+      else if (history.checked) options.minReaches = 16;
+      if (value("duration") > 0) options.durationS = value("duration");
+      if (value("speed") > 0) options.waveSpeedMS = value("speed");
+      if (value("points") > 0) options.maxHistoryPoints = value("points");
+      options.demandModel = form.querySelector<HTMLSelectElement>("#surge-demand")!.value;
+      options.historyNodes = probeIds();
       const dampers = Array.from(dynamics.querySelectorAll(".surge-device"), row => {
         const [x,y,z,dampingNsM,deadband] = Array.from(row.querySelectorAll("input"), input => input.valueAsNumber);
         return { nodeId: Number(row.querySelector("select")!.value), axis: [x,y,z], dampingNsM, deadbandMS: deadband / 1000 };
@@ -2756,8 +2791,11 @@ class PipingWorkbenchApp {
           history.checked ? { ...stress, timeHistory: true, modes: value("modes"), damping: value("damping") / 100, dampers }
             : modalInput.checked || dlf > 0 ? stress : undefined,
         )
-        .then((data) => renderSurge(results, data, nodeName))
+        .then((data) => {
+          if (generation === surgeGeneration) renderSurge(results, data, nodeName, downloadText);
+        })
         .catch((err: unknown) => {
+          if (generation !== surgeGeneration) return;
           const message = err instanceof Error ? err.message : String(err);
           results.innerHTML = `<p class="issue-row fail">${escapeHtml(message)}</p>`;
         });
@@ -3648,7 +3686,8 @@ class PipingWorkbenchApp {
       state.sheets.forEach((sheet, i) => {
         const name = `${slug}-support-loads-${slugify(sheet.conditionId)}`;
         const e = state?.exports?.[i];
-        downloadText(`${name}.stabileo.txt`, e?.fragment ?? sheet.stabileoFragment, "text/plain;charset=utf-8");
+        const fragment = e?.fragment ?? sheet.stabileoFragment;
+        if (fragment) downloadText(`${name}.stabileo.txt`, fragment, "text/plain;charset=utf-8");
         if (e?.mergedModel) downloadText(`${name}-merged.stabileo.txt`, e.mergedModel, "text/plain;charset=utf-8");
       });
     });
@@ -4450,8 +4489,8 @@ class PipingWorkbenchApp {
 
   private stabileoReady(state?: SupportSheets): boolean {
     if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement() || state.exportStatus) return false;
-    return this.stabileoOptions() === null ||
-      state.sheets.every((_, i) => !!state.exports?.[i]?.fragment);
+    return state.sheets.every((sheet, i) => sheet.converged && !sheet.initialStiffnessOnly && !sheet.transferIssue &&
+      (this.stabileoOptions() === null ? !!sheet.stabileoFragment : !!state.exports?.[i]?.fragment));
   }
 
   private invalidateStabileoExports(): void {
@@ -4474,8 +4513,11 @@ class PipingWorkbenchApp {
     const revision = this.exportRevision;
     const options = this.stabileoOptions();
     const sheets = state.sheets;
+    const blocked = sheets.find(s => s.transferIssue || !s.converged || s.initialStiffnessOnly);
     void (async () => {
-      if (!options) {
+      if (blocked) {
+        state.exportStatus = "Stabileo export unavailable. " + (blocked.transferIssue ?? "Review support loads.");
+      } else if (!options) {
         state.exports = undefined;
         state.exportStatus = undefined;
       } else {

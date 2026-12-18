@@ -10,13 +10,155 @@ pub struct EdgePeak {
     pub stress: OccasionalEdgeResult,
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Copy, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SupportPeak {
     pub node_id: NodeId,
     pub time_s: f64,
     pub force_kn: [f64; 3],
     pub moment_knm: [f64; 3],
+}
+
+/// Largest Euclidean difference between vectors sampled at the same midpoint.
+/// Units match the enclosing quantity (kN for force and kN·m for moment).
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VectorDifference {
+    pub time_s: f64,
+    pub reduced: [f64; 3],
+    pub full: [f64; 3],
+    pub magnitude: f64,
+    pub sensitive: bool,
+}
+
+impl VectorDifference {
+    fn sample(time_s: f64, reduced: [f64; 3], full: [f64; 3]) -> Self {
+        let delta: [f64; 3] = std::array::from_fn(|i| full[i] - reduced[i]);
+        Self {
+            time_s,
+            reduced,
+            full,
+            magnitude: dot(&delta, &delta).sqrt(),
+            sensitive: false,
+        }
+    }
+}
+
+/// Peak and synchronized comparisons concern dynamic reactions only.
+/// A quiet comparison cannot establish convergence.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SupportSensitivity {
+    pub node_id: NodeId,
+    pub force_sensitive: bool,
+    pub moment_sensitive: bool,
+    pub force_difference: VectorDifference,
+    pub moment_difference: VectorDifference,
+    pub reduced_force_peak: SupportPeak,
+    pub reduced_moment_peak: SupportPeak,
+}
+
+struct PairedEnvelope {
+    peaks: Envelope,
+    force: VectorDifference,
+    moment: VectorDifference,
+}
+
+impl PairedEnvelope {
+    fn include(map: &mut BTreeMap<NodeId, Self>, small: SupportPeak, full: SupportPeak) {
+        let force = VectorDifference::sample(full.time_s, small.force_kn, full.force_kn);
+        let moment = VectorDifference::sample(full.time_s, small.moment_knm, full.moment_knm);
+        map.entry(full.node_id)
+            .and_modify(|pair| {
+                pair.peaks.include(small);
+                if force.magnitude > pair.force.magnitude {
+                    pair.force = force;
+                }
+                if moment.magnitude > pair.moment.magnitude {
+                    pair.moment = moment;
+                }
+            })
+            .or_insert(Self {
+                peaks: Envelope {
+                    force: small,
+                    moment: small,
+                },
+                force,
+                moment,
+            });
+    }
+}
+
+struct Envelope {
+    force: SupportPeak,
+    moment: SupportPeak,
+}
+
+impl Envelope {
+    fn include(&mut self, r: SupportPeak) {
+        // Strict comparisons preserve the first occurrence of a tied peak.
+        if dot(&r.force_kn, &r.force_kn) > dot(&self.force.force_kn, &self.force.force_kn) {
+            self.force = r;
+        }
+        if dot(&r.moment_knm, &r.moment_knm) > dot(&self.moment.moment_knm, &self.moment.moment_knm)
+        {
+            self.moment = r;
+        }
+    }
+
+    fn compare(
+        &self,
+        pair: &PairedEnvelope,
+        reduced: usize,
+        n: usize,
+        warnings: &mut Vec<String>,
+    ) -> SupportSensitivity {
+        let small = &pair.peaks;
+        let node = self.force.node_id;
+        let norm = |v: [f64; 3]| dot(&v, &v).sqrt();
+        let mut changes = Vec::new();
+        let mut check = |quantity, unit, a, b| {
+            let (low, full) = (norm(a), norm(b));
+            if sensitive(low, full) {
+                let suffix = if reduced == 1 { "" } else { "s" };
+                changes.push(format!("peak {quantity} magnitude {low:.6} {unit} with {reduced} mode{suffix} and {full:.6} {unit} with {n} modes"));
+                true
+            } else {
+                false
+            }
+        };
+        let force_sensitive = check("force", "kN", small.force.force_kn, self.force.force_kn);
+        let moment_sensitive = check(
+            "moment",
+            "kN·m",
+            small.moment.moment_knm,
+            self.moment.moment_knm,
+        );
+        let mut difference = |quantity: &str, unit: &str, mut d: VectorDifference, peak| {
+            d.sensitive = d.magnitude > review_threshold(norm(peak));
+            if d.sensitive {
+                changes.push(format!(
+                    "{quantity} vector difference {:.6} {unit} at {:.6} s",
+                    d.magnitude, d.time_s
+                ));
+            }
+            d
+        };
+        let force_difference = difference("force", "kN", pair.force, self.force.force_kn);
+        let moment_difference = difference("moment", "kN·m", pair.moment, self.moment.moment_knm);
+        if !changes.is_empty() {
+            warnings.push(format!("Mode-sensitive support load at N{node}: {}. Increase the mode count and refine the time grid before using this support load.", changes.join(", ")));
+        }
+        SupportSensitivity {
+            node_id: node,
+            force_sensitive,
+            moment_sensitive,
+            force_difference,
+            moment_difference,
+            reduced_force_peak: small.force,
+            reduced_moment_peak: small.moment,
+        }
+    }
 }
 
 /// A viscous device between a pipe node and ground: force −c·sign(v)·max(|v| − v₀, 0) along
@@ -32,6 +174,88 @@ pub struct Damper {
     pub deadband_m_s: f64,
 }
 
+/// Signed force on the pipe along the normalized input axis. The first
+/// absolute maximum and the energy use the same midpoint samples.
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DamperResponse {
+    pub peak_force_n: f64,
+    pub peak_time_s: f64,
+    pub dissipated_energy_j: f64,
+}
+
+impl DamperResponse {
+    fn include(&mut self, force: f64, speed: f64, time: f64, h: f64) -> Result<(), String> {
+        if self.peak_time_s == 0. || force.abs() > self.peak_force_n.abs() {
+            self.peak_force_n = force;
+            self.peak_time_s = time;
+        }
+        self.dissipated_energy_j -= h * force * speed;
+        if !self.dissipated_energy_j.is_finite() || force * speed > 0. {
+            return Err(
+                "Invalid viscous damper work. Check the device solve and time step.".into(),
+            );
+        }
+        Ok(())
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DamperSummary {
+    pub device: Damper,
+    pub full: DamperResponse,
+    pub reduced: Option<DamperResponse>,
+    /// Magnitude comparison only. None when a smaller basis is unavailable.
+    pub force_sensitive: Option<bool>,
+    /// Largest signed-force disagreement at a common integration midpoint.
+    pub force_difference: Option<DamperDifference>,
+}
+
+#[derive(Clone, Copy, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DamperDifference {
+    pub time_s: f64,
+    pub reduced_n: f64,
+    pub full_n: f64,
+    pub magnitude_n: f64,
+    pub sensitive: bool,
+}
+
+impl DamperDifference {
+    fn include(&mut self, time_s: f64, reduced_n: f64, full_n: f64) {
+        let magnitude_n = (full_n - reduced_n).abs();
+        if self.time_s == 0. || magnitude_n > self.magnitude_n {
+            self.time_s = time_s;
+            self.reduced_n = reduced_n;
+            self.full_n = full_n;
+            self.magnitude_n = magnitude_n;
+        }
+    }
+}
+
+/// An aggregate comparison of two modal bases, independent of stress verification.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum LoadModeCheck {
+    NotCompared,
+    Review,
+    WithinThreshold,
+}
+
+impl LoadModeCheck {
+    fn summarize(comparisons: impl Iterator<Item = bool>) -> Self {
+        let mut status = Self::NotCompared;
+        for sensitive in comparisons {
+            if sensitive {
+                return Self::Review;
+            }
+            status = Self::WithinThreshold;
+        }
+        status
+    }
+}
+
 pub struct LegHistory<'a> {
     pub nodes: [NodeId; 2],
     pub axis: [f64; 3],
@@ -40,9 +264,11 @@ pub struct LegHistory<'a> {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
-    /// No known failure of the checks listed below. This is not a convergence proof.
+    /// Stress only. This does not validate reaction or damper loads.
     pub verified: bool,
     pub verification_issues: Vec<VerificationIssue>,
+    pub support_mode_check: LoadModeCheck,
+    pub damper_mode_check: LoadModeCheck,
     pub edge_peaks: Vec<EdgePeak>,
     pub governing_ratio: Vec<f64>,
     /// Diagnostic only. A smaller basis cannot prove convergence of the larger one.
@@ -50,11 +276,16 @@ pub struct History {
     pub reduced_peak_ratio: Option<f64>,
     /// Simultaneous dynamic force and moment at peak force norm, excluding SUS.
     pub support_peaks: Vec<SupportPeak>,
+    /// Simultaneous dynamic force and moment at peak moment norm, excluding SUS.
+    pub support_moment_peaks: Vec<SupportPeak>,
+    /// One row per support when a reduced basis exists. Empty means no comparison.
+    pub support_sensitivity: Vec<SupportSensitivity>,
     pub frequencies_hz: Vec<f64>,
     pub times_s: Vec<f64>,
     pub max_displacement_m: Vec<f64>,
     /// Signed force on the pipe, in input order, sampled at step midpoints.
     pub damper_forces_n: Vec<Vec<f64>>,
+    pub damper_summaries: Vec<DamperSummary>,
     pub warnings: Vec<String>,
 }
 #[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
@@ -97,7 +328,7 @@ fn advance(
     h: f64,
     p: &[f64],
     devices: &[Device],
-) -> Result<Vec<f64>, String> {
+) -> Result<(Vec<f64>, Vec<f64>), String> {
     let inv: Vec<_> = w
         .iter()
         .map(|o| 1. / (2. / h + 2. * xi * o + h * o * o / 2.))
@@ -119,13 +350,20 @@ fn advance(
             }
             forces[j] = f;
         }
-        if converged {
+        // Another device in this sweep can reverse a near-zero velocity.
+        // Give the coupled iteration a chance to correct the force sign.
+        if converged
+            && devices
+                .iter()
+                .zip(&forces)
+                .all(|(d, f)| *f * dot(&d.b, &mid) <= 0.)
+        {
             for i in 0..w.len() {
                 q[i] += h * mid[i];
                 v[i] = 2. * mid[i] - v[i];
             }
             if q.iter().chain(v.iter()).all(|x| x.is_finite()) {
-                return Ok(forces);
+                return Ok((forces, mid));
             }
             break;
         }
@@ -133,20 +371,13 @@ fn advance(
     Err("Transient damper solve failed; reduce the time step or check device coefficients".into())
 }
 
-// Force convergence is independent of the stress utilization checked by verify_peaks.
-// Ignore changes below one millinewton, including roundoff at unloaded anchors.
-fn support_load_warning(
-    node: NodeId,
-    small: f64,
-    full: f64,
-    reduced: usize,
-    n: usize,
-) -> Option<String> {
-    const NOISE_KN: f64 = 1e-6;
-    ((full - small).abs() > (0.05 * full).max(NOISE_KN)).then(|| {
-        let suffix = if reduced == 1 { "" } else { "s" };
-        format!("Mode-sensitive support load at N{node}: peak force magnitude {small:.6} kN with {reduced} mode{suffix} and {full:.6} kN with {n} modes. Increase the mode count and refine the time grid before using this support load.")
-    })
+// Absolute floor of 1 mN for force and 1 mN·m for moment.
+fn review_threshold(full: f64) -> f64 {
+    (0.05 * full).max(1e-6)
+}
+
+fn sensitive(small: f64, full: f64) -> bool {
+    (full - small).abs() > review_threshold(full)
 }
 
 /// Largest φᵢᵀMφⱼ between two unit-mass modes accepted as orthogonal.
@@ -313,7 +544,7 @@ pub fn solve(
     }
     let mut edge_peaks = Vec::new();
     let mut ratios = Vec::new();
-    let mut supports = BTreeMap::<NodeId, SupportPeak>::new();
+    let mut supports = BTreeMap::<NodeId, Envelope>::new();
     // Reintegrate a smaller basis, including its own device forces. Do not
     // split a repeated eigenfrequency when choosing the comparison set.
     let mut reduced = n / 2;
@@ -322,7 +553,7 @@ pub fn solve(
     }
     let mut small_q = vec![0.; reduced];
     let mut small_v = small_q.clone();
-    let mut small_supports = BTreeMap::new();
+    let mut paired = BTreeMap::new();
     let mut reduced_peak = None::<f64>;
     let mut sample = |q: &[f64], time: f64, state: &mut AnalysisResults3D| -> Result<(), String> {
         for (i, f) in state.element_forces.iter_mut().enumerate() {
@@ -368,6 +599,9 @@ pub fn solve(
     let mut v = q.clone();
     let mut peaks = vec![0.];
     let mut reactions = vec![vec![]; devices.len()];
+    let mut device_full = vec![DamperResponse::default(); devices.len()];
+    let mut device_small = device_full.clone();
+    let mut differences = vec![DamperDifference::default(); devices.len()];
     let mut max_step: f64 = 0.;
     for (j, pair) in t.windows(2).enumerate() {
         let h = pair[1] - pair[0];
@@ -381,20 +615,26 @@ pub fn solve(
         }
         // Recover both peak sets identically. The smaller basis has its own damper
         // forces, so its projected loads must stay separate from the full solve.
-        for (q, v, mut p, supports) in [
-            (
-                &mut small_q,
-                &mut small_v,
-                p[..reduced].to_vec(),
-                &mut small_supports,
-            ),
-            (&mut q, &mut v, p, &mut supports),
+        let mut small_step = None;
+        let mut small_forces = None;
+        for (q, v, mut p) in [
+            (&mut small_q, &mut small_v, p[..reduced].to_vec()),
+            (&mut q, &mut v, p),
         ] {
             if q.is_empty() {
                 continue;
             }
             let mut mid = q.clone();
-            let forces = advance(q, v, &w[..p.len()], modal.damping_ratio, h, &p, &devices)?;
+            let (forces, velocity) =
+                advance(q, v, &w[..p.len()], modal.damping_ratio, h, &p, &devices)?;
+            let responses = if q.len() == n {
+                &mut device_full
+            } else {
+                &mut device_small
+            };
+            for ((response, device), &force) in responses.iter_mut().zip(&devices).zip(&forces) {
+                response.include(force, dot(&device.b, &velocity), pair[0] + h / 2., h)?;
+            }
             sample(q, pair[1], &mut state)?;
             // R_mode already subtracts omega² M_r phi. Restore the projected
             // excitation on restrained DOFs and subtract the actual nodal load.
@@ -461,28 +701,51 @@ pub fn solve(
                 reaction!(my, 4);
                 reaction!(mz, 5);
             }
-            for (node_id, (force_kn, moment_knm)) in
-                occasional::aggregate_reactions(&state.reactions, &compiled.ground_to_pipe)
-            {
-                if supports
-                    .get(&node_id)
-                    .is_none_or(|old| dot(&force_kn, &force_kn) > dot(&old.force_kn, &old.force_kn))
-                {
-                    supports.insert(
-                        node_id,
-                        SupportPeak {
-                            node_id,
-                            time_s: (pair[0] + pair[1]) / 2.,
-                            force_kn,
-                            moment_knm,
-                        },
-                    );
+            let current =
+                occasional::aggregate_reactions(&state.reactions, &compiled.ground_to_pipe);
+            // Pair only reactions from this interval and the same physical support.
+            // Memory is independent of the duration of the event.
+            if q.len() != n {
+                small_step = Some(current);
+                small_forces = Some(forces);
+                continue;
+            }
+            if let Some(smaller) = small_forces.take() {
+                for ((delta, low), &full) in differences.iter_mut().zip(smaller).zip(&forces) {
+                    delta.include(pair[0] + h / 2., low, full);
                 }
             }
-            if q.len() == n {
-                for (row, f) in reactions.iter_mut().zip(forces) {
-                    row.push(f);
+            for (node_id, (force_kn, moment_knm)) in current {
+                let r = SupportPeak {
+                    node_id,
+                    time_s: (pair[0] + pair[1]) / 2.,
+                    force_kn,
+                    moment_knm,
+                };
+                if let Some(step) = &small_step {
+                    let &(force_kn, moment_knm) = step
+                        .get(&node_id)
+                        .ok_or("Inconsistent support topology in reduced history")?;
+                    PairedEnvelope::include(
+                        &mut paired,
+                        SupportPeak {
+                            force_kn,
+                            moment_knm,
+                            ..r
+                        },
+                        r,
+                    );
                 }
+                supports
+                    .entry(node_id)
+                    .and_modify(|peaks| peaks.include(r))
+                    .or_insert(Envelope {
+                        force: r,
+                        moment: r,
+                    });
+            }
+            for (row, f) in reactions.iter_mut().zip(forces) {
+                row.push(f);
             }
         }
         let mut peak: f64 = 0.;
@@ -504,13 +767,32 @@ pub fn solve(
             warnings.push(format!("Mode-sensitive stress: peak utilization {:.2}% with {reduced} modes and {:.2}% with {n}. Increase mode count and refine the time grid before using these results.",100.*low,100.*peak_ratio));
         }
     }
-    for (node, small) in &small_supports {
-        let full = &supports[node];
-        let norm = |r: &SupportPeak| dot(&r.force_kn, &r.force_kn).sqrt();
-        if let Some(warning) = support_load_warning(*node, norm(small), norm(full), reduced, n) {
-            warnings.push(warning);
-        }
-    }
+    let damper_summaries: Vec<_> = dampers
+        .iter()
+        .cloned()
+        .zip(device_full)
+        .zip(device_small)
+        .zip(differences)
+        .enumerate()
+        .map(|(i, (((device, full), small), mut delta))| {
+            let reduced = (reduced > 0).then_some(small);
+            // The existing sensitivity threshold uses kN. Devices report N.
+            let force_sensitive = reduced.map(|r| {
+                sensitive(r.peak_force_n.abs() / 1000., full.peak_force_n.abs() / 1000.)
+            });
+            let force_difference = reduced.map(|_| {
+                delta.sensitive = delta.magnitude_n / 1000. > review_threshold(full.peak_force_n.abs() / 1000.);
+                delta
+            });
+            if force_sensitive == Some(true) || delta.sensitive {
+                warnings.push(format!("Mode-sensitive damper {} at N{}. Refine the mode count and time grid before using this force.", i + 1, device.node_id));
+            }
+            DamperSummary { device, full, reduced, force_sensitive, force_difference }
+        }).collect();
+    let support_sensitivity: Vec<_> = paired
+        .iter()
+        .map(|(node, small)| supports[node].compare(small, reduced, n, &mut warnings))
+        .collect();
     warnings.push("Modal truncation excludes residual flexibility and missing mass. Verify stress and device force convergence independently. Hydraulic feedback and transient wall pressure stresses are excluded.".into());
     if max_step * w.iter().copied().fold(0., f64::max) > 2. * PI / 20. {
         verification_issues.push(VerificationIssue::CoarseTimeStep);
@@ -520,27 +802,116 @@ pub fn solve(
     Ok(History {
         verified: verify_peaks(&mut edge_peaks, &verification_issues),
         verification_issues,
+        support_mode_check: LoadModeCheck::summarize(support_sensitivity.iter().map(|row| {
+            row.force_sensitive
+                || row.moment_sensitive
+                || row.force_difference.sensitive
+                || row.moment_difference.sensitive
+        })),
+        damper_mode_check: LoadModeCheck::summarize(
+            damper_summaries
+                .iter()
+                .filter_map(|row| Some(row.force_sensitive? || row.force_difference?.sensitive)),
+        ),
         edge_peaks,
         governing_ratio: ratios,
         reduced_modes: reduced,
         reduced_peak_ratio: reduced_peak,
-        support_peaks: supports.into_values().collect(),
+        support_sensitivity,
+        support_peaks: supports.values().map(|r| r.force).collect(),
+        support_moment_peaks: supports.into_values().map(|r| r.moment).collect(),
         frequencies_hz: w.iter().map(|o| o / (2. * PI)).collect(),
         times_s: t.to_vec(),
         max_displacement_m: peaks,
         damper_forces_n: reactions,
+        damper_summaries,
         warnings,
     })
 }
 
 #[test]
-fn support_force_warning_uses_the_full_peak_and_a_noise_floor() {
-    assert!(support_load_warning(2, 96., 100., 3, 6).is_none());
-    assert!(support_load_warning(2, 105., 100., 3, 6).is_none());
-    assert!(support_load_warning(2, 106., 100., 3, 6).is_some());
-    assert!(support_load_warning(2, 94., 100., 3, 6).is_some());
-    assert!(support_load_warning(2, 1e-8, 0., 3, 6).is_none());
-    assert!(support_load_warning(2, 1., 0., 3, 6).is_some());
+fn sensitivity_uses_the_full_peak_and_a_noise_floor() {
+    assert!(!sensitive(96., 100.));
+    assert!(!sensitive(105., 100.));
+    assert!(sensitive(106., 100.));
+    assert!(sensitive(94., 100.));
+    assert!(!sensitive(1e-8, 0.));
+    assert!(sensitive(1., 0.));
+}
+
+#[test]
+fn moment_alone_can_require_review_at_a_different_time() {
+    let a = SupportPeak {
+        node_id: 2,
+        time_s: 0.1,
+        force_kn: [3., -4., 0.],
+        moment_knm: [0.; 3],
+    };
+    let b = SupportPeak {
+        time_s: 0.2,
+        force_kn: [-1., 0., 0.],
+        moment_knm: [0., 0., -2.],
+        ..a
+    };
+    let mut paired = BTreeMap::new();
+    PairedEnvelope::include(&mut paired, a, a);
+    PairedEnvelope::include(
+        &mut paired,
+        SupportPeak {
+            moment_knm: [0.; 3],
+            ..b
+        },
+        b,
+    );
+    let mut full = Envelope {
+        force: a,
+        moment: a,
+    };
+    full.include(b);
+    full.include(SupportPeak { time_s: 0.3, ..b });
+    let mut warnings = vec![];
+    let result = full.compare(&paired[&2], 1, 3, &mut warnings);
+    assert!(!result.force_sensitive && result.moment_sensitive);
+    assert_eq!(full.force.time_s, a.time_s);
+    assert_eq!(full.moment.time_s, b.time_s);
+    assert_eq!(full.moment.force_kn, b.force_kn);
+    assert_eq!(full.moment.moment_knm, b.moment_knm);
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("peak moment magnitude"));
+}
+
+#[test]
+fn equal_peak_norms_can_hide_reversal_and_rotated_moments() {
+    let a = SupportPeak {
+        node_id: 1,
+        time_s: 0.12,
+        force_kn: [1., 0., 0.],
+        moment_knm: [0., 2., 0.],
+    };
+    let b = SupportPeak {
+        force_kn: [-1., 0., 0.],
+        moment_knm: [2., 0., 0.],
+        ..a
+    };
+    let mut paired = BTreeMap::new();
+    PairedEnvelope::include(&mut paired, a, b);
+    PairedEnvelope::include(
+        &mut paired,
+        SupportPeak { time_s: 0.2, ..a },
+        SupportPeak { time_s: 0.2, ..b },
+    );
+    let mut warnings = Vec::new();
+    let result = Envelope {
+        force: b,
+        moment: b,
+    }
+    .compare(&paired[&1], 2, 4, &mut warnings);
+    assert!(!result.force_sensitive && !result.moment_sensitive);
+    assert!(result.force_difference.sensitive && result.moment_difference.sensitive);
+    assert_eq!(result.force_difference.time_s, a.time_s);
+    assert_eq!(result.force_difference.magnitude, 2.);
+    assert_eq!(result.moment_difference.magnitude, 8_f64.sqrt());
+    assert_eq!(warnings.len(), 1);
 }
 
 #[test]
@@ -557,7 +928,7 @@ fn step_response_and_deadband() {
             c: 2.,
             threshold,
         };
-        let f = advance(&mut [0.], &mut [1.], &[0.], 0., 1., &[0.], &[d]).unwrap();
+        let (f, _) = advance(&mut [0.], &mut [1.], &[0.], 0., 1., &[0.], &[d]).unwrap();
         assert!((f[0] - expected).abs() < 1e-12);
     }
 }
@@ -578,7 +949,7 @@ fn coupled_devices_dissipate_energy_and_converge_in_time() {
         let h = 1. / steps as f64;
         let mut energy = 2.;
         for _ in 0..steps {
-            let forces = advance(
+            let (forces, _) = advance(
                 &mut q,
                 &mut v,
                 &[2., 2.],
@@ -606,8 +977,13 @@ fn unverified_history_preserves_stresses_but_never_returns_passing_edges() {
     let peak = |ratio| EdgePeak {
         time_s: 1.0,
         stress: OccasionalEdgeResult {
-            edge_id: 1, sl_mpa: 25.0, s_occ_mpa: ratio * 100.0 - 25.0,
-            total_stress_mpa: ratio * 100.0, allowable_mpa: 100.0, ratio, passed: ratio <= 1.0,
+            edge_id: 1,
+            sl_mpa: 25.0,
+            s_occ_mpa: ratio * 100.0 - 25.0,
+            total_stress_mpa: ratio * 100.0,
+            allowable_mpa: 100.0,
+            ratio,
+            passed: ratio <= 1.0,
         },
     };
     let mut edges = [peak(0.5), peak(1.0), peak(1.1)];

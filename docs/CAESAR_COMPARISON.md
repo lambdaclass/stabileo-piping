@@ -1,6 +1,6 @@
 # CAESAR II comparison
 
-**16 December 2026 · Local core with Viewer 7 integrated**
+**18 December 2026 · Local comparison harness**
 
 Stabileo was rerun against the published CAESAR II Applications Guide 15.1 Tutorial A and six previously exported XML input/output pairs. No live CAESAR II process was used. The public example checks specific quantities against explicit tolerances. The XML runs are exploratory and have gaps in input data and load-case coverage. Neither exercise validates all solver features.
 
@@ -26,7 +26,7 @@ The [welding tee comparison](CORE_4_TEE_COMPARISON.md) now computes the historic
 
 ## Six XML models
 
-The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. A successful harness exit means each model contributed data. It imposes no acceptance limit. The table uses the initial stiffness K1 throughout and gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.
+The [comparison harness](../crates/piping-stress/src/caesar_xml_bench.rs) obtained a converged solution for each import. It rejects unconverged models and flags unverified operating ranges in the comparison output. A successful run with the local exports means each selected model contributed data. It imposes no acceptance limit. The table uses the initial stiffness K1 throughout and gives selected maximum absolute differences over matched points for individual cases. A dash marks missing stress comparisons. Each row is a different network and load combination.
 
 | Model | Imported edges | Operating translation | Stress difference | Interpretation |
 |---|---:|---|---|---|
@@ -45,7 +45,18 @@ The earlier result (1.649 mm on L3 and 0.943 MPa on L8) came from an automatic r
 
 The structural compiler now uses 2.5 × 10¹¹ kN/m for the translational penalty of a B31J tee connector. The other node links, snubbers, rotational properties and numerical rejection thresholds are unchanged. This applies to every model using these tee connectors. A component test applies 1000 kN on each global axis and checks 4 nm of connector slip. In a separate two-condition input-only solve of C, doubling the penalty changed individual operating translation components by at most 0.00155 mm and operating reaction components by less than 0.000024 kN and 0.000064 kN·m. This checks sensitivity to the penalty only.
 
-The largest paired differences with the default branch assumptions occur at node 80 for L3 translation and run 35–85 for L8 expansion stress. Explicitly assigning both junctions (35 and 40) as welding tees gives differences of 3.730 mm and 13.029 MPa. Assigning both as welded-on fittings gives 7.485 mm and 75.238 MPa. These alternatives are sensitivity studies. Obtain the actual connection types, code edition, geometry and source SIF settings before adopting either. The default remains unchanged for unspecified branch types.
+The [tee endpoint diagnostic](../crates/piping-stress/src/caesar_xml_bench/tee_ends.rs) compares in-plane and out-of-plane factors separately at each physical leg of a tee. The usual run maximum can come from a different fitting at the opposite end. Matching uses shared stations and follows the tee end through split runs, reversed directions and rigid branch offsets. Missing factors and ambiguous matches are labeled and excluded. This diagnostic reads EXP factors even if the stress combination cannot be reconstructed. Its rows do not count toward stress coverage.
+
+In the existing export for C, L8 and L9 both report **1.000000 in each plane at all six tee ends** at N35 and N40. The following sensitivity runs reuse that export. The factors are pairs in the order (in-plane, out-of-plane). L3 and L8 list maximum absolute differences over 25 nodes and 19 runs respectively.
+
+| Assumption at both junctions | Run SIFs | Branch SIFs | L3 translation, mm | L8 expansion, MPa | Worst L8 run |
+|---|---|---|---:|---:|---|
+| Undeclared, fabricated tee default | 2.446461, 1.000000 | 2.238118, 5.324629 | 19.800 | 75.576 | 35–85 |
+| Welding tee | 1.555240, 1.000000 | 1.400152, 1.642769 | 3.730 | 13.029 | 35–40 |
+| Welded-on fitting | 2.446461, 1.000000 | 2.063550, 5.305265 | 7.485 | 75.238 | 35–85 |
+| Tee model explicitly disabled | — | — | 1.649 | 0.943 | 5–10 |
+
+On 35–85 the default gives 93.052 MPa against 17.476 MPa. The smaller discrepancy with tee modeling disabled cannot establish that assumption. Removing the fittings changes both stiffness and stress factors. Unit factors in the output cannot establish the original flexibility settings or the as-built branch type. Obtain the tee declarations, flexibility options and source end actions at both nodes before accepting a model change. The default remains unchanged.
 
 ### Reducer sensitivity
 
@@ -192,7 +203,7 @@ cargo test --release --locked -p piping-stress --test caesar_tutorial_a
 cargo test --release --locked -p piping-stress --test caesar_tutorial_a -- --include-ignored --nocapture --test-threads=1
 ```
 
-For the local XML study, point CAESAR_XML_DIR at the root containing the matching exports. For the reducer sensitivity run, point it at the subset containing models A–D.
+For the local XML study, point CAESAR_XML_DIR at the root containing the matching exports. For the reducer sensitivity run, point it at the subset containing models A–D. Set `CAESAR_XML_TEE_ENDS=1` for EXP details with tee modeling active. Run the public endpoint regression without local exports using `cargo test --locked -p piping-stress --lib caesar_xml_bench::tee_ends`.
 
 ```sh
 export CAESAR_XML_DIR=/path/to/paired-exports
@@ -201,7 +212,11 @@ CAESAR_XML_BILINEAR=1 cargo test --release --locked -p piping-stress --lib caesa
 cargo test --release --locked -p piping-stress --lib backbone_
 cargo test --release --locked -p piping-stress --lib path_
 cargo test --release --locked -p piping-stress --lib rotation_
+export CAESAR_XML_TEE_ENDS=1
+CAESAR_XML_MATCH=BM3 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_MATCH=BM3 CAESAR_XML_BRANCHES='{"35":"weldingTee","40":"weldingTee"}' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+CAESAR_XML_MATCH=BM3 CAESAR_XML_BRANCHES='{"35":"weldedOnFitting","40":"weldedOnFitting"}' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
+CAESAR_XML_MATCH=BM3 CAESAR_XML_NO_TEE_FITTINGS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_INFER_REDUCERS=1 cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 CAESAR_XML_MATCH='<model D file name>' CAESAR_XML_REDUCER_ELEMENTS='[[20280,20290]]' cargo test --release --locked -p piping-stress --lib caesar_xml_benchmarks -- --ignored --nocapture
 (cd web && node --test tests/caesar-review.test.mjs)

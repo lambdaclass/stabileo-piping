@@ -390,6 +390,8 @@ export function buildLoadCases(
   for (const rec of occasional) {
     const load = occNames.get(rec)!;
     const r = rec.result;
+    const verified = r.verified === true;
+    const qualifier = verified ? "" : "Unverified · ";
     const occName = name();
     cases.push({
       key: `occonly:${rec.source}`,
@@ -397,7 +399,8 @@ export function buildLoadCases(
       combo: load,
       type: "OCC",
       description: `Occasional load alone: ${rec.title}`,
-      codeCheck: "None — the code check applies to the SUS + occasional combination",
+      verified,
+      codeCheck: qualifier + "None — the code check applies to the SUS + occasional combination",
       stressNA: "Checked on the combination with the sustained case.",
       stressStatus: `see L${next}`,
       reactions: r.reactions?.map((x) => ({ nodeId: x.nodeId, forceKn: x.occForceKn, momentKnm: x.occMomentKnm })),
@@ -411,8 +414,8 @@ export function buildLoadCases(
       type: "OCC",
       conditionId: conds[0].id,
       description: `Sustained (${conds[0].name || conds[0].id}) + ${rec.title}`,
-      verified: r.verified,
-      codeCheck: `${r.verified === false ? "Unverified · " : ""}${CODE_OCC}, k = ${r.kFactor.toFixed(2)}`,
+      verified,
+      codeCheck: `${qualifier}${CODE_OCC}, k = ${r.kFactor.toFixed(2)}`,
       stresses: r.edges.map((e) => {
         const env = stress.elements.find((x) => x.edgeId === e.edgeId);
         return {
@@ -476,20 +479,22 @@ export function defaultCaseKey(bundle: PipingBundle, set: LoadCaseSet): string |
 }
 
 /** Parses an occasional command's result payload into an `OccasionalStressResult`, if it is one. */
-export function parseOccasional(data: unknown, fallbackName: string): OccasionalStressResult | undefined {
+export function parseOccasional(data: unknown, fallbackName: string, fallbackFactor = 1.33): OccasionalStressResult | undefined {
   if (!data || typeof data !== "object") return undefined;
   const r = data as Record<string, unknown>;
   if (!Array.isArray(r.edges)) return undefined;
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
+  const verified = r.verified === true;
+  const edges = r.edges as OccasionalStressResult["edges"];
   return {
     caseName: typeof r.caseName === "string" ? r.caseName : fallbackName,
-    kFactor: num(r.kFactor) || 1.33,
-    passed: r.passed === true,
-    verified: r.verified !== false,
+    kFactor: num(r.kFactor) || fallbackFactor,
+    passed: verified && r.passed === true,
+    verified,
     governingRatio: num(r.governingRatio),
     maxDisplacementM: num(r.maxDisplacementM),
     maxOccDisplacementM: num(r.maxOccDisplacementM),
-    edges: r.edges as OccasionalStressResult["edges"],
+    edges: verified ? edges : edges.map(e => ({...e, passed: false})),
     reactions: Array.isArray(r.reactions) ? (r.reactions as OccasionalStressResult["reactions"]) : [],
     warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === "string") : [],
     ...(typeof r.networkFingerprint === "string" ? { networkFingerprint: r.networkFingerprint } : {}),

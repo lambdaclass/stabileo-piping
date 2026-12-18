@@ -1,6 +1,6 @@
 # Stabileo Piping | Status and next steps
 
-**Engineering snapshot · 17 December 2026**
+**Engineering snapshot · 18 December 2026**
 
 The workbench can solve and review a piping network locally in the browser. It is ready for demonstrations, model review and reproducible engineering comparisons. Project acceptance still requires independent checks of inputs, assumptions and results. A passing test suite does not establish code compliance.
 
@@ -8,15 +8,16 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 | Scope | State | What is available |
 |---|---|---|
-| LambdaClass main · `05dc490` | Integrated through [#72](https://github.com/lambdaclass/stabileo-piping/pull/72) | Workbench 4, Viewer 5, dimensional catalog, rack reference and Viewer 6–7 clearance review and core verification |
+| LambdaClass main · `f20615c` | Integrated through [#73](https://github.com/lambdaclass/stabileo-piping/pull/73) | Workbench 5, Industrial Viewer 8, dimensional catalog, rack reference, clearance review and core verification |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
 | Core verification · #67 | Merged into main | Large-rotation review including B31J tees, load cycles, dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Engineering review · #68 | Merged into main | NRC NRG4 reference correction, operating-range review, member diagrams, mode shapes and network revision comparison. |
 | Core 2.0 · pressure and contact | Merged into main | [Sustained friction and lift-off reference](CORE_2_PRESSURE_CONTACT.md) |
 | Core 3.0 · verification | Analytical benchmarks | [Pressure elbow, sliding reversals and transient refinement](CORE_3_VALIDATION.md) |
 | Structural Coupling 1.0 | Static diagnostic | [Bidirectional static review](STRUCTURAL_COUPLING.md) with anchor and frictionless rest connections. Independent of design approval. |
+| [Core 5.0](CORE_5_REACTION_HISTORY.md) | Local diagnostic | Compare signed reactions at common times under load reversal. Export governing vectors and review flags. |
 | Core 4.0 · welding tees | Diagnostic | [Tutorial A comparison](CORE_4_TEE_COMPARISON.md) with two frames, three stress bases, CSV and JSON. |
-| [Industrial Viewer 8 and Workbench 5](INDUSTRIAL_VIEWER_8.md) | In development | Side review, reaction vectors, contact playback, nominal restraints, linked 3D views and point editing. |
+| [Industrial Viewer 8 and Workbench 5](INDUSTRIAL_VIEWER_8.md) | Merged into main | Side review, reaction vectors, contact playback, nominal restraints, linked 3D views and point editing. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 No CI configuration was added.
@@ -27,9 +28,9 @@ No CI configuration was added.
 |---|---|---|
 | Model and workbench | 3D navigation, focus, sections, visibility, saved views, dimensions, line and equipment explorer, property editing, keyboard commands, undo, local network comparison and report tools | Full project revision comparison, broader batch editing, detachable workspaces and more direct CAD manipulation |
 | Equipment | Pumps, drives, valves, handwheels, instruments, supports, insulation and editable catalog dimensions | Manufacturer geometry, part provenance and controlled imports. A rendered part can have no analysis or clearance geometry. |
-| Hydraulics | Network solution, pumps, valves, NPSH, flow and head views, surge events and pressure histories | Wider validation of complex transients and large industrial networks |
+| Hydraulics | Network solution, pumps, valves, NPSH, flow and head views, surge events, pressure histories and valve flow CSV | Wider validation of complex transients and large industrial networks |
 | Stress and supports | B31.3 sustained, expansion and occasional checks, contact, friction, support reactions, SIF diagnostics and audit tools. Partial B31.4/B31.8 checks | Resolve reference discrepancies and audit changing pressure, contact and code applicability. Preserve explicit limitations when inputs are missing. |
-| Dynamics | Modal, response spectrum, load factors, transient response, damping, deformed views and local mode animation | Independent network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
+| Dynamics | Modal, response spectrum, load factors, transient response, damping, deformed views and local mode animation | Industrial network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
 | Equipment loads | Pump nozzle review and local vessel shell analysis | Implement and validate the vertical pump check. Validate nozzle flexibility against an independent shell model. |
 | Rack integration | Structural reference, support load export, displacement comparison, clearance review and two-way static equilibrium in the review tool | Braced rack comparison, friction, load combinations, capacity and joint optimization |
 | Clearance | Viewer 6 checks the rack. Viewer 7 checks declared paths, rims, boxes and cylinders against each other, with filters and JSON evidence. | Validate coverage, exclusions, omitted parts and geometry uncertainty. Positive distance still needs comparison with the project minimum. |
@@ -56,6 +57,9 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
+- **Dynamic reactions.** The [unequal-arm check](CORE_3_BRANCHED_TRANSIENT.md#unequal-arms-with-modal-damping) compares signed loads at both the maximum force and maximum moment. The workbench reports sensitivity to mode count independently of stress verification.
+- **Water hammer.** [Line and branch closures](SURGE_REFERENCE.md) compare heads, wave timing, flow and end thrust with a separate finite-volume solver. Both examples assume a prescribed wave speed and single-phase flow.
+
 - **Core 4.0 historical comparison.** The release workspace passed 712 tests with 6 ignored. Clippy passed with warnings denied. The initial web suite passed 128 tests. Follow-up tests cover changes in contact between frames, multiple operating conditions, rigid and skewed tee legs, condition selection, MCP and recovery of structural drafts. The historical Tutorial A diagnostic matches one pair of factors repeated on five legs and one run-end stress range within the original tolerances. The unchanged baseline remains at 196 of 207. A fresh B31J comparison in CAESAR II is open.
 
 - **Core 3.0 local verification.** The release workspace passed 699 tests with 6 ignored. Targeted web tests cover rack equilibrium, history, rotations and pressure-sensitive behavior. The [new references](CORE_3_VALIDATION.md) and the [linear rack test](STRUCTURAL_COUPLING.md) bring the local manual run to 1,745 of 1,756 quantities within tolerance across 28 suites. All 200 regular benchmarks passed. The 11 exceptions remain in the two Tutorial A comparisons. See the [generated manual](VV_MANUAL.md) for source identification and comparison records.
@@ -77,7 +81,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 | Priority | Next change | Evidence required to close it |
 |---|---|---|
 | P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Confirm the branch types at nodes 35 and 40 in C. Check the imposed movements case by case and obtain independent loading and unloading curves for E and F. Verify the combined finite-rotation formulation before interpreting forces. |
-| P0 | Validate the core independently | Retain the API, browser and CSV checks. Extend the [symmetric three-arm comparison](CORE_3_BRANCHED_TRANSIENT.md) to asymmetric networks, damping and moment sensitivity. |
+| P0 | Validate the core independently | Retain the API, browser and CSV checks. Compare the [two-device simulation](CORE_3_BRANCHED_TRANSIENT.md#two-viscous-dampers-with-velocity-deadbands) with measured force histories and extend it to industrial networks. |
 | P0 | Audit engineering verdicts | Resolve pressure-range assumptions and confirm Tutorial A against a CAESAR II run with B31J tee factors, review unsupported vertical pump cases and document every accepted exception. |
 | P1 | Validate equipment and rack interaction | Compare independent shell and industrial pipe/rack models. Include bracing, multiple contact switches and friction before automating feedback in design checks. |
 | P1 | Validate scale and coverage | Run representative large models. Record solve time, memory, viewport responsiveness, missed components, false negatives and export consistency. |
@@ -215,7 +219,7 @@ Make the governing case, units, sign convention and scale visible wherever an en
 |---|---|---|---|---|
 | 074 | Thermal deformation animation | Ready | P2 | Play a selected displacement field with automatic or manual scale. |
 | 075 | Mode shape animation | Ready | P2 | Select a normalized translation mode, inspect its frequency, scale, pause and clear the overlay. |
-| 076 | Water hammer playback | Partial | P2 | Synchronize pressure histories with a time cursor in the model. |
+| 076 | Water hammer playback | Partial | P2 | Valve flow and head histories are plotted. Synchronize with a time cursor in the model. |
 | 077 | Pressure wave propagation | Open | P2 | Show wave fronts, reflections and travel time along each line. |
 | 078 | Member force diagrams | Partial | P2 | Inspect N, Vy and Vz per member in a standalone stress solve. Coupled plots remain open. |
 | 079 | Bending and torsion diagrams | Ready | P2 | Inspect My, Mz and T with extrema, station cursor and separate local frames. |
@@ -254,10 +258,10 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
-| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Historical tee comparison reproduced. Match B31J and reducer definitions in fresh exports. |
-| 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. Elbow displacement component and sliding reversals checked. Full pressure-cycle stress and coupled contact paths remain open. |
-| 103 | Time-history verification | Partial | P0 | Contact fallback and coarse steps covered. Validate modal sensitivity independently. |
-| 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. |
+| 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Historical tee comparison reproduced. The [tee endpoint review](CAESAR_COMPARISON.md) isolates unit factors at all six ends in model C. Confirm stiffness, B31J and reducer definitions in fresh exports. |
+| 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. The [moving-guide reference](CORE_3_VALIDATION.md#moving-guide-on-the-pressure-elbow) checks both contact faces, free travel and the elbow displacement component. The [two-rest example](CORE_3_VALIDATION.md#pressure-elbow-on-two-frictional-rests) checks 30 displacement stress ranges, including lift-off. Full pressure-cycle stress and friction history between conditions remain open. |
+| 103 | Time-history verification | Partial | P0 | Independent checks cover damped reactions, simultaneous vectors during reversal, signed damper forces and energy. The workbench exports both modal bases and independent sensitivity flags for dampers and supports. Measured device data and hydraulic feedback remain open. |
+| 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. Load exports retain stress issues and mode comparison status. Validate refinement on industrial geometries. |
 | 105 | Vertical pumps under API 610 | Partial | P1 | Declared vertical shafts are unevaluated. Implement vertical limits and compare with an independent case. |
 | 106 | Independent CalculiX checks | Partial | P1 | Extend component references to support interaction and full dynamic networks. |
 | 107 | Industrial model size | Partial | P1 | Six XML inputs displayed through 378 elements. C solves with both tees. E and F have cancellable stress-only review. Confirm the missing hydraulic boundaries and repeat on larger networks. |
@@ -293,5 +297,5 @@ Retain these checks as regression targets even where the original defect has bee
 | 123 | Recover a catalog on undo | Ready | P1 | Restore a compatible catalog in the same history. Loading a replacement catalog starts a new catalog history. |
 | 124 | Incomplete rack placement | Ready | P1 | Suspend measurement while placement inputs are incomplete. |
 | 125 | Vertical pump warnings | Partial | P1 | Explicit vertical or invalid axes keep plant loads and block horizontal approval. |
-| 126 | Unverified dynamic results | Partial | P0 | Edge peaks, API, workbench and occasional report verdicts retain the diagnostic. Check downstream consumers. |
+| 126 | Unverified dynamic results | Partial | P0 | [Verification signals](CORE_5_REACTION_HISTORY.md#read-the-verification-fields-before-transferring-loads) reach reports, CSV and transfer checks. Legacy or unverified occasional results cannot feed a load sheet. Check external consumers. |
 | 127 | Saved view documentation | Ready | P2 | Record the catalog content and rack placement checks used when restoring a view. |
