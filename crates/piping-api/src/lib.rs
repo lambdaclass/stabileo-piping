@@ -1311,7 +1311,7 @@ SUPPORT
         })
         .to_string();
         let data = parse_ok_response(&execute_json(&cmd));
-        assert_eq!(data.get("schema").and_then(Value::as_str), Some("piping-support-loads/1"));
+        assert_eq!(data.get("schema").and_then(Value::as_str), Some("piping-support-loads/2"));
         assert_eq!(data.pointer("/axes/verticalAxis").and_then(Value::as_str), Some("Z"));
         let ids: Vec<&str> = data["cases"]
             .as_array()
@@ -1335,6 +1335,33 @@ SUPPORT
         assert!(fragment.starts_with("stabileo-model 1\n"));
         assert!(fragment.contains("category=\"wind\"") && fragment.contains("category=\"seismic\""));
         assert!(data.pointer("/provenance/standard").is_some());
+    }
+
+    #[test]
+    fn saved_support_loads_require_explicit_transfer_evidence() {
+        let request = json!({"command":"supportLoadSheet", "network":pump_to_vessel_example()});
+        let sheet = parse_ok_response(&execute_json(&request.to_string()));
+        assert_eq!(sheet["initialStiffnessOnly"], false);
+        let check = |candidate: &Value, expected: &str| {
+            for cmd in [
+                json!({"command":"exportStabileoLoads", "sheet":candidate}),
+                json!({"command":"supportLoadEnvelope", "sheets":[sheet, candidate]}),
+            ] {
+                let reply: Value = serde_json::from_str(&execute_json(&cmd.to_string())).unwrap();
+                assert_eq!(reply["status"], expected, "{}", reply["message"]);
+                if expected == "error" {
+                    assert!(reply.get("data").is_none());
+                }
+            }
+        };
+        check(&sheet, "ok");
+        let mut legacy = sheet.clone();
+        legacy["schema"] = json!("piping-support-loads/1");
+        check(&legacy, "error");
+        legacy.as_object_mut().unwrap().remove("initialStiffnessOnly");
+        check(&legacy, "error");
+        legacy["schema"] = sheet["schema"].clone();
+        check(&legacy, "error");
     }
 
     #[test]

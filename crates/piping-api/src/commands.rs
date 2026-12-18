@@ -2092,7 +2092,7 @@ pub fn describe_tools() -> Value {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "const": "exportStabileoLoads" },
-                        "sheet": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/1)." },
+                        "sheet": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/2)." },
                         "options": stabileo_export_schema
                     },
                     "required": ["command", "sheet"],
@@ -2110,7 +2110,7 @@ pub fn describe_tools() -> Value {
                         "sheets": {
                             "type": "array",
                             "minItems": 1,
-                            "items": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/1)." }
+                            "items": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/2)." }
                         }
                     },
                     "required": ["command", "sheets"],

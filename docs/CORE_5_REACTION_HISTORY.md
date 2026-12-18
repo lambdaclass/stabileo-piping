@@ -24,7 +24,7 @@ For a viscous damper, compare the signed force on the pipe along the normalized 
 
 An occasional result with a missing or negative `verified` flag remains diagnostic. Reports retain overloads as failures and withhold passing verdicts for in-limit rows. `supportLoadSheet` rejects these precomputed cases because its structural load fragment cannot carry a verification flag. Recalculate the case before transfer. A verified result that exceeds a stress limit can still supply reactions.
 
-A support sheet that failed to converge or used only the initial slope of bilinear stops still exposes its numerical rows for diagnosis. The API returns `transferIssue` and omits the Stabileo fragment and merged model. The workbench keeps the sheet JSON available. A later attempt to export or envelope the saved sheet also checks `converged` and `initialStiffnessOnly`. Regenerate legacy sheets before transfer because older files did not record the initial slope limitation.
+A support sheet that failed to converge or used only the initial slope of bilinear stops still exposes its numerical rows for diagnosis. The API returns `transferIssue` and omits the Stabileo fragment and merged model. The workbench keeps the sheet JSON available. A later attempt to export or envelope the saved sheet also checks `converged` and `initialStiffnessOnly`. The `piping-support-loads/2` schema requires an explicit `initialStiffnessOnly` flag, including when false. Regenerate version 1 sheets from the source network before export or enveloping. Older sheets lack this evidence.
 
 ## Comparison
 
