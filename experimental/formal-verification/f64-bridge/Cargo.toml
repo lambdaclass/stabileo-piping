@@ -1,0 +1,22 @@
+# Experimental, isolated crate (own workspace root): NOT a member of the Piping workspace,
+# not built by CI, no effect on production. See ../README.md, "Formal 2.0".
+[package]
+name = "f64-bridge"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[workspace]
+
+[dependencies]
+# Same pinned engine revision as the Piping workspace (Cargo.toml:25).
+dedaliano-engine = { git = "https://github.com/lambdaclass/stabileo", rev = "a0907d2684642a7da5ea5bd40df24c2465477d1c", default-features = false }
+# Only to call the real `piping_stress::b31j::allowable_displacement_range_mpa`.
+piping-stress = { path = "../../../crates/piping-stress" }
+# Reads the records `crates/piping-stress/tests/formal_bundles.rs` writes.
+# float_roundtrip: parse every recorded f64 exactly (the replay checks also catch a miss).
+serde_json = { version = "1", features = ["float_roundtrip"] }
+
+[features]
+# Never enabled here: only declares the cfg used inside the verbatim copy of the ratio block.
+formal-bundle = []

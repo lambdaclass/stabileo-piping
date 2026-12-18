@@ -103,6 +103,8 @@ pub(crate) fn solve_solution(
             .iter()
             .any(|g| g.friction_coefficient.is_some_and(|mu| mu > 0.0));
 
+    #[cfg(feature = "formal-bundle")]
+    let envelope_case = std::cell::Cell::new(0usize);
     let solve = |gaps: &[GapElement], mut warnings: Vec<String>| -> Result<SolvedCases, String> {
         let (sus, ope, converged, certificate, bounds, sus_installed, contacts) = if compiled.use_nonlinear_contact || backbone {
             solve_nonlinear_cases(
@@ -117,14 +119,21 @@ pub(crate) fn solve_solution(
             solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
         };
         let (mut sus, mut ope, mut sus_installed) = (sus, ope, sus_installed);
+        // The engine's own forces, before the rigid lengths are carried across.
+        #[cfg(feature = "formal-bundle")]
+        let raw = (sus.clone(), ope.clone(), sus_installed.clone());
         for r in [Some(&mut sus), Some(&mut ope), sus_installed.as_mut()].into_iter().flatten() {
             transport_rigid_lengths(&compiled, r);
         }
         let bounds = bounds.map(|b| {
             let mut w = widen_for_recovery(&b, &compiled, &sus, &ope, sus_installed.as_ref());
-            rigid_length_bounds(&compiled, &mut w);
+            rigid_length_bounds(&compiled, &mut w, &sus, &ope, sus_installed.as_ref());
+            #[cfg(feature = "formal-bundle")]
+            record_recovery(&cond.id, envelope_case.get(), &compiled, (&raw.0, &raw.1, raw.2.as_ref()), &b, &w);
             w
         });
+        #[cfg(feature = "formal-bundle")]
+        envelope_case.set(envelope_case.get() + 1);
         Ok(SolvedCases { sus, ope, bounds, sus_installed, contacts, converged, certificate, warnings })
     };
 
@@ -162,6 +171,8 @@ pub(crate) fn evaluate_solution(
     let floors = floors.filter(|f| f.applies_to(&sol.compiled));
     let mut out: Option<StressResult> = None;
     for (k, case) in sol.cases.iter().enumerate() {
+        #[cfg(feature = "formal-bundle")]
+        crate::formal_bundle::set_context(&sol.cond.id, k);
         let res = evaluate_compiled_results(
             net,
             &sol.cond,
@@ -324,10 +335,10 @@ fn case_sustained_stress(
             let sl = AllowableSustained { sl_mpa, condition_id: condition_id.to_owned(), support_state };
             let ub = match (bs, installed, bi) {
                 (Some(bs), None, _) => Some(ub_of(held, bs)),
-                (Some(bs), Some(x), Some(bi)) => Some(ub_of(held, bs).max(ub_of(x, bi))),
+                (Some(bs), Some(x), Some(bi)) => Some(nan_max(ub_of(held, bs), ub_of(x, bi))),
                 _ => None,
             };
-            out.insert((id, start), (sl, ub.map(|u| u * (1.0 + FORMULA_ROUNDING))));
+            out.insert((id, start), (sl, ub.map(formula_ub)));
         }
     }
     Ok(out)
@@ -503,8 +514,17 @@ impl EdgeSection {
         let (mi, mo) = match sif.in_plane {
             Some([ny, nz]) => {
                 let len = ny.hypot(nz);
-                let (ny, nz) = (ny / len, nz / len);
-                (ny * my + nz * mz, -nz * my + ny * mz)
+                if len > 0.0 && len.is_finite() {
+                    let (ny, nz) = (ny / len, nz / len);
+                    (ny * my + nz * mz, -nz * my + ny * mz)
+                } else {
+                    // A degenerate direction (the compiler projects a bend normal that is
+                    // perpendicular to the member, so this is not expected) would give NaN,
+                    // which `f64::max` drops downstream. Use the bound valid for every unit
+                    // direction instead: hypot(i_in·Mi, i_out·Mo) ≤ max(i_in, i_out)·hypot(My, Mz).
+                    let m = my.hypot(mz);
+                    if sif.i_in >= sif.i_out { (m, 0.0) } else { (0.0, m) }
+                }
             }
             // Straight members and concentric reducers have equal bending SIFs.
             None => (my, mz),
@@ -868,10 +888,10 @@ fn evaluate_compiled_results(
                         }
                         _ => 0.0,
                     };
-                    let sl_ub = sec
-                        .sustained(w(n_s, bs.n), w(mt_s, bs.t), w(my_s, bs.my), w(mz_s, bs.mz), i_sus, i_t_sus)
-                        .max(sl_inst_ub)
-                        * (1.0 + FORMULA_ROUNDING);
+                    let sl_ub = formula_ub(nan_max(
+                        sec.sustained(w(n_s, bs.n), w(mt_s, bs.t), w(my_s, bs.my), w(mz_s, bs.mz), i_sus, i_t_sus),
+                        sl_inst_ub,
+                    ));
                     let error = [bs.n + bo.n, bs.t + bo.t, bs.my + bo.my, bs.mz + bo.mz];
                     let se_inst_ub = match (d_inst, bi) {
                         (Some(di), Some(bi)) => {
@@ -880,15 +900,55 @@ fn evaluate_compiled_results(
                         }
                         _ => 0.0,
                     };
-                    let se_ub = sec.expansion(d, &sif, error).max(se_inst_ub)
-                        * edge_meta.displacement_scale
-                        * (1.0 + FORMULA_ROUNDING);
-                    let sl_sa_ub = floor_end.and_then(|(_, u)| *u).map_or(sl_ub, |u| sl_ub.max(u));
+                    let se_ub =
+                        formula_ub(nan_max(sec.expansion(d, &sif, error), se_inst_ub) * edge_meta.displacement_scale);
+                    let sl_sa_ub = floor_end.and_then(|(_, u)| *u).map_or(sl_ub, |u| nan_max(sl_ub, u));
                     let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub)
                         * (1.0 - FORMULA_ROUNDING);
-                    let sl_r_ub = if sh > 0.0 { sl_ub / sh } else { f64::INFINITY };
-                    let se_r_ub = if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY };
+                    let sl_r_ub = if sh > 0.0 { ratio_up(sl_ub, sh) } else { f64::INFINITY };
+                    let se_r_ub = if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY };
                     *ub = ub.max(sl_r_ub).max(se_r_ub);
+                    #[cfg(feature = "formal-bundle")]
+                    {
+                        let (condition_id, case) = crate::formal_bundle::context();
+                        let q = |b: &ForceBound3D| [b.n, b.t, b.my, b.mz];
+                        crate::formal_bundle::record(crate::formal_bundle::EndRecord {
+                            condition_id,
+                            case,
+                            edge: format!("{:?}", edge_meta.edge_id),
+                            element: em.solver_element_id,
+                            start,
+                            a_corr: sec.a_corr,
+                            z_corr: sec.z_corr,
+                            thrust_kn: sec.thrust_kn,
+                            a_nom: sec.a_nom,
+                            z_nom: sec.z_nom,
+                            i_a: sif.i_a,
+                            i_in: sif.i_in,
+                            i_out: sif.i_out,
+                            i_t: sif.i_t,
+                            in_plane: sif.in_plane,
+                            i_sus,
+                            i_t_sus,
+                            displacement_scale: edge_meta.displacement_scale,
+                            sus: [n_s, mt_s, my_s, mz_s],
+                            ope: [n_o, mt_o, my_o, mz_o],
+                            inst,
+                            b_sus: q(bs),
+                            b_ope: q(bo),
+                            b_inst: bi.map(q),
+                            floor_ub: floor_end.and_then(|(_, u)| *u),
+                            eq1b: opts.allowable_range_equation == crate::AllowableRangeEquation::Eq1b,
+                            f: f_cycle,
+                            sc: sc_cycle,
+                            sh_a: sh_cycle,
+                            sh,
+                            sl_ub,
+                            se_ub,
+                            sa_lb,
+                            ratio_ub: sl_r_ub.max(se_r_ub),
+                        });
+                    }
                 }
 
                 if sl_r >= best_sl_ratio {
@@ -1862,13 +1922,14 @@ fn operating_range(
                                 _ => 0.0,
                             }
                         };
-                        let sl_ub = sec_a
-                            .sustained(w(sa_[0], bsa.n), w(sa_[1], bsa.t), w(sa_[2], bsa.my), w(sa_[3], bsa.mz), i_sus, i_t_sus)
-                            .max(sec_b.sustained(w(sb[0], bsb.n), w(sb[1], bsb.t), w(sb[2], bsb.my), w(sb[3], bsb.mz), i_sus, i_t_sus))
-                            .max(sl_inst_ub(&sec_a, fia, bia))
-                            .max(sl_inst_ub(&sec_b, fib, bib))
-                            * (1.0 + FORMULA_ROUNDING);
-                        let sl_ub = sl_ub.max(floor_at(start).and_then(|(_, u)| *u).unwrap_or(0.0));
+                        let sl_ub = formula_ub(nan_max(
+                            nan_max(
+                                sec_a.sustained(w(sa_[0], bsa.n), w(sa_[1], bsa.t), w(sa_[2], bsa.my), w(sa_[3], bsa.mz), i_sus, i_t_sus),
+                                sec_b.sustained(w(sb[0], bsb.n), w(sb[1], bsb.t), w(sb[2], bsb.my), w(sb[3], bsb.mz), i_sus, i_t_sus),
+                            ),
+                            nan_max(sl_inst_ub(&sec_a, fia, bia), sl_inst_ub(&sec_b, fib, bib)),
+                        ));
+                        let sl_ub = nan_max(sl_ub, floor_at(start).and_then(|(_, u)| *u).unwrap_or(0.0));
                         let error = [
                             ka * (bsa.n + boa.n) + kb * (bsb.n + bob.n),
                             ka * (bsa.t + boa.t) + kb * (bsb.t + bob.t),
@@ -1885,9 +1946,55 @@ fn operating_range(
                             ];
                             sec_a.expansion(di, &sif, error)
                         });
-                        let se_ub = sec_a.expansion(d, &sif, error).max(se_inst_ub) * (1.0 + FORMULA_ROUNDING);
+                        let se_ub = formula_ub(nan_max(sec_a.expansion(d, &sif, error), se_inst_ub));
                         let sa_lb = opts.allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
-                        *ub = ub.max(if sa_lb > 0.0 { se_ub / sa_lb } else { f64::INFINITY });
+                        *ub = ub.max(if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY });
+                        #[cfg(feature = "formal-bundle")]
+                        {
+                            let q = |b: &ForceBound3D| [b.n, b.t, b.my, b.mz];
+                            crate::formal_bundle::record_range(crate::formal_bundle::RangeRecord {
+                                condition_a: a.cond.id.clone(),
+                                condition_b: b.cond.id.clone(),
+                                case: k,
+                                edge: format!("{:?}", meta_a.edge_id),
+                                element: id,
+                                start,
+                                sec_a: [sec_a.a_corr, sec_a.z_corr, sec_a.thrust_kn],
+                                sec_b: [sec_b.a_corr, sec_b.z_corr, sec_b.thrust_kn],
+                                a_nom: sec_a.a_nom,
+                                z_nom: sec_a.z_nom,
+                                i_a: sif.i_a,
+                                i_in: sif.i_in,
+                                i_out: sif.i_out,
+                                i_t: sif.i_t,
+                                in_plane: sif.in_plane,
+                                i_sus,
+                                i_t_sus,
+                                ka,
+                                kb,
+                                sa: sa_,
+                                oa,
+                                sb,
+                                ob,
+                                ia: fia.map(|f| end(f, start)),
+                                ib: fib.map(|f| end(f, start)),
+                                b_sa: q(bsa),
+                                b_oa: q(boa),
+                                b_sb: q(bsb),
+                                b_ob: q(bob),
+                                b_ia: bia.map(q),
+                                b_ib: bib.map(q),
+                                floor_ub: floor_at(start).and_then(|(_, u)| *u),
+                                eq1b: opts.allowable_range_equation == crate::AllowableRangeEquation::Eq1b,
+                                f: f_cycle,
+                                sc,
+                                sh,
+                                sl_ub,
+                                se_ub,
+                                sa_lb,
+                                ratio_ub: if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY },
+                            });
+                        }
                     }
 
                     if se_r >= best.se_ratio {
@@ -2082,9 +2189,17 @@ pub(crate) fn envelope_conditions(
             let mut r = r.clone();
             let mut n_eq = None;
             if let Some((_, n, scale)) = equivalent.filter(|(g, ..)| *g == k) {
+                #[cfg(feature = "formal-bundle")]
+                crate::formal_bundle::record_scale(crate::formal_bundle::ScaleRecord {
+                    edge: format!("{:?}", id),
+                    from: from.map(str::to_owned),
+                    to: to.to_owned(),
+                    scale,
+                    ratio_upper_bound: r.ratio_upper_bound.map(|u| ratio_up(u, scale)),
+                });
                 r.sa_mpa *= scale;
                 r.se_ratio = if r.sa_mpa > 0.0 { r.se_mpa / r.sa_mpa } else { f64::INFINITY };
-                r.ratio_upper_bound = r.ratio_upper_bound.map(|u| u / scale);
+                r.ratio_upper_bound = r.ratio_upper_bound.map(|u| ratio_up(u, scale));
                 n_eq = Some(n);
             }
             ub = ub.zip(r.ratio_upper_bound).map(|(x, y)| x.max(y));
@@ -2513,10 +2628,37 @@ fn by_element(bounds: Vec<ForceBound3D>) -> HashMap<usize, ForceBound3D> {
 /// code-check formulas themselves (the force bounds cover the solver error only).
 const FORMULA_ROUNDING: f64 = 1e-12;
 
+/// Absolute term of every formula upper bound, MPa. The relative `FORMULA_ROUNDING` cannot
+/// cover underflow: with forces near the subnormal range a quotient such as `n / A / 1000`
+/// loses its value entirely (an axial force of 5e-324 kN gave a bound of 0 for a positive
+/// exact stress; `experimental/formal-verification`). 1e-200 MPa exceeds any underflow
+/// error of these few operations on a pipe section by far, and changes no ratio that
+/// matters.
+const FORMULA_ABS_MPA: f64 = 1e-200;
+
+/// An upper bound on a stress the code-check formulas computed in f64: the relative margin
+/// plus the absolute term. NaN (a degenerate input) becomes +∞, no certified bound.
+fn formula_ub(x: f64) -> f64 {
+    let u = x * (1.0 + FORMULA_ROUNDING) + FORMULA_ABS_MPA;
+    if u.is_nan() { f64::INFINITY } else { u }
+}
+
+/// `x / y` for `y > 0`, one ulp up: `/` rounds to nearest, so the quotient of two upper
+/// bounds can otherwise fall half an ulp below their exact quotient. NaN becomes +∞.
+fn ratio_up(x: f64, y: f64) -> f64 {
+    let q = x / y;
+    if q.is_nan() { f64::INFINITY } else { q.next_up() }
+}
+
+/// `max` that keeps a NaN (`f64::max` returns the other operand).
+fn nan_max(a: f64, b: f64) -> f64 {
+    if a.is_nan() || b.is_nan() { f64::NAN } else { a.max(b) }
+}
+
 /// Rounding of the member force recovery `f = k·T·u − fef` in f64, which the engine's force
 /// bounds exclude. A dot product of length n has error ≤ γₙ·Σ|kᵢⱼ||uⱼ| ≤ γₙ·‖kᵢ‖₂·‖u‖₂
 /// (γₙ ≈ n·ε); with the 3×3 transforms, the fixed-end forces and the final subtraction the
-/// total stays below ~25·ε·(‖kᵢ‖₂·‖uₑ‖₂ + |f|). 64·ε leaves margin. This is the term that
+/// total stays below ~25·ε·(‖kᵢ‖₂·‖uₑ‖₂ + |f| + Σ|fef|). 64·ε leaves margin. This is the term that
 /// matters when large end displacements cancel (e.g. a rigid translation with a tiny
 /// stretch): the relative `FORMULA_ROUNDING` cannot recover digits already lost.
 const RECOVERY_ROUNDING: f64 = 64.0 * f64::EPSILON;
@@ -2557,26 +2699,61 @@ pub(crate) fn transport_rigid_lengths(compiled: &CompiledModel, res: &mut Analys
     }
 }
 
+/// Rounding of the transport `M ± V·r` in `transport_rigid_lengths` and of the bound sum
+/// `b_M + r·b_V`: each is two f64 operations rounded to nearest, so `4ε` relative to
+/// `|M| + |V|·r` and to the bound covers both with room (Formal 2.3, PipingCertRange.lean
+/// `xOk`, decides the margin exactly on every rigid-length end it is given).
+const RIGID_TRANSPORT_ROUNDING: f64 = 4.0 * f64::EPSILON;
+
+/// Bound of a moment `M ± V·r` carried across a rigid length, from the bounds `b_M`, `b_V` of
+/// the branch end and its computed `M`, `V`.
+fn rigid_moment_bound(bm: f64, bv: f64, m: f64, v: f64, r: f64) -> f64 {
+    let s = bm + r * bv;
+    s + RIGID_TRANSPORT_ROUNDING * (s + m.abs() + v.abs() * r)
+}
+
 /// Bounds of each B31J rigid length from its branch element's (`transport_rigid_lengths`): the
-/// moments widen by the shear bound times the rigid length.
-fn rigid_length_bounds(compiled: &CompiledModel, bounds: &mut ForceBounds) {
-    for map in [&mut bounds.sus, &mut bounds.ope, &mut bounds.sus_installed] {
+/// moments widen by the shear bound times the rigid length, plus the rounding of the transport
+/// at the branch end it carries (`RIGID_TRANSPORT_ROUNDING`). A rigid length whose branch has
+/// no bound or no forces gets no bound.
+fn rigid_length_bounds(
+    compiled: &CompiledModel,
+    bounds: &mut ForceBounds,
+    sus: &AnalysisResults3D,
+    ope: &AnalysisResults3D,
+    sus_installed: Option<&AnalysisResults3D>,
+) {
+    for (map, res) in [(&mut bounds.sus, Some(sus)), (&mut bounds.ope, Some(ope)), (&mut bounds.sus_installed, sus_installed)] {
         for rl in &compiled.branch_rigid_lengths {
-            let Some(b) = map.get(&rl.branch_id).cloned() else {
+            let forces = res.and_then(|res| res.element_forces.iter().find(|f| f.element_id == rl.branch_id));
+            let (Some(b), Some(f)) = (map.get(&rl.branch_id).cloned(), forces) else {
                 map.remove(&rl.rigid_id);
                 continue;
             };
             let r = rl.length_m;
+            let (my, mz, vy, vz) = if rl.at_start {
+                (f.my_start, f.mz_start, f.vy_start, f.vz_start)
+            } else {
+                (f.my_end, f.mz_end, f.vy_end, f.vz_end)
+            };
             map.insert(
                 rl.rigid_id,
-                ForceBound3D { element_id: rl.rigid_id, my: b.my + r * b.vz, mz: b.mz + r * b.vy, ..b },
+                ForceBound3D {
+                    element_id: rl.rigid_id,
+                    my: rigid_moment_bound(b.my, b.vz, my, vz, r),
+                    mz: rigid_moment_bound(b.mz, b.vy, mz, vy, r),
+                    ..b
+                },
             );
         }
     }
 }
 
-/// Adds the force-recovery rounding to every member force bound: `γ·(‖row(k)‖₂·‖uₑ‖₂ + |f|)`
-/// per component, with `‖row(k)‖₂` from the engine's own bound at unit displacement error.
+/// Adds the force-recovery rounding to every member force bound:
+/// `γ·(‖row(k)‖₂·‖uₑ‖₂ + |f| + Σ|fef|)` per component, with `‖row(k)‖₂` from the engine's own
+/// bound at unit displacement error and `Σ|fef|` from `recovery_bound` (the engine subtracts
+/// each load's fixed-end forces in turn; loads that cancel leave `|f|` small but not the
+/// error).
 fn widen_for_recovery(
     bounds: &ForceBounds,
     compiled: &CompiledModel,
@@ -2589,6 +2766,7 @@ fn widen_for_recovery(
                  b: &HashMap<usize, ForceBound3D>|
      -> HashMap<usize, ForceBound3D> {
         let unit = by_element(force_bounds_3d(input, 1.0));
+        let fef = crate::recovery_bound::fixed_end_force_bounds(input);
         let disp: HashMap<usize, [f64; 6]> = res
             .displacements
             .iter()
@@ -2607,13 +2785,16 @@ fn widen_for_recovery(
                     let sq = |n: &usize| disp.get(n).map_or(f64::INFINITY, |d| d.iter().map(|x| x * x).sum::<f64>());
                     (sq(i) + sq(j)).sqrt()
                 });
-                let g = |unit_row: f64, a: f64, b: f64| RECOVERY_ROUNDING * (unit_row * ue + a.abs().max(b.abs()));
-                w.n += g(u1.n, f.n_start, f.n_end);
-                w.vy += g(u1.vy, f.vy_start, f.vy_end);
-                w.vz += g(u1.vz, f.vz_start, f.vz_end);
-                w.t += g(u1.t, f.mx_start, f.mx_end);
-                w.my += g(u1.my, f.my_start, f.my_end);
-                w.mz += g(u1.mz, f.mz_start, f.mz_end);
+                let q = fef.get(&id).copied().unwrap_or([0.0; 6]);
+                let g = |unit_row: f64, a: f64, b: f64, q: f64| {
+                    RECOVERY_ROUNDING * (unit_row * ue + a.abs().max(b.abs()) + q)
+                };
+                w.n += g(u1.n, f.n_start, f.n_end, q[0]);
+                w.vy += g(u1.vy, f.vy_start, f.vy_end, q[1]);
+                w.vz += g(u1.vz, f.vz_start, f.vz_end, q[2]);
+                w.t += g(u1.t, f.mx_start, f.mx_end, q[3]);
+                w.my += g(u1.my, f.my_start, f.my_end, q[4]);
+                w.mz += g(u1.mz, f.mz_start, f.mz_end, q[5]);
                 (id, w)
             })
             .collect()
@@ -2625,6 +2806,64 @@ fn widen_for_recovery(
             Some(r) => widen(&compiled.sus_input, r, &bounds.sus_installed),
             None => HashMap::new(),
         },
+    }
+}
+
+/// Experimental (feature `formal-bundle`): records the data of every member force recovery
+/// whose bound `widen_for_recovery` widened, so the recovery rounding can be checked exactly.
+#[cfg(feature = "formal-bundle")]
+fn record_recovery(
+    condition_id: &str,
+    case: usize,
+    compiled: &CompiledModel,
+    (sus, ope, sus_installed): (&AnalysisResults3D, &AnalysisResults3D, Option<&AnalysisResults3D>),
+    before: &ForceBounds,
+    after: &ForceBounds,
+) {
+    use crate::formal_bundle::{record_recovery as rec, RecoveryRecord};
+    let six = |b: &ForceBound3D| [b.n, b.vy, b.vz, b.t, b.my, b.mz];
+    let bounds = |m: &HashMap<usize, ForceBound3D>| {
+        let mut v: Vec<(usize, [f64; 6])> = m.iter().map(|(&id, b)| (id, six(b))).collect();
+        v.sort_by_key(|e| e.0);
+        v
+    };
+    let rigid: Vec<usize> = compiled.branch_rigid_lengths.iter().map(|r| r.rigid_id).collect();
+    let mut cases = vec![
+        ("sus", &compiled.sus_input, sus, &before.sus, &after.sus),
+        ("ope", &compiled.ope_input, ope, &before.ope, &after.ope),
+    ];
+    if let Some(r) = sus_installed {
+        cases.push(("sus_installed", &compiled.sus_input, r, &before.sus_installed, &after.sus_installed));
+    }
+    for (load, input, res, b0, w) in cases {
+        rec(RecoveryRecord {
+            condition_id: condition_id.to_owned(),
+            case,
+            load: load.to_owned(),
+            input: input.clone(),
+            displacements: res.displacements.iter().map(|d| (d.node_id, [d.ux, d.uy, d.uz, d.rx, d.ry, d.rz])).collect(),
+            forces: res
+                .element_forces
+                .iter()
+                .map(|f| {
+                    (
+                        f.element_id,
+                        [
+                            f.n_start, f.vy_start, f.vz_start, f.mx_start, f.my_start, f.mz_start, f.n_end, f.vy_end,
+                            f.vz_end, f.mx_end, f.my_end, f.mz_end,
+                        ],
+                    )
+                })
+                .collect(),
+            b0: bounds(b0),
+            w: bounds(w),
+            rigid_ids: rigid.clone(),
+            rigid_lengths: compiled
+                .branch_rigid_lengths
+                .iter()
+                .map(|r| (r.rigid_id, r.branch_id, r.at_start, r.length_m))
+                .collect(),
+        });
     }
 }
 
@@ -2956,6 +3195,54 @@ pub(crate) fn aggregate_reactions(
 mod tests {
     use super::*;
 
+    /// `rigid_moment_bound` covers the exact transport `M ± V·r` of the computed branch forces
+    /// plus the exact sum `b_M + r·b_V`, whatever the f64 rounding of `transport_rigid_lengths`
+    /// (residuals recovered exactly with TwoSum and FMA). Before Formal 2.3 the bound was the
+    /// rounded sum alone, and the exact checker rejected the tee model's rigid start.
+    #[test]
+    fn rigid_moment_bound_covers_the_transport_rounding() {
+        fn two_sum(a: f64, b: f64) -> (f64, f64) {
+            let s = a + b;
+            let bb = s - a;
+            (s, (a - (s - bb)) + (b - bb))
+        }
+        let mut x: u64 = 0x9e37_79b9_7f4a_7c15;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            (x >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut cases = vec![(-7.334994527003925, 0.5369763141120958, 9.4e-5, 2.9e-5, 0.10955)];
+        for _ in 0..100_000 {
+            let scale = 10f64.powi((next() * 8.0) as i32 - 2);
+            cases.push((
+                (next() - 0.5) * scale,
+                (next() - 0.5) * scale * 30.0,
+                next() * scale * 1e-12,
+                next() * scale * 1e-12,
+                next() * 0.5,
+            ));
+        }
+        for (m, v, bm, bv, r) in cases {
+            for sign in [1.0, -1.0] {
+                // what transport_rigid_lengths computes, and its exact residual
+                let p = v * r;
+                let ep = v.mul_add(r, -p);
+                let (mt, et) = two_sum(m, sign * p);
+                let transport_err = (et + sign * ep).abs();
+                // the exact b_M + r·b_V
+                let q = r * bv;
+                let eq = r.mul_add(bv, -q);
+                let (s, es) = two_sum(bm, q);
+                let need = transport_err + (es + eq).abs();
+                let got = rigid_moment_bound(bm, bv, m, sign * v, r);
+                assert!(mt.is_finite());
+                assert!(got - s >= 2.0 * need, "m {m} v {v} bm {bm} bv {bv} r {r}: {got} − {s} < 2·{need}");
+            }
+        }
+    }
+
     /// ASME B31.3 §320.2: F_a "includes the sustained force due to pressure", so S_a uses
     /// the member force and the pressure force with their signs.
     #[test]
@@ -2973,5 +3260,66 @@ mod tests {
         for n in [-30.0, -10.0, 0.0, 10.0, 30.0] {
             assert!(s_a(n) <= s_a(f64::abs(n) + 5.0));
         }
+    }
+
+    // Regressions for the rounding findings of experimental/formal-verification (Formal 2.0).
+
+    /// A subnormal axial force underflows in `n / A / 1000`: the relative margin alone gave a
+    /// bound of 0 for a positive exact stress. The absolute term keeps the bound positive.
+    #[test]
+    fn formula_bound_survives_underflow() {
+        let sec = EdgeSection { a_nom: 0.01, z_nom: 1e-3, a_corr: 0.008, z_corr: 8e-4, thrust_kn: 0.0 };
+        let n = f64::from_bits(1); // 5e-324 kN
+        let raw = sec.sustained(n, 0.0, 0.0, 0.0, 1.0, 1.0);
+        assert_eq!(raw * (1.0 + FORMULA_ROUNDING), 0.0, "the old bound");
+        let sh = 137.9;
+        let ub = ratio_up(formula_ub(raw), sh);
+        // Exact ratio n / A / 1000 / S_h < 1e-320, far below the bound.
+        assert!(ub >= FORMULA_ABS_MPA / sh);
+    }
+
+    /// `x / y` rounds to nearest; `ratio_up` never falls below the exact quotient.
+    #[test]
+    fn ratio_up_is_an_upper_bound_of_the_exact_quotient() {
+        let mut x = 0.123_456_789_f64;
+        for k in 0..20_000 {
+            let y = 1.0 + (k as f64) * 0.013_7;
+            let q = ratio_up(x, y);
+            // q·y − x ≥ 0 exactly: the FMA residual of a normal product is exact.
+            assert!(q.mul_add(y, -x) >= 0.0, "{x} / {y}");
+            x = (x * 7.3).fract() + 1e-3;
+        }
+        assert_eq!(ratio_up(f64::NAN, 1.0), f64::INFINITY);
+        assert_eq!(ratio_up(0.0, 2.0), f64::from_bits(1));
+    }
+
+    /// NaN no longer disappears through `f64::max`.
+    #[test]
+    fn nan_reaches_the_bound_as_infinity() {
+        assert!(nan_max(1.0, f64::NAN).is_nan());
+        assert!(nan_max(f64::NAN, 1.0).is_nan());
+        assert_eq!(nan_max(1.0, 2.0), 2.0);
+        assert_eq!(formula_ub(f64::NAN), f64::INFINITY);
+        let mut ub = 0.5_f64;
+        ub = ub.max(ratio_up(formula_ub(nan_max(1.0, f64::NAN)), 100.0));
+        assert_eq!(ub, f64::INFINITY);
+    }
+
+    /// A degenerate in-plane direction used to give S_E = NaN, which the ratio and its bound
+    /// then dropped. It now gives the bound valid for every unit direction.
+    #[test]
+    fn degenerate_in_plane_direction_is_bounded_not_nan() {
+        let sec = EdgeSection { a_nom: 0.01, z_nom: 1e-3, a_corr: 0.008, z_corr: 8e-4, thrust_kn: 0.0 };
+        let sif = |in_plane| ExpansionSifs { i_in: 2.0, i_out: 1.5, i_t: 1.0, i_a: 1.0, in_plane, is_bend: true };
+        let d = [1.0, 0.5, 3.0, -4.0];
+        let degenerate = sec.expansion(d, &sif(Some([0.0, 0.0])), [0.0; 4]);
+        assert!(degenerate.is_finite());
+        // Every unit direction gives at most the degenerate value.
+        for k in 0..360 {
+            let t = (k as f64).to_radians();
+            let se = sec.expansion(d, &sif(Some([t.cos(), t.sin()])), [0.0; 4]);
+            assert!(se <= degenerate * (1.0 + 1e-14), "angle {k}: {se} > {degenerate}");
+        }
+        assert!(sec.expansion(d, &sif(Some([f64::NAN, 1.0])), [0.0; 4]).is_finite());
     }
 }
