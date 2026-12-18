@@ -37,7 +37,7 @@ interface FrictionHistory {
     contacts: {
       pipeNode: number;
       kind: "rest" | "guide" | "lineStop" | "spring";
-      state: "stick" | "slide" | "open" | "frictionless" | "elastic";
+      state: "stick" | "slide" | "open" | "unloaded" | "frictionless" | "elastic";
       face: "seated" | "lifted" | "negative" | "positive" | "free" | "fixed" | "elastic";
       axis: number[];
       normalKn: number;

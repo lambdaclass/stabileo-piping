@@ -150,11 +150,14 @@ Open [rack-cyclic.json](examples/rack-cyclic.json) as the project and again as t
 
 | Field | Meaning |
 |---|---|
-| `study.frictionStepsPerLeg` | 2–32 steps in each direction. Required for any positive friction. Omit for a frictionless study. |
+| `study.frictionStepsPerLeg` | 2–32 steps in each direction. Required for positive effective friction. A zero multiplier allows either the original sampling grid or a static study with all friction options omitted. |
+| `network.stressData.cases[conditionId].frictionMultiplier` | Finite, nonnegative factor applied once to both support and face coefficients. Defaults to 1. Zero removes shear at every contact. |
 | `study.frictionCycles` | 1–4 complete cycles. Default 1. |
 | `network.nodes[].support.friction` | Coefficient at the vertical bearing of a horizontal guide, stop or rest. On a riser it acts on the faces, since there is no base. |
 | `study.attachments[].faceFriction` | Nonnegative coefficient on the guide or stop faces, including an additional axial stop at the same guide. Horizontal side faces default to smooth. On a riser use either this field or a positive support coefficient. |
 | `study.tangentialStiffnessKnM` | Positive pre-slip shear stiffness in kN/m applied to each rough contact. Required when a guide or stop has friction. Plain rests retain rigid sticking if omitted. |
+
+A rough zero-clearance face is labeled `unloaded` when both the absolute normal force and the friction limit are at or below 10⁻⁶ kN. Its shear still has to satisfy the friction limit within that tolerance.
 
 The study uses one effective stiffness for all rough surfaces. Two sticking contacts can constrain the same direction. The elastic law determines how they share shear. The example's 1000 kN/m and friction coefficients are synthetic inputs. Check sensitivity and obtain project values before drawing conclusions.
 
@@ -201,7 +204,7 @@ All six peaks occur at the start of rack member 1. In positive lateral OPE the a
 - Point loads and distributed load boundaries split the diagrams. Each open segment has quadratic force diagrams at most and cubic bending diagrams at most. The interaction is the maximum of eight signed polynomials, taking both axial branches and both signs of each bending component. The screen checks their stationary points, shear extrema and the two inside limits of every segment. It evaluates the original six actions together at each candidate.
 - [Regressions](../crates/piping-stress/tests/rack_members.rs) check the interior maximum at 1.866667 m on a 4 m beam with simultaneous axial and transverse loads, a triangular load, the shear jump after a point force, repeated cycles, a change in the seated set and invalid limits.
 
-**Scope.** These are project-defined screening ratios. A ratio above one exceeds a supplied limit. A ratio at or below one gives no design approval. Only SUS, OPE and return endpoints are screened. Intermediate friction steps may govern. Stability, second-order effects, local and lateral buckling, section classification, code interaction rules, connections and foundation checks still require separate assessment. The screen uses no inferred steel grade or automatic load factors.
+**Scope.** These are project-defined screening ratios. A ratio above one exceeds a supplied limit. A ratio at or below one gives no design approval. Only SUS, OPE and return endpoints are screened. Intermediate friction steps may govern. When the sampled absolute normal force on a contact exceeds the largest endpoint value by more than 10⁻⁶ kN, the review reports the step and both values. This comparison does not cover shear peaks or member forces between endpoints. Stability, second-order effects, local and lateral buckling, section classification, code interaction rules, connections and foundation checks still require separate assessment. The screen uses no inferred steel grade or automatic load factors.
 
 ## One-way reference study
 

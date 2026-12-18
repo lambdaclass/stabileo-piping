@@ -65,6 +65,10 @@ fn braced_rack_matches_independent_contact_enumeration_on_both_grids() {
         assert_eq!(run.steps.len(), history.steps.len());
         assert!(history.max_refinement_change_kn > 0. && history.max_refinement_change_kn < prior);
         if n == 8 {
+            assert!(result
+                .warnings
+                .iter()
+                .any(|w| w.contains("N3 rest") && w.contains("intermediate step 11")));
             // The largest translation change is at N4 on return, while the
             // largest force change is at N3 during loading.
             assert!((history.max_refinement_motion_m - 0.00019459592219).abs() < 1e-10);
@@ -301,6 +305,83 @@ fn stiff_contact_restart_preserves_the_full_coulomb_law_and_previous_position() 
                 }
                 compare(&c.tangent_kn, &t, 1e-6);
             }
+        }
+    }
+}
+
+#[test]
+fn case_multiplier_matches_manually_scaled_bearings_and_faces() {
+    for (mut n, s) in [fixture(), cyclic()] {
+        for factor in [0., 0.5, 2.] {
+            let mut by_case = n.clone();
+            by_case
+                .stress_data
+                .cases
+                .entry("HOT".into())
+                .or_default()
+                .friction_multiplier = Some(factor);
+            let actual = review(&by_case, "HOT", &s).unwrap();
+            let mut direct = n.clone();
+            let mut study = s.clone();
+            for node in &mut direct.nodes {
+                match &mut node.support {
+                    SupportKind::Rest { friction }
+                    | SupportKind::Guide { friction, .. }
+                    | SupportKind::LineStop { friction, .. } => *friction *= factor,
+                    _ => {}
+                }
+            }
+            for a in &mut study.attachments {
+                a.face_friction = a.face_friction.map(|mu| mu * factor);
+            }
+            if factor == 0. {
+                for step in &actual.friction_history.as_ref().unwrap().steps {
+                    assert_eq!(step.cumulative_sliding_work_j, 0.);
+                    assert!(step
+                        .contacts
+                        .iter()
+                        .all(|c| c.limit_kn == 0. && c.tangent_kn == [0.; 3]));
+                }
+                study.friction_steps_per_leg = None;
+                study.friction_cycles = None;
+                study.tangential_stiffness_kn_m = None;
+                let mut no_steps = study.clone();
+                no_steps.attachments = s.attachments.clone();
+                let static_result = review(&by_case, "HOT", &no_steps).unwrap();
+                assert!(static_result.friction_history.is_none());
+                for (a, b) in static_result.cases.iter().zip(&actual.cases) {
+                    for (x, y) in a.connections.iter().zip(&b.connections) {
+                        compare(&x.on_pipe, &y.on_pipe, 1e-7);
+                    }
+                }
+            }
+            let expected = review(&direct, "HOT", &study).unwrap();
+            for (a, b) in expected.cases.iter().zip(&actual.cases) {
+                for (x, y) in a.connections.iter().zip(&b.connections) {
+                    compare(&x.on_rack, &y.on_rack, 1e-7);
+                }
+            }
+            if let Some(history) = expected.friction_history {
+                for (a, b) in history
+                    .steps
+                    .iter()
+                    .zip(actual.friction_history.unwrap().steps)
+                {
+                    for (x, y) in a.contacts.iter().zip(b.contacts) {
+                        assert_eq!(x.state, y.state);
+                        compare(&x.tangent_kn, &y.tangent_kn, 1e-8);
+                        assert!((x.limit_kn - y.limit_kn).abs() < 1e-8);
+                    }
+                }
+            }
+        }
+        for invalid in [-1., f64::INFINITY, f64::NAN] {
+            n.stress_data
+                .cases
+                .entry("HOT".into())
+                .or_default()
+                .friction_multiplier = Some(invalid);
+            assert!(review(&n, "HOT", &s).is_err());
         }
     }
 }

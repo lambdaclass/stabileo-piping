@@ -2169,6 +2169,7 @@ dialog.modal-card:not([open]) { display: none; }
 #structural-review :is(.rack-key,.rack-strip) [data-state=stick] { --phase:var(--ok); }
 #structural-review :is(.rack-key,.rack-strip) [data-state=elastic] { --phase:var(--accent); }
 #structural-review :is(.rack-key,.rack-strip) [data-state=frictionless] { --phase:#9773b6; }
+#structural-review :is(.rack-key,.rack-strip) [data-state=unloaded] { --phase:#708a9b; }
 #structural-review .rack-key span::before { content:""; display:inline-block; width:10px; height:10px; margin-right:5px; background:var(--phase); }
 #structural-review .rack-path td:nth-child(7) { white-space:pre; }
 #structural-review .rack-path tr[data-friction=lifted] td:nth-child(2) { color:var(--warn); font-weight:600; }

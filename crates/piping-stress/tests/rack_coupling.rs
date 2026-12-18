@@ -697,3 +697,26 @@ fn rough_riser_guide_uses_two_side_contacts_and_no_base() {
         .unwrap_err()
         .contains("only one friction coefficient"));
 }
+
+#[test]
+fn fixed_rough_guide_distinguishes_zero_load_from_small_resolvable_shear() {
+    let (mut n, mut s, ..) = cantilevers(SupportKind::Guide {
+        clearance_m: 0.,
+        friction: 0.,
+    });
+    s.attachments[1].face_friction = Some(2.5);
+    s.friction_steps_per_leg = Some(8);
+    s.tangential_stiffness_kn_m = Some(500.);
+    let history = review(&n, "HOT", &s).unwrap().friction_history.unwrap();
+    let face = &history.steps[0].contacts[1];
+    assert_eq!((face.face, face.state), ("fixed", "unloaded"));
+    n.nodes[2].external_load_kn = Some([0., 8e-7, 0., 0., 0., 0.]);
+    let history = review(&n, "HOT", &s).unwrap().friction_history.unwrap();
+    let face = &history.steps[8].contacts[1];
+    assert!(
+        face.normal_kn.abs() < 1e-6 && face.limit_kn > 1e-6,
+        "{face:?}"
+    );
+    assert_eq!(face.state, "slide");
+    assert!((face.tangent_kn[0].abs() - face.limit_kn).abs() < 1e-10);
+}

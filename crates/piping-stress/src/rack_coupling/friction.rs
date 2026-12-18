@@ -371,7 +371,9 @@ impl Increment<'_> {
                     *v += self.system.rows[k].axis[a] * f[k];
                 }
             }
-            if loaded {
+            // A fixed face may have negligible normal force but resolvable
+            // friction capacity when the coefficient exceeds one.
+            if loaded || (face == "fixed" && limit > ACTION_TOL) {
                 let slip = self.slip(c, u, f);
                 let travel = norm(&slip);
                 if travel <= MOTION_TOL {
@@ -388,6 +390,8 @@ impl Increment<'_> {
                     }
                     state = "slide";
                 }
+            } else if face == "fixed" {
+                state = "unloaded";
             } else if norm(&t) > ACTION_TOL {
                 return Err("Shear without normal contact".into());
             }
@@ -522,6 +526,21 @@ impl Interface<'_> {
                 change = change.max(norm(&[0, 1, 2].map(|i| x[i] - y[i])));
                 motion_change =
                     motion_change.max(norm(&[0, 1, 2].map(|i| r.relative_m[i] - s.relative_m[i])));
+            }
+        }
+        // Member screens cover endpoints. Distinguish higher intermediate
+        // contact loads from a claim about the governing member section.
+        for (j, contact) in steps[0].contacts.iter().enumerate() {
+            let normal = |s: &FrictionStep| s.contacts[j].normal_kn.abs();
+            let endpoints = steps.iter().step_by(count).map(normal).fold(0., f64::max);
+            if let Some((i, peak)) = steps
+                .iter()
+                .map(normal)
+                .enumerate()
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .filter(|(_, peak)| *peak > endpoints + ACTION_TOL)
+            {
+                warnings.insert(format!("N{} {} absolute normal load peaks at {peak:.6} kN at intermediate step {i}, above the endpoint maximum {endpoints:.6} kN. Review the load path before using endpoint actions.", contact.pipe_node, contact.kind));
             }
         }
         // Check intermediate samples too. A seat can separate and return

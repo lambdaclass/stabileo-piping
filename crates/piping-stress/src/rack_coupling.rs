@@ -153,7 +153,12 @@ impl Port {
     }
 }
 
-fn ports(net: &PipingNetwork, study: &RackStudy, id: &str) -> Result<Vec<Port>, String> {
+fn ports(
+    net: &PipingNetwork,
+    study: &RackStudy,
+    id: &str,
+    scale: f64,
+) -> Result<Vec<Port>, String> {
     let rack = &study.frame;
     if !(1..=MAX_PORTS).contains(&study.attachments.len()) {
         return Err(format!("Expected 1–{MAX_PORTS} attachments"));
@@ -256,9 +261,11 @@ fn ports(net: &PipingNetwork, study: &RackStudy, id: &str) -> Result<Vec<Port>, 
                 }
                 (false, 0.)
             }
-            _ => return Err(format!(
+            _ => {
+                return Err(format!(
                 "N{pipe}: expected an anchor, rest, guide or line stop, or translational springs"
-            )),
+            ))
+            }
         };
         if let Some(coef) = a.face_friction {
             if !matches!(
@@ -270,7 +277,7 @@ fn ports(net: &PipingNetwork, study: &RackStudy, id: &str) -> Result<Vec<Port>, 
                 return Err(format!("N{pipe}: faceFriction requires a guide or line stop and a finite nonnegative coefficient"));
             }
         }
-        if mu > 0. || a.face_friction.unwrap_or_default() > 0. {
+        if scale > 0. && (mu > 0. || a.face_friction.unwrap_or_default() > 0.) {
             if study.friction_steps_per_leg.is_none() {
                 return Err(format!("N{pipe}: set study.frictionStepsPerLeg (2–32) for friction. The default study is frictionless."));
             }
@@ -755,7 +762,20 @@ fn solve_study(
         }
     }
     let cond = condition(net, condition_id)?;
-    let ports = ports(net, study, condition_id)?;
+    let scale = net
+        .stress_data
+        .cases
+        .get(condition_id)
+        .and_then(|case| case.friction_multiplier)
+        .unwrap_or(1.);
+    if !scale.is_finite() || scale < 0. {
+        return Err(format!(
+            "Condition {condition_id}: frictionMultiplier must be finite and nonnegative"
+        ));
+    }
+    let mut ports = ports(net, study, condition_id, scale)?;
+    // Check the nominal coefficients first. A zero-multiplier companion case can
+    // reuse the same study and sampling grid as the rough case.
     if let Some(steps) = study.friction_steps_per_leg {
         if !(2..=32).contains(&steps)
             || !ports
@@ -763,6 +783,18 @@ fn solve_study(
                 .any(|p| p.mu > 0. || p.face_mu.unwrap_or_default() > 0.)
         {
             return Err("frictionStepsPerLeg requires 2–32 steps and at least one contact with positive friction".into());
+        }
+    }
+    // Rack contact uses the compiler's axes but its own Coulomb equations.
+    // Scale each surface exactly once, including explicitly specified faces.
+    for port in &mut ports {
+        port.mu *= scale;
+        port.face_mu = port.face_mu.map(|v| v * scale);
+        if !port.mu.is_finite() || port.face_mu.is_some_and(|v| !v.is_finite()) {
+            return Err(format!(
+                "N{}: frictionMultiplier overflows the contact coefficient",
+                port.pipe
+            ));
         }
     }
     for (&node, &gap) in &net.stress_data.guide_stops {
@@ -862,6 +894,11 @@ fn solve_study(
         .collect();
     let condensed_load: Vec<_> = order.iter().map(|&i| reduced.f_condensed[i]).collect();
     let mut warnings: BTreeSet<_> = std::mem::take(&mut model.warnings).into_iter().collect();
+    if scale != 1. {
+        warnings.insert(format!(
+            "Condition {condition_id} scales bearing and face friction by {scale}."
+        ));
+    }
 
     warnings.insert("Pipe stiffness and reactions use the reference modulus without hot modulus scaling. Include rack self-weight explicitly in the frame loads.".into());
     for d in reduced.structured_diagnostics {
