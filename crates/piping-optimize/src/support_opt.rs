@@ -13,16 +13,15 @@
 //!    the one that saves the most money without adding a failure, a new failing check, a
 //!    review warning, or excess over the limits. Repeat until nothing saves money.
 //!
-//! 3. **Second start**: the same two phases from the span-minimal layout (editable rests
-//!    freed, then the fewest rests that meet the spans). This lets supports move, which
-//!    single removals cannot; the better of the two results is kept.
+//! 3. **Second start** runs both phases again after freeing editable rests and
+//!    covering spans greedily on eligible nodes. Keep the better result.
 //!
 //! The result is a local optimum: no single removal or downgrade saves money without
 //! breaking something. It is not a proof of global optimality.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
-use piping_ir::{NodeId, PipingNetwork, SupportKind};
+use piping_ir::{EdgeKind, NodeId, PipingNetwork, SupportKind};
 use serde::{Deserialize, Serialize};
 
 use crate::spans::span_excess;
@@ -46,7 +45,7 @@ pub struct SupportOptimizationOptions {
     pub max_evaluations: usize,
     /// Anchors usually stand for equipment connections; leave them alone unless allowed.
     pub allow_anchor_changes: bool,
-    /// Nodes whose support must not change.
+    /// Preserve these support assignments, including free nodes. Every pipe with a positive bend radius also locks its destination.
     pub protected_nodes: Vec<NodeId>,
 }
 
@@ -168,7 +167,44 @@ fn prune_moves(kind: &SupportKind) -> Vec<SupportKind> {
     moves
 }
 
+/// Both optimizers only change support assignments on the original node list.
+/// A radius belongs to the incoming pipe's destination. Changing its support can
+/// silently change the stress model between a trimmed bend and a sharp corner.
+#[derive(Default)]
+pub(crate) struct SupportLocks(BTreeMap<NodeId, (usize, SupportKind)>);
+
+impl SupportLocks {
+    pub(crate) fn new(net: &PipingNetwork, protected: &[NodeId]) -> Self {
+        let mut ids: BTreeSet<_> = protected.iter().copied().collect();
+        for edge in &net.edges {
+            if matches!(edge.kind, EdgeKind::Pipe { bend_radius_m: Some(r), .. } if r > 0.) {
+                ids.insert(edge.to);
+            }
+        }
+        Self(
+            net.nodes.iter().enumerate()
+                .filter(|(_, n)| ids.contains(&n.id))
+                .map(|(i, n)| (n.id, (i, n.support.clone())))
+                .collect(),
+        )
+    }
+
+    pub(crate) fn contains(&self, id: NodeId) -> bool {
+        self.0.contains_key(&id)
+    }
+
+    pub(crate) fn check(&self, net: &PipingNetwork) -> Result<(), String> {
+        for (&id, (i, original)) in &self.0 {
+            if !net.nodes.get(*i).is_some_and(|n| n.id == id && n.support == *original) {
+                return Err(format!("Support optimization changed protected node N{id}"));
+            }
+        }
+        Ok(())
+    }
+}
+
 struct Search<'a> {
+    locks: SupportLocks,
     constraints: &'a CoupledConstraints,
     evaluations: usize,
     max_evaluations: usize,
@@ -176,7 +212,7 @@ struct Search<'a> {
 
 impl Search<'_> {
     fn evaluate(&mut self, net: &PipingNetwork) -> Option<CoupledEvaluation> {
-        if self.evaluations >= self.max_evaluations {
+        if self.exhausted() || self.locks.check(net).is_err() {
             return None;
         }
         self.evaluations += 1;
@@ -213,10 +249,10 @@ fn repair_and_prune(
 ) -> Pass {
     let constraints = search.constraints;
     let mut changes = Vec::new();
-    let editable = |net: &PipingNetwork| -> Vec<(NodeId, SupportKind)> {
+    let editable = |net: &PipingNetwork, locks: &SupportLocks| -> Vec<(NodeId, SupportKind)> {
         net.nodes
             .iter()
-            .filter(|n| !opts.protected_nodes.contains(&n.id))
+            .filter(|n| !locks.contains(n.id))
             .filter(|n| opts.allow_anchor_changes || !matches!(n.support, SupportKind::Anchor))
             .map(|n| (n.id, n.support.clone()))
             .collect()
@@ -228,7 +264,7 @@ fn repair_and_prune(
         let current = score(&network, &evaluation, constraints);
         let mut best: Option<(NodeId, SupportKind, SupportKind, Score, PipingNetwork, CoupledEvaluation)> =
             None;
-        for (node, kind) in editable(&network) {
+        for (node, kind) in editable(&network, &search.locks) {
             for to in repair_moves(&kind) {
                 let trial = with_support(&network, node, to.clone());
                 let Some(ev) = search.evaluate(&trial) else { break };
@@ -268,7 +304,7 @@ fn repair_and_prune(
         let current = score(&network, &evaluation, constraints);
         let mut best: Option<(NodeId, SupportKind, SupportKind, f64, f64, PipingNetwork, CoupledEvaluation)> =
             None;
-        for (node, kind) in editable(&network) {
+        for (node, kind) in editable(&network, &search.locks) {
             for to in prune_moves(&kind) {
                 let saving = support_cost_usd(&kind) - support_cost_usd(&to);
                 if best.as_ref().is_some_and(|b| saving < b.3) {
@@ -309,17 +345,17 @@ fn repair_and_prune(
     Pass { network, evaluation, changes }
 }
 
-/// Second start: every editable rest freed, then the fewest rests that satisfy the spans
-/// (greedy farthest-point cover along each run, which is optimal in count for a 1D spacing
-/// limit with both run ends fixed). Returns `None` when this changes nothing.
-fn span_minimal_layout(net: &PipingNetwork, opts: &SupportOptimizationOptions) -> Option<PipingNetwork> {
+/// Second start: free editable rests, then cover each run greedily using eligible nodes.
+/// The coupled evaluation reports spans that still cannot be covered.
+/// Returns `None` when this changes nothing.
+fn span_minimal_layout(net: &PipingNetwork, locks: &SupportLocks) -> Option<PipingNetwork> {
     let mut trial = net.clone();
     for n in &mut trial.nodes {
-        if !opts.protected_nodes.contains(&n.id) && matches!(n.support, SupportKind::Rest { .. }) {
+        if !locks.contains(n.id) && matches!(n.support, SupportKind::Rest { .. }) {
             n.support = SupportKind::Free;
         }
     }
-    crate::spans::support_long_runs(&mut trial);
+    crate::spans::support_long_runs(&mut trial, locks);
     let same = trial.nodes.iter().zip(&net.nodes).all(|(a, b)| a.support == b.support);
     (!same).then_some(trial)
 }
@@ -357,6 +393,7 @@ pub fn optimize_supports(
     opts: &SupportOptimizationOptions,
 ) -> Result<SupportOptimization, String> {
     let mut search = Search {
+        locks: SupportLocks::new(net, &opts.protected_nodes),
         constraints,
         evaluations: 0,
         max_evaluations: opts.max_evaluations.max(1),
@@ -371,7 +408,7 @@ pub fn optimize_supports(
 
     let mut best = repair_and_prune(&mut search, network, evaluation, opts);
     let mut restarted = false;
-    if let Some(start) = span_minimal_layout(net, opts) {
+    if let Some(start) = span_minimal_layout(net, &search.locks) {
         if let Some(ev) = search.evaluate(&start) {
             let pass = repair_and_prune(&mut search, start, ev, opts);
             let better = rank(&pass.network, &pass.evaluation, constraints)
@@ -395,6 +432,14 @@ pub fn optimize_supports(
         }
     }
 
+    search.locks.check(&best.network)?;
+    let span_hint = if best.evaluation.long_span_edges.is_empty() {
+        ""
+    } else if opts.protected_nodes.is_empty() {
+        " For remaining long spans, try placeSupports on a copy to add support locations on straights beside bends, then recheck the layout."
+    } else {
+        " For remaining long spans, add eligible nodes on straight pipe and rerun with the same protectedNodes. Standalone placeSupports does not honor these locks."
+    };
     Ok(SupportOptimization {
         initial_feasible,
         initial_failures: initial.failures,
@@ -405,7 +450,7 @@ pub fn optimize_supports(
         evaluations: search.evaluations,
         budget_exhausted: search.exhausted(),
         method: format!(
-            "Local search on the exact coupled evaluation from two starts: the given layout, and the span-minimal rest layout (editable rests freed, then the fewest rests that meet the B31.1 spans, optimal in count per run). Each start runs greedy repair (add/upgrade one support while failures remain) and best-improvement pruning (remove or downgrade the support that saves the most without adding a failure, a review warning or excess). The better result is kept ({}). Result is a local optimum, not a proven global one.",
+            "Local search on the exact coupled evaluation from two starts: the given layout, and the span-minimal rest layout (editable rests freed, then rests on eligible nodes within reach of each span limit). Each start runs greedy repair (add/upgrade one support while failures remain) and best-improvement pruning (remove or downgrade the support that saves the most without adding a failure, a review warning or excess). Protected nodes and destinations of pipes with a positive bend radius keep their original supports. The better result is kept ({}). Result is a local optimum, not a proven global one.{span_hint}",
             if restarted { "span-minimal start won" } else { "given layout kept" }
         ),
         network: best.network,
@@ -563,6 +608,29 @@ mod tests {
             let moves = prune_moves(&kind);
             assert!(moves.iter().any(|m| matches!(m, SupportKind::Guide { .. })), "{kind:?}: {moves:?}");
             assert!(moves.iter().all(|m| support_cost_usd(m) < support_cost_usd(&kind)));
+        }
+    }
+
+    #[test]
+    fn relayout_skips_locked_free_nodes_and_keeps_rest_and_guide_parameters() {
+        let mut net = line(std::array::from_fn(|_| SupportKind::Free));
+        net.nodes[2].id = 35;
+        net.edges[1].to = 35;
+        net.edges[2].from = 35;
+        net.nodes[4].support = SupportKind::Rest { friction: 0.41 };
+        net.nodes[6].support = SupportKind::Guide { friction: 0.47, clearance_m: 0.008 };
+        let opts = SupportOptimizationOptions {
+            protected_nodes: vec![35, 5, 7],
+            ..Default::default()
+        };
+        let locks = SupportLocks::new(&net, &opts.protected_nodes);
+        let trial = span_minimal_layout(&net, &locks).unwrap();
+        locks.check(&trial).unwrap();
+        assert!(crate::spans::long_span_edges(&trial).is_empty());
+        let out = optimize_supports(&net, &CoupledConstraints::default(), &opts).unwrap();
+        for id in opts.protected_nodes {
+            assert_eq!(out.network.node(id).unwrap().support, net.node(id).unwrap().support);
+            assert!(out.changes.iter().all(|c| c.node_id != id));
         }
     }
 

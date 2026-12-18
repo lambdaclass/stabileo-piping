@@ -1816,7 +1816,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "optimizeSupports",
-                "description": "Optimize the support layout by local search on the exact coupled evaluation. Repair phase (only while the design fails): add or upgrade one support at a time (free -> rest/guide, rest -> guide) at the move that most reduces failures and excess over the stress limit, pump allowables and B31.1 spans. Prune phase: remove or downgrade (to free or rest) the support that saves the most money without adding a failure, a new failing check, a review warning or excess; repeat until nothing saves money. Anchors and protectedNodes are left alone. Returns the network, its evaluation, every change with its cost delta, initial/final cost and the number of evaluations. The result is a local optimum, not a proven global one.",
+                "description": "Optimize the support layout by local search on the exact coupled evaluation. Repair phase (only while the design fails): add or upgrade one support at a time (free -> rest/guide, rest -> guide) at the move that most reduces failures and excess over the stress limit, pump allowables and B31.1 spans. Prune phase: remove or downgrade (to free or rest) the support that saves the most money without adding a failure, a new failing check, a review warning or excess; repeat until nothing saves money. Anchors are fixed by default. Both starts preserve protectedNodes and the destination of every pipe declaring a positive bend radius, even if the node already carries a support or the stress model ignores the radius. If a span still lacks eligible nodes, add nodes on straight pipe beside the bend. Standalone placeSupports can insert nodes but does not accept protectedNodes. Returns the network, its evaluation, every change with its cost delta, initial/final cost and the number of evaluations. The result is a local optimum, not a proven global one.",
                 "inputSchema": {
                     "type": "object",
                     "properties": {
@@ -1843,7 +1843,7 @@ pub fn describe_tools() -> Value {
                         "constraints": constraints_schema,
                         "options": {
                             "type": "object",
-                            "description": "Optional ExactSupportOptions: candidates ([] = every free or rest node whose edges are all pipes, bend corners dropped), protectedNodes ([]), maxSagM (0.0025 m; null drops it), maxNodes (2000)."
+                            "description": "Optional ExactSupportOptions: candidates ([] = eligible free or rest nodes away from pumps), protectedNodes ([]). Both candidate modes exclude protected nodes and the destination of every pipe declaring a positive bend radius, even if the stress model ignores it. An explicit conflict returns an error. Other options are maxSagM (0.0025 m; null drops it), maxNodes (2000)."
                         }
                     },
                     "required": ["command", "network"],
