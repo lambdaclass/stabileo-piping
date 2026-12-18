@@ -223,12 +223,14 @@ test("both hydraulic reference projects reproduce the valve samples without a st
     await page.locator("#btn-open-surge").evaluate(button => button.click());
     await page.selectOption("#surge-event", "valve:" + event.edgeId);
     await page.selectOption("#surge-demand", options.demandModel);
+    await page.fill("#surge-probes", "1e0");
+    assert.equal(await page.locator("#surge-probes").evaluate(input => input.checkValidity()), false);
     await page.fill("#surge-probes", "99999");
     assert.equal(await page.locator("#surge-probes").evaluate(input => input.checkValidity()), false);
     for (const [id, v] of Object.entries({
       tc:event.closureTimeS, start:event.startTimeS, exponent:event.exponent,
       reaches:options.minReaches, speed:options.waveSpeedMS, duration:options.durationS,
-      points:options.maxHistoryPoints, probes:options.historyNodes.join(", "), dlf:0,
+      points:options.maxHistoryPoints, probes:"," + options.historyNodes.join(", ") + ",", dlf:0,
     })) await page.fill("#surge-" + id, String(v));
     await page.click(".surge-form button[type=submit]");
     const results = page.locator(".surge-results");
@@ -335,6 +337,8 @@ test('initial-slope support loads remain inspectable without a structural transf
       fixedDofs:{1:[true,true,true,false,true,true]},
       bilinearStops:{1:[{dof:3,yieldLoad:100,secondStiffness:10}]}};
   });
+  await page.locator("#btn-open-checks").evaluate(button => button.click());
+  await page.locator("#checks-results .verdict-badge.incomplete").first().waitFor({state:"attached"});
   await page.click('[data-workspace="deliverables"]');
   await page.selectOption('#report-select','supportLoads');
   await page.waitForSelector('#btn-report-sheet-json:enabled');
@@ -343,9 +347,13 @@ test('initial-slope support loads remain inspectable without a structural transf
   for(const sheet of [result].flat()) {
     assert.ok(sheet.supports.length);
     assert.equal(sheet.initialStiffnessOnly,true);
+    assert.ok(sheet.warnings.some(w => /Unverified occasional cases omitted.*Seismic/.test(w)));
+    assert.ok(sheet.cases.some(c => c.id === "SUS"));
+    assert.ok(!sheet.cases.some(c => /^E[0-9]+$/.test(c.id)));
     assert.match(sheet.transferIssue,/initial stiffness/);
     assert.equal(sheet.stabileoFragment,undefined);
   }
+  assert.match(await page.locator("#report-body").textContent(), /Unverified occasional cases omitted.*Seismic/);
   await page.fill('#stabileo-dx','1');
   await page.getByText(/Stabileo export unavailable.*initial stiffness/).first().waitFor({state:"attached"});
   assert.ok(await page.isDisabled('#btn-report-stabileo'));
