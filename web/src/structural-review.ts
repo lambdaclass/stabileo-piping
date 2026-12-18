@@ -157,7 +157,7 @@ export class StructuralReview {
     this.status.textContent = this.stiffness.value === "tees"
       ? "Compare declared welding tees under B31J-2017 and the historical Tutorial A convention. Default stress options. Design settings stay unchanged."
       : this.stiffness.value === "rack"
-      ? "Choose a rack study JSON. Uses the current pipe model and selected condition. Anchors and frictionless rests only. Exclude pipe loads from the rack."
+      ? "Choose a rack study JSON. Uses the current pipe model and selected condition. For friction include frictionStepsPerLeg. Rough guides and stops also need tangentialStiffnessKnM. Set faceFriction on the attachment for side faces. Exclude pipe loads from the rack."
       : this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
       : this.stiffness.value === "rotation"
@@ -223,7 +223,7 @@ export class StructuralReview {
           const review = data.rack;
           finish(`Rack equilibrium · ${review.conditionId} · ${this.rackFile.files?.[0]?.name} · Diagnostic only · No sign-off`);
           this.active(true);
-          showRackReview(this.output, review, this.row);
+          showRackReview(this.output, review, this.row, this.download);
           const exportButton = document.createElement("button");
           exportButton.type = "button";
           exportButton.className = "btn btn-xs";

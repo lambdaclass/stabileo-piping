@@ -15,7 +15,11 @@ The workbench can solve and review a piping network locally in the browser. It i
 | Core 2.0 · pressure and contact | Merged into main | [Sustained friction and lift-off reference](CORE_2_PRESSURE_CONTACT.md) |
 | Core 3.0 · verification | Analytical benchmarks | [Pressure elbow, sliding reversals and transient refinement](CORE_3_VALIDATION.md) |
 | Structural Coupling 1.0 | Static diagnostic | [Bidirectional static review](STRUCTURAL_COUPLING.md) with anchor and frictionless rest connections. Independent of design approval. |
+| Coupled friction and surge references | Local diagnostics | [Load reversal on a flexible rack](STRUCTURAL_COUPLING.md#coulomb-loading-and-unloading) and [two valve-closure references](SURGE_REFERENCE.md) with signed flow export. |
 | [Core 5.0](CORE_5_REACTION_HISTORY.md) | Local diagnostic | Compare signed reactions at common times under load reversal. Export governing vectors and review flags. |
+| [Structural Coupling 2.0](STRUCTURAL_COUPLING.md#guides-line-stops-and-springs) | Local diagnostic | Frictionless guides, axial stops and springs with a moving rack and [mixed example](examples/rack-restraints.json). |
+| [Structural Coupling 3.0](STRUCTURAL_COUPLING.md#mixed-friction-and-repeated-cycles) | Local diagnostic | [Two-cycle example](examples/rack-cyclic.json) with simultaneous bearing and face friction, spring motion, step sensitivity and contact history CSV. |
+| [Structural Coupling 4.0](STRUCTURAL_COUPLING.md#member-limits-and-rack-load-combinations) | Local diagnostic | [Member limits](examples/rack-members.json) with independent contact solves for each load combination, governing cuts, endpoint actions and CSV. |
 | Core 4.0 · welding tees | Diagnostic | [Tutorial A comparison](CORE_4_TEE_COMPARISON.md) with two frames, three stress bases, CSV and JSON. |
 | [Industrial Viewer 8 and Workbench 5](INDUSTRIAL_VIEWER_8.md) | Merged into main | Side review, reaction vectors, contact playback, nominal restraints, linked 3D views and point editing. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
@@ -32,7 +36,7 @@ No CI configuration was added.
 | Stress and supports | B31.3 sustained, expansion and occasional checks, contact, friction, support reactions, SIF diagnostics and audit tools. Partial B31.4/B31.8 checks | Resolve reference discrepancies and audit changing pressure, contact and code applicability. Preserve explicit limitations when inputs are missing. |
 | Dynamics | Modal, response spectrum, load factors, transient response, damping, deformed views and local mode animation | Industrial network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
 | Equipment loads | Pump nozzle review and local vessel shell analysis | Implement and validate the vertical pump check. Validate nozzle flexibility against an independent shell model. |
-| Rack integration | Structural reference, support load export, displacement comparison, clearance review and two-way static equilibrium in the review tool | Braced rack comparison, friction, load combinations, capacity and joint optimization |
+| Rack integration | Structural reference, support load export, displacement comparison, clearance review and two-way static equilibrium in the review tool | Industrial rack comparison, second-order effects, measured friction, independent validation of load combinations, code capacity and joint optimization |
 | Clearance | Viewer 6 checks the rack. Viewer 7 checks declared paths, rims, boxes and cylinders against each other, with filters and JSON evidence. | Validate coverage, exclusions, omitted parts and geometry uncertainty. Positive distance still needs comparison with the project minimum. |
 | Deliverables | Reports, print, isometrics, material lists, support loads, PCF and CAESAR II exchange | Verify downstream round trips, improve dimensioning, weld and spool schedules, fabrication drawings, revision quantities and IFC/DXF workflows |
 
@@ -58,6 +62,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 ## Verification and open risks
 
 - **Dynamic reactions.** The [unequal-arm check](CORE_3_BRANCHED_TRANSIENT.md#unequal-arms-with-modal-damping) compares signed loads at both the maximum force and maximum moment. The workbench reports sensitivity to mode count independently of stress verification.
+- **Rack interaction.** The [3D braced rack](STRUCTURAL_COUPLING.md#independent-3d-check-on-a-braced-rack) checks 480 interface components against an independent linear calculation. Both stiffness variants retain the second-order warning. The [friction study](STRUCTURAL_COUPLING.md#coulomb-loading-and-unloading) checks 150 rest samples on two load grids. These tests do not change the published V&V counts.
 - **Water hammer.** [Line and branch closures](SURGE_REFERENCE.md) compare heads, wave timing, flow and end thrust with a separate finite-volume solver. Both examples assume a prescribed wave speed and single-phase flow.
 
 - **Core 4.0 historical comparison.** The release workspace passed 712 tests with 6 ignored. Clippy passed with warnings denied. The initial web suite passed 128 tests. Follow-up tests cover changes in contact between frames, multiple operating conditions, rigid and skewed tee legs, condition selection, MCP and recovery of structural drafts. The historical Tutorial A diagnostic matches one pair of factors repeated on five legs and one run-end stress range within the original tolerances. The unchanged baseline remains at 196 of 207. A fresh B31J comparison in CAESAR II is open.
@@ -83,7 +88,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 | P0 | Check XML import assumptions | Confirm reducer types and cone angles for A and D. Confirm the branch types at nodes 35 and 40 in C. Check the imposed movements case by case and obtain independent loading and unloading curves for E and F. Verify the combined finite-rotation formulation before interpreting forces. |
 | P0 | Validate the core independently | Retain the API, browser and CSV checks. Compare the [two-device simulation](CORE_3_BRANCHED_TRANSIENT.md#two-viscous-dampers-with-velocity-deadbands) with measured force histories and extend it to industrial networks. |
 | P0 | Audit engineering verdicts | Resolve pressure-range assumptions and confirm Tutorial A against a CAESAR II run with B31J tee factors, review unsupported vertical pump cases and document every accepted exception. |
-| P1 | Validate equipment and rack interaction | Compare independent shell and industrial pipe/rack models. Include bracing, multiple contact switches and friction before automating feedback in design checks. |
+| P1 | Validate equipment and rack interaction | Compare independent shell and industrial pipe/rack models. Extend the synthetic braced rack tests to measured contact changes and friction before automating feedback in design checks. |
 | P1 | Validate scale and coverage | Run representative large models. Record solve time, memory, viewport responsiveness, missed components, false negatives and export consistency. |
 | P2 | Expand deliverables and authoring | Prioritize traceable dimensions and parts, support and nozzle schedules, revision comparison and downstream file acceptance with real reviewers. |
 
@@ -135,7 +140,7 @@ The daily review workflow is in place. Keep project dependencies visible when re
 | 017 | Load transfer to steel | Partial | P1 | Verify the exported sheet end to end in the receiving application. |
 | 018 | Complete clash coverage | Partial | P1 | Add verified solid geometry beyond profiles, paths, rims and envelopes. |
 | 019 | Manufacturer dimensions | Partial | P1 | Compare traceable catalog revisions with supplier drawings. |
-| 020 | Structural coupling | Partial | P1 | Validate multi-support response before automatic feedback. |
+| 020 | Structural coupling | Partial | P1 | A [braced four-connection reference](STRUCTURAL_COUPLING.md#independent-3d-check-on-a-braced-rack) checks two stiffnesses. Validate industrial cases before automatic feedback. |
 
 ### 02 · Rendering and equipment
 
@@ -178,7 +183,7 @@ Start with support geometry that affects clearance and movement. Editing tools n
 | 046 | Axial stops | Ready | P1 | Nominal stop plates use the entered clearance from the collar. |
 | 047 | Variable and constant springs | Partial | P2 | Show travel and remaining stroke by operating condition. |
 | 048 | Articulated hangers | Partial | P2 | Add pins, clevises and articulated rod ends. |
-| 049 | Relative support movement | Partial | P1 | Load cycles show relative pipe-to-seat motion on the solver normal. Extend to coupled rack motion. |
+| 049 | Relative support movement | Partial | P1 | Load cycles show relative pipe-to-seat motion on the solver normal. The rack review tracks pipe motion relative to each seat in three axes. Add a 3D overlay. |
 | 050 | Parametric support library | Partial | P2 | Save and reuse complete assemblies with dimensions and revisions. |
 | 051 | Support IDs and drawings | Partial | P2 | Generate individual fabrication sheets from tagged supports. |
 | 052 | Snapping | Partial | P2 | Extend node snaps to centers, faces and intersections. |
@@ -248,8 +253,8 @@ The critical test is a round trip from reactions to structural response and back
 | 095 | Automatic support links | Partial | P1 | Persist geometric matches and flag moved or ambiguous targets. |
 | 096 | Rack stiffness per support | Partial | P1 | Attachment mappings, motion and equilibrium diagnostics available for linear frames. Extend to constrained interfaces. |
 | 097 | Coupled stiffness transfer | Partial | P1 | Full cross terms, frame transforms, offsets and condensed loads in the diagnostic. Constrained axes remain open. |
-| 098 | Iterative coupled solution | Partial | P1 | Two-way static solution with contact updates and residuals. Validate a braced rack and frictional paths. |
-| 099 | Member verification | Open | P2 | Check structural member capacity under the transferred load combinations. |
+| 098 | Iterative coupled solution | Partial | P1 | Two-way static solution with contact updates and residuals. Braced rack checked with multiple changes of contact. Mixed friction and up to four cycles are available. Independent checks cover 227 steps on a synthetic rack and 3,450 steps in a 90-case sweep. Field data, stability and industrial validation remain open. |
+| 099 | Member verification | Partial | P2 | [Member screening](STRUCTURAL_COUPLING.md#member-limits-and-rack-load-combinations) checks project limits per member and combination at case endpoints. Intermediate friction steps, code resistance, buckling and stability remain open. |
 | 100 | Joint optimization | Open | P3 | Compare rack sections and support layouts after validating the coupled solution. |
 
 ### 07 · Core reliability and review findings

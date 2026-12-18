@@ -2,6 +2,13 @@
 //! K_r q + Tᵀ r(T q) = f_r, where r is the support action on the pipe.
 //! For a fixed contact set r is affine. Solve the interface system directly,
 //! then re-solve both frames independently and check compatibility and balance.
+mod friction;
+mod members;
+pub use members::{MemberScreen, MemberScreenResult};
+mod restraints;
+pub use friction::{ContactSample, FrictionHistory, FrictionSample, FrictionStep};
+pub use restraints::Restraint;
+
 use crate::{
     bilinear::condition,
     compiler::{compile_frame, FrameMode},
@@ -36,17 +43,30 @@ pub struct Attachment {
     /// From rack node to attachment in rack XYZ. Never infer an arm from a mismatch.
     #[serde(default)]
     pub offset_m: [f64; 3],
+    /// Optional Coulomb coefficient on the side faces, separate from the seat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub face_friction: Option<f64>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RackStudy {
     pub frame: SolverInput3D,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_screen: Option<MemberScreen>,
     pub attachments: Vec<Attachment>,
     #[serde(default)]
     pub placement: StabileoPlacement,
     #[serde(default)]
     pub enable_bourdon: bool,
+    /// Explicitly request the incremental Coulomb path for rough bearings and faces.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction_steps_per_leg: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub friction_cycles: Option<usize>,
+    /// Elastic shear stiffness before slip, kN/m per contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tangential_stiffness_kn_m: Option<f64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -60,6 +80,10 @@ pub struct RackReview {
     pub stiffness: Vec<f64>,
     pub condensed_load: Vec<f64>,
     pub cases: Vec<RackCase>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub member_screen: Option<MemberScreenResult>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub friction_history: Option<FrictionHistory>,
     pub warnings: Vec<String>,
 }
 
@@ -67,12 +91,17 @@ pub struct RackReview {
 #[serde(rename_all = "camelCase")]
 pub struct RackCase {
     pub label: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cycle: Option<usize>,
     pub iterations: usize,
     pub max_force_residual_kn: f64,
     pub max_moment_residual_knm: f64,
     pub max_translation_residual_m: f64,
     pub max_rotation_residual_rad: f64,
     pub connections: Vec<Connection>,
+    // Retain only for the optional member screen, after contact acceptance.
+    #[serde(skip)]
+    member_forces: Vec<dedaliano_engine::types::ElementForces3D>,
 }
 
 #[derive(Debug, Serialize)]
@@ -81,7 +110,10 @@ pub struct Connection {
     pub pipe_node: usize,
     pub rack_node: usize,
     pub state: &'static str,
+    /// Vertical opening for seated/lifted bearings. Other restraints report their own travel.
     pub clearance_m: f64,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub restraints: Vec<Restraint>,
     /// Pipe axes at the pipe node. Translations in m, rotations in rad.
     pub pipe_motion: Six,
     /// Rack axes at the rack node.
@@ -96,7 +128,9 @@ pub struct Connection {
 struct Port {
     pipe: usize,
     rack: usize,
-    rest: bool,
+    anchor: bool,
+    mu: f64,
+    face_mu: Option<f64>,
     // Row i of T is the rack wrench produced by unit pipe action i.
     transform: [Six; 6],
 }
@@ -174,15 +208,78 @@ fn ports(net: &PipingNetwork, study: &RackStudy, id: &str) -> Result<Vec<Port>, 
         let n = net
             .node(pipe)
             .ok_or_else(|| format!("Missing pipe node N{pipe}"))?;
-        let rest = match n.support {
-            SupportKind::Anchor => false,
-            SupportKind::Rest { friction: 0. } => true,
-            _ => {
-                return Err(format!(
-                    "N{pipe}: rack review supports anchors and frictionless rests only"
-                ))
+        let (anchor, mu) = match n.support {
+            SupportKind::Anchor => (true, 0.),
+            SupportKind::Rest { friction } if friction.is_finite() && friction >= 0. => {
+                (false, friction)
             }
+            SupportKind::Guide {
+                clearance_m,
+                friction,
+            }
+            | SupportKind::LineStop {
+                clearance_m,
+                friction,
+            } => {
+                if !friction.is_finite()
+                    || friction < 0.
+                    || !clearance_m.is_finite()
+                    || clearance_m < 0.
+                {
+                    return Err(format!("N{pipe}: rack guides and line stops require finite nonnegative friction and clearance"));
+                }
+                (false, friction)
+            }
+            SupportKind::Flexible {
+                k_trans_kn_m: k,
+                k_rot_knm_rad,
+            } => {
+                if k_rot_knm_rad != [0.; 3]
+                    || k == [0.; 3]
+                    || k.iter().any(|x| !x.is_finite() || *x < 0.)
+                {
+                    return Err(format!("N{pipe}: expected translational springs only with at least one positive stiffness"));
+                }
+                (false, 0.)
+            }
+            SupportKind::Spring {
+                rate_kn_m,
+                cold_load_kn,
+            } => {
+                if !(rate_kn_m > 0.
+                    && rate_kn_m.is_finite()
+                    && cold_load_kn.unwrap_or_default().is_finite())
+                {
+                    return Err(format!(
+                        "N{pipe}: expected a positive spring rate and a finite cold load"
+                    ));
+                }
+                (false, 0.)
+            }
+            _ => return Err(format!(
+                "N{pipe}: expected an anchor, rest, guide or line stop, or translational springs"
+            )),
         };
+        if let Some(coef) = a.face_friction {
+            if !matches!(
+                n.support,
+                SupportKind::Guide { .. } | SupportKind::LineStop { .. }
+            ) || !coef.is_finite()
+                || coef < 0.
+            {
+                return Err(format!("N{pipe}: faceFriction requires a guide or line stop and a finite nonnegative coefficient"));
+            }
+        }
+        if mu > 0. || a.face_friction.unwrap_or_default() > 0. {
+            if study.friction_steps_per_leg.is_none() {
+                return Err(format!("N{pipe}: set study.frictionStepsPerLeg (2–32) for friction. The default study is frictionless."));
+            }
+            if !matches!(n.support, SupportKind::Rest { .. })
+                && study.tangential_stiffness_kn_m.is_none()
+            {
+                return Err(format!("N{pipe}: specify study.tangentialStiffnessKnM for friction on a guide or line stop to resolve shared sticking directions"));
+            }
+        }
         let r = rack
             .nodes
             .get(&rack_id.to_string())
@@ -214,11 +311,13 @@ fn ports(net: &PipingNetwork, study: &RackStudy, id: &str) -> Result<Vec<Port>, 
         ports.push(Port {
             pipe,
             rack: rack_id,
-            rest,
+            anchor,
+            mu,
+            face_mu: a.face_friction,
             transform,
         });
     }
-    if ports.iter().all(|p| p.rest) {
+    if ports.iter().all(|p| !p.anchor) {
         return Err("Rack review needs a pipe anchor".into());
     }
     for n in &net.nodes {
@@ -269,7 +368,7 @@ fn prescribe(pipe: &mut SolverInput3D, port: &Port, u: Six) -> Result<(), String
         .find(|s| s.node_id == port.pipe)
         .ok_or_else(|| format!("Missing compiled support N{}", port.pipe))?;
     s.dz = Some(u[2]);
-    if !port.rest {
+    if port.anchor {
         s.dx = Some(u[0]);
         s.dy = Some(u[1]);
         s.drx = Some(u[3]);
@@ -292,13 +391,26 @@ fn reactions(r: &AnalysisResults3D, ports: &[Port], active: &[bool]) -> Result<V
                 .iter()
                 .find(|f| f.node_id == p.pipe)
                 .ok_or_else(|| format!("No reaction at N{}", p.pipe))?;
-            Ok(if p.rest {
+            Ok(if !p.anchor {
                 [0., 0., f.fz, 0., 0., 0.]
             } else {
                 [f.fx, f.fy, f.fz, f.mx, f.my, f.mz]
             })
         })
         .collect()
+}
+
+fn add_load(frame: &mut SolverInput3D, node_id: usize, [fx, fy, fz, mx, my, mz]: Six) {
+    frame.loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
+        node_id,
+        fx,
+        fy,
+        fz,
+        mx,
+        my,
+        mz,
+        bw: None,
+    }));
 }
 
 struct Interface<'a> {
@@ -309,15 +421,54 @@ struct Interface<'a> {
 }
 
 impl Interface<'_> {
+    // Stiffness is independent of the applied loads. The incremental solve keeps
+    // only anchors constrained and reuses this matrix for all influence columns.
+    fn stiffness(&self, pipe: &SolverInput3D, active: &[bool]) -> Result<Vec<f64>, String> {
+        let ports = self.ports;
+        let n = self.f.len();
+        let mut k = self.k.to_vec();
+        let mut trial = BTreeSet::new();
+        // Unit support motions on the unloaded pipe give columns of Kp. Transform
+        // both the test and trial DOFs. A free rest contributes no stiffness.
+        let mut unit = pipe.clone();
+        unit.loads.clear();
+        for (i, p) in ports.iter().enumerate().filter(|(i, _)| active[*i]) {
+            for axis in 0..6 {
+                if !p.anchor && axis != 2 {
+                    continue;
+                }
+                let mut u = [0.; 6];
+                u[axis] = 1.;
+                prescribe(&mut unit, p, u)?;
+                let column = reactions(&solve(&unit, &mut trial)?, ports, active)?;
+                prescribe(&mut unit, p, [0.; 6])?;
+                for (j, other) in ports.iter().enumerate() {
+                    let neg = other.transfer(&column[j]);
+                    for a in 0..6 {
+                        for b in 0..6 {
+                            k[(6 * j + a) * n + 6 * i + b] -= neg[a] * p.transform[axis][b];
+                        }
+                    }
+                }
+            }
+        }
+        Ok(k)
+    }
+
     fn equilibrium(
         &self,
         base: &SolverInput3D,
         label: &'static str,
+        // External rest actions on the released frame and its cached stiffness.
+        applied: Option<(&[Six], &[f64])>,
         warnings: &mut BTreeSet<String>,
     ) -> Result<RackCase, String> {
         let ports = self.ports;
         let n = self.f.len();
-        let mut active = vec![true; ports.len()];
+        let mut active: Vec<_> = ports
+            .iter()
+            .map(|p| applied.is_none() || p.anchor)
+            .collect();
         let mut visited = BTreeSet::new();
         for iterations in 1..=4 * ports.len() + 4 {
             if !visited.insert(active.clone()) {
@@ -333,37 +484,29 @@ impl Interface<'_> {
             // Warnings from unit motions or rejected contact sets do not describe
             // the physical solution. Hard errors still abort the calculation.
             let mut trial = BTreeSet::new();
-            let r0 = reactions(&solve(&pipe, &mut trial)?, ports, &active)?;
+            let mut k = if let Some((actions, cached)) = applied {
+                for (p, &force) in ports.iter().zip(actions).filter(|(p, _)| !p.anchor) {
+                    add_load(&mut pipe, p.pipe, force);
+                }
+                cached.to_vec()
+            } else {
+                self.stiffness(&pipe, &active)?
+            };
+            let recover = |result: &AnalysisResults3D| -> Result<Vec<Six>, String> {
+                let mut values = reactions(result, ports, &active)?;
+                if let Some((actions, _)) = applied {
+                    for (i, _) in ports.iter().enumerate().filter(|(_, p)| !p.anchor) {
+                        values[i] = actions[i];
+                    }
+                }
+                Ok(values)
+            };
+            let r0 = recover(&solve(&pipe, &mut trial)?)?;
             let mut rhs = self.f.to_vec();
-            let mut k = self.k.to_vec();
             for (i, p) in ports.iter().enumerate() {
                 let load = p.transfer(&r0[i]);
                 for j in 0..6 {
                     rhs[6 * i + j] += load[j];
-                }
-            }
-            // Unit support motions on the unloaded pipe give columns of Kp. Transform
-            // both the test and trial DOFs. A free rest contributes no stiffness.
-            let mut unit = pipe.clone();
-            unit.loads.clear();
-            for (i, p) in ports.iter().enumerate().filter(|(i, _)| active[*i]) {
-                for axis in 0..6 {
-                    if p.rest && axis != 2 {
-                        continue;
-                    }
-                    let mut u = [0.; 6];
-                    u[axis] = 1.;
-                    prescribe(&mut unit, p, u)?;
-                    let column = reactions(&solve(&unit, &mut trial)?, ports, &active)?;
-                    prescribe(&mut unit, p, [0.; 6])?;
-                    for (j, other) in ports.iter().enumerate() {
-                        let neg = other.transfer(&column[j]);
-                        for a in 0..6 {
-                            for b in 0..6 {
-                                k[(6 * j + a) * n + 6 * i + b] -= neg[a] * p.transform[axis][b];
-                            }
-                        }
-                    }
                 }
             }
             let q = cholesky_solve(&mut k, &rhs, n)
@@ -377,29 +520,21 @@ impl Interface<'_> {
             }
             let mut accepted = BTreeSet::new();
             let piping = solve(&pipe, &mut accepted)?;
-            let on_pipe = reactions(&piping, ports, &active)?;
+            let on_pipe = recover(&piping)?;
             let mut rack = self.frame.clone();
             let mut loads = vec![];
             for (p, r) in ports.iter().zip(&on_pipe) {
                 let load = p.transfer(r);
-                let [fx, fy, fz, mx, my, mz] = load;
-                rack.loads.push(SolverLoad3D::Nodal(SolverNodalLoad3D {
-                    node_id: p.rack,
-                    fx,
-                    fy,
-                    fz,
-                    mx,
-                    my,
-                    mz,
-                    bw: None,
-                }));
+                add_load(&mut rack, p.rack, load);
                 loads.extend(load);
             }
-            let structure = solve(&rack, &mut accepted)?;
+            let mut structure = solve(&rack, &mut accepted)?;
             let mut case = RackCase {
                 label,
+                cycle: None,
                 iterations,
                 connections: vec![],
+                member_forces: std::mem::take(&mut structure.element_forces),
                 max_force_residual_kn: 0.,
                 max_moment_residual_knm: 0.,
                 max_rotation_residual_rad: 0.,
@@ -428,7 +563,7 @@ impl Interface<'_> {
                     {
                         return Err("Non-finite rack or pipe response".into());
                     }
-                    if active[i] && (!p.rest || a == 2) {
+                    if active[i] && (p.anchor || a == 2) {
                         error = error.max((pipe_motion[a] - seat_motion[a]).abs());
                     }
                     if a < 3 {
@@ -441,13 +576,13 @@ impl Interface<'_> {
                         case.max_rotation_residual_rad = case.max_rotation_residual_rad.max(error);
                     }
                 }
-                if p.rest
+                if !p.anchor
                     && ((active[i] && on_pipe[i][2] < -ACTION_TOL)
                         || (!active[i] && clearance < -MOTION_TOL))
                 {
                     change.get_or_insert(i);
                 }
-                let state = if !p.rest {
+                let state = if p.anchor {
                     "anchor"
                 } else if !active[i] {
                     "lifted"
@@ -459,6 +594,7 @@ impl Interface<'_> {
                     rack_node: p.rack,
                     state,
                     clearance_m: clearance,
+                    restraints: vec![],
                     pipe_motion,
                     rack_motion,
                     seat_motion,
@@ -475,6 +611,12 @@ impl Interface<'_> {
                 return Err(format!(
                     "{label}: pipe/rack equilibrium or motion residual exceeded tolerance"
                 ));
+            }
+            if applied.is_some() {
+                // The contact law is checked by the incremental solver. Influence
+                // columns are allowed to penetrate or carry arbitrary forces.
+                warnings.extend(accepted);
+                return Ok(case);
             }
             if let Some(i) = change {
                 active[i] = !active[i];
@@ -496,8 +638,109 @@ impl Interface<'_> {
     }
 }
 
-/// Couple a specified rack load case to SUS and OPE independently. No stress verdict.
+struct Flexibility<'a> {
+    movable: Vec<(usize, &'a Port)>,
+    stiffness: Vec<f64>,
+    /// Relative motion per unit force on the pipe and opposite wrench on the rack.
+    compliance: Vec<f64>,
+    sus: Vec<f64>,
+    ope: Vec<f64>,
+}
+
+fn relative(case: &RackCase) -> Vec<f64> {
+    case.connections
+        .iter()
+        .filter(|c| c.state != "anchor")
+        .flat_map(|c| (0..3).map(|i| c.pipe_motion[i] - c.seat_motion[i]))
+        .collect()
+}
+
+impl Interface<'_> {
+    // Release all non-anchor attachments. Apply unit force pairs in the
+    // three plant directions, including the equal and opposite rack wrench.
+    fn flexibility(
+        &self,
+        sus: &SolverInput3D,
+        ope: &SolverInput3D,
+    ) -> Result<Flexibility<'_>, String> {
+        let movable: Vec<_> = self
+            .ports
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| !p.anchor)
+            .collect();
+        let mut released = sus.clone();
+        released
+            .supports
+            .retain(|_, s| !movable.iter().any(|(_, p)| p.pipe == s.node_id));
+        let fixed: Vec<_> = self.ports.iter().map(|p| p.anchor).collect();
+        let k = self.stiffness(&released, &fixed)?;
+        let mut actions = vec![[0.; 6]; self.ports.len()];
+        let mut trial = BTreeSet::new();
+        let free_sus = relative(&self.equilibrium(sus, "SUS", Some((&actions, &k)), &mut trial)?);
+        let free_ope = relative(&self.equilibrium(ope, "OPE", Some((&actions, &k)), &mut trial)?);
+        // The two cases share their stiffness. Unit columns are unloaded on both sides.
+        released.loads.clear();
+        let mut bare = self.frame.clone();
+        bare.loads.clear();
+        let zero = vec![0.; self.f.len()];
+        let unloaded = Interface {
+            frame: &bare,
+            f: &zero,
+            ..*self
+        };
+        let n = 3 * movable.len();
+        let mut compliance = vec![0.; n * n];
+        for col in 0..n {
+            let port = movable[col / 3].0;
+            actions[port][col % 3] = 1.;
+            let unit = unloaded.equilibrium(&released, "Unit", Some((&actions, &k)), &mut trial)?;
+            actions[port][col % 3] = 0.;
+            for (row, v) in relative(&unit).into_iter().enumerate() {
+                compliance[row * n + col] = v;
+            }
+        }
+        for i in 0..n {
+            if compliance[i * n + i] <= 0.
+                || (0..n).any(|j| {
+                    !compliance[i * n + j].is_finite()
+                        || (compliance[i * n + j] - compliance[j * n + i]).abs() > MOTION_TOL
+                })
+            {
+                return Err("Invalid or nonreciprocal rack contact flexibility".into());
+            }
+        }
+        Ok(Flexibility {
+            movable,
+            stiffness: k,
+            compliance,
+            sus: free_sus,
+            ope: free_ope,
+        })
+    }
+}
+
+/// Couple a specified rack load case to SUS and OPE. No stress verdict.
 pub fn review(
+    net: &PipingNetwork,
+    condition_id: &str,
+    study: &RackStudy,
+) -> Result<RackReview, String> {
+    if let Some(screen) = &study.member_screen {
+        screen.validate(&study.frame)?;
+    }
+    let mut result = solve_study(net, condition_id, study)?;
+    if let Some(screen) = &study.member_screen {
+        result.member_screen = Some(screen.run(net, study, &result)?);
+        result.warnings.push("Member limits are project inputs. Screening covers case endpoints only. Intermediate friction steps, code interaction, stability and connections are outside this check.".into());
+    }
+    for case in &mut result.cases {
+        case.member_forces = Vec::new();
+    }
+    Ok(result)
+}
+
+fn solve_study(
     net: &PipingNetwork,
     condition_id: &str,
     study: &RackStudy,
@@ -513,13 +756,80 @@ pub fn review(
     }
     let cond = condition(net, condition_id)?;
     let ports = ports(net, study, condition_id)?;
+    if let Some(steps) = study.friction_steps_per_leg {
+        if !(2..=32).contains(&steps)
+            || !ports
+                .iter()
+                .any(|p| p.mu > 0. || p.face_mu.unwrap_or_default() > 0.)
+        {
+            return Err("frictionStepsPerLeg requires 2–32 steps and at least one contact with positive friction".into());
+        }
+    }
+    for (&node, &gap) in &net.stress_data.guide_stops {
+        if !(gap.is_finite()
+            && gap >= 0.
+            && net
+                .node(node)
+                .is_some_and(|n| matches!(n.support, SupportKind::Guide { .. })))
+        {
+            return Err(format!(
+                "N{node}: expected a guide with finite nonnegative axial stop clearance"
+            ));
+        }
+    }
+    let mixed = net.nodes.iter().any(|n| {
+        matches!(
+            n.support,
+            SupportKind::Guide { .. }
+                | SupportKind::LineStop { .. }
+                | SupportKind::Spring { .. }
+                | SupportKind::Flexible { .. }
+        )
+    });
+    if study.friction_steps_per_leg.is_none()
+        && (study.friction_cycles.is_some() || study.tangential_stiffness_kn_m.is_some())
+    {
+        return Err("Friction options require frictionStepsPerLeg".into());
+    }
+    if !(1..=4).contains(&study.friction_cycles.unwrap_or(1)) {
+        return Err("frictionCycles must be between 1 and 4".into());
+    }
+    if study
+        .tangential_stiffness_kn_m
+        .is_some_and(|k| !k.is_finite() || k <= 0. || !(1. / k).is_finite())
+    {
+        return Err("tangentialStiffnessKnM must be finite and positive".into());
+    }
+    let mixed = mixed || study.friction_steps_per_leg.is_some();
     let opts = StressOptions {
-        use_nonlinear_contact: false,
+        // Use the compiler's gap axes even for oblique runs and risers.
+        use_nonlinear_contact: mixed,
         enable_bourdon: study.enable_bourdon,
         ..Default::default()
     };
-    let model = compile_frame(net, cond, &opts, FrameMode::StaticRack)?;
-    if !model.gap_elements.is_empty() {
+    let mut model = if mixed {
+        // The spring law below applies the preset between the frames. Omit the
+        // compiler's ground-based nodal preload so it is never counted twice.
+        let mut released = net.clone();
+        for n in &mut released.nodes {
+            if let SupportKind::Spring { cold_load_kn, .. } = &mut n.support {
+                *cold_load_kn = None;
+            }
+        }
+        compile_frame(&released, cond, &opts, FrameMode::StaticRack)?
+    } else {
+        compile_frame(net, cond, &opts, FrameMode::StaticRack)?
+    };
+    if mixed {
+        for frame in [&mut model.sus_input, &mut model.ope_input] {
+            frame
+                .nodes
+                .retain(|_, n| !model.ground_to_pipe.contains_key(&n.id));
+            frame
+                .supports
+                .retain(|_, s| !model.ground_to_pipe.contains_key(&s.node_id));
+        }
+    } else if !model.gap_elements.is_empty() {
         return Err("Unexpected pipe restraint in rack review".into());
     }
     let rack_nodes: Vec<_> = ports.iter().map(|p| p.rack).collect();
@@ -551,8 +861,8 @@ pub fn review(
         .map(|ij| reduced.k_condensed[ij])
         .collect();
     let condensed_load: Vec<_> = order.iter().map(|&i| reduced.f_condensed[i]).collect();
-    let mut warnings: BTreeSet<_> = model.warnings.into_iter().collect();
-    warnings.insert("Diagnostic only. Linear frame equilibrium with rigid anchors and frictionless vertical rests. No stress or capacity verdict.".into());
+    let mut warnings: BTreeSet<_> = std::mem::take(&mut model.warnings).into_iter().collect();
+
     warnings.insert("Pipe stiffness and reactions use the reference modulus without hot modulus scaling. Include rack self-weight explicitly in the frame loads.".into());
     for d in reduced.structured_diagnostics {
         if d.severity == Severity::Error {
@@ -568,10 +878,22 @@ pub fn review(
         k: &stiffness,
         f: &condensed_load,
     };
-    let cases = vec![
-        interface.equilibrium(&model.sus_input, "SUS", &mut warnings)?,
-        interface.equilibrium(&model.ope_input, "OPE", &mut warnings)?,
-    ];
+    let (cases, friction_history) = if let Some(steps) = study.friction_steps_per_leg {
+        let (cases, path) = interface.path(net, &model, study, steps, &mut warnings)?;
+        (cases, Some(path))
+    } else if mixed {
+        warnings.insert("Diagnostic only. Frictionless rigid contacts and linear spring hangers act on pipe motion relative to the moving rack seat. No stress, travel or capacity verdict.".into());
+        (interface.restrained(net, &model, &mut warnings)?, None)
+    } else {
+        warnings.insert("Diagnostic only. Linear frame equilibrium with rigid anchors and frictionless vertical rests. No stress or capacity verdict.".into());
+        (
+            vec![
+                interface.equilibrium(&model.sus_input, "SUS", None, &mut warnings)?,
+                interface.equilibrium(&model.ope_input, "OPE", None, &mut warnings)?,
+            ],
+            None,
+        )
+    };
     // Sort the engine hash tables before hashing so a JSON round trip keeps its identity.
     let value = serde_json::to_value((condition_id, study)).map_err(|e| e.to_string())?;
     let hash = serde_json::to_vec(&value)
@@ -588,6 +910,8 @@ pub fn review(
         stiffness,
         condensed_load,
         cases,
+        member_screen: None,
+        friction_history,
         warnings: warnings.into_iter().collect(),
     })
 }

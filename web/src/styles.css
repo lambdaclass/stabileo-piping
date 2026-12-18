@@ -2117,6 +2117,7 @@ dialog.modal-card:not([open]) { display: none; }
 #structural-review .tee-comparison:not([data-basis="standard"]) td:is(:nth-child(6),:nth-child(7)),
 #structural-review .tee-comparison td:last-child { font-weight: 650; background: color-mix(in srgb, var(--active) 9%, transparent); }
 #structural-review .rack-summary select { font: inherit; width: auto; max-width: 100%; }
+
 .surge-results .reaction-heading {
   display: flex;
   flex-wrap: wrap;
@@ -2127,3 +2128,60 @@ dialog.modal-card:not([open]) { display: none; }
 .surge-results .reaction-differences { min-width: 0; }
 .surge-results .reaction-differences td { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .surge-results .reaction-differences .sensitive td:nth-child(3) { color: var(--warn); font-weight: 600; }
+
+#structural-review .rack-restraints :is(th,td):nth-child(4) { text-align: center; }
+#structural-review .rack-restraints td:nth-child(7) { text-align: left; padding-left: 18px; }
+#structural-review .rack-restraints tr:is([data-restraint=positive],[data-restraint=negative]) td:nth-child(7) {
+  color: var(--accent);
+  font-weight: 650;
+}
+#structural-review .rack-faces {
+  position: relative;
+  display: inline-block;
+  width: 68px;
+  height: 12px;
+  margin-right: 10px;
+  vertical-align: middle;
+  border-inline: 2px solid currentColor;
+  background: linear-gradient(var(--border),var(--border)) center / 1px 100% no-repeat,
+              linear-gradient(var(--border),var(--border)) center / 100% 1px no-repeat;
+}
+#structural-review .rack-faces::before {
+  content: "";
+  position: absolute;
+  left: var(--travel);
+  top: 50%;
+  transform: translate(-50%,-50%);
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+#structural-review .rack-strip { position: relative; display:flex; min-width:112px; height:10px; }
+#structural-review .rack-strip i { flex:1; background:var(--phase); }
+#structural-review .rack-strip::after {
+  content:""; position:absolute; left:var(--step); top:-3px; bottom:-3px;
+  width:2px; transform:translateX(-1px); background:currentColor; box-shadow:0 0 0 1px var(--bg-subtle);
+}
+#structural-review :is(.rack-key,.rack-strip) [data-state] { --phase:var(--border-strong); }
+#structural-review :is(.rack-key,.rack-strip) [data-state=slide] { --phase:var(--warn); }
+#structural-review :is(.rack-key,.rack-strip) [data-state=stick] { --phase:var(--ok); }
+#structural-review :is(.rack-key,.rack-strip) [data-state=elastic] { --phase:var(--accent); }
+#structural-review :is(.rack-key,.rack-strip) [data-state=frictionless] { --phase:#9773b6; }
+#structural-review .rack-key span::before { content:""; display:inline-block; width:10px; height:10px; margin-right:5px; background:var(--phase); }
+#structural-review .rack-path td:nth-child(7) { white-space:pre; }
+#structural-review .rack-path tr[data-friction=lifted] td:nth-child(2) { color:var(--warn); font-weight:600; }
+#structural-review .rack-strip .changed { box-shadow:0 -3px 0 0 var(--warn); }
+
+#structural-review .rack-member-note { padding: 5px 6px; line-height: 1.4; }
+#structural-review .rack-members td:nth-child(2) { font-weight: 600; color: var(--accent); }
+#structural-review .rack-members tr[data-above=true] td:nth-child(2) { color: var(--warn); }
+#structural-review .rack-members td:nth-child(2) span {
+  display: inline-block;
+  width: 62px;
+  height: 6px;
+  margin: 0 8px 2px 0;
+  border-radius: 2px;
+  background: linear-gradient(to right, currentColor var(--demand), var(--bg-subtle) var(--demand));
+}

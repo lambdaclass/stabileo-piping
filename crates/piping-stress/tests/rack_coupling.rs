@@ -307,3 +307,393 @@ fn static_rack_has_no_rotation_review_node_cutoff() {
     let r = review(&net, "HOT", &study).unwrap();
     assert_eq!(r.cases.len(), 2);
 }
+
+/// The reference solves both frames at once and enumerates every contact set.
+/// The scale multiplies the rack section properties, keeping the loads fixed.
+#[test]
+fn braced_rack_matches_independent_3d_equilibrium_and_contact_switches() {
+    compare_braced(
+        include_str!("../../../docs/examples/rack-braced.json"),
+        include_str!("data/rack/reference.json"),
+        &[1., 4.],
+    );
+}
+
+#[test]
+fn mixed_braced_rack_matches_independent_enumeration_of_36_contact_sets() {
+    compare_braced(
+        include_str!("../../../docs/examples/rack-restraints.json"),
+        include_str!("data/rack/restraints.json"),
+        &[1.],
+    );
+}
+
+fn compare_braced(input: &str, reference: &str, scales: &[f64]) {
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        scale: f64,
+        label: String,
+        ports: [Port; 4],
+    }
+    #[derive(serde::Deserialize)]
+    struct Port {
+        state: String,
+        pipe: [f64; 6],
+        rack: [f64; 6],
+        seat: [f64; 6],
+        on_pipe: [f64; 6],
+        on_rack: [f64; 6],
+    }
+    let request: serde_json::Value = serde_json::from_str(input).unwrap();
+    let net: PipingNetwork = serde_json::from_value(request["network"].clone()).unwrap();
+    let references: Vec<Reference> = serde_json::from_str(reference).unwrap();
+    assert_eq!(references.len(), 2 * scales.len());
+
+    for &scale in scales {
+        let mut study: RackStudy = serde_json::from_value(request["study"].clone()).unwrap();
+        let section = study.frame.sections.get_mut("1").unwrap();
+        section.a *= scale;
+        section.iy *= scale;
+        section.iz *= scale;
+        section.j *= scale;
+        let result = review(&net, request["conditionId"].as_str().unwrap(), &study).unwrap();
+        assert_eq!(result.cases.len(), 2);
+        for label in ["SUS", "OPE"] {
+            let case = result.cases.iter().find(|c| c.label == label).unwrap();
+            let reference = references
+                .iter()
+                .find(|r| r.scale == scale && r.label == label)
+                .unwrap();
+            assert_eq!(case.connections.len(), 4);
+            // The JSON deliberately lists the attachments out of node order.
+            for (i, r) in reference.ports.iter().enumerate() {
+                let node = i + 1;
+                let c = case
+                    .connections
+                    .iter()
+                    .find(|c| c.pipe_node == node)
+                    .unwrap();
+                let context = format!("rack ×{scale} {label} N{node}");
+                assert_eq!(c.rack_node, node + 3, "{context}");
+                assert_eq!(c.state, r.state, "{context}");
+                let gap = if matches!(c.state, "lifted" | "seated") {
+                    r.pipe[2] - r.seat[2]
+                } else {
+                    0.
+                };
+                if c.state == "lifted" && !c.restraints.is_empty() {
+                    assert_eq!(c.restraints[0].state, "negative");
+                    near(gap, 0.007303122, 1e-9);
+                    assert!(result.warnings.iter().any(|w| w.contains("guide height")));
+                }
+                assert!((c.clearance_m - gap).abs() < 1e-10, "{context}: clearance");
+                for (field, actual, expected, tol) in [
+                    ("pipe motion", c.pipe_motion, r.pipe, 1e-10),
+                    ("rack motion", c.rack_motion, r.rack, 1e-10),
+                    ("seat motion", c.seat_motion, r.seat, 1e-10),
+                    ("action on pipe", c.on_pipe, r.on_pipe, 1e-8),
+                    ("action on rack", c.on_rack, r.on_rack, 1e-8),
+                ] {
+                    for (axis, (a, e)) in actual.iter().zip(expected).enumerate() {
+                        assert!((a - e).abs() < tol, "{context} {field}[{axis}]: {a} vs {e}");
+                    }
+                }
+            }
+        }
+    }
+}
+
+// At the anchor the pipe and rack share displacement and slope. Downstream
+// the two six-metre cantilevers deform relative to this common rigid motion.
+// A tip force pair therefore sees the sum of the two flexibilities.
+fn cantilevers(support: SupportKind) -> (PipingNetwork, RackStudy, f64, f64, f64) {
+    let (mut n, mut s) = fixture();
+    n.nodes[1].support = SupportKind::Free;
+    n.nodes[2].support = support;
+    n.stress_data = Default::default();
+    s.attachments.remove(1);
+    s.enable_bourdon = false;
+    let od = 0.1683_f64;
+    let id = od - 2. * 0.00711;
+    let pipe_ei = 200e6 * std::f64::consts::PI * (od.powi(4) - id.powi(4)) / 64.;
+    let pipe_ea = 200e6 * std::f64::consts::PI * (od.powi(2) - id.powi(2)) / 4.;
+    let weight = 9.80665 / 1000. * std::f64::consts::PI / 4.
+        * (7850. * (od * od - id * id) + 998.2 * id * id);
+    (n, s, pipe_ei, pipe_ea, weight)
+}
+
+#[test]
+fn rack_guide_and_stop_match_two_cantilevers_in_rotated_plant_axes() {
+    let (mut n, mut s, ei, ea, _) = cantilevers(SupportKind::Guide {
+        clearance_m: 0.001,
+        friction: 0.,
+    });
+    let (sin, cos) = 37_f64.to_radians().sin_cos();
+    s.placement.rotation_z_deg = -37.;
+    for p in &mut n.nodes {
+        let x = p.position[0];
+        p.position = [x * cos, x * sin, 0.];
+    }
+    n.stress_data.guide_stops.insert(3, 0.0015);
+    // Reverse a lateral load while ramping up to +60 K. The lateral and
+    // axial force pairs are independent in these principal axes.
+    n.nodes[2].external_load_kn = Some([sin, -cos, 0., 0., 0., 0.]);
+    n.stress_data
+        .cases
+        .entry("HOT".into())
+        .or_default()
+        .loads
+        .insert(3, [-2. * sin, 2. * cos, 0., 0., 0., 0.]);
+    let c = 72. / ei;
+    let guide = (c - 0.001) / (c + 72. / 200000.);
+    let axial = (6. * 60. * 1.2e-5 - 0.0015) / (6. / ea + 6. / 2e6);
+    let r = review(&n, "HOT", &s).unwrap();
+    for case in &r.cases {
+        let tip = &case.connections[1];
+        assert_eq!(tip.state, "seated");
+        let a = &tip.restraints[0];
+        let b = &tip.restraints[1];
+        assert_eq!(a.kind, "guide");
+        assert_eq!(b.kind, "lineStop");
+        let hot = case.label == "OPE";
+        let sign = if hot { 1. } else { -1. };
+        near(a.axis[0], -sin, 1e-12);
+        near(a.axis[1], cos, 1e-12);
+        near(a.relative_m, sign * 0.001, 1e-11);
+        near(a.force_kn, -sign * guide, 1e-8);
+        assert_eq!(a.state, if hot { "positive" } else { "negative" });
+        assert_eq!(b.state, if hot { "positive" } else { "free" });
+        near(b.relative_m, if hot { 0.0015 } else { 0. }, 1e-11);
+        near(b.force_kn, if hot { -axial } else { 0. }, 1e-7);
+        near(tip.on_rack[0], -b.force_kn, 1e-8);
+        near(tip.on_rack[1], -a.force_kn, 1e-8);
+    }
+}
+
+#[test]
+fn tip_line_stop_keeps_axial_action_when_vertical_bearing_lifts() {
+    let (mut n, s, _, ea, _) = cantilevers(SupportKind::LineStop {
+        clearance_m: 0.,
+        friction: 0.,
+    });
+    n.stress_data
+        .cases
+        .entry("HOT".into())
+        .or_default()
+        .loads
+        .insert(3, [0., 0., 5., 0., 0., 0.]);
+    let r = review(&n, "HOT", &s).unwrap();
+    let tip = &r.cases[1].connections[1];
+    assert_eq!(tip.state, "lifted");
+    assert!(tip.clearance_m > 0.001);
+    near(tip.on_pipe[2], 0., 1e-9);
+    assert_eq!(tip.restraints[0].state, "fixed");
+    near(tip.on_pipe[0], -60. * 1.2e-5 / (1. / ea + 1. / 2e6), 1e-7);
+    // A just-touching face with no load cannot identify the active side.
+    n.nodes[2].support = SupportKind::LineStop {
+        clearance_m: 6. * 60. * 1.2e-5,
+        friction: 0.,
+    };
+    assert!(review(&n, "HOT", &s).unwrap_err().contains("indeterminate"));
+}
+
+#[test]
+fn rack_spring_uses_relative_motion_and_cold_load_exactly_once() {
+    let (mut n, s, ei, ea, w) = cantilevers(SupportKind::Spring {
+        rate_kn_m: 125.,
+        cold_load_kn: Some(0.45),
+    });
+    let sag = w * 6f64.powi(4) / (8. * ei);
+    let c = 72. / ei + 72. / 200000.;
+    n.stress_data
+        .cases
+        .entry("HOT".into())
+        .or_default()
+        .without_hanger_preset = true;
+    let r = review(&n, "HOT", &s).unwrap();
+    for case in &r.cases {
+        let t = &case.connections[1];
+        let preset = if case.label == "SUS" { 0.45 } else { 0. };
+        let force = (preset + 125. * sag) / (1. + 125. * c);
+        assert_eq!(t.state, "spring");
+        assert_eq!(t.restraints[0].cold_load_kn, Some(preset));
+        near(t.restraints[0].relative_m, -sag + force * c, 1e-11);
+        near(t.on_pipe[2], force, 1e-8);
+        near(t.on_rack[2], -force, 1e-8);
+    }
+    n.nodes[2].support = SupportKind::Flexible {
+        k_trans_kn_m: [50000., 0., 125.],
+        k_rot_knm_rad: [0.; 3],
+    };
+    let r = review(&n, "HOT", &s).unwrap();
+    let t = &r.cases[1].connections[1];
+    assert_eq!(t.restraints.len(), 2);
+    near(
+        t.on_pipe[0],
+        -6. * 60. * 1.2e-5 / (6. / ea + 6. / 2e6 + 1. / 50000.),
+        1e-7,
+    );
+    near(t.on_pipe[2], 125. * sag / (1. + 125. * c), 1e-8);
+}
+
+#[test]
+fn riser_guides_hold_two_horizontal_axes_without_vertical_bearing() {
+    let (mut n, mut s, ei, _, _) = cantilevers(SupportKind::Guide {
+        clearance_m: 0.001,
+        friction: 0.,
+    });
+    for node in &mut n.nodes {
+        node.position.swap(0, 2);
+    }
+    s.placement.translation_m = [0., 0., 2.];
+    for node in s.frame.nodes.values_mut() {
+        std::mem::swap(&mut node.x, &mut node.z);
+    }
+    n.nodes[2].external_load_kn = Some([1., -2., 0., 0., 0., 0.]);
+    let r = review(&n, "HOT", &s).unwrap();
+    let t = &r.cases[1].connections[1];
+    assert_eq!(t.state, "guided");
+    assert_eq!(t.restraints.len(), 2);
+    near(t.on_pipe[2], 0., 1e-9);
+    let c = 72. / ei;
+    for (axis, load) in [1_f64, -2.].into_iter().enumerate() {
+        let force = (load.signum() * 0.001 - load * c) / (c + 72. / 200000.);
+        near(t.on_pipe[axis], force, 1e-8);
+    }
+    n.nodes[2].support = SupportKind::LineStop {
+        clearance_m: 0.001,
+        friction: 0.,
+    };
+    let r = review(&n, "HOT", &s).unwrap();
+    let t = &r.cases[1].connections[1];
+    assert_eq!(t.restraints[0].axis, [0., 0., 1.]);
+    assert_eq!(t.restraints[0].state, "positive");
+    near(t.on_pipe[0], 0., 1e-9);
+    near(t.on_pipe[1], 0., 1e-9);
+}
+
+#[test]
+fn rack_rejects_unsupported_combinations_instead_of_dropping_actions() {
+    let (mut n, mut s) = fixture();
+    for support in [
+        SupportKind::Guide {
+            clearance_m: 0.001,
+            friction: 0.1,
+        },
+        SupportKind::LineStop {
+            clearance_m: -0.001,
+            friction: 0.,
+        },
+        SupportKind::Spring {
+            rate_kn_m: 0.,
+            cold_load_kn: None,
+        },
+        SupportKind::Flexible {
+            k_trans_kn_m: [10.; 3],
+            k_rot_knm_rad: [1.; 3],
+        },
+    ] {
+        n.nodes[2].support = support;
+        assert!(review(&n, "HOT", &s).is_err());
+    }
+    n.nodes[2].support = SupportKind::Spring {
+        rate_kn_m: 25.,
+        cold_load_kn: None,
+    };
+    n.stress_data.guide_stops.insert(3, 0.002);
+    assert!(review(&n, "HOT", &s).unwrap_err().contains("guide"));
+    n.stress_data.guide_stops.clear();
+    n.nodes[1].support = SupportKind::Rest { friction: 0.2 };
+    s.friction_steps_per_leg = Some(4);
+    let r = review(&n, "HOT", &s).unwrap();
+    assert_eq!(r.cases.len(), 3);
+    assert_eq!(r.cases[1].connections[2].state, "spring");
+    assert_eq!(r.friction_history.unwrap().steps[4].rests.len(), 1);
+}
+
+#[test]
+fn rough_guide_changes_faces_while_its_stop_and_bearing_share_the_load() {
+    let (mut n, mut s, ei, ea, weight) = cantilevers(SupportKind::Guide {
+        clearance_m: 0.001,
+        friction: 0.2,
+    });
+    n.stress_data.guide_stops.insert(3, 0.0015);
+    s.attachments[1].face_friction = Some(0.03);
+    s.friction_steps_per_leg = Some(8);
+    s.tangential_stiffness_kn_m = Some(500.);
+    n.nodes[2].external_load_kn = Some([0., -2.5, 0., 0., 0., 0.]);
+    n.stress_data
+        .cases
+        .entry("HOT".into())
+        .or_default()
+        .loads
+        .insert(3, [0., 5., 0., 0., 0., 0.]);
+    let review = review(&n, "HOT", &s).unwrap();
+    let h = review.friction_history.unwrap();
+    // Independent tip compliance. Rough surfaces split these reactions,
+    // but all three relative displacements are known while seated on both faces.
+    let c = 72. / ei + 72. / 200000.;
+    let axial = (6. * 60. * 1.2e-5 - 0.0015) / (6. / ea + 6. / 2e6);
+    let guide = (2.5 * 72. / ei - 0.001) / c;
+    let vertical = weight * 6_f64.powi(4) / (8. * ei) / c;
+    for (k, side) in [(0, "negative"), (8, "positive"), (16, "negative")] {
+        let rows = &h.steps[k].contacts;
+        assert_eq!(rows[1].face, side);
+        let f = review.cases[k / 8].connections[1].on_pipe;
+        near(f[1], if k == 8 { -guide } else { guide }, 1e-8);
+        near(f[2], vertical, 1e-8);
+        if k == 8 {
+            near(f[0], -axial, 1e-7);
+            assert_eq!(rows[2].face, "positive");
+            for r in rows {
+                let t = r.tangent_kn.iter().map(|v| v * v).sum::<f64>().sqrt();
+                assert!(t <= r.limit_kn + 1e-8);
+                near(
+                    r.limit_kn,
+                    r.normal_kn.abs() * if r.kind == "rest" { 0.2 } else { 0.03 },
+                    1e-9,
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn rough_riser_guide_uses_two_side_contacts_and_no_base() {
+    let (mut n, mut s, ..) = cantilevers(SupportKind::Guide {
+        clearance_m: 0.001,
+        friction: 0.2,
+    });
+    for node in &mut n.nodes {
+        node.position.swap(0, 2);
+    }
+    s.placement.translation_m = [0., 0., 2.];
+    for node in s.frame.nodes.values_mut() {
+        std::mem::swap(&mut node.x, &mut node.z);
+    }
+    n.nodes[2].external_load_kn = Some([1., -2., 0., 0., 0., 0.]);
+    s.tangential_stiffness_kn_m = Some(1000.);
+    s.friction_steps_per_leg = Some(8);
+    s.friction_cycles = Some(4);
+    let result = review(&n, "HOT", &s).unwrap();
+    let h = result.friction_history.unwrap();
+    assert_eq!(h.steps.len(), 65);
+    assert!(h
+        .steps
+        .iter()
+        .all(|step| step.rests.is_empty() && step.contacts.len() == 2));
+    for c in &h.steps[8].contacts {
+        assert_eq!(c.kind, "guide");
+        assert_eq!(c.state, "slide");
+        // Slip is predominantly vertical, with transverse elastic recovery
+        // as the two faces share load. The disk caps the full shear vector.
+        let [x, y, z] = c.tangent_kn;
+        assert!(z < 0.);
+        near(x.hypot(y).hypot(z), 0.2 * c.normal_kn.abs(), 1e-8);
+        near(x * c.axis[0] + y * c.axis[1], 0., 1e-10);
+    }
+    s.attachments[1].face_friction = Some(0.3);
+    assert!(review(&n, "HOT", &s)
+        .unwrap_err()
+        .contains("only one friction coefficient"));
+}

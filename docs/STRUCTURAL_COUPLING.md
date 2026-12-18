@@ -1,6 +1,6 @@
-# Structural Coupling 1.0 | Static equilibrium on a flexible rack
+# Structural Coupling 4.0 | Static equilibrium on a flexible rack
 
-The [review command](../crates/piping-stress/src/rack_coupling.rs) exchanges pipe reactions and rack motion in both directions. It solves sustained (SUS) and operating (OPE) equilibrium separately. Results are diagnostic and leave the design evaluation, model geometry and standard displacement plots unchanged.
+The [review command](../crates/piping-stress/src/rack_coupling.rs) exchanges pipe reactions and rack motion in both directions. By default it solves sustained (SUS) and operating (OPE) equilibrium separately. The optional [friction study](#coulomb-loading-and-unloading) supports [mixed friction and repeated cycles](#mixed-friction-and-repeated-cycles). The optional [member screen](#member-limits-and-rack-load-combinations) checks project limits for additional rack load combinations. Results are diagnostic and leave the design evaluation, model geometry and standard displacement plots unchanged.
 
 ## Try the example
 
@@ -35,7 +35,7 @@ The command is `reviewRackCoupling` with `network`, `conditionId` and `study`. T
 - `placement` maps pipe points into rack coordinates by translating about `originM`, rotating by `rotationZDeg` and adding `translationM`. Default placement is identity.
 - `attachments` supplies one unique `pipeNode` and `rackNode` per pipe support. Optional `offsetM` points from the rack node to the seat in rack axes. Placement must agree within 1 µm per component. Each rack attachment must have six free axes. The current diagnostic accepts 1–32 distinct attachments, at least one anchored. The rack must be stable on its own with a free interior degree of freedom to eliminate.
 - `enableBourdon` defaults to false. The compiler uses the declared condition and default stress properties. It uses the reference pipe modulus for both cases, without rescaling reactions for a hot modulus. It subdivides straight members to keep interior pipe stations even on a clamped single span. Tees use the same static connectors and thermal and pressure strains as the standard stress solve. The large-rotation tee approximation and its mesh limit do not apply.
-- The connection law supports rigid anchors and frictionless vertical rests with zero initial gap. The command rejects nonzero friction, guides, line stops, springs, imposed pipe movements, node links and extra restraint data. Rack multipoint constraints, inclined supports, curved elements, shells, connectors and nonzero prescribed rack displacements are outside this version.
+- The connection law supports rigid anchors and vertical rests with zero initial gap. Rests with positive friction require `frictionStepsPerLeg`. A [frictionless mixed study](#guides-line-stops-and-springs) adds guides, line stops and translational springs. The command rejects imposed pipe movements, node links and extra restraint data. Rack multipoint constraints, inclined supports, curved elements, shells, connectors and nonzero prescribed rack displacements are outside this version.
 - `rackNodes` defines the order of the dense row-major `stiffness` and `condensedLoad`. Each block uses X, Y, Z, RX, RY, RZ. Inputs are in m and rad, outputs in kN and kN·m. Each case includes the contact state, pipe and seat motions in plant axes, rack node motion in rack axes, and both actions at their own reference points. Fingerprints identify the network and the study with its selected condition for review.
 
 ## Two-way calculation and checks
@@ -50,13 +50,158 @@ r  = r0 + Kp u
 (Kr + Tᵀ Kp T) q = fr − Tᵀ r0
 ```
 
-Here q represents rack attachment motion. T converts it to pipe motion, including θ × offset. The action on the rack is −Tᵀr, including the moment of the force about the rack node. Compute the zero-motion reaction r0 and pipe response Kp from separate loaded and unit-motion solves. Each seated rest transfers Z only. An anchor transfers all six components. A lifted rest transfers none.
+Here q represents rack attachment motion. T converts it to pipe motion, including θ × offset. The action on the rack is −Tᵀr, including the moment of the force about the rack node. Compute the zero-motion reaction r0 and pipe response Kp from separate loaded and unit-motion solves. In the default frictionless study each seated rest transfers Z only. An anchor transfers all six components. A lifted rest transfers none.
 
-Start each case with all rests seated. Release a rest in tension or reseat an open rest in penetration, then solve again. A full uncondensed rack solve checks the interface motion. The command rejects residuals above 10⁻⁶ kN or kN·m and 10⁻⁹ m or rad, ambiguous contact at the switching tolerance, repeated states, non-finite results and iteration exhaustion. Check all solver warnings including small-displacement and stability limits before interpreting results.
+For the anchor and frictionless rest solution, start each case with all rests seated. Release a rest in tension or reseat an open rest in penetration, then solve again. A full uncondensed rack solve checks the interface motion. The command rejects residuals above 10⁻⁶ kN or kN·m and 10⁻⁹ m or rad, ambiguous contact at the switching tolerance, repeated states, non-finite results and iteration exhaustion. Check all solver warnings including small-displacement and stability limits before interpreting results.
 
 The [independent assembly](../crates/piping-stress/tests/rack_coupling.rs) uses a single planar beam system with shared interface DOFs, distributed weight and separate rotations at the rests. It compares translations and rotations for the two known contact sets. Additional tests rotate the frame by 90°, reverse the attachment order, check virtual work at a 250 mm offset and compare thermal load sharing with the analytical two-anchor solution up to a 10,000-fold increase in rack stiffness.
 
-The next checks are an independently solved braced industrial rack with multiple interacting contact changes, frictional history, separate rack load combinations and a structural member capacity review. This version does not qualify members, compute a stress verdict on the coupled state or optimize the rack.
+## Independent 3D check on a braced rack
+
+Open [rack-braced.json](examples/rack-braced.json) as both the project and the rack study, following the steps above. This synthetic example has an anchor at N1, three frictionless rests and a rising outlet. The pipe turns at N3 through a rigid corner. Two fixed columns, two diagonal braces and three top members form the rack. The pipe model rotates into rack coordinates by 36.87° about Z (cosine 0.8, sine 0.6). All four seats have offsets along three axes. The attachments in the file deliberately appear out of node order.
+
+The water-filled DN150 line carries weight and pressure elongation at 1 MPa. OPE adds a 60 °C temperature rise, an upward 0.85 kN force at N2, and a three-component force and moment at N4. The rack carries a load at an interior node and a separate −3 kN vertical force at the rack node below N2 in both cases. Rack self-weight is omitted. The second run multiplies the rack section's A, Iy, Iz and J by four while holding all loads constant. This isolates stiffness sensitivity.
+
+| Rack section | Case | N2 | N3 | N4 |
+|---|---|---:|---:|---:|
+| Original | SUS | +0.98737 kN | +1.33451 kN | +0.66386 kN |
+| Original | OPE | 0.04742 mm open | +1.15954 kN | 7.97693 mm open |
+| Fourfold | SUS | +1.22440 kN | +1.21478 kN | +0.66985 kN |
+| Fourfold | OPE | +0.11033 kN | +1.08852 kN | 7.62018 mm open |
+
+The table reports upward force on the pipe for a seated rest and clearance for a lifted one. The stiffer rack keeps N2 seated in operation. The outlet still lifts. These are separate static equilibria, with no memory between cases.
+
+The [NumPy reference](../crates/piping-stress/tests/data/rack/generate.py) assembles both frames in rack axes. It uses the input coordinates, rack connectivity and loads, with independently specified section, material and placement constants. Each straight pipe span uses one Euler–Bernoulli member. Equal bending inertias allow the stiffness to be written using axial extension, twist, relative bending rotation and average section rotation relative to the chord. Uniform pipe weight includes the end moments. The seat arms come from the differences in positioned coordinates.
+
+The reference fixes the two bases and solves all 54 remaining motion components together with the constraint multipliers. It tries all eight contact sets. The constraint matrix C ties all six anchor components and each seated vertical translation.
+
+```text
+K q + Cᵀ λ = f
+C q = 0
+```
+
+The reference requires exactly one set with positive seated reactions and positive open gaps outside the switching tolerances. It recovers both interface actions separately from each frame's K q − f. The [Rust test](../crates/piping-stress/tests/rack_coupling.rs) reads the [frozen values](../crates/piping-stress/tests/data/rack/reference.json) without running Python. It checks the state and gap of every connection and all six components of pipe, seat and rack motion and both actions. Absolute tolerances are 10⁻¹⁰ m or rad for motions and 10⁻⁸ kN or kN·m for actions.
+
+```sh
+cargo run --release --locked -p piping-api --bin piping-cli -- --input docs/examples/rack-braced.json
+cargo test --release --locked -p piping-stress --test rack_coupling
+# Optional regeneration with Python 3 and NumPy. Review the numerical diff before accepting it.
+python3 crates/piping-stress/tests/data/rack/generate.py
+```
+
+Both stiffnesses trigger the engine's `LIN-SECOND-ORDER-UNBOUNDED` warning. The comparison checks linear equilibrium only. It cannot establish stability or qualify member capacity. An independently reviewed industrial rack, measured friction, independent comparison of rack load combinations and a second-order assessment remain open.
+
+## Guides, line stops and springs
+
+Open [rack-restraints.json](examples/rack-restraints.json) as the network and again as the rack study. Choose **Solve rack** in **Issues → Structural review → Rack coupling · Static 3D**. Select a node in **Restraints** to locate it. The two dots for a given stop show where the pipe sits between its faces under sustained and operating loads.
+
+| Node | Restraint | Travel SUS → OPE (mm) | Force on pipe in OPE (kN) | Interpretation |
+|---|---|---:|---:|---|
+| N2 | Line stop along +X | +0.083 → +1.000 | −46.655 | Thermal expansion reaches the positive face. |
+| N3 | Spring along +Z | −1.856 → −1.016 | +0.781 | The seat moves with the rack. The spring has a 0.7 kN preset and an 80 kN/m rate. |
+| N4 | Guide along −X | −1.292 → −2.000 | +0.516 | The negative face carries load even as the pipe lifts 7.303 mm off its vertical seat. |
+
+A side face extends indefinitely in the model. Check actual guide height and stop overlap before using a side reaction during lift-off. A spring is bilateral and linear. Check hanger tension, travel, stops and capacity separately.
+
+- A guide or line stop takes `clearance_m` **per side**. Zero clearance locks that axis. Horizontal runs also have a unilateral vertical bearing. Risers use two horizontal guide directions or an axial stop without an extra vertical bearing. A guide may include an axial stop through `stressData.guideStops`.
+- A vertical spring uses `rate_kn_m` and optional `cold_load_kn`. Force on pipe = preset − rate × (pipe motion − seat motion) along Z. The operating case respects `withoutHangerPreset`. A flexible support can supply nonnegative translational stiffnesses along plant axes with at least one positive value and zero rotational stiffnesses.
+- Omit `frictionStepsPerLeg` for this frictionless example. For rough surfaces see [mixed friction and repeated cycles](#mixed-friction-and-repeated-cycles).
+- The JSON connection's `state` describes the vertical bearing, anchor, spring, or guided riser. Its `clearanceM` represents vertical opening for seated and lifted bearings. Each `restraints` row records its plant axis, signed relative travel, force on the pipe and face or spring state. The axial sign refers to that axis even if the axis points along negative X. **Export restraints CSV** keeps these quantities in m and kN and includes the rate in kN/m, preset, and bearing state. The full rack result also includes rack-axis actions and offset moments.
+
+### Equilibrium and independent check
+
+The [solver](../crates/piping-stress/src/rack_coupling/restraints.rs) projects the relative flexibility of the released frames onto the restraint axes. With signed reaction F on the pipe, free travel b and compliance C, travel is b + C F. Solve for the minimum of bᵀF + FᵀCF/2 plus gap × |F| at each stop and (F − preset)²/(2k) at each spring. Vertical seat forces must be nonnegative. The solver changes the active faces and checks each law against displacements from separate full frame solves. Ambiguous contact, excessive residuals and nonconvergence return errors.
+
+The [independent NumPy reference](../crates/piping-stress/tests/data/rack/restraints.py) assembles both frames into one system with 54 free degrees of freedom. It enumerates two bearing choices and three face choices at each of N2 and N4, giving 36 configurations per load case. Exactly one is admissible in each case. The Rust test compares 240 motion and action components over four interfaces and two cases. Separate cantilever checks cover rotated axes, both faces, lift-off, two-axis riser guides, spring preload and removal of the operating preset.
+
+```sh
+python3 -B crates/piping-stress/tests/data/rack/restraints.py
+cargo test --release --locked -p piping-stress --test rack_coupling
+cargo run --release --locked -p piping-api --bin piping-cli -- --input docs/examples/rack-restraints.json
+```
+
+## Coulomb loading and unloading
+
+Load [rack-friction.json](examples/rack-friction.json) as both the project and the rack study. The braced frame now has μ = 0.25 at three rests. Choose **Solve rack**, then **OPE**. N2 and N4 lift, while N3 keeps carrying load. Advance the slider one step into unloading. The X friction force on the pipe at N3 reverses from −0.0610 kN to +0.2563 kN. **Return SUS** brings all three rests back into contact. Compare the reactions to **Initial SUS** to see the effect of sliding history.
+
+```sh
+cargo run --release --locked -p piping-api --bin piping-cli -- --input docs/examples/rack-friction.json
+cargo test --release --locked -p piping-stress --test rack_friction
+```
+
+Set `study.frictionStepsPerLeg` to an integer from 2 to 32. At least one surface must have positive friction. A single step from the unloaded position establishes SUS. The pipe load vector then changes linearly from SUS to OPE and back to SUS, with fixed rack loads and constant frame stiffness. This specifies one quasi-static path. It assumes no earlier installation history.
+
+The [solver](../crates/piping-stress/src/rack_coupling/friction.rs) releases the rests and applies unit force pairs to the pipe and rack, retaining all anchor constraints and offset moments. The resulting flexibility relates the three forces at every rest to relative translations at all rests. At each step a Newton solve enforces unilateral contact in Z and projects the tangential force onto the Coulomb disk in XY. Friction opposes incremental pipe motion relative to the moving seat and is bounded by μ times the current compressive reaction. Open rests carry zero force. The solver checks contact, friction and slip direction after convergence and recovers both frames at SUS, OPE and RETURN. Indeterminate normal contact or a failed solve stops the review.
+
+For this single cycle the JSON export includes the three endpoint cases and `frictionHistory.steps`. Each sample gives pipe motion minus seat motion in plant axes (`relativeM`, metres), force **on the pipe** (`forceKn`), the friction limit and the contact state. The UI shows motion in mm. At recontact the tangential increment starts at the previous sample, which can include part of the free flight. The solver repeats both legs with twice as many steps. At shared samples, `maxRefinementChangeKn` measures the largest change in a rest force vector, `maxRefinementMotionM` measures the largest change in relative translation and `contactChangedOnRefinement` flags any state change, including stick versus slide. In this example 8 versus 16 steps gives 0.01622 kN at N3 during loading and 0.19460 mm at N4 on return, with unchanged classifications. These differences measure step sensitivity. They cannot bound the error. In the independent calculation N4 returns to −6.32 mm along Y at 8 steps and −6.65 mm at 128 steps. The final position remains sensitive to refinement.
+
+The independent [NumPy calculation](../crates/piping-stress/tests/data/rack/friction.py) enumerates the 27 combinations of open, sticking and sliding rests. It solves for slip directions and checks the result by a second projection method. Run the script to regenerate [the reference](../crates/piping-stress/tests/data/rack/friction.json) from the frictionless braced example with μ added. The regression covers 150 rest samples across the two grids, including reversal, lift-off and recontact. Tolerances are 10⁻⁸ kN for force components and 10⁻¹⁰ m for relative motion. Endpoint checks include both sides of the connection and offset moments. The comparison concerns the same discrete contact law. It does not establish uniqueness for arbitrary networks, bound second-order effects or validate field behavior. The study gives no capacity or design verdict.
+
+## Mixed friction and repeated cycles
+
+Open [rack-cyclic.json](examples/rack-cyclic.json) as the project and again as the study. Choose **Issues → Structural review → Rack coupling · Static 3D → Solve rack**. Use **Expand / split** for the full table. The two cycles repeat the same load vector. The sliding history carries across the return to SUS.
+
+- At the first **OPE**, N4 lifts 4.640 mm off its seat. Its guide still touches the negative face and exerts −0.081 kN of vertical shear on the pipe. Move one step to the right. The shear reverses to +0.038 kN during unloading. Check that the actual guide is tall enough to maintain contact through the lift.
+- N2 slides on the base while its axial stop sticks. The two contacts have different normal reactions and friction limits. The spring at N3 responds to pipe motion relative to its moving seat.
+- Select **Cycle 2** to keep the same position on the next cycle. **Initial SUS** always returns to the original installation step. **Return SUS** selects the end of the current cycle. The marker on each strip follows the selected step. **Next changed step** jumps between samples whose face or state changes on the finer grid.
+- **Export contact history CSV** writes every step and every surface, including the spring. The two-cycle example has 33 samples and 165 data rows. Step zero has cycle number zero. The cumulative work column repeats the total for that step on each row. Sum only the per-surface work column. The JSON includes the study and network fingerprints, complete endpoint actions and all samples.
+
+### Inputs and conventions
+
+| Field | Meaning |
+|---|---|
+| `study.frictionStepsPerLeg` | 2–32 steps in each direction. Required for any positive friction. Omit for a frictionless study. |
+| `study.frictionCycles` | 1–4 complete cycles. Default 1. |
+| `network.nodes[].support.friction` | Coefficient at the vertical bearing of a horizontal guide, stop or rest. On a riser it acts on the faces, since there is no base. |
+| `study.attachments[].faceFriction` | Nonnegative coefficient on the guide or stop faces, including an additional axial stop at the same guide. Horizontal side faces default to smooth. On a riser use either this field or a positive support coefficient. |
+| `study.tangentialStiffnessKnM` | Positive pre-slip shear stiffness in kN/m applied to each rough contact. Required when a guide or stop has friction. Plain rests retain rigid sticking if omitted. |
+
+The study uses one effective stiffness for all rough surfaces. Two sticking contacts can constrain the same direction. The elastic law determines how they share shear. The example's 1000 kN/m and friction coefficients are synthetic inputs. Check sensitivity and obtain project values before drawing conclusions.
+
+At every step the solver enforces rigid normal contact and solves the two shear components of every rough face simultaneously. In each tangent plane the elastic trial force is the previous shear minus stiffness times the change in relative displacement. Its radial projection onto the disk of radius μ times the absolute normal force gives the current shear. A change of face clears the previous traction. An open surface carries zero force. Spring preset changes follow the load factor. Sliding work is minus shear dotted with irreversible slip, converted from kN·m to J. It excludes elastic energy released at separation.
+
+If Newton iteration stalls, the solver starts again at the same load with zero forces and increases the friction limits in quarters. These trial solves preserve the previous accepted position and shear. Only the full friction law can advance the history or contribute work. Failure of equilibrium or of a contact check stops the review.
+
+In `frictionHistory.steps[].contacts`, `normalKn` is signed along `axis`, `tangentKn` is a plant XYZ vector and `relativeM` is pipe minus seat translation. The normal component and shear act **on the pipe**. Add the surface vectors at each node to recover the total connection force. The legacy `rests` array includes vertical bearings alone. A lifting seat can therefore coexist with a nonzero connection force. Endpoint cases include the cycle number after installation.
+
+### Independent checks and limits
+
+The [NumPy checker](../crates/piping-stress/tests/data/rack/check_cyclic.py) treats the exported surface reactions as trial loads on a separately assembled 66-DOF model. It recomputes motion, checks the normal constraints and spring law, reconstructs tangential forces from the previous step and checks sliding work. It tests equilibrium and admissibility of the reported trajectory. It does not establish uniqueness or validate the hardware. The [cantilever tests](../crates/piping-stress/tests/rack_coupling.rs) also compare total reactions against closed-form values when the guide changes faces and all three surfaces engage.
+
+```sh
+cargo build --locked --release -p piping-api --bin piping-cli
+target/release/piping-cli --input docs/examples/rack-cyclic.json | python3 -B crates/piping-stress/tests/data/rack/check_cyclic.py
+python3 -B crates/piping-stress/tests/data/rack/check_cyclic.py --sweep target/release/piping-cli
+cargo test --locked --release -p piping-stress --test rack_coupling --test rack_friction
+```
+
+The optional sweep uses the same geometry and varies the stiffness (100 to 100,000 kN/m), common face coefficient (0 to 0.5) and ramp resolution (4, 8 or 16 steps). All 90 combinations completed, with 3,450 samples checked. The largest absolute discrepancy in reconstructed shear was below 10⁻⁸ kN. This measures agreement for a given discretization.
+
+The original fixture with distinct face coefficients was checked with 8, 16 and 32 steps per leg. At 8 versus 16 steps the largest force difference is 0.0374 kN and the largest relative motion difference is 0.131 mm. N4's guide changes from sliding to sticking at step 3 and from open to sliding at step 18 on refinement. These rows contain `refinedFace` and `refinedState`. At 32 versus 64 steps those maxima fall to 0.00856 kN and 0.0541 mm, but classifications still change. Recontact is sampled, so refine the path and inspect the flagged steps. The small-displacement, continuous-face and constant rack load assumptions remain. This study provides no member capacity, stability or design verdict.
+
+## Member limits and rack load combinations
+
+Open [rack-members.json](examples/rack-members.json) as the pipe model and as the rack study. Choose **Solve rack → Expand / split**. The member selector starts on the highest ratio. Change the combination and endpoint to inspect the local actions at the governing section of each member. The other tables continue to describe the base rack. **Export member CSV** includes all combinations, both fingerprints, the limits, the controlling cut and the review warnings. The JSON preserves the additional loads and group assignments.
+
+The example reuses the braced frame. It adds a horizontal load at rack node 5 of (+6, +4.5, 0) kN or its opposite. The limits are illustrative. Actual limits must come from the project engineer.
+
+| Combination | Highest SUS ratio | Highest OPE ratio | Lifted pipe nodes in OPE |
+|---|---:|---:|---|
+| Base | 0.61857 | 0.63209 | N2, N4 |
+| Lateral positive | 1.05753 | 1.07641 | N2, N4 |
+| Lateral negative | 0.94067 | 0.85267 | N4 |
+
+All six peaks occur at the start of rack member 1. In positive lateral OPE the axial force is −2.45902 kN and the bending moments are +10.38634 and −0.08450 kN·m. With compression and bending limits of 80 kN, 10 and 12 kN·m the interaction is 2.45902/80 + 10.38634/10 + 0.08450/12 = 1.07641. Reversing the applied load seats N2, so adding a separate lateral solution to the base reactions would miss the change of support.
+
+### Inputs and recovery
+
+- Optional `study.memberScreen.limits` covers every rack element exactly once. Each group contains `members` (element IDs), `tensionKn`, `compressionKn`, `shearYKn`, `shearZKn`, `torsionKnm`, `bendingYKnm` and `bendingZKnm`. All seven limits must be finite and positive. Use the rack member's local axes and its applicable restraint and unbraced lengths when assigning limits.
+- The base case always runs. Up to 12 additional entries in `combinations` each supply a distinct `name` and a nonempty `additionalLoads` array. Every entry supplies `rackNode`, `forceKn` and `momentKnm` in global rack axes. Add only the incremental nodal actions for that combination. Apply any factors before supplying these loads. The pipe condition and base rack loads stay fixed. Each combination starts its own contact solution and repeats the entire path when friction is active.
+- The screen uses the accepted uncondensed rack solution with pipe loads applied once, including offset moments. At each cut it evaluates the larger of the axial plus biaxial bending interaction and three separate ratios for shear Y, shear Z and torsion. The interaction is |N|/Nlimit + |My|/Mylimit + |Mz|/Mzlimit. N is positive in tension. Actions are simultaneous and use the engine's local section convention. Stations are metres from node i. Left and right denote the limits immediately before and after a station along the member.
+- Point loads and distributed load boundaries split the diagrams. Each open segment has quadratic force diagrams at most and cubic bending diagrams at most. The interaction is the maximum of eight signed polynomials, taking both axial branches and both signs of each bending component. The screen checks their stationary points, shear extrema and the two inside limits of every segment. It evaluates the original six actions together at each candidate.
+- [Regressions](../crates/piping-stress/tests/rack_members.rs) check the interior maximum at 1.866667 m on a 4 m beam with simultaneous axial and transverse loads, a triangular load, the shear jump after a point force, repeated cycles, a change in the seated set and invalid limits.
+
+**Scope.** These are project-defined screening ratios. A ratio above one exceeds a supplied limit. A ratio at or below one gives no design approval. Only SUS, OPE and return endpoints are screened. Intermediate friction steps may govern. Stability, second-order effects, local and lateral buckling, section classification, code interaction rules, connections and foundation checks still require separate assessment. The screen uses no inferred steel grade or automatic load factors.
 
 ## One-way reference study
 
