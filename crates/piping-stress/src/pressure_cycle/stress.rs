@@ -24,6 +24,8 @@ pub struct StressRange {
     /// Zero-based indices into the same requested history, in path order.
     pub from_step: usize,
     pub to_step: usize,
+    /// Step zero starts with no prior slip and may never recur.
+    pub involves_initial_state: bool,
     #[serde(flatten)]
     pub location: Location,
 }
@@ -36,6 +38,8 @@ pub struct Location {
     pub surface: &'static str,
     /// From local +Y towards local +Z. Zero for axisymmetric loading.
     pub angle_deg: f64,
+    /// Unit radius to the reported wall point, in plant XYZ coordinates.
+    pub radial_direction: [f64; 3],
 }
 
 // Each section uses the nominal pipe dimensions, never the artificially
@@ -57,6 +61,8 @@ struct Member {
     edge: EdgeId,
     section: Section,
     ends: [(usize, [f64; 3]); 2],
+    ey: [f64; 3],
+    ez: [f64; 3],
 }
 
 fn layout(net: &PipingNetwork, model: &CompiledModel) -> Result<Vec<Member>, String> {
@@ -116,11 +122,21 @@ fn layout(net: &PipingNetwork, model: &CompiledModel) -> Result<Vec<Member>, Str
                 .map(|p| (n, [p.x, p.y, p.z]))
                 .ok_or_else(|| format!("missing end of element {id}"))
         };
+        let ends = [node(m.node_i)?, node(m.node_j)?];
+        let [(_, [x, y, z]), (_, [u, v, w])] = ends;
+        let (_, ey, ez) = dedaliano_engine::element::compute_local_axes_3d(
+            x, y, z, u, v, w, None, None, None, None, false,
+        );
+        if !ey.iter().chain(&ez).all(|v| v.is_finite()) {
+            return Err(format!("invalid local frame on element {id}"));
+        }
         members.push(Member {
             id,
             edge: meta.edge_id,
             section,
-            ends: [node(m.node_i)?, node(m.node_j)?],
+            ends,
+            ey,
+            ez,
         });
         seen.insert(meta.edge_id);
     }
@@ -183,24 +199,23 @@ impl Load {
         })
     }
 
-    fn location(self, element_id: usize, end: &'static str, surface: &'static str) -> Location {
+    fn location(self, member: &Member, end: &'static str, surface: &'static str) -> Location {
         // Positive-face bending stress is (Mz*y - My*z)/I with the
         // solver's negative-face moments. Select the extreme that adds
         // to signed axial stress, using the same fibre at both steps.
         let sign = if self.n < 0. { -1. } else { 1. };
-        let angle_deg = if self.my == 0. && self.mz == 0. {
+        let angle = if self.my == 0. && self.mz == 0. {
             0.
         } else {
-            (-sign * self.my)
-                .atan2(sign * self.mz)
-                .to_degrees()
-                .rem_euclid(360.)
+            (-sign * self.my).atan2(sign * self.mz)
         };
+        let (sin, cos) = angle.sin_cos();
         Location {
-            element_id,
+            element_id: member.id,
             end,
             surface,
-            angle_deg,
+            angle_deg: angle.to_degrees().rem_euclid(360.),
+            radial_direction: std::array::from_fn(|i| member.ey[i] * cos + member.ez[i] * sin),
         }
     }
 }
@@ -313,7 +328,7 @@ impl StressHistory {
                         PipeStress {
                             edge_id: m.edge,
                             von_mises_mpa: value,
-                            location: load.location(m.id, end, surface),
+                            location: load.location(m, end, surface),
                         },
                     );
                 }
@@ -335,7 +350,8 @@ impl StressHistory {
                                 range_mpa: value,
                                 from_step,
                                 to_step: prior.len(),
-                                location: delta.location(m.id, end, surface),
+                                involves_initial_state: from_step == 0,
+                                location: delta.location(m, end, surface),
                             },
                         );
                     }

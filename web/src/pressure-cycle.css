@@ -46,6 +46,7 @@
 .cycle-stress select { flex:1; min-width:62px; max-width:90px; padding:2px; height:23px; }
 .cycle-stress span { flex:1; }
 .cycle-stress strong { display:inline-block; margin:0; color:var(--active); }
+.cycle-initial { color:var(--warn); font-size:11px; font-weight:600; }
 .cycle-stress small { font-size:11px; color:var(--text-muted); }
 .cycle-stress button { margin:0; padding:3px 6px; height:auto; }
 .cycle-stress [aria-current=true] { border-color:var(--active); color:var(--active); }

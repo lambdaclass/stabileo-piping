@@ -6,6 +6,8 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 ## Where each change lives
 
+The main branch snapshot below includes #77. The Core 6–7 and Viewer 9–10 changes in [#78](https://github.com/lambdaclass/stabileo-piping/pull/78) were developed and tested from `4848f97`, before #77.
+
 | Scope | State | What is available |
 |---|---|---|
 | LambdaClass main · `6f4795f` | Includes [#77](https://github.com/lambdaclass/stabileo-piping/pull/77) for support protection | Workbench 5, Industrial Viewer 8, Core 5 and Structural Coupling 4 |

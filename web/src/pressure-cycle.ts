@@ -21,6 +21,7 @@ interface Location {
   end: "start" | "end";
   surface: "inner" | "outer";
   angleDeg: number;
+  radialDirection: [number,number,number];
 }
 export interface PressureCycle {
   fromCondition: string;
@@ -34,7 +35,7 @@ export interface PressureCycle {
     motions: {nodeId:number; displacementM:number[]}[];
     stresses: (Location & {vonMisesMpa:number})[];
   }[];
-  stressRanges: (Location & {rangeMpa:number; fromStep:number; toStep:number})[];
+  stressRanges: (Location & {rangeMpa:number; fromStep:number; toStep:number; involvesInitialState:boolean})[];
   cycleSummaries: {
     cycle: number;
     contacts: { gapId: number; nodeId: number; residualM: number[]; frictionChangeKn: number[] }[];

@@ -68,9 +68,13 @@ impl Cut {
     // At the bore the radial stress is -p. On the exterior it vanishes.
     fn tensor(&self, inner: bool, angle: f64) -> [f64; 4] {
         let r = if inner { RI } else { RO };
+        self.tensor_at(r, angle)
+    }
+
+    fn tensor_at(&self, r: f64, angle: f64) -> [f64; 4] {
         let (sin, cos) = angle.sin_cos();
         let pressure_axial = self.p * PI * RI * RI / AREA;
-        let radial = if inner { -self.p } else { 0. };
+        let radial = pressure_axial * (1. - (RO / r).powi(2));
         let hoop = 2. * pressure_axial - radial;
         let axial = pressure_axial + self.axial / AREA + (self.my * sin - self.mz * cos) * r / I;
         let shear = self.torsion * r / (2. * I);
@@ -80,8 +84,29 @@ impl Cut {
     fn range(self, other: Self, inner: bool, angle: f64) -> f64 {
         let a = self.tensor(inner, angle);
         let b = other.tensor(inner, angle);
+        Self::equivalent(a, b)
+    }
+
+    fn equivalent(a: [f64; 4], b: [f64; 4]) -> f64 {
         let [x, h, r, t] = std::array::from_fn(|i| a[i] - b[i]);
         (((x - h).powi(2) + (h - r).powi(2) + (r - x).powi(2)) / 2. + 3. * t * t).sqrt() / 1000.
+    }
+
+    // For each governing pair search the entire wall independently of the
+    // predicted fibre and the assumption that a surface must govern.
+    fn wall_grid(self, other: Self) -> f64 {
+        let mut peak = 0.0_f64;
+        for i in 0..=20 {
+            let radius = RI + (RO - RI) * i as f64 / 20.;
+            for j in 0..1440 {
+                let angle = j as f64 * PI / 720.;
+                peak = peak.max(Self::equivalent(
+                    self.tensor_at(radius, angle),
+                    other.tensor_at(radius, angle),
+                ));
+            }
+        }
+        peak
     }
 
     fn maximum(self, other: Self) -> f64 {
@@ -90,6 +115,20 @@ impl Cut {
             .into_iter()
             .map(|t| self.range(other, true, t).max(self.range(other, false, t)))
             .fold(0., f64::max)
+    }
+}
+
+fn check_radius(edge: usize, loc: &piping_stress::pressure_cycle::Location) {
+    let (s, c) = loc.angle_deg.to_radians().sin_cos();
+    // Local Y/Z of the three member directions in the reference geometry.
+    let expected = match edge {
+        0 | 1 => [0., c, s],
+        2 => [s, -c, 0.],
+        3 => [-c, 0., s],
+        _ => unreachable!(),
+    };
+    for (a, b) in loc.radial_direction.into_iter().zip(expected) {
+        close(a, b, 1e-12);
     }
 }
 
@@ -144,6 +183,7 @@ fn spatial_wall_stresses_and_all_pairs_match_independent_section_tensors() {
                 }
                 close(row.von_mises_mpa, peak, 1e-8);
                 let loc = &row.location;
+                check_radius(edge, loc);
                 let governing = ends[j][usize::from(loc.end == "end")];
                 close(
                     row.von_mises_mpa,
@@ -155,10 +195,15 @@ fn spatial_wall_stresses_and_all_pairs_match_independent_section_tensors() {
             assert_eq!(row.edge_id, edge + 1);
             close(row.range_mpa, max_range, 1e-8);
             assert!(row.from_step < row.to_step);
+            assert_eq!(row.involves_initial_state, row.from_step == 0);
             let loc = &row.location;
+            check_radius(edge, loc);
             let e = usize::from(loc.end == "end");
             let a = ends[row.from_step][e];
             let b = ends[row.to_step][e];
+            let grid = b.wall_grid(a);
+            assert!(grid <= row.range_mpa + 1e-8);
+            close(grid, row.range_mpa, row.range_mpa * 3e-6);
             close(
                 row.range_mpa,
                 b.range(a, loc.surface == "inner", loc.angle_deg.to_radians()),
@@ -197,6 +242,17 @@ fn pressure_thrust_counts_once_and_constant_torque_cancels_in_the_range() {
         .all(|s| s.stresses[0].location.surface == "outer"));
     let json = serde_json::to_value(&result).unwrap();
     assert!(json["stressRanges"][0]["angleDeg"].is_number());
+    assert_eq!(
+        json["stressRanges"][0]["involvesInitialState"],
+        row.from_step == 0
+    );
+    assert_eq!(
+        json["stressRanges"][0]["radialDirection"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
     assert!(json["steps"][0]["stresses"][0]["vonMisesMpa"].is_number());
 }
 
