@@ -433,6 +433,13 @@ pub fn optimize_supports(
     }
 
     search.locks.check(&best.network)?;
+    let span_hint = if best.evaluation.long_span_edges.is_empty() {
+        ""
+    } else if opts.protected_nodes.is_empty() {
+        " For remaining long spans, try placeSupports on a copy to add support locations on straights beside bends, then recheck the layout."
+    } else {
+        " For remaining long spans, add eligible nodes on straight pipe and rerun with the same protectedNodes. Standalone placeSupports does not honor these locks."
+    };
     Ok(SupportOptimization {
         initial_feasible,
         initial_failures: initial.failures,
@@ -443,7 +450,7 @@ pub fn optimize_supports(
         evaluations: search.evaluations,
         budget_exhausted: search.exhausted(),
         method: format!(
-            "Local search on the exact coupled evaluation from two starts: the given layout, and the span-minimal rest layout (editable rests freed, then rests on eligible nodes within reach of each span limit). Each start runs greedy repair (add/upgrade one support while failures remain) and best-improvement pruning (remove or downgrade the support that saves the most without adding a failure, a review warning or excess). Protected nodes and declared bend corners keep their original supports. The better result is kept ({}). Result is a local optimum, not a proven global one.",
+            "Local search on the exact coupled evaluation from two starts: the given layout, and the span-minimal rest layout (editable rests freed, then rests on eligible nodes within reach of each span limit). Each start runs greedy repair (add/upgrade one support while failures remain) and best-improvement pruning (remove or downgrade the support that saves the most without adding a failure, a review warning or excess). Protected nodes and declared bend corners keep their original supports. The better result is kept ({}). Result is a local optimum, not a proven global one.{span_hint}",
             if restarted { "span-minimal start won" } else { "given layout kept" }
         ),
         network: best.network,

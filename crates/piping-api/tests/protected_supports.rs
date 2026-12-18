@@ -71,6 +71,7 @@ fn keep_the_elbow_in_both_starts_even_without_an_explicit_lock() {
         assert_eq!(result["status"], "ok", "{}", result["message"]);
         let out = &result["data"];
         assert_eq!(out["network"]["nodes"][4]["support"]["kind"], "free");
+        assert!(!out["method"].as_str().unwrap().contains("placeSupports"));
         assert_eq!(out["network"]["edges"], net["edges"]);
         assert!(out["changes"]
             .as_array()
@@ -98,6 +99,8 @@ fn no_eligible_node_leaves_the_span_violation_visible() {
     let out = &result["data"];
     assert_eq!(out["changes"], json!([]));
     assert_eq!(out["evaluations"], 1);
+    let method = out["method"].as_str().unwrap();
+    assert!(method.contains("same protectedNodes") && !method.contains("try placeSupports"));
     assert_eq!(out["evaluation"]["feasible"], false);
     assert!(!out["evaluation"]["longSpanEdges"]
         .as_array()
@@ -142,4 +145,21 @@ fn explicit_exact_candidates_cannot_suppress_a_declared_bend() {
         message.contains("N5") && message.contains("bend"),
         "{message}"
     );
+}
+
+#[test]
+fn remaining_spans_without_explicit_locks_suggest_straight_pipe_placement() {
+    let result = call(
+        json!({"command":"optimizeSupports", "network":line(true), "options":{"maxEvaluations":1}}),
+    );
+    assert_eq!(result["status"], "ok", "{}", result["message"]);
+    let out = &result["data"];
+    assert!(!out["evaluation"]["longSpanEdges"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    assert!(out["method"]
+        .as_str()
+        .unwrap()
+        .contains("try placeSupports"));
 }
