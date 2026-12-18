@@ -21,7 +21,7 @@
 //! nozzle loads, friction and gaps are not in it, so the chosen layout is then judged by the
 //! full coupled evaluation and both verdicts are returned.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use clarabel::algebra::CscMatrix;
 use clarabel::solver::{
@@ -33,7 +33,7 @@ use piping_stress::StressOptions;
 use serde::{Deserialize, Serialize};
 
 use crate::coupled::{evaluate_coupled, support_cost_usd, CoupledConstraints, CoupledEvaluation};
-use crate::support_opt::ADDED_SUPPORT_FRICTION;
+use crate::support_opt::{SupportLocks, ADDED_SUPPORT_FRICTION};
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
@@ -41,7 +41,7 @@ pub struct ExactSupportOptions {
     /// Nodes that may get a rest. Empty: every free or rest node not on a pump (its nozzle
     /// loads are not in the model) and not protected; bend corners are dropped.
     pub candidates: Vec<NodeId>,
-    /// Nodes whose support must not change (excluded from the automatic candidates).
+    /// Preserve these supports. Explicit candidates cannot overlap this list or declared bends.
     pub protected_nodes: Vec<NodeId>,
     /// Largest vertical sustained displacement at any node, m. The default 2.5 mm is the
     /// deflection basis of the ASME B31.1 Table 121.5 suggested spans; `None` drops it.
@@ -499,10 +499,10 @@ fn layout_bounds(inf: &SustainedInfluence, condition: &str) -> Result<(Vec<f64>,
 }
 
 /// Free or rest nodes not on a pump edge.
-fn automatic_candidates(net: &PipingNetwork, protected: &BTreeSet<NodeId>) -> Vec<NodeId> {
+fn automatic_candidates(net: &PipingNetwork, locks: &SupportLocks) -> Vec<NodeId> {
     net.nodes
         .iter()
-        .filter(|n| matches!(n.support, SupportKind::Free | SupportKind::Rest { .. }) && !protected.contains(&n.id))
+        .filter(|n| matches!(n.support, SupportKind::Free | SupportKind::Rest { .. }) && !locks.contains(n.id))
         .filter(|n| {
             let edges: Vec<_> = net.edges.iter().filter(|e| e.from == n.id || e.to == n.id).collect();
             !edges.is_empty() && !edges.iter().any(|e| matches!(e.kind, EdgeKind::Pump { .. }))
@@ -518,10 +518,17 @@ pub fn optimize_supports_exact(
     opts: &ExactSupportOptions,
 ) -> Result<ExactSupportResult, String> {
     let stress_opts: StressOptions = constraints.stress_options.clone().unwrap_or_default();
-    let protected: BTreeSet<NodeId> = opts.protected_nodes.iter().copied().collect();
+    let locks = SupportLocks::new(net, &opts.protected_nodes);
+    for &id in &opts.candidates {
+        if locks.contains(id) {
+            return Err(format!(
+                "optimizeSupportsExact: candidate N{id} is protected by protectedNodes or a declared bend radius"
+            ));
+        }
+    }
     let mut notes = Vec::new();
     let mut candidates = if opts.candidates.is_empty() {
-        automatic_candidates(net, &protected)
+        automatic_candidates(net, &locks)
     } else {
         opts.candidates.clone()
     };
@@ -638,6 +645,7 @@ pub fn optimize_supports_exact(
             };
         }
     }
+    locks.check(&layout)?;
     let evaluation = evaluate_coupled(&layout, constraints)?;
     notes.push(
         "Optimal for the linear sustained model (bilateral rests, no lift-off, SL ≤ limit·Sh in every condition); thermal expansion, nozzle loads, friction and gaps are judged afterwards by the coupled evaluation.".into(),

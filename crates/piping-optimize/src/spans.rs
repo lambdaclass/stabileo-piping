@@ -1,3 +1,4 @@
+use crate::support_opt::SupportLocks;
 use piping_ir::{
     EdgeId, EdgeKind, HydraulicNodeKind, PipingEdge, PipingNetwork, PipingNode, SupportKind,
 };
@@ -216,14 +217,11 @@ pub fn span_excess(net: &PipingNetwork) -> f64 {
 /// Gap between an elbow's tangent point and a support placed next to it on the straight (m).
 const SUPPORT_GAP_AFTER_BEND_M: f64 = 0.1;
 
-/// How [`support_long_runs`] treats free bend corners (nodes where a pipe with a bend radius
-/// turns). The stress model drops a bend whose corner carries a support, so a rest there
-/// turns the elbow into a sharp corner with no flexibility or SIF.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BendCorners {
-    /// Corners may take the rest like any free node (node-only layouts, e.g. the optimizer).
-    Support,
-    /// The rest goes on a new node on the straight next to the elbow instead.
+/// Optimization keeps the topology fixed. Standalone placement may split a
+/// straight to make room for a support beside the bend.
+#[derive(Clone, Copy)]
+enum RestPlacement<'a> {
+    ExistingNodes(&'a SupportLocks),
     OffsetOntoStraight,
 }
 
@@ -281,29 +279,43 @@ struct StraightRest {
 /// Only `Free` nodes are changed: an existing restraint (e.g. a `Flexible` with no vertical
 /// stiffness) is kept, and the run is then supported at the nearest free point before it. A
 /// closed loop of free nodes is first supported at the node it starts from. With
-/// [`BendCorners::OffsetOntoStraight`], a point at a bend corner is replaced by new nodes on
+/// [`RestPlacement::OffsetOntoStraight`], a point at a bend corner is replaced by new nodes on
 /// the straights on either side of the elbow, just past its tangent points.
 /// Assumes no single edge is longer than the span (split those first).
-pub(crate) fn support_long_runs_with(net: &mut PipingNetwork, corners_policy: BendCorners) -> usize {
+fn support_long_runs_with(net: &mut PipingNetwork, placement: RestPlacement<'_>) -> usize {
     let liquid_service = net.fluid.density_kg_m3 >= 100.0;
-    let is_free = |net: &PipingNetwork, i: usize| matches!(net.nodes[i].support, SupportKind::Free);
-    let corners = match corners_policy {
-        BendCorners::Support => Default::default(),
-        BendCorners::OffsetOntoStraight => bend_corners(net),
+    let eligible = |i: usize| {
+        let node = &net.nodes[i];
+        matches!(node.support, SupportKind::Free)
+            && !matches!(placement, RestPlacement::ExistingNodes(locks) if locks.contains(node.id))
+    };
+    let corners = match placement {
+        RestPlacement::ExistingNodes(_) => Default::default(),
+        RestPlacement::OffsetOntoStraight => bend_corners(net),
     };
     let mut to_support = Vec::new();
     let mut straight_rests: Vec<StraightRest> = Vec::new();
-    for chain in chains(net) {
+    for mut chain in chains(net) {
         let max_span = chain_max_span(net, &chain, liquid_service);
         let total: f64 = chain.edges.iter().map(|&e| horizontal_length(net, &net.edges[e])).sum();
         if total <= max_span + 1e-6 {
             continue;
         }
         let first = chain.nodes[0];
-        // A closed loop gets its start node supported, unless that node is an elbow corner
-        // (a rest there would drop the bend); the straights beside it are candidates below.
-        if chain.nodes.last() == Some(&first) && is_free(net, first) && !corners.contains_key(&first) {
-            to_support.push(first);
+        if chain.nodes.last() == Some(&first) && !carries_weight(&net.nodes[first]) {
+            // A free loop has an arbitrary origin. If it is locked, start at
+            // a real eligible seat so the closing span is measured across it.
+            if matches!(placement, RestPlacement::ExistingNodes(_)) && !eligible(first) {
+                let Some(k) = chain.nodes.iter().position(|&i| eligible(i)) else { continue };
+                chain.nodes.pop();
+                chain.nodes.rotate_left(k);
+                chain.edges.rotate_left(k);
+                chain.nodes.push(chain.nodes[0]);
+            }
+            let start = chain.nodes[0];
+            if eligible(start) && !corners.contains_key(&start) {
+                to_support.push(start);
+            }
         }
         // Cumulative horizontal position of each chain node.
         let mut at = vec![0.0];
@@ -315,7 +327,7 @@ pub(crate) fn support_long_runs_with(net: &mut PipingNetwork, corners_policy: Be
         // bend corner.
         let mut candidates: Vec<RestCandidate> = Vec::new();
         for (k, &node_at) in at.iter().enumerate().take(end).skip(1) {
-            if !is_free(net, chain.nodes[k]) {
+            if !eligible(chain.nodes[k]) {
                 continue;
             }
             let Some(&(radius, deflection)) = corners.get(&chain.nodes[k]) else {
@@ -384,12 +396,9 @@ pub(crate) fn support_long_runs_with(net: &mut PipingNetwork, corners_policy: Be
     to_support.len() + inserted
 }
 
-/// [`support_long_runs_with`] treating bend corners like any free node.
-pub(crate) fn support_long_runs(net: &mut PipingNetwork) -> usize {
-    let first_new_node = net.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-    let added = support_long_runs_with(net, BendCorners::Support);
-    tag_new_supports(net, first_new_node);
-    added
+/// Node-only second start. A locked free node is neither a candidate nor a span break.
+pub(crate) fn support_long_runs(net: &mut PipingNetwork, locks: &SupportLocks) -> usize {
+    support_long_runs_with(net, RestPlacement::ExistingNodes(locks))
 }
 
 /// Splits the piece of edge `rest.edge_id` touching `rest.corner` with a new rested node
@@ -595,7 +604,7 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
     updated.stress_data = stress_data;
     updated.nodes = new_nodes;
     updated.edges = new_edges;
-    added_supports += support_long_runs_with(&mut updated, BendCorners::OffsetOntoStraight);
+    added_supports += support_long_runs_with(&mut updated, RestPlacement::OffsetOntoStraight);
     let first_new_edge = net.edges.iter().map(|e| e.id).max().unwrap_or(0) + 1;
     renumber_split_families(&mut updated, first_new_edge);
     let first_new_node = net.nodes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
@@ -771,7 +780,7 @@ mod tests {
             vec![node(1, 0.0, 0.0, SupportKind::Anchor), node(2, 3.0, 0.0, spring.clone()), node(3, 6.0, 0.0, SupportKind::Anchor)],
             vec![pipe(1, 1, 2), pipe(2, 2, 3)],
         );
-        assert_eq!(support_long_runs(&mut n), 0);
+        assert_eq!(support_long_runs(&mut n, &SupportLocks::default()), 0);
         assert_eq!(n.nodes[1].support, spring);
     }
 
@@ -940,11 +949,30 @@ mod tests {
     }
 
     #[test]
-    fn the_optimizer_layout_may_still_rest_on_a_corner() {
+    fn node_only_layout_leaves_an_unsatisfied_span_at_a_bend() {
         let mut n = elbow_l();
-        assert_eq!(support_long_runs(&mut n), 1);
-        assert_eq!(n.node(2).unwrap().support, SupportKind::Rest { friction: 0.3 });
+        let locks = SupportLocks::new(&n, &[]);
+        assert_eq!(support_long_runs(&mut n, &locks), 0);
+        assert_eq!(n.node(2).unwrap().support, SupportKind::Free);
+        assert_eq!(long_span_edges(&n), vec![1, 2]);
         assert_eq!(n.nodes.len(), 3);
+    }
+
+    #[test]
+    fn a_locked_loop_origin_is_part_of_the_closing_span() {
+        let f = || SupportKind::Free;
+        let mut n = net(
+            vec![node(1, 0.0, 0.0, f()), node(2, 2.0, 0.0, f()), node(3, 2.0, 2.0, f()), node(4, 0.0, 2.0, f())],
+            vec![pipe(1, 1, 2), pipe(2, 2, 3), pipe(3, 3, 4), pipe(4, 4, 1)],
+        );
+        let all = SupportLocks::new(&n, &[1, 2, 3, 4]);
+        assert_eq!(support_long_runs(&mut n, &all), 0);
+        assert!(!long_span_edges(&n).is_empty());
+
+        let locks = SupportLocks::new(&n, &[1]);
+        assert_eq!(support_long_runs(&mut n, &locks), 2);
+        assert_eq!(n.node(1).unwrap().support, SupportKind::Free);
+        assert!(long_span_edges(&n).is_empty());
     }
 
     #[test]
@@ -957,7 +985,7 @@ mod tests {
             vec![pipe(1, 1, 2), pipe(2, 2, 3), pipe(3, 3, 4), pipe(4, 4, 1)],
         );
         assert!(!long_span_edges(&n).is_empty());
-        support_long_runs(&mut n);
+        support_long_runs(&mut n, &SupportLocks::default());
         assert!(long_span_edges(&n).is_empty(), "{:?}", n.nodes.iter().map(|n| &n.support).collect::<Vec<_>>());
     }
 }

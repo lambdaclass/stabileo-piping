@@ -1,0 +1,145 @@
+//! Regression for a protected free corner that received a rest on the second start.
+use piping_api::execute_json;
+use serde_json::{json, Value};
+
+fn call(req: Value) -> Value {
+    serde_json::from_str(&execute_json(&req.to_string())).unwrap()
+}
+
+fn line(elbow: bool) -> Value {
+    let base = call(json!({"command": "loadExample", "name": "pump-to-vessel"}));
+    let mut net = base["data"].clone();
+    net.as_object_mut().unwrap().retain(|k, _| {
+        matches!(
+            k.as_str(),
+            "version" | "fluid" | "materials" | "installTemperatureC" | "conditions"
+        )
+    });
+    net["name"] = json!("protected-supports");
+    net["conditions"][0]["temperatureC"] = json!(if elbow { 100.050138147886 } else { 21.0 });
+    net["conditions"][0]["pressurePa"] = json!(if elbow { 966773.9630293052 } else { 0.0 });
+    let mut nodes = vec![];
+    let mut edges = vec![];
+    for id in 1..=9_i32 {
+        let pos = if elbow {
+            [
+                f64::from((id - 1).min(4)) * 2.1651887455708194,
+                f64::from((id - 5).max(0)) * 2.2086350581797607,
+                0.,
+            ]
+        } else {
+            [f64::from(id - 1) * 2.18, 0., 0.]
+        };
+        let hydraulic = match id {
+            1 => json!({"kind":"reservoir","total_head_m":125}),
+            9 => json!({"kind":"junction","demand_m3_s":0.00279963646413863}),
+            _ => json!({"kind":"junction","demand_m3_s":0}),
+        };
+        let support = match id {
+            1 | 9 => json!({"kind":"anchor"}),
+            3 if elbow => json!({"kind":"guide","friction":0.3,"clearance_m":0.003}),
+            _ => json!({"kind":"free"}),
+        };
+        let load = match id {
+            3 if elbow => json!([0, 10.405364144239183, -0.05421243633962791, 0, 0, 0]),
+            4 if elbow => json!([0, 9.502537027362262, -1.3016613437947948, 0, 0, 0]),
+            _ => Value::Null,
+        };
+        nodes.push(json!({"id":id,"position":pos,"hydraulic":hydraulic,"support":support,"externalLoadKn":load}));
+        if id > 1 {
+            let mut pipe = json!({"kind":"pipe","dn":150,"schedule":"40","roughness_m":4.5e-5});
+            if elbow && id == 5 {
+                pipe["bend_radius_m"] = json!(0.25245);
+            }
+            edges.push(json!({"id":id-1,"from":id-1,"to":id,"kind":pipe,"material":"a106"}));
+        }
+    }
+    net["nodes"] = Value::Array(nodes);
+    net["edges"] = Value::Array(edges);
+    // Compare against the same explicit defaults as the API response.
+    let network: piping_ir::PipingNetwork = serde_json::from_value(net).unwrap();
+    serde_json::to_value(network).unwrap()
+}
+
+#[test]
+fn keep_the_elbow_in_both_starts_even_without_an_explicit_lock() {
+    let net = line(true);
+    for protected in [vec![5], vec![]] {
+        let result = call(
+            json!({"command":"optimizeSupports", "network":net, "options":{"protectedNodes":protected}}),
+        );
+        assert_eq!(result["status"], "ok", "{}", result["message"]);
+        let out = &result["data"];
+        assert_eq!(out["network"]["nodes"][4]["support"]["kind"], "free");
+        assert_eq!(out["network"]["edges"], net["edges"]);
+        assert!(out["changes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|c| c["nodeId"] != 5));
+        assert!(!out["evaluation"]["stress"]["warnings"]
+            .to_string()
+            .contains("bend radius"));
+        assert_eq!(
+            out["evaluation"]["feasible"], true,
+            "{}",
+            out["evaluation"]["violations"]
+        );
+    }
+}
+
+#[test]
+fn no_eligible_node_leaves_the_span_violation_visible() {
+    let net = line(false);
+    let result = call(
+        json!({"command":"optimizeSupports", "network":net, "options":{"protectedNodes": [1,2,3,4,5,6,7,8,9],"allowAnchorChanges":true}}),
+    );
+    assert_eq!(result["status"], "ok", "{}", result["message"]);
+    let out = &result["data"];
+    assert_eq!(out["changes"], json!([]));
+    assert_eq!(out["evaluations"], 1);
+    assert_eq!(out["evaluation"]["feasible"], false);
+    assert!(!out["evaluation"]["longSpanEdges"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
+fn explicit_exact_candidates_cannot_override_protection() {
+    let net = line(false);
+    let result = call(
+        json!({"command":"optimizeSupportsExact", "network":net, "options":{"protectedNodes":[5],"candidates":[3,5,7]}}),
+    );
+    assert_eq!(result["status"], "error");
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.contains("N5") && message.contains("protected"),
+        "{message}"
+    );
+    let automatic = call(
+        json!({"command":"optimizeSupportsExact", "network":net, "options":{"protectedNodes":[5]}}),
+    );
+    assert_eq!(automatic["status"], "ok", "{}", automatic["message"]);
+    assert_eq!(
+        automatic["data"]["network"]["nodes"][4]["support"]["kind"],
+        "free"
+    );
+    assert!(!automatic["data"]["candidates"]
+        .as_array()
+        .unwrap()
+        .contains(&json!(5)));
+}
+
+#[test]
+fn explicit_exact_candidates_cannot_suppress_a_declared_bend() {
+    let result = call(
+        json!({"command":"optimizeSupportsExact","network":line(true),"options":{"candidates":[5]}}),
+    );
+    assert_eq!(result["status"], "error");
+    let message = result["message"].as_str().unwrap();
+    assert!(
+        message.contains("N5") && message.contains("bend"),
+        "{message}"
+    );
+}
