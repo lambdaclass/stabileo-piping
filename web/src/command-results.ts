@@ -278,14 +278,14 @@ function renderAudit(out: HTMLElement, data: RecordData): void {
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
-function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement {
+function svgEl<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>): SVGElementTagNameMap[K] {
   const element = document.createElementNS(SVG_NS, tag);
   for (const [key, value] of Object.entries(attrs)) element.setAttribute(key, String(value));
   return element;
 }
 
 /** Surge head or flow history, with each initial value drawn as a dashed line. */
-function surgeChart(out: HTMLElement, times: number[], series: { label: string; values: number[] }[], unit = "H (m)"): void {
+export function surgeChart(out: HTMLElement, times: number[], series: { label: string; values: number[] }[], unit = "H (m)") {
   const usable = series.filter((s) => s.values.length === times.length && times.length > 1);
   if (!usable.length) return;
   const width = 640;
@@ -342,6 +342,63 @@ function surgeChart(out: HTMLElement, times: number[], series: { label: string; 
     legend.append(key);
   });
   out.append(svg, legend);
+  return {
+    // Mark only samples from the original series, including extrema retained
+    // during display decimation. Time coordinates use the actual saved grid.
+    mark(series: number, index: number, kind: "arrival" | "extreme", title: string) {
+      const px = x(times[index]), py = y(usable[series].values[index]);
+      if (kind === "arrival") {
+        svg.append(svgEl("line", {x1:px, x2:px, y1:pad.top, y2:height-pad.bottom, class:`wave-arrival s${series}`}));
+        const tag = svgEl("text", {x:px, y:17, "text-anchor":"middle", class:`wave-tag tag${series}`});
+        const other = svg.querySelector(".wave-tag");
+        if (other) {
+          const first = Number(other.getAttribute("x"));
+          if (Math.abs(first - px) < 14) {
+            const shift = Math.max(pad.left+7, Math.min(width-pad.right-7, (first + px)/2));
+            const direction = px < first ? -1 : 1;
+            other.setAttribute("x", String(shift - direction*7));
+            tag.setAttribute("x", String(shift + direction*7));
+          }
+        }
+        tag.textContent = series ? "B" : "A";
+        svg.append(tag);
+      }
+      const point = svgEl("circle", {cx:px, cy:py, r:kind === "arrival" ? 4.5 : 3.2, class:`wave-${kind}-dot s${series}`});
+      const hint = svgEl("title", {});
+      hint.textContent = title;
+      point.append(hint);
+      svg.append(point);
+    },
+    cursor(seek: (index: number) => void) {
+      svg.style.cursor = "crosshair";
+      svg.addEventListener("click", event => {
+        const matrix = svg.getScreenCTM();
+        if (!matrix) return;
+        const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+        const target = (point.x - pad.left) / (width - pad.left - pad.right) * t1;
+        // The last saved time may lie less than a full stride after its predecessor.
+        let i = 0, j = times.length - 1;
+        while (i < j) {
+          const mid = Math.floor((i + j) / 2);
+          if (times[mid] < target) i = mid + 1;
+          else j = mid;
+        }
+        seek(i > 0 && target - times[i-1] < times[i] - target ? i - 1 : i);
+      });
+      const marker = svgEl("line", { y1: pad.top, y2: height - pad.bottom, class: "wave-cursor" });
+      const dots = usable.map((_, i) => svgEl("circle", { r: 4, class: `wave-cursor s${i}` }));
+      svg.append(marker, ...dots);
+      return (index: number) => {
+        const px = String(x(times[index]));
+        marker.setAttribute("x1", px);
+        marker.setAttribute("x2", px);
+        dots.forEach((dot, i) => {
+          dot.setAttribute("cx", px);
+          dot.setAttribute("cy", String(y(usable[i].values[index])));
+        });
+      };
+    },
+  };
 }
 
 type DownloadText = (name: string, content: string, mime: string) => void;
