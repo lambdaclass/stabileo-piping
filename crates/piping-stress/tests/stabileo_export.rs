@@ -55,7 +55,7 @@ fn sheet(points: &[[f64; 3]], load: [f64; 6]) -> SupportLoadSheet {
         action_category: action.map(str::to_string),
     };
     SupportLoadSheet {
-        schema: "piping-support-loads/1".into(),
+        schema: "piping-support-loads/2".into(),
         network_name: "test".into(),
         condition_id: "OPE1".into(),
         condition_name: "Operating".into(),

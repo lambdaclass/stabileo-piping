@@ -36,7 +36,7 @@ use crate::StressOptions;
 pub use crate::stabileo_export::stabileo_fragment;
 
 /// Schema tag of the serialized sheet (the JSON exchange form).
-pub const SUPPORT_LOAD_SHEET_SCHEMA: &str = "piping-support-loads/1";
+pub const SUPPORT_LOAD_SHEET_SCHEMA: &str = "piping-support-loads/2";
 
 /// What a load case of the sheet is.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -234,7 +234,7 @@ pub struct SupportLoadSheet {
     /// Every contact solve converged.
     pub converged: bool,
     /// Bilinear reactions computed on the initial slope have diagnostic value only.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    /// Require an explicit value even when false. Older sheets lack this evidence.
     pub initial_stiffness_only: bool,
     pub test_density_kg_m3: f64,
     pub notes: Vec<String>,
@@ -244,7 +244,9 @@ pub struct SupportLoadSheet {
 impl SupportLoadSheet {
     /// An envelope or a structural load file cannot retain the diagnostic state.
     pub fn transfer_issue(&self) -> Option<&'static str> {
-        if !self.converged {
+        if self.schema != SUPPORT_LOAD_SHEET_SCHEMA {
+            Some("Unsupported support sheet schema. Recalculate before transferring loads.")
+        } else if !self.converged {
             Some("Support contact did not converge. Recalculate before transferring loads.")
         } else if self.initial_stiffness_only {
             Some(crate::BILINEAR_LIMITATION)
@@ -1034,12 +1036,6 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
     for s in sheets {
         if let Some(issue) = s.transfer_issue() {
             return Err(format!("Cannot envelope {}. {issue}", s.condition_id));
-        }
-        if s.schema != SUPPORT_LOAD_SHEET_SCHEMA {
-            return Err(format!(
-                "sheet of condition {} has schema {:?}, expected {SUPPORT_LOAD_SHEET_SCHEMA:?}",
-                s.condition_id, s.schema
-            ));
         }
         let nodes = |x: &SupportLoadSheet| x.supports.iter().map(|r| r.node_id).collect::<Vec<_>>();
         if s.network_name != first.network_name || nodes(s) != nodes(first) {

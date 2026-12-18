@@ -4489,7 +4489,7 @@ class PipingWorkbenchApp {
 
   private stabileoReady(state?: SupportSheets): boolean {
     if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement() || state.exportStatus) return false;
-    return state.sheets.every((sheet, i) => sheet.converged && !sheet.initialStiffnessOnly && !sheet.transferIssue &&
+    return state.sheets.every((sheet, i) => sheet.converged && sheet.initialStiffnessOnly === false && !sheet.transferIssue &&
       (this.stabileoOptions() === null ? !!sheet.stabileoFragment : !!state.exports?.[i]?.fragment));
   }
 
@@ -4513,7 +4513,7 @@ class PipingWorkbenchApp {
     const revision = this.exportRevision;
     const options = this.stabileoOptions();
     const sheets = state.sheets;
-    const blocked = sheets.find(s => s.transferIssue || !s.converged || s.initialStiffnessOnly);
+    const blocked = sheets.find(s => s.transferIssue || !s.converged || s.initialStiffnessOnly !== false);
     void (async () => {
       if (blocked) {
         state.exportStatus = "Stabileo export unavailable. " + (blocked.transferIssue ?? "Review support loads.");

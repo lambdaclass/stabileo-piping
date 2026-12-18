@@ -2034,7 +2034,7 @@ export interface SupportSheetRow {
   gaps?: SupportSheetGap[];
 }
 
-/** Support loads by category for structural design (`piping-support-loads/1`). */
+/** Support loads by category for structural design (`piping-support-loads/2`). */
 export interface SupportLoadSheet {
   schema: string;
   networkName: string;
@@ -2054,7 +2054,7 @@ export interface SupportLoadSheet {
   /** The loads as Stabileo model code (`stabileo-model 1`). */
   stabileoFragment?: string;
   transferIssue?: string;
-  initialStiffnessOnly?: boolean;
+  initialStiffnessOnly: boolean;
 }
 
 /** Support loads enveloped over the sheets of several operating conditions (`supportLoadEnvelope`). */
