@@ -568,3 +568,381 @@ fn branched_damper_warning_matches_an_independent_smaller_run() {
     let expected = format!("{a:.6} kN with 8 modes and {b:.6} kN with 16 modes");
     assert!(full.warnings.iter().any(|w| w.contains("at N13:") && w.contains(&expected)), "{expected}, {:?}",full.warnings);
 }
+
+fn unequal_arms() -> PipingNetwork {
+    let mut net = three_arms();
+    for (arm, length) in [4.5, 6., 7.5].into_iter().enumerate() {
+        for node in &mut net.nodes[1 + arm * ARM_SPANS..=(arm + 1) * ARM_SPANS] {
+            node.position = node.position.map(|x| x * length / L);
+        }
+    }
+    net
+}
+
+#[test]
+fn asymmetric_damped_arms() {
+    use piping_stress::dynamics::transient::{solve, LegHistory};
+
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        hz: Vec<f64>,
+        travel: [f64; 25],
+        // Time, Fz, Mx and My, all simultaneous at the indicated peak.
+        force: [[f64; 4]; 3],
+        moment: [[f64; 4]; 3],
+    }
+    let reference: [Reference; 2] =
+        serde_json::from_str(include_str!("data/asymmetric_arms.json")).unwrap();
+    let net = unequal_arms();
+    let stress = StressOptions {
+        enable_tee_fittings: false,
+        ..Default::default()
+    };
+    let run = |num_modes, steps, anchor_load| {
+        let times: Vec<_> = (0..=steps)
+            .map(|i| 0.24 * i as f64 / steps as f64)
+            .collect();
+        let thrusts = vec![[1000., anchor_load]; times.len()];
+        let leg = LegHistory {
+            nodes: [1, ARM_SPANS + 1],
+            axis: [0., 0., 1.],
+            thrusts: &thrusts,
+        };
+        let modal = ModalOptions {
+            num_modes,
+            damping_ratio: 0.035,
+            ..Default::default()
+        };
+        solve(
+            &net,
+            &net.conditions[0],
+            &stress,
+            &modal,
+            &times,
+            &[leg],
+            &[],
+        )
+        .unwrap()
+    };
+    // Vertical forcing excites only out-of-plane modes. The independent reference
+    // has no in-plane DOFs, so compare against these positions in the 3D spectrum.
+    let indices = [0, 2, 4, 5, 8, 10, 12, 13, 15];
+    for (num_modes, expected) in [8, 16].into_iter().zip(reference) {
+        let mut prior_error = f64::INFINITY;
+        for steps in [1200, 4800] {
+            let h = run(num_modes, steps, 0.);
+            let label = format!("{num_modes} modes, {steps} steps");
+            assert_eq!(h.frequencies_hz.len(), num_modes);
+            for (&index, &hz) in indices.iter().zip(&expected.hz) {
+                assert!(
+                    (h.frequencies_hz[index] / hz - 1.).abs() < 0.001,
+                    "{label} mode {index}"
+                );
+            }
+            let peak = expected.travel.into_iter().fold(0., f64::max);
+            let error = expected
+                .travel
+                .iter()
+                .enumerate()
+                .map(|(i, u)| (h.max_displacement_m[i * steps / 24] - u).abs() / peak)
+                .fold(0., f64::max);
+            eprintln!("{label} motion error {error}");
+            assert!(
+                error < 0.0001 && error < prior_error,
+                "{label} travel {error}"
+            );
+            prior_error = error;
+            for (peaks, rows) in [
+                (&h.support_peaks, expected.force),
+                (&h.support_moment_peaks, expected.moment),
+            ] {
+                assert_eq!(peaks.len(), 3);
+                for (arm, [time, fz, mx, my]) in rows.into_iter().enumerate() {
+                    let id = 1 + (arm + 1) * ARM_SPANS;
+                    let r = peaks.iter().find(|p| p.node_id == id).unwrap();
+                    let tol = if steps == 1200 { 0.01 } else { 0.005 };
+                    let force_error = (r.force_kn[2] / fz - 1.).abs();
+                    let moment_error =
+                        (r.moment_knm[0] - mx).hypot(r.moment_knm[1] - my) / mx.hypot(my);
+                    assert!(
+                        force_error < tol && moment_error < tol,
+                        "{label} N{id} force {force_error}, moment {moment_error}"
+                    );
+                    assert!(
+                        (r.time_s - time).abs() < 0.24 / steps as f64 + 0.00005,
+                        "{label} N{id} time {} vs {time}",
+                        r.time_s
+                    );
+                    assert!(r.force_kn[0].hypot(r.force_kn[1]) < 1e-8);
+                    assert!(r.moment_knm[2].abs() < 1e-8);
+                }
+            }
+            assert_eq!(h.support_sensitivity.len(), 3);
+            for row in h.support_sensitivity {
+                assert!(row.force_sensitive);
+                assert_eq!(
+                    row.moment_sensitive,
+                    row.node_id == 13 || (num_modes == 8 && row.node_id == 37)
+                );
+            }
+        }
+    }
+    // An additional load applied directly at the fixed anchor changes its force
+    // baseline without exciting modes or adding a moment. Only the moment now trips.
+    let h = run(16, 1200, 5000.);
+    let row = h
+        .support_sensitivity
+        .iter()
+        .find(|r| r.node_id == 13)
+        .unwrap();
+    assert!(row.moment_sensitive && !row.force_sensitive);
+    assert!(h
+        .warnings
+        .iter()
+        .any(|w| w.contains("at N13: peak moment magnitude")));
+    let single = run(1, 1200, 0.);
+    assert!(single.support_sensitivity.is_empty());
+    assert_eq!(single.support_moment_peaks.len(), 3);
+}
+
+/// Independent RK4 integration on a denser spatial mesh. Both devices
+/// participate in the same modes and cross their velocity deadbands.
+#[test]
+fn asymmetric_device_forces_and_work() {
+    use piping_stress::dynamics::transient::{solve, Damper, LegHistory};
+
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        force_n: f64,
+        time_s: f64,
+        energy_j: f64,
+        samples_n: Vec<f64>,
+    }
+    let reference: [[Reference; 2]; 2] =
+        serde_json::from_str(include_str!("data/damper_arms.json")).unwrap();
+    let net = unequal_arms();
+    let stress = StressOptions {
+        enable_tee_fittings: false,
+        ..Default::default()
+    };
+    let devices = [
+        Damper {
+            node_id: 1,
+            axis: [0., 0., 1.],
+            damping_ns_m: 5000.,
+            deadband_m_s: 0.006,
+        },
+        Damper {
+            node_id: 31,
+            axis: [0., 0., -2.],
+            damping_ns_m: 12000.,
+            deadband_m_s: 0.002,
+        },
+    ];
+    let run = |num_modes, steps| {
+        let times: Vec<_> = (0..=steps)
+            .map(|i| 0.24 * i as f64 / steps as f64)
+            .collect();
+        let thrusts = vec![[1000., 0.]; times.len()];
+        let leg = LegHistory {
+            nodes: [1, ARM_SPANS + 1],
+            axis: [0., 0., 1.],
+            thrusts: &thrusts,
+        };
+        let modal = ModalOptions {
+            num_modes,
+            damping_ratio: 0.035,
+            ..Default::default()
+        };
+        solve(
+            &net,
+            &net.conditions[0],
+            &stress,
+            &modal,
+            &times,
+            &[leg],
+            &devices,
+        )
+        .unwrap()
+    };
+    let mut errors = [[f64::INFINITY; 2]; 2];
+    for steps in [1200, 3600] {
+        let h = run(16, steps);
+        assert_eq!(h.reduced_modes, 8);
+        let smaller = run(8, steps);
+        assert_eq!(h.damper_summaries.len(), 2);
+        for (i, summary) in h.damper_summaries.iter().enumerate() {
+            assert_eq!(summary.device, devices[i]);
+            let reduced = summary.reduced.unwrap();
+            let separate = smaller.damper_summaries[i].full;
+            assert!((reduced.peak_force_n - separate.peak_force_n).abs() < 1e-5);
+            assert!((reduced.dissipated_energy_j - separate.dissipated_energy_j).abs() < 1e-7);
+            assert_eq!(summary.force_sensitive, Some(i == 0));
+            let delta = summary.force_difference.unwrap();
+            let (step, max_delta) = smaller.damper_forces_n[i].iter()
+                .zip(&h.damper_forces_n[i])
+                .enumerate()
+                .map(|(j, (a, b))| (j, (a - b).abs()))
+                .max_by(|a, b| a.1.total_cmp(&b.1))
+                .unwrap();
+            assert!((delta.magnitude_n - max_delta).abs() < 1e-5);
+            assert!((delta.time_s - (h.times_s[step] + h.times_s[step + 1]) / 2.).abs() < 1e-12);
+            assert!((delta.reduced_n - smaller.damper_forces_n[i][step]).abs() < 1e-5);
+            assert_eq!(delta.full_n, h.damper_forces_n[i][step]);
+            assert_eq!(delta.sensitive, max_delta > (0.05 * summary.full.peak_force_n.abs()).max(0.001));
+            for (basis, (response, history)) in [(reduced, &smaller), (summary.full, &h)]
+                .into_iter()
+                .enumerate()
+            {
+                let r = &reference[basis][i];
+                let forces = &history.damper_forces_n[i];
+                assert_eq!(forces.len(), steps);
+                assert!(
+                    forces.contains(&0.)
+                        && forces.iter().any(|&x| x > 0.)
+                        && forces.iter().any(|&x| x < 0.)
+                );
+                assert_eq!(r.samples_n.len(), 48);
+                let error = r
+                    .samples_n
+                    .iter()
+                    .enumerate()
+                    .map(|(j, f)| {
+                        let k = ((2 * j + 1) * (steps / 48) - 1) / 2;
+                        (forces[k] - f).abs() / r.force_n.abs()
+                    })
+                    .fold(0., f64::max);
+                let peak = (response.peak_force_n / r.force_n - 1.).abs();
+                let energy = (response.dissipated_energy_j / r.energy_j - 1.).abs();
+                let time = (response.peak_time_s - r.time_s).abs();
+                eprintln!("{steps} basis {basis} device {i}: trace={error}, peak={peak}, work={energy}, time={time}");
+                assert!(
+                    error < errors[basis][i] && error < if steps == 1200 { 0.001 } else { 0.0005 }
+                );
+                errors[basis][i] = error;
+                assert!(peak < 0.0005 && energy < 0.0001 && time < 0.24 / steps as f64 + 0.00005);
+            }
+        }
+    }
+    let single = run(1, 1200);
+    use piping_stress::dynamics::transient::LoadModeCheck;
+    assert_eq!(single.damper_mode_check, LoadModeCheck::NotCompared);
+    assert_eq!(single.support_mode_check, LoadModeCheck::NotCompared);
+    for d in single.damper_summaries {
+        assert!(d.reduced.is_none() && d.force_sensitive.is_none());
+        assert!(d.force_difference.is_none());
+    }
+}
+
+/// A reversing load can leave the two largest magnitudes almost unchanged
+/// while the same-time reaction vectors disagree along the way.
+#[test]
+fn reversing_arms_resolve_synchronous_support_differences() {
+    use piping_stress::dynamics::transient::{solve, LegHistory, LoadModeCheck};
+
+    #[derive(serde::Deserialize)]
+    struct Reference {
+        times: [f64; 5],
+        loads: [f64; 5],
+        // Per arm: Fz, then (Mx,My). Each row gives time, norm of difference,
+        // reduced and full peak norms, then the two vectors at that time.
+        same_mesh: [f64; 6],
+        comparisons: [Vec<f64>; 6],
+    }
+    let reference: Reference =
+        serde_json::from_str(include_str!("data/reversing_arms.json")).unwrap();
+    let net = unequal_arms();
+    let stress = StressOptions {
+        enable_tee_fittings: false,
+        ..Default::default()
+    };
+    let modal = ModalOptions {
+        num_modes: 16,
+        damping_ratio: 0.035,
+        ..Default::default()
+    };
+    let mut previous = f64::INFINITY;
+    for steps in [1200, 4800] {
+        let dt = 0.24 / steps as f64;
+        let times: Vec<_> = (0..=steps).map(|i| i as f64 * dt).collect();
+        let thrusts: Vec<_> = times
+            .iter()
+            .map(|&t| {
+                let i = reference.times[1..4].partition_point(|&knot| knot < t);
+                let fraction =
+                    (t - reference.times[i]) / (reference.times[i + 1] - reference.times[i]);
+                [
+                    reference.loads[i] + fraction * (reference.loads[i + 1] - reference.loads[i]),
+                    0.,
+                ]
+            })
+            .collect();
+        let leg = LegHistory {
+            nodes: [1, 2],
+            axis: [0., 0., 1.],
+            thrusts: &thrusts,
+        };
+        let h = solve(
+            &net,
+            &net.conditions[0],
+            &stress,
+            &modal,
+            &times,
+            &[leg],
+            &[],
+        )
+        .unwrap();
+        assert_eq!(h.reduced_modes, 8);
+        assert_eq!(h.support_sensitivity.len(), 3);
+        assert_eq!(h.support_mode_check, LoadModeCheck::Review);
+        assert_eq!(h.damper_mode_check, LoadModeCheck::NotCompared);
+        let mut error = 0_f64;
+        for (arm, s) in h.support_sensitivity.iter().enumerate() {
+            assert_eq!(s.node_id, 1 + (arm + 1) * ARM_SPANS);
+            assert!(!s.force_sensitive && !s.moment_sensitive);
+            let norm = |v: [f64; 3]| v[0].hypot(v[1]).hypot(v[2]);
+            for (j, (d, reduced, full)) in [
+                (
+                    s.force_difference,
+                    s.reduced_force_peak.force_kn,
+                    h.support_peaks[arm].force_kn,
+                ),
+                (
+                    s.moment_difference,
+                    s.reduced_moment_peak.moment_knm,
+                    h.support_moment_peaks[arm].moment_knm,
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let r = &reference.comparisons[2 * arm + j];
+                let axes: &[usize] = if j == 0 { &[2] } else { &[0, 1] };
+                let label = format!("steps {steps} N{} field {j}", s.node_id);
+                let time_error = (d.time_s - r[0]).abs();
+                let diff_error = (d.magnitude - r[1]).abs() / r[3];
+                eprintln!("{label} dt {time_error:.7} norm error {diff_error:.7}");
+                assert_eq!(d.sensitive, r[1] > 0.05 * r[3], "{label}");
+                assert!(time_error < dt + 0.000025, "{label}");
+                assert!(diff_error < 0.002, "{label}");
+                let temporal_error = (d.magnitude - reference.same_mesh[2 * arm + j]).abs() / r[3];
+                error = error.max(temporal_error);
+                for (actual, expected) in [(norm(reduced), r[2]), (norm(full), r[3])] {
+                    assert!((actual - expected).abs() / r[3] < 0.005, "{label}");
+                }
+                for (i, &axis) in axes.iter().enumerate() {
+                    for (v, expected) in [(d.reduced, r[4 + i]), (d.full, r[4 + axes.len() + i])] {
+                        assert!(
+                            (v[axis] - expected).abs() / r[3] < 0.015,
+                            "{label} axis {axis} {} vs {expected}",
+                            v[axis]
+                        );
+                    }
+                }
+            }
+        }
+        eprintln!("steps {steps} maximum same-mesh error {error}");
+        assert!(error < previous && error < 0.001, "{steps} error {error}");
+        previous = error;
+    }
+}

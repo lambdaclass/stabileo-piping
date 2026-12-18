@@ -663,6 +663,11 @@ mod tests {
             assert!(edges.iter().all(|e| e["passed"] == false));
             assert!(case["warnings"].as_array().unwrap().iter().any(|w| w == piping_stress::BILINEAR_LIMITATION));
         };
+        let sheet = run(&net, json!({"command":"supportLoadSheet"}));
+        assert_eq!(sheet["initialStiffnessOnly"], true);
+        assert_eq!(sheet["transferIssue"], piping_stress::BILINEAR_LIMITATION);
+        assert!(sheet.get("stabileoFragment").is_none());
+        assert!(!sheet["supports"].as_array().unwrap().is_empty());
         let static_case = run(&net, seismic);
         assert_eq!(static_case["governingRatio"], linear["governingRatio"]);
         assert_eq!(static_case["passed"], false);
@@ -727,6 +732,26 @@ mod tests {
         assert_eq!(spectrum["spectrum"]["modal"]["spanMeshLimited"], true);
         assert_eq!(spectrum["occasional"]["passed"], false);
         check_unverified(&spectrum["occasional"], "edges");
+
+        // The sheet also emits a structural fragment without case verdicts.
+        // Do not convert a diagnostic result into transferable loads.
+        let transfer = |result: &Value| -> Value {
+            serde_json::from_str(&execute_json(&json!({
+                "command": "supportLoadSheet", "network": net,
+                "sheetOptions": {"occasional": [{"kind": "other", "result": result}]}
+            }).to_string())).unwrap()
+        };
+        let mut legacy = fixed["occasionalStress"].clone();
+        legacy.as_object_mut().unwrap().remove("verified");
+        for result in [&dynamic["occasionalStress"], &spectrum["occasional"], &legacy] {
+            let error = transfer(result);
+            assert_eq!(error["status"], "error");
+            assert!(error["message"].as_str().unwrap().contains("Unverified occasional result"));
+            assert!(error.get("data").is_none());
+        }
+        let fixed_sheet = transfer(&fixed["occasionalStress"]);
+        assert_eq!(fixed_sheet["status"], "ok", "{fixed_sheet}");
+        assert!(fixed_sheet["data"]["stabileoFragment"].is_string());
     }
 
     #[test]
@@ -1286,7 +1311,7 @@ SUPPORT
         })
         .to_string();
         let data = parse_ok_response(&execute_json(&cmd));
-        assert_eq!(data.get("schema").and_then(Value::as_str), Some("piping-support-loads/1"));
+        assert_eq!(data.get("schema").and_then(Value::as_str), Some("piping-support-loads/2"));
         assert_eq!(data.pointer("/axes/verticalAxis").and_then(Value::as_str), Some("Z"));
         let ids: Vec<&str> = data["cases"]
             .as_array()
@@ -1310,6 +1335,33 @@ SUPPORT
         assert!(fragment.starts_with("stabileo-model 1\n"));
         assert!(fragment.contains("category=\"wind\"") && fragment.contains("category=\"seismic\""));
         assert!(data.pointer("/provenance/standard").is_some());
+    }
+
+    #[test]
+    fn saved_support_loads_require_explicit_transfer_evidence() {
+        let request = json!({"command":"supportLoadSheet", "network":pump_to_vessel_example()});
+        let sheet = parse_ok_response(&execute_json(&request.to_string()));
+        assert_eq!(sheet["initialStiffnessOnly"], false);
+        let check = |candidate: &Value, expected: &str| {
+            for cmd in [
+                json!({"command":"exportStabileoLoads", "sheet":candidate}),
+                json!({"command":"supportLoadEnvelope", "sheets":[sheet, candidate]}),
+            ] {
+                let reply: Value = serde_json::from_str(&execute_json(&cmd.to_string())).unwrap();
+                assert_eq!(reply["status"], expected, "{}", reply["message"]);
+                if expected == "error" {
+                    assert!(reply.get("data").is_none());
+                }
+            }
+        };
+        check(&sheet, "ok");
+        let mut legacy = sheet.clone();
+        legacy["schema"] = json!("piping-support-loads/1");
+        check(&legacy, "error");
+        legacy.as_object_mut().unwrap().remove("initialStiffnessOnly");
+        check(&legacy, "error");
+        legacy["schema"] = sheet["schema"].clone();
+        check(&legacy, "error");
     }
 
     #[test]

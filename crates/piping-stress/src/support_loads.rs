@@ -36,7 +36,7 @@ use crate::StressOptions;
 pub use crate::stabileo_export::stabileo_fragment;
 
 /// Schema tag of the serialized sheet (the JSON exchange form).
-pub const SUPPORT_LOAD_SHEET_SCHEMA: &str = "piping-support-loads/1";
+pub const SUPPORT_LOAD_SHEET_SCHEMA: &str = "piping-support-loads/2";
 
 /// What a load case of the sheet is.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -233,9 +233,27 @@ pub struct SupportLoadSheet {
     pub superposable: bool,
     /// Every contact solve converged.
     pub converged: bool,
+    /// Bilinear reactions computed on the initial slope have diagnostic value only.
+    /// Require an explicit value even when false. Older sheets lack this evidence.
+    pub initial_stiffness_only: bool,
     pub test_density_kg_m3: f64,
     pub notes: Vec<String>,
     pub warnings: Vec<String>,
+}
+
+impl SupportLoadSheet {
+    /// An envelope or a structural load file cannot retain the diagnostic state.
+    pub fn transfer_issue(&self) -> Option<&'static str> {
+        if self.schema != SUPPORT_LOAD_SHEET_SCHEMA {
+            Some("Unsupported support sheet schema. Recalculate before transferring loads.")
+        } else if !self.converged {
+            Some("Support contact did not converge. Recalculate before transferring loads.")
+        } else if self.initial_stiffness_only {
+            Some(crate::BILINEAR_LIMITATION)
+        } else {
+            None
+        }
+    }
 }
 
 type RxnMap = BTreeMap<NodeId, ([f64; 3], [f64; 3])>;
@@ -497,6 +515,17 @@ pub fn support_load_sheet(
     opts: &StressOptions,
     sheet: &SupportLoadSheetOptions,
 ) -> Result<SupportLoadSheet, String> {
+    // The structural fragment contains loads without the originating verdict.
+    // A verified overload still has usable reactions. A failed verification
+    // (including a legacy result without a flag) must not cross that boundary.
+    for result in sheet.occasional.iter().filter_map(|case| case.result.as_ref()) {
+        if !result.verified {
+            return Err(format!(
+                "Unverified occasional result '{}'. Review the solver warnings and recalculate before transferring support loads.",
+                result.case_name
+            ));
+        }
+    }
     let test_density = sheet
         .test_density_kg_m3
         .unwrap_or_else(|| Fluid::water_20c().density_kg_m3);
@@ -916,6 +945,10 @@ pub fn support_load_sheet(
     .flatten()
     .all(|s| s.converged);
 
+    let initial_stiffness_only = crate::occasional::uses_initial_stop_stiffness(net);
+    if initial_stiffness_only {
+        warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
     Ok(SupportLoadSheet {
         schema: SUPPORT_LOAD_SHEET_SCHEMA.into(),
         network_name: net.name.clone(),
@@ -937,6 +970,7 @@ pub fn support_load_sheet(
         nonlinear_supports: nonlinear,
         superposable: !nonlinear,
         converged,
+        initial_stiffness_only,
         test_density_kg_m3: test_density,
         notes,
         warnings,
@@ -1000,11 +1034,8 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
         .first()
         .ok_or("the envelope needs at least one support load sheet")?;
     for s in sheets {
-        if s.schema != SUPPORT_LOAD_SHEET_SCHEMA {
-            return Err(format!(
-                "sheet of condition {} has schema {:?}, expected {SUPPORT_LOAD_SHEET_SCHEMA:?}",
-                s.condition_id, s.schema
-            ));
+        if let Some(issue) = s.transfer_issue() {
+            return Err(format!("Cannot envelope {}. {issue}", s.condition_id));
         }
         let nodes = |x: &SupportLoadSheet| x.supports.iter().map(|r| r.node_id).collect::<Vec<_>>();
         if s.network_name != first.network_name || nodes(s) != nodes(first) {

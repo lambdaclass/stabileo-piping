@@ -152,7 +152,8 @@ pub struct OccasionalStressResult {
     pub passed: bool,
     /// False for contact fallback, initial-stiffness-only bilinear stops or
     /// a dynamic mesh that missed the target for these occasional forces.
-    #[serde(default = "verified_by_default")]
+    /// An older result without this field carries no evidence of verification.
+    #[serde(default)]
     pub verified: bool,
     pub governing_ratio: f64,
     /// Maximum nodal displacement magnitude under combined `SUS + OCC` loading (m).
@@ -195,10 +196,6 @@ impl OccasionalStressResult {
             "The modal mesh reached its refinement limit. Verify the frequencies before accepting these occasional loads.".into(),
         );
     }
-}
-
-fn verified_by_default() -> bool {
-    true
 }
 
 /// Stable fingerprint (FNV-1a 64, hex) of everything in a network that changes a solve:

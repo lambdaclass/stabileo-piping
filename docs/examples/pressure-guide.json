@@ -1,0 +1,155 @@
+{
+  "command": "solveStress",
+  "options": {
+    "enableBourdon": true,
+    "allowableRangeEquation": "eq1a"
+  },
+  "network": {
+    "version": 1,
+    "name": "Pressure elbow with a moving two-sided guide",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998.2,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "steel": {
+        "name": "Reference steel",
+        "grade": "custom",
+        "eAmbientMpa": 200000,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.2e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "COLD_LOW",
+        "name": "COLD_LOW",
+        "temperatureC": 21,
+        "pressurePa": 100000,
+        "cycles": 7000
+      },
+      {
+        "id": "COLD_HIGH",
+        "name": "COLD_HIGH",
+        "temperatureC": 21,
+        "pressurePa": 8000000,
+        "cycles": 7000
+      },
+      {
+        "id": "HOT_LOW",
+        "name": "HOT_LOW",
+        "temperatureC": 81,
+        "pressurePa": 100000,
+        "cycles": 7000
+      },
+      {
+        "id": "HOT_HIGH",
+        "name": "HOT_HIGH",
+        "temperatureC": 81,
+        "pressurePa": 8000000,
+        "cycles": 7000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Anchor",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 80
+        }
+      },
+      {
+        "id": 2,
+        "name": "Elbow",
+        "position": [
+          3,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 3,
+        "name": "Moving X guide",
+        "position": [
+          3,
+          2,
+          0
+        ],
+        "support": {
+          "kind": "guide",
+          "clearance_m": 0.00015,
+          "friction": 0
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        },
+        "imposedDisplacementM": [
+          0.0022,
+          0,
+          0
+        ]
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "name": "Inlet and elbow",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.2286,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      },
+      {
+        "id": 2,
+        "from": 2,
+        "to": 3,
+        "name": "Outlet",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      }
+    ],
+    "obstacles": []
+  }
+}

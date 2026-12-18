@@ -168,6 +168,9 @@ pub struct ElementCheck {
     pub sif: Option<[f64; 2]>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sif_source: Option<String>,
+    /// Separates missing load verification from a pending junction SIF.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub occasional_verified: Option<bool>,
     /// `None` when the check could not be evaluated (see `equation`).
     pub pass: Option<bool>,
 }
@@ -278,6 +281,7 @@ pub fn element_checks(
             support_state: None,
             sif: None,
             sif_source: None,
+            occasional_verified: None,
             pass: None,
         };
 
@@ -392,11 +396,21 @@ pub fn element_checks(
                 OCCASIONAL
             };
             let mut r = row(CheckKind::Occasional, code);
+            r.occasional_verified = Some(occ.verified);
             r.computed = Some(oe.total_stress_mpa);
             r.allowable = Some(oe.allowable_mpa);
             r.ratio = Some(oe.ratio);
-            r.pass = stress.sif_check(edge, oe.passed);
+            r.pass = if oe.ratio > 1.0 {
+                Some(false)
+            } else if occ.verified {
+                stress.sif_check(edge, oe.passed)
+            } else {
+                None
+            };
             r.load_case = format!("SUS + OCC \"{}\", k = {:.2}", occ.case_name, occ.k_factor);
+            if !occ.verified {
+                r.load_case.push_str(" (unverified occasional result)");
+            }
             r.sif = Some([es.sif_in_plane, es.sif_out_plane]);
             r.sif_source = Some(sif_source_text(&es.sif_source));
             rows.push(r);
@@ -478,6 +492,7 @@ pub fn write_clause_section(out: &mut String, rows: &[ElementCheck], extras: &Re
         let status = match r.pass {
             Some(true) => "PASS",
             Some(false) => "**FAIL**",
+            None if r.occasional_verified == Some(false) => "INCOMPLETE",
             None if r.sif.is_some() || matches!(r.check, CheckKind::HydrotestLongitudinal) => "INCOMPLETE (SIF)",
             None => "NOT EVALUATED",
         };
@@ -605,6 +620,44 @@ mod tests {
             sources.iter().any(|s| s.starts_with("straight pipe")),
             "{sources:?}"
         );
+    }
+
+    #[test]
+    fn verified_occasional_with_missing_sif_preserves_the_reason() {
+        let (net, mut eval) = evaluated();
+        let case = OccasionalLoadCase::seismic("Pending junction", [0.01, 0., 0.]);
+        let mut occ = solve_occasional(&net, &net.conditions[0], &case, &Default::default()).unwrap();
+        assert!(occ.verified);
+        occ.edges[0].ratio = 0.8;
+        occ.edges[0].passed = true;
+        let edge = net.edges.iter().find(|edge| edge.id == occ.edges[0].edge_id).unwrap();
+        eval.stress.unverified_sif_nodes.insert(edge.from);
+        let extras = ReportExtras { occasional: vec![occ], ..Default::default() };
+        let md = render_markdown_report_with(&net, &eval, &extras);
+        assert!(md.lines().any(|s| s.contains("Pending junction") && s.contains("INCOMPLETE (SIF)")));
+    }
+
+    #[test]
+    fn unverified_occasional_loads_retain_overloads_without_a_passing_row() {
+        let (net, eval) = evaluated();
+        let case = OccasionalLoadCase::seismic("Unverified seismic", [0.1, 0., 0.]);
+        let mut occ = solve_occasional(&net, &net.conditions[0], &case, &Default::default()).unwrap();
+        occ.invalidate_for_mesh_limit();
+        occ.edges[0].ratio = 0.8;
+        occ.edges[0].passed = true; // stale flag from a legacy producer
+        occ.edges[1].ratio = 1.2;
+        let extras = ReportExtras { occasional: vec![occ], ..Default::default() };
+        let rows = element_checks(&net, &eval, &extras);
+        let row = |i: usize| rows.iter().find(|r| r.check == CheckKind::Occasional
+            && r.edge_id == extras.occasional[0].edges[i].edge_id).unwrap();
+        assert_eq!(row(0).pass, None);
+        assert_eq!(row(1).pass, Some(false));
+        let md = render_markdown_report_with(&net, &eval, &extras);
+        let lines: Vec<_> = md.lines().filter(|s| s.contains("unverified occasional result")).collect();
+        assert!(lines.iter().any(|s| s.contains("INCOMPLETE")));
+        assert!(lines.iter().any(|s| s.contains("**FAIL**")));
+        assert!(lines.iter().all(|s| !s.contains("PASS")));
+        assert!(render_html_report(&net, &eval, &extras).contains("unverified occasional result"));
     }
 
     #[test]

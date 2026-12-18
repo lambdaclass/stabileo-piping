@@ -102,8 +102,9 @@ function verdict(value: unknown): string {
 }
 
 /** Verdict of a B31.3 occasional case; one within its allowable but not verified is neither. */
-function occasionalVerdict(data: RecordData): string {
-  return data.verified === false && Number(field(data, "governingRatio")) <= 1 ? "Unverified" : verdict(data.passed);
+function occasionalVerdict(data: RecordData, ratio = field(data, "governingRatio"), passed = data.passed): string {
+  if (Number(ratio) > 1) return "Fail";
+  return data.verified === true ? verdict(passed) : "Unverified";
 }
 
 function resultSummary(out: HTMLElement, status: string, text: string): void {
@@ -283,13 +284,13 @@ function svgEl(tag: string, attrs: Record<string, string | number>): SVGElement 
   return element;
 }
 
-/** Head-vs-time chart for the surge history nodes, with the steady head as a dashed line. */
+/** Surge head or flow history, with each initial value drawn as a dashed line. */
 function surgeChart(out: HTMLElement, times: number[], series: { label: string; values: number[] }[], unit = "H (m)"): void {
   const usable = series.filter((s) => s.values.length === times.length && times.length > 1);
   if (!usable.length) return;
   const width = 640;
   const height = 220;
-  const pad = { left: 52, right: 12, top: 12, bottom: 30 };
+  const pad = { left: 52, right: 12, top: 28, bottom: 30 };
   const all = usable.flatMap((s) => s.values).filter(Number.isFinite);
   let lo = all.reduce((a,b) => Math.min(a,b), Infinity);
   let hi = all.reduce((a,b) => Math.max(a,b), -Infinity);
@@ -308,11 +309,11 @@ function surgeChart(out: HTMLElement, times: number[], series: { label: string; 
   }
   for (let k = 0; k <= 4; k++) {
     const t = (t1 * k) / 4;
-    const label = svgEl("text", { x: x(t), y: height - 10, "text-anchor": "middle", class: "tick" });
+    const label = svgEl("text", { x: x(t), y: height - 10, "text-anchor": k === 4 ? "end" : "middle", class: "tick" });
     label.textContent = `${t.toFixed(t1 < 2 ? 2 : 1)} s`;
     svg.append(label);
   }
-  const axis = svgEl("text", { x: 12, y: pad.top + 4, class: "tick" });
+  const axis = svgEl("text", { x: pad.left - 6, y: 13, "text-anchor": "end", class: "tick" });
   axis.textContent = unit;
   svg.append(axis);
   usable.forEach((s, index) => {
@@ -343,8 +344,25 @@ function surgeChart(out: HTMLElement, times: number[], series: { label: string; 
   out.append(svg, legend);
 }
 
+type DownloadText = (name: string, content: string, mime: string) => void;
+
+function stressVerified(h: RecordData): boolean {
+  return h.verified === true && Array.isArray(h.verificationIssues) && h.verificationIssues.length === 0;
+}
+
+// Repeat scope on every exported row so subsets retain the same diagnostics.
+const reviewColumns = "stress_verified,stress_issues,load_mode_check";
+function reviewValues(h: RecordData, check: unknown): string {
+  const issues = Array.isArray(h.verificationIssues) ? h.verificationIssues : [];
+  const codes = issues.map(s => typeof s === "string" && /^[A-Za-z0-9]+$/.test(s) ? s : "unknownIssue");
+  const issue = codes.join("|") || (stressVerified(h) ? "" : "unverified");
+  const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
+  return [stressVerified(h), issue, comparison].join(",");
+}
+
 /** Water hammer result: verdict, key numbers, findings, head history and pipe envelopes. */
-export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: number) => string): void {
+export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: number) => string,
+  download?: DownloadText): void {
   out.replaceChildren();
   const data = record(payload);
   const pass = data.pass === true;
@@ -359,7 +377,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
   out.append(summary);
 
   const history = record(data.structuralHistory);
-  if (Array.isArray(history.timesS) && history.verified !== true) {
+  if (Array.isArray(history.timesS) && !stressVerified(history)) {
     const causes: Record<string, string> = {
       bilinearInitialStiffness: "Bilinear stops use initial stiffness only. Verify post-yield movement",
       sustainedContactFallback: "Sustained support contact could not be verified",
@@ -368,11 +386,30 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
       coarseTimeStep: "The time step is too large for the retained modes",
     };
     const issues = Array.isArray(history.verificationIssues) ? history.verificationIssues : [];
-    const reason = history.verified === false
+    const reason = history.verified === false || issues.length
       ? issues.map(key => causes[String(key)] ?? String(key)).join(". ") || "Review the solver warnings"
       : "Verification data missing. Recalculate with the current engine";
     resultSummary(out, "Unverified", "Structural history · " + reason + ".");
   }
+  if (rows(history.supportPeaks).length) {
+    const comparisons = rows(history.supportSensitivity);
+    const forces = comparisons.filter(s => s.forceSensitive === true).length;
+    const moments = comparisons.filter(s => s.momentSensitive === true).length;
+    const vectors = reactionDifferences(history);
+    const extra = vectors.filter(r => r.d.sensitive && !r.peakSensitive).length;
+    if (forces || moments || extra) {
+      resultSummary(out, "Review support loads",
+        `Peaks sensitive to mode count · Force at ${forces} of ${comparisons.length} supports · Moment at ${moments} of ${comparisons.length}.` +
+        (extra ? ` Same-time vectors flag ${extra} additional load checks. Review signed components below.` : " Check both peak times below."));
+    } else if (!comparisons.length) {
+      resultSummary(out, "Support loads not compared", "Run again with more modes to check peak forces and moments.");
+    }
+  }
+
+  const deviceChecks = rows(history.damperSummaries);
+  const flagged = deviceChecks.filter(d => d.forceSensitive === true || record(d.forceDifference).sensitive === true).length;
+  if (flagged) resultSummary(out, "Review damper loads",
+    `Peak or simultaneous force sensitive to mode count on ${flagged} of ${deviceChecks.length} devices. Compare the signed forces below.`);
 
   const j = record(field(data, "joukowsky"));
   if (Object.keys(j).length) {
@@ -416,6 +453,21 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     values: Array.isArray(field(h, "headM")) ? (field(h, "headM") as number[]) : [],
   }));
   surgeChart(out, times, series);
+  const valve = field(data, "valveFlowHistoryM3S");
+  if (Array.isArray(valve) && times.length > 1 && valve.length === times.length && valve.every(Number.isFinite)) {
+    const edge = Number(field(record(data.event), "edgeId"));
+    setText(out, "h4", `Valve flow · E${edge}`, "surge-subtitle");
+    setText(out, "p", "Positive flow follows the edge from its start node to its end node. The dashed line shows the initial flow.");
+    surgeChart(out, times, [{ label: `Valve E${edge} · simulated flow`, values: valve.map(q => q * 1000) }], "L/s");
+    if (download) {
+      const button = setText(out, "button", "Export valve flow CSV", "btn btn-xs") as HTMLButtonElement;
+      button.type = "button";
+      button.onclick = () => {
+        const csv = ["time_s,edge_id,flow_m3_s", ...times.map((t,i) => [t, edge, valve[i]].join(","))];
+        download(`valve-E${edge}-flow.csv`, csv.join("\r\n") + "\r\n", "text/csv;charset=utf-8");
+      };
+    }
+  }
   if (Object.keys(sep).length) {
     const cav = record(field(data, "cavities"));
     const peak = record(field(cav, "maxCavity"));
@@ -445,7 +497,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     [0, 1, 2, 3, 4, 5, 6, 7],
   );
   surgeProtections(out, data, nodeName);
-  if (Array.isArray(history.timesS)) renderStructuralHistory(out, history, nodeName);
+  if (Array.isArray(history.timesS)) renderStructuralHistory(out, history, nodeName, download);
   surgeLoads(out, data, nodeName);
   const assumptions = Array.isArray(data.assumptions) ? data.assumptions : [];
   if (assumptions.length) {
@@ -633,7 +685,115 @@ function surgeProtections(out: HTMLElement, data: Record<string, unknown>, nodeN
   }
 }
 
-function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id: number) => string): void {
+interface DeviceLoad {
+  peakForceN: number;
+  peakTimeS: number;
+  dissipatedEnergyJ: number;
+}
+
+interface DeviceSummary {
+  device: {nodeId: number; axis: number[]; dampingNsM: number; deadbandMS: number};
+  full: DeviceLoad;
+  reduced: DeviceLoad | null;
+  forceSensitive: boolean | null;
+  forceDifference?: {timeS: number; reducedN: number; fullN: number; magnitudeN: number; sensitive: boolean} | null;
+}
+
+function showDamperLoads(out: HTMLElement, devices: DeviceSummary[], h: RecordData,
+  download?: DownloadText): void {
+  const modes = (h.frequenciesHz as number[]).length, reduced = Number(h.reducedModes);
+  setText(out, "h4", "Viscous dampers · force on pipe", "surge-subtitle");
+  setText(out, "p", "Compare peak magnitudes and signed forces at the same instant. Review changes above both 5% of the full peak and 0.001 N. Energy covers the full event. This comparison does not verify device capacity.");
+  const energy = (x: number) => x > 0 && x < 0.001 ? x.toExponential(3) : cell(x, 4);
+  const check = (v: DeviceSummary) => v.forceSensitive || v.forceDifference?.sensitive ? "Review"
+    : v.forceSensitive === false && v.forceDifference?.sensitive === false ? "Within threshold" : "Not compared";
+  resultTable(out,
+    ["Device", "Node", "Mode check", "Reduced peak (N)", "Full peak (N)", "Full peak (s)", "Energy (J)", "Max |ΔF| (N)", "Δ at (s)", "Reduced at Δ (N)", "Full at Δ (N)"],
+    devices.map((v, i) => [
+      String(i+1), "N" + v.device.nodeId, check(v), cell(v.reduced?.peakForceN, 3),
+      cell(v.full.peakForceN, 3), cell(v.full.peakTimeS, 6), energy(v.full.dissipatedEnergyJ),
+      cell(v.forceDifference?.magnitudeN, 4), cell(v.forceDifference?.timeS, 6),
+      cell(v.forceDifference?.reducedN, 4), cell(v.forceDifference?.fullN, 4),
+    ]), [3,4,5,6,7,8,9,10]);
+  if (!download) return;
+  const button = setText(out, "button", "Export damper loads CSV", "btn btn-xs") as HTMLButtonElement;
+  button.type = "button";
+  button.onclick = () => {
+    const lines = ["device,node_id,axis_x,axis_y,axis_z,damping_Ns_m,deadband_m_s,mode_check,basis,modes,peak_force_on_pipe_N,peak_time_s,dissipated_energy_J,difference_time_s,reduced_N,full_N,difference_N,same_time_review,peak_review," + reviewColumns];
+    const review = reviewValues(h, h.damperModeCheck);
+    devices.forEach((v, i) => {
+      const d = v.device;
+      const delta = v.forceDifference;
+      for (const [basis, count, load] of [["full", modes, v.full], ["reduced", reduced, v.reduced]] as const) {
+        if (load) lines.push([i+1, d.nodeId, ...d.axis, d.dampingNsM, d.deadbandMS, check(v),
+          basis, count, load.peakForceN, load.peakTimeS, load.dissipatedEnergyJ,
+          delta?.timeS, delta?.reducedN, delta?.fullN, delta?.magnitudeN, delta?.sensitive, v.forceSensitive, review].join(","));
+      }
+    });
+    download("damper-loads.csv", lines.join("\r\n") + "\r\n", "text/csv;charset=utf-8");
+  };
+}
+
+interface ReactionDifference {
+  timeS: number;
+  reduced: number[];
+  full: number[];
+  magnitude: number;
+  sensitive: boolean;
+}
+
+function reactionDifferences(h: RecordData) {
+  const byNode = new Map(rows(h.supportSensitivity).map(row => [row.nodeId, row]));
+  return ([
+    ["Force", "kN", h.supportPeaks, "forceKn", "forceDifference", "forceSensitive"],
+    ["Moment", "kN·m", h.supportMomentPeaks, "momentKnm", "momentDifference", "momentSensitive"],
+  ] as const).flatMap(([name, unit, peaks, vector, key, flag]) => rows(peaks).flatMap(s => {
+    const comparison = byNode.get(s.nodeId);
+    const d = comparison?.[key] as ReactionDifference | undefined;
+    if (!d) return [];
+    const peak = Math.hypot(...s[vector] as number[]);
+    return [{id:Number(s.nodeId), name, unit, peak, d, peakSensitive:comparison?.[flag] === true}];
+  }));
+}
+
+function showReactionDifferences(out: HTMLElement, h: RecordData, nodeName: (id: number) => string,
+  download?: DownloadText): void {
+  const entries = reactionDifferences(h);
+  if (!entries.length) return;
+  const modes = (h.frequenciesHz as number[]).length;
+  const reduced = Number(h.reducedModes);
+  const ratio = (r: typeof entries[number]) => r.d.magnitude / Math.max(r.peak * 0.05, 1e-6);
+  entries.sort((a,b) => ratio(b) - ratio(a));
+  const section = setText(out, "section", "", "reaction-differences");
+  const heading = setText(section, "div", "", "reaction-heading");
+  setText(heading, "h4", "Largest same-time differences", "surge-subtitle");
+  const check = (d: ReactionDifference) => d.sensitive ? "Review" : "Within threshold";
+  if (download) {
+    const button = setText(heading, "button", "Export reaction differences CSV", "btn btn-xs") as HTMLButtonElement;
+    button.type = "button";
+    button.onclick = () => {
+      const lines = ["node_id,quantity,unit,reduced_modes,full_modes,time_s,reduced_x,reduced_y,reduced_z,full_x,full_y,full_z,difference_norm,full_peak_norm,vector_review,peak_review," + reviewColumns];
+      const review = reviewValues(h, h.supportModeCheck);
+      for (const {id,name,unit,d,peak,peakSensitive} of entries) {
+        lines.push([id,name,unit,reduced,modes,d.timeS,...d.reduced,...d.full,d.magnitude,peak,d.sensitive,peakSensitive,review].join(","));
+      }
+      download("reaction-differences.csv", lines.join("\r\n") + "\r\n", "text/csv;charset=utf-8");
+    };
+  }
+  setText(section, "p", `Comparing ${reduced} and ${modes} modes at every midpoint. Review when the vector difference exceeds both 5% of the full peak and 10⁻⁶ in the row units. Percentages are omitted for peaks below 10⁻⁶.`);
+  const fmt = (x: number) => x === 0 ? "0" : Math.abs(x) < 0.0001 ? x.toExponential(2) : cell(x, 5);
+  const vectors = (v: number[]) => v.map(fmt).join("  /  ");
+  resultTable(section,
+    ["Node","Load","Vector check","t (s)","|Δ|","% of peak",`${reduced} modes · X / Y / Z`,`${modes} modes · X / Y / Z`],
+    entries.map(({id,name,unit,peak,d}) => [
+      nodeName(id), name+" · "+unit, check(d), cell(d.timeS,6), fmt(d.magnitude),
+      peak >= 1e-6 ? cell(d.magnitude/peak,2,100)+"%" : "—", vectors(d.reduced), vectors(d.full),
+    ]), [3,4,5,6,7]);
+  section.querySelectorAll("tbody tr").forEach((row,i) => row.classList.toggle("sensitive", entries[i].d.sensitive));
+}
+
+function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id: number) => string,
+  download?: DownloadText): void {
   const times = h.timesS as number[];
   const displacement = (h.maxDisplacementM as number[]).map(x => x * 1000);
   const ratios = (h.governingRatio as number[]).map(x => x * 100);
@@ -650,21 +810,44 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
   renderWarnings(out, h.warnings);
   surgeChart(out, times, [{ label: "Largest nodal displacement", values: displacement }], "mm");
   surgeChart(out, times, [{ label: "Governing stress utilization", values: ratios }], "%");
+  const devices = (h.damperSummaries ?? []) as DeviceSummary[];
+  if (devices.length) showDamperLoads(out, devices, h, download);
   const mid = times.slice(1).map((t,i) => (times[i] + t) / 2);
   (h.damperForcesN as number[][]).forEach((forces,i) => {
     const j = peak(forces);
-    surgeChart(out, mid, [{ label: `Damper ${i+1} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
+    const node = devices[i] ? " · N" + devices[i].device.nodeId : "";
+    surgeChart(out, mid, [{ label: `Damper ${i+1}${node} · ${cell(forces[j], 2)} N at ${cell(mid[j], 5)} s`, values: forces }], "N");
   });
   setText(out, "h4", "Peak combined stress by edge", "surge-subtitle");
   resultTable(out, ["Edge","t (s)","SUS (MPa)","Transient (MPa)","Total (MPa)","Limit (MPa)","Use (%)","Check"],
     rows(h.edgePeaks).sort((a,b) => Number(b.ratio)-Number(a.ratio)).map(e => [
       cell(e.edgeId,0),cell(e.timeS,5),cell(e.slMpa),cell(e.sOccMpa),cell(e.totalStressMpa),cell(e.allowableMpa),cell(e.ratio,2,100),
-      Number(e.ratio) > 1 ? "Over limit" : h.verified === true && e.passed === true ? "Within limit" : "Unverified"
+      Number(e.ratio) > 1 ? "Over limit" : stressVerified(h) && e.passed === true ? "Within limit" : "Unverified"
     ]), [1,2,3,4,5,6]);
-  setText(out, "h4", "Dynamic support reactions at peak force · excludes SUS", "surge-subtitle");
-  resultTable(out, ["Node","t (s)","Fx (kN)","Fy (kN)","Fz (kN)","Mx (kN·m)","My (kN·m)","Mz (kN·m)"],
-    rows(h.supportPeaks).map(s => [nodeName(Number(s.nodeId)),cell(s.timeS,5),
-      ...[...s.forceKn as number[], ...s.momentKnm as number[]].map(x => cell(x,3))]), [1,2,3,4,5,6,7]);
+  const comparisons = new Map(rows(h.supportSensitivity).map(row => [row.nodeId, row]));
+  setText(out, "h4", "Dynamic support reactions · excludes SUS", "surge-subtitle");
+  setText(out, "p", "Each row shows simultaneous components at the indicated peak. Force and moment can peak at different times.");
+  setText(out, "p", comparisons.size
+    ? `Peak magnitudes with ${h.reducedModes} and ${(h.frequenciesHz as number[]).length} modes. Review changes above both 5% of the full peak and 10⁻⁶ kN or kN·m. This check is separate from stress verification.`
+    : "No reduced-mode comparison available. Check support loads independently.");
+  showReactionDifferences(out, h, nodeName, download);
+  for (const [name, peaks, vector, reduced, flag, unit] of [
+    ["force", h.supportPeaks, "forceKn", "reducedForcePeak", "forceSensitive", "kN"],
+    ["moment", h.supportMomentPeaks, "momentKnm", "reducedMomentPeak", "momentSensitive", "kN·m"],
+  ] as const) {
+    if (!Array.isArray(peaks)) continue;
+    const format = (x: number) => Math.abs(x) < 1e-10 ? "0" : Math.abs(x) < 0.001 ? x.toExponential(3) : cell(x, 4);
+    const norm = (v: unknown) => Array.isArray(v) ? format(Math.hypot(...v)) : "—";
+    setText(out, "h4", `At peak ${name}`, "surge-subtitle");
+    resultTable(out, ["Node", "Mode check", `Reduced (${unit})`, `Full (${unit})`, "t (s)", "Fx (kN)", "Fy (kN)", "Fz (kN)", "Mx (kN·m)", "My (kN·m)", "Mz (kN·m)"],
+      rows(peaks).map(s => {
+        const comparison = comparisons.get(s.nodeId);
+        const sensitive = comparison?.[flag];
+        return [nodeName(Number(s.nodeId)), sensitive === true ? "Review" : sensitive === false ? "Below threshold" : "Not compared",
+          norm(record(comparison?.[reduced])[vector]), norm(s[vector]), cell(s.timeS, 5),
+          ...[...s.forceKn as number[], ...s.momentKnm as number[]].map(format)];
+      }), [2,3,4,5,6,7,8,9,10]);
+  }
 }
 
 function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (id: number) => string): void {
@@ -683,7 +866,7 @@ function surgeLoads(out: HTMLElement, data: Record<string, unknown>, nodeName: (
         `${String(field(occ, "caseName") ?? "")} · all leg peaks applied together.`,
     );
     out.append(line);
-    if (occ.verified === false) renderWarnings(out, occ.warnings);
+    if (occ.verified !== true) renderWarnings(out, occ.warnings);
   }
   // Per-leg factors from the modal frequencies (computeDlf), keyed by the leg's end nodes.
   const dlfInfo = record(field(data, "dynamicLoadFactors"));
@@ -734,7 +917,7 @@ function renderOccasional(out: HTMLElement, data: RecordData): void {
   resultTable(out, ["Edge", "Sustained (MPa)", "Occasional (MPa)", "Combined (MPa)", "Allowable (MPa)", "Use (%)", "Check"],
     edges.map((edge) => [cell(field(edge, "edgeId"), 0), cell(field(edge, "slMpa")), cell(field(edge, "sOccMpa")),
       cell(field(edge, "totalStressMpa")), cell(field(edge, "allowableMpa")), cell(edge.ratio, 1, 100),
-      data.verified === false && Number(edge.ratio) <= 1 ? "Unverified" : verdict(edge.passed)]), [0, 1, 2, 3, 4, 5]);
+      occasionalVerdict(data, edge.ratio, edge.passed)]), [0, 1, 2, 3, 4, 5]);
   const moves = rows(data.displacements)
     .map((d) => ({ d, size: Math.hypot(...(numbers(field(record(d.combined), "translationM")))) }))
     .sort((a, b) => b.size - a.size)
@@ -805,7 +988,7 @@ function renderSlug(out: HTMLElement, data: RecordData): void {
     setText(out, "p", "No pipe bends produced a slug load for these inputs.", "empty-hint");
     return;
   }
-  const unverified = rows(field(data, "bendCases")).some((item) => item.verified === false);
+  const unverified = rows(field(data, "bendCases")).some((item) => item.verified !== true);
   resultSummary(out, occasionalVerdict({ ...data, verified: !unverified }), `Governing bend at node #${cell(field(data, "governingBendNode"), 0)} · ${cell(field(data, "governingRatio"), 1, 100)}% utilization`);
   const cases = rows(field(data, "bendCases"));
   resultTable(out, ["Bend node", "Incoming edge", "Outgoing edge", "Speed (m/s)", "Force (kN)", "Stress use (%)"],

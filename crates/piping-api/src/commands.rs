@@ -1562,7 +1562,7 @@ pub fn describe_tools() -> Value {
                             "description": "Optional occasional stress check of the surge leg forces.",
                             "properties": {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
-                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues before interpreting edgePeaks." },
+                                "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues for stress, supportModeCheck for reaction loads and damperModeCheck for viscous devices." },
                                 "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
@@ -2044,7 +2044,7 @@ pub fn describe_tools() -> Value {
             },
             {
                 "name": "supportLoadSheet",
-                "description": "Support load sheet for the structural design of pipe racks and supporting steel: per support node (tag, type, plant coordinates) and per load category the force and moment the pipe exerts on the support, in global axes (Z up), kN and kN·m. Categories in the style of PIP STC01015 (Drake & Walter 2010): Do operating dead load, De empty, Dt hydrotest (test medium, water by default), So other sustained loads (only if present), Af anchor/guide loads from thermal and pressure without friction, Ff friction, W/E from the occasional cases given, plus OPE and SUS reference totals. Each case states how it was computed; with one-way or friction supports the categories are not strictly superposable (closureResidual per support). Per-gap normal and friction forces are listed for every one-way support. Raw reactions (no ASME B31.3 §319.5.1 scaling; the factor is listed per support). Also returns `stabileoFragment`: the loads as Stabileo model code (`stabileo-model 1`: one node per support, one case per category tagged with its ActionCategory, nodal3d loads) to paste into a Stabileo model.",
+                "description": "Support load sheet for the structural design of pipe racks and supporting steel: per support node (tag, type, plant coordinates) and per load category the force and moment the pipe exerts on the support, in global axes (Z up), kN and kN·m. Categories in the style of PIP STC01015 (Drake & Walter 2010): Do operating dead load, De empty, Dt hydrotest (test medium, water by default), So other sustained loads (only if present), Af anchor/guide loads from thermal and pressure without friction, Ff friction, W/E from the occasional cases given, plus OPE and SUS reference totals. Each case states how it was computed; with one-way or friction supports the categories are not strictly superposable (closureResidual per support). Per-gap normal and friction forces are listed for every one-way support. Raw reactions (no ASME B31.3 §319.5.1 scaling; the factor is listed per support). Only converged sheets without initial-stiffness-only restraints return `stabileoFragment`. Otherwise inspect transferIssue. The fragment contains the loads as Stabileo model code (`stabileo-model 1`: one node per support, one case per category tagged with its ActionCategory, nodal3d loads) to paste into a Stabileo model.",
                 "provenance": provenance_support_loads(),
                 "inputSchema": {
                     "type": "object",
@@ -2060,7 +2060,7 @@ pub fn describe_tools() -> Value {
                                 "springsFreeInTest": { "type": "boolean", "description": "Leave spring hangers free (rate and preset) in Dt. Default false: they are locked at their installed position for the test." },
                                 "occasional": {
                                     "type": "array",
-                                    "description": "Occasional cases, each { kind: wind | seismic | other } with either loadCase: OccasionalLoadCase (name, accelerationG [gx, gy, gz], nodalForcesN, kFactor), solved by the sheet, or result: an OccasionalStressResult already computed on this same network (solveOccasional, solveWindAsce7, solveCirsocWind, solveSeismicAsce7, solveCirsocSeismic). Give each direction as its own case.",
+                                    "description": "Occasional cases, each { kind: wind | seismic | other } with either loadCase: OccasionalLoadCase (name, accelerationG [gx, gy, gz], nodalForcesN, kFactor), solved by the sheet, or result: an OccasionalStressResult with verified=true computed on this same network (solveOccasional, solveWindAsce7, solveCirsocWind, solveSeismicAsce7, solveCirsocSeismic). Give each direction as its own case.",
                                     "items": {
                                         "type": "object",
                                         "properties": {
@@ -2092,7 +2092,7 @@ pub fn describe_tools() -> Value {
                     "type": "object",
                     "properties": {
                         "command": { "type": "string", "const": "exportStabileoLoads" },
-                        "sheet": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/1)." },
+                        "sheet": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/2)." },
                         "options": stabileo_export_schema
                     },
                     "required": ["command", "sheet"],
@@ -2110,7 +2110,7 @@ pub fn describe_tools() -> Value {
                         "sheets": {
                             "type": "array",
                             "minItems": 1,
-                            "items": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/1)." }
+                            "items": { "type": "object", "description": "A supportLoadSheet result (piping-support-loads/2)." }
                         }
                     },
                     "required": ["command", "sheets"],
@@ -3041,13 +3041,17 @@ pub fn execute(cmd: Command) -> CommandResponse {
             match support_load_sheet(&network, &cond, &opts, &sheet_options) {
                 Ok(sheet) => match serde_json::to_value(&sheet) {
                     Ok(Value::Object(mut map)) => {
-                        let export = match stabileo_export(&sheet, &export_options) {
-                            Ok(e) => e,
-                            Err(message) => return CommandResponse::Error { message, details: None },
-                        };
-                        map.insert("stabileoFragment".into(), json!(export.fragment));
-                        if export_options.structural_model.is_some() || !export_options.placement.is_identity() {
-                            map.insert("stabileoExport".into(), serde_json::to_value(&export).unwrap_or(Value::Null));
+                        if let Some(issue) = sheet.transfer_issue() {
+                            map.insert("transferIssue".into(), json!(issue));
+                        } else {
+                            let export = match stabileo_export(&sheet, &export_options) {
+                                Ok(e) => e,
+                                Err(message) => return CommandResponse::Error { message, details: None },
+                            };
+                            map.insert("stabileoFragment".into(), json!(export.fragment));
+                            if export_options.structural_model.is_some() || !export_options.placement.is_identity() {
+                                map.insert("stabileoExport".into(), serde_json::to_value(&export).unwrap_or(Value::Null));
+                            }
                         }
                         map.insert(
                             "provenance".into(),

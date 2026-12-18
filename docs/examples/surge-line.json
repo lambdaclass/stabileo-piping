@@ -1,0 +1,132 @@
+{
+  "command": "analyzeSurge",
+  "network": {
+    "version": 1,
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998.2,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "steel": {
+        "name": "Reference steel",
+        "grade": "custom",
+        "eAmbientMpa": 200000,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.2e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "name": "Water hammer - finite closure in a single line",
+    "conditions": [
+      {
+        "id": "COLD",
+        "name": "Cold water",
+        "temperatureC": 21,
+        "pressurePa": 2500000,
+        "cycles": 7000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Upstream reservoir",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 250
+        }
+      },
+      {
+        "id": 2,
+        "name": "Valve inlet",
+        "position": [
+          600,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 3,
+        "name": "Downstream reservoir",
+        "position": [
+          600.5,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 240
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "material": "steel",
+        "kind": {
+          "dn": 150,
+          "schedule": "40",
+          "kind": "pipe",
+          "roughness_m": 4.5e-05
+        }
+      },
+      {
+        "id": 2,
+        "from": 2,
+        "to": 3,
+        "material": "steel",
+        "kind": {
+          "dn": 150,
+          "schedule": "40",
+          "kind": "valve",
+          "minor_loss_k": 250,
+          "open": true,
+          "mass_kg": 0
+        }
+      }
+    ],
+    "obstacles": []
+  },
+  "event": {
+    "kind": "valveClosure",
+    "edgeId": 2,
+    "startTimeS": 0.1,
+    "closureTimeS": 0.2,
+    "exponent": 2
+  },
+  "options": {
+    "waveSpeedMS": 1000,
+    "durationS": 3,
+    "minReaches": 600,
+    "demandModel": "constant",
+    "historyNodes": [
+      2
+    ],
+    "maxHistoryPoints": 3100
+  }
+}

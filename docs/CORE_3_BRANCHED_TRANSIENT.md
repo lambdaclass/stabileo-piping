@@ -4,11 +4,11 @@
 
 A displacement history can look stable while anchor forces still depend on the retained modes. The [three-arm reference](../crates/piping-stress/tests/response_spectrum.rs) gives almost the same peak travel with seven and sixteen modes. The peak anchor force grows by 19.4% between those runs. Even the direction of the change depends on which modes are retained.
 
-The [transient solver](../crates/piping-stress/src/dynamics/transient.rs) now compares the peak **magnitude of the dynamic force at each support** from the full and reduced histories. For each basis, it first combines reactions belonging to the same pipe node at each midpoint, then takes the maximum Euclidean force norm over time. Both runs use the prescribed loads, the inertial correction at restrained degrees of freedom and their own damper forces.
+The [transient solver](../crates/piping-stress/src/dynamics/transient.rs) combines reactions belonging to each pipe node at every interval midpoint. It retains two simultaneous sets of signed components per support. One occurs at the largest force norm and the other at the largest moment norm. Both include the inertial correction at restrained degrees of freedom, prescribed loads and the device forces from that basis. Neither includes sustained loads.
 
-A warning names the node, both peak forces in kN and both mode counts when their absolute difference exceeds the larger of 5% of the full peak and 0.000001 kN (1 mN). This is a diagnostic threshold. It leaves the stress verification flags and full support results unchanged. The reduced basis uses half the mode count, dropping additional modes to avoid cutting a repeated frequency. If that leaves no comparison basis, there is no sensitivity warning.
+The smaller basis uses half the retained modes, dropping additional modes to avoid splitting a repeated frequency. Both integrations use the same spatial mesh. A separate run with fewer requested modes may generate a different mesh.
 
-The check can miss a reversal at equal magnitude, a shift in peak time or a change in moment alone. Two different mode counts can also retain the same participating modes. A quiet check cannot establish convergence.
+A support gets a warning when either absolute change in peak magnitude exceeds 5% of its full peak and the corresponding floor of 0.000001 kN or 0.000001 kN·m. The [API](surge-time-history.md) reports both flags separately from stress verification. No comparison is possible if the reduced basis is empty. Equal magnitudes can hide changes in direction or peak time. The [Core 5.0 check](CORE_5_REACTION_HISTORY.md) also flags differences in signed vectors at the same time. A quiet comparison cannot establish convergence.
 
 ## Reference model
 
@@ -56,4 +56,64 @@ Run to half the analytical fundamental period, 0.08992633 s. The three symmetric
 
 Each solution is compared with its **own retained analytical series**. With 1536 steps and three participating modes, the analytical anchor shear is −0.897780 kN. The test checks all three anchors. To allow for finite-element and midpoint errors, force, moment and stress tolerances are 1% at 192 steps and 0.2% at 1536. The force peak can shift one interval. The maximum error across the displacement history is limited to 0.3% and 0.03% of analytical peak travel respectively and must decrease on refinement. The highest participating frequency is checked to 0.1%.
 
-These tolerances assess the retained linear equations on this fixture. High modes omitted from both solutions can still affect force peaks. This study uses prescribed thrust and an idealized symmetric junction. Actual fluid feedback, fitting flexibility, changing support contact and asymmetric industrial networks require further evidence.
+These tolerances assess the retained linear equations on this fixture. High modes omitted from both solutions can still affect force peaks. This study uses prescribed thrust and an idealized symmetric junction. Fluid feedback, fitting flexibility and changing support contact require separate checks.
+
+## Unequal arms with modal damping
+
+The [independent reference](../crates/piping-stress/tests/data/asymmetric_arms.py) keeps the same steel, water, arm directions and rigid junction. The lengths are 4.5, 6 and 7.5 m. The step is +1 kN along Z at the junction for 0.24 s. Each mode has 3.5% viscous damping. There are no discrete dampers in this reference.
+
+The NumPy model retains only vertical translation and both horizontal rotations. Each arm uses cubic Hermite bending, linear twist, consistent mass and four-point Gauss integration. The torsional inertia per length is m × 2I/A. A dense symmetric eigenproblem gives unit-mass modes. For each retained mode with frequency ω, modal load P and damping ratio ζ, the step solution from rest is
+
+```text
+ωd = ω √(1 − ζ²)
+q  = P/ω² [1 − exp(−ζωt) (cos ωdt + ζω/ωd sin ωdt)]
+R  = (K Φ)r q + (M Φ)r (P − ω²q)
+```
+
+The subscript r selects restrained rows. The reaction expression includes the continuation of modal damping to the restrained equations through the mass matrix. Sum signed modal contributions first. Search for the two peaks separately. The in-plane modes of the 3D model have zero projection on this load. The first 8 and 16 modes therefore correspond to 4 and 9 out-of-plane modes in the reference.
+
+The generator compares 24 and 48 elements per arm before emitting the finer [reference values](../crates/piping-stress/tests/data/asymmetric_arms.json). The time grid for the exact solution has 9,600 intervals. Each row below uses nine participating modes. Components refer to the force and moment exerted on the pipe.
+
+| Anchor | Peak | Time (s) | Fz (kN) | Mx (kN·m) | My (kN·m) |
+|---|---|---:|---:|---:|---:|
+| N13 | Force | 0.069275 | −0.932162 | +0.132985 | −2.161892 |
+| N13 | Moment | 0.077100 | −0.866417 | +0.159497 | −2.187675 |
+| N25 | Force | 0.097400 | −0.796924 | +1.704045 | +0.766292 |
+| N25 | Moment | 0.097300 | −0.796892 | +1.704196 | +0.766057 |
+| N37 | Force | 0.092575 | −0.635423 | −1.560033 | +0.805757 |
+| N37 | Moment | 0.091175 | −0.628534 | −1.564591 | +0.809112 |
+
+The Rust test uses 12 spans per arm and 1,200 and 4,800 integration steps for each mode count. It checks participating frequencies within 0.1%, Fz and the horizontal moment vector within 1% and 0.5% respectively on the coarse and fine grids, and peak times within one interval plus 50 µs. The maximum travel error at 25 common times must stay below 0.01% of peak reference travel and decrease on refinement. A separate +5 kN step directly at anchor N13 changes the baseline reaction without exciting the frame. Only the moment exceeds the sensitivity threshold there. A one-mode control requires an empty comparison.
+
+```sh
+cargo test --release --locked -p piping-stress --test response_spectrum asymmetric_damped_arms
+python3 crates/piping-stress/tests/data/asymmetric_arms.py > /tmp/asymmetric_arms.json
+diff -u crates/piping-stress/tests/data/asymmetric_arms.json /tmp/asymmetric_arms.json
+```
+
+Python and NumPy are needed only for regeneration. Numerical libraries can differ in their last digits. These regression checks are separate from the frozen V&V totals. They test a single linear network under prescribed mechanical loading. Hydraulic feedback, independent device damping data and industrial models remain open.
+
+## Two viscous dampers with velocity deadbands
+
+The [device reference](../crates/piping-stress/tests/data/damper_arms.py) adds two grounded dampers to the unequal arms above. N1 acts along +Z with c = 5,000 N·s/m and a 6 mm/s deadband. N31, halfway along the third arm, acts along −Z with c = 12,000 N·s/m and a 2 mm/s deadband. Both respond to the same vertical step. Each axis is normalized before projecting velocity or applying force.
+
+The independent calculation uses the NumPy frame above and integrates displacement, velocity and dissipated energy with explicit fourth-order Runge–Kutta. At each stage it projects velocity along the device axis, subtracts the part inside the deadband and applies the opposing force. Dissipated power is −Fv. A separate balance requires applied work to equal the sum of kinetic energy, strain energy, modal losses and device losses within 10⁻⁸ J. The generator checks 24 spans per arm and 14,400 time intervals against 48 spans and 28,800 intervals. It requires agreement within 0.01 N for force, 20 µs for peak time and 10⁻⁵ J for work. [Stored values](../crates/piping-stress/tests/data/damper_arms.json) use the finer calculation.
+
+| 3D modes | Node | Signed force at largest magnitude (N) | Time (s) | Dissipated energy (J) |
+|---:|---|---:|---:|---:|
+| 8 | N1 | −212.7763 | 0.025592 | 0.447833 |
+| 16 | N1 | −224.3742 | 0.030417 | 0.452459 |
+| 8 | N31 | +332.4953 | 0.049525 | 0.494308 |
+| 16 | N31 | +348.5942 | 0.045217 | 0.493517 |
+
+At N1 the magnitude changes by 5.17% of the 16-mode peak, triggering a review. At N31 the change is 4.62%. This distinction is independent of the stress verdict. Both peak times shift.
+
+The Rust test checks 48 aligned midpoint forces for each device and each basis. Maximum absolute trace error divided by the reference peak must decrease from 1,200 to 3,600 intervals and stay below 0.1% and 0.05% respectively. Peak magnitude and work must agree within 0.05% and 0.01% respectively. Peak times must agree within one integration interval plus 50 µs. A separate 8-mode run checks the reduced solution. One mode alone cannot provide a comparison.
+
+```sh
+cargo test --release --locked -p piping-stress --test response_spectrum asymmetric_device -- --nocapture
+python3 -B crates/piping-stress/tests/data/damper_arms.py > /tmp/damper_arms.json
+diff -u crates/piping-stress/tests/data/damper_arms.json /tmp/damper_arms.json
+```
+
+These synthetic forces test the specified constitutive law and the retained modes. They provide no measured device calibration, qualification under cyclic heating, or two-way hydraulic feedback. The reference is separate from the published V&V totals.

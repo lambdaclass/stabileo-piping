@@ -670,6 +670,10 @@ pub struct SurgeResult {
     pub pipes: Vec<PipeSurgeResult>,
     pub nodes: Vec<NodeSurgeResult>,
     pub history_times_s: Vec<f64>,
+    /// Signed flow through the closing valve at historyTimesS, positive from its
+    /// `from` node to its `to` node. Starts at steady flow. Omitted for pump trips.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub valve_flow_history_m3_s: Vec<f64>,
     /// Sample times of the legs' `forceHistoryN` (with `recordLegForces`), s.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub leg_force_times_s: Vec<f64>,
@@ -1398,8 +1402,11 @@ fn analyze_surge_impl(
     let joukowsky = joukowsky_reference(&model, net, steady, event, event_edge, start_s, end_s);
 
     // History bookkeeping.
+    let event_index = model.lumped.iter().position(|l| l.edge_id == event_edge).expect("event edge");
+    let valve = matches!(event, SurgeEvent::ValveClosure { .. }).then_some(event_index);
+    let mut valve_flow_history_m3_s: Vec<_> = valve.map(|i| model.lumped[i].q).into_iter().collect();
     let history_nodes: Vec<usize> = if opts.history_nodes.is_empty() {
-        let e = model.lumped.iter().find(|l| l.edge_id == event_edge).expect("event edge");
+        let e = &model.lumped[event_index];
         vec![e.from, e.to]
     } else {
         opts.history_nodes
@@ -1752,6 +1759,9 @@ fn analyze_surge_impl(
         }
         if step % stride == 0 || step == steps {
             history_times.push(t);
+            if let Some(i) = valve {
+                valve_flow_history_m3_s.push(model.lumped[i].q);
+            }
             if let Some(r) = &rundown {
                 speed_history.push(r.alpha);
             }
@@ -1959,6 +1969,7 @@ fn analyze_surge_impl(
         pipes,
         nodes,
         history_times_s: history_times,
+        valve_flow_history_m3_s,
         history: history_nodes
             .iter()
             .zip(history)
@@ -2659,12 +2670,16 @@ fn event_tau(event: &SurgeEvent, t: f64, start: f64) -> f64 {
             exponent,
             ..
         } => {
+            // The sample k·dt and the scheduled end can round to adjacent floats
+            // (e.g. 300·0.001 and 0.1+0.2). A spurious tiny opening makes K/τ²
+            // enormous and can prevent the valve Newton solve from converging.
+            let end = start + closure_time_s;
             if t < start {
                 1.0
-            } else if closure_time_s <= 0.0 || t >= start + closure_time_s {
+            } else if t >= end || (t > start && t.next_up() >= end) {
                 0.0
             } else {
-                (1.0 - (t - start) / closure_time_s).powf(exponent)
+                (1.0 - (t - start) / closure_time_s).max(0.0).powf(exponent)
             }
         }
         SurgeEvent::PumpTrip { .. } => 1.0,
@@ -4004,6 +4019,8 @@ mod tests {
             ],
         );
         let res = run(&net, SurgeEvent::PumpTrip { edge_id: 2, start_time_s: 0.0, inertia: None }, SurgeOptions::default());
+        assert!(res.valve_flow_history_m3_s.is_empty());
+        assert!(serde_json::to_value(&res).unwrap().get("valveFlowHistoryM3S").is_none());
         let discharge = res.nodes.iter().find(|n| n.node_id == 3).unwrap();
         let suction = res.nodes.iter().find(|n| n.node_id == 2).unwrap();
         assert!(discharge.min_head_m < suction.initial_head_m + 1.0, "{discharge:?}");
