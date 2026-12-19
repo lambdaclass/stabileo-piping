@@ -10,6 +10,11 @@ serde_json.workspace = true
 piping-ir.workspace = true
 dedaliano-engine.workspace = true
 
+[features]
+# Experimental: record the f64 inputs and outputs of every certified ratio bound
+# (`formal_bundle`) for the exact checker in experimental/formal-verification.
+formal-bundle = []
+
 [dev-dependencies]
 piping-interop.workspace = true
 piping-vv.workspace = true

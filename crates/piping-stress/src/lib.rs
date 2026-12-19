@@ -6,6 +6,9 @@ pub mod cirsoc;
 mod bilinear;
 pub use bilinear::history::{review_load_path, History as LoadPathHistory};
 mod check;
+#[cfg(feature = "formal-bundle")]
+pub mod formal_bundle;
+pub mod recovery_bound;
 mod compiler;
 pub mod diagnostics;
 pub mod diagrams;

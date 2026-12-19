@@ -85,6 +85,9 @@ pub const SA_BASIC_STRESS_CAP_MPA: f64 = 138.0;
 /// limited to 138 MPa. `sc_mpa` and `sh_mpa` are the basic allowables at the lowest and highest
 /// metal temperatures of the cycle. Decreases as `sl_mpa` grows.
 pub fn allowable_displacement_range_mpa(f: f64, sc_mpa: f64, sh_mpa: f64, sl_mpa: f64) -> f64 {
+    if sc_mpa.is_nan() || sh_mpa.is_nan() || sl_mpa.is_nan() {
+        return f64::NAN;
+    }
     let sc = sc_mpa.min(SA_BASIC_STRESS_CAP_MPA);
     let sh = sh_mpa.min(SA_BASIC_STRESS_CAP_MPA);
     f * (1.25 * sc + 0.25 * sh + (sh - sl_mpa).max(0.0))
