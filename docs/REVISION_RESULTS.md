@@ -30,7 +30,7 @@ Mass uses the material density and the recorded outside diameter and wall thickn
 
 ## BOM quantities
 
-Choose **BOM quantities** to compare fittings, equipment, supports and insulation. The workbench runs `generateBom` on each recalculated network. Saved material lists are ignored. The comparison matches groups by specification across the two models, so renumbering a node alone does not change quantities. A replacement with a different specification appears as one removal and one addition. The table reports **current − baseline** for each quantity and group mass. A change in mass, volume or mass basis counts even if the number of items is unchanged.
+Choose **BOM quantities** to compare fittings, equipment, supports and insulation. The workbench runs `generateBom` on each recalculated network. Saved material lists are ignored. Both lists exclude imported rigid links, including zero-mass links, from pipe stock, insulation and fitting inference. The comparison matches groups by specification across the two models, so renumbering a node alone does not change quantities. A replacement with a different specification appears as one removal and one addition. The table reports **current − baseline** for each quantity and group mass. A change in mass, volume or mass basis counts even if the number of items is unchanged.
 
 | Section | Group and mass basis |
 |---|---|

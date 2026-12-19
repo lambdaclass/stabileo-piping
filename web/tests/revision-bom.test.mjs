@@ -33,6 +33,9 @@ test("Valves distinguish entered, estimated and mixed masses independently of pu
   const bom = report({valvesAndPumps: [valve, {...valve, kind: "pump"}]});
   const after = network(25, 0);
   after.edges.push({...after.edges[0], to: 1}); // BOM excludes zero-length equipment.
+  const invalid = network(25, 27);
+  invalid.nodes[1].position[0] = NaN;
+  assert.equal(compareBom(bom, bom, after, invalid)[0].basisAfter, "estimated");
   const [v, p] = compareBom(bom, bom, network(25, 27), after);
   assert.deepEqual([v.basisBefore, v.basisAfter, v.state], ["entered", "mixed", "changed"]);
   assert.deepEqual([p.basisBefore, p.basisAfter, p.state], ["estimated", "estimated", "unchanged"]);

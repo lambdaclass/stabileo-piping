@@ -17,7 +17,7 @@ The node and pipe governing the two network maxima may change at each step and m
 
 ## Local motion
 
-The workbench requests `stress.recordProbeMotion: true` on `analyzeSurge` whenever **Structural time history** is enabled. API callers can omit the flag for the original response. Recording requires a time history, also computed when dampers are present. With no explicit `options.historyNodes`, the event endpoints serve as probes.
+The workbench requests `stress.recordProbeMotion: true` on `analyzeSurge` whenever **Structural time history** is enabled. API callers can omit the flag for the original response. Recording requires a time history, also computed when dampers are present. With no explicit `options.historyNodes`, the event endpoints serve as probes. If an API request repeats an ID, hydraulic history preserves the requested order and repetitions. Structural motion records each available node once, sorted by node ID.
 
 The structural solver records one signed XYZ vector in metres per structural time, starting from rest. These are incremental dynamic translations from the retained modes. Static displacements are excluded. The viewer pairs series by `nodeId`. The point is the physical node (`node`) or the arc midpoint at a trimmed elbow (`bendMidpoint`). In the latter case hydraulic head still refers to the hydraulic node. A dashed line marks zero when a signed trace changes sign. The chart draws a flat line for excursions entirely below 10⁻¹² m to avoid magnifying modal roundoff. Readings and exports retain their original values.
 

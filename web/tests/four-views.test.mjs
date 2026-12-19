@@ -31,8 +31,16 @@ test("four orthographic views share a pick, zoom and reset without editing the n
   });
   await plan.click({position: location});
   await dialog.locator("footer b", {hasText:"EDGE"}).waitFor();
+  const picked = await dialog.locator("footer b").innerText();
+  const box = await plan.boundingBox();
+  await page.mouse.move(box.x + 10, box.y + box.height - 12);
+  await page.mouse.down();
+  await page.mouse.move(box.x + 110, box.y + box.height - 12);
+  await page.mouse.move(box.x + 10, box.y + box.height - 12);
+  await page.mouse.up();
   await dialog.locator("[data-in]").click();
   await dialog.locator("output", {hasText:"1.25×"}).waitFor();
+  assert.equal(await dialog.locator("footer b").innerText(), picked);
   assert.ok((await images()).every((v,i) => v !== initial[i]));
   const [file] = await Promise.all([page.waitForEvent("download"), dialog.locator("[data-save]").click()]);
   assert.equal(file.suggestedFilename(), "four-views.png");

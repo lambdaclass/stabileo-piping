@@ -137,6 +137,9 @@ test("revisions show vector distances and catalog metal quantities with signed C
   await axis.selectOption("distance");
   const first = page.locator(".revision-results tbody tr").first();
   assert.ok(Number(await first.locator("td").nth(3).innerText()) > 0);
+  assert.doesNotMatch(await first.locator("td").nth(3).innerText(), /^\+/);
+  assert.equal(await first.getAttribute("data-direction"), "distance");
+  assert.equal(await first.locator(".revision-track span").evaluate(el => el.style.width), "100%");
   await axis.selectOption("z");
   assert.equal(await page.locator(".revision-results th").nth(3).innerText(), "Δ");
   await metric.selectOption("flow");
@@ -149,4 +152,31 @@ test("revisions show vector distances and catalog metal quantities with signed C
   assert.match(csv, /150,40,a106,.*,-23\.485678\n/);
   await page.getByLabel("Revision view").selectOption("inputs");
   assert.equal(await page.locator(".quantity-table").count(), 0);
+});
+
+test("length changes that cancel to display precision have a neutral total", async t => {
+  const page = await open(t);
+  const {network} = await save(page);
+  network.name = "Three pipe groups";
+  const pipe = network.edges.find(e => e.kind.kind === "pipe");
+  network.edges = [100, 150, 200].map((dn, i) => ({
+    ...pipe, id:i+1, from:i+1, to:i+2, kind:{...pipe.kind, dn, bend_radius_m:null},
+  }));
+  network.nodes = [0, 1.1, 2.3, 5].map((x,i) => ({
+    id:i+1, position:[x,0,0], support:{kind:i===0 ? "anchor" : "free"},
+    hydraulic:i===0 ? {kind:"reservoir",total_head_m:80} : {kind:"junction",demand_m3_s:0},
+  }));
+  await page.setInputFiles("#file-upload", {
+    name:"three.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({network})),
+  });
+  await page.waitForFunction(name => document.querySelector("#network-title").textContent === name, network.name);
+  await results(page);
+  await page.getByLabel("Revision view").selectOption("quantities");
+  network.nodes[1].position[0] = 1;
+  network.nodes[2].position[0] = 2;
+  await upload(page, {network});
+  const deltas = page.locator(".quantity-table tbody tr td:last-child");
+  await deltas.last().waitFor();
+  assert.deepEqual(await deltas.allTextContents(), ["+0.1", "+0.2", "-0.3", "0"]);
+  assert.equal(await deltas.last().getAttribute("data-change"), null);
 });

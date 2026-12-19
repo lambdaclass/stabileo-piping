@@ -39,7 +39,7 @@ export function bomView(
       && (!changed.checked || r.state !== "unchanged"));
     summary.textContent = shown.length ? shown.length + " groups · " + shown.filter(r => r.state !== "unchanged").length + " changed"
       : "No matching groups";
-    note.textContent = "Current − baseline · topology-based estimates · — unavailable · pipe runs in Pipe quantities";
+    note.textContent = "Current − baseline · topology-based estimates · excludes rigid links · — unavailable · pipe runs in Pipe quantities";
     exportCsv.disabled = table.hidden = !shown.length;
     exportCsv.onclick = () => download("revision-bom.csv", bomChangesCsv(shown), "text/csv;charset=utf-8");
     body.replaceChildren();

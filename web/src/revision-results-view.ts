@@ -74,6 +74,7 @@ export function resultView(
   let rows: RevisionRow[] = [];
 
   function render() {
+    const distance = !component.hidden && component.value === "distance";
     const query = filter.value.trim().toLowerCase();
     const shown = rows.filter(r => {
       const state = direction(r);
@@ -121,12 +122,13 @@ export function resultView(
         chart.textContent = result.reason ?? "—";
         continue;
       }
-      if (result.delta > 0) row.cells[3].prepend("+");
+      if (distance) row.dataset.direction = "distance";
+      else if (result.delta > 0) row.cells[3].prepend("+");
       const track = document.createElement("div");
       track.className = "revision-track";
       track.setAttribute("aria-hidden", "true");
       const bar = document.createElement("span");
-      bar.style.width = (peak ? 50 * (Math.abs(result.delta) / peak) : 0) + "%";
+      bar.style.width = (peak ? (distance ? 100 : 50) * (Math.abs(result.delta) / peak) : 0) + "%";
       track.append(bar);
       chart.append(track);
     }

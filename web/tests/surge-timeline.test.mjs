@@ -84,6 +84,9 @@ test("real WASM valve closure joins saved head probes without dropping structura
     options:{durationS:0.05,minReaches:2},stress:{timeHistory:true,modes:20,dynamicLoadFactor:0,recordProbeMotion:true}};
   const defaults=solve(request);
   assert.deepEqual(defaults.structuralHistory.probeMotion.map(p=>p.nodeId),[10,11]);
+  const repeated=solve({...request,options:{...request.options,historyNodes:[11,10,11]}});
+  assert.deepEqual(repeated.history.map(p=>p.nodeId),[11,10,11]);
+  assert.deepEqual(repeated.structuralHistory,defaults.structuralHistory);
   const rejected=JSON.parse(execute_command_json(JSON.stringify({...request,stress:{recordProbeMotion:true}})));
   assert.equal(rejected.status,"error");
   assert.match(rejected.message,/requires structural time history/);

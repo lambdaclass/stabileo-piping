@@ -68,16 +68,17 @@ export function fourViews({ name, scene, renderer, points, omit, pick, restore, 
       halfX = Math.max(halfX, Math.abs(d.dot(right)));
       halfY = Math.max(halfY, Math.abs(d.dot(up)));
     }
-    let drag: { x: number; y: number; start: THREE.Vector3 } | undefined;
+    let drag: { x: number; y: number; start: THREE.Vector3; moved: boolean } | undefined;
     canvas.onpointerdown = e => {
       if (!e.isPrimary || e.button !== 0) return;
       canvas.setPointerCapture(e.pointerId);
-      drag = { x: e.clientX, y: e.clientY, start: center.clone() };
+      drag = { x: e.clientX, y: e.clientY, start: center.clone(), moved: false };
     };
     function pan(e: PointerEvent) {
       if (!drag || !e.isPrimary) return false;
       const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
-      if (Math.hypot(dx, dy) < 4) return false;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return false;
+      drag.moved = true;
       const scale = camera.top * 2 / canvas.clientHeight;
       center.copy(drag.start).addScaledVector(right, -dx*scale).addScaledVector(up, dy*scale);
       center.clamp(box.min, box.max);

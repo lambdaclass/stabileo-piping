@@ -25,9 +25,24 @@ export class BendOpeningInputs {
     const title = document.createElement("legend");
     title.textContent = "Prescribed opening per bend · µrad/MPa of gauge pressure";
     this.fields.append(title);
-    for (const {id, kind, to} of network?.edges ?? []) {
+    if (!network) return;
+    const nodes = new Map(network.nodes.map(node => [node.id, node]));
+    const degree = new Map<number, number>();
+    const equipment = new Set<number>();
+    for (const edge of network.edges) {
+      for (const id of [edge.from, edge.to]) {
+        degree.set(id, (degree.get(id) ?? 0) + 1);
+        if (edge.kind.kind !== "pipe") equipment.add(id);
+      }
+    }
+    const data = network.stressData;
+    for (const {id, kind, to} of network.edges) {
+      const node = nodes.get(to);
       if (kind.kind !== "pipe" || !(Number(kind.bendRadiusM) > 0) || this.candidates.has(to) ||
-        network?.stressData?.miterBends?.[id] || network?.stressData?.sections?.[id]?.bendArc) continue;
+        degree.get(to) !== 2 || equipment.has(to) || node?.support.kind !== "free" ||
+        node.imposedDisplacementM || node.externalLoadKn || data?.snubbers?.[to] ||
+        Object.values(data?.cases ?? {}).some(c => c.loads?.[to]) ||
+        data?.miterBends?.[id] || data?.sections?.[id]?.bendArc) continue;
       const field = document.createElement("input");
       field.type = "number";
       field.step = "any";
@@ -161,10 +176,10 @@ export function bendComparison(root: HTMLElement, data: PressureCycle,
           ${Array.from({length: 2*data.cycles-1}, (_, k) => `<path d="M${x((k+1)*data.stepsPerLeg)} 9V121" stroke="var(--border)" />`).join("")}
           ${values.map((path, side) => `<polyline points="${path.map((v,k) => x(k)+","+y(v)).join(" ")}" class="bend-trace-${side}" />`).join("")}
           <line y1="1" y2="125" stroke="var(--text)" stroke-dasharray="3 3"/>
-          <circle r="4" class="bend-trace-0"/><circle r="4" class="bend-trace-1"/>
+          <path class="bend-dot bend-trace-0"/><path class="bend-dot bend-trace-1"/>
         </svg><small>Step 0</small><small>Step ${last}</small><small>${fmt(max)} ${unit}</small>`;
         const line = graph.querySelector("line")!;
-        const dots = graph.querySelectorAll("circle");
+        const dots = graph.querySelectorAll(".bend-dot");
         body.replaceChildren();
         const readings = paths.map((path, side) => {
           const tr = body.insertRow();
@@ -197,8 +212,7 @@ export function bendComparison(root: HTMLElement, data: PressureCycle,
           line.setAttribute("x2", String(x(i)));
           readings.forEach((cell, side) => {
             cell.textContent = fmt(values[side][i]) + " " + unit;
-            dots[side].setAttribute("cx", String(x(i)));
-            dots[side].setAttribute("cy", String(y(values[side][i])));
+            dots[side].setAttribute("d", `M${x(i)} ${y(values[side][i])}h0`);
           });
         };
       }
