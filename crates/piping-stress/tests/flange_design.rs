@@ -35,7 +35,10 @@ fn check_values(labels: &[&str], actual: &[f64], published: &[f64], tolerance: f
                 piping_vv::Tol::Rel(tolerance),
                 error <= tolerance,
             );
-            assert!(error <= tolerance, "{label}: {a} vs {p}, relative error {error}");
+            assert!(
+                error <= tolerance,
+                "{label}: {a} vs {p}, relative error {error}"
+            );
             error
         })
         .fold(0.0_f64, f64::max);
@@ -274,7 +277,10 @@ fn pcc_1_2010_o_4_3_nps_3_class_300() {
     });
     let output = check_flange_design(&input, None).unwrap().pcc1.unwrap();
     check_values(
-        &["selected bolt assembly stress, ksi", "assembly bolt load (8 bolts), lbf"],
+        &[
+            "selected bolt assembly stress, ksi",
+            "assembly bolt load (8 bolts), lbf",
+        ],
         &[
             output.selected_stress_mpa / KSI,
             output.assembly_load_kn / LBF_KN,
@@ -412,6 +418,44 @@ fn flange_checks_use_local_cut_forces_in_each_condition() {
                 < 1e-8
         );
     }
+
+    // The register must use simultaneous loads at both ends, not
+    // mix the highest pressure with another condition's section forces.
+    use piping_stress::flange_design::{review_flanges, FlangeSpec};
+    use piping_stress::flanges::{FlangeClass, FlangeMaterialGroup};
+    let cut = |location| FlangeSpec {
+        location,
+        flange_class: FlangeClass::Class300,
+        material_group: FlangeMaterialGroup::Group1_1,
+        gasket_diameter_mm: 200.0,
+    };
+    let register = [cut(free), cut(fixed)];
+    let batch = review_flanges(&network, &register, &options).unwrap();
+    for (row, reference) in batch.rows.iter().zip([&free_result, &fixed_result]) {
+        assert!(row.issue.is_none());
+        assert_eq!(row.cases.len(), 4);
+        for (reading, single) in row.cases.iter().zip(&reference.operating_cases[1..]) {
+            assert_eq!(&reading.condition_id, single.condition_id.as_ref().unwrap());
+            assert_eq!(reading.load_state, single.load_state);
+            assert_eq!(reading.axial_kn, single.external_axial_kn);
+            assert_eq!(reading.bending_knm, single.external_bending_knm);
+            assert_eq!(reading.pressure_kpa, single.pressure_mpa * 1000.);
+        }
+    }
+    let governing = &batch.rows[0].cases[3];
+    let expected = 1200.0
+        + (4.0 * 25.0 / 0.2_f64.powi(2) + 16.0 * 5.0 / 0.2_f64.powi(3)) / std::f64::consts::PI;
+    assert!((governing.ratio - expected / 5110.).abs() < 1e-10);
+    let mut outside = options.clone();
+    outside
+        .edge_temperatures_c_by_condition
+        .insert("high".into(), [(7, 460.)].into());
+    let mut short_table = cut(fixed);
+    short_table.material_group = FlangeMaterialGroup::Group2_3;
+    let partial = review_flanges(&network, &[cut(free), short_table], &outside).unwrap();
+    assert_eq!(partial.rows[0].cases[3].temperature_c, 460.);
+    assert!(partial.rows[1].issue.as_ref().unwrap().contains("high"));
+    assert!(partial.rows[1].cases.is_empty());
 
     // Reverse the element so the same free cut is evaluated at its local start.
     (network.edges[0].from, network.edges[0].to) = (2, 1);

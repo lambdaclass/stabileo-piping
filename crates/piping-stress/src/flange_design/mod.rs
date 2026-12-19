@@ -3,6 +3,8 @@
 //! is a piping-load approximation applied to the Appendix 2 operating checks.
 
 mod hub;
+mod review;
+pub use review::{review_flanges, FlangeReview, FlangeSpec};
 mod pcc1;
 
 pub use self::pcc1::{FlangeYield, Pcc1Input, Pcc1Result};
@@ -643,81 +645,90 @@ fn model_loads(
                 condition.id
             ));
         }
-        let compiled = &solution.compiled;
-        let pressure = compiled
-            .edges
-            .iter()
-            .find(|edge| edge.edge_id == location.edge_id)
-            .ok_or_else(|| {
-                format!(
-                    "Flange edge {} is not in the structural model",
-                    location.edge_id
-                )
-            })?
-            .pressure_pa
-            / 1e6;
-        let mut members = compiled
-            .elements
-            .iter()
-            .filter(|meta| meta.edge_id == location.edge_id)
-            .filter_map(|meta| {
-                compiled
-                    .ope_input
-                    .elements
-                    .get(&meta.solver_element_id.to_string())
-            })
-            .filter(|element| {
-                element.node_i == location.node_id || element.node_j == location.node_id
-            });
-        let member = members.next().ok_or_else(|| {
-            format!(
-                "Flange node {} has no modeled section on edge {} (check trimmed bends)",
-                location.node_id, location.edge_id
-            )
-        })?;
-        if members.next().is_some() {
-            return Err(format!(
-                "Flange node {} has multiple modeled sections on edge {}",
-                location.node_id, location.edge_id
-            ));
-        }
-        let at_start = member.node_i == location.node_id;
-        for (index, case) in solution.cases.iter().enumerate() {
-            let mut add_case = |state, forces: &[dedaliano_engine::types::ElementForces3D]| {
-                let f = forces
-                    .iter()
-                    .find(|f| f.element_id == member.id)
-                    .ok_or_else(|| {
-                        format!(
-                            "Missing section forces for flange edge {} in {}",
-                            location.edge_id, condition.id
-                        )
-                    })?;
-                // Axial section force is positive in tension at both solver ends.
-                let (n, my, mz) = if at_start {
-                    (f.n_start, f.my_start, f.mz_start)
-                } else {
-                    (f.n_end, f.my_end, f.mz_end)
-                };
-                loads.push(OperatingLoad {
-                    condition_id: Some(condition.id.clone()),
-                    state,
-                    frictionless: index > 0,
-                    pressure_mpa: pressure,
-                    axial_kn: n,
-                    bending_knm: my.hypot(mz),
-                });
-                Ok::<_, String>(())
-            };
-            add_case(FlangeLoadState::Sustained, &case.sus.element_forces)?;
-            if let Some(installed) = &case.sus_installed {
-                add_case(
-                    FlangeLoadState::SustainedInstalled,
-                    &installed.element_forces,
-                )?;
-            }
-            add_case(FlangeLoadState::Operating, &case.ope.element_forces)?;
-        }
+        loads.extend(cut_loads(&solution, location)?.1);
     }
     Ok(loads)
+}
+
+// Both the single Appendix 2 check and the register take the same side
+// of the same member, including alternative sustained and friction states.
+fn cut_loads(
+    solution: &crate::check::ConditionSolution,
+    location: FlangeLocation,
+) -> Result<(f64, Vec<OperatingLoad>), String> {
+    let condition = &solution.cond;
+    let mut loads = Vec::new();
+    let compiled = &solution.compiled;
+    let edge = compiled
+        .edges
+        .iter()
+        .find(|edge| edge.edge_id == location.edge_id)
+        .ok_or_else(|| {
+            format!(
+                "Flange edge {} is not in the structural model",
+                location.edge_id
+            )
+        })?;
+    let pressure = edge.pressure_pa / 1e6;
+    let mut members = compiled
+        .elements
+        .iter()
+        .filter(|meta| meta.edge_id == location.edge_id)
+        .filter_map(|meta| {
+            compiled
+                .ope_input
+                .elements
+                .get(&meta.solver_element_id.to_string())
+        })
+        .filter(|element| element.node_i == location.node_id || element.node_j == location.node_id);
+    let member = members.next().ok_or_else(|| {
+        format!(
+            "Flange node {} has no modeled section on edge {} (check trimmed bends)",
+            location.node_id, location.edge_id
+        )
+    })?;
+    if members.next().is_some() {
+        return Err(format!(
+            "Flange node {} has multiple modeled sections on edge {}",
+            location.node_id, location.edge_id
+        ));
+    }
+    let at_start = member.node_i == location.node_id;
+    for (index, case) in solution.cases.iter().enumerate() {
+        let mut add_case = |state, forces: &[dedaliano_engine::types::ElementForces3D]| {
+            let f = forces
+                .iter()
+                .find(|f| f.element_id == member.id)
+                .ok_or_else(|| {
+                    format!(
+                        "Missing section forces for flange edge {} in {}",
+                        location.edge_id, condition.id
+                    )
+                })?;
+            // Axial section force is positive in tension at both solver ends.
+            let (n, my, mz) = if at_start {
+                (f.n_start, f.my_start, f.mz_start)
+            } else {
+                (f.n_end, f.my_end, f.mz_end)
+            };
+            loads.push(OperatingLoad {
+                condition_id: Some(condition.id.clone()),
+                state,
+                frictionless: index > 0,
+                pressure_mpa: pressure,
+                axial_kn: n,
+                bending_knm: my.hypot(mz),
+            });
+            Ok::<_, String>(())
+        };
+        add_case(FlangeLoadState::Sustained, &case.sus.element_forces)?;
+        if let Some(installed) = &case.sus_installed {
+            add_case(
+                FlangeLoadState::SustainedInstalled,
+                &installed.element_forces,
+            )?;
+        }
+        add_case(FlangeLoadState::Operating, &case.ope.element_forces)?;
+    }
+    Ok((edge.temperature_c, loads))
 }

@@ -1,3 +1,4 @@
+import { flangePanel, type FlangeContext } from "./flange-panel.ts";
 import type { LoadPath } from "./load-path.ts";
 import type { ReviewMark } from "./review-overlay.ts";
 import type { LoadCase } from "./load-cases.ts";
@@ -85,6 +86,7 @@ type Pick = { kind: "edge" | "node"; id: number };
 export class ReviewSide {
   private root = document.getElementById("review-side")!;
   private timer?: number;
+  private flange?: ReturnType<typeof flangePanel>;
   private primary?: LoadCase;
   private updatePrimary?: (next:LoadCase) => void;
   get reactionCase() { return this.primary; }
@@ -97,6 +99,8 @@ export class ReviewSide {
 
   close() {
     if (!this.open) return;
+    this.flange?.close();
+    this.flange = undefined;
     window.clearInterval(this.timer);
     this.timer = undefined;
     this.primary = undefined;
@@ -127,6 +131,14 @@ export class ReviewSide {
     this.root.hidden = false;
     this.root.scrollTop = 0;
     close.focus({ preventScroll: true });
+  }
+
+  closeFlanges() { if (this.flange) this.close(); }
+
+  flanges(ctx: FlangeContext) {
+    this.start("Flange Engineering", "Done", () => this.close());
+    this.flange = flangePanel(this.root,ctx,(id,zoom)=>this.select({kind:"node",id},zoom),this.marks);
+    this.sync = this.flange.follow;
   }
 
   showSeats(sheet: SupportLoadSheet, nodeId: number, restore: () => void, installed = false) {

@@ -6,10 +6,11 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 ## Where each change lives
 
-Core 9.2, Industrial Viewer 12.2 and Workbench 7.1 are local changes based on LambdaClass main at `9aa5833`. The merged base includes #76 and #79. The count below includes local features within their documented scope.
+Core 9.2, Industrial Viewer 12.2 and Workbench 7.1 are in [PR #80](https://github.com/lambdaclass/stabileo-piping/pull/80), based on LambdaClass main at `9aa5833`. Flange Engineering is a separate local branch on that work. The merged base includes #76 and #79. The count below includes local features within their documented scope.
 
 | Scope | State | What is available |
 |---|---|---|
+| [Flange Engineering 1.0](FLANGE_ENGINEERING_1.md) | Local | Register static pipe-end screens, inspect governing cases and export the load register. Joint geometry and bolting require separate inputs. |
 | [Core 9.2 pressure](CORE_9_PRESSURE.md) | Open discrepancy | Supplying free rotation from an isolated elbow reproduces the sampled lift and reseat steps for three radii. Normal forces still differ. |
 | [Core 9.2 dynamics](CORE_9_DYNAMICS.md) | Local benchmark | Static recovery fails on rapid loads. Dynamic Ritz enrichment and time refinement reduce the differences on one header. Python benchmark only. |
 | [Industrial Viewer 12.2](INDUSTRIAL_VIEWER_12.md) | Local | Four linked projections, [support seat states](VIEWER_12_SUPPORTS.md), [local probe motion and network maxima](VIEWER_12_HISTORY.md) and [experimental bend rotation](VIEWER_12_BENDS.md). |

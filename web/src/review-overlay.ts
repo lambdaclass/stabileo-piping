@@ -4,7 +4,7 @@ import type { Vec3 } from "./types.ts";
 export interface ReviewMark {
   nodeId: number;
   label?: string;
-  tone: "a" | "b" | "open" | "seated" | "slide";
+  tone: "a" | "b" | "open" | "seated" | "slide" | "pending";
   vector?: Vec3;
   selected?: boolean;
 }
