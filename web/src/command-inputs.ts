@@ -304,7 +304,7 @@ export function commandInputs(
       };
       const operating = allowables("Operating", 122.73, 129.62, 179264);
       const seating = allowables("Seating", 137.90, 137.90, 202706);
-      note("Initial geometry uses the PTB-4 E4.16.2 slip-on example. Enter your own net dimensions and allowables at the governing operating and seating temperatures.");
+      note("Standalone defaults use the PTB-4 E4.16.2 slip-on example. Enter your own net dimensions and allowables at the governing operating and seating temperatures.");
 
       const usePcc = document.createElement("input");
       usePcc.type = "checkbox";

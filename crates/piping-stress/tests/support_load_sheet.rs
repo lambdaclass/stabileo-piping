@@ -7,7 +7,7 @@ use piping_ir::{
 use piping_stress::occasional::{solve_occasional, OccasionalLoadCase};
 use piping_stress::support_loads::{
     stabileo_fragment, support_load_envelope, support_load_sheet, OccasionalKind, SheetOccasionalCase, SupportLoadSheet,
-    SupportLoadSheetOptions,
+    SeatState, SupportLoadSheetOptions,
 };
 use piping_stress::{solve_stress, StressOptions};
 
@@ -520,6 +520,20 @@ fn a_rest_that_lifts_off_hot_breaks_the_closure_and_says_so() {
     let rest = s.supports.iter().find(|r| r.node_id == 3).unwrap();
     assert_eq!(rest.gaps[0].operating.status, "open", "{:?}", rest.gaps);
     assert_eq!(rest.gaps[0].sustained.status, "closed");
+    let seat = rest.vertical_seat.as_ref().unwrap();
+    assert_eq!(seat.gap_id, Some(rest.gaps[0].gap_id));
+    assert_eq!(seat.sustained, SeatState::Closed);
+    assert_eq!(seat.sustained_opening_m, Some(0.));
+    assert_eq!(seat.operating, SeatState::Open);
+    assert!(seat.operating_opening_m.unwrap() > 0.);
+    let json = serde_json::to_value(rest).unwrap();
+    assert_eq!(json["verticalSeat"]["operating"], "open");
+    assert_eq!(json["verticalSeat"]["sustained"], "closed");
+    assert!(s
+        .supports
+        .iter()
+        .filter(|r| r.node_id != 3)
+        .all(|r| r.vertical_seat.is_none()));
     // Lifted: nothing on the rest in operation, its share of weight in Do.
     assert!(load(&s, 3, "OPE")[2].abs() < 1e-9);
     assert!(load(&s, 3, "Do")[2] < -1.0);
@@ -527,6 +541,78 @@ fn a_rest_that_lifts_off_hot_breaks_the_closure_and_says_so() {
     assert!(load(&s, 3, "Af")[2].abs() < 1e-9);
     assert!(rest.closure_residual > 1.0, "{}", rest.closure_residual);
     assert!(!s.superposable);
+}
+
+#[test]
+fn an_open_guide_side_or_riser_stop_does_not_indicate_lift_off() {
+    let mut net = network(
+        &[[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]],
+        vec![
+            SupportKind::Anchor,
+            SupportKind::Guide {
+                clearance_m: 0.02,
+                friction: 0.,
+            },
+            SupportKind::Free,
+        ],
+        INSTALL_C,
+        1000.,
+    );
+    let s = sheet(&net, &Default::default());
+    let guide = s.supports.iter().find(|r| r.node_id == 2).unwrap();
+    assert!(guide.gaps.iter().any(|g| g.operating.status == "open"));
+    let seat = guide.vertical_seat.as_ref().unwrap();
+    assert_eq!(seat.operating, SeatState::Closed);
+    assert_eq!(seat.sustained, SeatState::Closed);
+    assert_eq!(
+        seat.gap_id,
+        guide
+            .gaps
+            .iter()
+            .find(|g| g.normal == [0., 0., 1.])
+            .map(|g| g.gap_id)
+    );
+
+    net.nodes[1].support = SupportKind::LineStop {
+        clearance_m: 0.02,
+        friction: 0.,
+    };
+    net.nodes[1].position = [0., 0., 2.];
+    net.nodes[2].position = [0., 0., 4.];
+    let s = sheet(&net, &Default::default());
+    let stop = s.supports.iter().find(|r| r.node_id == 2).unwrap();
+    assert!(stop.gaps.iter().any(|g| g.normal == [0., 0., 1.]));
+    assert!(stop.vertical_seat.is_none());
+}
+
+#[test]
+fn opening_is_relative_to_the_moving_seat_and_unknown_for_linearized_contact() {
+    let mut net = network(
+        &[[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]],
+        vec![
+            SupportKind::Anchor,
+            SupportKind::Rest { friction: 0. },
+            SupportKind::Free,
+        ],
+        INSTALL_C,
+        1000.,
+    );
+    net.nodes[1].imposed_displacement_m = Some([0., 0., -0.1]);
+    let s = sheet(&net, &Default::default());
+    let seat = s.supports[1].vertical_seat.as_ref().unwrap();
+    assert_eq!(seat.sustained, SeatState::Closed);
+    assert_eq!(seat.operating, SeatState::Open);
+    assert!((0.09..0.10).contains(&seat.operating_opening_m.unwrap()));
+    let linear = StressOptions {
+        use_nonlinear_contact: false,
+        ..Default::default()
+    };
+    let s = support_load_sheet(&net, &net.conditions[0], &linear, &Default::default()).unwrap();
+    let seat = s.supports[1].vertical_seat.as_ref().unwrap();
+    assert_eq!(seat.gap_id, None);
+    assert_eq!(seat.sustained, SeatState::Unknown);
+    assert_eq!(seat.operating, SeatState::Unknown);
+    assert_eq!(seat.operating_opening_m, None);
 }
 
 /// Two equal spans: pin at node 1, a preset spring hanger at node 2, a linear roller at

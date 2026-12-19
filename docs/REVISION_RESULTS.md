@@ -1,4 +1,4 @@
-# Viewer 11 · Compare revision results
+# Workbench 7.1 · Compare revision results
 
 Open **Model → Compare**. Choose a previous accepted model or **Saved JSON…** and select a project saved by the workbench. **Network inputs** opens first. It lists normalized field changes by ID, including additions and removals. Switch **Revision view** to **Compare results** to recalculate both networks locally with the live WASM engine and the same workbench defaults.
 
@@ -18,20 +18,46 @@ Open **Model → Compare**. Choose a previous accepted model or **Saved JSON…*
 | Flow and velocity | Per-run values in m³/h and m/s, preserving solver signs. |
 | Pressure and total head | Nodal pressure in bar and total head in m. |
 
+## Vector components and direction
+
+For displacement, force and moment the default shows the difference between magnitudes. Select **Global X**, **Y** or **Z** for signed components. **Vector difference |Δ|** retains both magnitudes and compares the norm of the difference between the full vectors. A force that reverses from −5 to +5 kN along Y has a magnitude change of 0 kN, a signed Y change of +10 kN and a vector difference of 10 kN. The last metric has no sign. The axes must describe the same plant frame in both networks.
+
+## Pipe quantities
+
+Choose **Pipe quantities** in **Revision view**. Each row groups bare pipe by DN, schedule and material ID. The rows count runs and sum distances between their end nodes, including the chord of an imported arc. The list excludes pumps, valves, rigid links, insulation, fittings and fitting take-out. These lengths do not define fabrication cuts.
+
+Mass uses the material density and the recorded outside diameter and wall thickness where present. Otherwise the WASM engine looks up the exact DN and schedule. If any run in a group lacks data, the mass of the group and affected totals are unavailable. A missing group on one side contributes zero there. The group state captures changes in count, length, mass or mass availability. **All quantities CSV** exports every metric, with missing data left blank.
+
+## BOM quantities
+
+Choose **BOM quantities** to compare fittings, equipment, supports and insulation. The workbench runs `generateBom` on each recalculated network. Saved material lists are ignored. Both lists exclude imported rigid links, including zero-mass links, from pipe stock, insulation and fitting inference. The comparison matches groups by specification across the two models, so renumbering a node alone does not change quantities. A replacement with a different specification appears as one removal and one addition. The table reports **current − baseline** for each quantity and group mass. A change in mass, volume or mass basis counts even if the number of items is unchanged.
+
+| Section | Group and mass basis |
+|---|---|
+| Fittings | Type, primary and secondary DN, schedule and material name. The engine infers elbows, tees and reducers from network geometry and connectivity. The estimated mass sums individual fittings, including differing bend radii in one group. |
+| Valves | DN and schedule. **Entered** uses positive valve masses. **Estimated** uses the engine's Class 150 gate valve estimate with a 25 kg fallback. **Mixed** includes both. |
+| Pumps | DN and schedule. The estimate is 2.5 times the gate valve estimate, using 60 kg before multiplication when the DN is unavailable. |
+| Supports | Count by restraint type. Mass is unavailable. |
+| Insulation | Positive thickness and density, grouped to 0.01 mm and 0.01 kg/m³. Length follows pipe spans. The engine calculates annular volume from nominal OD and thickness, then multiplies by insulation density. |
+
+Choose a section or **Changes only** to narrow the table. **BOM CSV** exports the matching groups, including both mass bases and the before, after and delta insulation volumes. A dash in the table becomes an empty CSV field. Absent groups contribute zero for known quantities. Missing weights never produce a mass delta.
+
+These are planning estimates. The BOM can substitute Schedule 40 or approximate dimensions for missing catalog entries and infer fittings from topology alone. Check equipment weights against vendor data. Review bare pipe separately in **Pipe quantities**, which uses the stricter section and catalog rules above. Adding the two views' masses without accounting for fitting take-out can double count material.
+
 ## Scope and safeguards
 
 - The current model must have a successful live solve matching the accepted history entry. Preview models, failed edits and geometry-only drafts retain input comparison. A new solve or an undo closes the panel. Replacing a baseline clears old results immediately. A late file read cannot overwrite a newer comparison.
 - Saved evaluations and reports are ignored. Saved network data goes directly to the solver in the workbench's JSON wire format. An older export that only works after input normalization may require reopening and saving with the current workbench. Both networks are recalculated on demand. Large solves can delay the UI.
 - Cases match by explicit ID. For multiple conditions, structural results must come from a unique per-condition record. The envelope and governing condition are never substituted. The coupled solver exposes one hydraulic state. The first operating condition supplies the default fluid reference, so both first IDs must match for hydraulic comparisons.
 - The selected analysis must converge in both revisions. Unknown or duplicate result IDs are rejected. Runs with the same ID must have the same type and ordered endpoints. Inspect the inputs if IDs have been reassigned or stations moved. Only reported result rows enter the comparison. A missing support reaction is never converted to zero.
-- The displayed design verdict belongs to the full recalculated network. A smaller value, an unchanged result or a converged solve alone cannot establish acceptance. Check warnings and certificates in the model's results. The comparison excludes session catalogs, drawings, quantities, standalone checks and dynamic histories.
+- The displayed design verdict belongs to the full recalculated network. A smaller value, an unchanged result or a converged solve alone cannot establish acceptance. Check warnings and certificates in the model's results. The comparison excludes session catalogs, drawings, standalone checks and dynamic histories.
 
 ## Verification
 
 Run these tests from `web/` after building the workbench and installing Playwright Chromium.
 
 ```sh
-node --test --test-concurrency=1 tests/revision-results*.test.mjs tests/engineering-review.test.mjs
+node --test --test-concurrency=1 tests/revision-*.test.mjs tests/engineering-review.test.mjs
 ```
 
-The numerical tests cover ID matching, case selection, units, signed differences, bend stations and incompatible results. Browser checks exercise history, file replacement, recalculation, 3D selection and undo.
+The numerical tests cover ID matching, case selection, units, signed differences, bend stations, material groups, mass availability and incompatible results. Browser checks exercise history, file replacement, recalculation, 3D selection, filtered material exports and undo.

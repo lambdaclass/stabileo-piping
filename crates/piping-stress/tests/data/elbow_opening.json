@@ -1,0 +1,32 @@
+[
+  {
+    "radius_m": 0.16,
+    "elements": 512,
+    "micro_rad_per_mpa": 48.359015
+  },
+  {
+    "radius_m": 0.2286,
+    "elements": 512,
+    "micro_rad_per_mpa": 46.763694
+  },
+  {
+    "radius_m": 0.35,
+    "elements": 512,
+    "micro_rad_per_mpa": 45.513143
+  },
+  {
+    "radius_m": 0.16,
+    "elements": 1536,
+    "micro_rad_per_mpa": 48.056648
+  },
+  {
+    "radius_m": 0.2286,
+    "elements": 1536,
+    "micro_rad_per_mpa": 46.677356
+  },
+  {
+    "radius_m": 0.35,
+    "elements": 1536,
+    "micro_rad_per_mpa": 45.528731
+  }
+]

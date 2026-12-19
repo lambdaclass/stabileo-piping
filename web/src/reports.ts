@@ -5,6 +5,7 @@
 import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
 import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadEnvelope, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
+import { seatChange, seatOpening, type SeatState } from "./support-seats.ts";
 
 export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "displacements" | "hangers" | "input";
 
@@ -23,6 +24,8 @@ export interface Cell {
   /** Ratio in [0, ∞) to tint the cell. */
   ratio?: number;
   tone?: "fail" | "warn" | "muted";
+  supportTarget?: { nodeId: number; conditionId: string; reference: "SUS" | "OPE" };
+  seatState?: SeatState;
 }
 
 export interface ReportTable {
@@ -83,10 +86,49 @@ const SUPPORT_TYPE_LABEL: Record<string, string> = {
   anchor: "ANC", rest: "+Z (rest)", guide: "GUI", lineStop: "LIM (line stop)", spring: "Spring hanger", flexible: "Flexible",
 };
 
+type SheetRow = SupportLoadSheet["supports"][number];
+
+const supportLabel = (r: SheetRow) => r.tag === `N${r.nodeId}` ? String(r.nodeId) : `${r.nodeId} ${r.tag}`;
+const supportCell = (r: SheetRow, conditionId: string, reference: "SUS" | "OPE" = "OPE") =>
+  c(supportLabel(r), { supportTarget: { nodeId: r.nodeId, conditionId, reference } });
+
+function seatCell(state: SeatState): Cell {
+  return c(state === "open" ? "Open" : state === "closed" ? "Closed" : "Unknown", { seatState: state });
+}
+
+/** Pair only the two independent totals of the same bearing and condition. */
+function verticalSeatTable(sheets: SupportLoadSheet[], u: Units): ReportTable[] {
+  const rows: Cell[][] = [];
+  let lifted = 0, seated = 0, unknown = 0;
+  for (const sheet of sheets) {
+    for (const r of sheet.supports) {
+      if (!r.verticalSeat) continue;
+      const { sustained, operating, sustainedOpeningM, operatingOpeningM } = r.verticalSeat;
+      const change = seatChange(r.verticalSeat);
+      if (change === "Lift-off") lifted++;
+      if (change === "Seats") seated++;
+      if (change === "Unknown") unknown++;
+      rows.push([
+        c(sheet.conditionId), supportCell(r, sheet.conditionId), c(SUPPORT_TYPE_LABEL[r.supportType] ?? r.supportType),
+        seatCell(sustained), seatCell(operating), c(change, change === "Lift-off" ? { tone: "warn" } : {}),
+        c(seatOpening(u, sustainedOpeningM)), c(seatOpening(u, operatingOpeningM)),
+      ]);
+    }
+  }
+  if (!rows.length) return [];
+  return [{
+    title: "Vertical seats — SUS to OPE",
+    caption: `${lifted} lifting · ${seated} seating · ${unknown} unknown. Installed SUS and operating OPE are separate solves per condition. `
+      + "Opening is measured from the support base. Unknown means the solve did not establish the seat state.",
+    columns: ["Condition", "Support", "Type", "SUS", "OPE", "Change", u.head("SUS opening", "displacement"), u.head("OPE opening", "displacement")],
+    numeric: [6, 7],
+    rows,
+  }];
+}
+
 function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
   const cond = sheet.conditionName || sheet.conditionId;
-  const label = (r: SupportLoadSheet["supports"][number]) => (r.tag === `N${r.nodeId}` ? String(r.nodeId) : `${r.nodeId} ${r.tag}`);
-  const typeOf = (r: SupportLoadSheet["supports"][number]) =>
+  const typeOf = (r: SheetRow) =>
     (SUPPORT_TYPE_LABEL[r.supportType] ?? r.supportType) + (r.frictionCoefficient ? ` μ=${r.frictionCoefficient}` : "");
   const superposition = sheet.superposable
     ? "Linear model: the categories superpose exactly."
@@ -94,16 +136,19 @@ function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
   const loads: ReportTable = {
     title: `Support load sheet — ${cond}`,
     caption: `${sheet.signConvention} Global axes, ${sheet.axes.verticalAxis} up. Raw reactions (no §319.5.1 scaling). `
-      + `${superposition} OPE and SUS are reference totals, not categories.`,
+      + `${superposition} OPE and SUS are reference totals. Only these totals report vertical seat contact where applicable.`,
     columns: ["Support", "Type", "Case", u.head("FX", "force"), u.head("FY", "force"), u.head("FZ", "force"),
-      u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment")],
+      u.head("MX", "moment"), u.head("MY", "moment"), u.head("MZ", "moment"), "Vertical seat"],
     numeric: [3, 4, 5, 6, 7, 8],
     rows: sheet.supports.flatMap((r) => sheet.cases.map((lc, i) => {
       const tone = lc.reference ? { tone: "muted" as const } : {};
+      const ref = lc.reference && (lc.id === "OPE" || lc.id === "SUS") ? lc.id : undefined;
+      const seat = ref === "OPE" ? r.verticalSeat?.operating : ref === "SUS" ? r.verticalSeat?.sustained : undefined;
       return [
-        c(label(r)), c(typeOf(r)), c(lc.id, tone),
+        ref ? supportCell(r, sheet.conditionId, ref) : c(supportLabel(r)), c(typeOf(r)), c(lc.id, tone),
         ...r.loads[i].slice(0, 3).map((v) => c(u.fmt("force", v), tone)),
         ...r.loads[i].slice(3).map((v) => c(u.fmt("moment", v), tone)),
+        seat ? seatCell(seat) : c("—", { tone: "muted" }),
       ];
     })),
     empty: "No supports.",
@@ -117,7 +162,7 @@ function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
       "§319.5.1 factor", "Closure residual (kN, kN·m)"],
     numeric: [2, 3, 4, 5, 6],
     rows: sheet.supports.map((r) => [
-      c(label(r)), c(typeOf(r)), ...r.positionM.map((v) => c(u.fmt("length", v))),
+      c(supportLabel(r)), c(typeOf(r)), ...r.positionM.map((v) => c(u.fmt("length", v))),
       c(r.operatingReactionFactor.toFixed(4)),
       c(r.closureResidual.toFixed(3), r.closureResidual > 1e-3 ? { tone: "warn" } : {}),
     ]),
@@ -132,7 +177,7 @@ function supportSheetTables(sheet: SupportLoadSheet, u: Units): ReportTable[] {
   };
   const fmtVec = (v: number[]) => `(${v.map((x) => (Math.abs(x) < 1e-12 ? 0 : x).toFixed(2)).join(", ")})`;
   const gapRows = sheet.supports.flatMap((r) => (r.gaps ?? []).map((g) => [
-    c(label(r)), c(fmtVec(g.normal)), c(g.frictionCoefficient ?? "—"),
+    c(supportLabel(r)), c(fmtVec(g.normal)), c(g.frictionCoefficient ?? "—"),
     c(g.operating.status, g.operating.unsettled ? { tone: "warn" } : {}),
     c(u.fmt("force", g.operating.normalKn)), c(u.fmt("force", Math.hypot(...g.operating.frictionKn))),
     c(g.sustained.status, g.sustained.unsettled ? { tone: "warn" } : {}),
@@ -321,7 +366,7 @@ export function buildReport(
         : supportSheets?.envelopeStatus
           ? [{ title: "Support load envelope", columns: ["Status"], numeric: [], rows: [], empty: supportSheets.envelopeStatus }]
           : [];
-      return envelope.concat(sheets.flatMap((sheet, i) => {
+      return verticalSeatTable(sheets, u).concat(envelope, sheets.flatMap((sheet, i) => {
         const tables = supportSheetTables(sheet, u);
         const e = supportSheets?.exports?.[i];
         if (e) tables.push(stabileoExportTable(sheet, e));
@@ -467,7 +512,8 @@ export function buildReport(
 }
 
 function csvEscape(text: string): string {
-  return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+  if (/^\s*[=+@-]/.test(text) && !Number.isFinite(Number(text))) text = "'" + text;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
 }
 
 export function tablesToCsv(tables: ReportTable[]): string {
@@ -491,9 +537,15 @@ export function tableToHtml(t: ReportTable, ratioColor: (r: number) => string, h
   const body = t.rows.length
     ? t.rows.map((row) => `<tr>${row.map((cell, i) => {
         const cls = [t.numeric.includes(i) ? "num" : "", cell.tone ? `tone-${cell.tone}` : ""].filter(Boolean).join(" ");
-        const content = cell.ratio !== undefined
+        let content = cell.ratio !== undefined
           ? `<span class="ratio-value"><span class="swatch" style="background:${ratioColor(cell.ratio)}"></span>${escapeHtml(cell.text)}</span>`
           : escapeHtml(cell.text);
+        if (headingTag === "h3" && cell.supportTarget) {
+          const { nodeId, conditionId, reference } = cell.supportTarget;
+          content = `<button type="button" class="seat-target" data-support-node="${nodeId}" data-support-condition="${escapeHtml(conditionId)}" data-support-reference="${reference}" title="Locate N${nodeId} in 3D">${content}</button>`;
+        } else if (cell.seatState) {
+          content = `<span class="seat-state" data-state="${escapeHtml(cell.seatState)}">${content}</span>`;
+        }
         return `<td${cls ? ` class="${cls}"` : ""}>${content}</td>`;
       }).join("")}</tr>`).join("")
     : `<tr><td colspan="${t.columns.length}" class="empty-hint">${escapeHtml(t.empty ?? "No rows.")}</td></tr>`;

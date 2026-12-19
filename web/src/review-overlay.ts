@@ -4,9 +4,10 @@ import type { Vec3 } from "./types.ts";
 export interface ReviewMark {
   nodeId: number;
   label?: string;
-  tone: "a" | "b" | "open" | "seated" | "slide";
+  tone: "a" | "b" | "open" | "seated" | "slide" | "pending" | "screen";
   vector?: Vec3;
   selected?: boolean;
+  flangeEquipment?: number;
 }
 
 function svg<K extends keyof SVGElementTagNameMap>(tag: K, attrs: Record<string, string | number>) {
@@ -30,7 +31,8 @@ export class ReviewOverlay {
     this.layer.replaceChildren();
   }
 
-  draw(camera: Camera, nodes: {id:number;position:Vec3}[], bends: ReadonlyMap<number,{midpoint: Vector3}>, visible: (id:number, p:Vector3) => boolean) {
+  draw(camera: Camera, nodes: {id:number;position:Vec3}[], bends: ReadonlyMap<number,{midpoint: Vector3}>, visible: (id:number, p:Vector3) => boolean,
+    flangeCenter?: (equipment:number, node:number) => Vector3 | undefined) {
     if (!this.marks.length) return;
     const w = this.layer.clientWidth, h = this.layer.clientHeight;
     const px = Math.min(94,h*.15,w*.1) / (this.maximum || 1);
@@ -42,7 +44,8 @@ export class ReviewOverlay {
     for (const mark of this.marks) {
       const pos = points.get(mark.nodeId);
       if (!pos) continue;
-      const p = bends.get(mark.nodeId)?.midpoint.clone() ?? new Vector3(...pos);
+      const joint = mark.flangeEquipment == null ? undefined : flangeCenter?.(mark.flangeEquipment,mark.nodeId);
+      const p = joint?.clone() ?? bends.get(mark.nodeId)?.midpoint.clone() ?? new Vector3(...pos);
       if (!visible(mark.nodeId,p)) continue;
       p.project(camera);
       if (Math.max(Math.abs(p.x),Math.abs(p.y),Math.abs(p.z)) > 1) continue;
@@ -62,10 +65,14 @@ export class ReviewOverlay {
           group.append(svg("circle",{r:6,fill:"none","stroke-width":2}),v.z>0 ? svg("circle",{r:1.6}) : svg("path",{d:"M-3 -3L3 3M-3 3L3 -3", "stroke-width":1.5}));
         }
       }
-      if (mark.selected || !mark.vector) group.append(svg("circle",{r:10,fill:"none","stroke-width":2}));
+      if (joint && mark.selected) {
+        group.append(svg("circle",{r:15,fill:"none","stroke-width":2,"stroke-dasharray":"18 5.56"}),
+          svg("circle",{r:3,stroke:"#102532"}));
+      } else if (mark.selected || !mark.vector) group.append(svg("circle",{r:10,fill:"none","stroke-width":2}));
       if (!mark.label) continue;
       const width = 14 + mark.label.length*6.9;
-      const left = Math.max(2,Math.min(w-width-2,x+18));
+      const lead = joint && mark.selected ? Math.min(w*.2,160) : 18;
+      const left = Math.max(2,Math.min(w-width-2,x+lead));
       // Keep the entire projected shaft and head of both cases clear. Reserve
       // a band above or below the node even if the other case points back.
       let above = 0, below = 0;
@@ -78,6 +85,7 @@ export class ReviewOverlay {
         }
       }
       const offsets = [-41-above,19+below,-66-above,44+below];
+      if(joint && mark.selected) offsets.unshift(-lead,lead);
       const top = offsets.map(t=>t+y).find(t=> t>=2 && t+22<h &&
         occupied.every(([lx,ly,lw])=> left+width<lx || lx+lw<left || Math.abs(ly-t)>23));
       if (top===undefined) continue;

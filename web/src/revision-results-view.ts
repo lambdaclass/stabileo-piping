@@ -1,7 +1,7 @@
 import type { PipingBundle } from "./types.ts";
 import {
   commonConditions, compareResults, hydraulicMetric, revisionMetrics,
-  type RevisionMetric, type RevisionRow, type RevisionTarget,
+  type RevisionComponent, type RevisionMetric, type RevisionRow, type RevisionTarget,
 } from "./revision-results.ts";
 import "./revision-results.css";
 
@@ -42,12 +42,15 @@ export function resultView(
   const metric = choice("Revision metric", revisionMetrics);
   const condition = choice("Revision condition", {});
   for (const id of ids) condition.add(new Option("Case " + id, id));
+  const component = choice("Revision component", {
+    norm: "Magnitude change", x: "Global X", y: "Global Y", z: "Global Z", distance: "Vector difference |Δ|",
+  });
   const sign = choice("Revision direction", directions);
   const filter = document.createElement("input");
   filter.type = "search";
   filter.placeholder = "Filter by ID or name";
   filter.setAttribute("aria-label", filter.placeholder);
-  controls.append(metric, condition, sign, filter);
+  controls.append(metric, condition, component, sign, filter);
 
   const note = document.createElement("small");
   const summary = document.createElement("strong");
@@ -71,6 +74,7 @@ export function resultView(
   let rows: RevisionRow[] = [];
 
   function render() {
+    const distance = !component.hidden && component.value === "distance";
     const query = filter.value.trim().toLowerCase();
     const shown = rows.filter(r => {
       const state = direction(r);
@@ -118,12 +122,13 @@ export function resultView(
         chart.textContent = result.reason ?? "—";
         continue;
       }
-      if (result.delta > 0) row.cells[3].prepend("+");
+      if (distance) row.dataset.direction = "distance";
+      else if (result.delta > 0) row.cells[3].prepend("+");
       const track = document.createElement("div");
       track.className = "revision-track";
       track.setAttribute("aria-hidden", "true");
       const bar = document.createElement("span");
-      bar.style.width = (peak ? 50 * (Math.abs(result.delta) / peak) : 0) + "%";
+      bar.style.width = (peak ? (distance ? 100 : 50) * (Math.abs(result.delta) / peak) : 0) + "%";
       track.append(bar);
       chart.append(track);
     }
@@ -133,13 +138,23 @@ export function resultView(
     const key = metric.value as RevisionMetric;
     const hydraulic = hydraulicMetric(key);
     condition.hidden = hydraulic;
+    component.hidden = !["movement", "force", "moment"].includes(key);
+    const mode = component.hidden ? "norm" : component.value as RevisionComponent;
+    const distance = mode === "distance";
+    for (const option of Array.from(sign.options)) {
+      option.disabled = distance && ["up", "down"].includes(option.value);
+      if (option.disabled && option.selected) sign.value = "all";
+    }
+    header.cells[1].textContent = distance ? "|Baseline|" : "Baseline";
+    header.cells[2].textContent = distance ? "|Current|" : "Current";
+    header.cells[4].textContent = distance ? "Vector change" : "Decrease / Increase";
     const id = hydraulic ? current.network.conditions[0].id : condition.value;
     note.textContent = (hydraulic ? "Hydraulic reference · " + id : "Common cases only")
-      + " · current − baseline" + (key === "ratio" ? " in percentage points" : "")
+      + (distance ? " · norm of current vector − baseline vector" : " · current − baseline") + (key === "ratio" ? " in percentage points" : "")
       + " · bars scaled to max |Δ| · select ID to focus";
-    header.cells[3].textContent = key === "ratio" ? "Δ (pp)" : "Δ";
+    header.cells[3].textContent = key === "ratio" ? "Δ (pp)" : distance ? "|Δ vector|" : "Δ";
     try {
-      rows = compareResults(baseline, current, key, id);
+      rows = compareResults(baseline, current, key, id, mode);
       sign.disabled = filter.disabled = false;
       render();
     } catch (error) {
@@ -150,7 +165,7 @@ export function resultView(
     }
   }
   sign.onchange = filter.oninput = render;
-  metric.onchange = condition.onchange = update;
+  metric.onchange = condition.onchange = component.onchange = update;
   update();
   return { panel, controls };
 }

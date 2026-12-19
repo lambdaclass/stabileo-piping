@@ -946,3 +946,47 @@ fn reversing_arms_resolve_synchronous_support_differences() {
         previous = error;
     }
 }
+
+#[test]
+fn transient_probes_keep_signed_plant_motion_on_the_full_clock() {
+    use piping_stress::dynamics::transient::{solve, solve_with_probes, LegHistory, MAX_PROBE_SAMPLES};
+    let net = cantilever();
+    let cond = &net.conditions[0];
+    let opts = StressOptions::default();
+    let modal = ModalOptions { num_modes: 2, damping_ratio: 0., ..Default::default() };
+    let times = [0., 0.0002, 0.00056, 0.0011, 0.0012];
+    let tip = SEGMENTS + 1;
+    let legs = [LegHistory {
+        nodes: [1, tip],
+        axis: [0., -3., 4.],
+        thrusts: &[[0., 1000.]; 5],
+    }];
+    let record = |ids: &[usize]| solve_with_probes(&net, cond, &opts, &modal, &times, &legs, &[], ids);
+    let h = record(&[tip, 1]).unwrap();
+    assert_eq!(h.times_s, times);
+    let [root, end] = &h.probe_motion[..] else { panic!("Expected both probes") };
+    assert_eq!((root.node_id, end.node_id, end.point), (1, tip, "node"));
+    assert_eq!(root.translation_m, [[0.; 3]; 5]);
+    assert_eq!(end.translation_m.len(), times.len());
+    assert_eq!(end.translation_m[0], [0.; 3]);
+    for (i, &[x, y, z]) in end.translation_m.iter().enumerate().skip(1) {
+        assert!(y < 0. && z > 0. && x.abs() < 1e-12);
+        assert!((y / z + 0.75).abs() < 1e-6);
+        assert!((x.hypot(y).hypot(z) - h.max_displacement_m[i]).abs() < 1e-12);
+    }
+    let original = solve(&net, cond, &opts, &modal, &times, &legs, &[]).unwrap();
+    let mut json = serde_json::to_value(&h).unwrap();
+    json.as_object_mut().unwrap().remove("probeMotion").unwrap();
+    assert_eq!(json, serde_json::to_value(&original).unwrap());
+
+    assert!(record(&[tip, tip]).is_err());
+    let missing = record(&[tip, 999]).unwrap();
+    assert_eq!(missing.probe_motion.len(), 1);
+    assert_eq!(missing.probe_motion[0].node_id, tip);
+    assert!(missing.warnings.iter().any(|w| w.contains("unavailable at N999")));
+    let large = record(&(1..=MAX_PROBE_SAMPLES / times.len() + 1).collect::<Vec<_>>()).unwrap();
+    assert!(large.probe_motion.is_empty());
+    assert!(large.warnings.iter().any(|w| w.contains("Probe motion omitted")));
+    assert_eq!(large.max_displacement_m, original.max_displacement_m);
+    assert_eq!(large.governing_ratio, original.governing_ratio);
+}

@@ -1,4 +1,6 @@
+import { sites as flangeSites, FlangeBook, type Cut as FlangeCut } from "./flange-data.ts";
 import { showTemperatures } from "./temperature-map.ts";
+import "./support-seats.css";
 import { memberPanel } from "./member-diagram.ts";
 import { waveControls } from "./wave-playback.ts";
 import { modalControls } from "./modal-playback.ts";
@@ -418,6 +420,7 @@ class PipingWorkbenchApp {
   private solveState: SolveState = "loading";
   private solveError?: string;
   private stressDraft?: "validated" | "invalid";
+  private flangeBook = new FlangeBook();
   private sideReview = new ReviewSide((pick, zoom) => {
     this.handleSelect(pick);
     if (zoom) {
@@ -871,6 +874,7 @@ class PipingWorkbenchApp {
       memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
     byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
       revisionPanel(this.bundle.network, this.history, {
+        download: downloadText,
         solved: () => this.solveState === "solved" && engine.mode === "wasm" &&
           this.history.current?.snapshot === snapshotNetwork(this.bundle.network),
         locate: target => {
@@ -991,6 +995,10 @@ class PipingWorkbenchApp {
       this.viewer.setDisplayOptions({ orthographic: !this.viewer.getDisplayOptions().orthographic });
       this.syncDisplayControls();
     });
+    byId("btn-four-views").onclick = () => {
+      const issue = this.viewer.openFourViews(this.bundle.network.name);
+      if (issue) this.toast("warn", "Four views", issue);
+    };
     // Camera presets
     document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2521,7 +2529,7 @@ class PipingWorkbenchApp {
     this.openDockTool("command", title);
   }
 
-  private openCommandTool(command: NetworkCommand): void {
+  private openCommandTool(command: NetworkCommand, cut?: FlangeCut): void {
     const network = this.bundle.network;
     const out = byId<HTMLElement>("command-result");
     const actions = byId<HTMLElement>("command-actions");
@@ -2531,6 +2539,17 @@ class PipingWorkbenchApp {
     form.className = "command-inputs";
     const readInputs = commandInputs(command, network, form, this.selection?.kind === "edge" ? this.selection.id : undefined,
       this.selection?.kind === "node" ? this.selection.id : undefined);
+    if (cut && command==="checkFlangeDesign") {
+      const location = form.querySelector<HTMLSelectElement>("select")!;
+      location.value = cut.edgeId + ":" + cut.nodeId;
+      if (!location.value) throw new Error("The selected flange cut is no longer available.");
+      // Example dimensions in the standalone calculator are unrelated to a selected pipe.
+      form.querySelectorAll<HTMLInputElement>('input[type="number"]').forEach(input => { input.value = ""; });
+      const note = document.createElement("p");
+      note.className = "review-caution";
+      note.textContent = "Only the load source is linked. Enter the actual flange, bolting, gasket and allowable data. The register does not supply Appendix 2 dimensions.";
+      form.prepend(note);
+    }
     // The isometric's title block carries the report's (Export ▸ Title block…).
     const readRequest: typeof readInputs = command === "renderIsometricSvg"
       ? () => ({ ...readInputs(), options: isometricSheetOptions(this.reportInfo, this.bundle.network.name) }) as ReturnType<typeof readInputs>
@@ -2815,7 +2834,7 @@ class PipingWorkbenchApp {
           network,
           event,
           options,
-          history.checked ? { ...stress, timeHistory: true, modes: value("modes"), damping: value("damping") / 100, dampers }
+          history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true, modes: value("modes"), damping: value("damping") / 100, dampers }
             : modalInput.checked || dlf > 0 ? stress : undefined,
         )
         .then((data) => {
@@ -2957,6 +2976,15 @@ class PipingWorkbenchApp {
       }
     }
     switch (command) {
+      case "reviewFlangeContact":
+        return { command, input: {
+          studCount: 12, boltCircleMm: 269.9, gasketIdMm: 168, gasketDiameterMm: 186, gasketOdMm: 205,
+          preloadKn: 35, studStiffnessKnMm: 300, gasketStiffnessMpaMm: 150,
+          axialKn: 0, pressureKpa: 1500, localBendingKnm: [0, 0],
+        } };
+      case "reviewFlanges":
+        this.flangeBook.bind(flangeSites(network, this.catalog));
+        return { ...base, flanges: [...this.flangeBook.specs.values()] };
       case "reviewPressureCycle": {
         const from = network.conditions.find(c => c.id === this.structuralReview.selectedConditionId) ?? network.conditions[0];
         const to = network.conditions.find(c => c.temperatureC === from?.temperatureC && c.pressurePa !== from.pressurePa);
@@ -3065,6 +3093,7 @@ class PipingWorkbenchApp {
     if (this.historyResetPending) {
       this.setDrawingFocus(false);
       this.pinOverview=false;
+      this.flangeBook.reset();
       this.clearStructure();
       this.catalogRead++;
       this.catalogHistory = new WeakMap();
@@ -3625,6 +3654,36 @@ class PipingWorkbenchApp {
     byId<HTMLSelectElement>("case-select").addEventListener("change", (e) => {
       this.selectCase((e.currentTarget as HTMLSelectElement).value);
     });
+    byId("btn-flanges").onclick = () => {
+      if (this.solveState !== "solved" && this.stressDraft !== "validated") {
+        this.toast("warn", "Flange Engineering", "Open a solved model or validated structural draft first.");
+        return;
+      }
+      const sites = flangeSites(this.bundle.network, this.catalog);
+      if (!sites.length) { this.toast("warn","Flange Engineering","Add a pipe first."); return; }
+      this.viewer.move.close();
+      this.setDrawingFocus(false);
+      this.viewer.clearMode();
+      this.viewer.clearPressure();
+      this.showDeformed = false;
+      this.applyCase();
+      this.sideReview.flanges({
+        sites, network: toWasmNetwork(this.bundle.network), selection: this.selection,
+        book: this.flangeBook, download: downloadText, project: this.bundle.network.name,
+        inspect: (site, cls) => this.viewer.inspectJoint(site, cls),
+        focus: site => {
+          if (this.viewer.isIsolated) { this.viewer.setIsolation(null); this.syncIsolation(); }
+          if (site) this.viewer.focusJoint(site.nodeId,site.equipment);
+          else this.viewer.setViewPreset("fit");
+        },
+        design: cut => {
+          this.sideReview.close();
+          this.openCommandTool("checkFlangeDesign", cut);
+        },
+      });
+      this.viewer.resize();
+      this.viewer.setViewPreset("fit");
+    };
     byId("btn-vectors").onclick = () => {
       this.viewer.move.close();
       if (this.sideReview.reactionCase) { this.sideReview.close(); return; }
@@ -3719,6 +3778,28 @@ class PipingWorkbenchApp {
       const keys = this.caseSet.cases.map((c) => c.key);
       const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets()));
       downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+    });
+    byId("report-body").addEventListener("click", event => {
+      const button = (event.target as Element).closest<HTMLButtonElement>("button[data-support-node]");
+      if (!button) return;
+      const id = Number(button.dataset.supportNode);
+      const sheet = this.currentSupportSheets()?.sheets.find(s => s.conditionId === button.dataset.supportCondition);
+      if (!sheet?.supports.some(s => s.nodeId === id) || !this.bundle.network.nodes.some(n => n.id === id)) return;
+      const showSeat = window.innerWidth >= 1000 && sheet.supports.some(s => s.nodeId === id && s.verticalSeat);
+      if (showSeat && this.viewer.isIsolated) {
+        this.viewer.setIsolation(null);
+        this.syncIsolation();
+      }
+      this.handleSelect({kind:"node", id}, true);
+      this.focusSupport(id);
+      if (showSeat) {
+        this.viewer.clearMode();
+        this.viewer.move.close();
+        if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+        this.setMode("model", false);
+        this.sideReview.showSeats(sheet, id, () => this.showResults("reports"), button.dataset.supportReference === "SUS");
+        this.viewer.resize();
+      }
     });
     byId<HTMLButtonElement>("btn-report-stabileo").addEventListener("click", () => {
       const slug = slugify(this.bundle.network.name);
@@ -4323,6 +4404,7 @@ class PipingWorkbenchApp {
   private applyCatalog(data?:VisualCatalog, automatic=false) {
     if (!automatic) this.catalogHistory = new WeakMap();
     this.catalogRead++;
+    this.sideReview.closeFlanges();
     this.catalog=data;
     if (data && this.history.current?.snapshot === snapshotNetwork(this.bundle.network)) this.rememberCatalog();
     this.clearance.clear();
