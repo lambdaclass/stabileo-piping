@@ -92,7 +92,7 @@
 .bend-lines .bend-trace-0 { stroke: var(--accent); }
 .bend-lines .bend-trace-1 { stroke: var(--warn); }
 .bend-lines polyline.bend-trace-1 { stroke-dasharray: 6 3; }
-.bend-lines circle { fill: var(--bg-surface); stroke-width: 2px; }
+.bend-lines .bend-dot { stroke-linecap: round; stroke-width: 8px; vector-effect: non-scaling-stroke; }
 .bend-lines small:nth-child(3) { float: right; }
 .bend-lines small:last-child { position: absolute; top: -6px; left: 0; }
 .bend-readings { display: grid; gap: 6px; }

@@ -97,7 +97,9 @@ function index(data: unknown, network: PipingNetwork) {
     if (kind.kind !== "valve" || (kind.massKg ?? 0) <= 0) continue;
     // Match generateBom's length cutoff when classifying the source of valve weights.
     const a = positions.get(from), b = positions.get(to);
-    if (!a || !b || Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]) <= 1e-6) continue;
+    if (!a || !b) continue;
+    const length = Math.hypot(b[0]-a[0], b[1]-a[1], b[2]-a[2]);
+    if (!Number.isFinite(length) || length <= 1e-6) continue;
     const key = valveKey(kind.dn, kind.schedule);
     entered.set(key, (entered.get(key) ?? 0) + 1);
   }

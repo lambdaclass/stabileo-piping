@@ -3,12 +3,15 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { download, open, save } from "./workbench.mjs";
 
-async function setup(t) {
+async function setup(t, edit) {
   const p = await open(t);
   await p.setViewportSize({width: 1460, height: 1020});
   const path = "../docs/examples/pressure-bend.json";
   const {network} = JSON.parse(await readFile(path, "utf8"));
-  await p.setInputFiles("#file-upload", path);
+  edit?.(network);
+  await p.setInputFiles("#file-upload", {
+    name:"pressure-bend.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify({network})),
+  });
   await p.waitForFunction(name => document.querySelector("#network-title").textContent === name, network.name);
   await p.click("#tab-button-issues");
   await p.click("#toggle-structural-review");
@@ -24,6 +27,15 @@ async function setup(t) {
   const json = async () => JSON.parse(await download(p, () => panel.getByText("Export JSON", {exact:true}).click()));
   return {p, panel, mode, enabled, run, n3, n4, result, json};
 }
+
+test("a corner carrying a support is not offered for a prescribed bend rotation", async t => {
+  const {enabled, n3, n4} = await setup(t, network => {
+    network.nodes.find(n => n.id === 3).support = {kind:"rest", friction:0};
+  });
+  await enabled.check();
+  assert.equal(await n3.count(), 0);
+  assert.ok(await n4.isVisible());
+});
 
 test("pressure review accepts only explicit, temporary bend rotations and drops stale comparisons", async t => {
   const {panel, mode, enabled, run, n3, n4, result, json} = await setup(t);

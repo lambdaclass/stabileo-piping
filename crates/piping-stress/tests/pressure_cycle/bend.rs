@@ -403,6 +403,8 @@ fn prescribed_turn_matches_two_seat_virtual_work_and_keeps_base_results() {
         serde_json::from_str(include_str!("../data/opening_work.json")).unwrap();
     let ccx: [Solid; 4] = serde_json::from_str(include_str!("../data/ccx_cycle.json")).unwrap();
     let mut max_normal_delta = 0f64;
+    let mut max_shear_delta = 0f64;
+    let mut max_motion_delta = 0f64;
     assert_eq!(study.steps.len(), 65);
     assert_eq!(virtual_work.len(), 65);
     for (i, s) in study.steps.iter().enumerate() {
@@ -422,10 +424,58 @@ fn prescribed_turn_matches_two_seat_virtual_work_and_keeps_base_results() {
             let solid = &ccx[2].path.steps[i].contacts[j];
             assert_eq!(solid.state, g.state);
             max_normal_delta = max_normal_delta.max((solid.normal - g.normal_kn).abs());
+            for (a, b) in solid.shear.iter().zip(g.friction_kn) {
+                max_shear_delta = max_shear_delta.max((a - b).abs());
+            }
+            for (a, b) in solid.motion.iter().zip(g.relative_m) {
+                max_motion_delta = max_motion_delta.max((a - b).abs());
+            }
         }
     }
     // Pin the unresolved difference, even though all contact labels match.
     close(max_normal_delta, 0.224977, 1e-6);
+    close(max_shear_delta, 0.0675, 5e-5);
+    close(max_motion_delta * 1e6, 22.94, 0.005);
+}
+
+#[test]
+fn horizontal_opening_rotates_the_free_leg_about_the_chord_centroid() {
+    // Eight equal chords carry equal turns. Their midpoint offsets from
+    // the corner average to the trapezoidal mean along the quarter arc.
+    let radius = 0.3;
+    let mean = (0.5
+        + (1..8)
+            .map(|k| (k as f64 * super::PI / 16.).sin())
+            .sum::<f64>())
+        / 8.;
+    let offset = radius * (1. - mean);
+    for side in [-1., 1.] {
+        let (mut net, _) = example();
+        net.nodes.truncate(3);
+        net.edges.truncate(2);
+        net.nodes[1].position = [2., 0., 0.];
+        net.nodes[1].support = super::SupportKind::Free;
+        net.nodes[2].position = [2., side * 2., 0.];
+        net.nodes[2].support = super::SupportKind::Rest { friction: 0. };
+        if let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[0].kind {
+            *bend_radius_m = Some(radius);
+        }
+        if let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[1].kind {
+            *bend_radius_m = None;
+        }
+        let opening = BendOpening {
+            node_id: 2,
+            micro_rad_per_mpa: 1000.,
+        };
+        let result = review_with_bend_openings(&net, "LOW", "HIGH", 4, 1, &[opening]).unwrap();
+        let study = result.bend_opening_study.unwrap();
+        let base = result.steps[4].contacts[0].relative_m;
+        let moved = study.steps[4].contacts[0].relative_m;
+        let turn = 0.008;
+        close(moved[0] - base[0], turn * (2. - offset), 1e-9);
+        close(moved[1] - base[1], -side * turn * offset, 1e-9);
+        close(moved[2] - base[2], 0., 1e-10);
+    }
 }
 
 #[test]

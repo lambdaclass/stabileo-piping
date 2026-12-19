@@ -35,10 +35,11 @@ export function quantityView(
     body.replaceChildren();
     const totals: (number | null)[] = [0, 0, 0];
     function cells(row: HTMLTableRowElement, values: (number | null)[]) {
-      values.forEach((v, i) => {
+      values.forEach((value, i) => {
+        const v = value === null ? null : Number(value.toFixed(6));
         const cell = row.insertCell();
         cell.className = "num";
-        cell.textContent = v === null ? "—" : (i === 2 && v > 0 ? "+" : "") + Number(v.toFixed(6));
+        cell.textContent = v === null ? "—" : (i === 2 && v > 0 ? "+" : "") + v;
         if (i === 2 && v) cell.dataset.change = v > 0 ? "added" : "removed";
       });
     }

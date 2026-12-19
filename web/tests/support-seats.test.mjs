@@ -37,6 +37,9 @@ test("support report locates a lifted seat and carries the same states into JSON
   const {network} = JSON.parse(await readFile(path, "utf8"));
   await page.setInputFiles("#file-upload", path);
   await page.waitForFunction(name => document.querySelector("#network-title").textContent === name, network.name);
+  await page.selectOption("#quick-select", "node:1");
+  await page.click("#btn-isolate");
+  assert.ok(await page.isVisible("#isolation-note"));
   await page.click('[data-workspace="deliverables"]');
   await page.selectOption("#report-select", "supportLoads");
   await page.waitForSelector("#btn-report-sheet-json:enabled");
@@ -61,6 +64,7 @@ test("support report locates a lifted seat and carries the same states into JSON
   const current = await page.inputValue("#case-select");
   await summary.locator('[data-support-node="2"][data-support-condition="LIFT"]').click();
   assert.equal(await page.inputValue("#quick-select"), "node:2");
+  assert.ok(await page.isHidden("#isolation-note"));
   assert.equal(await page.inputValue("#case-select"), current);
   const side = page.locator("#review-side");
   assert.match(await side.innerText(), /Sheet · LIFT/);

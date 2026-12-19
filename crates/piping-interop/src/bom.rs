@@ -233,6 +233,13 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
         let Some(len_m) = net.edge_length(edge).filter(|&l| l > 1e-6 && edge.from != edge.to) else {
             continue;
         };
+        // Imported rigid links occupy geometry but specify neither pipe stock
+        // nor a pipe connection from which to infer a fitting.
+        if matches!(edge.kind, EdgeKind::Pipe { .. })
+            && net.stress_data.sections.get(&edge.id).is_some_and(|s| s.rigid_mass_kg.is_some())
+        {
+            continue;
+        }
         incident.entry(edge.from).or_default().push(idx);
         incident.entry(edge.to).or_default().push(idx);
 
@@ -1114,6 +1121,25 @@ mod tests {
             totals.push(bom.total_steel_mass_kg);
         }
         assert_eq!(totals[0], totals[1]);
+    }
+
+    #[test]
+    fn imported_rigid_links_contribute_no_pipe_insulation_or_inferred_fittings() {
+        let mut net = mto_test_network();
+        if let EdgeKind::Pipe { dn, .. } = &mut net.edges[1].kind {
+            *dn = 250;
+        }
+        let mut without = net.clone();
+        without.edges.remove(1);
+        let expected = render_bom_csv(&generate_bom(&without));
+        assert_ne!(render_bom_csv(&generate_bom(&net)), expected);
+        for mass in [0., 40.] {
+            let section = serde_json::from_value(serde_json::json!({
+                "odM": 0.273, "wallM": 0.00927, "fluidDensityKgM3": 0., "rigidMassKg": mass
+            })).unwrap();
+            net.stress_data.sections.insert(2, section);
+            assert_eq!(render_bom_csv(&generate_bom(&net)), expected);
+        }
     }
 
     #[test]

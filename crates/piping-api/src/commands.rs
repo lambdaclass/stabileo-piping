@@ -910,7 +910,9 @@ fn surge_with_stress(
             ..Default::default()
         };
         let probes = if check.record_probe_motion {
-            surge.history.iter().map(|probe| probe.node_id).collect::<Vec<_>>()
+            // Keep hydraulic history intact, with one motion trace per node in request order.
+            let mut seen = std::collections::HashSet::new();
+            surge.history.iter().map(|probe| probe.node_id).filter(|id| seen.insert(*id)).collect::<Vec<_>>()
         } else {
             Vec::new()
         };

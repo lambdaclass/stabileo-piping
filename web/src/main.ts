@@ -3732,9 +3732,14 @@ class PipingWorkbenchApp {
       const id = Number(button.dataset.supportNode);
       const sheet = this.currentSupportSheets()?.sheets.find(s => s.conditionId === button.dataset.supportCondition);
       if (!sheet?.supports.some(s => s.nodeId === id) || !this.bundle.network.nodes.some(n => n.id === id)) return;
+      const showSeat = window.innerWidth >= 1000 && sheet.supports.some(s => s.nodeId === id && s.verticalSeat);
+      if (showSeat && this.viewer.isIsolated) {
+        this.viewer.setIsolation(null);
+        this.syncIsolation();
+      }
       this.handleSelect({kind:"node", id}, true);
       this.focusSupport(id);
-      if (window.innerWidth >= 1000 && sheet.supports.some(s => s.nodeId === id && s.verticalSeat)) {
+      if (showSeat) {
         this.viewer.clearMode();
         this.viewer.move.close();
         if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
