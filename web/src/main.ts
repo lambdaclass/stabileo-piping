@@ -3664,6 +3664,12 @@ class PipingWorkbenchApp {
       this.sideReview.flanges({
         sites, network: toWasmNetwork(this.bundle.network), selection: this.selection,
         book: this.flangeBook, download: downloadText, project: this.bundle.network.name,
+        inspect: (site, cls) => this.viewer.inspectJoint(site, cls),
+        focus: site => {
+          if (this.viewer.isIsolated) { this.viewer.setIsolation(null); this.syncIsolation(); }
+          if (site) this.viewer.focusJoint(site.nodeId,site.equipment);
+          else this.viewer.setViewPreset("fit");
+        },
         design: cut => {
           this.sideReview.close();
           this.openCommandTool("checkFlangeDesign", cut);

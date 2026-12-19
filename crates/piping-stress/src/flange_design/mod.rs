@@ -2,6 +2,7 @@
 //! Appendix 2, and ASME PCC-1 (2010), Appendix O. Kellogg pressure conversion
 //! is a piping-load approximation applied to the Appendix 2 operating checks.
 
+pub mod contact;
 mod hub;
 mod review;
 pub use review::{review_flanges, FlangeReview, FlangeSpec};
@@ -265,6 +266,7 @@ struct OperatingLoad {
     pressure_mpa: f64,
     axial_kn: f64,
     bending_knm: f64,
+    local_bending_knm: [f64; 2],
 }
 
 /// Check a single flange. With a modeled cut, evaluate the solved SUS and OPE section forces
@@ -347,6 +349,7 @@ pub fn check_flange_design(
         pressure_mpa: input.design_pressure_mpa,
         axial_kn: 0.0,
         bending_knm: 0.0,
+        local_bending_knm: [0.; 2],
     }];
     if let Some((network, location, options)) = model {
         loads.extend(model_loads(network, location, options)?);
@@ -718,6 +721,7 @@ fn cut_loads(
                 pressure_mpa: pressure,
                 axial_kn: n,
                 bending_knm: my.hypot(mz),
+                local_bending_knm: [my, mz],
             });
             Ok::<_, String>(())
         };

@@ -1,3 +1,4 @@
+import { contactDialog } from "./flange-contact.ts";
 import { assembly } from "./flange-assembly.ts";
 import {
   type FlangeBook,
@@ -23,12 +24,14 @@ export type FlangeContext = {
   project: string;
   download: (file: string, text: string, mime: string) => void;
   design: (cut: Cut) => void;
+  focus: (site?: Site) => void;
+  inspect: (site?: Site, cls?: string) => void;
 };
 const pc = (v: number) => (v * 100).toFixed(1) + "%";
 export function flangePanel(
   root: HTMLElement,
   ctx: FlangeContext,
-  locate: (id: number, zoom: boolean) => void,
+  locate: (id: number) => void,
   marks: (items: ReviewMark[]) => void,
 ) {
   const { sites, book, download } = ctx;
@@ -41,9 +44,9 @@ export function flangePanel(
   const panel = document.createElement("div");
   panel.className = "flange-panel";
   panel.innerHTML = `
-    <div class="fj-drawing"><div class="fj-assembly"></div><span>EXPLODED · SCHEMATIC</span><small>Drag to rotate</small></div>
+    <div class="fj-drawing"></div>
     <section>
-      <div class="fj-head"><b></b><button class="btn btn-xs fj-focus">Locate</button></div>
+      <div class="fj-head"><b></b><div><button class="btn btn-xs fj-all">Overview</button> <button class="btn btn-xs fj-focus">Locate</button></div></div>
       <select aria-label="Pipe end" class="fj-end"></select>
       <div class="fj-side-note"></div>
       <form>
@@ -77,9 +80,9 @@ export function flangePanel(
     </footer>`;
   root.append(panel);
   const get = <T extends HTMLElement = HTMLElement>(s: string) => panel.querySelector<T>(s)!;
-  let cleanup = () => {};
+  let detail: ReturnType<typeof assembly> | undefined;
   try {
-    cleanup = assembly(get(".fj-assembly"));
+    detail = assembly(get(".fj-drawing"));
   } catch {
     get(".fj-drawing").hidden = true;
   }
@@ -101,7 +104,15 @@ export function flangePanel(
   let active = sites[0];
   let worker: Worker | undefined;
   let review: Review | undefined;
+  const contact = contactDialog(download);
+  const openContact = panel.querySelector<HTMLButtonElement>(".fc-open");
+  if (openContact)
+    openContact.onclick = () => {
+      const row = review?.rows.find((r) => key(r.spec.location) === key(active));
+      if (row && review && peak(row)) contact.open(active, row, review.networkFingerprint);
+    };
   function clear() {
+    contact.clear();
     worker?.terminate();
     worker = undefined;
     review = undefined;
@@ -135,6 +146,8 @@ export function flangePanel(
     const rowMap = new Map(review?.rows.map((r) => [key(r.spec.location), r]));
     const row = rowMap.get(key(active));
     const top = peak(row);
+    ctx.inspect(active, cls.value);
+    detail?.update(active, cls.value, diameter.valueAsNumber, top);
     result.replaceChildren();
     if (row?.issue) result.textContent = row.issue;
     if (top && row) {
@@ -206,6 +219,7 @@ export function flangePanel(
         badges.set(site.nodeId, {
           nodeId: site.nodeId,
           selected: site === active,
+          flangeEquipment: site.equipment,
           label:
             "N" +
             site.nodeId +
@@ -232,7 +246,10 @@ export function flangePanel(
     group.value = spec?.materialGroup ?? "";
     diameter.value = spec ? String(spec.gasketDiameterMm) : "";
     paint();
-    if (select) locate(site.nodeId, false);
+    if (select) {
+      locate(site.nodeId);
+      ctx.focus(site);
+    }
   }
   function follow(pick: SelectionTarget) {
     if (!pick || pick.kind === "obstacle") return;
@@ -243,7 +260,11 @@ export function flangePanel(
     else if (!match) msg.textContent = "Pick a pipe, valve, pump or connected node.";
   }
   end.onchange = () => choose(sites[end.selectedIndex], true);
-  get(".fj-focus").onclick = () => locate(active.nodeId, true);
+  get(".fj-focus").onclick = () => {
+    locate(active.nodeId);
+    ctx.focus(active);
+  };
+  get(".fj-all").onclick = () => ctx.focus();
   get(".fj-design").onclick = () => ctx.design(active);
   get<HTMLFormElement>("form").oninput = () => {
     if (!dirty) {
@@ -251,6 +272,9 @@ export function flangePanel(
       dirty = true;
       paint();
       msg.textContent = "Draft only · Assign cut to use these values.";
+    } else {
+      ctx.inspect(active, cls.value);
+      detail?.update(active, cls.value, diameter.valueAsNumber);
     }
   };
   get<HTMLFormElement>("form").onsubmit = (e) => {
@@ -344,8 +368,10 @@ export function flangePanel(
     follow,
     close() {
       disposed = true;
+      ctx.inspect();
       clear();
-      cleanup();
+      contact.dispose();
+      detail?.dispose();
     },
   };
 }

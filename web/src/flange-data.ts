@@ -2,7 +2,14 @@ import type { PipingNetwork } from "./types.ts";
 import type { VisualCatalog } from "./catalog.ts";
 
 export type Cut = { edgeId: number; nodeId: number };
-export type Site = Cut & { dn: number; other: number; label: string; equipment?: number; candidate: boolean };
+export type Site = Cut & {
+  dn: number;
+  other: number;
+  label: string;
+  equipment?: number;
+  schematic?: boolean;
+  candidate: boolean;
+};
 export type Spec = { location: Cut; flangeClass: string; materialGroup: string; gasketDiameterMm: number };
 export type Reading = {
   conditionId: string;
@@ -12,6 +19,7 @@ export type Reading = {
   pressureKpa: number;
   axialKn: number;
   bendingKnm: number;
+  localBendingKnm?: [number, number];
   externalKpa: number;
   totalKpa: number;
   ratingKpa: number;
@@ -33,13 +41,17 @@ export function peak(row?: Row) {
 }
 export function sites(network: PipingNetwork, catalog?: VisualCatalog) {
   const list: Site[] = [];
-  const equipment = new Map<number, { id: number; type: string }>();
+  const equipment = new Map<number, { id: number; type: string; slipOn: boolean }>();
   for (const e of network.edges) {
     if (e.kind.kind === "pipe") continue;
     const valve = catalog?.valves.find((v) => v.edge === e.id);
     if (valve && ["weld", "union"].includes(valve.connection)) continue;
     for (const n of [e.from, e.to])
-      equipment.set(n, { id: e.id, type: e.kind.kind === "pump" ? "Pump" : "Valve" });
+      equipment.set(n, {
+        id: e.id,
+        slipOn: valve?.connection === "slipOn",
+        type: e.kind.kind === "pump" ? "Pump" : "Valve",
+      });
   }
   for (const edge of network.edges) {
     if (edge.kind.kind !== "pipe") continue;
@@ -55,6 +67,7 @@ export function sites(network: PipingNetwork, catalog?: VisualCatalog) {
         dn: edge.kind.dn,
         label,
         equipment: eq?.id,
+        schematic: declared || eq?.slipOn,
         candidate: !!eq || declared,
       });
     }

@@ -237,7 +237,7 @@ mod tests {
             .get("tools")
             .and_then(Value::as_array)
             .expect("tools must be an array");
-        assert_eq!(tools.len(), 61);
+        assert_eq!(tools.len(), 62);
 
         let names: Vec<&str> = tools
             .iter()
@@ -279,6 +279,7 @@ mod tests {
             "supportLoadEnvelope",
             "checkFlangeLeakage",
             "reviewFlanges",
+            "reviewFlangeContact",
             "checkFlangeDesign",
             "checkApi610",
             "checkBranchTee",
@@ -324,6 +325,7 @@ mod tests {
             "supportLoadEnvelope",
             "checkFlangeLeakage",
             "reviewFlanges",
+            "reviewFlangeContact",
             "checkFlangeDesign",
             "checkApi610",
             "checkBranchTee",

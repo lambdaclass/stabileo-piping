@@ -1,3 +1,4 @@
+import type { JointProfile } from "./flange-profile.ts";
 import type { PumpFrame } from "./pump-frame.ts";
 /**
  * Piping components for the 3D viewer, built from the element's outside diameter and the model
@@ -28,6 +29,7 @@ import {
 export type Finish = "metal" | "paint" | "insulation" | "support" | "direction" | "glyph" | "annotation";
 
 export interface PartSink {
+  flangeProfile?: (key: string | null, end: 0 | 1) => JointProfile | undefined;
   add(finish: Finish, geo: THREE.BufferGeometry, frame: THREE.Matrix4 | null, color: PartColor, key: string | null): void;
 }
 
@@ -98,14 +100,14 @@ export const VALVE_STYLE_LABEL: Record<ValveStyle, string> = {
 };
 
 /** Flange joint at local x of `frame`; flanges/bolts are fixed metal, keyed to `key`. */
-export function addFlangeJoint(sink: PartSink, frame: THREE.Matrix4, od: number, x: number, hubLeft: boolean, hubRight: boolean, key: string | null, seg: number): number {
-  const j = flangeJoint(od, x, hubLeft, hubRight, seg);
+export function addFlangeJoint(sink: PartSink, frame: THREE.Matrix4, od: number, x: number, hubLeft: boolean, hubRight: boolean, key: string | null, seg: number, end: 0 | 1 = x < 0 ? 0 : 1): number {
+  const dims = flangeDims(od, sink.flangeProfile?.(key, end));
+  const j = flangeJoint(od, x, hubLeft, hubRight, seg, dims);
   for (const g of j.metal) sink.add("metal", g, frame, fixed(HEX.flange), key);
   for (const g of j.bolts) sink.add("metal", g, frame, fixed(HEX.bolt), key);
   for (const g of j.gasket) sink.add("paint", g, frame, fixed(HEX.gasket), key);
   // Machined outer lips and a weld at each pipe-side neck.
   if (seg >= 20) {
-    const dims = flangeDims(od);
     for (const side of [-1,1]) {
       const rim = x + side * (dims.gap / 2 + dims.thickness * .86);
       sink.add("metal",ringX(dims.od * .498,dims.thickness * .047,rim,seg),frame,fixed(HEX.weld),key);
@@ -347,7 +349,7 @@ export function buildPump(
   dischargeOd: number,
   seg: number,
   resolved?: PumpFrame,
-): { frame:THREE.Matrix4; localBounds:THREE.Box3; bodyBounds: THREE.Box3; necks:THREE.Vector3[][] } {
+): { frame:THREE.Matrix4; localBounds:THREE.Box3; bodyBounds: THREE.Box3; necks:THREE.Vector3[][]; flangeCenters:THREE.Vector3[] } {
   const key = `edge:${edgeId}`;
   const pipe = edgeColor(edgeId, "pipe", HEX.pipe);
   const casing = edgeColor(edgeId, "body", HEX.pumpCasing);
@@ -388,7 +390,7 @@ export function buildPump(
     for (const [i, port] of resolved.ports.entries()) {
       const od = i ? dischargeOd : suctionOd;
       const flange = makeFrame(port.point, port.axis);
-      addFlangeJoint(sink, flange, od, 0, false, true, key, seg);
+      addFlangeJoint(sink, flange, od, 0, false, true, key, seg, i ? 1 : 0);
       const delta=port.point.clone().sub(casingCenter);
       const distance=delta.length();
       if (distance < 1e-6) { necks.push([]); continue; }
@@ -560,7 +562,9 @@ export function buildPump(
   }
   const localBounds=new THREE.Box3(new THREE.Vector3(-baseWidth*.53,yBase0,zBase-.34*Rc),
     new THREE.Vector3(baseWidth*.53,yBase1,1.65*Rm));
-  return { frame,localBounds,bodyBounds:localBounds.clone().applyMatrix4(frame),necks };
+  const flangeCenters = resolved ? resolved.ports.map(port => port.point.clone())
+    : [xS-jS/2, xD+jD/2].map(x => new THREE.Vector3(x,0,0).applyMatrix4(frame));
+  return { frame,localBounds,bodyBounds:localBounds.clone().applyMatrix4(frame),necks,flangeCenters };
 }
 
 /** Tee (or branch connection) at a node. `frame`: +X along the header, +Z toward the branch. */

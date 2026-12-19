@@ -1,3 +1,6 @@
+import { jointModel, parts } from "../src/flange-model.ts";
+import { jointProfile } from "../src/flange-profile.ts";
+import { flangeDims } from "../src/viewer-parts.ts";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { open, download, save } from "./workbench.mjs";
@@ -125,4 +128,139 @@ test("real WASM batch, independent design cut, pinned revision, invalidation and
   assert.equal(await p.locator('#command-result input[type="number"]').first().inputValue(), "");
   assert.equal(await p.isVisible("#review-side"), false);
   assert.deepEqual((await save(p)).network, before.network);
+});
+
+test("reference details and plant hardware match, with explicit fallback for unknown sizes and other joints", () => {
+  const od = 0.1683;
+  const ordinary = flangeDims(od);
+  for (const [cls, diameter, bolts, pcd] of [
+    [150, 280, 8, 241.3],
+    [300, 320, 12, 269.9],
+    [600, 355, 12, 292.1],
+  ]) {
+    const profile = jointProfile(150, "class" + cls);
+    assert.equal(profile.reference, true);
+    assert.deepEqual([profile.od, profile.count, profile.circle], [diameter, bolts, pcd]);
+    const dims = flangeDims(od, profile);
+    assert.equal(dims.bolts, bolts);
+    assert.equal(dims.od, diameter / 1000);
+    assert.equal(dims.boltCircleR, pcd / 2000);
+    assert.ok(Math.abs(dims.hubLength + dims.thickness - ordinary.hubLength - ordinary.thickness) < 1e-12);
+    for (const view of ["assembled", "exploded", "section"]) {
+      const model = jointModel(profile, view, 186);
+      const washers = model.group.children.filter((m) => m.userData.part === "washer");
+      assert.equal(washers.length, view === "section" ? bolts : bolts * 2);
+      assert.equal(model.showG, true);
+      assert.deepEqual(
+        new Set(model.group.children.map((m) => m.userData.part)),
+        new Set(Object.keys(parts)),
+      );
+      for (const geo of new Set(model.group.children.map((m) => m.geometry))) {
+        geo.computeBoundingSphere();
+        assert.ok(Number.isFinite(geo.boundingSphere.radius));
+      }
+      model.dispose();
+    }
+  }
+  assert.deepEqual(flangeDims(od, jointProfile(80, "class150")), ordinary);
+  assert.equal(jointProfile(150, "class900").reference, false);
+  assert.equal(jointProfile(65, "class150").reference, false);
+  const slip = sites(net, { valves: [{ edge: 3, connection: "slipOn" }] }).find((s) => s.candidate);
+  assert.equal(jointProfile(slip.dn, "class300", slip.schematic).reference, false);
+});
+
+test("joint inspection keeps the cut, exposes signed moments and clears stale arrows", async (t) => {
+  const p = await open(t);
+  await p.setViewportSize({ width: 1440, height: 950 });
+  await launch(p);
+  await p.selectOption(".fj-end", "7:5");
+  await assign(p, "class300");
+  const { review } = JSON.parse(await download(p, () => p.click(".fj-json")));
+  const governing = peak(review.rows[0]);
+  const [my, mz] = governing.localBendingKnm;
+  assert.ok(Math.abs(Math.hypot(my, mz) - governing.bendingKnm) < 1e-10);
+  assert.match(await p.innerText(".fj-profile"), /Ø320 mm · 12 holes/);
+  await p.click(".fj-enlarge");
+  await p.waitForSelector("dialog.fj-modal[open]");
+  await p.click('[data-part="seal"]');
+  assert.match(await p.innerText(".fj-readout"), /G 186 mm/);
+  for (const mode of ["assembled", "section", "exploded"]) {
+    const target = '[data-joint-view="' + mode + '"]';
+    await p.click(target);
+    if (mode === "section") {
+      await p.waitForSelector(".fj-dimensions text");
+      assert.deepEqual(await p.locator(".fj-dimensions text").allTextContents(), ["Ø320 mm", "35 mm"]);
+    }
+    assert.equal(await p.getAttribute(target, "aria-pressed"), "true");
+  }
+  await p.click(".fj-forces button");
+  assert.ok((await p.innerText(".fj-forces div")).includes(my.toFixed(2)));
+  await p.click('[aria-label="Joint zoom in"]');
+  await p.click('.fj-camera [title="Reset view"]');
+  await p.keyboard.press("Escape");
+  await p.waitForSelector(".flange-panel > .fj-drawing");
+  assert.equal(await p.inputValue(".fj-end"), "7:5");
+  await p.selectOption('[aria-label="Flange class"]', "class150");
+  assert.match(await p.innerText(".fj-profile"), /Ø280 mm · 8 holes/);
+  assert.equal(await p.isVisible(".fj-forces"), false);
+  await p.selectOption('[aria-label="Flange class"]', "class900");
+  assert.match(await p.innerText(".fj-profile"), /Schematic/);
+  await p.click(".fj-all");
+  await p.click(".fj-focus");
+});
+
+test("contact study runs signed WASM cases, shows unloading and invalidates exports", async (t) => {
+  const p = await open(t);
+  await p.setViewportSize({ width: 1340, height: 880 });
+  await launch(p);
+  await p.selectOption(".fj-end", "7:5");
+  await assign(p, "class300");
+  const before = await download(p, () => p.click(".fj-json"));
+  await p.click(".fc-open");
+  assert.equal(await p.inputValue('.fc input[name="preloadKn"]'), "");
+  assert.equal(await p.isVisible(".fc-files"), false);
+  await p.click(".fc-demo");
+  assert.equal(await p.locator(".fc [data-sector]").count(), 720);
+  assert.equal(await p.locator(".fc [data-bolt]").count(), 12);
+  const read = async () => JSON.parse(await download(p, () => p.click(".fc-files button:last-child")));
+  const run = await read();
+  assert.equal(run.example, true);
+  assert.equal(run.networkFingerprint, JSON.parse(before).review.networkFingerprint);
+  assert.deepEqual(run.result.input.localBendingKnm, run.reading.localBendingKnm);
+  assert.equal(run.result.openAreaFraction, 0);
+  assert.ok(run.result.refinement.maxStudDifferenceKn < 1e-8);
+  assert.equal(run.result.refinement.bands, 12);
+  await p.fill('.fc input[name="preloadKn"]', "1.8");
+  assert.equal(await p.isVisible(".fc-files"), false);
+  assert.equal(await p.locator(".fc svg").count(), 0);
+  await p.click(".fc-solve");
+  await p.click(".fc-mesh");
+  assert.equal(await p.getAttribute(".fc-mesh", "aria-pressed"), "true");
+  const unloaded = await read();
+  const cells = unloaded.result.compressionMpa.flat();
+  const unloadedCount = cells.filter((v) => v === 0).length;
+  assert.ok(unloadedCount > 0 && unloadedCount < cells.length);
+  assert.equal(unloaded.result.openAreaFraction, unloadedCount / cells.length);
+  assert.ok(unloaded.result.studLoadsKn.includes(0));
+  const csv = await download(p, () => p.click(".fc-files button:first-child"));
+  const rows = csv.trim().split("\r\n");
+  assert.equal(rows.length, 1 + 12 + 720);
+  assert.equal(new Set(rows.map((r) => r.split(",").length)).size, 1);
+  assert.equal(Number(rows[1].split(",").at(-2)), unloaded.result.studLoadsKn[0]);
+  await p.selectOption(".fc-side select", "-1");
+  const pre = await read();
+  assert.equal(pre.reading, null);
+  assert.equal(pre.result.pressureThrustKn, 0);
+  assert.ok(pre.result.studLoadsKn.every((x) => Math.abs(x - 1.8) < 1e-9));
+  await p.fill('.fc input[name="gasketOdMm"]', "100");
+  await p.click(".fc-solve");
+  assert.match(await p.innerText(".fc-chart"), /gasket ID/);
+  assert.equal(await p.isVisible(".fc-files"), false);
+  await p.keyboard.press("Escape");
+  assert.equal(await download(p, () => p.click(".fj-json")), before);
+  await p.click(".fj-enlarge");
+  await p.click(".fc-open");
+  assert.equal(await p.inputValue('.fc input[name="preloadKn"]'), "");
+  await p.keyboard.press("Escape");
+  assert.equal(await p.isVisible(".fj-modal"), true);
 });

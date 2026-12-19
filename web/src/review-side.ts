@@ -137,7 +137,7 @@ export class ReviewSide {
 
   flanges(ctx: FlangeContext) {
     this.start("Flange Engineering", "Done", () => this.close());
-    this.flange = flangePanel(this.root,ctx,(id,zoom)=>this.select({kind:"node",id},zoom),this.marks);
+    this.flange = flangePanel(this.root,ctx,id=>this.select({kind:"node",id},false),this.marks);
     this.sync = this.flange.follow;
   }
 

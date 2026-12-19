@@ -29,6 +29,12 @@ fn one_outcome_per_cut_without_design_verdict() {
         let cases = row["cases"].as_array().unwrap();
         assert!(cases.iter().any(|v| v["frictionless"] == true));
         for c in cases {
+            let moments = &c["localBendingKnm"];
+            let magnitude = moments[0]
+                .as_f64()
+                .unwrap()
+                .hypot(moments[1].as_f64().unwrap());
+            assert!((magnitude - c["bendingKnm"].as_f64().unwrap()).abs() < 1e-12);
             let single = run(
                 &json!({"command":"checkFlangeLeakage","flangeClass":"class300",
                 "materialGroup":"group1_1","temperatureC":c["temperatureC"],
@@ -56,5 +62,32 @@ fn ambiguous_input_is_not_a_review() {
     req["network"]["conditions"][1]["id"] = json!("LOW");
     assert_eq!(run(&req)["status"], "error");
     req["network"]["conditions"] = json!([]);
+    assert_eq!(run(&req)["status"], "error");
+}
+
+#[test]
+fn a_single_signed_cut_drives_an_independent_contact_map() {
+    let review = run(&request());
+    let case = &review["data"]["rows"][0]["cases"][0];
+    let input = json!({"studCount":12,"boltCircleMm":270.,"gasketIdMm":170.,"gasketOdMm":228.,
+        "gasketDiameterMm":210.,"preloadKn":45.,"studStiffnessKnMm":300.,"gasketStiffnessMpaMm":150.,
+        "pressureKpa":case["pressureKpa"],"axialKn":case["axialKn"],"localBendingKnm":case["localBendingKnm"]});
+    let mut req = json!({"command":"reviewFlangeContact","input":input});
+    let result = run(&req);
+    assert_eq!(result["status"], "ok", "{result}");
+    let data = &result["data"];
+    assert_eq!(data["studLoadsKn"].as_array().unwrap().len(), 12);
+    assert_eq!(data["compressionMpa"].as_array().unwrap().len(), 6);
+    assert_eq!(data["compressionMpa"][0].as_array().unwrap().len(), 120);
+    assert_eq!(data["refinement"]["sectors"], 240);
+    assert_eq!(data["refinement"]["bands"], 12);
+    assert!(data["provenance"]["scope"].is_string());
+    for k in ["passed", "verified", "ratio", "evaluation"] {
+        assert!(data.get(k).is_none());
+    }
+    req["input"]["gasketIdMm"] = json!(211.);
+    assert_eq!(run(&req)["status"], "error");
+    req["input"] = input;
+    req["input"]["equivalentPressure"] = json!(1500.);
     assert_eq!(run(&req)["status"], "error");
 }

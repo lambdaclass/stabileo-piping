@@ -29,6 +29,8 @@ pub struct ScreeningCase {
     pub pressure_kpa: f64,
     pub axial_kn: f64,
     pub bending_knm: f64,
+    /// Signed section components [My, Mz] in the solver member frame.
+    pub local_bending_knm: [f64; 2],
     pub external_kpa: f64,
     pub total_kpa: f64,
     pub rating_kpa: f64,
@@ -171,6 +173,7 @@ impl FlangeRow {
                 pressure_kpa,
                 axial_kn,
                 bending_knm,
+                local_bending_knm: load.local_bending_knm,
                 external_kpa,
                 total_kpa,
                 rating_kpa,
