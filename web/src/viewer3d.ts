@@ -1483,6 +1483,11 @@ export class PipingViewer3D {
     return true;
   }
 
+  /** Restore a review camera in plant coordinates. Standalone snapshots use perspective. */
+  public applyPose(eye: [number, number, number], target: [number, number, number], orthographic = false, zoom = 1): void {
+    this.restorePose({ eye, target, zoom, orthographic });
+  }
+
   private restorePose(pose: CameraPose): void {
     this.cameraAnim = null;
     this.framingPreset = null;

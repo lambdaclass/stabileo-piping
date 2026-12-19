@@ -3,6 +3,7 @@ import {
   commonConditions, compareResults, hydraulicMetric, revisionMetrics,
   type RevisionComponent, type RevisionMetric, type RevisionRow, type RevisionTarget,
 } from "./revision-results.ts";
+import { signReversals, type Axis, type VectorMetric } from "./revision-report.ts";
 import "./revision-results.css";
 
 const directions = {
@@ -12,6 +13,7 @@ const directions = {
   down: "Decreases",
   same: "Unchanged",
   missing: "No comparison",
+  reversed: "Sign reversals",
 };
 
 function direction(row: RevisionRow) {
@@ -72,13 +74,16 @@ export function resultView(
   caption.append(summary, note);
   panel.append(caption, scroll);
   let rows: RevisionRow[] = [];
+  let flips = new Map<string, Axis[]>();
+  let flipError = "";
 
   function render() {
     const distance = !component.hidden && component.value === "distance";
     const query = filter.value.trim().toLowerCase();
     const shown = rows.filter(r => {
       const state = direction(r);
-      if (sign.value === "changed" ? state !== "up" && state !== "down" :
+      if (sign.value === "reversed") { if (!flips.has(r.item)) return false; }
+      else if (sign.value === "changed" ? state !== "up" && state !== "down" :
           sign.value !== "all" && state !== sign.value) return false;
       return (r.item + " " + (r.name ?? "")).toLowerCase().includes(query);
     });
@@ -87,6 +92,8 @@ export function resultView(
     summary.textContent = rows.length
       ? shown.length + " / " + rows.length + " matches · " + changed + " changed · " + (rows.length - matched) + " unpaired"
       : "No results for this metric.";
+    if (flips.size) summary.textContent += " · " + flips.size + " with sign reversal";
+    if (flipError) summary.textContent += " · sign check unavailable: " + flipError;
     if (shown.length > 500) summary.textContent += " · first 500 shown, narrow the filter";
     body.replaceChildren();
     scroll.hidden = !shown.length;
@@ -110,6 +117,15 @@ export function resultView(
         };
         item.append(focus);
       } else item.textContent = result.item;
+      const flipped = flips.get(result.item);
+      if (flipped) {
+        row.dataset.reversed = flipped.join("");
+        const badge = document.createElement("span");
+        badge.className = "revision-flip";
+        badge.textContent = "Reverses " + flipped.map(a => a.toUpperCase()).join(", ");
+        badge.title = "A global component changes sign. The magnitude can be unchanged.";
+        item.append(" ", badge);
+      }
       for (const value of [result.before, result.after, result.delta]) {
         const cell = row.insertCell();
         cell.className = "num";
@@ -142,7 +158,7 @@ export function resultView(
     const mode = component.hidden ? "norm" : component.value as RevisionComponent;
     const distance = mode === "distance";
     for (const option of Array.from(sign.options)) {
-      option.disabled = distance && ["up", "down"].includes(option.value);
+      option.disabled = (distance && ["up", "down"].includes(option.value)) || (component.hidden && option.value === "reversed");
       if (option.disabled && option.selected) sign.value = "all";
     }
     header.cells[1].textContent = distance ? "|Baseline|" : "Baseline";
@@ -155,6 +171,18 @@ export function resultView(
     header.cells[3].textContent = key === "ratio" ? "Δ (pp)" : distance ? "|Δ vector|" : "Δ";
     try {
       rows = compareResults(baseline, current, key, id, mode);
+      flips = new Map();
+      flipError = "";
+      if (!component.hidden) {
+        try {
+          for (const r of signReversals(baseline, current, key as VectorMetric, id)) {
+            if (mode !== "norm" && mode !== "distance" && r.axis !== mode) continue;
+            flips.set(r.item, [...flips.get(r.item) ?? [], r.axis]);
+          }
+        } catch (error) {
+          flipError = error instanceof Error ? error.message : String(error);
+        }
+      }
       sign.disabled = filter.disabled = false;
       render();
     } catch (error) {

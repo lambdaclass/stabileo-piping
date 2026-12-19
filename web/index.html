@@ -7,6 +7,7 @@
   </head>
   <body>
     <svg class="icon-library" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+      <symbol id="icon-comment" viewBox="0 0 24 24"><path d="M4 4h16a1 1 0 0 1 1 1v11a1 1 0 0 1-1 1h-9l-6 4v-4H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z M7 9h10M7 13h6"/></symbol>
       <symbol id="icon-pump" viewBox="0 0 24 24"><circle cx="10" cy="12" r="7"/><path d="M10 5h11v4h-5m-9 1 6 2-6 3zM6 18l-2 3h13l-3-3"/></symbol>
       <symbol id="icon-brand" viewBox="0 0 24 24">
         <path d="M3 17h5a3 3 0 0 0 3-3v-4a3 3 0 0 1 3-3h7M3 21h5a7 7 0 0 0 7-7v-4M3 15v8M21 4v6" />
@@ -179,6 +180,7 @@
         </div>
         <div class="ribbon-group" role="group" aria-label="Review" data-tools="results">
           <div class="ribbon-actions">
+            <button type="button" class="ribbon-btn" id="btn-review-comments" title="Add notes to nodes and runs in this revision" disabled><svg class="ui-icon" aria-hidden="true"><use href="#icon-comment"/></svg><span>Comments</span></button>
             <button type="button" class="ribbon-btn" id="btn-case-stress"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Case stresses</span></button>
             <button type="button" class="ribbon-btn" id="btn-member-diagram"><svg class="ui-icon" aria-hidden="true"><use href="#icon-chart"/></svg><span>Diagrams</span></button>
             <button type="button" class="ribbon-btn" id="btn-envelope"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Envelope</span></button>
@@ -293,6 +295,8 @@
                 <button type="button" id="btn-title-block" title="Project, client, document number, revision and sign-offs printed at the top of the reports">Title block…</button>
                 <button type="button" id="btn-export-md">Report .md</button>
                 <button type="button" id="btn-export-html" title="The same report as a printable HTML page (open it and use the browser's Save as PDF)">Report .html</button>
+                <button type="button" id="btn-export-offline" title="One HTML file with the model in 3D and frozen results. Opens offline, read-only, no recalculation." disabled>Offline review .html</button>
+                <button type="button" id="btn-open-comments" title="Open a review comment file and locate observations in this revision">Open comments…</button>
                 <button type="button" id="btn-export-png" title="Export the 3D view with case labels and a caption. Reaction arrows and contact markers are screen-only.">View image .png</button>
                 <button type="button" data-network-command="renderIsometricSvg">Isometric SVG</button>
                 <button type="button" data-network-command="generateBom">BOM</button>

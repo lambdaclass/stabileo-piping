@@ -107,6 +107,8 @@ Use **Focus** or **Z** to give the drawing more space. Use **Restore workspace**
 3. **Results:** in Pump-to-Vessel, compare **L2 SUS** and **L4 EXP** with **Ratio > 100%** selected. **Active case** follows the selected load case; **Envelope** shows the governing sustained and expansion checks across operating conditions. Pump checks are separate: **Pump loads** shows the governing operating condition, nozzle and centre loads in pump axes, not the currently plotted pipe stress case. Ratios use 1.0 as the limit, not 100.
 4. **Deliverables:** choose a report, review the title block and export the model view, isometric or tables. To run the browser regressions from `web/`, use `npx playwright install chromium`, `npm run build` and `npm test` after generating the WASM bindings.
 
+To annotate a solved model, open **Results → Comments** and pick a node or run. Notes stay in this browser for the matching revision. Share them as JSON or export a standalone 3D snapshot for reviewers. See the [review guide](docs/OFFLINE_REVIEW.md) and [revision comparisons](docs/REVISION_RESULTS.md).
+
 ## Repository layout
 
 | Path | Contents |
