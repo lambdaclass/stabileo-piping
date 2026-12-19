@@ -192,3 +192,50 @@ fn singular_intermediate_contact_does_not_reject_a_loaded_three_stud_pattern() {
         near(f, expected);
     }
 }
+
+// Stiff studs over a soft seal swap contact in one Newton step. A residual-norm
+// line search stalled on both; the joint has a unique equilibrium in each.
+#[test]
+fn stiff_studs_on_a_soft_seal_reach_equilibrium() {
+    let compressed = ContactInput {
+        stud_count: 11,
+        bolt_circle_mm: 109.84,
+        gasket_id_mm: 74.51,
+        gasket_od_mm: 106.27,
+        gasket_diameter_mm: 87.56,
+        preload_kn: 38.,
+        stud_stiffness_kn_mm: 1503.8,
+        gasket_stiffness_mpa_mm: 3.44,
+        axial_kn: -551.7,
+        local_bending_knm: [1.378, 2.834],
+        ..sample()
+    };
+    check_balance(&review_flange_contact(compressed).unwrap());
+    // Three studs lift the seal clear. The last step leaves too few engaged
+    // springs to fix the joint before the studs alone take the load.
+    let lifted = ContactInput {
+        stud_count: 3,
+        bolt_circle_mm: 208.09,
+        gasket_id_mm: 62.69,
+        gasket_od_mm: 113.64,
+        gasket_diameter_mm: 83.4,
+        preload_kn: 0.2047,
+        stud_stiffness_kn_mm: 13.73,
+        gasket_stiffness_mpa_mm: 238.6,
+        pressure_kpa: 26.3,
+        axial_kn: 101.6,
+        local_bending_knm: [6.095, 0.1885],
+    };
+    let result = review_flange_contact(lifted).unwrap();
+    check_balance(&result);
+    near(result.open_area_fraction, 1.);
+    let [my, mz] = lifted.local_bending_knm;
+    let total = lifted.axial_kn + result.pressure_thrust_kn;
+    for (j, &f) in result.stud_loads_kn.iter().enumerate() {
+        let a = TAU * (j as f64 + 0.5) / 3.;
+        near(
+            f,
+            (total + 2. * (mz * a.cos() - my * a.sin()) / 0.104045) / 3.,
+        );
+    }
+}

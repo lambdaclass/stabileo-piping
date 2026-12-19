@@ -67,7 +67,8 @@ function draw(stage: HTMLElement, result: Result) {
     `<div><b>${title} · ${unit}</b><span>${fmt(l)}</span><i style="${h - l < 1e-8 ? "background:" + color(l, l, h) : ""}"></i><span>${fmt(h)}</span></div>`;
   let shapes = `<circle r="216" fill="#192f43" stroke="#49677f"/><circle r="${R}" fill="none" stroke="#648092" stroke-dasharray="4 5"/>
  <circle r="${radius(0)}" fill="#0e2030"/><path d="M-226 0H226 M0 -226V226" stroke="#547087" stroke-dasharray="9 5 2 5"/>
- <text x="264" y="5">+Y</text><text y="-258">+Z</text>`;
+ <text x="264" y="5">+Y</text><text y="-258">+Z</text>
+ <g class="fc-x" aria-label="Local +X points toward the viewer"><circle cx="-258" cy="-254" r="7" fill="none" stroke="#aac9dc"/><circle cx="-258" cy="-254" r="2.5"/><text x="-232" y="-250">+X</text></g>`;
   cells.forEach((row, b) =>
     row.forEach((p, i) => {
       const fill = color(p, lo, hi);

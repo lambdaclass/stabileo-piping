@@ -1,3 +1,4 @@
+import * as T from "three";
 import { loadSymbols } from "../src/flange-assembly.ts";
 import { jointModel, parts } from "../src/flange-model.ts";
 import { jointProfile } from "../src/flange-profile.ts";
@@ -168,6 +169,23 @@ test("reference details and plant hardware match, with explicit fallback for unk
       if (view !== "section") {
         const { y, z } = washers[0].position;
         assert.ok(Math.abs(Math.atan2(z, y) - Math.PI / bolts) < 1e-12);
+      }
+      // Every plate hole carries a stud, on the retained half in section.
+      const plate = model.group.children.find((m) => m.geometry.parameters?.shapes);
+      const holes = plate.geometry.parameters.shapes.holes
+        .map((h) => h.curves[0])
+        .filter((c) => Math.hypot(c.aX, c.aY) > 1e-9)
+        .map((c) => {
+          const v = new T.Vector3(c.aX, c.aY, 0).applyEuler(plate.rotation);
+          return [v.y, v.z];
+        });
+      assert.equal(holes.length, washers.length / 2);
+      for (const [y, z] of holes) {
+        if (view === "section") assert.ok(z < 0);
+        assert.ok(
+          washers.some((w) => Math.hypot(w.position.y - y, w.position.z - z) < 1e-9),
+          `${view} hole ${y},${z}`,
+        );
       }
       assert.deepEqual(
         new Set(model.group.children.map((m) => m.userData.part)),
@@ -360,6 +378,11 @@ test("screen errors are marked in the plant and the map works without a second W
     const top = await p.locator(`[data-bolt="${(count - 2) / 4}"] .fc-value`).boundingBox();
     assert.ok(z.y + z.height < top.y);
   }
+  // The map is seen from +X: right-handed with +Y right and +Z up.
+  const y = await p.locator(".fc-chart svg > text").filter({ hasText: "+Y" }).boundingBox();
+  const x = await p.locator(".fc-chart .fc-x").boundingBox();
+  assert.equal(await p.locator(".fc-chart .fc-x").textContent(), "+X");
+  assert.ok(x.x + x.width < y.x);
   await p.fill('.fc [name="preloadKn"]', "-5");
   await p.selectOption(".fc-side select", "-1");
   assert.match(await p.innerText(".fc-chart"), /Retained preload/);

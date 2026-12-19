@@ -68,6 +68,22 @@ impl Spring {
             f
         }
     }
+    // Strain energy whose derivative is `force`. It is convex because each
+    // spring force is nondecreasing in its own extension.
+    fn energy(&self, q: Three) -> f64 {
+        let s = dot(self.arm, q);
+        if self.force(q) == 0. {
+            -self.initial * self.initial / (2. * self.stiffness)
+        } else {
+            (self.initial + 0.5 * self.stiffness * s) * s
+        }
+    }
+}
+
+// Total potential of the springs less the work of the section loads. Its
+// gradient is the equilibrium residual and its Hessian the tangent.
+fn potential(springs: &[Spring], q: Three, loads: Three) -> f64 {
+    springs.iter().map(|s| s.energy(q)).sum::<f64>() - dot(loads, q)
 }
 
 // Scaled coordinates q are the opening at the centre and the contributions
@@ -204,13 +220,20 @@ fn solve<const BANDS: usize, const SECTORS: usize>(
     let mut q = [0.; 3];
     let scale = loads.iter().fold(preload * n as f64, |a, v| a.max(v.abs()));
     let tol = scale * 1e-10;
-    for _ in 0..50 {
+    // At q = 0 all springs carry preload. Keep a fraction of this tangent
+    // for trial states that lack three independent active directions.
+    let mut regularizer = [[0.; 3]; 3];
+    for iteration in 0..100 {
         let (res, k) = equilibrium(&springs, q, loads);
+        if iteration == 0 {
+            regularizer = k.map(|row| row.map(|value| 1e-3 * value));
+        }
         if !res.iter().all(|x| x.is_finite()) {
             break;
         }
-        let step = correction(k, res)?;
         if res.iter().all(|x| x.abs() <= tol) {
+            // The reported state must be unique: its engaged springs fix all three motions.
+            correction(k, res)?;
             let stud_loads_kn: Vec<_> = springs[..n].iter().map(|s| s.force(q)).collect();
             let mut open = 0;
             let mut gasket_force_kn = 0.;
@@ -247,15 +270,33 @@ fn solve<const BANDS: usize, const SECTORS: usize>(
                 moment_residual_knm,
             });
         }
-        // Backtrack at contact changes until the residual norm decreases.
+        let step = match correction(k, res) {
+            Ok(step) => step,
+            Err(_) => correction(
+                std::array::from_fn(|i| std::array::from_fn(|j| k[i][j] + regularizer[i][j])),
+                res,
+            )?,
+        };
+        // Backtrack at contact changes until the potential decreases enough
+        // (Armijo). The Newton step descends the convex potential, whereas the
+        // residual norm can stall when stiff and soft springs swap contact.
         let mut alpha = 1.;
         let mut progressed = false;
-        for _ in 0..24 {
+        let start = potential(&springs, q, loads);
+        let slope = dot(res, step);
+        for _ in 0..40 {
             let trial = std::array::from_fn(|i| q[i] - alpha * step[i]);
-            // A full step can disengage too many springs even when the
-            // solution has full rank. Backtrack before accepting such a state.
-            let (r, trial_k) = equilibrium(&springs, trial, loads);
-            if dot(r, r) < dot(res, res) && correction(trial_k, r).is_ok() {
+            // A step may disengage too many springs to fix the joint even when
+            // the solution has full rank. The next step then uses the regularized tangent.
+            let decrease = start - potential(&springs, trial, loads);
+            // Very near equilibrium, subtracting potentials can lose the entire
+            // decrease. Also accept a hundredfold reduction in residual norm.
+            if decrease.is_finite()
+                && (decrease >= 1e-4 * alpha * slope || {
+                    let (r, _) = equilibrium(&springs, trial, loads);
+                    dot(r, r) < 1e-4 * dot(res, res)
+                })
+            {
                 q = trial;
                 progressed = true;
                 break;
