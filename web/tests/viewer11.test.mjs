@@ -99,3 +99,18 @@ test("mesh state disagreement identifies and navigates to the base step",async t
   assert.match(await panel.getByLabel("Pressure contact").locator("option:checked").innerText(),/N5 /);
   assert.match(await panel.locator(".pressure-values").innerText(),/open/);
 });
+
+test("zero-flow heat map identifies the temperature actually passed to stress",async t=>{
+  const {network}=JSON.parse(await readFile(new URL("../../docs/examples/pressure-bend.json",import.meta.url),"utf8"));
+  for(const c of network.conditions) c.temperatureC=150;
+  network.nodes.at(-1).hydraulic.demand_m3_s=0;
+  const p=await open(t);
+  await p.setInputFiles("#file-upload",{name:"cold.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify({network}))});
+  await p.waitForFunction(name=>document.querySelector("#network-title").textContent===name,network.name);
+  await p.selectOption("#case-select","ope:LOW");
+  await p.click("[data-mode=temperature]");
+  await p.selectOption("#quick-select","edge:1");
+  const legend = await p.locator("#color-legend").innerText();
+  assert.match(legend,/Stress input differs from fluid on 4 of 4 runs/);
+  assert.match(legend,/E1 · 20(\.0+)? °C · Zero flow · Stress input 150(\.0+)? °C/);
+});

@@ -62,6 +62,14 @@ export function showTemperatures(root:HTMLElement, map:TemperatureMap | undefine
     "E"+selected+" · "+(value!==undefined && Number.isFinite(value) ? fmt(value)+" "+label : "No data")+
       (map.edges.some(e=>e.edgeId===selected && e.stagnant) ? " · Zero flow" : "") :
     stagnant ? stagnant+" runs with zero flow" : "Steady state";
+  const different = map.edges.filter(e => e.stressTemperatureC !== undefined && e.stressTemperatureC !== e.meanFluidC);
+  const focus = map.edges.find(e=>e.edgeId===selected);
+  if (different.length) {
+    const temps = new Set(different.map(e=>e.stressTemperatureC));
+    const stress = focus?.stressTemperatureC ?? (temps.size===1 ? different[0].stressTemperatureC : undefined);
+    title.textContent += " · Stress input differs from fluid on "+different.length+" of "+map.edges.length+" runs";
+    if (stress!==undefined) reading.textContent += " · "+(focus?"Stress input":"Affected runs use")+" "+fmt(stress)+" "+label;
+  }
   controls.append(reading);
   const items=document.createElement("div");
   items.className="legend-items";

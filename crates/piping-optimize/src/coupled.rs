@@ -78,6 +78,9 @@ pub struct TemperatureMap {
 pub struct RunTemperature {
     pub edge_id: EdgeId,
     pub mean_fluid_c: f64,
+    /// Operating input selected by the stress compiler, including explicit overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_temperature_c: Option<f64>,
     pub outer_surface_c: f64,
     pub stagnant: bool,
 }
@@ -553,6 +556,8 @@ fn evaluate_thermal(
         }
 
         if let Some(cond) = condition {
+            let by_condition = stress_opts.edge_temperatures_c_by_condition.get(&cond.id);
+            let case = net.stress_data.cases.get(&cond.id);
             evaluation.maps.push(TemperatureMap {
                 condition_id: cond.id.clone(),
                 converged: th.converged,
@@ -560,6 +565,13 @@ fn evaluate_thermal(
                 edges: th.edges.iter().map(|e| RunTemperature {
                     edge_id: e.edge_id,
                     mean_fluid_c: e.t_mean_c,
+                    stress_temperature_c: Some(
+                        by_condition.and_then(|m| m.get(&e.edge_id))
+                            .or_else(|| stress_opts.edge_temperatures_c.get(&e.edge_id))
+                            .copied()
+                            .or_else(|| case?.edges.get(&e.edge_id).map(|run| run.temperature_c))
+                            .unwrap_or(cond.temperature_c),
+                    ),
                     outer_surface_c: e.outer_surface_temp_c,
                     stagnant: e.mass_flow_kg_s == 0.,
                 }).collect(),
@@ -926,6 +938,23 @@ mod tests {
         assert!(eval.temperature_maps[0].edges[0].mean_fluid_c > eval.temperature_maps[1].edges[0].mean_fluid_c);
         let off = CoupledConstraints { couple_thermal_profile: false, ..Default::default() };
         assert!(evaluate_coupled(&net, &off).unwrap().temperature_maps.is_empty());
+    }
+
+    #[test]
+    fn stagnant_maps_distinguish_heat_transfer_from_stress_inputs() {
+        let mut net = anchored_hot_water_line(2.);
+        net.nodes.last_mut().unwrap().hydraulic = HydraulicNodeKind::Junction { demand_m3_s: 0. };
+        net.conditions[0].temperature_c = 150.;
+        let mut opts = StressOptions::default();
+        opts.edge_temperatures_c.insert(1, 110.);
+        opts.edge_temperatures_c_by_condition.insert(net.conditions[0].id.clone(), [(1, 125.)].into());
+        let cfg = CoupledConstraints { stress_options: Some(opts), ..Default::default() };
+        let eval = evaluate_coupled(&net, &cfg).unwrap();
+        for row in &eval.temperature_maps[0].edges {
+            assert!(row.stagnant);
+            assert_eq!(row.stress_temperature_c, Some(if row.edge_id == 1 { 125. } else { 150. }));
+            assert_ne!(Some(row.mean_fluid_c), row.stress_temperature_c);
+        }
     }
 
     #[test]

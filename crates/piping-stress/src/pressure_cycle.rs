@@ -265,11 +265,16 @@ pub fn review_pressure_cycle(
     let bend_sensitivity = if base.bend_nodes.is_empty() {
         None
     } else {
-        let compare = || {
+        let mut compare = || {
             base.check_refinement_cost()?;
             let mut stress = stress::StressHistory::default();
             let mut refined = run(steps_per_leg, FrameMode::RefinedBends, Some(&mut stress))?;
             let ranges = stress.finish(&mut refined.steps);
+            for warning in &refined.warnings {
+                if !base.warnings.contains(warning) {
+                    base.warnings.insert(format!("Refined bend mesh: {warning}"));
+                }
+            }
             base.compare_bends(&refined, &stress_ranges, &ranges)
         };
         match compare() {

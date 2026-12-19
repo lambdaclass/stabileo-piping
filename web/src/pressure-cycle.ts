@@ -205,6 +205,11 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
     }
     details.append(body);
     review.append(details);
+  } else if (data.warnings.some(w=>w.startsWith("Bend sensitivity unavailable."))) {
+    const note = document.createElement("section");
+    note.textContent = data.warnings.some(w=>w.includes("refined mesh exceeds")) ?
+      "Bend mesh comparison skipped · sample limit exceeded" : "Bend mesh comparison unavailable · check warnings";
+    review.append(note);
   }
   const chooseAxis = () => {
     const peak = axes.map((_,a) => Math.max(...steps.map(s => Math.abs(s.contacts[face.selectedIndex].frictionKn[a]))));

@@ -627,7 +627,7 @@ export interface TemperatureMap {
   conditionId: string;
   converged: boolean;
   certified: boolean;
-  edges: {edgeId:number; meanFluidC:number; outerSurfaceC:number; stagnant:boolean}[];
+  edges: {edgeId:number; meanFluidC:number; stressTemperatureC?:number; outerSurfaceC:number; stagnant:boolean}[];
 }
 
 export interface EvaluationResult {
@@ -1662,7 +1662,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         const edges = asArray(c.edges).flatMap(row => {
           const e = asRec(row);
           if (typeof e.edgeId !== "number" || typeof e.meanFluidC !== "number" || typeof e.outerSurfaceC !== "number") return [];
-          return [{edgeId:e.edgeId,meanFluidC:e.meanFluidC,outerSurfaceC:e.outerSurfaceC,stagnant:e.stagnant===true}];
+          return [{edgeId:e.edgeId,meanFluidC:e.meanFluidC,stressTemperatureC:typeof e.stressTemperatureC==="number"?e.stressTemperatureC:undefined,outerSurfaceC:e.outerSurfaceC,stagnant:e.stagnant===true}];
         });
         return [{conditionId:c.conditionId, converged:c.converged===true, certified:c.certified===true, edges}];
       }),
