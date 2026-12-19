@@ -76,6 +76,7 @@ structure RecBundle where
   w : Fin 6 → ℚ
 
 def RecBundle.Conds (b : RecBundle) : Prop :=
+  (∀ c : Fin 6, 0 ≤ b.b0 c) ∧
   ∀ i : Fin 12, |b.f i - recF b.K b.T b.fef b.u i| + b.b0 (comp i) ≤ b.w (comp i)
 
 instance (b : RecBundle) : Decidable b.Conds := by unfold RecBundle.Conds; infer_instance
@@ -92,7 +93,7 @@ instance (b : RecBundle) : Decidable b.Refute := by unfold RecBundle.Refute; inf
 theorem RecBundle.refute_not_conds (b : RecBundle) (h : b.Refute) : ¬ b.Conds := by
   obtain ⟨h0, i, hi⟩ := h
   intro hc
-  have := hc i
+  have := hc.2 i
   rw [h0] at this
   exact absurd (by simpa using this) (not_le.mpr hi)
 
@@ -113,6 +114,15 @@ noncomputable def RecBundle.exact (b : RecBundle) (v : Fin 12 → ℝ) (i : Fin 
 `|rowᵢ(K)·T·d| ≤ ‖rowᵢ(K)‖₂·‖T‖₂·‖d‖₂`, with `‖T‖₂ ≤ T_NORM` as Stabileo assumes). -/
 def RecBundle.EngineBound (b : RecBundle) (v : Fin 12 → ℝ) : Prop :=
   ∀ i : Fin 12, |mv b.K' (mv b.T' (fun l => v l - b.u' l)) i| ≤ (b.b0 (comp i) : ℝ)
+
+/-- An accepted bound always admits at least the recorded displacement itself. -/
+theorem RecBundle.engineBound_self (b : RecBundle) (h : b.check = true) : b.EngineBound b.u' := by
+  intro i
+  have hb := (of_decide_eq_true h : b.Conds).1 (comp i)
+  simp only [mv, sub_self, mul_zero, Finset.sum_const_zero, abs_zero]
+  exact_mod_cast hb
+
+#print axioms RecBundle.engineBound_self
 
 lemma cast_mv (M : Fin 12 → Fin 12 → ℚ) (v : Fin 12 → ℚ) (i : Fin 12) :
     ((mv M v i : ℚ) : ℝ) = mv (fun i j => (M i j : ℝ)) (fun j => (v j : ℝ)) i := by
@@ -153,7 +163,7 @@ theorem RecBundle.sound (b : RecBundle) (h : b.check = true) {v : Fin 12 → ℝ
     (hv : b.EngineBound v) (i : Fin 12) :
     |b.exact v i - (b.f i : ℝ)| ≤ (b.w (comp i) : ℝ) := by
   have hc : |b.f i - recF b.K b.T b.fef b.u i| + b.b0 (comp i) ≤ b.w (comp i) :=
-    (of_decide_eq_true h) i
+    (of_decide_eq_true h : b.Conds).2 i
   have hcR : |(b.f i : ℝ) - b.exact b.u' i| + (b.b0 (comp i) : ℝ) ≤ (b.w (comp i) : ℝ) := by
     have := (Rat.cast_le (K := ℝ)).mpr hc
     rwa [Rat.cast_add, Rat.cast_abs, Rat.cast_sub, b.cast_recF] at this

@@ -9,9 +9,8 @@
 //!   from interval evaluation, tied to the six recovery bundles of its states;
 //! * the eq. (1d) scale of every end and range end, from the scale records.
 //!
-//! Nothing computed here is trusted: Lean re-checks every inequality exactly. The witnesses
-//! are only proposed, and the transport coefficients, scales and links are data the checker
-//! verifies against the recorded numbers.
+//! Lean checks the inequalities, transport and links against the declared solve inventory.
+//! The original geometry, condition IDs and scale selection remain inputs to the checker.
 
 use crate::interval::I;
 use crate::lean_export::dy;
@@ -21,7 +20,7 @@ use crate::production::AllowableRangeEquation;
 use crate::recovery_model::{rec_lean, MatPool, RecData};
 use crate::rigorous::{allowable, Rig};
 use serde_json::Value;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 use std::fs;
 use std::path::Path;
@@ -288,6 +287,13 @@ fn xok_f64(d: &RecData, x: Xp, e: [f64; 4], bd: [f64; 4]) -> f64 {
 
 enum Variant {
     Recorded,
+    NegativeB0,
+    WrongMember,
+    WrongLoad,
+    MissingEnd,
+    MissingRange,
+    MissingFloor,
+    MissingScale,
     /// one displacement of one recovery bundle off by 1e-6 relative
     Displacement,
     /// one fixed-end force vector dropped
@@ -320,15 +326,40 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
         .enumerate()
         .map(|(i, t)| ((t.cond.as_str(), t.case, t.load.as_str(), t.data.elem), i))
         .collect();
-    let rigid: HashMap<usize, (usize, bool, f64)> = v["recovery"]
+    assert_eq!(index.len(), tagged.len(), "duplicate recovery key");
+    let inv = &v["inventory"];
+    let counts: BTreeMap<String, u64> = serde_json::from_value(inv["cases"].clone()).expect("case inventory");
+    assert!(!counts.is_empty() && counts.values().all(|&n| n > 0));
+    let condition = |c: &str| counts.keys().position(|k| k == c).expect("unlisted condition");
+    let members: Vec<usize> = serde_json::from_value(inv["members"].clone()).expect("member inventory");
+    let cases: Vec<_> = counts.values().copied().collect();
+    let loads = v["recovery"].as_array().unwrap();
+    for r in loads {
+        assert_eq!(r["rigid_lengths"], loads[0]["rigid_lengths"], "inconsistent rigid table");
+        assert_eq!(r["rigid_ids"], loads[0]["rigid_ids"]);
+        let mut ids: Vec<_> = r["input"]["elements"].as_object().unwrap().values()
+            .map(|e| e["id"].as_u64().unwrap() as usize).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, members, "inconsistent member inventory");
+        assert!(r["case"].as_u64().unwrap() < counts[r["condition_id"].as_str().unwrap()]);
+    }
+    assert!(tagged.iter().all(|t| t.data.b0.iter().all(|&x| x >= 0.0 && x.is_finite())), "invalid engine bound");
+    let rigid: HashMap<usize, (usize, bool, f64)> = loads[0]["rigid_lengths"]
         .as_array()
         .unwrap()
         .iter()
-        .flat_map(|r| r["rigid_lengths"].as_array().cloned().unwrap_or_default())
         .map(|e| {
             (e[0].as_u64().unwrap() as usize, (e[1].as_u64().unwrap() as usize, e[2].as_bool().unwrap(), fl(&e[3])))
         })
         .collect();
+    assert_eq!(rigid.len(), loads[0]["rigid_lengths"].as_array().unwrap().len());
+    let ids: BTreeSet<usize> = serde_json::from_value(loads[0]["rigid_ids"].clone()).unwrap();
+    assert_eq!(ids, rigid.keys().copied().collect(), "rigid inventory mismatch");
+    let mut rigid_rows: Vec<_> = rigid.iter().collect();
+    rigid_rows.sort_by_key(|(id,_)| **id);
+    let rigids = rigid_rows.iter().map(|(id,(branch,start,r))|
+        format!("⟨{id}, {branch}, {start}, {}⟩", dy(*r))).collect::<Vec<_>>().join(", ");
+    let load_id = |s: &str| match s { "sus" => 0, "ope" => 1, "sus_installed" => 2, _ => panic!("unknown state") };
     let edges: Vec<String> =
         v["records"].as_array().unwrap().iter().map(|r| r["edge"].as_str().unwrap().to_owned()).collect();
     // eq. (1d) scales: (from, to, edge) → scale
@@ -345,7 +376,15 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
                 .collect()
         })
         .unwrap_or_default();
-    // Ranges: a condition solved twice records the same range twice.
+    let required: Vec<String> = serde_json::from_value(inv["scaled_edges"].clone()).expect("scale inventory");
+    let mut supplied = BTreeSet::new();
+    for row in v["scales"].as_array().unwrap() {
+        assert!(supplied.insert(row["edge"].as_str().unwrap()), "duplicate scale");
+        let ub = fl(&row["ratio_upper_bound"]);
+        assert!(ub >= 0. && ub <= max_ub, "scaled contribution exceeds maximum");
+        assert!(fl(&row["scale"]) > 0. && fl(&row["scale"]) <= 1.);
+    }
+    assert!(supplied.into_iter().eq(required.iter().map(String::as_str)), "missing or extra scale");
     let mut seen = BTreeSet::new();
     let ranges: Vec<RangeRec> = v["ranges"]
         .as_array()
@@ -353,8 +392,16 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
         .unwrap_or(&[])
         .iter()
         .map(parse_range)
-        .filter(|r| seen.insert((r.a.clone(), r.b.clone(), r.case, r.elem, r.start)))
+        .inspect(|r| assert!(seen.insert((r.a.clone(), r.b.clone(), r.case, r.elem, r.start)), "duplicate range"))
         .collect();
+    for (from, to, edge) in scales.keys() {
+        let used = match from {
+            None => recs.iter().zip(&edges).any(|(r,e)| e == edge && r.condition == *to),
+            Some(a) => ranges.iter().any(|r| r.edge == *edge &&
+                ((r.a == *a && r.b == *to) || (r.a == *to && r.b == *a))),
+        };
+        assert!(used, "orphan scale");
+    }
     let wits: Vec<RangeWit> = ranges.iter().map(range_wit).collect();
     let pre_ok = ranges.iter().zip(&wits).filter(|(r, w)| range_precheck(r, w)).count();
     let inst_ranges = ranges.iter().filter(|r| r.ia.is_some() || r.ib.is_some()).count();
@@ -391,7 +438,7 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
     let mut scaled_ranges = 0;
     for (k, r) in ranges.iter().enumerate() {
         let x = transport(r.elem as usize, r.start, &rigid);
-        let at = |c: &str, load: &str| index.get(&(c, r.case, load, x.elem)).copied();
+        let at = |c: &str, load: &str| index.get(&(c, r.case.min(counts[c] - 1), load, x.elem)).copied();
         let sc = scales
             .get(&(Some(r.a.clone()), r.b.clone(), r.edge.clone()))
             .or_else(|| scales.get(&(Some(r.b.clone()), r.a.clone(), r.edge.clone())))
@@ -417,6 +464,15 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
         ranges.len()
     );
 
+    assert_eq!((unlinked, runlinked), (0, 0), "missing recovery link");
+    let end_plan = links.iter().map(|&(i, .., sc)| {
+        let r = &recs[i];
+        format!("({}, ⟨{}, {}, {}⟩, {})", condition(&r.condition), r.key.0, r.key.1, r.key.2, dy(sc))
+    }).collect::<Vec<_>>();
+    let range_plan = rlinks.iter().map(|&(_, _, sc, k)| {
+        let r = &ranges[k];
+        format!("({}, {}, ⟨{}, {}, {}⟩, {})", condition(&r.a), condition(&r.b), r.elem, r.start, r.case, dy(sc))
+    }).collect::<Vec<_>>();
     // Targets.
     let target = links.first().map(|l| l.1).expect("a link");
     let fef_target = (0..tagged.len()).filter(|&i| !tagged[i].data.fefs.is_empty()).max_by(|&a, &b| {
@@ -444,6 +500,17 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
         .map(|(k, _)| k);
 
     let mut variants = vec![(Variant::Recorded, "_full", true)];
+    if name == "tee_two_conditions" {
+        variants.extend([
+            (Variant::NegativeB0, "_full_negative_b0", false),
+            (Variant::WrongMember, "_full_wrong_member", false),
+            (Variant::WrongLoad, "_full_wrong_load", false),
+            (Variant::MissingEnd, "_full_missing_end", false),
+            (Variant::MissingRange, "_full_missing_range", false),
+            (Variant::MissingFloor, "_full_missing_floor", false),
+            (Variant::MissingScale, "_full_missing_scale", false),
+        ]);
+    }
     if negatives {
         variants.push((Variant::Displacement, "_full_tampered_displacement", false));
         if fef_target.is_some() {
@@ -478,7 +545,18 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
         let mut rws: Vec<RangeWit> = ranges.iter().map(range_wit).collect();
         let mut recs_v: Vec<Rec> = recs.to_vec();
         let mut rigs_v: Vec<Option<Rig>> = recs.iter().map(|_| None).collect();
+        let mut origins: Vec<_> = tagged.iter().map(|t|
+            format!("({}, {}, {})", condition(&t.cond), t.case, load_id(&t.load))).collect();
+        let mut ep = end_plan.clone();
+        let mut rp = range_plan.clone();
         match variant {
+            Variant::NegativeB0 => datas[target].b0[0] = -1.,
+            Variant::WrongMember => datas[target].elem += 10000,
+            Variant::WrongLoad => origins[target] = origins[links[0].3].clone(),
+            Variant::MissingEnd => { recs_v.pop(); lk.pop(); ep.pop(); }
+            Variant::MissingRange => { rgs.pop(); rl.pop(); rp.pop(); }
+            Variant::MissingFloor => recs_v[0].x.floor_ub = None,
+            Variant::MissingScale => lk[scale_target.unwrap()].5 = 1.,
             Variant::Recorded => {}
             Variant::Displacement => {
                 let d = &mut datas[target];
@@ -606,6 +684,7 @@ pub fn run(name: &str, v: &Value, recs: &[Rec], rigs: &[Rig], max_ub: f64, out: 
             rls.join(",\n    ")
         )
         .unwrap();
+        writeln!(s, "  origins := [{}]\n  rigids := [{rigids}]\n  cases := {cases:?}\n  members := {members:?}\n  endPlan := [{}]\n  rangePlan := [{}]\n", origins.join(", "), ep.join(", "), rp.join(", ")).unwrap();
         if ok {
             writeln!(s, "/-- By `FullModel.end_sound`, `range_sound`, `range_floor_sound` and `covers`: every end's exact ratio (divided by its eq. (1d) scale) and every range's exact ratio (with S_A scaled), at the exact transported forces of any displacements within the engine's guarantee, is at most `max_ub`. -/").unwrap();
             writeln!(s, "theorem {mname}_accepted : {mname}.check = true := by decide +kernel").unwrap();

@@ -18,7 +18,7 @@ use dedaliano_engine::types::{SolverInput3D, SolverLoad3D};
 ///   has end forces at most `W` and fixed-end moments at most `W·L/4` (the largest is the
 ///   point load at a third of a fixed–fixed span, `4/27·W·L`, or `0.19·W·L` propped);
 /// * a thermal load has axial force `E·A·α·|ΔT|` and moments `E·I·α·|∇T|/h`; with a released
-///   end the gradient moment becomes a shear of at most `2·M/L`.
+///   end the opposite moment can rise to 1.5 M, with shear at most `2·M/L`.
 ///
 /// A thermal load whose element, material or section is missing gives `+∞`.
 pub fn fixed_end_force_bounds(input: &SolverInput3D) -> HashMap<usize, [f64; 6]> {
@@ -28,14 +28,14 @@ pub fn fixed_end_force_bounds(input: &SolverInput3D) -> HashMap<usize, [f64; 6]>
     let length = |id: usize| -> Option<f64> {
         let e = elems.get(&id)?;
         let (a, b) = (nodes.get(&e.node_i)?, nodes.get(&e.node_j)?);
-        Some(((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2) + (b[2] - a[2]).powi(2)).sqrt())
+        Some((b[0] - a[0]).hypot(b[1] - a[1]).hypot(b[2] - a[2]))
     };
-    let norm = |x: f64, y: f64, z: f64| (x * x + y * y + z * z).sqrt();
+    let norm = |x: f64, y: f64, z: f64| x.hypot(y).hypot(z);
     for load in &input.loads {
         let (id, add): (usize, [f64; 6]) = match load {
             SolverLoad3D::Distributed(q) => {
                 let l = length(q.element_id).unwrap_or(f64::INFINITY);
-                let w = l * norm(q.q_xi, q.q_yi, q.q_zi).max(norm(q.q_xj, q.q_yj, q.q_zj));
+                let w = l * finite_max(norm(q.q_xi, q.q_yi, q.q_zi), norm(q.q_xj, q.q_yj, q.q_zj));
                 (q.element_id, [w, w, w, 0.0, w * l / 4.0, w * l / 4.0])
             }
             SolverLoad3D::PointOnElement(p) => {
@@ -50,10 +50,10 @@ pub fn fixed_end_force_bounds(input: &SolverInput3D) -> HashMap<usize, [f64; 6]>
                     let sec = input.sections.values().find(|s| s.id == e.section_id)?;
                     let l = length(t.element_id)?;
                     let ea = mat.e * 1000.0 * t.alpha().abs();
-                    let my = ea * sec.iy * t.dt_gradient_z.abs() / t.depth_z(sec.a, sec.iy);
-                    let mz = ea * sec.iz * t.dt_gradient_y.abs() / t.depth_y(sec.a, sec.iz);
-                    let v = 2.0 * my.max(mz) / l;
-                    Some([ea * sec.a * t.dt_uniform.abs(), v, v, 0.0, my, mz])
+                    let my = thermal_moment(ea * sec.iy, t.dt_gradient_z, t.depth_z(sec.a, sec.iy));
+                    let mz = thermal_moment(ea * sec.iz, t.dt_gradient_y, t.depth_y(sec.a, sec.iz));
+                    let v = 2.0 * finite_max(my, mz) / l;
+                    Some([ea * sec.a * t.dt_uniform.abs(), v, v, 0.0, 1.5 * my, 1.5 * mz])
                 })();
                 (t.element_id, bound.unwrap_or([f64::INFINITY; 6]))
             }
@@ -63,8 +63,40 @@ pub fn fixed_end_force_bounds(input: &SolverInput3D) -> HashMap<usize, [f64; 6]>
         };
         let acc = out.entry(id).or_insert([0.0; 6]);
         for (a, x) in acc.iter_mut().zip(add) {
-            *a += if x.is_nan() { f64::INFINITY } else { x };
+            *a += if x.is_nan() || x < 0.0 { f64::INFINITY } else { x };
         }
     }
     out
+}
+
+fn finite_max(x: f64, y: f64) -> f64 {
+    if x.is_finite() && y.is_finite() {
+        x.max(y)
+    } else {
+        f64::INFINITY
+    }
+}
+
+fn thermal_moment(eia: f64, dt: f64, depth: f64) -> f64 {
+    if !depth.is_finite() || !dt.is_finite() || !eia.is_finite() {
+        f64::INFINITY
+    } else if depth > 1e-12 {
+        (eia * dt / depth).abs()
+    } else {
+        0.0 // Same depth cutoff as fef_thermal_3d.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn thermal_gradient_release_and_invalid_inputs() {
+        assert_eq!(1.5 * thermal_moment(20., -1., 0.2), 150.);
+        assert_eq!(thermal_moment(1., 0., 0.), 0.);
+        assert_eq!(thermal_moment(1., 1., -1.), 0.);
+        assert!(thermal_moment(1., 1., f64::NAN).is_infinite());
+        assert!(finite_max(f64::NAN, 10.).is_infinite());
+    }
 }

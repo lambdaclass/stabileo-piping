@@ -28,6 +28,7 @@ mutants=(
   'PipingCertModel|model-skips-floor|s/decide \(e.\.b\.sl_ub ≤ e\.b\.floor_ub\)/true/'
   'PipingCertModel|model-skips-max|s/decide \(e\.b\.ratio_ub ≤ m\.max_ub\)/true/'
   'PipingCertModel|model-floor-other-keys-only|s/!\(decide \(e.\.key = e\.key\)\)/decide (e'"'"'.key = e.key)/'
+  'PipingCertRecovery|rec-negative-b0|s/∀ c : Fin 6, 0 ≤ b\.b0 c/∀ c : Fin 6, -1 ≤ b.b0 c/'
   'PipingCertRecovery|rec-check-drops-b0|s/\|b\.f i - recF b\.K b\.T b\.fef b\.u i\| \+ b\.b0 \(comp i\) ≤ b\.w \(comp i\)/|b.f i - recF b.K b.T b.fef b.u i| ≤ b.w (comp i)/'
   'PipingCertRecovery|rec-check-start-rows-only|s/∀ i : Fin 12, \|b\.f i/∀ i : Fin 12, i.val < 6 → |b.f i/'
   'PipingCertRecovery|engine-bound-wrong-sign|s/fun l => v l - b\.u'"'"' l/fun l => v l + b.u'"'"' l/'

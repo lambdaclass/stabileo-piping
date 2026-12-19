@@ -43,6 +43,7 @@ structure Xport where
   start : Bool
   cy : ℚ
   cz : ℚ
+  deriving DecidableEq
 
 def rN (s : Bool) : Fin 12 := if s then 0 else 6
 def rVy (s : Bool) : Fin 12 := if s then 1 else 7
@@ -454,12 +455,89 @@ structure RLink where
   x : Xport
   sc : ℚ
 
+/-- The supplied geometry and solve inventory are inputs to the certificate. -/
+structure Rigid where
+  elem : Nat
+  branch : Nat
+  start : Bool
+  radius : ℚ
+
 structure FullModel where
   m : Model
   recs : List RecBundle
   links : List XLink
   ranges : List RangeEnd
   rlinks : List RLink
+  /-- Recovery order: condition, friction case, load (0 held, 1 operating, 2 installed). -/
+  origins : List (Nat × Nat × Nat)
+  rigids : List Rigid
+  cases : List Nat
+  members : List Nat
+  endPlan : List (Nat × EndKey × ℚ)
+  rangePlan : List (Nat × Nat × EndKey × ℚ)
+
+/-- Reconstruct the permitted transfer from the branch table, including the end sign. -/
+def FullModel.transfer (F : FullModel) (key : EndKey) : Nat × Xport :=
+  match F.rigids.find? (fun r => r.elem == key.elem) with
+  | none => (key.elem, ⟨key.start, 0, 0⟩)
+  | some r =>
+    let arm := if key.start != r.start then 0 else if r.start then -r.radius else r.radius
+    (r.branch, ⟨r.start, arm, -arm⟩)
+
+def FullModel.stateOk (F : FullModel) (idx elem c k load : Nat) (x : Xport) (value : Q4 ℚ) : Bool :=
+  match F.recs[idx]? with
+  | none => false
+  | some b =>
+    F.origins[idx]? == some (c, k, load) && b.elem == elem &&
+    (!(decide (x.cy = 0 ∧ x.cz = 0)) || Q4.eqb value (b.endQ x.start))
+
+def FullModel.tripleOk (F : FullModel) (key : EndKey) (c : Nat) (x : Xport)
+    (s i o : Nat) (vs vi vo : Q4 ℚ) : Bool :=
+  let (elem, expected) := F.transfer key
+  let k := min key.case_ (F.cases[c]?.getD 0 - 1)
+  let inst := if F.origins.contains (c, k, 2) then 2 else 0
+  decide (x = expected) && F.stateOk s elem c k 0 x vs &&
+    F.stateOk i elem c k inst x vi && F.stateOk o elem c k 1 x vo
+
+def FullModel.endIdentity (F : FullModel) (l : XLink) : Bool :=
+  match F.endPlan[l.e]?, F.m.ends[l.e]? with
+  | some (c, key, sc), some e =>
+    decide (key = e.key ∧ sc = l.sc) && F.tripleOk key c l.x l.s l.i l.o e.b.sus e.b.inst e.b.ope
+  | _, _ => false
+
+def FullModel.rangeIdentity (F : FullModel) (l : RLink) : Bool :=
+  match F.rangePlan[l.k]?, F.ranges[l.k]? with
+  | some (a, b, key, sc), some q =>
+    decide (key = q.key ∧ sc = l.sc) &&
+    F.tripleOk key a l.x l.sa l.ia l.oa q.r.sa q.r.ia q.r.oa &&
+    F.tripleOk key b l.x l.sb l.ib l.ob q.r.sb q.r.ib q.r.ob
+  | _, _ => false
+
+/-- Both ends of every member, for every case and every distinct condition pair.
+A single-case condition reuses its last case when paired with a longer envelope. -/
+def FullModel.inventoryOk (F : FullModel) : Bool :=
+  let cs := List.range F.cases.length
+  let ends : List (Nat × Nat × Nat × Bool) := F.endPlan.map fun (c, k, _) => (c, k.case_, k.elem, k.start)
+  let ranges : List (Nat × Nat × Nat × Nat × Bool) := F.rangePlan.map fun (a, b, k, _) => (min a b, max a b, k.case_, k.elem, k.start)
+  let pairs := cs.flatMap fun a => (cs.filter (a < ·)).map fun b => (a,b)
+  let count := fun (c : Nat) => F.cases[c]?.getD 0
+  !F.members.isEmpty && !F.cases.isEmpty && F.cases.all (· > 0) &&
+  decide F.members.Nodup && decide (F.rigids.map Rigid.elem).Nodup &&
+  F.rigids.all (fun r => decide (0 < r.radius) && F.members.contains r.elem &&
+    F.members.contains r.branch && !(F.rigids.any (fun t => t.elem == r.branch))) &&
+  ends.length == F.m.ends.length && ends.length == 2 * F.members.length * F.cases.sum &&
+  ranges.length == F.ranges.length &&
+  ranges.length == 2 * F.members.length * (pairs.map fun (a,b) => max (count a) (count b)).sum &&
+  ends.all (fun (c,k,m,_) => k < count c && F.members.contains m) &&
+  ranges.all (fun (a,b,k,m,_) => a < b && b < cs.length && k < max (count a) (count b) &&
+    F.members.contains m) &&
+  decide ends.Nodup && decide ranges.Nodup
+
+def FullModel.audit (F : FullModel) : Bool :=
+  F.inventoryOk && F.origins.length == F.recs.length &&
+  F.links.map XLink.e == List.range F.m.ends.length &&
+  F.rlinks.map RLink.k == List.range F.ranges.length &&
+  F.links.all F.endIdentity && F.rlinks.all F.rangeIdentity
 
 /-- `0 < scale ≤ 1` and `ub / scale ≤ max_ub`. -/
 def scaleOk (ub max_ub sc : ℚ) : Bool := decide (0 < sc ∧ sc ≤ 1 ∧ ub ≤ max_ub * sc)
@@ -485,11 +563,17 @@ def FullModel.rangeFloorOk (F : FullModel) (q : RangeEnd) : Bool :=
   F.m.ends.all (fun e => !(decide (e.key = q.key)) || decide (e.b.sl_ub ≤ q.r.floor_ub))
 
 def FullModel.check (F : FullModel) : Bool :=
-  F.m.check && F.recs.all (fun r => r.check) && F.links.all F.xlinkAt &&
+  (F.audit && F.m.check) && F.recs.all (fun r => r.check) && F.links.all F.xlinkAt &&
   (List.range F.m.ends.length).all (fun k => F.links.any (fun l => l.e == k)) &&
   F.ranges.all (fun q => q.r.check) && F.ranges.all F.rangeFloorOk &&
   F.rlinks.all F.rlinkAt &&
   (List.range F.ranges.length).all (fun k => F.rlinks.any (fun l => l.k == k))
+
+theorem FullModel.audited (F : FullModel) (h : F.check = true) : F.audit = true := by
+  simp only [FullModel.check, Bool.and_eq_true] at h
+  exact h.1.1.1.1.1.1.1.1
+
+#print axioms FullModel.audited
 
 /-- Every end and every range end is linked. -/
 theorem FullModel.covers (F : FullModel) (h : F.check = true) :
@@ -512,7 +596,7 @@ theorem FullModel.end_sound (F : FullModel) (h : F.check = true) {l : XLink} (hl
     (e.b.map (fun q : ℚ => (q : ℝ))).toEnd.ratioExact (rs.xEnd vs l.x) (ri.xEnd vi l.x)
       (ro.xEnd vo l.x) floor' / (l.sc : ℝ) ≤ (F.m.max_ub : ℝ) := by
   simp only [FullModel.check, Bool.and_eq_true, List.all_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨hm, hr⟩, hlk⟩, -⟩, -⟩, -⟩, -⟩, -⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨-, hm⟩, hr⟩, hlk⟩, -⟩, -⟩, -⟩, -⟩, -⟩ := h
   have hla := hlk l hl
   simp only [FullModel.xlinkAt, he, hs, hi, ho, Bool.and_eq_true] at hla
   obtain ⟨⟨⟨x1, x2⟩, x3⟩, hsc⟩ := hla
@@ -569,7 +653,7 @@ theorem FullModel.range_floor_sound (F : FullModel) (h : F.check = true) {q : Ra
     {sus' inst' ope' : F4} (ha : e'.b.Admits sus' inst' ope') :
     e'.b.slExact sus' inst' ≤ (q.r.floor_ub : ℝ) := by
   simp only [FullModel.check, Bool.and_eq_true, List.all_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨⟨⟨hm, -⟩, -⟩, -⟩, -⟩, hfl⟩, -⟩, -⟩ := h
+  obtain ⟨⟨⟨⟨⟨⟨⟨⟨-, hm⟩, -⟩, -⟩, -⟩, -⟩, hfl⟩, -⟩, -⟩ := h
   have hmc : e'.b.check = true := by
     simp only [Model.check, Bool.and_eq_true, List.all_eq_true] at hm
     exact hm.1.1 e' he'

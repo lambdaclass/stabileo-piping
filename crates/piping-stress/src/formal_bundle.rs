@@ -158,6 +158,10 @@ thread_local! {
     static CONTEXT: RefCell<(String, usize)> = const { RefCell::new((String::new(), 0)) };
 }
 
+pub fn is_recording() -> bool {
+    SINK.with(|s| s.borrow().is_some())
+}
+
 /// Starts recording on this thread (discarding anything recorded before).
 pub fn start() {
     SINK.with(|s| *s.borrow_mut() = Some(Vec::new()));
@@ -192,7 +196,7 @@ pub(crate) fn record_scale(r: ScaleRecord) {
     });
 }
 
-/// Returns the recovery records and stops recording them; call before [`take`] or after it.
+/// Returns the recovery records and stops recording them; call before [`take`].
 pub fn take_recovery() -> Vec<RecoveryRecord> {
     RECOVERY.with(|s| s.borrow_mut().take().unwrap_or_default())
 }
@@ -205,8 +209,12 @@ pub(crate) fn record_recovery(r: RecoveryRecord) {
     });
 }
 
-/// Stops recording and returns the records.
+/// End this session, returning the member ends. Take any auxiliary records first.
 pub fn take() -> Vec<EndRecord> {
+    drop(take_ranges());
+    drop(take_scales());
+    drop(take_recovery());
+    CONTEXT.with(|c| *c.borrow_mut() = Default::default());
     SINK.with(|s| s.borrow_mut().take().unwrap_or_default())
 }
 

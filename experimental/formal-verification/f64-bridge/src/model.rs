@@ -103,6 +103,11 @@ pub enum Variant {
 pub fn run(json: &Path, out: &Path) {
     let v: Value = serde_json::from_str(&fs::read_to_string(json).unwrap()).unwrap();
     let name = v["model"].as_str().unwrap().to_owned();
+    if v.get("inventory").is_some() {
+        for field in ["records", "ranges", "recovery", "scales"] {
+            assert!(v[field].is_array(), "missing full model field {field}");
+        }
+    }
     let max_ub = f(&v["max_ratio_upper_bound"]);
     let recs: Vec<Rec> = v["records"].as_array().unwrap().iter().map(parse).collect();
     // The copy reproduces every recorded value bit for bit.

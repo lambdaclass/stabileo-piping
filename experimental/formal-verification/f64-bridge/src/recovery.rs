@@ -324,3 +324,41 @@ pub fn run(el: &Elem) -> RecoveryResult {
     }
     res
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use piping_stress::recovery_bound::fixed_end_force_bounds;
+
+    #[test]
+    fn thermal_release_bounds_cover_engine_reactions_in_both_planes() {
+        let mut input = input_of(&Elem {
+            xj: [2., 0., 0.], e_mpa: 200_000., nu: 0.3, a: 0.01,
+            iy: 1e-4, iz: 1e-4, j: 2e-4, dist: vec![], thermal: vec![(1e-5, 0.)], u: [0.; 12],
+        });
+        let SolverLoad3D::Thermal(t) = &mut input.loads[0] else { unreachable!() };
+        t.dt_gradient_y = 100.;
+        t.dt_gradient_z = -100.;
+        t.depth_y = Some(0.2);
+        t.depth_z = Some(0.2);
+        for (start, end) in [(false, false), (true, false), (false, true), (true, true)] {
+            let elem = input.elements.get_mut("1").unwrap();
+            elem.release_my_start = start;
+            elem.release_mz_start = start;
+            elem.release_my_end = end;
+            elem.release_mz_end = end;
+            let (dof, u) = crate::recovery_model::displacement_vector(&input, &[(1, [0.; 6]), (2, [0.; 6])]);
+            let forces = compute_internal_forces_3d_with_loads(&input, &input.loads, &dof, &u);
+            let row = crate::recovery_model::forces12(&forces[0]);
+            let bounds = fixed_end_force_bounds(&input)[&1];
+            for i in 0..12 {
+                assert!(row[i].abs() <= bounds[i % 6] + 1e-12, "{start}/{end} row {i}");
+            }
+            if start != end {
+                for i in [4, 5] {
+                    assert!((row[i].abs().max(row[i + 6].abs()) - 150.).abs() < 1e-10);
+                }
+            }
+        }
+    }
+}

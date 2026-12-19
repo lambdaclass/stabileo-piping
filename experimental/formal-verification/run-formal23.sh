@@ -87,6 +87,8 @@ rm -rf "$here/bundles" "$here/models"
 "$bridge" cases "$here/bundles"
 for j in "$here"/models-json/*.json; do "$bridge" model "$j" "$here/models"; done
 
+python3 "$here/check-records.py" "$bridge"
+
 echo "== 5. Lean verdicts"
 # Missing models or a changed expected verdict must fail even if every
 # remaining generated theorem compiles.

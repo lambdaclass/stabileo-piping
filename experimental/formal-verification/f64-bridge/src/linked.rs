@@ -30,11 +30,12 @@ fn arr<const N: usize>(v: &Value) -> [f64; N] {
     std::array::from_fn(|i| fl(&a[i]))
 }
 fn by_id<const N: usize>(v: &Value) -> HashMap<usize, [f64; N]> {
-    v.as_array()
-        .unwrap()
-        .iter()
-        .map(|e| (e[0].as_u64().unwrap() as usize, arr::<N>(&e[1])))
-        .collect()
+    let mut rows = HashMap::new();
+    for e in v.as_array().unwrap() {
+        let id = e[0].as_u64().unwrap() as usize;
+        assert!(rows.insert(id, arr::<N>(&e[1])).is_none(), "duplicate member {id}");
+    }
+    rows
 }
 
 pub(crate) struct Tagged {
@@ -77,9 +78,7 @@ pub(crate) fn rebuild(v: &Value) -> Vec<Tagged> {
         let cond = r["condition_id"].as_str().unwrap().to_owned();
         let case = r["case"].as_u64().unwrap();
         let load = r["load"].as_str().unwrap().to_owned();
-        if !seen.insert((cond.clone(), case, load.clone())) {
-            continue; // a condition solved twice records the same data twice
-        }
+        assert!(seen.insert((cond.clone(), case, load.clone())), "duplicate recovery state");
         let input: SolverInput3D = serde_json::from_value(r["input"].clone()).expect("solver input");
         let disp: Vec<(usize, [f64; 6])> = r["displacements"]
             .as_array()
@@ -261,12 +260,15 @@ fn synthetic(el: &Elem, current: bool) -> (RecData, f64) {
     let legacy = legacy_allowance(&input, &d);
     let q = piping_stress::recovery_bound::fixed_end_force_bounds(&input).get(&1).copied().unwrap_or([0.0; 6]);
     let unit = force_bounds_3d(&input, 1.0).remove(0);
-    let sq = |s: &[f64]| s.iter().map(|x| x * x).sum::<f64>();
-    let ue = (sq(&d.u[0..6]) + sq(&d.u[6..12])).sqrt();
+    let norm = |s: &[f64]| s.iter().copied().fold(0.0, f64::hypot);
+    let ue = norm(&d.u[0..6]).hypot(norm(&d.u[6..12]));
     let rows = [unit.n, unit.vy, unit.vz, unit.t, unit.my, unit.mz];
     // check.rs `widen_for_recovery`: `fb + g(row, f_start, f_end, q)`, here with `fb = 0`.
     // VERBATIM check.rs closure widen_for_recovery g
     let g = |unit_row: f64, a: f64, b: f64, q: f64| {
+        if a.is_nan() || b.is_nan() {
+            return f64::INFINITY;
+        }
         RECOVERY_ROUNDING * (unit_row * ue + a.abs().max(b.abs()) + q)
     };
     // END VERBATIM

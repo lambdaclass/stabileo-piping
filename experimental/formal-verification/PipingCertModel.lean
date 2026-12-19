@@ -43,8 +43,9 @@ structure Model where
 
 def Model.check (m : Model) : Bool :=
   m.ends.all (fun e => e.b.check) &&
-  m.ends.all (fun e => decide (e.b.ratio_ub ≤ m.max_ub)) &&
-  m.ends.all (fun e => !e.floored ||
+  (!m.ends.isEmpty && m.ends.all (fun e => decide (e.b.ratio_ub ≤ m.max_ub))) &&
+  m.ends.all (fun e => (!e.floored && (!e.b.eq1b ||
+    (m.ends.countP (fun t => decide (t.key = e.key))) == 1)) ||
     m.ends.all (fun e' => !(decide (e'.key = e.key)) || decide (e'.b.sl_ub ≤ e.b.floor_ub)))
 
 /-- The exact sustained stress at an end, for its held and installed states. -/
@@ -83,7 +84,7 @@ theorem model_floor_sound (m : Model) (h : m.check = true) {e e' : ModelEnd}
   simp only [Model.check, Bool.and_eq_true, List.all_eq_true] at h
   obtain ⟨⟨hc, -⟩, hfl⟩ := h
   have h1 := hfl e he
-  simp only [hf, Bool.not_true, Bool.false_or, List.all_eq_true] at h1
+  simp only [hf, Bool.not_true, Bool.false_and, Bool.false_or, List.all_eq_true] at h1
   have h2 := h1 e' he'
   simp only [hk, decide_true, Bool.not_true, Bool.false_or, decide_eq_true_eq] at h2
   exact le_trans (e'.b.sl_sound (hc e' he') ha) (by exact_mod_cast h2)
@@ -97,7 +98,7 @@ theorem model_sound (m : Model) (h : m.check = true) {e : ModelEnd} (he : e ∈ 
     (hfl : floor' ≤ (e.b.floor_ub : ℝ)) :
     (e.b.map (fun q : ℚ => (q : ℝ))).toEnd.ratioExact sus' inst' ope' floor' ≤ (m.max_ub : ℝ) := by
   simp only [Model.check, Bool.and_eq_true, List.all_eq_true] at h
-  obtain ⟨⟨hc, hmax⟩, -⟩ := h
+  obtain ⟨⟨hc, -, hmax⟩, -⟩ := h
   have hm := hmax e he
   simp only [decide_eq_true_eq] at hm
   exact le_trans (e.b.check_sound (hc e he) ha.1 ha.2.1 ha.2.2 hfl) (by exact_mod_cast hm)

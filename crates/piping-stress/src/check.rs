@@ -121,7 +121,7 @@ pub(crate) fn solve_solution(
         let (mut sus, mut ope, mut sus_installed) = (sus, ope, sus_installed);
         // The engine's own forces, before the rigid lengths are carried across.
         #[cfg(feature = "formal-bundle")]
-        let raw = (sus.clone(), ope.clone(), sus_installed.clone());
+        let raw = crate::formal_bundle::is_recording().then(|| (sus.clone(), ope.clone(), sus_installed.clone()));
         for r in [Some(&mut sus), Some(&mut ope), sus_installed.as_mut()].into_iter().flatten() {
             transport_rigid_lengths(&compiled, r);
         }
@@ -129,7 +129,9 @@ pub(crate) fn solve_solution(
             let mut w = widen_for_recovery(&b, &compiled, &sus, &ope, sus_installed.as_ref());
             rigid_length_bounds(&compiled, &mut w, &sus, &ope, sus_installed.as_ref());
             #[cfg(feature = "formal-bundle")]
-            record_recovery(&cond.id, envelope_case.get(), &compiled, (&raw.0, &raw.1, raw.2.as_ref()), &b, &w);
+            if let Some(raw) = raw {
+                record_recovery(&cond.id, envelope_case.get(), &compiled, (&raw.0, &raw.1, raw.2.as_ref()), &b, &w);
+            }
             w
         });
         #[cfg(feature = "formal-bundle")]
@@ -514,7 +516,7 @@ impl EdgeSection {
         let (mi, mo) = match sif.in_plane {
             Some([ny, nz]) => {
                 let len = ny.hypot(nz);
-                if len > 0.0 && len.is_finite() {
+                if len.is_normal() {
                     let (ny, nz) = (ny / len, nz / len);
                     (ny * my + nz * mz, -nz * my + ny * mz)
                 } else {
@@ -903,13 +905,12 @@ fn evaluate_compiled_results(
                     let se_ub =
                         formula_ub(nan_max(sec.expansion(d, &sif, error), se_inst_ub) * edge_meta.displacement_scale);
                     let sl_sa_ub = floor_end.and_then(|(_, u)| *u).map_or(sl_ub, |u| nan_max(sl_ub, u));
-                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub)
-                        * (1.0 - FORMULA_ROUNDING);
+                    let sa_lb = allowable_lb(opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub));
                     let sl_r_ub = if sh > 0.0 { ratio_up(sl_ub, sh) } else { f64::INFINITY };
                     let se_r_ub = if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY };
                     *ub = ub.max(sl_r_ub).max(se_r_ub);
                     #[cfg(feature = "formal-bundle")]
-                    {
+                    if crate::formal_bundle::is_recording() {
                         let (condition_id, case) = crate::formal_bundle::context();
                         let q = |b: &ForceBound3D| [b.n, b.t, b.my, b.mz];
                         crate::formal_bundle::record(crate::formal_bundle::EndRecord {
@@ -1947,10 +1948,10 @@ fn operating_range(
                             sec_a.expansion(di, &sif, error)
                         });
                         let se_ub = formula_ub(nan_max(sec_a.expansion(d, &sif, error), se_inst_ub));
-                        let sa_lb = opts.allowable_range(f_cycle, sc, sh, sl_ub) * (1.0 - FORMULA_ROUNDING);
+                        let sa_lb = allowable_lb(opts.allowable_range(f_cycle, sc, sh, sl_ub));
                         *ub = ub.max(if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY });
                         #[cfg(feature = "formal-bundle")]
-                        {
+                        if crate::formal_bundle::is_recording() {
                             let q = |b: &ForceBound3D| [b.n, b.t, b.my, b.mz];
                             crate::formal_bundle::record_range(crate::formal_bundle::RangeRecord {
                                 condition_a: a.cond.id.clone(),
@@ -2189,17 +2190,22 @@ pub(crate) fn envelope_conditions(
             let mut r = r.clone();
             let mut n_eq = None;
             if let Some((_, n, scale)) = equivalent.filter(|(g, ..)| *g == k) {
+                // Keep the nominal scale for design. Bound both divisions, including f/f_cycle.
+                let scale_lo = scale.next_down();
+                r.ratio_upper_bound =
+                    r.ratio_upper_bound.map(|u| if scale_lo > 0.0 { ratio_up(u, scale_lo) } else { f64::INFINITY });
                 #[cfg(feature = "formal-bundle")]
-                crate::formal_bundle::record_scale(crate::formal_bundle::ScaleRecord {
-                    edge: format!("{:?}", id),
-                    from: from.map(str::to_owned),
-                    to: to.to_owned(),
-                    scale,
-                    ratio_upper_bound: r.ratio_upper_bound.map(|u| ratio_up(u, scale)),
-                });
+                if crate::formal_bundle::is_recording() {
+                    crate::formal_bundle::record_scale(crate::formal_bundle::ScaleRecord {
+                        edge: format!("{:?}", id),
+                        from: from.map(str::to_owned),
+                        to: to.to_owned(),
+                        scale: scale_lo,
+                        ratio_upper_bound: r.ratio_upper_bound,
+                    });
+                }
                 r.sa_mpa *= scale;
                 r.se_ratio = if r.sa_mpa > 0.0 { r.se_mpa / r.sa_mpa } else { f64::INFINITY };
-                r.ratio_upper_bound = r.ratio_upper_bound.map(|u| ratio_up(u, scale));
                 n_eq = Some(n);
             }
             ub = ub.zip(r.ratio_upper_bound).map(|(x, y)| x.max(y));
@@ -2643,6 +2649,14 @@ fn formula_ub(x: f64) -> f64 {
     if u.is_nan() { f64::INFINITY } else { u }
 }
 
+fn allowable_lb(raw: f64) -> f64 {
+    if raw.is_finite() && raw >= f64::MIN_POSITIVE {
+        (raw * (1.0 - FORMULA_ROUNDING)).next_down()
+    } else {
+        0.0
+    }
+}
+
 /// `x / y` for `y > 0`, one ulp up: `/` rounds to nearest, so the quotient of two upper
 /// bounds can otherwise fall half an ulp below their exact quotient. NaN becomes +∞.
 fn ratio_up(x: f64, y: f64) -> f64 {
@@ -2708,8 +2722,17 @@ const RIGID_TRANSPORT_ROUNDING: f64 = 4.0 * f64::EPSILON;
 /// Bound of a moment `M ± V·r` carried across a rigid length, from the bounds `b_M`, `b_V` of
 /// the branch end and its computed `M`, `V`.
 fn rigid_moment_bound(bm: f64, bv: f64, m: f64, v: f64, r: f64) -> f64 {
+    if !(r >= 0.0 && bm >= 0.0 && bv >= 0.0) {
+        return f64::INFINITY;
+    }
     let s = bm + r * bv;
-    s + RIGID_TRANSPORT_ROUNDING * (s + m.abs() + v.abs() * r)
+    let widened = s + RIGID_TRANSPORT_ROUNDING * (s + m.abs() + v.abs() * r);
+    // Cover underflow in the shear products and the addition.
+    if widened.is_nan() {
+        f64::INFINITY
+    } else {
+        widened + 4.0 * f64::from_bits(1)
+    }
 }
 
 /// Bounds of each B31J rigid length from its branch element's (`transport_rigid_lengths`): the
@@ -2779,14 +2802,24 @@ fn widen_for_recovery(
             .map(|(&id, fb)| {
                 let mut w = fb.clone();
                 let (Some(u1), Some(f)) = (unit.get(&id), forces.get(&id)) else {
+                    w.n = f64::INFINITY;
+                    w.vy = f64::INFINITY;
+                    w.vz = f64::INFINITY;
+                    w.t = f64::INFINITY;
+                    w.my = f64::INFINITY;
+                    w.mz = f64::INFINITY;
                     return (id, w);
                 };
                 let ue = nodes.get(&id).map_or(f64::INFINITY, |(i, j)| {
-                    let sq = |n: &usize| disp.get(n).map_or(f64::INFINITY, |d| d.iter().map(|x| x * x).sum::<f64>());
-                    (sq(i) + sq(j)).sqrt()
+                    let norm =
+                        |n: &usize| disp.get(n).map_or(f64::INFINITY, |d| d.iter().copied().fold(0.0, f64::hypot));
+                    norm(i).hypot(norm(j))
                 });
                 let q = fef.get(&id).copied().unwrap_or([0.0; 6]);
                 let g = |unit_row: f64, a: f64, b: f64, q: f64| {
+                    if a.is_nan() || b.is_nan() {
+                        return f64::INFINITY;
+                    }
                     RECOVERY_ROUNDING * (unit_row * ue + a.abs().max(b.abs()) + q)
                 };
                 w.n += g(u1.n, f.n_start, f.n_end, q[0]);
@@ -3201,6 +3234,8 @@ mod tests {
     /// rounded sum alone, and the exact checker rejected the tee model's rigid start.
     #[test]
     fn rigid_moment_bound_covers_the_transport_rounding() {
+        assert!(rigid_moment_bound(0., f64::from_bits(1), 0., 0., 0.10955) > 0.);
+        assert!(rigid_moment_bound(0., 0., 0., f64::MIN_POSITIVE, 0.10955) > 0.);
         fn two_sum(a: f64, b: f64) -> (f64, f64) {
             let s = a + b;
             let bb = s - a;
@@ -3268,6 +3303,10 @@ mod tests {
     /// bound of 0 for a positive exact stress. The absolute term keeps the bound positive.
     #[test]
     fn formula_bound_survives_underflow() {
+        assert_eq!(allowable_lb(f64::from_bits(2)), 0.);
+        assert_eq!(allowable_lb(f64::NAN), 0.);
+        assert!(crate::b31j::allowable_displacement_range_mpa(1., f64::NAN, 100., 50.).is_nan());
+        assert!(ratio_up(0.010309278350515464, (0.003_f64 / 0.291).next_down()) >= 1.);
         let sec = EdgeSection { a_nom: 0.01, z_nom: 1e-3, a_corr: 0.008, z_corr: 8e-4, thrust_kn: 0.0 };
         let n = f64::from_bits(1); // 5e-324 kN
         let raw = sec.sustained(n, 0.0, 0.0, 0.0, 1.0, 1.0);
@@ -3312,6 +3351,9 @@ mod tests {
         let sec = EdgeSection { a_nom: 0.01, z_nom: 1e-3, a_corr: 0.008, z_corr: 8e-4, thrust_kn: 0.0 };
         let sif = |in_plane| ExpansionSifs { i_in: 2.0, i_out: 1.5, i_t: 1.0, i_a: 1.0, in_plane, is_bend: true };
         let d = [1.0, 0.5, 3.0, -4.0];
+        let tiny = [f64::from_bits(3), f64::from_bits(2)];
+        let upper = sec.expansion([0., 0., 3., 2.], &sif(Some(tiny)), [0.; 4]);
+        assert!(upper >= 2.0 * 3f64.hypot(2.));
         let degenerate = sec.expansion(d, &sif(Some([0.0, 0.0])), [0.0; 4]);
         assert!(degenerate.is_finite());
         // Every unit direction gives at most the degenerate value.

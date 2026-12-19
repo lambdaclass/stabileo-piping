@@ -308,6 +308,22 @@ Full description in the README section "Formal 2.3".
   physics not certified); the eq. (1d) scale is production's (the equivalent-cycle rule is
   not checked).
 
+### Post-review checks for Formal 2.3
+
+The checker rejects negative force bounds and verifies the recorded displacement
+as a witness for the engine-bound hypothesis. The full-model check validates
+member ends, condition pairs, recovery identities and transports against the
+declared solve inventory. The bridge also checks duplicate records and scale
+coverage. See [the updated assumptions and controls](../experimental/formal-verification/README.md#inventory-and-link-checks-after-review).
+
+The solver treats subnormal in-plane directions conservatively, widens the
+transport bound for underflow, guards invalid allowables and rounds down the
+scale used in the ratio bound. The nominal cycle scale stays unchanged. The
+recovery allowance now covers the thermal gradient moment at the fixed end
+of a member with the opposite end released. The exact check remains per export.
+It relies on Stabileo's force bounds, the supplied inventory and the physical
+model, including the selected contact state.
+
 ## 6. Acceptance criteria for adopting candidate 1
 
 1. A `verify/` directory in Piping (or a separate repo) with a pinned `lean-toolchain`

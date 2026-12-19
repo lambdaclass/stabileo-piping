@@ -621,6 +621,41 @@ did not reach: the ends of B31J rigid lengths, the installed sustained state of 
 nonlinear-contact model, the ranges between operating conditions (`operating_range`), and
 the eq. (1d) scaling of the greatest range (`envelope_conditions`).
 
+### Inventory and link checks after review
+
+The model export includes an inventory of solver member IDs, the number of load
+cases per condition and the edges that received an equivalent-cycle correction.
+The bridge derives numeric condition IDs in sorted order. Load tags 0, 1 and 2
+identify held, operating and installed recovery records. A missing installed
+state reuses the held record. A shorter friction envelope reuses its last case,
+matching the solver.
+
+* `RecBundle.Conds` rejects negative engine bounds. `engineBound_self` proves that
+  the recorded displacement satisfies the hypothesis for every accepted bundle.
+* `FullModel.inventoryOk` checks a nonempty roster, unique member and end keys,
+  both ends of each member in each case, and both ends for every unordered
+  condition pair. Unique in-domain keys and exact counts establish coverage
+  relative to the supplied roster. The checker requires a sustained floor for
+  repeated eq. (1b) ends.
+* `FullModel.audit` checks the member, side, condition, case, load and scale
+  before checking forces. It reconstructs the permitted rigid transfer from the
+  table, including the sign. A zero-arm link requires exact equality of the
+  recorded force components. `xOk` still covers rounding for transported ends.
+* A recording session ends at `take()`. Read auxiliary buffers first. With
+  recording off the optional feature avoids cloning the solve results.
+* The Rust bridge rejects duplicate records, extra or missing scales, orphaned
+  scales and contributions above the reported maximum. `check-records.py`
+  exercises nine malformed inputs. Seven additional full-model variants test
+  negative bounds, wrong links, deleted ends or ranges, a missing floor and a
+  removed scale. The older run log below predates these controls.
+
+The guarantees are conditional on the recorded solver input, inventory and
+mapping from source IDs to tags. Replacing those inputs consistently can
+describe a different model. The check cannot authenticate the original network,
+establish that every required scale was selected by production, or validate
+the catalogue or code transcription. The five examples use frictionless
+contact. Positive-friction validation remains open.
+
 ### What is checked, and how
 
 1. **Recording (production, feature `formal-bundle` only).** Besides the 2.2 records,
@@ -730,7 +765,7 @@ Lean mutants (`negative-controls-bundle.sh`, 10 new): `transport-bound-drops-she
      here says that state is the physical one, that the contact iteration converged to
      the right state, or that another state would not govern. The installed state is
      whatever production kept (`sus_installed`); the check covers it as data.
-  4. **Eq. (1d):** the scale `f(N_eq)/f(N)` is taken from production. The equivalent-cycle
+  4. **Eq. (1d):** the scale used for certification is the next smaller float below the nominal `f(N_eq)/f(N)` from production. The equivalent-cycle
      count `N_eq = N_E + Σ (S_i/S_E)³·N_i`, the choice of the greatest range and the `f`
      table are **not** checked; the theorems only say the reported maximum bounds the
      exact ratios *with* those scales. A wrong scale ≤ 1 would make the claim refer to a
@@ -769,10 +804,10 @@ outside those directories. It compares generated verdict lists to
 ```sh
 cd experimental/formal-verification
 export MATHLIB_PROJECT=/path/to/lake/project/with/built/mathlib
-./run-formal23.sh               # drift check (14 blocks), 5 Lean libraries, Piping tests with
+./run-formal23.sh               # drift check (15 blocks), 5 Lean libraries, Piping tests with
                                 # the feature (writes models-json/), bridge, bundles, models
                                 # (incl. full models and their tampered variants)
-./negative-controls-bundle.sh   # 26 mutants
+./negative-controls-bundle.sh   # 27 mutants
 (cd f64-bridge && cargo test --release -j 2)
 (cd ../.. && cargo test -p piping-stress --release -j 2 -- --test-threads=2)
 (cd ../.. && cargo test -p piping-stress --release -j 2 --features formal-bundle -- --test-threads=2)

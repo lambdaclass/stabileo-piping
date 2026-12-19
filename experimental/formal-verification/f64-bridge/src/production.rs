@@ -23,6 +23,16 @@ fn formula_ub(x: f64) -> f64 {
 }
 // END VERBATIM
 
+// VERBATIM check.rs fn allowable_lb
+fn allowable_lb(raw: f64) -> f64 {
+    if raw.is_finite() && raw >= f64::MIN_POSITIVE {
+        (raw * (1.0 - FORMULA_ROUNDING)).next_down()
+    } else {
+        0.0
+    }
+}
+// END VERBATIM
+
 // VERBATIM check.rs fn ratio_up
 pub fn ratio_up(x: f64, y: f64) -> f64 {
     let q = x / y;
@@ -44,6 +54,9 @@ pub mod b31j {
 
     // VERBATIM b31j.rs fn allowable_displacement_range_mpa
     pub fn allowable_displacement_range_mpa(f: f64, sc_mpa: f64, sh_mpa: f64, sl_mpa: f64) -> f64 {
+        if sc_mpa.is_nan() || sh_mpa.is_nan() || sl_mpa.is_nan() {
+            return f64::NAN;
+        }
         let sc = sc_mpa.min(SA_BASIC_STRESS_CAP_MPA);
         let sh = sh_mpa.min(SA_BASIC_STRESS_CAP_MPA);
         f * (1.25 * sc + 0.25 * sh + (sh - sl_mpa).max(0.0))
@@ -117,7 +130,7 @@ impl EdgeSection {
         let (mi, mo) = match sif.in_plane {
             Some([ny, nz]) => {
                 let len = ny.hypot(nz);
-                if len > 0.0 && len.is_finite() {
+                if len.is_normal() {
                     let (ny, nz) = (ny / len, nz / len);
                     (ny * my + nz * mz, -nz * my + ny * mz)
                 } else {
@@ -216,13 +229,12 @@ pub fn end_ratio_contribution(x: &EndInput) -> f64 {
                     let se_ub =
                         formula_ub(nan_max(sec.expansion(d, &sif, error), se_inst_ub) * edge_meta.displacement_scale);
                     let sl_sa_ub = floor_end.and_then(|(_, u)| *u).map_or(sl_ub, |u| nan_max(sl_ub, u));
-                    let sa_lb = opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub)
-                        * (1.0 - FORMULA_ROUNDING);
+                    let sa_lb = allowable_lb(opts.allowable_range(f_cycle, sc_cycle, sh_cycle, sl_sa_ub));
                     let sl_r_ub = if sh > 0.0 { ratio_up(sl_ub, sh) } else { f64::INFINITY };
                     let se_r_ub = if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY };
                     *ub = ub.max(sl_r_ub).max(se_r_ub);
                     #[cfg(feature = "formal-bundle")]
-                    {
+                    if crate::formal_bundle::is_recording() {
                         let (condition_id, case) = crate::formal_bundle::context();
                         let q = |b: &ForceBound3D| [b.n, b.t, b.my, b.mz];
                         crate::formal_bundle::record(crate::formal_bundle::EndRecord {
@@ -305,7 +317,7 @@ pub fn trace(x: &EndInput) -> Trace {
     let se_ub = formula_ub(nan_max(sec.expansion(d, &x.sif, error), se_inst_ub) * x.displacement_scale);
     let sl_sa_ub = x.floor_ub.map_or(sl_ub, |u| nan_max(sl_ub, u));
     let opts = StressOptions { allowable_range_equation: x.eq };
-    let sa_lb = opts.allowable_range(x.f_cycle, x.sc_cycle, x.sh_cycle, sl_sa_ub) * (1.0 - FORMULA_ROUNDING);
+    let sa_lb = allowable_lb(opts.allowable_range(x.f_cycle, x.sc_cycle, x.sh_cycle, sl_sa_ub));
     let sl_r_ub = if x.sh > 0.0 { ratio_up(sl_ub, x.sh) } else { f64::INFINITY };
     let se_r_ub = if sa_lb > 0.0 { ratio_up(se_ub, sa_lb) } else { f64::INFINITY };
     let ratio = 0.0_f64.max(sl_r_ub).max(se_r_ub);

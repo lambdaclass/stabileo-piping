@@ -225,12 +225,34 @@ fn record_with(net: &PipingNetwork, name: &str, opts: &StressOptions) {
     }
     // Every condition and member end is recorded once per case.
     let conditions: std::collections::BTreeSet<_> = recs.iter().map(|r| r.condition_id.clone()).collect();
-    assert_eq!(conditions.len(), net.conditions.len());
+    assert_eq!(conditions, net.conditions.iter().map(|c| c.id.clone()).collect());
+    let members: std::collections::BTreeSet<_> = recovery[0].input.elements.values().map(|e| e.id).collect();
+    let mut expected = std::collections::BTreeSet::new();
+    let mut cases = std::collections::BTreeMap::new();
+    for c in &conditions {
+        let count = recovery.iter().filter(|r| r.condition_id == *c && r.load == "ope").count();
+        assert!(count > 0);
+        cases.insert(c.clone(), count);
+        for k in 0..count {
+            for &m in &members {
+                for start in [true, false] {
+                    expected.insert((c.clone(), k, m, start));
+                }
+            }
+        }
+    }
+    assert_eq!(expected.len(), recs.len());
+    for e in &recs {
+        assert!(expected.remove(&(e.condition_id.clone(), e.case, e.element, e.start)));
+    }
+    let required_scales: std::collections::BTreeSet<_> = scales.iter().map(|s| s.edge.clone()).collect();
+    assert_eq!(required_scales.len(), scales.len());
     if let Ok(dir) = std::env::var("FORMAL_BUNDLE_OUT") {
         let out = serde_json::json!({
             "model": name,
             "max_ratio": res.max_ratio,
             "max_ratio_upper_bound": ub,
+            "inventory": { "members": members, "cases": cases, "scaled_edges": required_scales },
             "records": recs,
             "recovery": recovery,
             "ranges": ranges,
@@ -280,6 +302,11 @@ fn recording_is_off_by_default_and_changes_nothing() {
     let recorded = solve_stress(&net, &opts).unwrap();
     assert!(!formal_bundle::take_recovery().is_empty());
     assert!(!formal_bundle::take().is_empty());
+    assert!(!formal_bundle::is_recording());
+    solve_stress(&net, &opts).unwrap();
+    assert!(formal_bundle::take_ranges().is_empty());
+    assert!(formal_bundle::take_scales().is_empty());
+    assert!(formal_bundle::take_recovery().is_empty());
     assert_eq!(
         plain.certificate.max_ratio_upper_bound.map(f64::to_bits),
         recorded.certificate.max_ratio_upper_bound.map(f64::to_bits)
