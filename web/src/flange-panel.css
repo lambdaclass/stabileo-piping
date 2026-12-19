@@ -402,6 +402,25 @@
 .fj-vectors .fj-forces span::before {
   content: "━ ";
 }
+.fj-axes {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  top: 2px;
+  right: 4px;
+  width: 78px;
+  height: 78px;
+  font: 600 13px var(--font-mono);
+  text-anchor: middle;
+  fill: currentColor;
+  filter: drop-shadow(0 1px 2px #091927);
+}
+.fj-modal .fj-axes {
+  width: 112px;
+  height: 112px;
+  top: 12px;
+  right: 14px;
+}
 .fj-dimensions {
   position: absolute;
   inset: 0;

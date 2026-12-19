@@ -2976,6 +2976,12 @@ class PipingWorkbenchApp {
       }
     }
     switch (command) {
+      case "reviewFlangeContact":
+        return { command, input: {
+          studCount: 12, boltCircleMm: 269.9, gasketIdMm: 168, gasketDiameterMm: 186, gasketOdMm: 205,
+          preloadKn: 35, studStiffnessKnMm: 300, gasketStiffnessMpaMm: 150,
+          axialKn: 0, pressureKpa: 1500, localBendingKnm: [0, 0],
+        } };
       case "reviewFlanges":
         this.flangeBook.bind(flangeSites(network, this.catalog));
         return { ...base, flanges: [...this.flangeBook.specs.values()] };

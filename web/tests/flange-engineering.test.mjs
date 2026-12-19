@@ -1,3 +1,4 @@
+import { loadSymbols } from "../src/flange-assembly.ts";
 import { jointModel, parts } from "../src/flange-model.ts";
 import { jointProfile } from "../src/flange-profile.ts";
 import { flangeDims } from "../src/viewer-parts.ts";
@@ -23,6 +24,11 @@ test("distinct pipe cuts at a shared valve node, welded exclusions and register 
     sites(net, { valves: [{ edge: 3, connection: "weld" }] }).filter((c) => c.candidate).length,
     0,
   );
+  const rigid = { ...net, stressData: { sections: { 3: { rigidMassKg: 0 } } } };
+  assert.equal(
+    sites(rigid).some((s) => s.candidate),
+    false,
+  );
   const book = new FlangeBook();
   book.bind(cuts);
   book.specs.set("1:2", spec);
@@ -31,6 +37,13 @@ test("distinct pipe cuts at a shared valve node, welded exclusions and register 
   book.bind(cuts);
   book.load(file);
   assert.deepEqual(book.specs.get("1:2"), spec);
+  for (const cut of [null, {}, { spec: { location: null } }]) {
+    assert.throws(
+      () => book.load(JSON.stringify({ ...JSON.parse(file), cuts: [cut] })),
+      /Invalid flange register entry/,
+    );
+    assert.deepEqual(JSON.parse(book.save()), JSON.parse(file));
+  }
   const bad = JSON.parse(file);
   bad.cuts.push(bad.cuts[0]);
   assert.throws(() => book.load(JSON.stringify(bad)), /Duplicate/);
@@ -81,10 +94,10 @@ async function launch(p) {
   await p.click("#btn-flanges");
   await p.waitForSelector(".fj-end");
 }
-async function assign(p, flangeClass) {
+async function assign(p, flangeClass, g = "186") {
   await p.selectOption('[aria-label="Flange class"]', flangeClass);
   await p.selectOption('[aria-label="Material group"]', "group1_1");
-  await p.fill(".fj-params input", "186");
+  await p.fill(".fj-params input", g);
   await p.click(".fj-actions button:first-child");
   await p.click(".fj-run button");
   await p.waitForSelector(".fj-result strong");
@@ -152,6 +165,10 @@ test("reference details and plant hardware match, with explicit fallback for unk
       const washers = model.group.children.filter((m) => m.userData.part === "washer");
       assert.equal(washers.length, view === "section" ? bolts : bolts * 2);
       assert.equal(model.showG, true);
+      if (view !== "section") {
+        const { y, z } = washers[0].position;
+        assert.ok(Math.abs(Math.atan2(z, y) - Math.PI / bolts) < 1e-12);
+      }
       assert.deepEqual(
         new Set(model.group.children.map((m) => m.userData.part)),
         new Set(Object.keys(parts)),
@@ -183,6 +200,7 @@ test("joint inspection keeps the cut, exposes signed moments and clears stale ar
   assert.match(await p.innerText(".fj-profile"), /Ø320 mm · 12 holes/);
   await p.click(".fj-enlarge");
   await p.waitForSelector("dialog.fj-modal[open]");
+  assert.deepEqual(await p.locator(".fj-axes text").allTextContents(), ["+X", "+Y", "+Z"]);
   await p.click('[data-part="seal"]');
   assert.match(await p.innerText(".fj-readout"), /G 186 mm/);
   for (const mode of ["assembled", "section", "exploded"]) {
@@ -190,6 +208,10 @@ test("joint inspection keeps the cut, exposes signed moments and clears stale ar
     await p.click(target);
     if (mode === "section") {
       await p.waitForSelector(".fj-dimensions text");
+      const [x, y] = await p
+        .locator(".fj-axes line")
+        .evaluateAll((lines) => lines.map((l) => [+l.getAttribute("x2"), +l.getAttribute("y2")]));
+      assert.ok(x[0] > 28 && y[1] < -28);
       assert.deepEqual(await p.locator(".fj-dimensions text").allTextContents(), ["Ø320 mm", "35 mm"]);
     }
     assert.equal(await p.getAttribute(target, "aria-pressed"), "true");
@@ -279,4 +301,88 @@ test("contact study runs signed WASM cases, shows unloading and invalidates expo
   assert.equal(await p.inputValue('.fc input[name="preloadKn"]'), "");
   await p.keyboard.press("Escape");
   assert.equal(await p.isVisible(".fj-modal"), true);
+});
+
+test("bending arrow lies on the negative X face with the signed section moment", () => {
+  for (const [my, mz] of [
+    [-1, 0],
+    [0, 1],
+    [1, -2],
+    [-1.95, -7.65],
+  ]) {
+    const symbols = loadSymbols(
+      { axialKn: 0, bendingKnm: Math.hypot(my, mz), localBendingKnm: [my, mz] },
+      1,
+      0.5,
+    );
+    const points = symbols.group.children[0].geometry.parameters.path.points;
+    assert.ok(points.every((p) => p.x < 0));
+    // At the tip of the −X radius, M × (−X) points along (0, −Mz, My).
+    const tangent = points[21].clone().sub(points[19]).normalize();
+    assert.ok(Math.abs(tangent.z * my - tangent.y * mz - Math.hypot(my, mz)) < 1e-10);
+    symbols.dispose();
+  }
+});
+
+test("screen errors are marked in the plant and the map works without a second WebGL context", async (t) => {
+  const p = await open(t);
+  await p.setViewportSize({ width: 1440, height: 950 });
+  await p.evaluate(() => {
+    const original = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...args) {
+      return kind.includes("webgl") ? null : original.call(this, kind, ...args);
+    };
+  });
+  await launch(p);
+  assert.equal(await p.isVisible(".fj-drawing"), false);
+  assert.equal(await p.isVisible(".fc-open"), false);
+  await p.selectOption(".fj-end", "7:8");
+  await p.selectOption('[aria-label="Flange class"]', "class300");
+  await p.selectOption('[aria-label="Material group"]', "group1_1");
+  await p.fill(".fj-params input", "186");
+  await p.click(".fj-actions button:first-child");
+  await p.selectOption(".fj-end", "7:5");
+  await assign(p, "class300", "250");
+  await p.selectOption(".fj-end", "7:8");
+  await p.waitForSelector('.review-overlay .mark-open[data-node="8"]');
+  await p.locator(".review-overlay .mark-open text").filter({ hasText: "N8/E7 Check data" }).waitFor();
+  assert.equal(await p.isVisible(".fc-open"), false);
+  await p.selectOption(".fj-end", "7:5");
+  await p.click(".fc-open");
+  await p.click(".fc-demo");
+  const od = Number(await p.inputValue('.fc [name="gasketOdMm"]'));
+  assert.ok(od > 250 && od < 269.9);
+  assert.equal(await p.isVisible(".fc-files"), true);
+  for (const count of [6, 10, 14]) {
+    await p.fill('.fc [name="studCount"]', String(count));
+    await p.click(".fc-solve");
+    const z = await p.locator(".fc-chart svg > text").filter({ hasText: "+Z" }).boundingBox();
+    const top = await p.locator(`[data-bolt="${(count - 2) / 4}"] .fc-value`).boundingBox();
+    assert.ok(z.y + z.height < top.y);
+  }
+  await p.fill('.fc [name="preloadKn"]', "-5");
+  await p.selectOption(".fc-side select", "-1");
+  assert.match(await p.innerText(".fc-chart"), /Retained preload/);
+  assert.equal(await p.isVisible(".fc-files"), false);
+  await p.click('[aria-label="Close contact map"]');
+  await assign(p, "class300", "270");
+  await p.click(".fc-open");
+  await p.click(".fc-demo");
+  assert.match(await p.innerText(".fc-hint"), /Example unavailable/);
+  assert.equal(await p.innerText(".fc-top em"), "Diagnostic only");
+  assert.equal(await p.inputValue('.fc [name="preloadKn"]'), "");
+});
+
+test("contact command template is executable without a network", async (t) => {
+  const p = await open(t);
+  await p.locator("#btn-open-mcp").evaluate((b) => b.click());
+  await p.locator('.mcp-tool-btn[data-tool="reviewFlangeContact"]').click();
+  const template = JSON.parse(await p.inputValue("#mcp-input"));
+  assert.equal(template.network, undefined);
+  await p.click("#btn-mcp-run");
+  await p.waitForFunction(() => document.querySelector("#mcp-run-meta").textContent.startsWith("OK"));
+  assert.equal(
+    JSON.parse(await p.textContent("#mcp-output")).data.studLoadsKn.length,
+    template.input.studCount,
+  );
 });

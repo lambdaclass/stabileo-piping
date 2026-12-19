@@ -7,7 +7,7 @@ import { state, type Reading, type Site } from "./flange-data.ts";
 
 // Local solver axes, +X right in the section preset. Arc follows the right-hand
 // rule around [0, My, Mz]. Arrow lengths are symbolic, not a shared load scale.
-function loadSymbols(load: Reading, reach: number, radius: number) {
+export function loadSymbols(load: Reading, reach: number, radius: number) {
   const group = new T.Group();
   const axial = new T.MeshBasicMaterial({ color: 0x44f5de, depthTest: false, toneMapped: false });
   const moment = new T.MeshBasicMaterial({ color: 0xffb752, depthTest: false, toneMapped: false });
@@ -92,6 +92,7 @@ export function assembly(host: HTMLElement) {
       <button class="fj-enlarge" aria-label="Expand joint">⛶</button>
     </div>
     <div class="fj-assembly">
+      <svg class="fj-axes" viewBox="-56 -56 112 112" aria-label="Local member axes"></svg>
       <svg class="fj-dimensions" aria-label="Reference dimensions"></svg>
       <div class="fj-identity"><b></b><span></span></div>
       <div class="fj-camera"><button title="Zoom out" aria-label="Joint zoom out">−</button><button title="Reset view">Fit</button><button title="Zoom in" aria-label="Joint zoom in">+</button></div>
@@ -101,7 +102,7 @@ export function assembly(host: HTMLElement) {
       <div class="fj-profile"></div>
       <div class="fj-components"></div>
       <div class="fj-readout" aria-live="polite"></div>
-      <div class="fj-forces"><button>Peak loads</button><button class="fc-open">Contact map ↗</button><div></div><span>Axial</span><span>Bending</span></div>
+      <div class="fj-forces"><button>Peak loads</button><div></div><span>Axial</span><span>Bending</span></div>
       <div class="fj-disclaimer">Illustration only · Bore, welds, gasket and fastener details are schematic. Verify supplier dimensions before use.</div>
     </div>`;
   const get = <E extends Element = HTMLElement>(s: string) => host.querySelector<E>(s)!;
@@ -114,6 +115,34 @@ export function assembly(host: HTMLElement) {
   controls.enableZoom = false;
   controls.minZoom = 0.5;
   controls.maxZoom = 5;
+  const axes = get<SVGSVGElement>(".fj-axes");
+  function drawAxes() {
+    const inverse = camera.quaternion.clone().invert();
+    const labels: { x: number; y: number }[] = [];
+    // Project the three unit directions with the same rotation as the joint.
+    // A dot or cross marks an axis pointing straight toward or away from us.
+    axes.innerHTML = ["X", "Y", "Z"]
+      .map((name, i) => {
+        const v = new T.Vector3().setComponent(i, 1).applyQuaternion(inverse);
+        const x = v.x * 29,
+          y = -v.y * 29;
+        const length = Math.hypot(x, y);
+        const endOn = length < 5;
+        let tx = endOn ? -15 : x + (15 * x) / length,
+          ty = endOn ? 14 : y + (15 * y) / length;
+        if (labels.some((l) => Math.abs(l.x - tx) < 18 && Math.abs(l.y - ty) < 13)) {
+          if (Math.abs(tx) > Math.abs(ty)) ty += ty > 0 ? 14 : -14;
+          else tx += tx > 0 ? 19 : -19;
+        }
+        labels.push({ x: tx, y: ty });
+        const symbol = endOn
+          ? '<circle r="5" fill="#102332" stroke="currentColor"/>' +
+            (v.z > 0 ? '<circle r="2"/>' : '<path d="M-3 -3L3 3M3 -3L-3 3" stroke="currentColor"/>')
+          : `<line x2="${x}" y2="${y}" stroke="currentColor" stroke-width="2"/><circle cx="${x}" cy="${y}" r="3"/>`;
+        return `<g color="${["#ff9b91", "#79ecd9", "#99caff"][i]}">${symbol}<text x="${tx}" y="${ty + 4}">+${name}</text></g>`;
+      })
+      .join("");
+  }
   // Coalesce a rebuild, fit and selection into a single frame.
   let frame = 0;
   const render = () => {
@@ -122,6 +151,7 @@ export function assembly(host: HTMLElement) {
         frame = 0;
         renderer.render(scene, camera);
         dimensionSection();
+        drawAxes();
       });
   };
   let model: ReturnType<typeof jointModel> | undefined;

@@ -64,6 +64,7 @@ export function flangePanel(
     <div class="fj-run"><div class="fj-count"></div><button class="btn btn-primary">Screen all</button></div>
     <div class="fj-message" role="status"></div>
     <div class="fj-result"></div>
+    <button class="fc-open btn btn-xs" hidden>Contact map ↗</button>
     <div class="fj-exports">
       <button class="btn btn-xs fj-pin">Pin peaks</button>
       <button class="btn btn-xs fj-csv">CSV</button>
@@ -80,9 +81,11 @@ export function flangePanel(
     </footer>`;
   root.append(panel);
   const get = <T extends HTMLElement = HTMLElement>(s: string) => panel.querySelector<T>(s)!;
+  const openContact = get<HTMLButtonElement>(".fc-open");
   let detail: ReturnType<typeof assembly> | undefined;
   try {
     detail = assembly(get(".fj-drawing"));
+    get(".fj-forces button").after(openContact);
   } catch {
     get(".fj-drawing").hidden = true;
   }
@@ -105,12 +108,10 @@ export function flangePanel(
   let worker: Worker | undefined;
   let review: Review | undefined;
   const contact = contactDialog(download);
-  const openContact = panel.querySelector<HTMLButtonElement>(".fc-open");
-  if (openContact)
-    openContact.onclick = () => {
-      const row = review?.rows.find((r) => key(r.spec.location) === key(active));
-      if (row && review && peak(row)) contact.open(active, row, review.networkFingerprint);
-    };
+  openContact.onclick = () => {
+    const row = review?.rows.find((r) => key(r.spec.location) === key(active));
+    if (row && review && peak(row)) contact.open(active, row, review.networkFingerprint);
+  };
   function clear() {
     contact.clear();
     worker?.terminate();
@@ -146,6 +147,7 @@ export function flangePanel(
     const rowMap = new Map(review?.rows.map((r) => [key(r.spec.location), r]));
     const row = rowMap.get(key(active));
     const top = peak(row);
+    openContact.hidden = !top?.localBendingKnm;
     ctx.inspect(active, cls.value);
     detail?.update(active, cls.value, diameter.valueAsNumber, top);
     result.replaceChildren();
@@ -187,7 +189,11 @@ export function flangePanel(
     list.replaceChildren();
     const badges = new Map<number, ReviewMark>();
     const visible = sites.filter((s) => s === active || s.candidate || specs.has(key(s)));
-    visible.sort((a, b) => (peak(rowMap.get(key(b)))?.ratio ?? -1) - (peak(rowMap.get(key(a)))?.ratio ?? -1));
+    const priority = (site: Site) => {
+      const row = rowMap.get(key(site));
+      return peak(row)?.ratio ?? (row?.issue ? -1 : -2);
+    };
+    visible.sort((a, b) => priority(b) - priority(a));
     for (const site of visible) {
       const item = rowMap.get(key(site)),
         reading = peak(item);
@@ -224,8 +230,15 @@ export function flangePanel(
             "N" +
             site.nodeId +
             (counts.get(site.nodeId)! > 1 ? "/E" + site.edgeId : "") +
-            (reading ? " " + badge : ""),
-          tone: reading ? (reading.ratio > 1 ? "open" : "screen") : site === active ? "b" : "pending",
+            (reading || item?.issue ? " " + badge : ""),
+          tone:
+            item?.issue || (reading && reading.ratio > 1)
+              ? "open"
+              : reading
+                ? "screen"
+                : site === active
+                  ? "b"
+                  : "pending",
         });
     }
     marks([...badges.values()].sort((a, b) => Number(b.selected) - Number(a.selected)));

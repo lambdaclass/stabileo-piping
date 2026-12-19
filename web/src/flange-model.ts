@@ -124,10 +124,12 @@ export function jointModel(d: JointProfile, view: View, g?: number) {
     center.absarc(0, 0, bore, 0, tau, true);
     plateShape.holes.push(center);
   }
-  const visible = angles.filter((a) => !section || Math.cos(a) > 0);
+  // Clock from +Y toward +Z as in the contact map. The plate extrusion
+  // rotates about +Y by 90°, mapping its drawing coordinates to (−z, y).
+  const visible = angles.filter((a) => !section || Math.sin(a) < 0);
   for (const a of visible) {
     const path = new T.Path();
-    path.absarc(circle * Math.cos(a), circle * Math.sin(a), drill, 0, tau, true);
+    path.absarc(-circle * Math.sin(a), circle * Math.cos(a), drill, 0, tau, true);
     plateShape.holes.push(path);
   }
   const flange = new T.ExtrudeGeometry(plateShape, {
@@ -211,8 +213,8 @@ export function jointModel(d: JointProfile, view: View, g?: number) {
     for (const a of visible) {
       const m = add(part, geom, x);
       m.rotation.z = -Math.PI / 2;
-      m.position.y = circle * Math.sin(a);
-      m.position.z = -circle * Math.cos(a);
+      m.position.y = circle * Math.cos(a);
+      m.position.z = circle * Math.sin(a);
     }
   }
   const cylinder = (r: number, w: number, n: number) => new T.CylinderGeometry(r, r, w, n);

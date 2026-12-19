@@ -45,6 +45,12 @@ export function sites(network: PipingNetwork, catalog?: VisualCatalog) {
   const equipment = new Map<number, { id: number; type: string; slipOn: boolean }>();
   for (const e of network.edges) {
     if (e.kind.kind === "pipe") continue;
+    if (
+      e.kind.kind === "valve" &&
+      !e.kind.control &&
+      network.stressData?.sections?.[e.id]?.rigidMassKg != null
+    )
+      continue;
     const valve = catalog?.valves.find((v) => v.edge === e.id);
     if (valve && ["weld", "union"].includes(valve.connection)) continue;
     for (const n of [e.from, e.to])
@@ -119,7 +125,11 @@ export class FlangeBook {
     if (input?.format !== "piping-flange-register/1" || !Array.isArray(input.cuts) || !input.cuts.length)
       throw Error("Expected a piping flange register.");
     const next = new Map<string, Spec>();
-    for (const { spec, identity } of input.cuts) {
+    for (const cut of input.cuts) {
+      const location = cut?.spec?.location;
+      if (!location || typeof location !== "object" || Array.isArray(location))
+        throw Error("Invalid flange register entry. Expected a cut with a pipe and node.");
+      const { spec, identity } = cut;
       const { edgeId, nodeId } = spec.location,
         id = key(spec.location);
       if (

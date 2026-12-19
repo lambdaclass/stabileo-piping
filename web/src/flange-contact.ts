@@ -67,7 +67,7 @@ function draw(stage: HTMLElement, result: Result) {
     `<div><b>${title} · ${unit}</b><span>${fmt(l)}</span><i style="${h - l < 1e-8 ? "background:" + color(l, l, h) : ""}"></i><span>${fmt(h)}</span></div>`;
   let shapes = `<circle r="216" fill="#192f43" stroke="#49677f"/><circle r="${R}" fill="none" stroke="#648092" stroke-dasharray="4 5"/>
  <circle r="${radius(0)}" fill="#0e2030"/><path d="M-226 0H226 M0 -226V226" stroke="#547087" stroke-dasharray="9 5 2 5"/>
- <text x="241" y="5">+Y</text><text y="-237">+Z</text>`;
+ <text x="264" y="5">+Y</text><text y="-258">+Z</text>`;
   cells.forEach((row, b) =>
     row.forEach((p, i) => {
       const fill = color(p, lo, hi);
@@ -85,7 +85,7 @@ function draw(stage: HTMLElement, result: Result) {
     shapes += "</g>";
   });
   stage.innerHTML = `<div class="fc-map-tools"><button class="fc-mesh" aria-pressed="false">Show grid</button><div class="fc-pick"></div></div>
- <svg viewBox="-275 -263 550 526" aria-label="Gasket pressure and stud forces" role="img">${shapes}</svg>
+ <svg viewBox="-284 -280 568 548" aria-label="Gasket pressure and stud forces" role="img">${shapes}</svg>
  <div class="fc-scale">${legend("Stud tension", min, max, "kN")}${legend("Sampled pressure", lo, hi, "MPa")}</div>`;
   const svg = stage.querySelector("svg")!;
   const grid = stage.querySelector<HTMLButtonElement>(".fc-mesh")!;
@@ -205,7 +205,7 @@ export function contactDialog(download: (name: string, text: string, mime: strin
         const n = c?.axialKn ?? 0,
           p = c?.pressureKpa ?? 0;
         get(".fc-load").textContent =
-          `P ${fmt(p / 1000)} MPa · N ${fmt(n)} kN\nMy ${fmt(my)} · Mz ${fmt(mz)} kN·m`;
+          `P ${fmt(p / 100)} bar g · N ${fmt(n)} kN\nMy ${fmt(my)} · Mz ${fmt(mz)} kN·m`;
         return { localBendingKnm: [my, mz], axialKn: n, pressureKpa: p };
       };
       caseLoad();
@@ -218,7 +218,9 @@ export function contactDialog(download: (name: string, text: string, mime: strin
       const solve = () => {
         reset("");
         if (!form.checkValidity()) {
-          reset(start);
+          const invalid = inputs.find((el) => (el.value || el.validity.badInput) && !el.validity.valid);
+          reset(invalid ? invalid.parentElement!.textContent + " · " + invalid.validationMessage : start);
+          invalid?.reportValidity();
           return;
         }
         const load = caseLoad();
@@ -309,15 +311,13 @@ export function contactDialog(download: (name: string, text: string, mime: strin
         solve();
       };
       get(".fc-demo").onclick = () => {
-        setup([
-          d.reference ? d.count : 12,
-          d.reference ? d.circle : +(g * 1.45).toPrecision(9),
-          +(g * 0.9).toPrecision(9),
-          +(g * 1.1).toPrecision(9),
-          35,
-          300,
-          150,
-        ]);
+        const circle = d.reference ? d.circle : +(g * 1.45).toPrecision(9);
+        const outer = Math.min(+(g * 1.1).toPrecision(9), g + (circle - g) / 2);
+        if (!(g < outer && outer < circle && Number.isFinite(circle))) {
+          hint.textContent = "Example unavailable. Check G and enter a bolt circle larger than the seal OD.";
+          return;
+        }
+        setup([d.reference ? d.count : 12, circle, +(g * 0.9).toPrecision(9), outer, 35, 300, 150]);
         example = true;
         get(".fc-top em").textContent = "Example inputs · Diagnostic only";
         hint.textContent = "Illustrative inputs · Reopen to start a project study.";
