@@ -1,0 +1,36 @@
+#run-transform { margin-top: 6px; }
+#group-transform {
+  padding: 0;
+  width: min(760px, calc(100vw - 24px));
+  color: var(--text);
+  font-size: 12px;
+}
+#group-transform::backdrop { background: rgb(7 19 31 / 52%); }
+#group-transform [hidden] { display: none; }
+#group-transform .modal-foot { border-top: var(--rule); padding: 10px 16px; }
+#group-transform .modal-body > * { flex: none; }
+#group-transform .gt-grid { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 16px; }
+#group-transform .gt-fields { display: flex; flex-direction: column; gap: 8px; }
+#group-transform .gt-vector { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+#group-transform small, #gt-count { color: var(--text-muted); font-size: 11px; }
+#group-transform .gt-drawing { border: var(--rule); border-radius: var(--radius-md); background: var(--bg-subtle); padding: 8px 12px; }
+#group-transform .gt-drawing div { display: flex; align-items: center; justify-content: space-between; }
+#group-transform #gt-view { width: 76px; }
+#group-transform svg { width: 100%; display: block; }
+#group-transform path { stroke: currentColor; stroke-width: 4; stroke-linecap: round; }
+#group-transform .gt-before { color: var(--text-faint); stroke-dasharray: 5 6; stroke-width: 2; }
+#group-transform .gt-after { color: var(--active); }
+#group-transform .gt-adjacent { color: var(--warn); }
+#group-transform .gt-legend span::before { content: ""; display: inline-block; width: 16px; border-top: 3px solid; margin: 0 5px 3px 0; }
+#group-transform .gt-legend .gt-before::before { border-top: 2px dashed; }
+#gt-status { max-height: 64px; overflow: auto; overflow-wrap: anywhere; }
+#gt-status.gt-error { color: var(--fail); }
+#gt-changes { max-height: 19vh; overflow: auto; border: var(--rule); }
+#gt-changes table { border-collapse: collapse; width: 100%; text-align: left; white-space: nowrap; }
+#gt-changes th { position: sticky; top: 0; background: var(--bg-subtle); }
+#gt-changes td { border-top: var(--rule); font: 11px var(--font-mono); }
+#gt-changes :is(td,th) { padding: 5px 8px; }
+#gt-consent { display: flex; align-items: center; gap: 6px; }
+@media (max-width: 640px) {
+  #group-transform .gt-grid { grid-template-columns: 1fr; }
+}

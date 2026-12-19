@@ -49,6 +49,12 @@ export interface PressureCycle {
     stateChanges: number;
     firstStateChange?: { step: number; gapId: number; nodeId: number; coarserState: string; requestedState: string };
   };
+  bendSensitivity?: {
+    baseChordsPerBend:number; refinedChordsPerBend:number; bendCount:number; comparedSteps:number;
+    maxMotionDifferenceM:number; maxFrictionDifferenceKn:number; maxNormalDifferenceKn:number;
+    maxStressDifferenceMpa?:number; maxRangeDifferenceMpa?:number; stateChanges:number;
+    firstStateChange?: {step:number; gapId:number; nodeId:number; baseState:string; refinedState:string};
+  };
   warnings: string[];
 }
 
@@ -116,7 +122,10 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
   const view = button("View cycle in 3D", () => {
     if (playback) return viewer!.clearPressure();
     viewer = prepare();
-    playback = viewer.playMode(scene => pressurePlayback(scene,viewer!,network,data,step(),face.selectedIndex,go,()=>{
+    playback = viewer.playMode(scene => pressurePlayback(scene,viewer!,network,data,step(),face.selectedIndex,go,j=>{
+      face.selectedIndex=j;
+      chooseAxis();
+    },()=>{
       playback=undefined;
       view.textContent="View cycle in 3D";
       view.setAttribute("aria-pressed","false");
@@ -164,6 +173,44 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
     sensitivity.textContent = "Step comparison unavailable. Use an even number of steps per leg (4 or more) and check warnings.";
   }
   review.append(returns,sensitivity);
+  const mesh = data.bendSensitivity;
+  if (mesh) {
+    const details = document.createElement("details");
+    details.className = "bend-check";
+    details.open = mesh.stateChanges > 0;
+    const title = document.createElement("summary");
+    title.textContent = "Bend mesh · "+mesh.baseChordsPerBend+" → "+mesh.refinedChordsPerBend+
+      " chords · "+mesh.stateChanges+" contact differences";
+    details.append(title);
+    const body = document.createElement("section");
+    const rows = [
+      ["Relative motion",fmt(1000*mesh.maxMotionDifferenceM)+" mm"],
+      ["Friction",fmt(mesh.maxFrictionDifferenceKn)+" kN"],
+      ["Normal",fmt(mesh.maxNormalDifferenceKn)+" kN"],
+    ];
+    if (mesh.maxStressDifferenceMpa!==undefined) rows.push(["Pipe peak",fmt(mesh.maxStressDifferenceMpa)+" MPa"]);
+    if (mesh.maxRangeDifferenceMpa!==undefined) rows.push(["History range",fmt(mesh.maxRangeDifferenceMpa)+" MPa"]);
+    body.innerHTML = `<small>Maximum differences · ${mesh.bendCount} bends · ${mesh.comparedSteps} steps</small>
+      <div class="bend-deltas">${rows.map(([label,value])=>`<span>${label}<b>${value}</b></span>`).join("")}</div>
+      <small>Pipe maxima can move between meshes. Differences are not error bounds.</small>`;
+    const first=mesh.firstStateChange;
+    if (first) {
+      const jump = button(`Mesh change · N${first.nodeId} · Step ${first.step} · ${first.baseState} → ${first.refinedState}`,()=>{
+        face.selectedIndex=steps[0].contacts.findIndex(c=>c.nodeId===first.nodeId && c.gapId===first.gapId);
+        slider.value=String(first.step);
+        chooseAxis();
+      });
+      jump.classList.add("pressure-jump");
+      body.append(jump);
+    }
+    details.append(body);
+    review.append(details);
+  } else if (data.warnings.some(w=>w.startsWith("Bend sensitivity unavailable."))) {
+    const note = document.createElement("section");
+    note.textContent = data.warnings.some(w=>w.includes("refined mesh exceeds")) ?
+      "Bend mesh comparison skipped · sample limit exceeded" : "Bend mesh comparison unavailable · check warnings";
+    review.append(note);
+  }
   const chooseAxis = () => {
     const peak = axes.map((_,a) => Math.max(...steps.map(s => Math.abs(s.contacts[face.selectedIndex].frictionKn[a]))));
     axis.selectedIndex = peak.indexOf(Math.max(...peak));

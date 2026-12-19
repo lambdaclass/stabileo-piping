@@ -40,6 +40,9 @@
   height: min(430px, 48vh, max(168px, calc(100vh - 390px)));
 }
 .pressure-summary .pressure-jump { color: var(--warn); text-align: left; padding: 5px; white-space: normal; }
+.bend-check summary { font-weight:600; cursor:pointer; color:var(--active); margin-bottom:4px; }
+.bend-deltas { display:grid; gap:3px; font-size:11px; }
+.bend-deltas b { float:right; margin-left:8px; }
 .cycle-analysis svg { max-height: 152px; font-size: 14px; }
 .cycle-stress { display:grid; gap:3px; margin-top:7px; border:1px solid var(--border); background:var(--bg-subtle); border-radius:5px; padding:6px 9px; font-size:12px; }
 .cycle-stress > div:not([hidden]) { display:flex; align-items:center; gap:5px; }

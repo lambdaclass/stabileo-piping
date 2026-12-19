@@ -640,3 +640,12 @@
 #app #workspace[data-layout=split]:not(.custom-height) .inspector:has(#tab-issues:not([hidden]) .tee-comparison) {
   height: min(440px, 46vh, max(168px, calc(100vh - 400px)));
 }
+
+.thermal-controls { display:flex; flex-wrap:wrap; gap:4px; align-items:center; margin:6px 0 8px; }
+.thermal-controls button { font:600 11px var(--font-sans); color:inherit; border:1px solid #849bad77; border-radius:4px; background:transparent; padding:4px 7px; cursor:pointer; }
+.thermal-controls button[aria-pressed=true] { background:#8be4d8; color:#082c37; }
+.thermal-controls span { font:11px var(--font-mono); margin-left:auto; padding-left:9px; }
+.legend-pill button.legend-item { background:transparent; border:1px solid #859bac66; padding:3px 5px; border-radius:4px; cursor:pointer; }
+.legend-pill button.legend-item:hover { border-color:currentColor; }
+.legend-pill:has(.thermal-controls) { max-width:min(540px,calc(100% - 110px)); }
+.legend-pill:has(.thermal-controls) .legend-items { gap:4px; }

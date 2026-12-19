@@ -1,5 +1,8 @@
 import { normalizeBundle, type PipingNetwork } from "./types";
 import type { ModelHistory } from "./history.ts";
+import { engine } from "./engine.ts";
+import type { RevisionTarget } from "./revision-results.ts";
+import { resultView } from "./revision-results-view.ts";
 
 type Change = {
   item: string;
@@ -57,7 +60,7 @@ function compare(before: PipingNetwork, after: PipingNetwork): Change[] {
   return changes;
 }
 
-function readBaseline(text: string): PipingNetwork {
+function readBaseline(text: string) {
   const data = JSON.parse(text);
   const net = data?.network ?? data;
   if (
@@ -75,15 +78,24 @@ function readBaseline(text: string): PipingNetwork {
   ) {
     throw new Error("Choose a saved Piping network JSON file.");
   }
-  return normalizeBundle({ network: net }).network;
+  return { network: normalizeBundle({ network: net }).network, wire: net };
 }
 
-export function revisionPanel(network: PipingNetwork, history: ModelHistory) {
+interface ReviewActions {
+  solved: () => boolean;
+  locate: (target: RevisionTarget) => void;
+}
+
+export function revisionPanel(network: PipingNetwork, history: ModelHistory, actions: ReviewActions) {
   const previous = history.previous(network);
   const panel = document.createElement("div");
   panel.className = "review-panel";
   const controls = document.createElement("div");
   controls.className = "review-controls";
+  const view = document.createElement("select");
+  view.setAttribute("aria-label", "Revision view");
+  view.add(new Option("Network inputs", "inputs"));
+  view.add(new Option("Compare results", "results"));
   const revision = document.createElement("select");
   revision.setAttribute("aria-label", "Baseline revision");
   previous.forEach((entry, i) => revision.add(new Option("−" + (i + 1) + " · " + entry.label, String(i))));
@@ -97,7 +109,6 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory) {
   filter.placeholder = "Filter by item or field";
   filter.setAttribute("aria-label", filter.placeholder);
   const note = document.createElement("small");
-  note.textContent = "Network inputs only · matched by ID · baseline → current · values in model units";
   const summary = document.createElement("strong");
   summary.setAttribute("role", "status");
   const table = document.createElement("table");
@@ -109,8 +120,15 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory) {
     header.append(cell);
   }
   const body = table.createTBody();
-  controls.append(revision, file, filter);
-  panel.append(controls, note, summary, table);
+  const results = document.createElement("div");
+  results.className = "revision-output";
+  const resultControls = document.createElement("div");
+  resultControls.className = "revision-filters";
+  const caption = document.createElement("div");
+  caption.className = "review-controls";
+  caption.append(summary, note);
+  controls.append(view, revision, file, filter, resultControls);
+  panel.append(controls, caption, table, results);
   const current = normalizeBundle({ network }).network;
   let changes: Change[] = [];
   let generation = 0;
@@ -131,9 +149,18 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory) {
   }
   async function read() {
     const token = ++generation;
+    const showResults = view.value === "results";
+    results.replaceChildren();
+    resultControls.replaceChildren();
+    results.hidden = !showResults;
+    filter.hidden = showResults;
     filter.disabled = true;
     table.hidden = true;
     body.replaceChildren();
+    changes = [];
+    note.textContent = showResults
+      ? "Local recalculation · saved outputs ignored · diagnostic comparison only"
+      : "Network inputs only · matched by ID · baseline → current · values in model units";
     file.hidden = revision.value !== "file";
     const selected = file.files?.[0];
     if (!file.hidden && !selected) {
@@ -142,17 +169,48 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory) {
     }
     summary.textContent = "Reading baseline…";
     try {
-      const text = file.hidden ? previous[revision.selectedIndex].snapshot : await selected!.text();
-      if (generation !== token) return;
-      changes = compare(readBaseline(text), current);
-      filter.disabled = false;
-      render();
+      const fromHistory = file.hidden;
+      const text = fromHistory ? previous[revision.selectedIndex].snapshot : await selected!.text();
+      if (generation !== token || (!fromHistory && !panel.isConnected)) return;
+      const baseline = readBaseline(text);
+      changes = compare(baseline.network, current);
+      if (!showResults) {
+        filter.disabled = false;
+        render();
+        return;
+      }
+      function active() {
+        if (generation !== token || !panel.isConnected) return false;
+        if (actions.solved()) return true;
+        results.replaceChildren();
+        resultControls.replaceChildren();
+        summary.textContent = "Solve the current model with the live engine before comparing results.";
+        return false;
+      }
+      if (!active()) return;
+      summary.textContent = "Solving baseline and current networks…";
+      // Saved JSON is in wire format. Submit it to Rust directly so the viewer's
+      // normalization defaults cannot silently repair an invalid input for analysis.
+      const before = fromHistory ? await engine.evaluate(baseline.network)
+        : await engine.evaluateWireNetwork(baseline.wire, {
+          hydraulicOptions: { useFluidProperties: !!baseline.network.fluid.propertyModel, includeLossDetails: true },
+        });
+      if (!active()) return;
+      const after = await engine.evaluate(current);
+      if (!active()) return;
+      const comparison = resultView(before.bundle, after.bundle, target => {
+        if (active()) actions.locate(target);
+      });
+      resultControls.append(comparison.controls);
+      results.append(comparison.panel);
+      summary.textContent = "Design verdict · " + before.bundle.evaluation.designVerdict
+        + " → " + after.bundle.evaluation.designVerdict;
     } catch (error) {
       if (token === generation) summary.textContent = error instanceof Error ? error.message : String(error);
     }
   }
   filter.oninput = render;
-  revision.onchange = file.onchange = read;
+  view.onchange = revision.onchange = file.onchange = read;
   void read();
   return panel;
 }

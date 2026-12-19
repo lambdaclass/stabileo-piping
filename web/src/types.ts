@@ -623,7 +623,15 @@ export interface Issue {
   edgeId?: number | null;
 }
 
+export interface TemperatureMap {
+  conditionId: string;
+  converged: boolean;
+  certified: boolean;
+  edges: {edgeId:number; meanFluidC:number; stressTemperatureC?:number; outerSurfaceC:number; stagnant:boolean}[];
+}
+
 export interface EvaluationResult {
+  temperatureMaps?: TemperatureMap[];
   feasible: boolean;
   designVerdict: "pass" | "incomplete" | "fail";
   overallPass: boolean;
@@ -1648,6 +1656,16 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     network,
     evaluation: {
       feasible,
+      temperatureMaps: asArray(evalRaw.temperatureMaps).flatMap(entry => {
+        const c = asRec(entry);
+        if (typeof c.conditionId !== "string") return [];
+        const edges = asArray(c.edges).flatMap(row => {
+          const e = asRec(row);
+          if (typeof e.edgeId !== "number" || typeof e.meanFluidC !== "number" || typeof e.outerSurfaceC !== "number") return [];
+          return [{edgeId:e.edgeId,meanFluidC:e.meanFluidC,stressTemperatureC:typeof e.stressTemperatureC==="number"?e.stressTemperatureC:undefined,outerSurfaceC:e.outerSurfaceC,stagnant:e.stagnant===true}];
+        });
+        return [{conditionId:c.conditionId, converged:c.converged===true, certified:c.certified===true, edges}];
+      }),
       designVerdict: !feasible ? (rangeReviewOnly ? "incomplete" : "fail") : stress.unverifiedSifNodes.length ? "incomplete" : "pass",
       overallPass: feasible && !stress.unverifiedSifNodes.length,
       hydraulics,

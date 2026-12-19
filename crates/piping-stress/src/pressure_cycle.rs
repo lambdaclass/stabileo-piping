@@ -1,11 +1,12 @@
 //! Pressure-only OPE → OPE → OPE diagnostic. Each step recompiles the frame
 //! at its actual pressure and advances only the contact memory of the last
 //! equilibrated state. Nominal wall stresses do not give a code verdict.
+mod sensitivity;
 mod stress;
 use crate::{
     bilinear::condition,
     check::seated_state,
-    compiler::{check_review_movements, compile_network},
+    compiler::{check_review_movements, compile_frame, FrameMode},
     support_contact::{
         contact_max_iter, solve_contact_step, ContactInput3D, GapContactInfo, GapElement,
         GapStateEntry,
@@ -14,6 +15,7 @@ use crate::{
 };
 use dedaliano_engine::types::Severity;
 use piping_ir::{NodeId, OperatingCondition, PipingNetwork, SupportKind};
+pub use sensitivity::{BendSensitivity, BendStateChange, StateChange, StepSensitivity};
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 pub use stress::{Location, PipeStress, StressRange};
@@ -30,6 +32,8 @@ pub struct PressureCycle {
     pub cycle_summaries: Vec<CycleSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step_sensitivity: Option<StepSensitivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend_sensitivity: Option<BendSensitivity>,
     pub warnings: Vec<String>,
 }
 
@@ -52,85 +56,8 @@ pub struct ContactChange {
     pub friction_change_kn: [f64; 3],
 }
 
-/// Maxima across all faces and shared pressure increments. The coarser history
-/// starts independently from zero slip. This comparison is not an error bound.
-#[derive(Debug, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StepSensitivity {
-    pub coarser_steps_per_leg: usize,
-    pub compared_steps: usize,
-    pub max_motion_difference_m: f64,
-    pub max_friction_difference_kn: f64,
-    pub max_normal_difference_kn: f64,
-    /// Number of (face, sample) pairs classified differently between grids.
-    pub state_changes: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub first_state_change: Option<StateChange>,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct StateChange {
-    /// Index into the requested history. Pressure alone cannot distinguish legs.
-    pub step: usize,
-    pub gap_id: usize,
-    pub node_id: NodeId,
-    pub coarser_state: &'static str,
-    pub requested_state: &'static str,
-}
-
 fn difference(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     std::array::from_fn(|i| a[i] - b[i])
-}
-
-fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
-    let [x, y, z] = difference(a, b);
-    x.hypot(y).hypot(z)
-}
-
-fn sensitivity(
-    fine: &[PressureStep],
-    coarse: &[PressureStep],
-    count: usize,
-) -> Result<StepSensitivity, String> {
-    let mut result = StepSensitivity {
-        coarser_steps_per_leg: count,
-        compared_steps: coarse.len(),
-        ..Default::default()
-    };
-    if fine.len() + 1 != 2 * coarse.len() {
-        return Err("Pressure history lengths do not match".into());
-    }
-    for (k, (a, b)) in fine.iter().step_by(2).zip(coarse).enumerate() {
-        if a.pressure_pa != b.pressure_pa || a.contacts.len() != b.contacts.len() {
-            return Err("Pressure samples or face counts do not match".into());
-        }
-        for (x, y) in a.contacts.iter().zip(&b.contacts) {
-            if x.gap_id != y.gap_id || x.node_id != y.node_id || x.normal != y.normal {
-                return Err("Contact identities differ across pressure grids".into());
-            }
-            result.max_motion_difference_m = result
-                .max_motion_difference_m
-                .max(distance(x.relative_m, y.relative_m));
-            result.max_friction_difference_kn = result
-                .max_friction_difference_kn
-                .max(distance(x.friction_kn, y.friction_kn));
-            result.max_normal_difference_kn = result
-                .max_normal_difference_kn
-                .max((x.normal_kn - y.normal_kn).abs());
-            if x.state != y.state {
-                result.state_changes += 1;
-                result.first_state_change.get_or_insert(StateChange {
-                    step: 2 * k,
-                    gap_id: x.gap_id,
-                    node_id: x.node_id,
-                    coarser_state: y.state,
-                    requested_state: x.state,
-                });
-            }
-        }
-    }
-    Ok(result)
 }
 
 #[derive(Debug, Serialize)]
@@ -330,9 +257,47 @@ pub fn review_pressure_cycle(
     validate_pair(net, a, b)?;
 
     let mut stress = stress::StressHistory::default();
-    let (mut steps, mut warnings) =
-        solve_history(net, a, b, steps_per_leg, cycles, Some(&mut stress))?;
-    let stress_ranges = stress.finish(&mut steps);
+    let run = |count, mode, history: Option<&mut stress::StressHistory>| {
+        solve_history(net, a, b, count, cycles, mode, history)
+    };
+    let mut base = run(steps_per_leg, FrameMode::Standard, Some(&mut stress))?;
+    let stress_ranges = stress.finish(&mut base.steps);
+    let bend_sensitivity = if base.bend_nodes.is_empty() {
+        None
+    } else {
+        let mut compare = || {
+            base.check_refinement_cost()?;
+            let mut stress = stress::StressHistory::default();
+            let mut refined = run(steps_per_leg, FrameMode::RefinedBends, Some(&mut stress))?;
+            let ranges = stress.finish(&mut refined.steps);
+            for warning in &refined.warnings {
+                if !base.warnings.contains(warning) {
+                    base.warnings.insert(format!("Refined bend mesh: {warning}"));
+                }
+            }
+            base.compare_bends(&refined, &stress_ranges, &ranges)
+        };
+        match compare() {
+            Ok(result) => {
+                if result.max_stress_difference_mpa.is_none()
+                    || result.max_range_difference_mpa.is_none()
+                {
+                    base.warnings.insert("Bend sensitivity lacks nominal stress or range comparisons. Both meshes must provide matching pipe results.".into());
+                }
+                Some(result)
+            }
+            Err(reason) => {
+                base.warnings
+                    .insert(format!("Bend sensitivity unavailable. {reason}"));
+                None
+            }
+        }
+    };
+    let History {
+        steps,
+        mut warnings,
+        ..
+    } = base;
     let cycle_summaries = (1..=cycles)
         .map(|cycle| {
             let end = 2 * steps_per_leg * cycle;
@@ -353,8 +318,8 @@ pub fn review_pressure_cycle(
         .collect();
     let step_sensitivity = if steps_per_leg >= 4 && steps_per_leg.is_multiple_of(2) {
         let half = steps_per_leg / 2;
-        match solve_history(net, a, b, half, cycles, None)
-            .and_then(|(coarse, _)| sensitivity(&steps, &coarse, half))
+        match run(half, FrameMode::Standard, None)
+            .and_then(|coarse| sensitivity::pressure_steps(&steps, &coarse.steps, half))
         {
             Ok(result) => Some(result),
             Err(reason) => {
@@ -377,8 +342,16 @@ pub fn review_pressure_cycle(
         stress_ranges,
         cycle_summaries,
         step_sensitivity,
+        bend_sensitivity,
         warnings: warnings.into_iter().collect(),
     })
+}
+
+struct History {
+    steps: Vec<PressureStep>,
+    warnings: BTreeSet<String>,
+    bend_nodes: Vec<NodeId>,
+    elements: usize,
 }
 
 fn solve_history(
@@ -387,8 +360,9 @@ fn solve_history(
     b: &OperatingCondition,
     steps_per_leg: usize,
     cycles: usize,
+    mode: FrameMode,
     mut stress: Option<&mut stress::StressHistory>,
-) -> Result<(Vec<PressureStep>, BTreeSet<String>), String> {
+) -> Result<History, String> {
     let opts = StressOptions {
         enable_bourdon: true,
         ..Default::default()
@@ -402,6 +376,8 @@ fn solve_history(
     let mut previous = HashMap::new();
     let mut memory = None;
     let mut initial_faces = None;
+    let mut bend_nodes = Vec::new();
+    let mut elements = 0;
     for index in 0..=2 * steps_per_leg * cycles {
         let phase = index % (2 * steps_per_leg);
         let factor = phase.min(2 * steps_per_leg - phase) as f64 / steps_per_leg as f64;
@@ -409,8 +385,10 @@ fn solve_history(
         if factor > 0. && factor < 1. {
             current.pressure_pa += factor * (b.pressure_pa - a.pressure_pa);
         }
-        let model = compile_network(net, &current, &opts)?;
+        let model = compile_frame(net, &current, &opts, mode)?;
         if index == 0 {
+            bend_nodes = model.bend_points.iter().map(|&(node, _)| node).collect();
+            elements = model.ope_input.elements.len();
             check_review_movements(net, &a.id, &model)?;
             if model
                 .edges
@@ -548,5 +526,10 @@ fn solve_history(
             contacts,
         });
     }
-    Ok((steps, warnings))
+    Ok(History {
+        steps,
+        warnings,
+        bend_nodes,
+        elements,
+    })
 }

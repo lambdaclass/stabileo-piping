@@ -82,7 +82,7 @@ export interface DrawingView {
   faded: number[];
 }
 
-export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property";
+export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property" | "temperature";
 /** Input property the "property" colour mode paints, one colour per distinct value. */
 export type ColorProperty = "system" | "line" | "dn" | "schedule" | "material" | "insulation";
 
@@ -1170,6 +1170,12 @@ export class PipingViewer3D {
     if (this.colorMode === "displacement") this.applyColorMode();
   }
 
+  private thermalColors = new Map<number,string>();
+  public setThermalColors(colors: Map<number,string>): void {
+    this.thermalColors = colors;
+    if (this.colorMode === "temperature") this.applyColorMode();
+  }
+
   public setColorProperty(key: ColorProperty): void {
     this.colorProperty = key;
     if (this.colorMode === "property") this.applyColorMode();
@@ -1488,7 +1494,8 @@ export class PipingViewer3D {
       box: this.section?.box, isolated: [...(this.isolated ?? [])],
       hidden: [...this.hiddenEdges], faded: [...this.fadedEdges],
       catalog: this.catalogSignature,
-      isolationName: this.isolated ? this.isolationName : undefined,
+      // Saved views retain the selected IDs, not a reading from a past solve.
+      isolationName: this.isolated && !this.thermalIsolationKey ? this.isolationName : undefined,
       property: this.colorMode === "property" ? this.colorProperty : undefined,
       reference: this.structure?.visible ? signature([
         this.structure.dataSignature, this.structure.matrixWorld.elements,
@@ -1502,6 +1509,7 @@ export class PipingViewer3D {
     if (![view.pose.eye, view.pose.target].every(v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))
       || !Number.isFinite(view.pose.zoom) || view.pose.zoom <= 0 || !Array.isArray(view.isolated)) throw new Error("Invalid camera");
     this.rememberPose();
+    this.thermalIsolationKey = undefined;
     this.isolationName = view.isolationName || "Selection";
     this.isolated = view.isolated.length ? new Set(view.isolated) : null;
     this.hiddenEdges = new Set(view.hidden ?? []);
@@ -1740,7 +1748,9 @@ export class PipingViewer3D {
    * Dims everything but `keys` ("edge:7", "node:3") and frames what is left; null shows all again.
    */
   public isolationName = "Selection";
-  public setIsolation(keys: Set<string> | null, name = "Selection"): void {
+  public thermalIsolationKey?: string;
+  public setIsolation(keys: Set<string> | null, name = "Selection", thermalKey?: string): void {
+    this.thermalIsolationKey = thermalKey;
     this.isolationName = name;
     this.arrows?.invalidate();
     this.isolated = keys && keys.size ? keys : null;
@@ -2287,6 +2297,10 @@ export class PipingViewer3D {
   /** Colour-mapped colour of an edge in the current mode, or null in model mode / without data. */
   private mappedEdgeHex(edgeId: number): number | null {
     if (this.colorMode === "model" || !this.lookup) return null;
+    if (this.colorMode === "temperature") {
+      const color = this.thermalColors.get(edgeId);
+      return color ? new THREE.Color(color).getHex() : COLOR_NO_RESULT;
+    }
     if (this.colorMode === "stress") {
       const ratio = this.caseRatios ? this.caseRatios.get(edgeId) : this.lookup.stress.get(edgeId)?.governingRatio;
       return ratio === undefined || !Number.isFinite(ratio) ? COLOR_NO_RESULT : new THREE.Color(stressRatioColor(ratio)).getHex();

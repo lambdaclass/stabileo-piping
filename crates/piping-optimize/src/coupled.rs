@@ -62,6 +62,29 @@ impl Default for CoupledConstraints {
     }
 }
 
+/// Heat-transfer results before any mechanical temperature overrides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemperatureMap {
+    pub condition_id: String,
+    pub converged: bool,
+    pub certified: bool,
+    /// One row per run, keyed by ID rather than network order.
+    pub edges: Vec<RunTemperature>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunTemperature {
+    pub edge_id: EdgeId,
+    pub mean_fluid_c: f64,
+    /// Operating input selected by the stress compiler, including explicit overrides.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stress_temperature_c: Option<f64>,
+    pub outer_surface_c: f64,
+    pub stagnant: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoupledEvaluation {
@@ -70,6 +93,8 @@ pub struct CoupledEvaluation {
     /// Thermal profile of the condition with the highest outer surface temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temperature_maps: Vec<TemperatureMap>,
     /// With several operating conditions: IDs of any thermal solves that did not certify.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertified_thermal_conditions: Vec<String>,
@@ -418,6 +443,7 @@ pub fn evaluate_coupled(
         feasible,
         hydraulics,
         thermal: thermal.hottest_profile,
+        temperature_maps: thermal.maps,
         uncertified_thermal_conditions: thermal.uncertified_conditions,
         stress,
         clearance,
@@ -432,6 +458,7 @@ pub fn evaluate_coupled(
 
 #[derive(Default)]
 struct ThermalEvaluation {
+    maps: Vec<TemperatureMap>,
     hottest_profile: Option<ThermalResult>,
     uncertified_conditions: Vec<String>,
 }
@@ -528,6 +555,28 @@ fn evaluate_thermal(
             }
         }
 
+        if let Some(cond) = condition {
+            let by_condition = stress_opts.edge_temperatures_c_by_condition.get(&cond.id);
+            let case = net.stress_data.cases.get(&cond.id);
+            evaluation.maps.push(TemperatureMap {
+                condition_id: cond.id.clone(),
+                converged: th.converged,
+                certified: th.certificate.certified,
+                edges: th.edges.iter().map(|e| RunTemperature {
+                    edge_id: e.edge_id,
+                    mean_fluid_c: e.t_mean_c,
+                    stress_temperature_c: Some(
+                        by_condition.and_then(|m| m.get(&e.edge_id))
+                            .or_else(|| stress_opts.edge_temperatures_c.get(&e.edge_id))
+                            .copied()
+                            .or_else(|| case?.edges.get(&e.edge_id).map(|run| run.temperature_c))
+                            .unwrap_or(cond.temperature_c),
+                    ),
+                    outer_surface_c: e.outer_surface_temp_c,
+                    stagnant: e.mass_flow_kg_s == 0.,
+                }).collect(),
+            });
+        }
         let reported_condition = condition.filter(|_| net.conditions.len() > 1);
         if let Some(cond) = reported_condition.filter(|_| !th.certificate.certified) {
             evaluation.uncertified_conditions.push(cond.id.clone());
@@ -866,6 +915,46 @@ mod tests {
             ..net.conditions[0].clone()
         });
         net
+    }
+
+    #[test]
+    fn thermal_maps_keep_conditions_separate_and_follow_edge_ids() {
+        let mut net = hot_and_ambient_line();
+        net.edges.reverse();
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        assert_eq!(eval.temperature_maps.len(), 2);
+        for (map, condition) in eval.temperature_maps.iter().zip(&net.conditions) {
+            let th = solve_thermal_condition(&net, &eval.hydraulics, condition, &ThermalOptions::default()).unwrap();
+            assert_eq!(map.condition_id, condition.id);
+            assert_eq!(map.certified, th.certificate.certified);
+            assert_eq!(map.converged, th.converged);
+            assert_eq!(map.edges.len(), th.edges.len());
+            for edge in &map.edges {
+                let expected = th.edges.iter().find(|e| e.edge_id == edge.edge_id).unwrap();
+                assert_eq!(edge.mean_fluid_c, expected.t_mean_c);
+                assert_eq!(edge.outer_surface_c, expected.outer_surface_temp_c);
+            }
+        }
+        assert!(eval.temperature_maps[0].edges[0].mean_fluid_c > eval.temperature_maps[1].edges[0].mean_fluid_c);
+        let off = CoupledConstraints { couple_thermal_profile: false, ..Default::default() };
+        assert!(evaluate_coupled(&net, &off).unwrap().temperature_maps.is_empty());
+    }
+
+    #[test]
+    fn stagnant_maps_distinguish_heat_transfer_from_stress_inputs() {
+        let mut net = anchored_hot_water_line(2.);
+        net.nodes.last_mut().unwrap().hydraulic = HydraulicNodeKind::Junction { demand_m3_s: 0. };
+        net.conditions[0].temperature_c = 150.;
+        let mut opts = StressOptions::default();
+        opts.edge_temperatures_c.insert(1, 110.);
+        opts.edge_temperatures_c_by_condition.insert(net.conditions[0].id.clone(), [(1, 125.)].into());
+        let cfg = CoupledConstraints { stress_options: Some(opts), ..Default::default() };
+        let eval = evaluate_coupled(&net, &cfg).unwrap();
+        for row in &eval.temperature_maps[0].edges {
+            assert!(row.stagnant);
+            assert_eq!(row.stress_temperature_c, Some(if row.edge_id == 1 { 125. } else { 150. }));
+            assert_ne!(Some(row.mean_fluid_c), row.stress_temperature_c);
+        }
     }
 
     #[test]
