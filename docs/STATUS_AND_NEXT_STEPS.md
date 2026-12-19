@@ -6,11 +6,14 @@ The workbench can solve and review a piping network locally in the browser. It i
 
 ## Where each change lives
 
-The main branch snapshot below includes #77. The Core 6–7 and Viewer 9–10 changes in [#78](https://github.com/lambdaclass/stabileo-piping/pull/78) were developed and tested from `4848f97`, before #77.
+The base for Core 8, Industrial Viewer 11 and Workbench 6 is LambdaClass main at `0f316df`, including #77 and [#78](https://github.com/lambdaclass/stabileo-piping/pull/78). Formal #76 is under separate review.
 
 | Scope | State | What is available |
 |---|---|---|
-| LambdaClass main · `6f4795f` | Includes [#77](https://github.com/lambdaclass/stabileo-piping/pull/77) for support protection | Workbench 5, Industrial Viewer 8, Core 5 and Structural Coupling 4 |
+| LambdaClass main · `0f316df` | Through #78 | Workbench 5, Industrial Viewer 10, Core 7 and Structural Coupling 4 |
+| [Core 8](CORE_8_PRESSURE.md) | Local diagnostic | Pressure reversals on two curved elbows with lift-off, reseating and independent comparisons of bend and step sensitivity. |
+| [Industrial Viewer 11](INDUSTRIAL_VIEWER_11.md) | Local | Operating temperature maps, per-node pressure histories, relative motion and [revision results](REVISION_RESULTS.md). |
+| [Workbench 6](WORKBENCH_6.md) | Local | Preview group transforms and copies with connection checks and undo. |
 | [Viewer 7 · #66](https://github.com/lambdaclass/stabileo-piping/pull/66) · `f3d32f7` | Merged into main | Piping-to-piping and component screening. Claude rechecked the fixes for tee gaps, coincident faces and second handwheel editing. All 100 Viewer 7 web tests passed. |
 | Core verification · #67 | Merged into main | Large-rotation review including B31J tees, load cycles, dynamic verification, report verdicts, explicit vertical pump diagnostics and [CAESAR II import review](CAESAR_COMPARISON.md#workbench-review). |
 | Engineering review · #68 | Merged into main | NRC NRG4 reference correction, operating-range review, member diagrams, mode shapes and network revision comparison. |
@@ -24,10 +27,10 @@ The main branch snapshot below includes #77. The Core 6–7 and Viewer 9–10 ch
 | [Structural Coupling 4.0](STRUCTURAL_COUPLING.md#member-limits-and-rack-load-combinations) | Merged in #75 | [Member limits](examples/rack-members.json) with independent contact solves for each load combination, governing cuts, endpoint actions and CSV. |
 | Core 4.0 · welding tees | Diagnostic | [Tutorial A comparison](CORE_4_TEE_COMPARISON.md) with two frames, three stress bases, CSV and JSON. |
 | [Industrial Viewer 8 and Workbench 5](INDUSTRIAL_VIEWER_8.md) | Merged into main | Side review, reaction vectors, contact playback, nominal restraints, linked 3D views and point editing. |
-| [Core 7](CORE_7_PRESSURE.md) | Local diagnostic | Compare nominal stress tensors at one wall point over all recorded pairs and identify the governing steps per pipe. The pressure-cycle code check remains open. |
-| [Industrial Viewer 10](INDUSTRIAL_VIEWER_10.md) | Local | Play solved pressure steps in 3D, follow support transitions, inspect pipe stress and motion, jump to a governing pair and export PNG, CSV or JSON. |
-| [Core 6.2](CORE_6_PRESSURE.md) | Local diagnostic | Inspect pressure reversal, 3D lift-off and reseating, residuals per cycle, and the first contact that changes state on refinement. Pressure-cycle stress approval remains blocked. |
-| [Industrial Viewer 9.2](INDUSTRIAL_VIEWER_9.md) | Local | Pick two stations on the 3D model and compare recorded head histories with a shared cursor, signed delay, manual picks and CSV export. |
+| [Core 7](CORE_7_PRESSURE.md) | Merged in #78 | Compare nominal stress tensors at one wall point over all recorded pairs and identify the governing steps per pipe. The pressure-cycle code check remains open. |
+| [Industrial Viewer 10](INDUSTRIAL_VIEWER_10.md) | Merged in #78 | Play solved pressure steps in 3D, follow support transitions, inspect pipe stress and motion, jump to a governing pair and export PNG, CSV or JSON. |
+| [Core 6.2](CORE_6_PRESSURE.md) | Merged in #78 | Inspect pressure reversal, 3D lift-off and reseating, residuals per cycle, and the first contact that changes state on refinement. Pressure-cycle stress approval remains blocked. |
+| [Industrial Viewer 9.2](INDUSTRIAL_VIEWER_9.md) | Merged in #78 | Pick two stations on the 3D model and compare recorded head histories with a shared cursor, signed delay, manual picks and CSV export. |
 | Delta 01 and Delta 02 | Standalone demonstrations | Synthetic projects with a guided English interface based on Viewer 7. Their bundled engine predates the experimental core changes. |
 
 No CI configuration was added.
@@ -58,7 +61,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
    - The `memberDiagram` command solves the specified condition from its declared inputs with default stress options. The coupled workbench can use different temperatures and pressures. The plot has no code verdict and does not include separate pressure thrust added in the stress check.
    - OPE and installed SUS are available. Held SUS appears when the solver retains both support states. Bilinear stops and unconverged contact are excluded.
 2. **Analysis → Modal → Play shape.** The overlay uses solver stations, including internal nodes and bend chords. Peak translation is normalized to one, then scaled to a fraction of the model diagonal. A cycle takes two seconds regardless of the listed natural frequency. The display represents neither a time history nor physical displacement amplitude. The payload is limited to 250,000 station vectors across complete modes. Modes without translation cannot be played.
-3. **Model → Compare.** Choose a previous accepted state or a saved project JSON. The comparison matches model IDs and shows input changes from baseline to current. It ignores ordering of nodes, edges, conditions and obstacles. It compares normalized network inputs only. Solver outputs, drawings, session catalogs and quantity reconciliation remain outside this tool. The table displays at most 500 matches at a time. Use the filter for larger models.
+3. **Model → Compare.** Choose a previous accepted state or saved project. Review the normalized input changes, then [compare recalculated results](REVISION_RESULTS.md) by matching IDs. The table displays at most 500 matches. Drawings, session catalogs and quantity reconciliation remain outside this tool.
 
 ## What the demonstrations prove
 
@@ -67,7 +70,7 @@ The vessel command uses piping reactions and an elastic shell model for a radial
 
 ## Verification and open risks
 
-- **Core 7 and Viewer 10, local run.** The release workspace passed 763 tests with 6 ignored. Clippy passed with warnings denied. The rebuilt WASM and workbench passed 63 focused web tests, including selection of governing steps, playback, exports, invalidation and a rigid-only case. The [pressure review](CORE_6_PRESSURE.md) checks 648 contact samples against a cantilever calculation and 392 on a planar elbow and 392 on a spatial riser, including 90 open contacts. The [wave playback](INDUSTRIAL_VIEWER_9.md) checks arrival, reflection, reversed pipe orientation, signed delays, direct model picks, coincident stations at a junction and CSV export. The [nominal wall check](CORE_7_PRESSURE.md) independently checks 784 pipe peaks and 16 ranges. Curved fittings with lift-off and code acceptance of pressure cycles remain open.
+- **Core 7 and Viewer 10, local run.** The release workspace passed 763 tests with 6 ignored. Clippy passed with warnings denied. The rebuilt WASM and workbench passed 63 focused web tests, including selection of governing steps, playback, exports, invalidation and a rigid-only case. The [pressure review](CORE_6_PRESSURE.md) checks 648 contact samples against a cantilever calculation and 392 on a planar elbow and 392 on a spatial riser, including 90 open contacts. The [wave playback](INDUSTRIAL_VIEWER_9.md) checks arrival, reflection, reversed pipe orientation, signed delays, direct model picks, coincident stations at a junction and CSV export. The [nominal wall check](CORE_7_PRESSURE.md) independently checks 784 pipe peaks and 16 ranges. The [curved riser](CORE_8_PRESSURE.md) exercises lift-off and reseating with bend refinement. External validation and code acceptance of pressure cycles remain open.
 - **Dynamic reactions.** The [unequal-arm check](CORE_3_BRANCHED_TRANSIENT.md#unequal-arms-with-modal-damping) compares signed loads at both the maximum force and maximum moment. The workbench reports sensitivity to mode count independently of stress verification.
 - **Rack interaction.** The [3D braced rack](STRUCTURAL_COUPLING.md#independent-3d-check-on-a-braced-rack) checks 480 interface components against an independent linear calculation. Both stiffness variants retain the second-order warning. The [friction study](STRUCTURAL_COUPLING.md#coulomb-loading-and-unloading) checks 150 rest samples on two load grids. These tests do not change the published V&V counts.
 - **Water hammer.** [Line and branch closures](SURGE_REFERENCE.md) compare heads, wave timing, flow and end thrust with a separate finite-volume solver. Both examples assume a prescribed wave speed and single-phase flow.
@@ -190,14 +193,14 @@ Start with support geometry that affects clearance and movement. Editing tools n
 | 046 | Axial stops | Ready | P1 | Nominal stop plates use the entered clearance from the collar. |
 | 047 | Variable and constant springs | Partial | P2 | Show travel and remaining stroke by operating condition. |
 | 048 | Articulated hangers | Partial | P2 | Add pins, clevises and articulated rod ends. |
-| 049 | Relative support movement | Partial | P1 | Load cycles show relative pipe-to-seat motion on the solver normal. The rack review tracks pipe motion relative to each seat in three axes. Add a 3D overlay. |
+| 049 | Relative support movement | Partial | P1 | Load cycles show relative pipe-to-seat motion on the solver normal. The [pressure cycle](INDUSTRIAL_VIEWER_11.md) shows signed seat-relative motion and a 3D marker. Joint animation of pipe and flexible rack remains open. |
 | 050 | Parametric support library | Partial | P2 | Save and reuse complete assemblies with dimensions and revisions. |
 | 051 | Support IDs and drawings | Partial | P2 | Generate individual fabrication sheets from tagged supports. |
 | 052 | Snapping | Partial | P2 | Extend node snaps to centers, faces and intersections. |
 | 053 | XYZ manipulator | Partial | P2 | Move a pipe station along global axes with a draft preview. Equipment transforms remain open. |
 | 054 | Direct length editing | Ready | P2 | Edit the straight chord length with one endpoint fixed. Review the other runs connected to the moved point. |
 | 055 | Multiple selection | Ready | P2 | Use window selection, groups and selection-based actions. |
-| 056 | Assembly transforms | Open | P2 | Copy, move, rotate and mirror groups with explicit connection rules. |
+| 056 | Assembly transforms | Ready | P2 | [Copy, move, rotate and mirror pipe groups](WORKBENCH_6.md). Copy attaches to a chosen node. Advanced stress data and equipment moves are restricted. |
 | 057 | Custom work planes | Open | P3 | Set an origin and axes for local modeling. |
 | 058 | Four synchronized views | Partial | P3 | Two synchronized deformation views share one camera. Four independent orientations remain open. |
 | 059 | Filled section cuts | Open | P3 | Cap clipped solids and distinguish materials on cut faces. |
@@ -218,7 +221,7 @@ Prioritize changes that speed up repeated engineering work. Existing shortcuts, 
 | 067 | Keyboard commands | Ready | P2 | Find actions in the command palette and use the assigned shortcuts. |
 | 068 | Hierarchical model tree | Ready | P2 | Navigate equipment, systems, lines, supports and cases. |
 | 069 | Model change history | Partial | P2 | Retain an auditable change log across sessions in addition to undo, redo and autosave. |
-| 070 | Revision comparison | Partial | P2 | Compare network inputs by ID with session history and saved JSON. Result comparison remains open. |
+| 070 | Revision comparison | Partial | P2 | [Compare network inputs and ten recalculated result metrics](REVISION_RESULTS.md) with history and saved JSON. Quantities and signed vector changes remain open. |
 | 071 | Dark theme | Ready | P3 | Use the dark workbench while keeping printed reports independent of the screen theme. |
 | 072 | Toolbar customization | Partial | P3 | Let users choose and reorder pinned commands. |
 | 073 | Multiple monitors | Open | P3 | Allow coordinated windows for the model, editor and results. |
@@ -235,14 +238,14 @@ Make the governing case, units, sign convention and scale visible wherever an en
 | 077 | Pressure wave propagation | Ready | P2 | [Compare sampled fronts and reflections](INDUSTRIAL_VIEWER_9.md) using threshold crossings or manual timing marks. The reviewer must match the same wave front. |
 | 078 | Member force diagrams | Partial | P2 | Inspect N, Vy and Vz per member in a standalone stress solve. Coupled plots remain open. |
 | 079 | Bending and torsion diagrams | Ready | P2 | Inspect My, Mz and T with extrema, station cursor and separate local frames. |
-| 080 | Temperature maps | Open | P2 | Color the thermal field by case with units and range. |
+| 080 | Temperature maps | Ready | P2 | [Mean fluid and outer surface](INDUSTRIAL_VIEWER_11.md) by operating condition with range, units and run isolation. |
 | 081 | Velocity and direction | Ready | P2 | Read the velocity legend and follow flow arrows. |
 | 082 | Side-by-side cases | Ready | P2 | Compare signed reaction components or show deformed shapes in two synchronized views at one scale. |
 | 083 | Scaled support reactions | Ready | P2 | Compare two support force or moment cases at a shared scale on the undeformed model. |
 | 084 | Critical regions | Ready | P1 | Navigate ranked issues, highlighted elements and governing cases. |
 | 085 | Support lift-off | Partial | P1 | Lift-off markers in tee and load-path reviews. Extend direct overlays to the standard support sheet. |
 | 086 | Gap opening and closing | Ready | P2 | Replay solved contact states and gap openings from load cycles, with a trace for each gap. |
-| 087 | Node history plots | Partial | P2 | Surge playback supports 3D selection of saved pipe stations and endpoints. The [cycle viewer](INDUSTRIAL_VIEWER_10.md) synchronizes the contact chart, motion and pipe stress with a selected pressure step. Opening all available histories directly from an arbitrary node remains open. |
+| 087 | Node history plots | Partial | P2 | Surge playback supports 3D selection of saved pipe stations and endpoints. The [cycle viewer](INDUSTRIAL_VIEWER_10.md) synchronizes the contact chart, motion and pipe stress with a selected pressure step. [Node history](INDUSTRIAL_VIEWER_11.md) adds contact force, relative motion, translation and adjacent pipe peaks. Combining hydraulic and mechanical histories remains open. |
 
 ### 06 · Integration with Stabileo Structure
 
@@ -271,7 +274,7 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
 | 101 | CAESAR II and EPIPE differences | Partial | P0 | Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Historical tee comparison reproduced. The [tee endpoint review](CAESAR_COMPARISON.md) isolates unit factors at all six ends in model C. Confirm stiffness, B31J and reducer definitions in fresh exports. |
-| 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. The [moving-guide reference](CORE_3_VALIDATION.md#moving-guide-on-the-pressure-elbow) checks both contact faces, free travel and the elbow displacement component. The [two-rest example](CORE_3_VALIDATION.md#pressure-elbow-on-two-frictional-rests) checks 30 displacement stress ranges, including lift-off. The [pressure-cycle review](CORE_6_PRESSURE.md) now tracks friction through unloading. Independent two-seat references cover a planar elbow and a [spatial riser with lift-off](CORE_6_PRESSURE.md#spatial-riser-with-lift-off-and-reseating). The [nominal wall check](CORE_7_PRESSURE.md) independently checks 784 pipe peaks and 16 ranges. Curved fittings with lift-off and code acceptance of pressure cycles remain open. |
+| 102 | Incorrect passing results | Partial | P0 | Checks block unverified pressure cycles and missing ranges. The [moving-guide reference](CORE_3_VALIDATION.md#moving-guide-on-the-pressure-elbow) checks both contact faces, free travel and the elbow displacement component. The [two-rest example](CORE_3_VALIDATION.md#pressure-elbow-on-two-frictional-rests) checks 30 displacement stress ranges, including lift-off. The [pressure-cycle review](CORE_6_PRESSURE.md) now tracks friction through unloading. Independent two-seat references cover a planar elbow and a [spatial riser with lift-off](CORE_6_PRESSURE.md#spatial-riser-with-lift-off-and-reseating). The [nominal wall check](CORE_7_PRESSURE.md) independently checks 784 pipe peaks and 16 ranges. The [curved riser](CORE_8_PRESSURE.md) exercises lift-off and reseating with bend refinement. External validation and code acceptance of pressure cycles remain open. |
 | 103 | Time-history verification | Partial | P0 | Independent checks cover damped reactions, simultaneous vectors during reversal, signed damper forces and energy. The workbench exports both modal bases and independent sensitivity flags for dampers and supports. Measured device data and hydraulic feedback remain open. |
 | 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. Load exports retain stress issues and mode comparison status. Validate refinement on industrial geometries. |
 | 105 | Vertical pumps under API 610 | Partial | P1 | Declared vertical shafts are unevaluated. Implement vertical limits and compare with an independent case. |

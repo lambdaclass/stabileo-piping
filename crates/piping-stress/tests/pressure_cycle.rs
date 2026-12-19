@@ -354,6 +354,7 @@ struct ReferencePath {
 struct ReferenceStep {
     pressure_kpa: f64,
     contacts: [ReferenceContact; 2],
+    peak: Option<[f64; 4]>,
 }
 
 #[derive(serde::Deserialize)]
@@ -552,6 +553,9 @@ fn spatial_riser_releases_and_reseats_with_coupled_normals_and_two_axis_drag() {
         }
     }
 }
+
+#[path = "pressure_cycle/bend.rs"]
+mod bend;
 
 #[path = "pressure_cycle/nominal.rs"]
 mod nominal;

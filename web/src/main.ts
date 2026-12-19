@@ -1,3 +1,4 @@
+import { showTemperatures } from "./temperature-map.ts";
 import { memberPanel } from "./member-diagram.ts";
 import { waveControls } from "./wave-playback.ts";
 import { modalControls } from "./modal-playback.ts";
@@ -580,7 +581,7 @@ class PipingWorkbenchApp {
       this.bundle.network = network;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
-    });
+    }, () => this.solveState === "solved" ? this.bundle.network : undefined);
     populateSelects(["add-dn", "rt-dn"], STANDARD_DNS, 150);
     populateSelects(["add-schedule", "rt-sched"], STANDARD_SCHEDULES, "40");
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
@@ -869,7 +870,17 @@ class PipingWorkbenchApp {
     byId("btn-member-diagram").onclick = () => this.openReviewPanel("Member diagrams",
       memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
     byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
-      revisionPanel(this.bundle.network, this.history));
+      revisionPanel(this.bundle.network, this.history, {
+        solved: () => this.solveState === "solved" && engine.mode === "wasm" &&
+          this.history.current?.snapshot === snapshotNetwork(this.bundle.network),
+        locate: target => {
+          if (this.layout === "table") this.setLayout("split");
+          this.handleSelect(target);
+          this.viewer.resize();
+          if (target.kind === "edge") this.viewer.focusEdge(target.id);
+          else this.viewer.focusNode(target.id);
+        },
+      }));
     byId("btn-case-stress").onclick = () => this.setStressScope("case");
     byId("btn-envelope").onclick = () => this.setStressScope("envelope");
     for (const b of document.querySelectorAll<HTMLButtonElement>("[data-stress-scope]")) {
@@ -3680,6 +3691,7 @@ class PipingWorkbenchApp {
       this.renderSupportLegend();
       this.applyViewerUnits();
       if (this.splitCases) this.syncSplitLabels();
+      if (this.mode === "temperature") this.renderLegend();
       this.renderReviewContext();
       this.renderHydraulicsTables();
       this.syncTableSelection();
@@ -4649,10 +4661,22 @@ class PipingWorkbenchApp {
     window.print();
   }
 
+  private surfaceTemperature = false;
   private renderLegend(): void {
     const legendEl = byId<HTMLElement>("color-legend");
     legendEl.hidden = this.mode === "model" || (this.mode !== "property" && !["solved", "preview"].includes(this.solveState));
     if (legendEl.hidden) return;
+    if (this.mode === "temperature") {
+      const condition = this.selectedCase()?.conditionId;
+      const profiles = this.bundle.evaluation.temperatureMaps?.filter(m => m.conditionId === condition);
+      const colors = showTemperatures(legendEl, profiles?.length===1 ? profiles[0] : undefined,
+        this.bundle.network.edges.map(e=>e.id), this.surfaceTemperature, this.units,
+        (ids,label)=>this.toggleIsolation(ids,label),
+        ()=>{ this.surfaceTemperature = !this.surfaceTemperature; this.renderLegend(); },
+        this.selection?.kind === "edge" ? this.selection.id : undefined);
+      this.viewer.setThermalColors(colors);
+      return;
+    }
     if (this.mode === "property") {
       const select = byId<HTMLSelectElement>("color-property");
       const title = select.options[select.selectedIndex]?.text ?? "Property";
@@ -6119,6 +6143,8 @@ class PipingWorkbenchApp {
     if (!keepGroup) this.setGroupPicking(false);
     this.viewer.move.close();
     this.selection = target;
+    if (target?.kind === "node") this.viewer.pressurePlayback?.selectNode(target.id);
+    if (this.mode === "temperature") this.renderLegend();
     if (this.showSupportLegend) {
       if (target && target.kind !== "node") this.showSupportLegend = false;
       this.renderSupportLegend();
@@ -6133,7 +6159,7 @@ class PipingWorkbenchApp {
     // Picking a point while drawing makes it the start of the next leg.
     if (target?.kind === "node") this.setAppendFrom(target.id);
     if (target && target.kind !== "obstacle") this.sideReview.follow(target);
-    if (target && !this.sideReview.open && !this.keepDrawingWide && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
+    if (target && !this.viewer.pressurePlayback && !this.sideReview.open && !this.keepDrawingWide && !this.drawingFocus && window.innerWidth >= 1140) this.setPanel("properties", true);
     if (target?.kind === "edge" && this.rankedRuns.length) {
       const rank = this.rankedRuns.findIndex(([id]) => id === target.id);
       if (rank >= 0) this.reviewIndex = rank;

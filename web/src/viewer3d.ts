@@ -82,7 +82,7 @@ export interface DrawingView {
   faded: number[];
 }
 
-export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property";
+export type ViewColorMode = "model" | "stress" | "velocity" | "head" | "displacement" | "property" | "temperature";
 /** Input property the "property" colour mode paints, one colour per distinct value. */
 export type ColorProperty = "system" | "line" | "dn" | "schedule" | "material" | "insulation";
 
@@ -1168,6 +1168,12 @@ export class PipingViewer3D {
       }
     }
     if (this.colorMode === "displacement") this.applyColorMode();
+  }
+
+  private thermalColors = new Map<number,string>();
+  public setThermalColors(colors: Map<number,string>): void {
+    this.thermalColors = colors;
+    if (this.colorMode === "temperature") this.applyColorMode();
   }
 
   public setColorProperty(key: ColorProperty): void {
@@ -2287,6 +2293,10 @@ export class PipingViewer3D {
   /** Colour-mapped colour of an edge in the current mode, or null in model mode / without data. */
   private mappedEdgeHex(edgeId: number): number | null {
     if (this.colorMode === "model" || !this.lookup) return null;
+    if (this.colorMode === "temperature") {
+      const color = this.thermalColors.get(edgeId);
+      return color ? new THREE.Color(color).getHex() : COLOR_NO_RESULT;
+    }
     if (this.colorMode === "stress") {
       const ratio = this.caseRatios ? this.caseRatios.get(edgeId) : this.lookup.stress.get(edgeId)?.governingRatio;
       return ratio === undefined || !Number.isFinite(ratio) ? COLOR_NO_RESULT : new THREE.Color(stressRatioColor(ratio)).getHex();

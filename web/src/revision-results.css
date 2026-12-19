@@ -1,0 +1,17 @@
+.revision-filters, .revision-filters > .review-controls { display: contents; }
+.revision-output { min-width: 0; }
+.revision-results { grid-template-columns: minmax(0, 1fr); }
+.revision-scroll { overflow-x: auto; }
+.revision-results th:nth-child(n+2):nth-child(-n+4) { text-align: right; }
+.revision-results th:last-child { text-align: center; width: 30%; }
+.revision-results td:last-child { text-align: center; color: var(--text-muted); }
+.revision-results tr[data-direction=up] { --change: var(--warn); }
+.revision-results tr[data-direction=down] { --change: var(--accent); }
+.revision-results td:nth-child(4) { color: var(--change, var(--text-muted)); font-weight: 600; }
+.revision-track {
+  position: relative;
+  height: 14px;
+  background: linear-gradient(to right, transparent calc(50% - .5px), var(--border-strong) 50%, transparent calc(50% + .5px));
+}
+.revision-track span { position: absolute; top: 3px; height: 8px; background: var(--change); left: 50%; }
+.revision-results tr[data-direction=down] .revision-track span { right: 50%; left: auto; }

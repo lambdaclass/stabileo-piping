@@ -62,6 +62,26 @@ impl Default for CoupledConstraints {
     }
 }
 
+/// Heat-transfer results before any mechanical temperature overrides.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TemperatureMap {
+    pub condition_id: String,
+    pub converged: bool,
+    pub certified: bool,
+    /// One row per run, keyed by ID rather than network order.
+    pub edges: Vec<RunTemperature>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RunTemperature {
+    pub edge_id: EdgeId,
+    pub mean_fluid_c: f64,
+    pub outer_surface_c: f64,
+    pub stagnant: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CoupledEvaluation {
@@ -70,6 +90,8 @@ pub struct CoupledEvaluation {
     /// Thermal profile of the condition with the highest outer surface temperature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thermal: Option<ThermalResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub temperature_maps: Vec<TemperatureMap>,
     /// With several operating conditions: IDs of any thermal solves that did not certify.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub uncertified_thermal_conditions: Vec<String>,
@@ -418,6 +440,7 @@ pub fn evaluate_coupled(
         feasible,
         hydraulics,
         thermal: thermal.hottest_profile,
+        temperature_maps: thermal.maps,
         uncertified_thermal_conditions: thermal.uncertified_conditions,
         stress,
         clearance,
@@ -432,6 +455,7 @@ pub fn evaluate_coupled(
 
 #[derive(Default)]
 struct ThermalEvaluation {
+    maps: Vec<TemperatureMap>,
     hottest_profile: Option<ThermalResult>,
     uncertified_conditions: Vec<String>,
 }
@@ -528,6 +552,19 @@ fn evaluate_thermal(
             }
         }
 
+        if let Some(cond) = condition {
+            evaluation.maps.push(TemperatureMap {
+                condition_id: cond.id.clone(),
+                converged: th.converged,
+                certified: th.certificate.certified,
+                edges: th.edges.iter().map(|e| RunTemperature {
+                    edge_id: e.edge_id,
+                    mean_fluid_c: e.t_mean_c,
+                    outer_surface_c: e.outer_surface_temp_c,
+                    stagnant: e.mass_flow_kg_s == 0.,
+                }).collect(),
+            });
+        }
         let reported_condition = condition.filter(|_| net.conditions.len() > 1);
         if let Some(cond) = reported_condition.filter(|_| !th.certificate.certified) {
             evaluation.uncertified_conditions.push(cond.id.clone());
@@ -866,6 +903,29 @@ mod tests {
             ..net.conditions[0].clone()
         });
         net
+    }
+
+    #[test]
+    fn thermal_maps_keep_conditions_separate_and_follow_edge_ids() {
+        let mut net = hot_and_ambient_line();
+        net.edges.reverse();
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        assert_eq!(eval.temperature_maps.len(), 2);
+        for (map, condition) in eval.temperature_maps.iter().zip(&net.conditions) {
+            let th = solve_thermal_condition(&net, &eval.hydraulics, condition, &ThermalOptions::default()).unwrap();
+            assert_eq!(map.condition_id, condition.id);
+            assert_eq!(map.certified, th.certificate.certified);
+            assert_eq!(map.converged, th.converged);
+            assert_eq!(map.edges.len(), th.edges.len());
+            for edge in &map.edges {
+                let expected = th.edges.iter().find(|e| e.edge_id == edge.edge_id).unwrap();
+                assert_eq!(edge.mean_fluid_c, expected.t_mean_c);
+                assert_eq!(edge.outer_surface_c, expected.outer_surface_temp_c);
+            }
+        }
+        assert!(eval.temperature_maps[0].edges[0].mean_fluid_c > eval.temperature_maps[1].edges[0].mean_fluid_c);
+        let off = CoupledConstraints { couple_thermal_profile: false, ..Default::default() };
+        assert!(evaluate_coupled(&net, &off).unwrap().temperature_maps.is_empty());
     }
 
     #[test]

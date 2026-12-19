@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { nodeHistory } from "./pressure-history.ts";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
 import { LineSegmentsGeometry } from "three/addons/lines/LineSegmentsGeometry.js";
@@ -129,13 +130,14 @@ export interface PressurePlayback {
   sync(index:number, face:number): void;
   update(now:number, hidden:Set<number>, isolated:Set<string>|null): void;
   selectEdge(id:number):void;
+  selectNode(id:number):void;
   labels(camera:THREE.Camera, invalidate:boolean, inSection:(p:THREE.Vector3)=>boolean, visible:(id:number,p:THREE.Vector3)=>boolean): void;
   pressureLegend(): {title:string; items:{label:string;color:string}[]};
   dispose(): void;
 }
 
 export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, network:PipingNetwork,
-  data:PressureCycle, start:number, selected:number, seek:(index:number)=>void, onClear:()=>void):PressurePlayback {
+  data:PressureCycle, start:number, selected:number, seek:(index:number)=>void, pickFace:(index:number)=>void, onClear:()=>void):PressurePlayback {
   const stage = document.getElementById("viewport-stage")!;
   const pipes = layer(scene,viewer,network,data);
   const overlay = document.createElement("canvas");
@@ -184,6 +186,12 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
   const cameraKey=new THREE.Matrix4();
   const transform=new THREE.Matrix4();
   let frame=start, face=-1, dirty=true, playedAt:number|undefined, ticking=false;
+  const history = nodeHistory(stage,data,network,seek,pickFace,()=>{dirty=true;});
+  const historyButton = document.createElement("button");
+  historyButton.type="button";
+  historyButton.textContent="Node history";
+  historyButton.onclick=history.toggle;
+  close.before(historyButton);
   let transitions:number[]=[];
   let selectedEdge:number|undefined;
   const faceCounts=new Map<number,number>();
@@ -193,6 +201,7 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
     if (!ticking) pause();
     frame=index;
     dirty=true;
+    history.sync(index,j);
     if (j!==face) {
       face=j;
       transitions=[];
@@ -245,6 +254,7 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
       if (pipes.update(frame,Number(scale.value),hidden,isolated)) dirty=true;
     },
     selectEdge(id) { selectedEdge=id; dirty=true; },
+    selectNode(id) { history.select(id); },
     labels(camera,invalidate,inSection,visible) {
       const w=stage.clientWidth,h=stage.clientHeight;
       if (!w || !h) return;
@@ -285,6 +295,28 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
         ctx.beginPath();ctx.roundRect(left,top,width,24,5);ctx.fill();ctx.stroke();
         ctx.fillStyle=tone;ctx.fillText(text,left+9,top+12);
       };
+      const inspecting=history.selected();
+      if (inspecting!==undefined) {
+        const pos=pipes.location(inspecting);
+        if(pos && visible(inspecting,pos)) {
+          const c=contacts[face];
+          if(c.nodeId===inspecting) {
+            const length=Math.hypot(...c.relativeM);
+            // Use the same magnification as the pipe. The dot marks the
+            // displaced seat and the line ends at the displaced pipe.
+            const seat=pos.clone().addScaledVector(vector().fromArray(c.relativeM),-Number(scale.value));
+            const a=seat.clone().project(camera), b=pos.clone().project(camera);
+            if (inSection(seat) && [a,b].every(q=>Math.max(Math.abs(q.x),Math.abs(q.y),Math.abs(q.z))<=1)) {
+              const x=w*(1+a.x)/2,y=h*(1-a.y)/2;
+              ctx.strokeStyle="#a4e6ff"; ctx.lineWidth=2;
+              ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(w*(1+b.x)/2,h*(1-b.y)/2);ctx.stroke();
+              ctx.fillStyle="#a4e6ff";ctx.fillRect(x-3,y-3,6,6);
+            }
+            badge(pos,"N"+inspecting+" G"+c.gapId+" · "+c.state.toUpperCase()+" · |Δu| "+fmt(length*1000)+" mm","#a4e6ff",7);
+          } else badge(pos,"N"+inspecting+" · PIPE MOTION","#6ae1db",7);
+          used.add(inspecting);
+        }
+      }
       for (const j of [face,...contacts.keys()]) {
         const c=contacts[j];
         if (used.has(c.nodeId)) continue;
@@ -308,6 +340,6 @@ export function pressurePlayback(scene:THREE.Scene, viewer:PipingViewer3D, netwo
         ...(omission ? [{label:omission,color:"#a6b9cb"}] : []),
         ...Object.entries(stateColor).map(([label,color])=>({color,label}))],
     }),
-    dispose() { pause(); pipes.dispose(); bar.remove(); key.remove(); overlay.remove(); onClear(); },
+    dispose() { pause(); history.dispose(); pipes.dispose(); bar.remove(); key.remove(); overlay.remove(); onClear(); },
   };
 }

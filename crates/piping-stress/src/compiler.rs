@@ -27,7 +27,7 @@ use crate::tees::{
 use crate::tees::EndSifSource;
 use crate::{SifSource, StressOptions};
 
-const BEND_CHORDS: usize = 8;
+pub(crate) const BEND_CHORDS: usize = 8;
 
 /// Stiffness multiplier applied to rigidized valve and pump frame sections (`a, iy, iz, j`).
 pub const RIGID_STIFFNESS_FACTOR: f64 = 100.0;
@@ -332,6 +332,8 @@ pub(crate) fn compile_network(
 #[derive(Clone, Copy)]
 pub(crate) enum FrameMode {
     Standard,
+    /// Double only the chords of generated bends in a static pressure review.
+    RefinedBends,
     StaticRack,
     LargeRotation(usize),
 }
@@ -346,6 +348,7 @@ pub(crate) fn compile_frame(
     let turning = matches!(mode, FrameMode::LargeRotation(_));
     let bend_chords = match mode {
         FrameMode::LargeRotation(d) => d.max(BEND_CHORDS).next_multiple_of(2),
+        FrameMode::RefinedBends => 2 * BEND_CHORDS,
         _ => BEND_CHORDS,
     };
     if net.nodes.is_empty() || net.edges.is_empty() {
@@ -2083,7 +2086,7 @@ pub(crate) fn compile_frame(
     // A pipe clamped at both ends needs a free interior station even in a
     // single-span rack study. Keep the ordinary static connectors and loads.
     let span_divisions = match mode {
-        FrameMode::Standard => None,
+        FrameMode::Standard | FrameMode::RefinedBends => None,
         FrameMode::StaticRack => Some(2),
         FrameMode::LargeRotation(count) => Some(count),
     };

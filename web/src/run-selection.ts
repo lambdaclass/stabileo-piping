@@ -1,6 +1,8 @@
 import { engine } from "./engine.ts";
+import { openGroupTransform } from "./group-transform.ts";
 import type { PipingEdge, PipingNetwork } from "./types.ts";
 import "./run-selection.css";
+import "./group-transform.css";
 
 function editable(net: PipingNetwork, edge: PipingEdge) {
   return edge.kind.kind === "pipe" && !Object.hasOwn(net.stressData?.sections ?? {}, edge.id);
@@ -41,6 +43,7 @@ export class RunSelection {
     private host: HTMLElement,
     private onSelection: (ids: Set<number>) => void,
     private onApply: (network: PipingNetwork) => void,
+    private currentNetwork: () => PipingNetwork | undefined,
   ) {
     host.hidden = true;
   }
@@ -88,6 +91,7 @@ export class RunSelection {
       <p>Ctrl or ⌘ + click a pipe to add or remove it.</p>
       <div class="run-list"></div>
       <button type="button" class="btn full-width" id="run-extend">Extend to tee or equipment${added ? ` (+${added})` : ""}</button>
+      <button type="button" class="btn full-width" id="run-transform" aria-haspopup="dialog">Transform or copy…</button>
       <dl></dl>
       <label class="field"><span>New material</span><select id="run-material"><option value="">Choose material…</option></select></label>
       <p id="run-preview" role="status"></p>
@@ -96,6 +100,10 @@ export class RunSelection {
     button("clear").onclick = () => this.clear();
     button("extend").disabled = !added;
     button("extend").onclick = () => { this.ids = extended; this.update(); };
+    button("transform").onclick = () => openGroupTransform(this.host, net, selected, this.currentNetwork, network => {
+      this.clear();
+      this.onApply(network);
+    });
     const list = this.host.querySelector(".run-list")!;
     for (const edge of selected) {
       const chip = document.createElement("button");

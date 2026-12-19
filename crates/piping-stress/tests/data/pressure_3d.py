@@ -14,18 +14,17 @@ P = np.array([[0, 0, 0], [.5, 0, 0], [1., 0, 0], [1., 0, 1.5], [1., .5, 1.5]])
 SEATS = P[[1, 4]]
 MU = np.array([.30, .25])
 KN = 3e4 * E * I / np.array([.5, 2.5])**3
-KT = MU * KN
 
 
-def influence():
+def influence(points=P, flex=None):
     """Six unit forces at the seats and distributed gravity, by virtual work."""
-    lengths = np.linalg.norm(np.diff(P, axis=0), axis=1)
+    lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
     work = np.zeros((6, 7))
-    for i, (p, q, length) in enumerate(zip(P, P[1:], lengths)):
+    for i, (p, q, length) in enumerate(zip(points, points[1:], lengths)):
         t = (q-p)/length
         # At a cut, only downstream force systems act on the free body.
         loads = np.vstack((np.eye(3)*(i == 0), np.eye(3)))
-        tail = (P[i+1:-1] + P[i+2:])/2
+        tail = (points[i+1:-1] + points[i+2:])/2
         # Two Gauss points integrate unit moments times weight moments
         # exactly, including the weight on the remainder of this member.
         for f in (.5-.5/np.sqrt(3), .5+.5/np.sqrt(3)):
@@ -38,23 +37,25 @@ def influence():
             axial = np.vstack((loads, weight)) @ t
             twist = moments @ t
             # J = 2I and G = E/(2(1+nu)) for the circular section.
+            # k multiplies only the two bending contributions.
+            k = 1. if flex is None else flex[i]
             work += length/2 * (np.outer(axial[:6], axial)/(E*A)
-                                + (moments[:6] @ moments.T + NU*np.outer(twist[:6], twist))/(E*I))
+                                + (k * (moments[:6] @ moments.T) + (1+NU-k)*np.outer(twist[:6], twist))/(E*I))
     return work[:, :6], work[:, 6]
 
 
 C, GRAVITY = influence()
-H = C + np.diag(np.column_stack((1/KT, 1/KT, 1/KN)).ravel())
 np.testing.assert_allclose(C, C.T, rtol=0, atol=1e-16)
 assert np.linalg.eigvalsh(C).min() > 0
 assert abs(C[2, 3]) > 1e-5  # Upper-seat shear affects lower-seat normal motion.
 
 
-def candidates(states, b):
+def candidates(states, b, compliance):
     """For each sliding direction d, solve linear equilibrium with T = mu N d.
     Rotate d until the irreversible slip is parallel to d. The sign of slip
     and admissibility of the other contacts are checked separately.
     """
+    H = compliance
     slide = [i for i, state in enumerate(states) if state == 'slide']
     matrix, rhs = H.copy(), -b
     for i, state in enumerate(states):
@@ -95,17 +96,19 @@ def candidates(states, b):
     yield from force[np.max(np.abs(residual), axis=1) < 1e-16]
 
 
-def advance(pressure, offset):
-    free = GRAVITY + (1-2*NU)*pressure*BORE/(E*A)*SEATS.ravel()
+def advance(pressure, offset, compliance=C, gravity=GRAVITY, kn=KN):
+    kt = MU*kn
+    h = compliance + np.diag(np.column_stack((1/kt, 1/kt, 1/kn)).ravel())
+    free = gravity + (1-2*NU)*pressure*BORE/(E*A)*SEATS.ravel()
     b = free - offset.ravel()
     solution = None
     for states in product(('open', 'stick', 'slide'), repeat=2):
-        for force in candidates(states, b):
-            motion = (free + C @ force).reshape(2, 3)
+        for force in candidates(states, b, h):
+            motion = (free + compliance @ force).reshape(2, 3)
             reaction = force.reshape(2, 3)
             normal = reaction[:, 2]
             shear = reaction[:, :2]
-            slip = motion[:, :2] - offset[:, :2] + shear/KT[:, None]
+            slip = motion[:, :2] - offset[:, :2] + shear/kt[:, None]
             valid = True
             for i, state in enumerate(states):
                 if state == 'open':
@@ -127,14 +130,14 @@ def advance(pressure, offset):
         t = np.array([tx, ty])
         if states[i] == 'open':
             assert n == 0 and tx == 0 and ty == 0
-        assert abs(max(-KN[i]*motion[i, 2], 0.) - n) < 1e-9
-        trial = -KT[i]*(motion[i, :2]-offset[i, :2])
+        assert abs(max(-kn[i]*motion[i, 2], 0.) - n) < 1e-9
+        trial = -kt[i]*(motion[i, :2]-offset[i, :2])
         expected = trial if np.linalg.norm(trial) <= MU[i]*n else MU[i]*n*trial/np.linalg.norm(trial)
         np.testing.assert_allclose(t, expected, atol=1e-9, rtol=0)
         # Open seats track the free pipe. On recontact the origin is
         # the previous free position, with no shear carried across lift-off.
         if states[i] != 'stick':
-            offset[i, :2] = motion[i, :2] + t/KT[i]
+            offset[i, :2] = motion[i, :2] + t/kt[i]
         out.append(dict(state=states[i], normal=round(float(n), 11),
                         shear=t.round(11).tolist(), motion=motion[i].round(12).tolist()))
     return out
