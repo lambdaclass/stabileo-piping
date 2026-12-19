@@ -1,3 +1,4 @@
+import type { JointProfile } from "./flange-profile.ts";
 /**
  * Geometry building blocks for the piping viewer: a vertex-coloured mesh batch (one draw call per
  * finish instead of one per part), primitive helpers in a component's local frame, and the visual
@@ -241,7 +242,20 @@ export interface FlangeDims {
 }
 
 /** Visual weld-neck flange proportions fitted to typical Class 150 sizes (2"–24"). */
-export function flangeDims(pipeOd: number): FlangeDims {
+export function flangeDims(pipeOd: number, profile?: JointProfile): FlangeDims {
+  // Keep the schematic nozzle and pipe endpoints fixed. Only substitute a matching WN.
+  if (profile?.reference && Math.abs(pipeOd - profile.pipe / 1000) < 1e-6) {
+    const base = flangeDims(pipeOd);
+    const thickness = profile.thickness / 1000;
+    const boltR = Math.min(profile.hole * .0004, (profile.od - profile.circle) / 3700);
+    return {
+      od: profile.od / 1000, thickness, gap: base.gap,
+      hubLength: base.hubLength + base.thickness - thickness,
+      hubRadius: profile.hub / 2000, raisedFaceR: profile.face / 2000,
+      bolts: profile.count, boltR, boltCircleR: profile.circle / 2000,
+      studHalfLength: thickness + base.gap / 2 + boltR * 1.7 * 1.5,
+    };
+  }
   const od = 1.25 * pipeOd + 0.075;
   const thickness = 0.05 * pipeOd + 0.016;
   const boltR = 0.006 + 0.012 * pipeOd;
@@ -293,13 +307,12 @@ export function reducerLength(largeOd: number, smallOd: number): number {
  * nuts. `hubLeft`/`hubRight` draw the weld-neck hub on that side (false for a flange integral with a
  * valve or nozzle body). Returns the geometries in local coordinates.
  */
-export function flangeJoint(pipeOd: number, x: number, hubLeft: boolean, hubRight: boolean, seg = 32): {
+export function flangeJoint(pipeOd: number, x: number, hubLeft: boolean, hubRight: boolean, seg = 32, d = flangeDims(pipeOd)): {
   metal: THREE.BufferGeometry[];
   bolts: THREE.BufferGeometry[];
   gasket: THREE.BufferGeometry[];
   halfWidth: number;
 } {
-  const d = flangeDims(pipeOd);
   const r = pipeOd / 2;
   const gap = d.gap;
   const metal: THREE.BufferGeometry[] = [];

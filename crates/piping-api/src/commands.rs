@@ -27,7 +27,8 @@ use piping_stress::dynamics::{
     ModalCombinationRule, ModalOptions,
     ResponseSpectrumSpec,
 };
-use piping_stress::flange_design::{check_flange_design, FlangeDesignInput, FlangeLocation};
+use piping_stress::flange_design::contact::{review_flange_contact, ContactInput};
+use piping_stress::flange_design::{check_flange_design, review_flanges, FlangeDesignInput, FlangeLocation, FlangeSpec};
 use piping_stress::flanges::{
     b165_pressure_rating_kpa, equivalent_pressure_kpa, total_equivalent_pressure_kpa, FlangeClass,
     FlangeMaterialGroup,
@@ -336,6 +337,14 @@ pub enum Command {
     /// Support loads enveloped over support load sheets already computed (`supportLoadSheet`),
     /// one per operating condition of the same network. No solve.
     SupportLoadEnvelope { sheets: Vec<SupportLoadSheet> },
+    ReviewFlangeContact { input: ContactInput },
+    /// Screen declared pipe-end cuts in all operating conditions.
+    ReviewFlanges {
+        network: PipingNetwork,
+        flanges: Vec<FlangeSpec>,
+        #[serde(default)]
+        options: StressOptions,
+    },
     /// Check ASME B16.5 flange leakage using the Kellogg equivalent pressure method.
     CheckFlangeLeakage {
         #[serde(rename = "flangeClass", alias = "flange_class")]
@@ -671,6 +680,36 @@ fn provenance_flange_leakage() -> CodeProvenance {
             "ASME BPVC Section VIII Div. 1 Mandatory Appendix 2 flange stress calculations, ASME PCC-1 bolt-up torque/preload, and gasket seating/crushing checks (NC-3658.3 / EN 1591) are excluded.".into(),
         ],
     }
+}
+
+fn provenance_flange_contact() -> CodeProvenance {
+    CodeProvenance {
+        standard: "Rigid flange contact diagnostic".into(),
+        edition: "1.2".into(),
+        clause: "Discrete axial and bending equilibrium".into(),
+        scope: "Identical preloaded studs and elastic gasket sectors under one simultaneous local load. Angles start at +Y towards +Z with a half pitch offset. Pressure thrust acts inside G.".into(),
+        exclusions: vec!["No code or leakage verdict. Excludes flange flexibility, torsion, shear, thermal mismatch, nonlinear gasket properties and preload scatter.".into()],
+    }
+}
+
+fn flange_contact_tool() -> Value {
+    let positive = json!({"type":"number","exclusiveMinimum":0});
+    json!({
+        "name":"reviewFlangeContact",
+        "description":"Estimate stud tension and gasket compression for one simultaneous local cut. Enter retained preload per stud, stiffness per stud and gasket stiffness per unit area. Axial kN positive in tension excludes pressure thrust. Supply [My,Mz] from reviewFlanges. Diagnostic only.",
+        "provenance":provenance_flange_contact(),
+        "inputSchema":{"type":"object","required":["command","input"],"properties":{
+            "command":{"type":"string","const":"reviewFlangeContact"},
+            "input":{"type":"object","additionalProperties":false,
+                "required":["studCount","boltCircleMm","gasketIdMm","gasketOdMm","gasketDiameterMm","preloadKn","studStiffnessKnMm","gasketStiffnessMpaMm","pressureKpa","axialKn","localBendingKnm"],
+                "properties":{"studCount":{"type":"integer","minimum":3,"maximum":128},
+                    "boltCircleMm":positive,"gasketIdMm":positive,"gasketOdMm":positive,"gasketDiameterMm":positive,
+                    "preloadKn":positive,"studStiffnessKnMm":positive,"gasketStiffnessMpaMm":positive,
+                    "pressureKpa":{"type":"number","minimum":0},"axialKn":{"type":"number"},
+                    "localBendingKnm":{"type":"array","minItems":2,"maxItems":2,"items":{"type":"number"}}}
+            }
+        }}
+    })
 }
 
 fn provenance_flange_design() -> CodeProvenance {
@@ -2201,6 +2240,31 @@ pub fn describe_tools() -> Value {
                 }
             },
             flange_design_tool(&network_schema, &stress_options_schema),
+            flange_contact_tool(),
+            {
+                "name": "reviewFlanges",
+                "description": "Screen explicit pipe-end cuts using simultaneous static SUS/OPE forces, pressure and temperature in each condition. Supply gasket reaction diameter G in mm. No leak-tightness or design verdict.",
+                "provenance": provenance_flange_leakage(),
+                "inputSchema": {
+                    "type":"object", "required":["command","network","flanges"],
+                    "properties":{
+                        "command":{"type":"string","const":"reviewFlanges"},
+                        "network":network_schema,
+                        "options":stress_options_schema,
+                        "flanges":{"type":"array","minItems":1,"items":{
+                            "type":"object","additionalProperties":false,
+                            "required":["location","flangeClass","materialGroup","gasketDiameterMm"],
+                            "properties":{
+                                "location":{"type":"object","additionalProperties":false,"required":["edgeId","nodeId"],"properties":{
+                                    "edgeId":{"type":"integer","minimum":0},"nodeId":{"type":"integer","minimum":0}}},
+                                "flangeClass":{"enum":["class150","class300","class400","class600","class900","class1500","class2500"]},
+                                "materialGroup":{"enum":["group1_1","group1_9","group2_1","group2_2","group2_3"]},
+                                "gasketDiameterMm":{"type":"number","exclusiveMinimum":0}
+                            }
+                        }}
+                    }
+                }
+            },
             {
                 "name": "checkFlangeLeakage",
                 "description": "Evaluate ASME B16.5 flange leakage using the Kellogg equivalent pressure method against ASME B16.5 pressure-temperature ratings (Classes 150–2500).",
@@ -3253,6 +3317,18 @@ pub fn execute(cmd: Command) -> CommandResponse {
                     message,
                     details: None,
                 },
+            }
+        }
+        Command::ReviewFlangeContact { input } => {
+            match review_flange_contact(input) {
+                Ok(result) => ok_with_provenance(&result, provenance_flange_contact()),
+                Err(message) => CommandResponse::Error { message, details: None },
+            }
+        }
+        Command::ReviewFlanges { network, flanges, options } => {
+            match review_flanges(&network, &flanges, &options) {
+                Ok(result) => ok_with_provenance(&result, provenance_flange_leakage()),
+                Err(message) => CommandResponse::Error { message, details: None },
             }
         }
         Command::CheckFlangeDesign { input, network, location, options } => {

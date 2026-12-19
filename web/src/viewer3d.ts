@@ -1,3 +1,5 @@
+import { jointProfile, type JointProfile } from "./flange-profile.ts";
+import type { Site } from "./flange-data.ts";
 import { fourViews } from "./four-views.ts";
 import type { PressurePlayback } from "./pressure-playback.ts";
 import { DirectMove } from "./direct-move.ts";
@@ -599,6 +601,9 @@ export class PipingViewer3D {
   private readonly raycaster = new THREE.Raycaster();
   private readonly pointerNdc = new THREE.Vector2();
   private pickPrims: PickPrim[] = [];
+  // Drawn flange faces can sit well inside a valve or pump edge. These
+  // locations are for framing only. Analysis cuts stay at the pipe ends.
+  private readonly jointFaces = new Map<string, {point:THREE.Vector3; axis:THREE.Vector3; od:number}>();
   private readonly pumpDetails = new Map<number,THREE.Box3>();
   private readonly valveDetails = new Map<number, THREE.Vector3[]>();
   private readonly supportDetails = new Map<number, THREE.Box3>();
@@ -1750,6 +1755,36 @@ export class PipingViewer3D {
     this.labelsDirty = true;
   }
 
+  private inspected?: { key: string; end: 0 | 1; profile: JointProfile };
+
+  public inspectJoint(site?: Site, cls = ""): void {
+    const edge = site?.equipment === undefined ? undefined : this.lookup?.edges.get(site.equipment);
+    const profile = site && jointProfile(site.dn, cls, site.schematic);
+    const next = edge && site && profile?.reference ? {
+      key: "edge:" + edge.id, end: edge.from === site.nodeId ? 0 as const : 1 as const, profile,
+    } : undefined;
+    const old = this.inspected;
+    if (old?.key === next?.key && old?.end === next?.end &&
+        old?.profile.dn === next?.profile.dn && old?.profile.rating === next?.profile.rating) return;
+    this.inspected = next;
+    this.rebuildScene();
+    this.applySelectionHighlight();
+  }
+
+  public focusJoint(id:number, equipment?:number): void {
+    const joint = this.jointFaces.get(equipment+":"+id);
+    if (!joint || this.display.style === "centerline") return this.focusNode(id);
+    const {point,axis,od} = joint;
+    // Look from the pipe side, oblique enough to see both plates.
+    const side = this.currentViewDirection().projectOnPlane(axis);
+    if (side.lengthSq()<.04) side.setFromMatrixColumn(makeFrame(point,axis),1);
+    const dir = side.normalize().addScaledVector(axis,.52).normalize();
+    if (Math.abs(dir.z)>.98) dir.addScaledVector(axis,.4).normalize();
+    const bounds = new THREE.Box3().expandByPoint(point).expandByScalar(flangeDims(od).od*.94);
+    this.framingPreset = null;
+    this.framePoints(this.boxCorners(bounds),dir,true);
+  }
+
   public focusNode(id: number): void {
     this.focusTarget({ kind: "node", id });
   }
@@ -2497,6 +2532,7 @@ export class PipingViewer3D {
     for (const g of this.allGroups()) disposeObjectTree(g, this.sharedMaterials);
     this.pickPrims = [];
     this.targetBounds.clear();
+    this.jointFaces.clear();
     this.valveDetails.clear();
     this.importedReducers.clear();
     this.pumpDetails.clear();
@@ -2543,7 +2579,10 @@ export class PipingViewer3D {
     };
     const bounds = this.targetBounds;
     const tmpBox = this.tmpBox;
+    const inspected = this.inspected;
     const sink: PartSink = {
+      flangeProfile: (key, end) => inspected && key === inspected.key && end === inspected.end
+        ? inspected.profile : undefined,
       add: (finish, geo, frame, color, key) => {
         if (this.hiddenKey(key)) { geo.dispose(); return; }
         if (key && finish !== "glyph" && finish !== "annotation") {
@@ -2878,10 +2917,19 @@ export class PipingViewer3D {
           rigidMassKg: section?.rigidMassKg,
           seg,
         });
+        if (style !== "rigid" && spec?.connection !== "weld" && spec?.connection !== "union") {
+          for (const side of [-1,1]) {
+            const node = side < 0 ? edge.from : edge.to;
+            this.jointFaces.set(edge.id+":"+node, {
+              point: mid.clone().addScaledVector(g.dir, side*built.faceToFace/2),
+              axis: g.dir.clone().multiplyScalar(side), od:g.od,
+            });
+          }
+        }
         if (style !== "rigid" && !spec) {
-          const flange = flangeDims(g.od);
           // Keep narrow pipe stubs pickable separately from the wider flange rims.
           for (const side of [-1, 1]) {
+            const flange = flangeDims(g.od, sink.flangeProfile?.(key, side < 0 ? 0 : 1));
             const center = side * built.faceToFace / 2;
             const radius = flange.od / 2;
             this.pickPrims.push({
@@ -2891,6 +2939,7 @@ export class PipingViewer3D {
                 new THREE.Vector3(center + flange.studHalfLength, radius, radius)),
             });
           }
+          const flange = flangeDims(g.od, sink.flangeProfile?.(key, 0) ?? sink.flangeProfile?.(key, 1));
           const half = built.faceToFace / 2 + flange.thickness + flange.gap / 2 + flange.hubLength;
           const box = new THREE.Box3(new THREE.Vector3(-half, -built.width, -flange.od / 2),
             new THREE.Vector3(half, built.width, built.height));
@@ -2924,11 +2973,16 @@ export class PipingViewer3D {
         const dOd = edge.kind.dischargeDn ? getPipeOdM(edge.kind.dischargeDn) : g.od;
         const built = buildPump(sink, frame, edge.id, g.len, g.od, sOd, dOd, seg, resolved);
         this.pumpDetails.set(edge.id,built.bodyBounds);
+        for (const [i,point] of built.flangeCenters.entries()) {
+          this.jointFaces.set(edge.id+":"+(i?edge.to:edge.from), {
+            point, axis:resolved?.ports[i].axis ?? g.dir.clone().multiplyScalar(i?1:-1), od:i?dOd:sOd,
+          });
+        }
         if (resolved) for (const [i, port] of resolved.ports.entries()) {
           const od = i ? dOd : sOd;
           const points=built.necks[i];
           for(let j=1;j<points.length;j++) this.pickPrims.push({kind:"seg",a:points[j-1],b:points[j],r:od*.56,target});
-          const fd = flangeDims(od);
+          const fd = flangeDims(od, sink.flangeProfile?.(key, i ? 1 : 0));
           this.pickPrims.push({kind:"obb",inv:makeFrame(port.point,port.axis).invert(),
             box:new THREE.Box3(new THREE.Vector3(-fd.studHalfLength,-fd.od/2,-fd.od/2),
               new THREE.Vector3(fd.studHalfLength,fd.od/2,fd.od/2)),target});
@@ -4296,7 +4350,9 @@ export class PipingViewer3D {
       if (!this.splitLabels) this.updateLabelsProjection();
       this.reviewOverlay.draw(this.camera, this.bundle?.network.nodes ?? [], this.pendingElbows, (id,p) =>
         !this.hiddenNodes.has(id) && (!this.section || this.section.contains(p))
-        && (!this.isolated || this.isolated.has("node:" + id)));
+        && (!this.isolated || this.isolated.has("node:" + id)),
+        (equipment,id) => this.display.style === "centerline" || this.hiddenEdges.has(equipment)
+          ? undefined : this.jointFaces.get(equipment+":"+id)?.point);
       this.labelsDirty = false;
       this.nextLabelLayout = now + 40;
     }
