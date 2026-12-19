@@ -104,9 +104,16 @@ export function previewGroupTransform(net: PipingNetwork, ids: ReadonlySet<numbe
   const origin = byId.get(pivot)!;
   const target = copy ? byId.get(op.destination) : origin;
   if (!target || !validPoint(target.position)) throw Error("Choose an existing attachment point.");
+  const connections = new Map<number, PipingEdge>();
+  for (const edge of net.edges) if (edge.kind.kind !== "pipe") {
+    connections.set(edge.from, edge);
+    connections.set(edge.to, edge);
+  }
   if (copy) {
     if (pivot === target.id) throw Error("Choose a different attachment point.");
     checkConnected(selected, pivot, points.size);
+    const equipment = connections.get(target.id);
+    if (equipment) throw Error(`Cannot attach a copy to ${equipment.kind.kind} E${equipment.id} at N${target.id}.`);
   }
 
   const network = structuredClone(net);
@@ -137,7 +144,7 @@ export function previewGroupTransform(net: PipingNetwork, ids: ReadonlySet<numbe
   if (!changed.size) throw Error("No change. Adjust the transformation.");
   for (const {after} of nodes) {
     if (!changed.has(after.id)) continue;
-    const clash = network.nodes.find(n => !changed.has(n.id) && distance(n.position, after.position) <= minLength);
+    const clash = network.nodes.find(n => n.id !== after.id && distance(n.position, after.position) <= minLength);
     if (clash) throw Error(`N${after.id} would coincide with N${clash.id}. Choose a different position.`);
   }
 
@@ -161,6 +168,17 @@ export function previewGroupTransform(net: PipingNetwork, ids: ReadonlySet<numbe
     if (!Number.isFinite(length) || length <= minLength) throw Error(`Invalid length for E${after.id}.`);
     if (!adjacent && Math.abs(length - original) > 1e-9 * Math.max(1, original)) {
       throw Error("Coordinate precision would change a selected pipe length.");
+    }
+    // A fixed nozzle can still change its inferred face when the pipe pivots
+    // about it. Include unselected neighbours whose other end moved.
+    const equipment = connections.get(before.from) ?? connections.get(before.to);
+    if (!copy && equipment) {
+      const direction = (points: Map<number, PipingNode>, len: number) => {
+        const start = points.get(before.from)!.position;
+        return points.get(before.to)!.position.map((v,i) => (v - start[i]) / len) as Vec3;
+      };
+      if (distance(direction(byId, original), direction(updated, length)) > 1e-10)
+        throw Error(`E${before.id} would change the connection direction at ${equipment.kind.kind} E${equipment.id}.`);
     }
     runs.push({before, after, adjacent});
   }

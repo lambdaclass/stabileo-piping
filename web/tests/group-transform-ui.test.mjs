@@ -17,31 +17,35 @@ test('group preview is disposable, flags neighbours and commits exactly one solv
   await selectPair(page);
   assert.ok(await page.isDisabled('#gt-apply'));
   await page.fill('#gt-X','0.5');
+  assert.match(await page.textContent('#gt-status'), /direction at pump E4/);
+  assert.ok(await page.isDisabled('#gt-apply'));
+  await page.fill('#gt-X','0');
+  await page.fill('#gt-Y','0.5');
   assert.match(await page.textContent('#gt-status'), /Adjacent pipes will change: E3, E5/);
   assert.ok(await page.isDisabled('#gt-apply'));
   assert.equal(await page.locator('#gt-changes tbody tr').count(),3);
   assert.match(await page.getAttribute('#group-transform path.gt-adjacent','d'),/^M/);
   await page.check('#gt-consent input');
   assert.ok(await page.isEnabled('#gt-apply'));
-  await page.fill('#gt-X','0.25');
+  await page.fill('#gt-Y','0.25');
   assert.ok(await page.isDisabled('#gt-apply'));
   assert.equal(await autosave(page),original);
   await page.keyboard.press('Escape');
   await page.waitForSelector('#group-transform',{state:'detached'});
   assert.deepEqual((await save(page)).network,before);
   await page.click('#run-transform');
-  await page.fill('#gt-X','0.5');
+  await page.fill('#gt-Y','0.5');
   await page.check('#gt-consent input');
   await page.click('#gt-apply');
   await page.waitForSelector('#btn-undo:enabled[title^="Undo:"]');
   await solved(page);
   const after = await save(page);
   assert.ok(after.evaluation);
-  assert.deepEqual(after.network.nodes.slice(0,3).map(n=>n.position),[[.5,0,4],[.5,0,1],[4,0,1]]);
+  assert.deepEqual(after.network.nodes.slice(0,3).map(n=>n.position),[[0,.5,4],[0,.5,1],[3.5,.5,1]]);
   assert.deepEqual(after.network.nodes.slice(3),before.nodes.slice(3));
   // Autosave keeps the editor's field names. The download uses the WASM wire format.
   const expected = JSON.parse(original).network;
-  for (const node of expected.nodes.slice(0,3)) node.position[0] += .5;
+  for (const node of expected.nodes.slice(0,3)) node.position[1] += .5;
   assert.deepEqual(JSON.parse(await autosave(page)).network,expected);
   await page.click('#btn-undo');
   await page.waitForSelector('#btn-redo:enabled');
@@ -67,6 +71,9 @@ test('rotate, mirror and attach a copy without changing the original runs', asyn
   await page.selectOption('#gt-kind','copy');
   assert.ok(await page.isDisabled('#gt-apply'));
   await page.selectOption('#gt-source','1');
+  await page.selectOption('#gt-target','5');
+  assert.match(await page.textContent('#gt-status'), /pump E4/);
+  assert.ok(await page.isDisabled('#gt-apply'));
   await page.selectOption('#gt-target','17');
   assert.match(await page.textContent('#gt-status'),/E1 → E18, E2 → E19/);
   await page.click('#gt-apply');
@@ -81,4 +88,24 @@ test('rotate, mirror and attach a copy without changing the original runs', asyn
   await page.reload();
   await solved(page);
   assert.deepEqual((await save(page)).network,network);
+});
+
+test('a failed group solve keeps the last autosave and Undo restores all moved points', async t => {
+  const page = await open(t);
+  const before = (await save(page)).network, original = await autosave(page);
+  await selectPair(page);
+  // E5 remains longer than the geometry minimum but its 10 µm span makes
+  // the stiffness system ill-conditioned. Exercise the actual WASM failure.
+  await page.fill('#gt-Y','2.49999');
+  await page.check('#gt-consent input');
+  await page.click('#gt-apply');
+  await page.waitForSelector('#btn-undo[title*="unsolved"]');
+  assert.ok(await page.isDisabled('#btn-export-md'));
+  const draft = await save(page);
+  assert.ok(!draft.evaluation && !draft.report);
+  assert.deepEqual(draft.network.nodes.slice(0,3).map(n=>n.position[1]),[2.49999,2.49999,2.49999]);
+  assert.equal(await autosave(page),original);
+  await page.click('#btn-undo');
+  await solved(page);
+  assert.deepEqual((await save(page)).network,before);
 });

@@ -124,3 +124,11 @@ test("reject repeated or unknown results, stale case IDs and unconverged solutio
   assert.throws(() => compare(), /converge/);
   assert.throws(() => compare("velocity"), /converge/);
 });
+
+test("hydraulic comparisons explain different first conditions even with a later shared ID", () => {
+  const before = bundle(), after = bundle();
+  before.network.conditions = [{id:"C"},{id:"B"}];
+  after.network.conditions = [{id:"A"},{id:"B"}];
+  for (const metric of ["flow","velocity","pressure","head"])
+    assert.throws(()=>compareResults(before,after,metric,"A"),/same first operating condition/);
+});

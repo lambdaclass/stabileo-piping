@@ -1494,7 +1494,8 @@ export class PipingViewer3D {
       box: this.section?.box, isolated: [...(this.isolated ?? [])],
       hidden: [...this.hiddenEdges], faded: [...this.fadedEdges],
       catalog: this.catalogSignature,
-      isolationName: this.isolated ? this.isolationName : undefined,
+      // Saved views retain the selected IDs, not a reading from a past solve.
+      isolationName: this.isolated && !this.thermalIsolationKey ? this.isolationName : undefined,
       property: this.colorMode === "property" ? this.colorProperty : undefined,
       reference: this.structure?.visible ? signature([
         this.structure.dataSignature, this.structure.matrixWorld.elements,
@@ -1508,6 +1509,7 @@ export class PipingViewer3D {
     if (![view.pose.eye, view.pose.target].every(v => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite))
       || !Number.isFinite(view.pose.zoom) || view.pose.zoom <= 0 || !Array.isArray(view.isolated)) throw new Error("Invalid camera");
     this.rememberPose();
+    this.thermalIsolationKey = undefined;
     this.isolationName = view.isolationName || "Selection";
     this.isolated = view.isolated.length ? new Set(view.isolated) : null;
     this.hiddenEdges = new Set(view.hidden ?? []);
@@ -1746,7 +1748,9 @@ export class PipingViewer3D {
    * Dims everything but `keys` ("edge:7", "node:3") and frames what is left; null shows all again.
    */
   public isolationName = "Selection";
-  public setIsolation(keys: Set<string> | null, name = "Selection"): void {
+  public thermalIsolationKey?: string;
+  public setIsolation(keys: Set<string> | null, name = "Selection", thermalKey?: string): void {
+    this.thermalIsolationKey = thermalKey;
     this.isolationName = name;
     this.arrows?.invalidate();
     this.isolated = keys && keys.size ? keys : null;

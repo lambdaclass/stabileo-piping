@@ -29,8 +29,8 @@ const close = (a,b) => assert.ok(Math.hypot(...a.map((x,i)=>x-b[i])) < 1e-10, a+
 
 test('translation edits shared nodes once, identifies neighbouring pipes and isolates all draft data', () => {
   const net = fixture();
-  const {network,nodes,runs} = preview(translate([.5,-.75,1]),net);
-  assert.deepEqual(nodes.map(p => p.after.position), [[.5,-.75,2],[2.5,-.75,2],[2.5,.25,2]]);
+  const {network,nodes,runs} = preview(translate([.5,0,0]),net);
+  assert.deepEqual(nodes.map(p => p.after.position), [[.5,0,1],[2.5,0,1],[2.5,1,1]]);
   assert.deepEqual(runs.filter(r => r.adjacent).map(r => r.before.id), [19]);
   assert.deepEqual(network.edges, net.edges);
   assert.deepEqual(network.nodes.slice(3), net.nodes.slice(3));
@@ -59,6 +59,9 @@ test('reflection about an offset plane is reversible without reversing the pipe 
 
 test('copy connects at a chosen existing node, remaps every shared ID once and preserves data', () => {
   const net = fixture();
+  net.edges[3].kind.kind='pipe';
+  delete net.stressData.pumps;
+  const original = structuredClone(net);
   const {network,nodes,runs} = preview(copy(1,4),net);
   assert.deepEqual(network.nodes.slice(0,5),net.nodes);
   assert.deepEqual(network.edges.slice(0,4),net.edges);
@@ -69,7 +72,7 @@ test('copy connects at a chosen existing node, remaps every shared ID once and p
   assert.deepEqual(network.edges[4].hydraulicData,net.edges[0].hydraulicData);
   network.nodes[5].support.clearanceM = .008;
   assert.equal(network.nodes[1].support.clearanceM,.002);
-  assert.deepEqual(net,fixture());
+  assert.deepEqual(net,original);
 });
 
 test('copy rejects detached islands, coincident endpoints and exhausted identifiers', () => {
@@ -79,7 +82,7 @@ test('copy rejects detached islands, coincident endpoints and exhausted identifi
   assert.throws(() => preview(copy(1,3)),/coincide/);
   const net = fixture();
   net.edges[3].id = 0xffff_ffff;
-  assert.throws(() => preview(copy(1,4),net),/IDs/);
+  assert.throws(() => preview(copy(1,2),net,[5]),/IDs/);
 });
 
 test('bad selection, invalid numbers, zero motion, folded legs and equipment movement cannot apply', () => {
@@ -90,7 +93,7 @@ test('bad selection, invalid numbers, zero motion, folded legs and equipment mov
   assert.throws(() => preview(rotate(2,90)),/overlap/);
   assert.throws(() => preview(translate([2,0,0])),/coincide/);
   assert.throws(() => preview(translate([0,1,0]),fixture(),[19]),/pump E42/);
-  assert.throws(() => preview(translate([1e30,0,0])),/length/);
+  assert.throws(() => preview(translate([1e30,0,0])),/coincide/);
 });
 
 test('imported data and unrecognised structural extensions block the whole edit without data loss', () => {
@@ -103,4 +106,23 @@ test('imported data and unrecognised structural extensions block the whole edit 
       assert.deepEqual(net,before);
     }
   }
+});
+
+test('fixed equipment connections cannot acquire a branch or change direction at a stationary pivot', () => {
+  for (const kind of ['pump','valve']) {
+    const net = fixture();
+    net.edges[3].kind.kind = kind;
+    const message = new RegExp(kind+' E42');
+    assert.throws(() => preview(copy(1,4),net),message);
+    assert.throws(() => preview(rotate(1,90,4),net,[19]),message);
+    assert.throws(() => preview(mirror(0,4),net,[19]),message);
+    assert.throws(() => preview(translate([0,1,0]),net,[12]),message);
+  }
+});
+
+test('parallel runs cannot collapse onto one another even when each length is preserved', () => {
+  const net = fixture();
+  net.edges = net.edges.filter(e=>[5,19].includes(e.id));
+  [[0,0,0],[0,0,2],[1,0,0],[1,0,2]].forEach((position,i)=>net.nodes[i].position=position);
+  assert.throws(() => preview(translate([1e16,0,0]),net,[5,19]),/coincide/);
 });

@@ -40,7 +40,7 @@ export function showTemperatures(root:HTMLElement, map:TemperatureMap | undefine
   }
   const {lo,hi,paint,missing,values,bands}=thermalBands(map,surface ? "outerSurfaceC" : "meanFluidC",ids);
   const label = units.label("temperature");
-  const digits = hi===lo ? 2 : Math.min(6,Math.max(1,Math.ceil(-Math.log10(hi-lo))+1));
+  const digits = !paint.size || hi===lo ? 2 : Math.min(6,Math.max(1,Math.ceil(-Math.log10(hi-lo))+1));
   const fmt = (t:number) => units.fmt("temperature", t,digits);
   const range = (a:number,b:number) => fmt(a)===fmt(b) ? fmt(a) : fmt(a)+" – "+fmt(b);
   const field = surface ? "Outer surface" : "Mean fluid";

@@ -88,7 +88,9 @@ function readings(bundle: PipingBundle, metric: RevisionMetric, id: string): Rea
 export function compareResults(
   baseline: PipingBundle, current: PipingBundle, metric: RevisionMetric, condition: string,
 ): RevisionRow[] {
-  if (!commonConditions(baseline.network, current.network).includes(condition))
+  const shared = commonConditions(baseline.network, current.network);
+  // Hydraulic metrics always use the first condition. Their selector is hidden.
+  if (!hydraulicMetric(metric) && !shared.includes(condition))
     throw new Error("Choose an operating condition ID shared by both revisions.");
   const edge = ["ratio", "sustained", "expansion", "flow", "velocity"].includes(metric);
   function index(bundle: PipingBundle) {

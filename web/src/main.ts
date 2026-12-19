@@ -4663,6 +4663,12 @@ class PipingWorkbenchApp {
 
   private surfaceTemperature = false;
   private renderLegend(): void {
+    const thermalKey = this.mode === "temperature" && ["solved","preview"].includes(this.solveState)
+      ? JSON.stringify([this.selectedCaseKey, this.surfaceTemperature, this.units.system]) : undefined;
+    if (this.viewer.isIsolated && this.viewer.thermalIsolationKey && this.viewer.thermalIsolationKey !== thermalKey) {
+      this.viewer.setIsolation(null);
+      this.syncIsolation();
+    }
     const legendEl = byId<HTMLElement>("color-legend");
     legendEl.hidden = this.mode === "model" || (this.mode !== "property" && !["solved", "preview"].includes(this.solveState));
     if (legendEl.hidden) return;
@@ -4671,7 +4677,7 @@ class PipingWorkbenchApp {
       const profiles = this.bundle.evaluation.temperatureMaps?.filter(m => m.conditionId === condition);
       const colors = showTemperatures(legendEl, profiles?.length===1 ? profiles[0] : undefined,
         this.bundle.network.edges.map(e=>e.id), this.surfaceTemperature, this.units,
-        (ids,label)=>this.toggleIsolation(ids,label),
+        (ids,label)=>this.toggleIsolation(ids,label,thermalKey),
         ()=>{ this.surfaceTemperature = !this.surfaceTemperature; this.renderLegend(); },
         this.selection?.kind === "edge" ? this.selection.id : undefined);
       this.viewer.setThermalColors(colors);
@@ -6314,7 +6320,7 @@ ${svg.slice(svg.indexOf("<svg"))}
     note.textContent = "Isolated · " + this.viewer.isolationName + "   ×";
   }
 
-  private toggleIsolation(group?: number[], label?: string): void {
+  private toggleIsolation(group?: number[], label?: string, thermalKey?: string): void {
     if (!group && this.viewer.isIsolated) {
       this.viewer.setIsolation(null);
       this.syncIsolation();
@@ -6341,7 +6347,7 @@ ${svg.slice(svg.indexOf("<svg"))}
       return;
     }
     const filterName = [byId<HTMLSelectElement>("project-line").value, byId<HTMLInputElement>("project-filter").value.trim()].filter(Boolean).join(" · ");
-    this.viewer.setIsolation(keys,label ?? (filterName || (sel?.kind === "edge" ? edges.get(sel.id)?.name || "E"+sel.id : "N"+sel?.id)));
+    this.viewer.setIsolation(keys,label ?? (filterName || (sel?.kind === "edge" ? edges.get(sel.id)?.name || "E"+sel.id : "N"+sel?.id)), thermalKey);
     this.syncIsolation();
   }
 

@@ -88,7 +88,10 @@ export function nodeHistory(host:HTMLElement,data:PressureCycle,net:PipingNetwor
     update(step);
     invalidate();
   }
+  let selectedNode:number|undefined;
   function select(id:number,faceIndex?:number) {
+    const previousPipe=selectedNode===id ? pipe.value : undefined;
+    selectedNode=id;
     node.value=String(id);
     if (!node.value) { close(); return; }
     root.hidden=false;
@@ -99,13 +102,15 @@ export function nodeHistory(host:HTMLElement,data:PressureCycle,net:PipingNetwor
     if(current?.nodeId===id) gap.value=String(current.gapId);
     for (const e of net.edges) if((e.from===id || e.to===id) && s.stresses.some(p=>p.edgeId===e.id))
       pipe.add(new Option("E"+e.id,String(e.id)));
+    if (previousPipe && [...pipe.options].some(o=>o.value===previousPipe)) pipe.value=previousPipe;
     pipe.hidden=!pipe.options.length;
-    if (!gap.hidden && current?.nodeId!==id) pickFace(s.contacts.findIndex(c=>c.nodeId===id));
+    if (!gap.hidden && current?.nodeId!==id) return pickFace(s.contacts.findIndex(c=>c.nodeId===id));
     plot();
   }
   function close(){root.hidden=true; invalidate();}
   node.onchange=()=>select(Number(node.value));
-  gap.onchange=()=>{pickFace(s.contacts.findIndex(c=>c.nodeId===Number(node.value)&&c.gapId===Number(gap.value))); plot();};
+  // pickFace synchronously calls sync and redraws the selected face.
+  gap.onchange=()=>pickFace(s.contacts.findIndex(c=>c.nodeId===Number(node.value)&&c.gapId===Number(gap.value)));
   axis.onchange=pipe.onchange=plot;
   root.querySelector("button")!.onclick=close;
   return {

@@ -20,7 +20,7 @@ La vista previa muestra los ejes originales con línea discontinua, el grupo pro
 
 ## Límites de la validación
 
-Se rechazan desplazamientos nulos, números no finitos, extremos coincidentes con nodos fijos, longitudes de hasta 1 µm, solapes de ejes en una misma dirección desde una unión y cambios que desplazarían la conexión de una bomba o válvula. Se bloquean los modelos con datos estructurales adicionales en `stressData`, salvo el sobreespesor por corrosión y los datos de bombas que permanecen fijas. Esto protege, entre otros, los arcos importados, las secciones particulares, los enlaces de nodos y las cargas por caso.
+Se rechazan desplazamientos nulos, números no finitos, nodos coincidentes tras la transformación, longitudes de hasta 1 µm, solapes de ejes en una misma dirección desde una unión y cambios que moverían o reorientarían la conexión de una bomba o válvula. Tampoco se permite conectar una copia a una boquilla de esos equipos. Se bloquean los modelos con datos estructurales adicionales en `stressData`, salvo el sobreespesor por corrosión y los datos de bombas que permanecen fijas. Esto protege, entre otros, los arcos importados, las secciones particulares, los enlaces de nodos y las cargas por caso.
 
 La vista previa representa ejes. Para verificar distancias a otros tramos, equipos o al rack, ejecutá las revisiones de interferencias después del recálculo. Los obstáculos y la estructura de referencia conservan su ubicación.
 

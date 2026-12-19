@@ -101,3 +101,26 @@ test("late baseline reads cannot replace newer results or restore a closed panel
   await page.evaluate(() => window.releaseRead());
   assert.equal(await panel.count(), 0);
 });
+
+test("a later shared condition cannot substitute for a different hydraulic reference", async t => {
+  const page = await open(t);
+  const {network} = await save(page);
+  network.name = "Two operating conditions";
+  const first = network.conditions[0];
+  network.conditions = [{...first, id:"A"}, {...first, id:"B", temperatureC:90}];
+  await page.setInputFiles("#file-upload", {
+    name: "current.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify({network})),
+  });
+  await page.waitForFunction(name=>document.querySelector("#network-title").textContent===name, network.name);
+  await results(page);
+  network.conditions[0].id = "C";
+  await upload(page, {network});
+  const panel = page.locator(".revision-results");
+  await panel.locator("tbody tr").first().waitFor();
+  const selector = page.getByLabel("Revision condition");
+  assert.equal(await selector.inputValue(), "B");
+  await page.getByLabel("Revision metric").selectOption("flow");
+  assert.ok(await selector.isHidden());
+  assert.match(await panel.innerText(), /same first operating condition ID/);
+  assert.equal(await panel.locator("tbody tr").count(), 0);
+});

@@ -34,13 +34,23 @@ test("thermal legend uses the solved condition, changes units and clears for a t
   await p.click("[data-mode=temperature]");
   const key=p.locator("#color-legend");
   assert.match(await key.innerText(),/Mean fluid · A · 149.*°C/);
+  const isolate=async()=>{
+    await key.locator(".legend-item").first().click();
+    assert.ok(await p.isVisible("#isolation-note"));
+  };
+  await isolate();
   await key.getByRole("button",{name:"Outer surface"}).click();
+  assert.ok(await p.isHidden("#isolation-note"));
   assert.ok(await key.locator(".legend-item").count()>=2);
   await p.selectOption("#quick-select","edge:1");
   assert.match(await key.innerText(),/E1 · .*°C/);
+  await isolate();
   await p.click("#btn-units");
+  assert.ok(await p.isHidden("#isolation-note"));
   assert.match(await key.innerText(),/Outer surface · A · .*°F/);
+  await isolate();
   await p.selectOption("#case-select","ope:B");
+  assert.ok(await p.isHidden("#isolation-note"));
   assert.match(await key.innerText(),/Outer surface · B · .*°F/);
   await key.getByRole("button",{name:"Mean fluid"}).click();
   assert.match(await key.innerText(),/Mean fluid · B · 193.*°F/);
@@ -49,11 +59,12 @@ test("thermal legend uses the solved condition, changes units and clears for a t
   assert.equal(await key.locator(".legend-item").count(),0);
 });
 
-async function cycle(t,high=8e6,steps=16) {
+async function cycle(t,high=8e6,steps=16,guide=false) {
   const p=await open(t);
   await p.setViewportSize({width:1460,height:1020});
   const req=JSON.parse(await readFile("../docs/examples/pressure-bend.json","utf8"));
   req.network.conditions[1].pressurePa=high;
+  if(guide) req.network.nodes[1].support={kind:"guide",clearance_m:0.00015,friction:0};
   await p.setInputFiles("#file-upload",{name:"bend.json",mimeType:"application/json",buffer:Buffer.from(JSON.stringify(req))});
   await p.waitForFunction(name=>document.querySelector("#network-title").textContent===name,req.network.name);
   await p.click("#tab-button-issues");
@@ -113,4 +124,17 @@ test("zero-flow heat map identifies the temperature actually passed to stress",a
   const legend = await p.locator("#color-legend").innerText();
   assert.match(legend,/Stress input differs from fluid on 4 of 4 runs/);
   assert.match(legend,/E1 · 20(\.0+)? °C · Zero flow · Stress input 150(\.0+)? °C/);
+});
+
+test("changing a guide face retains the adjacent pipe at the selected node",async t=>{
+  const {p,panel}=await cycle(t,8e6,16,true);
+  await panel.getByRole("button",{name:"View cycle in 3D"}).click();
+  await p.selectOption("#quick-select","node:2");
+  const history=p.locator(".cycle-history");
+  const pipe=history.getByLabel("Adjacent pipe");
+  await pipe.selectOption("2");
+  const face=history.getByLabel("History face");
+  assert.ok(await face.locator("option").count()>1);
+  await face.selectOption({index:1});
+  assert.equal(await pipe.inputValue(),"2");
 });
