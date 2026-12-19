@@ -174,6 +174,30 @@ pub struct SheetGap {
     pub sustained: GapForces,
 }
 
+/// State of a vertical bearing in one independently solved reference case.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum SeatState {
+    Open,
+    Closed,
+    Unknown,
+}
+
+/// The pipe's +Z bearing only. A guide or stop can engage another face while
+/// the pipe is off its seat. Opening is measured relative to the moving base.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct VerticalSeat {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_id: Option<usize>,
+    pub operating: SeatState,
+    pub sustained: SeatState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operating_opening_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sustained_opening_m: Option<f64>,
+}
+
 /// One supported pipe node (row group) of the sheet.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -197,6 +221,9 @@ pub struct SheetSupport {
     /// states of the installed and held frictionless sustained solves agree.
     /// Lift-off or seating can redistribute loads even to other supports.
     pub closure_residual: f64,
+    /// Installed SUS and OPE, never a difference category or a component envelope.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_seat: Option<VerticalSeat>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gaps: Vec<SheetGap>,
 }
@@ -467,6 +494,19 @@ fn gap_forces(info: Option<&GapContactInfo>) -> GapForces {
             friction_kn: [0.0; 2],
             unsettled: false,
         },
+    }
+}
+
+fn seat_sample(info: Option<&GapContactInfo>, settled: bool) -> (SeatState, Option<f64>) {
+    let Some(g) = info.filter(|g| settled && !g.frozen && g.displacement.is_finite()) else {
+        return (SeatState::Unknown, None);
+    };
+    // The seat always has zero initial clearance. Never infer contact from
+    // the reaction, which can vanish at a closed, unloaded bearing.
+    match g.status.as_str() {
+        "closed" => (SeatState::Closed, Some(0.0)),
+        "open" => (SeatState::Open, Some(g.displacement.max(0.0))),
+        _ => (SeatState::Unknown, None),
     }
 }
 
@@ -835,6 +875,7 @@ pub fn support_load_sheet(
     let ope_gap: HashMap<usize, &GapContactInfo> = ope.gaps.iter().map(|g| (g.id, g)).collect();
     let sus_gap: HashMap<usize, &GapContactInfo> = sus_i.gaps.iter().map(|g| (g.id, g)).collect();
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
+    let initial_stiffness_only = crate::occasional::uses_initial_stop_stiffness(net);
 
     let mut supports = Vec::with_capacity(c.node_modulus_ratio.len());
     for (&node_id, &ratio) in &c.node_modulus_ratio {
@@ -878,6 +919,30 @@ pub fn support_load_sheet(
             })
             .collect();
         node_gaps.sort_by_key(|g| g.gap_id);
+        // The compiler's bearing inventory excludes vertical line stops,
+        // even when one of their axial faces points along +Z.
+        let vertical_seat = c.vertical_bearings.contains(&node_id).then(|| {
+            let mut seats = node_gaps.iter().filter(|g| g.normal == [0., 0., 1.]);
+            let gap_id = seats
+                .next()
+                .map(|g| g.gap_id)
+                .filter(|_| seats.next().is_none());
+            let (operating, operating_opening_m) = seat_sample(
+                gap_id.and_then(|id| ope_gap.get(&id).copied()),
+                ope.converged && !initial_stiffness_only,
+            );
+            let (sustained, sustained_opening_m) = seat_sample(
+                gap_id.and_then(|id| sus_gap.get(&id).copied()),
+                sus_i.converged && !initial_stiffness_only,
+            );
+            VerticalSeat {
+                gap_id,
+                operating,
+                sustained,
+                operating_opening_m,
+                sustained_opening_m,
+            }
+        });
         supports.push(SheetSupport {
             node_id,
             tag: node
@@ -892,6 +957,7 @@ pub fn support_load_sheet(
             loads: loads.into_iter().map(neg).collect(),
             operating_reaction_factor: (1.0 - 2.0 / 3.0 * cold_spring) * ratio,
             closure_residual,
+            vertical_seat,
             gaps: node_gaps,
         });
     }
@@ -945,7 +1011,6 @@ pub fn support_load_sheet(
     .flatten()
     .all(|s| s.converged);
 
-    let initial_stiffness_only = crate::occasional::uses_initial_stop_stiffness(net);
     if initial_stiffness_only {
         warnings.push(crate::BILINEAR_LIMITATION.into());
     }
@@ -1126,4 +1191,33 @@ pub fn support_load_envelope(sheets: &[SupportLoadSheet]) -> Result<SupportLoadE
         supports,
         notes,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unloaded_closed_seat_is_distinct_from_a_missing_or_unsettled_solution() {
+        let mut g = GapContactInfo {
+            id: 1,
+            status: "closed".into(),
+            displacement: 0.,
+            force: 0.,
+            penetration: 0.,
+            friction_force: 0.,
+            friction_force_2: 0.,
+            frozen: false,
+        };
+        assert_eq!(seat_sample(Some(&g), true), (SeatState::Closed, Some(0.)));
+        let unknown = (SeatState::Unknown, None);
+        assert_eq!(seat_sample(None, true), unknown);
+        assert_eq!(seat_sample(Some(&g), false), unknown);
+        g.frozen = true;
+        g.status = "open".into();
+        assert_eq!(seat_sample(Some(&g), true), unknown);
+        g.frozen = false;
+        g.displacement = f64::NAN;
+        assert_eq!(seat_sample(Some(&g), true), unknown);
+    }
 }

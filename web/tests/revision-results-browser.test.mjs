@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { open, save } from "./workbench.mjs";
+import { open, save, download } from "./workbench.mjs";
 
 async function results(page) {
   await page.click('[data-workspace="model"]');
@@ -123,4 +123,30 @@ test("a later shared condition cannot substitute for a different hydraulic refer
   assert.ok(await selector.isHidden());
   assert.match(await panel.innerText(), /same first operating condition ID/);
   assert.equal(await panel.locator("tbody tr").count(), 0);
+});
+
+test("revisions show vector distances and catalog metal quantities with signed CSV deltas", async t => {
+  const page = await open(t);
+  const old = await save(page);
+  old.network.nodes.find(n => n.id === 14).position[2] += 1.5;
+  await results(page);
+  await upload(page, old);
+  const metric = page.getByLabel("Revision metric");
+  await metric.selectOption("force");
+  const axis = page.getByLabel("Revision component");
+  await axis.selectOption("distance");
+  const first = page.locator(".revision-results tbody tr").first();
+  assert.ok(Number(await first.locator("td").nth(3).innerText()) > 0);
+  await axis.selectOption("z");
+  assert.equal(await page.locator(".revision-results th").nth(3).innerText(), "Δ");
+  await metric.selectOption("flow");
+  assert.ok(await axis.isHidden());
+  await page.getByLabel("Revision view").selectOption("quantities");
+  await page.getByLabel("Pipe quantity").selectOption("mass");
+  const total = page.locator(".quantity-table tr:last-child td:last-child");
+  assert.ok(Math.abs(Number(await total.innerText()) + 23.485678) < .001);
+  const csv = await download(page, () => page.getByText("All quantities CSV").click());
+  assert.match(csv, /150,40,a106,.*,-23\.485678\n/);
+  await page.getByLabel("Revision view").selectOption("inputs");
+  assert.equal(await page.locator(".quantity-table").count(), 0);
 });

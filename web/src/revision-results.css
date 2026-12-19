@@ -15,3 +15,13 @@
 }
 .revision-track span { position: absolute; top: 3px; height: 8px; background: var(--change); left: 50%; }
 .revision-results tr[data-direction=down] .revision-track span { right: 50%; left: auto; }
+.quantity-table th:nth-child(n+4) { text-align: right; }
+.quantity-table tr:last-child { font-weight: 600; background: var(--surface-2); }
+.quantity-table [data-change=added] { color: var(--accent); }
+.quantity-table [data-change=removed] { color: var(--warn); }
+.revision-bom { white-space: nowrap; }
+.data-table.revision-bom :is(th,td) { padding-inline: 7px; }
+.revision-bom [data-change=added], .revision-bom [data-state=added] { color: var(--accent); }
+.revision-bom [data-change=removed], .revision-bom [data-state=removed] { color: var(--warn); }
+.revision-bom [data-change] { font-weight: 700; }
+.revision-bom .bom-volume td, .revision-bom [data-state=unchanged] { color: var(--text-muted); }

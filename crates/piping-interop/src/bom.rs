@@ -68,6 +68,7 @@ pub struct BomFittingItem {
     pub schedule: String,
     pub material_name: String,
     pub count: usize,
+    /// Mean estimated mass in this group. Bend radii and angles can differ.
     pub unit_mass_kg: f64,
     pub total_mass_kg: f64,
 }
@@ -375,8 +376,9 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
                                 schedule: elb_sch.to_string(),
                                 material_name: mat_name,
                             })
-                            .or_insert((0, arc_mass_kg));
+                            .or_default();
                         entry.0 += 1;
+                        entry.1 += arc_mass_kg;
                     }
                 }
             }
@@ -403,8 +405,9 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
                         schedule: red_sch.to_string(),
                         material_name: mat_name,
                     })
-                    .or_insert((0, red_mass_kg));
+                    .or_default();
                 entry.0 += 1;
+                entry.1 += red_mass_kg;
             }
         } else if inc.len() == 3 {
             // Degree-3 junction -> Welding Equal Tee or Reducing Tee
@@ -456,8 +459,9 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
                     schedule: run_sch.to_string(),
                     material_name: mat_name,
                 })
-                .or_insert((0, tee_mass_kg));
+                .or_default();
             entry.0 += 1;
+            entry.1 += tee_mass_kg;
         }
     }
 
@@ -495,8 +499,8 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
 
     let fittings: Vec<BomFittingItem> = fitting_groups
         .into_iter()
-        .map(|(key, (count, unit_mass))| {
-            let total_mass = count as f64 * unit_mass;
+        .map(|(key, (count, total_mass))| {
+            let unit_mass = total_mass / count as f64;
             total_steel_mass_kg += total_mass;
             BomFittingItem {
                 category: key.category,
@@ -1082,6 +1086,34 @@ mod tests {
             stress_data: Default::default(),
             obstacles: vec![],
         }
+    }
+
+    #[test]
+    fn grouped_bends_sum_individual_arc_masses_regardless_of_radius_order() {
+        let mut net = mto_test_network();
+        // Both bends turn 90 degrees, with different radii in the same DN group.
+        net.nodes[4].position = [18., 5., 6.];
+        let mut totals = Vec::new();
+        for radii in [[0.3, 0.6], [0.6, 0.3]] {
+            for (edge, r) in net.edges[1..3].iter_mut().zip(radii) {
+                let EdgeKind::Pipe { bend_radius_m, .. } = &mut edge.kind else {
+                    panic!("expected two pipe bends");
+                };
+                *bend_radius_m = Some(r);
+            }
+            let bom = generate_bom(&net);
+            let group = bom
+                .fittings
+                .iter()
+                .find(|f| f.category == FittingCategory::Elbow90Lr)
+                .unwrap();
+            let expected = 0.9 * PI / 2. * lookup_pipe(200, "40").unwrap().metal_mass_kg_per_m;
+            assert_eq!(group.count, 2);
+            assert!((group.total_mass_kg - expected).abs() < 1e-6);
+            assert!((group.unit_mass_kg - expected / 2.).abs() < 1e-6);
+            totals.push(bom.total_steel_mass_kg);
+        }
+        assert_eq!(totals[0], totals[1]);
     }
 
     #[test]

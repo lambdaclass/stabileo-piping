@@ -2040,6 +2040,13 @@ export interface SupportSheetGap {
 }
 
 export interface SupportSheetRow {
+  verticalSeat?: {
+    gapId?: number;
+    operating: "open" | "closed" | "unknown";
+    sustained: "open" | "closed" | "unknown";
+    operatingOpeningM?: number;
+    sustainedOpeningM?: number;
+  };
   nodeId: number;
   tag: string;
   supportType: string;

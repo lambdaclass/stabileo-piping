@@ -1,0 +1,56 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { download, open, save } from "./workbench.mjs";
+
+test("BOM quantities recalculate both models, filter by section, export shown groups and clear on file change", async t => {
+  const page = await open(t);
+  const original = await save(page);
+  const baseline = structuredClone(original);
+  baseline.bom = {supports: [{category: "anchor", count: 123456}]};
+  const n = baseline.network;
+  n.edges.find(e => e.id === 11).kind.mass_kg = 100;
+  const first = n.edges.find(e => e.id === 1).kind;
+  first.insulation_thickness_m = 0.025;
+  first.bend_radius_m = null;
+  n.edges.find(e => e.id === 12).kind.dn = 100;
+  n.nodes.find(n => n.id === 14).support = {kind: "free"};
+  await page.click('[data-workspace="model"]');
+  await page.click("#btn-compare-revisions");
+  await page.getByLabel("Revision view").selectOption("bom");
+  const upload = data => page.getByLabel("Baseline file").setInputFiles({
+    name: "baseline.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(data)),
+  });
+  await upload(baseline);
+  const table = page.locator(".revision-bom");
+  await table.waitFor();
+  const rows = table.locator("tbody tr:not(.bom-volume)");
+  assert.equal(await rows.count(), 10);
+  const cells = item => rows.filter({hasText: item}).locator("td").allTextContents();
+  assert.deepEqual((await cells("Anchor")).slice(4, 7), ["4", "4", "0"]);
+  assert.deepEqual((await cells("Valve")).slice(4), ["1", "1", "0", "100", "120", "+20", "entered"]);
+  assert.deepEqual((await cells("Sliding rest")).slice(4), ["5", "6", "+1", "—", "—", "—", "unavailable"]);
+  assert.equal((await cells("Pump")).at(-1), "estimated");
+  assert.equal(await table.locator(".bom-volume").count(), 2);
+  await page.getByLabel("Changes only").check();
+  assert.equal(await rows.count(), 6);
+  const button = page.getByText("BOM CSV");
+  const csv = await download(page, () => button.click());
+  const lines = csv.trim().split("\r\n");
+  assert.equal(lines.length, 7);
+  assert.ok(lines.every(line => line.split(",").length === 16));
+  assert.match(csv, /fitting,90 deg LR Elbow,.*?,changed,ea,5,6,1,/);
+  assert.match(csv, /fitting,Concentric Reducer,.*?,removed,ea,2,0,-2,/);
+  assert.match(csv, /support,Sliding rest,Support,changed,ea,5,6,1,,,,unavailable,unavailable/);
+  assert.doesNotMatch(csv, /pump,|123456/);
+  await page.getByLabel("BOM section").selectOption("pump");
+  assert.ok(await button.isDisabled());
+  await page.getByLabel("BOM section").selectOption("insulation");
+  assert.equal(await rows.count(), 2);
+  const ins = await download(page, () => button.click());
+  assert.match(ins, /removed,m,3,0,-3,.*?,0\.045545,0,-0\.045545/);
+  assert.doesNotMatch(ins, /fitting,|support,|valve,/);
+  await upload({});
+  await table.waitFor({state: "detached"});
+  assert.equal(await button.count(), 0);
+  assert.deepEqual((await save(page)).network, original.network);
+});

@@ -1,3 +1,4 @@
+import { fourViews } from "./four-views.ts";
 import type { PressurePlayback } from "./pressure-playback.ts";
 import { DirectMove } from "./direct-move.ts";
 import { ReviewOverlay, type ReviewMark } from "./review-overlay.ts";
@@ -953,6 +954,7 @@ export class PipingViewer3D {
   }
 
   public setBundle(bundle: PipingBundle, preserveCamera = false, resultsAvailable = true): void {
+    this.projectionSheet?.close();
     // The caller may have edited the previous network in place, so the ids seen last time are
     // kept apart rather than read from the old bundle.
     const previous = this.knownNodeIds;
@@ -1560,6 +1562,25 @@ export class PipingViewer3D {
     this.hiddenNodes.clear();
   }
 
+  private projectionSheet?: HTMLDialogElement;
+
+  public openFourViews(name: string): string | undefined {
+    if (this.playback || this.splitLabels || this.deformPoints || this.move.active || this.measure.active)
+      return "Close playback, deformation, Move or Measure to inspect the model in four views.";
+    const points = this.getModelFitPoints();
+    const rack = this.structure?.visible && this.structure.bounds;
+    if (rack && !rack.isEmpty()) points.push(...this.boxCorners(rack));
+    if (!points.length) return "Load a model first.";
+    this.projectionSheet = fourViews({
+      name, points, renderer: this.renderer, scene: this.scene,
+      omit: [this.flowArrowsGroup, this.annotationGroup, this.loadGroup],
+      pick: (ndc, camera) => this.pickAt(ndc, camera),
+      restore: () => this.renderFrame(),
+      open: preset => this.setViewPreset(preset),
+    });
+    this.projectionSheet.addEventListener("close", () => { this.projectionSheet = undefined; }, { once: true });
+  }
+
   public setViewPreset(preset: CameraPreset): void {
     this.applyCameraPreset(preset, true);
   }
@@ -1892,6 +1913,7 @@ export class PipingViewer3D {
   }
 
   public dispose(): void {
+    this.projectionSheet?.close();
     this.clearMode();
     if (this.disposed) return;
     this.disposed = true;
@@ -3929,7 +3951,11 @@ export class PipingViewer3D {
     const fraction = (ev.clientX - rect.left) / rect.width;
     this.pointerNdc.x = (this.splitLabels ? 2*fraction - (fraction < .5 ? 0 : 1) : fraction) * 2 - 1;
     this.pointerNdc.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-    this.raycaster.setFromCamera(this.pointerNdc, this.camera);
+    return this.pickAt(this.pointerNdc, this.camera)?.target ?? null;
+  }
+
+  private pickAt(ndc: THREE.Vector2, camera: THREE.Camera) {
+    this.raycaster.setFromCamera(ndc, camera);
     const ray = this.raycaster.ray;
     const onRay = new THREE.Vector3();
     const local = new THREE.Ray();
@@ -3963,7 +3989,8 @@ export class PipingViewer3D {
         best = { t, target: prim.target };
       }
     }
-    return best?.target ?? bestObstacle?.target ?? null;
+    const result = best ?? bestObstacle;
+    return result && { target: result.target, point: ray.at(result.t, hit) };
   }
 
   private readonly tmpMat4 = new THREE.Matrix4();

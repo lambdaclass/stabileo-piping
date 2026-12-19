@@ -1,3 +1,4 @@
+import { renderTimeline } from "./surge-timeline-view.ts";
 import type { NetworkCommand } from "./engine.ts";
 
 export const COMMAND_TITLES: Record<NetworkCommand, string> = {
@@ -409,10 +410,13 @@ function stressVerified(h: RecordData): boolean {
 
 // Repeat scope on every exported row so subsets retain the same diagnostics.
 const reviewColumns = "stress_verified,stress_issues,load_mode_check";
-function reviewValues(h: RecordData, check: unknown): string {
+function stressIssues(h: RecordData): string {
   const issues = Array.isArray(h.verificationIssues) ? h.verificationIssues : [];
   const codes = issues.map(s => typeof s === "string" && /^[A-Za-z0-9]+$/.test(s) ? s : "unknownIssue");
-  const issue = codes.join("|") || (stressVerified(h) ? "" : "unverified");
+  return codes.join("|") || (stressVerified(h) ? "" : "unverified");
+}
+function reviewValues(h: RecordData, check: unknown): string {
+  const issue = stressIssues(h);
   const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
   return [stressVerified(h), issue, comparison].join(",");
 }
@@ -504,6 +508,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     out.append(list);
   }
 
+  if (Array.isArray(history.timesS)) renderTimeline(out, data, history, nodeName, stressVerified(history), stressIssues(history), download);
   const times = Array.isArray(field(data, "historyTimesS")) ? (field(data, "historyTimesS") as number[]) : [];
   const series = rows(data.history).map((h) => ({
     label: nodeName(Number(field(h, "nodeId"))),

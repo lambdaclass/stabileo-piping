@@ -2,6 +2,9 @@ import { normalizeBundle, type PipingNetwork } from "./types";
 import type { ModelHistory } from "./history.ts";
 import { engine } from "./engine.ts";
 import type { RevisionTarget } from "./revision-results.ts";
+import { bomView } from "./revision-bom-view.ts";
+import { compareBom } from "./revision-bom.ts";
+import { quantityView } from "./revision-quantity-view.ts";
 import { resultView } from "./revision-results-view.ts";
 
 type Change = {
@@ -82,6 +85,7 @@ function readBaseline(text: string) {
 }
 
 interface ReviewActions {
+  download: (filename: string, content: string, mime: string) => void;
   solved: () => boolean;
   locate: (target: RevisionTarget) => void;
 }
@@ -96,6 +100,8 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
   view.setAttribute("aria-label", "Revision view");
   view.add(new Option("Network inputs", "inputs"));
   view.add(new Option("Compare results", "results"));
+  view.add(new Option("Pipe quantities", "quantities"));
+  view.add(new Option("BOM quantities", "bom"));
   const revision = document.createElement("select");
   revision.setAttribute("aria-label", "Baseline revision");
   previous.forEach((entry, i) => revision.add(new Option("−" + (i + 1) + " · " + entry.label, String(i))));
@@ -149,7 +155,7 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
   }
   async function read() {
     const token = ++generation;
-    const showResults = view.value === "results";
+    const showResults = view.value !== "inputs";
     results.replaceChildren();
     resultControls.replaceChildren();
     results.hidden = !showResults;
@@ -198,6 +204,26 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
       if (!active()) return;
       const after = await engine.evaluate(current);
       if (!active()) return;
+      if (view.value === "quantities") {
+        const totals = quantityView(before.bundle, after.bundle, actions.download);
+        resultControls.append(totals.controls);
+        results.append(totals.panel);
+        summary.textContent = totals.summary;
+        note.textContent = "Nodal lengths · bare pipe · excludes rigid links · no fitting take-out · mass from section or exact catalog match · — unavailable";
+        return;
+      }
+      if (view.value === "bom") {
+        summary.textContent = "Generating both material lists…";
+        const left = before.bundle.network, right = after.bundle.network;
+        const oldBom = await engine.runNetworkCommand(left, {command: "generateBom"});
+        if (!active()) return;
+        const newBom = await engine.runNetworkCommand(right, {command: "generateBom"});
+        if (!active()) return;
+        const comparison = bomView(compareBom(oldBom, newBom, left, right), actions.download, summary, note);
+        resultControls.append(comparison.controls);
+        results.append(comparison.panel);
+        return;
+      }
       const comparison = resultView(before.bundle, after.bundle, target => {
         if (active()) actions.locate(target);
       });

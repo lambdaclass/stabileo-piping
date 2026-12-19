@@ -132,3 +132,13 @@ test("hydraulic comparisons explain different first conditions even with a later
   for (const metric of ["flow","velocity","pressure","head"])
     assert.throws(()=>compareResults(before,after,metric,"A"),/same first operating condition/);
 });
+
+test("global components and vector distance distinguish a complete reversal from a magnitude change", () => {
+  const after = bundle();
+  after.evaluation.stress.reactions[0].opeForceKn = [0, 3, 4];
+  const change = component => compareResults(bundle(), after, "force", "hot", component)[0].delta;
+  assert.deepEqual(["norm","x","y","z","distance"].map(change), [0,0,6,8,10]);
+  after.evaluation.stress.displacements[0].ope.translationM[2] *= -1;
+  assert.equal(compareResults(bundle(), after, "movement", "hot", "z")[0].delta, -6);
+  assert.equal(compareResults(bundle(), after, "moment", "hot", "x")[0].after, 12);
+});

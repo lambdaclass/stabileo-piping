@@ -1,6 +1,8 @@
 //! Pressure-only OPE → OPE → OPE diagnostic. Each step recompiles the frame
 //! at its actual pressure and advances only the contact memory of the last
 //! equilibrated state. Nominal wall stresses do not give a code verdict.
+mod opening;
+pub use opening::{BendOpening, BendOpeningStudy, OpeningStep};
 mod sensitivity;
 mod stress;
 use crate::{
@@ -34,6 +36,8 @@ pub struct PressureCycle {
     pub step_sensitivity: Option<StepSensitivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bend_sensitivity: Option<BendSensitivity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bend_opening_study: Option<BendOpeningStudy>,
     pub warnings: Vec<String>,
 }
 
@@ -249,22 +253,46 @@ pub fn review_pressure_cycle(
     steps_per_leg: usize,
     cycles: usize,
 ) -> Result<PressureCycle, String> {
+    review_with_bend_openings(
+        net,
+        from_condition,
+        to_condition,
+        steps_per_leg,
+        cycles,
+        &[],
+    )
+}
+
+/// Keep the ordinary cycle intact and optionally run a second contact history
+/// for externally supplied free rotations. Never used by the design check.
+pub fn review_with_bend_openings(
+    net: &PipingNetwork,
+    from_condition: &str,
+    to_condition: &str,
+    steps_per_leg: usize,
+    cycles: usize,
+    openings: &[BendOpening],
+) -> Result<PressureCycle, String> {
     if !(2..=32).contains(&steps_per_leg) || !(1..=4).contains(&cycles) {
         return Err("Use 2–32 pressure steps per leg and 1–4 cycles".into());
     }
     let a = condition(net, from_condition)?;
     let b = condition(net, to_condition)?;
     validate_pair(net, a, b)?;
+    opening::validate(openings, a.pressure_pa.max(b.pressure_pa))?;
 
     let mut stress = stress::StressHistory::default();
     let run = |count, mode, history: Option<&mut stress::StressHistory>| {
-        solve_history(net, a, b, count, cycles, mode, history)
+        solve_history(net, (a, b), count, cycles, mode, history, &[])
     };
     let mut base = run(steps_per_leg, FrameMode::Standard, Some(&mut stress))?;
     let stress_ranges = stress.finish(&mut base.steps);
     let bend_sensitivity = if base.bend_nodes.is_empty() {
         None
     } else {
+        base.warnings.insert(
+            "Bend refinement checks beam discretization only. Pressure on a curved wall can change lift-off and reseating compared with the axial-strain model. Independently check critical contacts.".into(),
+        );
         let mut compare = || {
             base.check_refinement_cost()?;
             let mut stress = stress::StressHistory::default();
@@ -272,7 +300,8 @@ pub fn review_pressure_cycle(
             let ranges = stress.finish(&mut refined.steps);
             for warning in &refined.warnings {
                 if !base.warnings.contains(warning) {
-                    base.warnings.insert(format!("Refined bend mesh: {warning}"));
+                    base.warnings
+                        .insert(format!("Refined bend mesh: {warning}"));
                 }
             }
             base.compare_bends(&refined, &stress_ranges, &ranges)
@@ -292,6 +321,28 @@ pub fn review_pressure_cycle(
                 None
             }
         }
+    };
+    let bend_opening_study = if openings.is_empty() {
+        None
+    } else {
+        let alt = solve_history(
+            net,
+            (a, b),
+            steps_per_leg,
+            cycles,
+            FrameMode::Standard,
+            None,
+            openings,
+        )
+        .map_err(|e| format!("Bend opening study: {e}"))?;
+        for warning in alt.warnings {
+            if !base.warnings.contains(&warning) {
+                base.warnings
+                    .insert(format!("Bend opening study: {warning}"));
+            }
+        }
+        base.warnings.insert("Experimental bend opening uses supplied free rotations. Only the alternate contact history includes them. All stresses, ranges and motion plots use the base model.".into());
+        Some(opening::study(openings, &base.steps, alt.steps)?)
     };
     let History {
         steps,
@@ -343,6 +394,7 @@ pub fn review_pressure_cycle(
         cycle_summaries,
         step_sensitivity,
         bend_sensitivity,
+        bend_opening_study,
         warnings: warnings.into_iter().collect(),
     })
 }
@@ -356,12 +408,12 @@ struct History {
 
 fn solve_history(
     net: &PipingNetwork,
-    a: &OperatingCondition,
-    b: &OperatingCondition,
+    (a, b): (&OperatingCondition, &OperatingCondition),
     steps_per_leg: usize,
     cycles: usize,
     mode: FrameMode,
     mut stress: Option<&mut stress::StressHistory>,
+    openings: &[BendOpening],
 ) -> Result<History, String> {
     let opts = StressOptions {
         enable_bourdon: true,
@@ -385,7 +437,10 @@ fn solve_history(
         if factor > 0. && factor < 1. {
             current.pressure_pa += factor * (b.pressure_pa - a.pressure_pa);
         }
-        let model = compile_frame(net, &current, &opts, mode)?;
+        let mut model = compile_frame(net, &current, &opts, mode)?;
+        if !openings.is_empty() {
+            opening::apply(&mut model, openings, current.pressure_pa)?;
+        }
         if index == 0 {
             bend_nodes = model.bend_points.iter().map(|&(node, _)| node).collect();
             elements = model.ope_input.elements.len();

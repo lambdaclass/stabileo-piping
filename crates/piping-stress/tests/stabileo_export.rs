@@ -83,6 +83,7 @@ fn sheet(points: &[[f64; 3]], load: [f64; 6]) -> SupportLoadSheet {
                 loads: vec![load, load, load],
                 operating_reaction_factor: 1.0,
                 closure_residual: 0.0,
+                vertical_seat: None,
                 gaps: vec![],
             })
             .collect(),

@@ -171,6 +171,8 @@ pub enum Command {
         #[serde(rename = "stepsPerLeg")]
         steps_per_leg: usize,
         cycles: usize,
+        #[serde(default, rename = "bendOpenings")]
+        bend_openings: Vec<piping_stress::pressure_cycle::BendOpening>,
     },
     /// Diagnostic only. Compare declared welding tees against the historical Tutorial A convention.
     CompareWeldingTees {
@@ -822,6 +824,9 @@ pub struct SurgeStressCheck {
     /// `structuralHistory`, apart from the static check.
     #[serde(default)]
     pub time_history: bool,
+    /// Return XYZ dynamic translations for the hydraulic history nodes.
+    #[serde(default)]
+    pub record_probe_motion: bool,
     /// Viscous dampers of the time history. The model's own snubbers act rigidly in it.
     #[serde(default)]
     pub dampers: Vec<piping_stress::dynamics::transient::Damper>,
@@ -882,6 +887,9 @@ fn surge_with_stress(
     let compute_dlf = stress.is_some_and(|c| c.compute_dlf);
     let mut run_options = options.clone();
     let transient = stress.filter(|c| c.time_history || !c.dampers.is_empty());
+    if stress.is_some_and(|c| c.record_probe_motion) && transient.is_none() {
+        return Err("recordProbeMotion requires structural time history".into());
+    }
     run_options.record_leg_forces |= compute_dlf || transient.is_some();
     let mut surge = if transient.is_some() {
         piping_hydraulics::surge::analyze_structural_surge(network, &steady, event, &run_options)?
@@ -901,10 +909,15 @@ fn surge_with_stress(
             damping_ratio: check.damping,
             ..Default::default()
         };
-        history = Some(transient::solve(
+        let probes = if check.record_probe_motion {
+            surge.history.iter().map(|probe| probe.node_id).collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        history = Some(transient::solve_with_probes(
             network, &select_condition(network, check.condition_index)?,
             &check.options.clone().unwrap_or_default(), &modal,
-            &surge.leg_force_times_s, &legs, &check.dampers,
+            &surge.leg_force_times_s, &legs, &check.dampers, &probes,
         )?);
     }
     // Per-leg load factors from the force histories at the piping's natural frequencies.
@@ -1601,6 +1614,7 @@ pub fn describe_tools() -> Value {
                             "properties": {
                                 "dynamicLoadFactor": { "type": "number", "minimum": 0, "description": "Zero skips the static check with timeHistory. DLF on the peak leg forces (default 2, a suddenly applied step)." },
                                 "timeHistory": { "type": "boolean", "description": "Return structuralHistory separately from the static occasional check. Inspect verified and verificationIssues for stress, supportModeCheck for reaction loads and damperModeCheck for viscous devices." },
+                                "recordProbeMotion": { "type": "boolean", "description": "With timeHistory, return dynamic translationM [X,Y,Z] in metres for the hydraulic history nodes on structuralHistory.timesS. A trimmed corner uses its bend midpoint. Omitted with a warning above 250000 node-time samples." },
                                 "dampers": { "type": "array", "description": "Viscous dampers to ground for timeHistory. The model's snubbers are rigid and always included.", "items": { "type": "object", "required": ["nodeId","axis","dampingNsM"], "properties": {
                                     "nodeId": {"type":"integer","minimum":0},
                                     "axis": {"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}},
@@ -1684,6 +1698,13 @@ pub fn describe_tools() -> Value {
                         "fromCondition": { "type": "string" },
                         "toCondition": { "type": "string" },
                         "stepsPerLeg": { "type": "integer", "minimum": 2, "maximum": 32 },
+                        "bendOpenings": {
+                            "type": "array", "description": "Optional experimental second contact history. Positive free reduction in turn per MPa on each named generated smooth elbow, limited to 0.01 rad at peak pressure. Does not change the base cycle.",
+                            "items": { "type": "object", "additionalProperties": false,
+                                "required": ["nodeId", "microRadPerMpa"],
+                                "properties": { "nodeId": { "type": "integer", "minimum": 0 }, "microRadPerMpa": { "type": "number", "exclusiveMinimum": 0 } }
+                            }
+                        },
                         "cycles": { "type": "integer", "minimum": 1, "maximum": 4 }
                     },
                     "required": ["command", "network", "fromCondition", "toCondition", "stepsPerLeg", "cycles"],
@@ -2864,12 +2885,14 @@ pub fn execute(cmd: Command) -> CommandResponse {
             to_condition,
             steps_per_leg,
             cycles,
-        } => from_result(piping_stress::pressure_cycle::review_pressure_cycle(
+            bend_openings,
+        } => from_result(piping_stress::pressure_cycle::review_with_bend_openings(
             &network,
             &from_condition,
             &to_condition,
             steps_per_leg,
             cycles,
+            &bend_openings,
         )),
         Command::CompareWeldingTees { network, condition_id } => {
             from_result(piping_stress::tee_comparison::compare(&network, &condition_id))

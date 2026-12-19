@@ -1,4 +1,5 @@
 import { showTemperatures } from "./temperature-map.ts";
+import "./support-seats.css";
 import { memberPanel } from "./member-diagram.ts";
 import { waveControls } from "./wave-playback.ts";
 import { modalControls } from "./modal-playback.ts";
@@ -871,6 +872,7 @@ class PipingWorkbenchApp {
       memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
     byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
       revisionPanel(this.bundle.network, this.history, {
+        download: downloadText,
         solved: () => this.solveState === "solved" && engine.mode === "wasm" &&
           this.history.current?.snapshot === snapshotNetwork(this.bundle.network),
         locate: target => {
@@ -991,6 +993,10 @@ class PipingWorkbenchApp {
       this.viewer.setDisplayOptions({ orthographic: !this.viewer.getDisplayOptions().orthographic });
       this.syncDisplayControls();
     });
+    byId("btn-four-views").onclick = () => {
+      const issue = this.viewer.openFourViews(this.bundle.network.name);
+      if (issue) this.toast("warn", "Four views", issue);
+    };
     // Camera presets
     document.querySelectorAll<HTMLButtonElement>("[data-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -2815,7 +2821,7 @@ class PipingWorkbenchApp {
           network,
           event,
           options,
-          history.checked ? { ...stress, timeHistory: true, modes: value("modes"), damping: value("damping") / 100, dampers }
+          history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true, modes: value("modes"), damping: value("damping") / 100, dampers }
             : modalInput.checked || dlf > 0 ? stress : undefined,
         )
         .then((data) => {
@@ -3719,6 +3725,23 @@ class PipingWorkbenchApp {
       const keys = this.caseSet.cases.map((c) => c.key);
       const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets()));
       downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
+    });
+    byId("report-body").addEventListener("click", event => {
+      const button = (event.target as Element).closest<HTMLButtonElement>("button[data-support-node]");
+      if (!button) return;
+      const id = Number(button.dataset.supportNode);
+      const sheet = this.currentSupportSheets()?.sheets.find(s => s.conditionId === button.dataset.supportCondition);
+      if (!sheet?.supports.some(s => s.nodeId === id) || !this.bundle.network.nodes.some(n => n.id === id)) return;
+      this.handleSelect({kind:"node", id}, true);
+      this.focusSupport(id);
+      if (window.innerWidth >= 1000 && sheet.supports.some(s => s.nodeId === id && s.verticalSeat)) {
+        this.viewer.clearMode();
+        this.viewer.move.close();
+        if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
+        this.setMode("model", false);
+        this.sideReview.showSeats(sheet, id, () => this.showResults("reports"), button.dataset.supportReference === "SUS");
+        this.viewer.resize();
+      }
     });
     byId<HTMLButtonElement>("btn-report-stabileo").addEventListener("click", () => {
       const slug = slugify(this.bundle.network.name);

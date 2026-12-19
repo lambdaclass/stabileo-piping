@@ -261,6 +261,21 @@ pub struct LegHistory<'a> {
     pub axis: [f64; 3],
     pub thrusts: &'a [[f64; 2]],
 }
+
+/// Optional output cap in XYZ triples. Keep the structural clock intact even
+/// when the probe set is too large to record.
+pub const MAX_PROBE_SAMPLES: usize = 250_000;
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProbeMotion {
+    pub node_id: NodeId,
+    /// Either the actual node or the arc midpoint replacing a trimmed bend.
+    pub point: &'static str,
+    /// Incremental translations [X,Y,Z] in plant axes, one per History::times_s.
+    pub translation_m: Vec<[f64; 3]>,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
@@ -283,6 +298,8 @@ pub struct History {
     pub frequencies_hz: Vec<f64>,
     pub times_s: Vec<f64>,
     pub max_displacement_m: Vec<f64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub probe_motion: Vec<ProbeMotion>,
     /// Signed force on the pipe, in input order, sampled at step midpoints.
     pub damper_forces_n: Vec<Vec<f64>>,
     pub damper_summaries: Vec<DamperSummary>,
@@ -392,6 +409,21 @@ pub fn solve(
     legs: &[LegHistory],
     dampers: &[Damper],
 ) -> Result<History, String> {
+    solve_with_probes(net, cond, opts, modal, t, legs, dampers, &[])
+}
+
+/// Solve the same system and retain the motion at selected network nodes.
+/// An unavailable probe must not change the global solve or imply zero motion.
+pub fn solve_with_probes(
+    net: &PipingNetwork,
+    cond: &OperatingCondition,
+    opts: &StressOptions,
+    modal: &ModalOptions,
+    t: &[f64],
+    legs: &[LegHistory],
+    dampers: &[Damper],
+    probe_nodes: &[NodeId],
+) -> Result<History, String> {
     if t.len() < 2
         || t[0] != 0.
         || t.windows(2).any(|a| !a[1].is_finite() || a[1] <= a[0])
@@ -411,10 +443,24 @@ pub fn solve(
     if n == 0 {
         return Err("No transient modes".into());
     }
+    // Each slot records the next expected mode. A structural station missing
+    // from any mode must not inherit the zero-filled projection used elsewhere.
+    let mut recorded = BTreeMap::new();
+    if probe_nodes.len().saturating_mul(t.len()) > MAX_PROBE_SAMPLES {
+        warnings.push(format!(
+            "Probe motion omitted above {MAX_PROBE_SAMPLES} node-time samples. Choose fewer probes or a shorter simulation."
+        ));
+    } else {
+        for &id in probe_nodes {
+            if recorded.insert(id, 0usize).is_some() {
+                return Err(format!("Duplicate transient probe N{id}"));
+            }
+        }
+    }
     let mut shapes: BTreeMap<_, _> = net
         .nodes
         .iter()
-        .map(|node| (node.id, vec![[0.; 3]; n]))
+        .map(|node| (node.id, (vec![[0.; 3]; n], None)))
         .collect();
     // A trimmed elbow's original corner no longer has solver DOFs.
     // Use the same physical arc midpoint for loads, motion and devices.
@@ -470,10 +516,32 @@ pub fn solve(
         mass_shapes.push(m_phi);
         w.push(m.omega);
         for d in &m.displacements {
-            if let Some(row) = shapes.get_mut(corners.get(&d.node_id).unwrap_or(&d.node_id)) {
+            let id = corners.get(&d.node_id).unwrap_or(&d.node_id);
+            if let Some((row, _)) = shapes.get_mut(id) {
+                if let Some(count) = recorded.get_mut(id) {
+                    *count = if *count == i { i + 1 } else { usize::MAX };
+                }
                 row[i] = [d.ux / scale, d.uy / scale, d.uz / scale];
             }
         }
+    }
+    let mut probe_motion = Vec::with_capacity(recorded.len());
+    for (id, count) in recorded {
+        let Some((_, slot)) = shapes.get_mut(&id).filter(|_| count == n) else {
+            warnings.push(format!(
+                "Probe motion unavailable at N{id}: no unique station in every retained mode."
+            ));
+            continue;
+        };
+        *slot = Some(probe_motion.len());
+        let mut translation_m = Vec::with_capacity(t.len());
+        translation_m.push([0.; 3]); // The integration starts from rest.
+        let point = if corners.values().any(|&node| node == id) {
+            "bendMidpoint"
+        } else {
+            "node"
+        };
+        probe_motion.push(ProbeMotion { node_id: id, point, translation_m });
     }
     let project = |id, axis: [f64; 3]| -> Result<Vec<f64>, String> {
         let norm = dot(&axis, &axis).sqrt();
@@ -483,6 +551,7 @@ pub fn solve(
         Ok(shapes
             .get(&id)
             .ok_or_else(|| format!("Unknown transient node {id}"))?
+            .0
             .iter()
             .map(|x| dot(x, &axis) / norm)
             .collect())
@@ -749,17 +818,27 @@ pub fn solve(
             }
         }
         let mut peak: f64 = 0.;
-        for row in shapes.values() {
+        for (row, slot) in shapes.values() {
             let mut u = [0.; 3];
             for (x, a) in row.iter().zip(&q) {
                 for k in 0..3 {
                     u[k] += x[k] * a;
                 }
             }
+            if let Some(index) = slot {
+                probe_motion[*index].translation_m.push(u);
+            }
             peak = peak.max(dot(&u, &u).sqrt());
         }
         peaks.push(peak);
     }
+    probe_motion.retain(|probe| {
+        if probe.translation_m.iter().flatten().all(|v| v.is_finite()) {
+            return true;
+        }
+        warnings.push(format!("Non-finite probe motion at N{} omitted.", probe.node_id));
+        false
+    });
     let peak_ratio = ratios.iter().copied().fold(0., f64::max);
     if let Some(low) = reduced_peak {
         if (peak_ratio - low).abs() > 0.05 * peak_ratio || (low <= 1.) != (peak_ratio <= 1.) {
@@ -823,6 +902,7 @@ pub fn solve(
         frequencies_hz: w.iter().map(|o| o / (2. * PI)).collect(),
         times_s: t.to_vec(),
         max_displacement_m: peaks,
+        probe_motion,
         damper_forces_n: reactions,
         damper_summaries,
         warnings,

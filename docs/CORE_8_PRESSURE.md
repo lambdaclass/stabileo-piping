@@ -4,6 +4,8 @@ The [example](examples/pressure-bend.json) follows the [spatial riser](CORE_6_PR
 
 **The pressure-cycle code check remains open.** The history, nominal stresses and sensitivity comparisons are diagnostics. The example's static ratios are below one, yet `solveStress` withholds approval, range verification and the certified upper ratio. The pressure review supplies no fatigue life, allowable stress ratio or B31.3 verdict.
 
+The [Core 9 solid comparison](CORE_9_PRESSURE.md) finds a different lift-off and reseating window for the same nominal line. Interpret the mesh comparison below within the beam model.
+
 ## Reproduce
 
 Import the example and open **Issues → Structural review → Pressure cycle**. Choose LOW to HIGH, 16 steps per leg, two cycles. Select N5 and Friction Y, then expand **Bend mesh** to inspect the comparison. The file itself is a static stress request. For the history, pass its network to `reviewPressureCycle` from the repository root.

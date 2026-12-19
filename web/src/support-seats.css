@@ -1,0 +1,36 @@
+.report-table .seat-target {
+  border: 0;
+  padding: 1px 4px;
+  min-height: 0;
+  background: transparent;
+  color: var(--accent);
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.report-table .seat-target:hover,
+.report-table .seat-target:focus-visible {
+  background: var(--accent-soft);
+  color: var(--accent-hover);
+}
+
+.report-table .seat-state {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-subtle);
+  color: var(--text-muted);
+  font-weight: 600;
+}
+
+.report-table .seat-state[data-state="open"] {
+  background: var(--warn-bg);
+  color: var(--warn);
+}
+
+.report-table .seat-state[data-state="closed"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+}

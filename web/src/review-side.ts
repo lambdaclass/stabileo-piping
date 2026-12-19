@@ -1,7 +1,8 @@
 import type { LoadPath } from "./load-path.ts";
 import type { ReviewMark } from "./review-overlay.ts";
 import type { LoadCase } from "./load-cases.ts";
-import type { Vec3 } from "./types.ts";
+import type { SupportLoadSheet, Vec3 } from "./types.ts";
+import { seatChange, seatOpening } from "./support-seats.ts";
 import type { TeeComparison } from "./tee-comparison.ts";
 import { Units } from "./units.ts";
 
@@ -126,6 +127,64 @@ export class ReviewSide {
     this.root.hidden = false;
     this.root.scrollTop = 0;
     close.focus({ preventScroll: true });
+  }
+
+  showSeats(sheet: SupportLoadSheet, nodeId: number, restore: () => void, installed = false) {
+    const seats = sheet.supports.flatMap(r => r.verticalSeat ? [{id:r.nodeId, seat:r.verticalSeat}] : []);
+    let index = seats.findIndex(s => s.id === nodeId);
+    if (index < 0) return;
+    this.start("Vertical seats", "Full table", restore);
+    const units = this.units();
+    const summary = el("section");
+    const bar = el("div", "", "review-line");
+    const mode = el("select");
+    mode.setAttribute("aria-label", "Seat overlay case");
+    mode.add(new Option("Operating OPE", "operating"));
+    mode.add(new Option("Installed SUS", "sustained"));
+    mode.value = installed ? "sustained" : "operating";
+    bar.append(el("strong", "Sheet · " + sheet.conditionId), mode);
+    const detail = el("div");
+    summary.append(bar, detail);
+    const list = el("div", "", "review-list");
+    const rows = seats.map(({id}) => button("", () => this.select({kind:"node", id}, true), "review-row"));
+    list.append(el("div", "Support · SUS → OPE", "review-cap"), ...rows);
+    this.root.append(summary, list, el("footer", "Separate reference solves for this sheet. Markers show the selected reference on undeformed geometry. Unknown states have no marker."));
+
+    const draw = () => {
+      const operating = mode.value === "operating";
+      const {id, seat} = seats[index];
+      const value = (m?: number) => m === undefined ? "—" : seatOpening(units, m) + " " + units.label("displacement");
+      detail.replaceChildren(el("div", "N" + id + " · " + seatChange(seat), "review-cap"),
+        pair("Installed · " + seat.sustained, value(seat.sustainedOpeningM)),
+        pair("Operating · " + seat.operating, value(seat.operatingOpeningM)),
+        el("div", "Opening relative to the support base", "review-muted"));
+      const marks: ReviewMark[] = [];
+      seats.forEach(({id, seat}, i) => {
+        const row = rows[i];
+        row.replaceChildren(el("b","N" + id), el("span",seat.sustained), el("span",seat.operating), el("strong",seatChange(seat)));
+        row.setAttribute("aria-pressed", String(i === index));
+        const state = operating ? seat.operating : seat.sustained;
+        if (state === "unknown") return;
+        const mark: ReviewMark = {
+          nodeId: id, tone: state === "open" ? "open" : "seated",
+          label: "N" + id + (operating ? " · OPE " : " · SUS ") + state,
+        };
+        // Draw the selected label first when two screen-space labels compete.
+        if (i === index) marks.unshift(mark);
+        else marks.push(mark);
+      });
+      this.marks(marks);
+    };
+    mode.onchange = draw;
+    this.sync = pick => {
+      if (pick.kind !== "node") return;
+      const i = seats.findIndex(s => s.id === pick.id);
+      if (i < 0 || i === index) return;
+      index = i;
+      draw();
+      rows[i].scrollIntoView({block:"nearest"});
+    };
+    draw();
   }
 
   tees(data: TeeComparison, rest: (id: number) => boolean, restore: () => void) {

@@ -49,6 +49,12 @@ fn err_response(message: impl Into<String>, details: Option<Value>) -> String {
     })
 }
 
+/// Exact catalog lookup for quantity comparisons. Never substitute another schedule.
+#[wasm_bindgen]
+pub fn pipe_metal_area_m2(dn: u32, schedule: &str) -> Option<f64> {
+    piping_ir::catalog::lookup_pipe(dn, schedule).map(|dims| dims.area_metal_m2)
+}
+
 /// Return the `piping-wasm` crate version string.
 #[wasm_bindgen]
 pub fn version() -> String {

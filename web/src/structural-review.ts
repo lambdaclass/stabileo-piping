@@ -1,5 +1,6 @@
 import type { PipingViewer3D } from "./viewer3d.ts";
 import { showPressureCycle, type PressureCycle } from "./pressure-cycle.ts";
+import { BendOpeningInputs } from "./pressure-cycle-bends.ts";
 import { showTees, type TeeComparison } from "./tee-comparison.ts";
 import { showRackReview, type RackReview } from "./rack-coupling.ts";
 import { showPath, showRotation, type LoadPath, type RotationReview } from "./load-path.ts";
@@ -38,6 +39,7 @@ export class StructuralReview {
   private destination = document.createElement("select");
   private steps = document.createElement("select");
   private repeats = document.createElement("select");
+  private bends = new BendOpeningInputs(() => this.clear());
   private hold = document.createElement("input");
   private rackFile = document.createElement("input");
   private movementAvailable = false;
@@ -77,13 +79,13 @@ export class StructuralReview {
     const controls = document.createElement("div");
     controls.className = "review-controls";
     controls.append(this.stiffness, this.condition, this.destination, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
-      check(this.frictionless, "Frictionless"), this.rackFile, this.action, this.jumps);
+      check(this.frictionless, "Frictionless"), this.rackFile, this.bends.toggle, this.action, this.jumps);
     controls.onchange = e => {
       if (e.target === this.stiffness) this.configure();
       if (e.target === this.condition) this.syncDestination();
       this.clear();
     };
-    this.root.append(controls, this.status, this.output);
+    this.root.append(controls, this.bends.fields, this.status, this.output);
   }
 
   private syncDestination(): void {
@@ -100,6 +102,7 @@ export class StructuralReview {
   private configure(): void {
     const mode = this.stiffness.value;
     const pressure = mode === "pressure";
+    this.bends.configure(pressure);
     this.destination.hidden = !pressure;
     this.syncDestination();
     const rotation = mode === "rotation";
@@ -160,6 +163,7 @@ export class StructuralReview {
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
     for (const option of Array.from(this.stiffness.options).slice(2)) option.disabled = !this.condition.length;
     this.rackFile.value = "";
+    this.bends.reset(network);
     this.movementAvailable = !!network && hasMovement(network);
     this.stiffness.value = teeReview && this.condition.length ? "tees" : "initial";
     this.configure();
@@ -225,6 +229,7 @@ export class StructuralReview {
       this.status.textContent = message;
     };
     try {
+      const bendOpenings = this.stiffness.value === "pressure" ? this.bends.read() : undefined;
       const worker = new Worker(new URL("./structural-review.worker.ts", import.meta.url), {type:"module"});
       this.worker = worker;
       this.action.textContent = "Cancel";
@@ -238,6 +243,9 @@ export class StructuralReview {
         if (this.worker !== worker) return;
         if (data.pressure) {
           const cycle = data.pressure;
+          if (bendOpenings && !cycle.bendOpeningStudy) {
+            return finish("The engine did not return the requested bend comparison. No results available.");
+          }
           finish(`Pressure cycle · ${cycle.fromCondition} → ${cycle.toCondition} → ${cycle.fromCondition} · Diagnostic only · No design verdict`);
           this.active(true);
           this.jumps.append(this.layoutButton());
@@ -300,6 +308,7 @@ export class StructuralReview {
       if (this.stiffness.value === "pressure") {
         worker.postMessage({command:"reviewPressureCycle", fromCondition:this.condition.value,
           toCondition:this.destination.value, stepsPerLeg:Number(this.steps.value),
+          ...(bendOpenings && {bendOpenings}),
           cycles:Number(this.repeats.value), network:toWasmNetwork(network)});
         return;
       }

@@ -46,9 +46,17 @@ function conditionRows<T extends { conditionId: string }>(list: T[] | undefined,
   return matches[0];
 }
 
-interface Reading { id: number; value: number; station?: string }
+export type RevisionComponent = "norm" | "x" | "y" | "z" | "distance";
+interface Reading { id: number; value: number; station?: string; vector?: number[] }
 
-function readings(bundle: PipingBundle, metric: RevisionMetric, id: string): Reading[] {
+function readings(bundle: PipingBundle, metric: RevisionMetric, id: string, component: RevisionComponent): Reading[] {
+  function vector(raw: number[], scale = 1) {
+    const vector = raw.map(v => v * scale);
+    const axis = ["x", "y", "z"].indexOf(component);
+    const value = vector.length !== 3 || !vector.every(Number.isFinite) ? NaN
+      : axis < 0 ? Math.hypot(...vector) : vector[axis];
+    return { vector, value };
+  }
   const { stress, hydraulics } = bundle.evaluation;
   if (hydraulicMetric(metric)) {
     // The coupled solve exposes one hydraulic state, using the first condition as fluid reference.
@@ -68,13 +76,13 @@ function readings(bundle: PipingBundle, metric: RevisionMetric, id: string): Rea
   if (metric === "movement") {
     const points = multi ? conditionRows(stress.conditionDisplacements, id).displacements : stress.displacements;
     return (points ?? []).map(p => ({
-      id: p.nodeId, station: p.bendPoint, value: Math.hypot(...p.ope.translationM) * 1000,
+      id: p.nodeId, station: p.bendPoint, ...vector(p.ope.translationM, 1000),
     }));
   }
   if (metric === "force" || metric === "moment") {
     const supports = multi ? conditionRows(stress.conditionReactions, id).reactions : stress.reactions;
     return supports.map(r => ({
-      id: r.nodeId, value: Math.hypot(...(metric === "force" ? r.opeForceKn : r.opeMomentKnm)),
+      id: r.nodeId, ...vector(metric === "force" ? r.opeForceKn : r.opeMomentKnm),
     }));
   }
   // Never substitute the envelope or a governing case for absent per-condition results.
@@ -87,6 +95,7 @@ function readings(bundle: PipingBundle, metric: RevisionMetric, id: string): Rea
 
 export function compareResults(
   baseline: PipingBundle, current: PipingBundle, metric: RevisionMetric, condition: string,
+  component: RevisionComponent = "norm",
 ): RevisionRow[] {
   const shared = commonConditions(baseline.network, current.network);
   // Hydraulic metrics always use the first condition. Their selector is hidden.
@@ -99,7 +108,7 @@ export function compareResults(
     const entities = new Map(items.map(item => [item.id, item]));
     if (entities.size !== items.length) throw new Error("Duplicate entity ID in revision.");
     const values = new Map<string, Reading>();
-    for (const point of readings(bundle, metric, condition)) {
+    for (const point of readings(bundle, metric, condition, component)) {
       const key = (edge ? "E" : "N") + point.id + (point.station ? " " + point.station : "");
       if (!entities.has(point.id) || values.has(key))
         throw new Error("Unknown or repeated result ID " + key + ".");
@@ -124,7 +133,11 @@ export function compareResults(
     else if (old && now && "from" in old && "from" in now &&
       (old.from !== now.from || old.to !== now.to || old.kind.kind !== now.kind.kind)) row.reason = "Run changed";
     else if (before === undefined || after === undefined || !Number.isFinite(after - before)) row.reason = "No finite pair";
-    else row.delta = after - before;
+    else if (component === "distance" && left.vector && right.vector) {
+      const delta = Math.hypot(...right.vector.map((v, axis) => v - left.vector![axis]));
+      if (Number.isFinite(delta)) row.delta = delta;
+      else row.reason = "No finite pair";
+    } else row.delta = after - before;
     rows.push(row);
   }
   const magnitude = (r: RevisionRow) => r.delta === undefined ? -1 : Math.abs(r.delta);

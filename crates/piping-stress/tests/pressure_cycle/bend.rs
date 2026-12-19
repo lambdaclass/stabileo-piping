@@ -126,6 +126,7 @@ fn bend_refinement_is_independent_of_step_halving_and_design_review() {
     assert!(!check.condition_ranges[0].verified);
     assert!(check.certificate.max_ratio_upper_bound.is_none());
     let straight = review_pressure_cycle(&line(), "LOW", "HIGH", 8, 1).unwrap();
+    assert!(!straight.warnings.iter().any(|w| w.contains("curved wall")));
     assert!(serde_json::to_value(straight)
         .unwrap()
         .get("bendSensitivity")
@@ -151,4 +152,383 @@ fn a_mesh_dependent_release_identifies_the_first_face_and_preserves_base_steps()
         close(g.opening_m, 2.4279e-8, 1e-10);
         assert_eq!(g.normal_kn, 0.);
     }
+}
+
+#[derive(serde::Deserialize)]
+struct Solid {
+    elements: usize,
+    free_m_per_mpa: [f64; 6],
+    #[serde(flatten)]
+    path: ReferencePath,
+}
+
+fn changes(open: Vec<bool>) -> Vec<usize> {
+    open.windows(2)
+        .enumerate()
+        .filter_map(|(i, pair)| (pair[0] != pair[1]).then_some(i + 1))
+        .collect()
+}
+
+/// Characterize the unresolved model-form difference, separately from the
+/// convergence of the solid meshes. This is NOT an acceptance band for Piping.
+#[test]
+fn solid_pressure_loading_changes_the_release_window() {
+    let cases: [Solid; 4] = serde_json::from_str(include_str!("../data/ccx_cycle.json")).unwrap();
+    let [coarse, medium, fine, control] = &cases;
+    assert_eq!(cases.each_ref().map(|c| c.elements), [1152, 2304, 4608, 0]);
+    // The control keeps the fine solid compliance and weight and replaces
+    // the free pressure field by uniform closed-end strain.
+    assert!(fine.free_m_per_mpa[3] > 7. * control.free_m_per_mpa[3]);
+    let (net, _) = example();
+    let beam = review_pressure_cycle(&net, "LOW", "HIGH", 16, 2).unwrap();
+    assert!(beam.warnings.iter().any(|w| w.contains("curved wall")));
+    let beam_changes = changes(
+        beam.steps
+            .iter()
+            .map(|s| s.contacts[1].state == "open")
+            .collect(),
+    );
+    assert_eq!(beam_changes, [13, 20, 45, 52]);
+    for c in &cases {
+        assert_eq!(c.path.steps_per_leg, 16);
+        assert_eq!(c.path.steps.len(), 65);
+        let transitions = changes(
+            c.path
+                .steps
+                .iter()
+                .map(|s| s.contacts[1].state == "open")
+                .collect(),
+        );
+        if c.elements == 0 {
+            assert_eq!(transitions, beam_changes);
+        } else {
+            assert_eq!(transitions, [7, 26, 39, 58]);
+        }
+        for (s, b) in c.path.steps.iter().zip(&beam.steps) {
+            close(s.pressure_kpa * 1000., b.pressure_pa, 1e-8);
+            for (j, contact) in s.contacts.iter().enumerate() {
+                assert_eq!(b.contacts[j].node_id, [2, 5][j]);
+                assert!(contact.normal >= 0.);
+                assert_eq!(contact.state == "open", contact.motion[2] > 0.);
+                let [x, y] = contact.shear;
+                assert!(x.hypot(y) <= [0.30, 0.25][j] * contact.normal + 1e-9);
+            }
+        }
+    }
+    // Absolute differences per component over both seats and all steps.
+    for c in [coarse, medium] {
+        for (a, b) in c.path.steps.iter().zip(&fine.path.steps) {
+            for (x, y) in a.contacts.iter().zip(&b.contacts) {
+                assert_eq!(x.state, y.state);
+                close(x.normal, y.normal, 0.002);
+                for (a, b) in x.shear.into_iter().zip(y.shear) {
+                    close(a, b, 0.0005);
+                }
+                for (a, b) in x.motion.into_iter().zip(y.motion) {
+                    close(a, b, 1e-6);
+                }
+            }
+        }
+    }
+    let opening_mm = |s: &Solid| s.path.steps[16].contacts[1].motion[2] * 1000.;
+    close(opening_mm(fine), 0.156305, 1e-5);
+    close(opening_mm(control), 0.024589, 1e-5);
+    close(beam.steps[16].contacts[1].opening_m * 1000., 0.027604, 1e-5);
+}
+
+#[derive(serde::Deserialize)]
+struct SeatHistory {
+    transitions: [usize; 4],
+    opening_mm: f64,
+    at_high: [super::ReferenceContact; 2],
+}
+
+#[derive(serde::Deserialize)]
+struct QuadraticSolid {
+    radius_m: f64,
+    breathing: bool,
+    elements: usize,
+    free_m_per_mpa: [f64; 6],
+    dx_dz_per_mpa: f64,
+    base: SeatHistory,
+    refined: SeatHistory,
+    uniform: SeatHistory,
+    #[serde(default)]
+    steps: Vec<super::ReferenceStep>,
+}
+
+#[test]
+fn independent_quadratic_solid_reproduces_the_calculix_contact_history() {
+    let ccx: [Solid; 4] = serde_json::from_str(include_str!("../data/ccx_cycle.json")).unwrap();
+    let q: [QuadraticSolid; 6] =
+        serde_json::from_str(include_str!("../data/solid_cycle.json")).unwrap();
+    let fine = &q[2];
+    let reference = &ccx[2];
+    assert_eq!((fine.elements, reference.elements), (2304, 4608));
+    assert_eq!(fine.steps.len(), 65);
+    assert_eq!(fine.steps.len(), reference.path.steps.len());
+    for (a, b) in fine
+        .free_m_per_mpa
+        .into_iter()
+        .zip(reference.free_m_per_mpa)
+    {
+        close(a, b, 5e-8);
+    }
+    // Different elements, pressure integrations and ring load distributions.
+    // These bounds compare the two discretizations, not either one to a plant.
+    for (a, b) in fine.steps.iter().zip(&reference.path.steps) {
+        close(a.pressure_kpa, b.pressure_kpa, 1e-9);
+        for (x, y) in a.contacts.iter().zip(&b.contacts) {
+            assert_eq!(x.state, y.state);
+            close(x.normal, y.normal, 0.008);
+            for (u, v) in x.shear.into_iter().zip(y.shear) {
+                close(u, v, 0.0025);
+            }
+            for (u, v) in x.motion.into_iter().zip(y.motion) {
+                close(u, v, 2e-6);
+            }
+        }
+    }
+    assert_eq!(
+        changes(
+            fine.steps
+                .iter()
+                .map(|s| s.contacts[1].state == "open")
+                .collect()
+        ),
+        fine.base.transitions
+    );
+    close(
+        fine.base.opening_mm,
+        fine.steps[16].contacts[1].motion[2] * 1000.,
+        1e-8,
+    );
+}
+
+#[test]
+fn the_pressure_discrepancy_survives_radius_inlet_and_increment_changes() {
+    let cases: [QuadraticSolid; 6] =
+        serde_json::from_str(include_str!("../data/solid_cycle.json")).unwrap();
+    let [coarse, medium, fine, tight, broad, breathing] = &cases;
+    assert_eq!(
+        [coarse.elements, medium.elements, fine.elements],
+        [576, 1440, 2304]
+    );
+    assert!(breathing.breathing && !medium.breathing);
+    assert_eq!(breathing.elements, medium.elements);
+    assert_eq!(breathing.radius_m, medium.radius_m);
+    assert!(tight.radius_m < medium.radius_m && medium.radius_m < broad.radius_m);
+    assert!(
+        tight.base.opening_mm > medium.base.opening_mm
+            && medium.base.opening_mm > broad.base.opening_mm
+    );
+    close(medium.base.opening_mm, fine.base.opening_mm, 0.001);
+    // Removing radial restraint changes the opening by 2.292 µm while
+    // retaining the same transition brackets on both pressure grids.
+    close(
+        medium.base.opening_mm - breathing.base.opening_mm,
+        0.002292,
+        1e-6,
+    );
+    assert_eq!(medium.base.transitions, breathing.base.transitions);
+    assert_eq!(medium.refined.transitions, breathing.refined.transitions);
+    for c in &cases {
+        assert!((4.5e-5..4.9e-5).contains(&c.dx_dz_per_mpa));
+        for path in [&c.base, &c.refined, &c.uniform] {
+            assert_eq!(path.at_high[1].state, "open");
+            close(path.opening_mm, 1000. * path.at_high[1].motion[2], 1e-8);
+        }
+    }
+    for c in [tight, medium, broad] {
+        let (mut net, _) = example();
+        for e in &mut net.edges {
+            if let piping_ir::EdgeKind::Pipe {
+                bend_radius_m: Some(r),
+                ..
+            } = &mut e.kind
+            {
+                *r = c.radius_m;
+            }
+        }
+        for (n, solid) in [(16, &c.base), (32, &c.refined)] {
+            let beam = review_pressure_cycle(&net, "LOW", "HIGH", n, 2).unwrap();
+            let window = changes(
+                beam.steps
+                    .iter()
+                    .map(|s| s.contacts[1].state == "open")
+                    .collect(),
+            );
+            assert_eq!(window.len(), 4);
+            for (i, &step) in window.iter().enumerate() {
+                if i % 2 == 0 {
+                    assert!(solid.transitions[i] < step);
+                } else {
+                    assert!(solid.transitions[i] > step);
+                }
+            }
+            let mm = beam.steps[n].contacts[1].opening_m * 1000.;
+            assert!(solid.opening_mm > 4. * mm);
+            if n == 16 {
+                assert_eq!(window, c.uniform.transitions);
+                close(mm, c.uniform.opening_mm, 0.003);
+            }
+        }
+    }
+}
+
+use piping_stress::pressure_cycle::{review_with_bend_openings, BendOpening};
+
+fn both(rate: f64) -> [BendOpening; 2] {
+    [3, 4].map(|node_id| BendOpening {
+        node_id,
+        micro_rad_per_mpa: rate,
+    })
+}
+
+#[test]
+fn prescribed_turn_matches_two_seat_virtual_work_and_keeps_base_results() {
+    let (net, _) = example();
+    let alt = both(46.677356);
+    let mut result = review_with_bend_openings(&net, "LOW", "HIGH", 16, 2, &alt).unwrap();
+    let study = result.bend_opening_study.take().unwrap();
+    let base = review_pressure_cycle(&net, "LOW", "HIGH", 16, 2).unwrap();
+    result
+        .warnings
+        .retain(|w| !w.starts_with("Experimental bend opening"));
+    assert_eq!(
+        serde_json::to_value(&result).unwrap(),
+        serde_json::to_value(&base).unwrap()
+    );
+    let virtual_work: Vec<super::ReferenceStep> =
+        serde_json::from_str(include_str!("../data/opening_work.json")).unwrap();
+    let ccx: [Solid; 4] = serde_json::from_str(include_str!("../data/ccx_cycle.json")).unwrap();
+    let mut max_normal_delta = 0f64;
+    assert_eq!(study.steps.len(), 65);
+    assert_eq!(virtual_work.len(), 65);
+    for (i, s) in study.steps.iter().enumerate() {
+        close(s.pressure_pa, virtual_work[i].pressure_kpa * 1e3, 1e-8);
+        assert_eq!(s.contacts.len(), 2);
+        for (j, g) in s.contacts.iter().enumerate() {
+            let w = &virtual_work[i].contacts[j];
+            assert_eq!(g.node_id, [2, 5][j]);
+            assert_eq!(w.state, g.state);
+            close(w.normal, g.normal_kn, 1e-8);
+            for (a, b) in w.shear.iter().zip(g.friction_kn) {
+                close(*a, b, 1e-8);
+            }
+            for (a, b) in w.motion.iter().zip(g.relative_m) {
+                close(*a, b, 1e-10);
+            }
+            let solid = &ccx[2].path.steps[i].contacts[j];
+            assert_eq!(solid.state, g.state);
+            max_normal_delta = max_normal_delta.max((solid.normal - g.normal_kn).abs());
+        }
+    }
+    // Pin the unresolved difference, even though all contact labels match.
+    close(max_normal_delta, 0.224977, 1e-6);
+}
+
+#[test]
+fn isolated_elbow_transfer_recovers_sampled_transitions_on_both_pressure_grids() {
+    #[derive(serde::Deserialize)]
+    struct Calibration {
+        radius_m: f64,
+        elements: usize,
+        micro_rad_per_mpa: f64,
+    }
+    let elbows: [Calibration; 6] =
+        serde_json::from_str(include_str!("../data/elbow_opening.json")).unwrap();
+    let cases: [QuadraticSolid; 6] =
+        serde_json::from_str(include_str!("../data/solid_cycle.json")).unwrap();
+    for (i, reference) in [3, 1, 4].map(|j| &cases[j]).into_iter().enumerate() {
+        let elbow = &elbows[i + 3];
+        assert_eq!((elbows[i].elements, elbow.elements), (512, 1536));
+        assert_eq!(elbows[i].radius_m, elbow.radius_m);
+        assert_eq!(elbow.radius_m, reference.radius_m);
+        close(elbow.micro_rad_per_mpa, elbows[i].micro_rad_per_mpa, 0.31);
+        let (mut net, _) = example();
+        for e in &mut net.edges {
+            if let piping_ir::EdgeKind::Pipe {
+                bend_radius_m: Some(r),
+                ..
+            } = &mut e.kind
+            {
+                *r = elbow.radius_m;
+            }
+        }
+        for (n, path) in [(16, &reference.base), (32, &reference.refined)] {
+            let solved = review_with_bend_openings(
+                &net,
+                "LOW",
+                "HIGH",
+                n,
+                2,
+                &both(elbow.micro_rad_per_mpa),
+            )
+            .unwrap();
+            let study = solved.bend_opening_study.unwrap();
+            assert_eq!(
+                changes(
+                    study
+                        .steps
+                        .iter()
+                        .map(|s| s.contacts[1].state == "open")
+                        .collect()
+                ),
+                path.transitions
+            );
+            let mm = study.steps[n].contacts[1].opening_m * 1000.;
+            close(mm, [0.173556, 0.151925, 0.115639][i], 1e-6);
+            assert!(mm < path.opening_mm);
+            assert!(mm > solved.steps[n].contacts[1].opening_m * 1000.);
+        }
+    }
+}
+
+#[test]
+fn bend_study_rotates_in_plant_axes_and_does_not_require_both_bends() {
+    let (mut net, _) = example();
+    let run = |n: &PipingNetwork| {
+        review_with_bend_openings(n, "HIGH", "LOW", 4, 1, &both(46.)[..1])
+            .unwrap()
+            .bend_opening_study
+            .unwrap()
+    };
+    let a = run(&net);
+    let (s, c) = 0.71f64.sin_cos();
+    let rotate = |[x, y, z]: [f64; 3]| [c * x - s * y, s * x + c * y, z];
+    for n in &mut net.nodes {
+        n.position = rotate(n.position);
+    }
+    let b = run(&net);
+    for (p, q) in a.steps.iter().zip(&b.steps) {
+        for (x, y) in p.contacts.iter().zip(&q.contacts) {
+            assert_eq!(x.state, y.state);
+            close(x.normal_kn, y.normal_kn, 1e-8);
+            for (u, v) in rotate(x.relative_m).into_iter().zip(y.relative_m) {
+                close(u, v, 1e-10);
+            }
+        }
+    }
+}
+
+#[test]
+fn invalid_opening_inputs_cannot_disappear_from_a_review() {
+    let (mut net, _) = example();
+    let reject = |n: &PipingNetwork, inputs: &[BendOpening]| {
+        review_with_bend_openings(n, "LOW", "HIGH", 2, 1, inputs).unwrap_err()
+    };
+    for rate in [0., -1., f64::INFINITY, f64::NAN, 1251.] {
+        assert!(reject(&net, &both(rate)).contains("positive bend opening"));
+    }
+    let [mut a, b] = both(46.);
+    assert!(reject(&net, &[b, b]).contains("Duplicate"));
+    for id in [2, 999] {
+        a.node_id = id;
+        assert!(reject(&net, &[a]).contains("generated smooth elbow"));
+    }
+    net.stress_data
+        .miter_bends
+        .insert(2, piping_ir::MiterBend { joints: 3 });
+    assert!(reject(&net, &both(46.)).contains("generated smooth elbow"));
 }
