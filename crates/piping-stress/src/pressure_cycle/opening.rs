@@ -1,6 +1,6 @@
 //! Optional sensitivity to a supplied free rotation of a generated elbow.
 //! The extra strain field is confined to a fresh contact history.
-use super::{PressureContact, PressureStep};
+use super::{PressureContact, PressureStep, StepSensitivity};
 use crate::compiler::CompiledModel;
 use dedaliano_engine::types::{SolverLoad3D, SolverThermalLoad3D};
 use piping_ir::NodeId;
@@ -21,6 +21,9 @@ pub struct BendOpening {
 pub struct BendOpeningStudy {
     pub bend_openings: Vec<BendOpening>,
     pub steps: Vec<OpeningStep>,
+    /// Independent coarse replay of the supplied rotations, across all faces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step_sensitivity: Option<StepSensitivity>,
 }
 
 #[derive(Debug, Serialize)]
@@ -130,6 +133,7 @@ pub(super) fn study(
     inputs: &[BendOpening],
     base: &[PressureStep],
     alt: Vec<PressureStep>,
+    step_sensitivity: Option<StepSensitivity>,
 ) -> Result<BendOpeningStudy, String> {
     if base.len() != alt.len()
         || base.iter().zip(&alt).any(|(a, b)| {
@@ -144,6 +148,7 @@ pub(super) fn study(
     }
     Ok(BendOpeningStudy {
         bend_openings: inputs.to_vec(),
+        step_sensitivity,
         steps: alt
             .into_iter()
             .map(|s| OpeningStep {

@@ -322,10 +322,47 @@ pub fn review_with_bend_openings(
             }
         }
     };
+    // Replay the same physical inputs from zero slip on the coarser grid.
+    // In particular, the base comparison says nothing about the rotated path.
+    let compare_steps = |requested: &mut History, rotations: &[BendOpening], label: &str| {
+        if steps_per_leg < 4 || !steps_per_leg.is_multiple_of(2) {
+            requested.warnings.insert("Use an even number of steps per leg (4 or more) to compare against a coarser pressure path.".into());
+            return None;
+        }
+        let half = steps_per_leg / 2;
+        let coarse = solve_history(
+            net,
+            (a, b),
+            half,
+            cycles,
+            FrameMode::Standard,
+            None,
+            rotations,
+        );
+        match coarse.and_then(|path| {
+            for warning in path.warnings {
+                if !requested.warnings.contains(&warning) {
+                    requested
+                        .warnings
+                        .insert(format!("Coarser {label} path: {warning}"));
+                }
+            }
+            sensitivity::pressure_steps(&requested.steps, &path.steps, half)
+        }) {
+            Ok(result) => Some(result),
+            Err(reason) => {
+                requested.warnings.insert(format!(
+                    "Pressure step sensitivity unavailable at {half} steps per leg. {reason}"
+                ));
+                None
+            }
+        }
+    };
+    let step_sensitivity = compare_steps(&mut base, &[], "base");
     let bend_opening_study = if openings.is_empty() {
         None
     } else {
-        let alt = solve_history(
+        let mut alt = solve_history(
             net,
             (a, b),
             steps_per_leg,
@@ -335,6 +372,7 @@ pub fn review_with_bend_openings(
             openings,
         )
         .map_err(|e| format!("Bend opening study: {e}"))?;
+        let rotated_sensitivity = compare_steps(&mut alt, openings, "rotated");
         for warning in alt.warnings {
             if !base.warnings.contains(&warning) {
                 base.warnings
@@ -342,12 +380,15 @@ pub fn review_with_bend_openings(
             }
         }
         base.warnings.insert("Experimental bend opening uses supplied free rotations. Only the alternate contact history includes them. All stresses, ranges and motion plots use the base model.".into());
-        Some(opening::study(openings, &base.steps, alt.steps)?)
+        Some(opening::study(
+            openings,
+            &base.steps,
+            alt.steps,
+            rotated_sensitivity,
+        )?)
     };
     let History {
-        steps,
-        mut warnings,
-        ..
+        steps, warnings, ..
     } = base;
     let cycle_summaries = (1..=cycles)
         .map(|cycle| {
@@ -367,23 +408,6 @@ pub fn review_with_bend_openings(
             CycleSummary { cycle, contacts }
         })
         .collect();
-    let step_sensitivity = if steps_per_leg >= 4 && steps_per_leg.is_multiple_of(2) {
-        let half = steps_per_leg / 2;
-        match run(half, FrameMode::Standard, None)
-            .and_then(|coarse| sensitivity::pressure_steps(&steps, &coarse.steps, half))
-        {
-            Ok(result) => Some(result),
-            Err(reason) => {
-                warnings.insert(format!(
-                    "Pressure step sensitivity unavailable at {half} steps per leg. {reason}"
-                ));
-                None
-            }
-        }
-    } else {
-        warnings.insert("Use an even number of steps per leg (4 or more) to compare against a coarser pressure path.".into());
-        None
-    };
     Ok(PressureCycle {
         from_condition: from_condition.into(),
         to_condition: to_condition.into(),

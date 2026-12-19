@@ -25,6 +25,8 @@ fn alternate_contacts_require_explicit_openings_and_do_not_replace_base_stress()
     let study = &compared["data"]["bendOpeningStudy"];
     assert_eq!(study["bendOpenings"], request["bendOpenings"]);
     assert_eq!(study["steps"].as_array().unwrap().len(), 9);
+    assert_eq!(study["stepSensitivity"]["coarserStepsPerLeg"], 2);
+    assert_eq!(study["stepSensitivity"]["comparedSteps"], 5);
     assert_eq!(study["steps"][4]["pressurePa"], 8e6);
     assert_eq!(study["steps"][2]["contacts"][1]["state"], "open");
     assert_ne!(plain["data"]["steps"][2]["contacts"][1]["state"], "open");

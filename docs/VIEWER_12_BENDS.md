@@ -19,9 +19,10 @@ The horizontal coordinate is the **recorded step** through all cycles. The solid
 
 - **Opens** and **Closes** jump to the first sample in the new state after a transition. A dash means no such transition occurred. The initial state is not a transition. Exact event times or pressures within an increment are unknown.
 - **Δ** is the value with rotation minus the base value at the cursor. **Max |Δ|** jumps to the first largest absolute difference across the entire history. The state count includes stick and slide changes even if both faces remain closed.
-- The 3D playback, motion and friction plots, stresses, stress ranges, mesh refinement and step sensitivity always refer to the base history.
+- **Contact changes · MPa** lists opening and closure intervals from both histories for the selected face in every cycle. **Go to step** selects the first sample after the change. Pressures are shown in traversal order, even during unloading.
+- **Rotation · all contacts** compares a separate coarse replay of the rotation study with the requested steps. The main step comparison, 3D playback, motion and friction plots, stresses, stress ranges and bend mesh refinement still refer to the base history. See [Core 10](CORE_10_PRESSURE.md) for the validation limits.
 
-**Bend comparison CSV** records both contact states, openings, normal forces, signed differences and prescribed coefficients for **all** faces at every step. **Export JSON** keeps the second path in `bendOpeningStudy`. The standard CSV files contain only the base path.
+**Bend comparison CSV** records both contact states, openings, normal forces, signed differences and prescribed coefficients for **all** faces at every step. The final columns identify the cycle, leg, previous gauge pressure in Pa and any opening or closure on each history. **Export JSON** keeps the second path in `bendOpeningStudy`. The standard CSV files contain only the base path.
 
 ## Reproduce the UI checks
 
@@ -30,3 +31,13 @@ After rebuilding WASM and the workbench, run from the web directory
 ```sh
 node --test tests/pressure-cycle-bends.test.mjs
 ```
+
+## Compare readings
+
+On the unchanged example above, select **Load riser benchmark**. The button requires the same model, LOW to HIGH, 16 steps per leg, two round trips and the same two contact faces. It loads the stored [CalculiX and Fourier wall comparison](CORE_10_PRESSURE.md#wall-discretization). Both references are numerical. The browser does not solve the wall model.
+
+- Start at **N2 · Normal force**. Click the step in the **Trial** row to visit the largest absolute difference in that series. Switch to **N5 · Opening**, then choose **Plot trial only** to see the smaller differences on their own scale. Positive values mean that the model predicts a larger reading than the reference.
+- For any project, download **CSV template** from the same pressure run. Keep the first seven columns. Enter the observed pressure in Pa and the compressive force in kN, opening in mm or both. Leave missing values blank. Use decimal points. Each step and face can occur once.
+- Choose **Open reference CSV** and optionally **Open trial CSV**. The panel uses exact pressure matching. Every series uses the intersection of available samples for the selected quantity. The plot leaves gaps between nonconsecutive readings. The shared cursor can visit a step without a paired value.
+- The first column identifies the exact **Export JSON** bytes. It cannot verify the source of the readings. Never transplant IDs from another run. Use the [Python tool](CORE_10_PRESSURE.md#compare-a-pressure-export-with-independent-readings) for a documented pairing tolerance or a signed difference export.
+- Imported readings stay in this review. Loading a reference clears the old trial. **Clear readings** removes both. No imported value changes the network, 3D deformation or design checks.

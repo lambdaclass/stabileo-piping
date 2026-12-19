@@ -12,13 +12,13 @@ from pressure_rests import A, R, I, E, OD, WALL, WEIGHT, BORE, FACTORS
 from pressure_3d import advance, influence, SEATS
 
 
-def geometry(n):
+def geometry(n, radius=R):
     # Two quarter turns, X to Z then Z to Y. Both sets of arc chords
     # belong to the incoming pipe, along with the preceding tangent.
-    s = R*np.sin(np.linspace(0, np.pi/2, n+1))
+    s = radius*np.sin(np.linspace(0, np.pi/2, n+1))
     c = s[::-1]
-    lower = np.column_stack((1-R+s, 0*s, R-c))
-    upper = np.column_stack((1+0*s, R-c, 1.5-R+s))
+    lower = np.column_stack((1-radius+s, 0*s, radius-c))
+    upper = np.column_stack((1+0*s, radius-c, 1.5-radius+s))
     points = np.vstack(([0., 0., 0.], SEATS[0], lower, upper, SEATS[1]))
     edges = np.repeat([1, 2, 3, 4], [1, n+1, n+1, 1])
     bend = np.ones(len(edges), dtype=bool)
@@ -26,9 +26,9 @@ def geometry(n):
     return points, edges, bend
 
 
-def flexibility(p):
+def flexibility(p, radius=R):
     r = (OD-WALL)/2
-    return (1.65*r*r/(WALL*R))/(1 + 6*p/E*(r/WALL)**(7/3)*(R/r)**(1/3))
+    return (1.65*r*r/(WALL*radius))/(1 + 6*p/E*(r/WALL)**(7/3)*(radius/r)**(1/3))
 
 
 def history(n, count, start, end):
