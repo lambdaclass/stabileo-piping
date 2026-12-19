@@ -33,6 +33,10 @@ import { longRadiusM, openNewModelDialog } from "./new-model.ts";
 import { editReportInfo, isometricSheetOptions, localToday, parseReportInfo, withTitleBlock, type ReportInfo } from "./report-info.ts";
 import { ModelHistory, type HistoryEntry, describeChange, importNotes, parseAutosave, readAutosave, snapshotNetwork, writeAutosave } from "./history.ts";
 import { commandInputs } from "./command-inputs.ts";
+import { buildSnapshot, fingerprint, offlinePackageHtml } from "./offline/snapshot.ts";
+import { exactPipeOdM } from "./pipe-od.ts";
+import { reviewCommentsPanel, type CommentActions } from "./review-comments-panel.ts";
+import offlineViewerUrl from "./offline/viewer.ts?worker&url";
 import { COMMAND_TITLES, renderCommandResult, renderPipelineCode, renderSurge } from "./command-results.ts";
 import { engine, networkCommandPayload, toWasmNetwork, type CommandRequest, type NetworkCommand, type SurgeEventInput } from "./engine.ts";
 import { checkModelInputs, collectIssues, importIssues, issueTarget, missingHeadIssues } from "./issues.ts";
@@ -1090,6 +1094,22 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-export-md").addEventListener("click", () => this.exportMarkdown());
     byId<HTMLButtonElement>("btn-export-html").addEventListener("click", () => void this.exportHtml());
     byId<HTMLButtonElement>("btn-export-png").addEventListener("click", () => void this.exportViewImage());
+    byId<HTMLButtonElement>("btn-export-offline").addEventListener("click", () => void this.exportOfflineReview());
+    // Appended last so it never precedes the model and catalog file inputs.
+    const commentsFile = document.createElement("input");
+    commentsFile.type = "file";
+    commentsFile.id = "review-comments-file";
+    commentsFile.accept = ".json,application/json";
+    commentsFile.hidden = true;
+    commentsFile.setAttribute("aria-label", "Review comment file");
+    document.body.append(commentsFile);
+    byId<HTMLButtonElement>("btn-open-comments").addEventListener("click", () => commentsFile.click());
+    byId("btn-review-comments").onclick = () => this.openComments();
+    commentsFile.onchange = () => {
+      const file = commentsFile.files?.[0];
+      commentsFile.value = "";
+      if (file) this.openComments(file);
+    };
     byId<HTMLButtonElement>("btn-title-block").addEventListener("click", () => void this.editTitleBlock());
     byId<HTMLButtonElement>("btn-export-json").addEventListener("click", () => this.exportJson());
     byId<HTMLButtonElement>("btn-save").addEventListener("click", () => this.exportJson());
@@ -3336,6 +3356,9 @@ class PipingWorkbenchApp {
     for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
       byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
     }
+    byId<HTMLButtonElement>("btn-export-offline").disabled = state !== "solved";
+    byId<HTMLButtonElement>("btn-review-comments").disabled = state !== "solved";
+    if (state !== "solved" && byId("command-result").querySelector(".review-comments")) this.closeDockTool(false);
     if (!hasResults) byId("report-preview").textContent = "Solve the current model to view its report.";
     // The model can always be saved, also while it does not solve.
     byId<HTMLButtonElement>("btn-export-json").disabled = false;
@@ -6231,6 +6254,7 @@ class PipingWorkbenchApp {
     if (!keepGroup) this.setGroupPicking(false);
     this.viewer.move.close();
     this.selection = target;
+    byId("command-result").querySelector(".review-comments")?.dispatchEvent(new Event("selectionchange"));
     if (target?.kind === "node") this.viewer.pressurePlayback?.selectNode(target.id);
     if (this.mode === "temperature") this.renderLegend();
     if (this.showSupportLegend) {
@@ -6324,6 +6348,63 @@ class PipingWorkbenchApp {
     if (!md) return;
     downloadText(`${slugify(this.bundle.network.name)}-report.md`, md, "text/markdown;charset=utf-8");
     this.toast("ok", "Exported Report", "Downloaded Markdown engineering report.");
+  }
+
+  private openComments(file?: File): void {
+    const network = this.bundle.network;
+    const text = snapshotNetwork(network);
+    const current = this.history.current;
+    const actions: CommentActions = {
+      model: async () => ({
+        fingerprint: await fingerprint(text), nodes: network.nodes, edges: network.edges, conditions: network.conditions,
+        project: network.name, label: current?.snapshot === text ? current.label : "Open model",
+      }),
+      selection: () => this.selection?.kind === "obstacle" ? null : this.selection,
+      condition: () => this.selectedCase()?.conditionId,
+      camera: () => this.viewer.capturePose(),
+      valid: () => this.solveState === "solved" && network === this.bundle.network && snapshotNetwork(network) === text,
+      open: () => byId("review-comments-file").click(),
+      local: () => this.openComments(),
+      download: (name, data) => downloadText(name, data, "application/json"),
+      restore: (item, camera) => {
+        if (this.layout === "table") this.setLayout("split");
+        if (this.viewer.isIsolated) { this.viewer.setIsolation(null); this.syncIsolation(); }
+        this.handleSelect(item, true);
+        this.viewer.resize();
+        this.viewer.applyPose(camera.eye, camera.target, camera.orthographic, camera.zoom);
+        return this.viewer.capturePose();
+      },
+    };
+    this.openReviewPanel("Review comments", reviewCommentsPanel(file, actions));
+  }
+
+  /** One self-contained, read-only HTML: frozen results and a bundled 3D viewer, no engine. */
+  private async exportOfflineReview(): Promise<void> {
+    if (this.solveState !== "solved") {
+      this.toast("warn", "Offline review", "Solve the current model before exporting a review snapshot.");
+      return;
+    }
+    try {
+      const network = this.bundle.network;
+      const text = snapshotNetwork(network);
+      const current = this.history.current;
+      const hash = await fingerprint(text);
+      if (network !== this.bundle.network || snapshotNetwork(network) !== text || this.solveState !== "solved")
+        throw new Error("The model changed. Export the solved revision again.");
+      const snapshot = buildSnapshot(this.bundle, {
+        revisionLabel: current && current.snapshot === text ? current.label : "Unrecorded state",
+        fingerprint: hash,
+        titleBlock: this.reportInfo,
+        outsideDiameter: exactPipeOdM,
+      });
+      const response = await fetch(import.meta.env.DEV ? "/__offline-viewer.js" : offlineViewerUrl);
+      if (!response.ok) throw new Error("The offline viewer script is unavailable (" + response.status + ").");
+      const html = offlinePackageHtml(snapshot, await response.text());
+      downloadText(`${slugify(network.name)}-offline-review.html`, html, "text/html;charset=utf-8");
+      this.toast("ok", "Offline review", "Exported a read-only snapshot that opens without network or installation. It contains project data, coordinates and results: share it only with people allowed to see this project.");
+    } catch (error) {
+      this.toast("fail", "Offline review", error instanceof Error ? error.message : String(error));
+    }
   }
 
   private async exportHtml(): Promise<void> {

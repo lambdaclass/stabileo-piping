@@ -22,6 +22,20 @@ Open **Model → Compare**. Choose a previous accepted model or **Saved JSON…*
 
 For displacement, force and moment the default shows the difference between magnitudes. Select **Global X**, **Y** or **Z** for signed components. **Vector difference |Δ|** retains both magnitudes and compares the norm of the difference between the full vectors. A force that reverses from −5 to +5 kN along Y has a magnitude change of 0 kN, a signed Y change of +10 kN and a vector difference of 10 kN. The last metric has no sign. The axes must describe the same plant frame in both networks.
 
+## Change report
+
+**Change report** and **Report CSV** appear beside the result controls once both revisions are solved. They cover every shared operating case, every structural metric and the hydraulic reference, independent of the current filter.
+
+- The HTML report opens with the baseline and current labels and a notice that it is a diagnostic, not an approval. Print it from the browser to obtain a PDF.
+- **Attention** lists sign reversals, shared case IDs whose inputs changed, cases present in only one revision, result IDs without a counterpart, design verdicts other than pass and incomplete results.
+- **Sign reversals** lists each global X, Y or Z component of an OPE reaction force, moment or displacement whose sign changes. Both values must be at least 0.01 in the quantity's unit and 0.1 % of the largest component of that case and quantity. Reactions appear first. The same check marks rows **Reverses X, Y** in the table and adds a **Sign reversals** filter. A magnitude change of zero can hide a reversal.
+- **Results without a counterpart** merges baseline-only, current-only, changed-run and non-finite rows. Their Δ stays empty in the report and the CSV. Renumbering a run shows one removal and one addition.
+- **Not compared** names each case and metric that the comparison rejected, for example an unconverged solve or missing per-condition results.
+- **Largest changes** shows the ten largest paired changes per case and metric with units. Stress ratio Δ is in percentage points. Vector quantities use the vector difference.
+- The CSV holds one row per compared result, component and case, with baseline, current, Δ, the Δ unit, a status and the reversed axes. Each comparison that could not be made adds one row with the reason.
+
+The report repeats each revision's own verdict. It cannot establish causality between two changes that occur together.
+
 ## Pipe quantities
 
 Choose **Pipe quantities** in **Revision view**. Each row groups bare pipe by DN, schedule and material ID. The rows count runs and sum distances between their end nodes, including the chord of an imported arc. The list excludes pumps, valves, rigid links, insulation, fittings and fitting take-out. These lengths do not define fabrication cuts.
@@ -60,4 +74,4 @@ Run these tests from `web/` after building the workbench and installing Playwrig
 node --test --test-concurrency=1 tests/revision-*.test.mjs tests/engineering-review.test.mjs
 ```
 
-The numerical tests cover ID matching, case selection, units, signed differences, bend stations, material groups, mass availability and incompatible results. Browser checks exercise history, file replacement, recalculation, 3D selection, filtered material exports and undo.
+The numerical tests cover ID matching, case selection, units, signed differences, bend stations, material groups, mass availability and incompatible results. The report tests reverse a reaction without changing its magnitude, renumber a run, leave a revision unconverged and check that the three facts agree across the report and the CSV. Browser checks exercise history, file replacement, recalculation, 3D selection, filtered material exports and undo.

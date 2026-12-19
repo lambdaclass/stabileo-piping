@@ -6,16 +6,11 @@ import { bomView } from "./revision-bom-view.ts";
 import { compareBom } from "./revision-bom.ts";
 import { quantityView } from "./revision-quantity-view.ts";
 import { resultView } from "./revision-results-view.ts";
+import { buildChangeReport, changeReportCsv, changeReportHtml, type InputChange } from "./revision-report.ts";
 
-type Change = {
-  item: string;
-  state: "Added" | "Removed" | "Changed";
-  field: string;
-  before: string;
-  after: string;
-};
+type Change = InputChange;
 
-function compare(before: PipingNetwork, after: PipingNetwork): Change[] {
+export function compare(before: PipingNetwork, after: PipingNetwork): Change[] {
   const changes: Change[] = [];
   const object = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
   function visit(item: string, field: string, a: unknown, b: unknown) {
@@ -227,6 +222,33 @@ export function revisionPanel(network: PipingNetwork, history: ModelHistory, act
       const comparison = resultView(before.bundle, after.bundle, target => {
         if (active()) actions.locate(target);
       });
+      const labels = {
+        baseline: fromHistory ? previous[revision.selectedIndex].label : "Saved file " + selected!.name,
+        current: "Current model",
+      };
+      const reportButton = (text: string, title: string, save: () => void) => {
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn btn-xs";
+        button.textContent = text;
+        button.title = title;
+        button.onclick = () => {
+          if (!active()) return;
+          try {
+            save();
+          } catch (error) {
+            summary.textContent = error instanceof Error ? error.message : String(error);
+          }
+        };
+        return button;
+      };
+      const report = () => buildChangeReport(before.bundle, after.bundle, changes, labels);
+      comparison.controls.append(
+        reportButton("Change report", "Every shared case: sign reversals, unpaired IDs, incomplete results and largest changes. Print to PDF from the browser.",
+          () => actions.download("revision-change-report.html", changeReportHtml(report()), "text/html;charset=utf-8")),
+        reportButton("Report CSV", "Every compared row of every shared case, with signed components and status",
+          () => actions.download("revision-change-report.csv", changeReportCsv(report()), "text/csv;charset=utf-8")),
+      );
       resultControls.append(comparison.controls);
       results.append(comparison.panel);
       summary.textContent = "Design verdict · " + before.bundle.evaluation.designVerdict

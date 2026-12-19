@@ -28,3 +28,14 @@
 .revision-bom [data-change=removed], .revision-bom [data-state=removed] { color: var(--warn); }
 .revision-bom [data-change] { font-weight: 700; }
 .revision-bom .bom-volume td, .revision-bom [data-state=unchanged] { color: var(--text-muted); }
+.revision-flip {
+  display: inline-block;
+  margin-left: 4px;
+  padding: 0 5px;
+  border: 1px solid var(--warn);
+  border-radius: 3px;
+  color: var(--warn);
+  font-size: 11px;
+  font-weight: 700;
+  white-space: nowrap;
+}

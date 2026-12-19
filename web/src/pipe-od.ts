@@ -35,3 +35,8 @@ export function getPipeOdM(dn: number): number {
   if (exact !== undefined) return exact;
   return Math.max(0.02, (dn / 1000) * 1.07 + 0.006);
 }
+
+/** ASME B36.10 outside diameter for a tabulated DN, or undefined. Never approximated. */
+export function exactPipeOdM(dn: number): number | undefined {
+  return ASME_DN_OD_M[dn];
+}
