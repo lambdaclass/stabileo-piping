@@ -29,6 +29,12 @@ fn one_outcome_per_cut_without_design_verdict() {
         let cases = row["cases"].as_array().unwrap();
         assert!(cases.iter().any(|v| v["frictionless"] == true));
         for c in cases {
+            let expected_y = if row["spec"]["location"]["edgeId"] == 1 {
+                [0., 1., 0.]
+            } else {
+                [-1., 0., 0.]
+            };
+            assert_eq!(c["localAxesYz"], json!([expected_y, [0., 0., 1.]]));
             let moments = &c["localBendingKnm"];
             let magnitude = moments[0]
                 .as_f64()
@@ -55,6 +61,9 @@ fn one_outcome_per_cut_without_design_verdict() {
 
 #[test]
 fn ambiguous_input_is_not_a_review() {
+    let mut req = request();
+    req["flanges"][0]["location"]["side"] = json!("wrong");
+    assert_eq!(run(&req)["status"], "error");
     let mut req = request();
     req["flanges"][1] = req["flanges"][0].clone();
     assert_eq!(run(&req)["status"], "error");

@@ -31,6 +31,8 @@ pub struct ScreeningCase {
     pub bending_knm: f64,
     /// Signed section components [My, Mz] in the solver member frame.
     pub local_bending_knm: [f64; 2],
+    /// Unit directions of local +Y and +Z expressed in plant XYZ.
+    pub local_axes_yz: [[f64; 3]; 2],
     pub external_kpa: f64,
     pub total_kpa: f64,
     pub rating_kpa: f64,
@@ -142,7 +144,11 @@ pub fn review_flanges(
 impl FlangeRow {
     fn add_condition(&mut self, solution: &crate::check::ConditionSolution) -> Result<(), String> {
         let spec = self.spec;
-        let (temperature_c, loads) = cut_loads(solution, spec.location)?;
+        let super::CutLoads {
+            temperature_c,
+            loads,
+            local_axes_yz,
+        } = cut_loads(solution, spec.location)?;
         let rating_kpa =
             b165_pressure_rating_kpa(spec.material_group, spec.flange_class, temperature_c)
                 .filter(|r| r.is_finite() && *r > 0.)
@@ -174,6 +180,7 @@ impl FlangeRow {
                 axial_kn,
                 bending_knm,
                 local_bending_knm: load.local_bending_knm,
+                local_axes_yz,
                 external_kpa,
                 total_kpa,
                 rating_kpa,

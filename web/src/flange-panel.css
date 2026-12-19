@@ -313,14 +313,14 @@
   color: var(--text);
 }
 .fj-result {
-  --fj-tone: var(--ok);
+  --fj-tone: var(--active);
 }
 .fj-result[data-high="true"] {
   --fj-tone: var(--warn);
 }
 .fj-result strong,
 .fj-row[data-level="under"] strong {
-  color: var(--fj-tone, var(--ok));
+  color: var(--fj-tone, var(--active));
 }
 .fj-bar {
   height: 5px;
@@ -340,6 +340,9 @@
 .fj-row[data-level="pending"] strong {
   color: var(--text-muted);
   font-weight: 400;
+}
+.mark-screen {
+  color: #a9d6ff;
 }
 .mark-pending {
   color: #cbe0f6;

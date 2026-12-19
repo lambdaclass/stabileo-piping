@@ -55,7 +55,7 @@ function records(sites: Site[], review: Review) {
         c.totalKpa / 100,
         c.ratingKpa / 100,
         c.ratio * 100,
-        c.ratio > 1 ? "Over rating" : "Within rating",
+        c.ratio > 1 ? "Over rating (screen only)" : "≤ rating (screen only)",
       ]);
     }
   }

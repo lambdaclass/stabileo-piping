@@ -225,7 +225,7 @@ export function flangePanel(
             site.nodeId +
             (counts.get(site.nodeId)! > 1 ? "/E" + site.edgeId : "") +
             (reading ? " " + badge : ""),
-          tone: reading ? (reading.ratio > 1 ? "open" : "seated") : site === active ? "b" : "pending",
+          tone: reading ? (reading.ratio > 1 ? "open" : "screen") : site === active ? "b" : "pending",
         });
     }
     marks([...badges.values()].sort((a, b) => Number(b.selected) - Number(a.selected)));

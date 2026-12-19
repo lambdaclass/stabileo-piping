@@ -61,6 +61,7 @@ test("report keeps incomplete cuts, neutralizes formulas and escapes model text"
   const csv = flangeCsv(sites(net), review);
   assert.match(csv, /'=danger/);
   assert.match(csv, /Unassigned/);
+  assert.ok(csv.includes("≤ rating (screen only)"));
   assert.equal(
     new Set(
       csv
@@ -195,6 +196,7 @@ test("joint inspection keeps the cut, exposes signed moments and clears stale ar
   }
   await p.click(".fj-forces button");
   assert.ok((await p.innerText(".fj-forces div")).includes(my.toFixed(2)));
+  assert.match(await p.innerText(".fj-forces div"), /Moments on −X face/);
   await p.click('[aria-label="Joint zoom in"]');
   await p.click('.fj-camera [title="Reset view"]');
   await p.keyboard.press("Escape");
@@ -227,6 +229,10 @@ test("contact study runs signed WASM cases, shows unloading and invalidates expo
   assert.equal(run.example, true);
   assert.equal(run.networkFingerprint, JSON.parse(before).review.networkFingerprint);
   assert.deepEqual(run.result.input.localBendingKnm, run.reading.localBendingKnm);
+  assert.deepEqual(run.localAxesYz, run.reading.localAxesYz);
+  assert.equal(run.localAxesYz.flat().length, 6);
+  assert.match(await p.innerText(".fc-axes"), /Local axes in plant XYZ/);
+  assert.match(await p.innerText(".fc-summary"), /sampled minimum/i);
   assert.equal(run.result.openAreaFraction, 0);
   assert.ok(run.result.refinement.maxStudDifferenceKn < 1e-8);
   assert.equal(run.result.refinement.bands, 12);
@@ -245,11 +251,21 @@ test("contact study runs signed WASM cases, shows unloading and invalidates expo
   const csv = await download(p, () => p.click(".fc-files button:first-child"));
   const rows = csv.trim().split("\r\n");
   assert.equal(rows.length, 1 + 12 + 720);
+  const firstAxis = rows[0].split(",").indexOf("ey_x");
+  assert.ok(firstAxis > 0);
+  assert.deepEqual(
+    rows[1]
+      .split(",")
+      .slice(firstAxis, firstAxis + 6)
+      .map(Number),
+    unloaded.localAxesYz.flat(),
+  );
   assert.equal(new Set(rows.map((r) => r.split(",").length)).size, 1);
   assert.equal(Number(rows[1].split(",").at(-2)), unloaded.result.studLoadsKn[0]);
   await p.selectOption(".fc-side select", "-1");
   const pre = await read();
   assert.equal(pre.reading, null);
+  assert.deepEqual(pre.localAxesYz, run.localAxesYz);
   assert.equal(pre.result.pressureThrustKn, 0);
   assert.ok(pre.result.studLoadsKn.every((x) => Math.abs(x - 1.8) < 1e-9));
   await p.fill('.fc input[name="gasketOdMm"]', "100");

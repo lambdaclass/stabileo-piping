@@ -252,8 +252,10 @@ fn solve<const BANDS: usize, const SECTORS: usize>(
         let mut progressed = false;
         for _ in 0..24 {
             let trial = std::array::from_fn(|i| q[i] - alpha * step[i]);
-            let (r, _) = equilibrium(&springs, trial, loads);
-            if dot(r, r) < dot(res, res) {
+            // A full step can disengage too many springs even when the
+            // solution has full rank. Backtrack before accepting such a state.
+            let (r, trial_k) = equilibrium(&springs, trial, loads);
+            if dot(r, r) < dot(res, res) && correction(trial_k, r).is_ok() {
                 q = trial;
                 progressed = true;
                 break;

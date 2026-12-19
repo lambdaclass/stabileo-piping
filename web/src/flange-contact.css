@@ -185,7 +185,8 @@ dialog.fc {
   width: 100%;
   margin-top: 5px;
 }
-.fc-load {
+.fc-load,
+.fc-axes {
   font: 12px/1.7 var(--font-mono);
   white-space: pre-line;
   margin: 10px 0;

@@ -2255,7 +2255,7 @@ pub fn describe_tools() -> Value {
                             "type":"object","additionalProperties":false,
                             "required":["location","flangeClass","materialGroup","gasketDiameterMm"],
                             "properties":{
-                                "location":{"type":"object","required":["edgeId","nodeId"],"properties":{
+                                "location":{"type":"object","additionalProperties":false,"required":["edgeId","nodeId"],"properties":{
                                     "edgeId":{"type":"integer","minimum":0},"nodeId":{"type":"integer","minimum":0}}},
                                 "flangeClass":{"enum":["class150","class300","class400","class600","class900","class1500","class2500"]},
                                 "materialGroup":{"enum":["group1_1","group1_9","group2_1","group2_2","group2_3"]},

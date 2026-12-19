@@ -20,6 +20,7 @@ export type Reading = {
   axialKn: number;
   bendingKnm: number;
   localBendingKnm?: [number, number];
+  localAxesYz?: [[number, number, number], [number, number, number]];
   externalKpa: number;
   totalKpa: number;
   ratingKpa: number;

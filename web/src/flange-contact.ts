@@ -86,7 +86,7 @@ function draw(stage: HTMLElement, result: Result) {
   });
   stage.innerHTML = `<div class="fc-map-tools"><button class="fc-mesh" aria-pressed="false">Show grid</button><div class="fc-pick"></div></div>
  <svg viewBox="-275 -263 550 526" aria-label="Gasket pressure and stud forces" role="img">${shapes}</svg>
- <div class="fc-scale">${legend("Stud tension", min, max, "kN")}${legend("Compression", lo, hi, "MPa")}</div>`;
+ <div class="fc-scale">${legend("Stud tension", min, max, "kN")}${legend("Sampled pressure", lo, hi, "MPa")}</div>`;
   const svg = stage.querySelector("svg")!;
   const grid = stage.querySelector<HTMLButtonElement>(".fc-mesh")!;
   grid.onclick = () => {
@@ -136,7 +136,7 @@ export function contactDialog(download: (name: string, text: string, mime: strin
  <div class="fc-grid"><div class="fc-main">
  <div class="fc-summary"></div><div class="fc-chart"></div><div class="fc-bottom"></div></div>
  <div class="fc-side">
- <h3>Load case</h3><select aria-label="Contact load case"></select><div class="fc-load"></div>
+ <h3>Load case</h3><select aria-label="Contact load case"></select><div class="fc-load"></div><div class="fc-axes"></div>
  <div class="fc-controls"><h3>Joint inputs</h3><button class="fc-demo">Use example</button></div>
  <form><div class="fc-fields">${Object.entries(fields)
    .map(
@@ -187,8 +187,16 @@ export function contactDialog(download: (name: string, text: string, mime: strin
       const setup = (values: (number | string)[]) =>
         inputs.forEach((el, i) => (el.value = String(values[i] ?? "")));
       setup(d.reference ? [d.count, d.circle] : []);
+      const selected = () => row.cases[Number(selector.value)];
       const caseLoad = () => {
-        const c = row.cases[Number(selector.value)];
+        const c = selected();
+        const axes = (c ?? highest)?.localAxesYz;
+        get(".fc-axes").textContent = axes
+          ? "Local axes in plant XYZ\n" +
+            axes
+              .map((v, i) => (i ? "+Z" : "+Y") + "  [" + v.map((x) => Number(x.toFixed(4))).join(", ") + "]")
+              .join("\n")
+          : "";
         if (c && !c.localBendingKnm) {
           get(".fc-load").textContent = "Local moments unavailable";
           return;
@@ -235,13 +243,15 @@ export function contactDialog(download: (name: string, text: string, mime: strin
           const metric = (label: string, v: string) => `<div><span>${label}</span><b>${v}</b></div>`;
           summary.innerHTML =
             metric("Peak stud", fmt(Math.max(...r.studLoadsKn)) + " kN") +
-            metric("Min. compression", fmt(Math.min(...values)) + " MPa") +
+            metric("Sampled minimum", fmt(Math.min(...values)) + " MPa") +
             metric("Open area", fmt(100 * r.openAreaFraction) + " %") +
             metric("Pressure thrust", fmt(r.pressureThrustKn) + " kN");
-          bottom.innerHTML = `<b>6 × 120 → 12 × 240</b> · Max |Δ stud| ${diff(m.maxStudDifferenceKn)} kN · Peak pressure Δ ${diff(m.peakPressureDifferenceMpa)} MPa · Open area Δ ${diff(m.openAreaDifferencePp)} pp`;
+          bottom.innerHTML = `<b>6 × 120 → 12 × 240</b> · Max |Δ stud| ${diff(m.maxStudDifferenceKn)} kN · Sampled peak Δ ${diff(m.peakPressureDifferenceMpa)} MPa · Open area Δ ${diff(m.openAreaDifferencePp)} pp`;
           files.hidden = false;
           const [csv, json] = files.querySelectorAll("button");
           const label = selector.selectedOptions[0].textContent!;
+          const reading = selected() ?? null;
+          const localAxesYz = (reading ?? highest)?.localAxesYz;
           json.onclick = () =>
             download(
               "flange-contact.json",
@@ -252,7 +262,8 @@ export function contactDialog(download: (name: string, text: string, mime: strin
                   networkFingerprint: fingerprint,
                   example,
                   loadCase: label,
-                  reading: row.cases[Number(selector.value)] ?? null,
+                  reading,
+                  localAxesYz,
                   result: r,
                 },
                 null,
@@ -267,11 +278,12 @@ export function contactDialog(download: (name: string, text: string, mime: strin
               example,
               textCell(fingerprint),
               ...Object.values(input).flat(),
+              ...(localAxesYz?.flat() ?? Array(6).fill("")),
             ].join(",");
             const lines = [
               "cut,case,example,network," +
                 Object.keys(fields).join(",") +
-                ",G_mm,My_kNm,Mz_kNm,N_kN,P_kPa,kind,index,band,angle_deg,load_kN,compression_MPa",
+                ",G_mm,My_kNm,Mz_kNm,N_kN,P_kPa,ey_x,ey_y,ey_z,ez_x,ez_y,ez_z,kind,index,band,angle_deg,load_kN,compression_MPa",
             ];
             r.studLoadsKn.forEach((f, i) =>
               lines.push(prefix + `,stud,${i + 1},,${(360 * (i + 0.5)) / r.studLoadsKn.length},${f},`),

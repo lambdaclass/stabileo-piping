@@ -31,10 +31,10 @@ function loadSymbols(load: Reading, reach: number, radius: number) {
     }
   if (load.bendingKnm && load.localBendingKnm) {
     const axis = new T.Vector3(0, ...load.localBendingKnm).normalize();
-    const origin = new T.Vector3(reach - 0.08, 0, 0);
+    const origin = new T.Vector3(-reach + 0.08, 0, 0);
     const r = radius + 0.21;
     const arc = Array.from({ length: 41 }, (_, i) =>
-      new T.Vector3(r, 0, 0).applyAxisAngle(axis, -1.55 + (3.1 * i) / 40).add(origin),
+      new T.Vector3(-r, 0, 0).applyAxisAngle(axis, -1.55 + (3.1 * i) / 40).add(origin),
     );
     arrow(arc, moment);
   }
@@ -249,7 +249,7 @@ export function assembly(host: HTMLElement) {
       scene.add(loads.group);
       const [my, mz] = reading.localBendingKnm!;
       get(".fj-forces div").textContent =
-        `${state(reading)} · Local axes\nN  ${reading.axialKn.toFixed(2)} kN\nMy  ${my.toFixed(2)}  ·  Mz  ${mz.toFixed(2)} kN·m\nArrows show sense only`;
+        `${state(reading)} · Local axes\nN  ${reading.axialKn.toFixed(2)} kN\nMy  ${my.toFixed(2)}  ·  Mz  ${mz.toFixed(2)} kN·m\nMoments on −X face · Sense only`;
     } else vectors = false;
     if (loads) loads.group.visible = vectors;
     loadButton.setAttribute("aria-pressed", String(vectors));

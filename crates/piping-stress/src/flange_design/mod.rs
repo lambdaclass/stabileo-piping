@@ -150,7 +150,7 @@ pub struct FlangeDesignInput {
 /// Select the structural cut on either side of the flange. Supply the edge ending at the
 /// selected node whose section forces pass through the flange.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct FlangeLocation {
     pub node_id: NodeId,
     pub edge_id: EdgeId,
@@ -648,9 +648,15 @@ fn model_loads(
                 condition.id
             ));
         }
-        loads.extend(cut_loads(&solution, location)?.1);
+        loads.extend(cut_loads(&solution, location)?.loads);
     }
     Ok(loads)
+}
+
+struct CutLoads {
+    temperature_c: f64,
+    local_axes_yz: [[f64; 3]; 2],
+    loads: Vec<OperatingLoad>,
 }
 
 // Both the single Appendix 2 check and the register take the same side
@@ -658,7 +664,7 @@ fn model_loads(
 fn cut_loads(
     solution: &crate::check::ConditionSolution,
     location: FlangeLocation,
-) -> Result<(f64, Vec<OperatingLoad>), String> {
+) -> Result<CutLoads, String> {
     let condition = &solution.cond;
     let mut loads = Vec::new();
     let compiled = &solution.compiled;
@@ -734,5 +740,33 @@ fn cut_loads(
         }
         add_case(FlangeLoadState::Operating, &case.ope.element_forces)?;
     }
-    Ok((edge.temperature_c, loads))
+    // Follow the frame used for member diagrams, including vertical and reversed cuts.
+    let nodes = &compiled.ope_input.nodes;
+    let a = nodes
+        .get(&member.node_i.to_string())
+        .ok_or("Missing flange member start")?;
+    let b = nodes
+        .get(&member.node_j.to_string())
+        .ok_or("Missing flange member end")?;
+    let (_, ey, ez) = dedaliano_engine::element::compute_local_axes_3d(
+        a.x,
+        a.y,
+        a.z,
+        b.x,
+        b.y,
+        b.z,
+        member.local_yx,
+        member.local_yy,
+        member.local_yz,
+        member.roll_angle,
+        false,
+    );
+    if !ey.iter().chain(&ez).all(|x| x.is_finite()) {
+        return Err("Invalid flange member axes".into());
+    }
+    Ok(CutLoads {
+        temperature_c: edge.temperature_c,
+        local_axes_yz: [ey, ez],
+        loads,
+    })
 }

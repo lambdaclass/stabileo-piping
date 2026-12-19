@@ -169,3 +169,26 @@ fn finer_sampling_retains_the_same_closed_form_full_contact_solution() {
     // The outermost pressure sample moves towards the outside radius.
     assert!(m.peak_pressure_difference_mpa > 0.);
 }
+
+#[test]
+fn singular_intermediate_contact_does_not_reject_a_loaded_three_stud_pattern() {
+    let x = ContactInput {
+        stud_count: 3,
+        preload_kn: 5.,
+        stud_stiffness_kn_mm: 100.,
+        gasket_stiffness_mpa_mm: 20.,
+        axial_kn: 150.,
+        local_bending_knm: [0.7074, 9.9749],
+        ..sample()
+    };
+    let result = review_flange_contact(x).unwrap();
+    check_balance(&result);
+    near(result.open_area_fraction, 1.);
+    let [my, mz] = x.local_bending_knm;
+    for (j, &f) in result.stud_loads_kn.iter().enumerate() {
+        let a = TAU * (j as f64 + 0.5) / 3.;
+        let expected = (x.axial_kn + 2. * (mz * a.cos() - my * a.sin()) / 0.135) / 3.;
+        assert!(expected > 0.);
+        near(f, expected);
+    }
+}
