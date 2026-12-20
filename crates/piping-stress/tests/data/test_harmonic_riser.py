@@ -25,11 +25,11 @@ class HarmonicRiser(unittest.TestCase):
                 rigid = np.zeros_like(x)
                 rigid[::7] = axis
                 for u in (rigid, np.cross(x, axis)):
-                    self.assertLess(np.linalg.norm(k @ u.ravel(), np.inf), 1e-4)
+                    self.assertLess(np.linalg.norm(np.einsum('ij,j->i', k, u.ravel()), np.inf), 1e-4)
             if not start:
                 # unit axial strain with both free lateral Poisson contractions
                 u = (x*[1., -.3, -.3]).ravel()
-                self.assertAlmostEqual(u @ k @ u / (E*AREA*.125), 1., places=8)
+                self.assertAlmostEqual(np.einsum('i,ij,j->', u, k, u) / (E*AREA*.125), 1., places=8)
 
     def test_against_frozen_calculix(self):
         ccx, = [c for c in json.loads((ROOT/'ccx_cycle.json').read_text()) if c['elements']==4608]

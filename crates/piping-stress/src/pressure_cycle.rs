@@ -5,6 +5,7 @@ mod opening;
 pub use opening::{BendOpening, BendOpeningStudy, OpeningStep};
 mod sensitivity;
 mod stress;
+mod wall;
 use crate::{
     bilinear::condition,
     check::seated_state,
@@ -21,6 +22,15 @@ pub use sensitivity::{BendSensitivity, BendStateChange, StateChange, StepSensiti
 use serde::Serialize;
 use std::collections::{BTreeSet, HashMap};
 pub use stress::{Location, PipeStress, StressRange};
+pub use wall::{AdaptiveHistory, SolidMesh, WallContactStudy, WallRefinement};
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum WallTeeModel {
+    #[default]
+    Flexible,
+    Rigid,
+}
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -38,6 +48,8 @@ pub struct PressureCycle {
     pub bend_sensitivity: Option<BendSensitivity>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub bend_opening_study: Option<BendOpeningStudy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wall_contact_study: Option<WallContactStudy>,
     pub warnings: Vec<String>,
 }
 
@@ -263,6 +275,57 @@ pub fn review_pressure_cycle(
     )
 }
 
+/// Add an independent wall history only on explicit request. A rejected
+/// wall model never silently falls back to the beam under the same label.
+pub fn review_with_wall_contact(
+    net: &PipingNetwork,
+    from_condition: &str,
+    to_condition: &str,
+    steps_per_leg: usize,
+    cycles: usize,
+    openings: &[BendOpening],
+) -> Result<PressureCycle, String> {
+    review_with_wall_tees(
+        net,
+        from_condition,
+        to_condition,
+        steps_per_leg,
+        cycles,
+        openings,
+        WallTeeModel::Flexible,
+    )
+}
+
+/// The rigid-ring model is available for explicit sensitivity comparisons.
+pub fn review_with_wall_tees(
+    net: &PipingNetwork,
+    from_condition: &str,
+    to_condition: &str,
+    steps_per_leg: usize,
+    cycles: usize,
+    openings: &[BendOpening],
+    tee_model: WallTeeModel,
+) -> Result<PressureCycle, String> {
+    let mut base = review_with_bend_openings(
+        net,
+        from_condition,
+        to_condition,
+        steps_per_leg,
+        cycles,
+        openings,
+    )?;
+    let wall = wall::solve(net, &base, tee_model)?;
+    if !wall.flexible_tee_nodes.is_empty() {
+        base.warnings.push("Flexible tees use continuous intersecting walls with equal diameters and a sharp seam. Welds, reinforcement, forming and local fitting stresses are excluded. Do not transfer these reactions as design loads.".into());
+    }
+    if !wall.rigid_tee_nodes.is_empty() {
+        base.warnings.push("The wall model ties the three end rings at each tee to one rigid motion. Local tee flexibility, intersections, added fitting mass and weld stresses are excluded. A flexible junction can change friction direction and contact state. Do not transfer these reactions as design loads.".into());
+    }
+    base.wall_contact_study = Some(wall);
+    base.warnings.push("Wall contact is a separate linear elastic, closed-end ring-load calculation. Base stresses, motion and playback use the beam. Compare both contact paths and refine pressure increments.".into());
+    Ok(base)
+}
+
 /// Keep the ordinary cycle intact and optionally run a second contact history
 /// for externally supplied free rotations. Never used by the design check.
 pub fn review_with_bend_openings(
@@ -419,6 +482,7 @@ pub fn review_with_bend_openings(
         step_sensitivity,
         bend_sensitivity,
         bend_opening_study,
+        wall_contact_study: None,
         warnings: warnings.into_iter().collect(),
     })
 }

@@ -11,6 +11,8 @@
 //!
 //! Acceptance under Annex F requires purchaser approval.
 
+pub mod vertical;
+
 use std::f64::consts::FRAC_1_SQRT_2;
 
 use piping_ir::Vec3;
@@ -311,7 +313,7 @@ pub fn shaft_issue(shaft: Vec3) -> Option<&'static str> {
     if !shaft.iter().all(|v| v.is_finite()) || !horizontal.is_finite() || shaft == [0.0; 3] {
         Some("Invalid pump shaft axis. Supply a finite, nonzero shaft direction.")
     } else if horizontal <= 1e-9 * shaft[2].abs() {
-        Some("The declared shaft axis is vertical. Vertical-shaft API 610 checks are not implemented.")
+        Some("The declared shaft axis is vertical. The automatic horizontal check cannot evaluate it. Use reviewVerticalPump separately for eligible in-line pairs.")
     } else {
         None
     }

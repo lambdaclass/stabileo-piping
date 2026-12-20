@@ -1,0 +1,66 @@
+.vertical-review {
+  width: min(1020px, 96vw);
+  max-height: 94vh;
+  margin: auto;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid #b8cdd5;
+  box-shadow: 0 22px 64px #0d243442;
+  background: white;
+  color: #19394c;
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.vertical-review::backdrop { background: #0d243485; }
+.vertical-review header, .vertical-review footer {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 16px 22px; background: #f2f7f9; color: #23465b;
+  border: 0; height: auto; line-height: 1.5;
+}
+.vertical-review header strong { display: block; font-size: 19px; }
+.vertical-review header small { font-size: 12px; color: #466679; }
+.vertical-review footer { font-size: 12px; }
+.vertical-review button { border: 1px solid #b9cdd6; background: white; border-radius: 6px; padding: 7px 11px; color: #254a60; font-weight: 600; cursor: pointer; }
+.vertical-review header button { font-size: 20px; line-height: 1; }
+.vertical-review button:hover { background: #edf6fa; }
+.vertical-review button[type=submit] { color: white; background: #087473; border-color: #087473; }
+.vertical-review button[type=submit]:hover { background: #005c5d; }
+.vertical-review form { padding: 18px 22px 22px; }
+.vp-setup { display: grid; grid-template-columns: 1fr 2fr 1.4fr 1.6fr; gap: 14px; align-items: end; padding-bottom: 18px; border-bottom: 1px solid #dce6ea; }
+.vp-setup label { color: #48697c; font-weight: 600; font-size: 12px; display: grid; gap: 6px; }
+.vp-setup .vp-steel { height: 34px; display: flex; align-items: center; gap: 8px; }
+.vertical-review input[type=checkbox] { width: 16px; height: 16px; accent-color: #087473; }
+.vertical-review input[type=number], .vertical-review select {
+  min-width: 0; max-width: none; width: 100%; height: 34px; margin: 0; padding: 5px 8px;
+  border: 1px solid #bbcfd8; border-radius: 5px; background: white; color: #19394c; font: inherit;
+}
+.vertical-review input[type=number] { appearance: textfield; }
+.vertical-review input::-webkit-inner-spin-button { appearance: none; }
+.vp-content { display: grid; grid-template-columns: 28% minmax(0,1fr); gap: 22px; margin-top: 19px; }
+.vp-content aside { background: #f8fbfc; padding: 12px; border: 1px solid #dce6ea; border-radius: 8px; }
+.vp-content aside svg { display: block; width: 100%; }
+.vp-content p { margin: 13px 4px 2px; font-size: 12px; color: #446276; line-height: 1.5; }
+.vp-label { font-size: 12px; font-weight: 650; color: #39657a; }
+.vp-inputs { display: grid; align-items: center; gap: 6px; grid-template-columns: 73px 51px repeat(6, minmax(0,1fr)); margin: 12px 0; }
+.vp-inputs span { font-size: 11px; color: #547386; font-weight: 600; }
+.vp-inputs input[type=number] { padding: 5px; }
+.vp-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 14px 0 17px; }
+.vp-actions span { font-size: 12px; color: #715616; margin-left: auto; }
+.vp-outcome { background: #ebf5f8; padding: 10px 12px; margin-bottom: 14px; color: #17556c; font-weight: 600; border-radius: 6px; }
+.vp-high { background: #fff0e8; color: #a13f1d; }
+.vp-cards { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; margin-top: 8px; }
+.vp-cards article { border: 1px solid #d5e2e8; border-radius: 8px; padding: 11px 14px; font-size: 12px; line-height: 1.65; color: #466376; }
+.vp-cards b { font-size: 13px; color: #19394c; }
+.vp-number { font-size: 24px; font-weight: 650; color: #19394c; line-height: 1.5; }
+.vp-number small { font-size: 12px; color: #557486; font-weight: 500; }
+.vp-track { position: relative; height: 6px; background: #e6eef2; border-radius: 5px; margin: 3px 0 12px; }
+.vp-track span { display: block; background: #188a87; border-radius: 5px; height: 100%; }
+.vp-track .vp-over { background: #ce5c31; }
+.vp-track::after { content: ""; position: absolute; left: 80%; top: -3px; height: 12px; width: 2px; background: #294b60; }
+@media (max-width: 900px) {
+  .vp-setup { grid-template-columns: 1fr 1fr; }
+  .vp-content { grid-template-columns: minmax(0,1fr); }
+  .vp-content aside svg { float: left; max-width: 155px; }
+  .vp-inputs { overflow-x: auto; grid-template-columns: 73px 51px repeat(6, minmax(65px,1fr)); }
+  .vp-cards { grid-template-columns: repeat(auto-fit, minmax(min(250px,100%),1fr)); }
+}

@@ -174,6 +174,10 @@ pub enum Command {
         cycles: usize,
         #[serde(default, rename = "bendOpenings")]
         bend_openings: Vec<piping_stress::pressure_cycle::BendOpening>,
+        #[serde(default, rename = "wallContact")]
+        wall_contact: bool,
+        #[serde(default, rename = "wallTeeModel")]
+        wall_tee_model: Option<piping_stress::pressure_cycle::WallTeeModel>,
     },
     /// Diagnostic only. Compare declared welding tees against the historical Tutorial A convention.
     CompareWeldingTees {
@@ -370,6 +374,8 @@ pub enum Command {
         #[serde(default)]
         options: StressOptions,
     },
+    /// Isolated vertical in-line review for a declared pair of side nozzles.
+    ReviewVerticalPump { input: piping_stress::api610::vertical::Input },
     /// Screen centrifugal pump nozzle loads against API 610 Table 5 and Annex F.
     CheckApi610 {
         suction: Api610NozzleInput,
@@ -1156,6 +1162,39 @@ fn multiphase_segments(
     Ok(segments)
 }
 
+fn vertical_provenance() -> CodeProvenance {
+    CodeProvenance {
+        standard: "API 610".into(),
+        edition: "12th ed. (January 2021)".into(),
+        clause: "§6.5, Table 5 side nozzles, Figure 21, Annex F.2 (F.6–F.8)".into(),
+        scope: "One simultaneous pair of global loads on a vertical in-line OH3 or OH6 steel pump. Schedule 40 principal stresses for piping-only support.".into(),
+        exclusions: vec![
+            "No horizontal Annex F.1, suspended pump or vendor allowables. No network verdict.".into(),
+            "Annex F requires purchaser approval. Confirm mounting and all load combinations separately.".into(),
+        ],
+    }
+}
+
+fn vertical_tool() -> Value {
+    let vector = json!({"type":"array","minItems":3,"maxItems":3,"items":{"type":"number"}});
+    let port = json!({"type":"object","additionalProperties":false,"required":["dn","forceKn","momentKnm"],
+        "properties":{"dn":{"type":"integer","enum":piping_ir::STANDARD_DNS.iter().filter(|&&dn| dn<=400).collect::<Vec<_>>()},"forceKn":vector,"momentKnm":vector}});
+    json!({
+        "name":"reviewVerticalPump",
+        "description":"Review two opposing side nozzles of a vertical in-line steel pump. Enter simultaneous global pipe-on-pump loads at the flanges in kN and kN m. Suction points outward at the stated azimuth from plant +X toward +Y. Diagnostic only.",
+        "provenance":vertical_provenance(),
+        "inputSchema":{"type":"object","additionalProperties":false,"required":["command","input"],
+          "properties":{"command":{"type":"string","const":"reviewVerticalPump"},
+          "input":{"type":"object","additionalProperties":false,
+            "required":["family","mounting","steelCasing","suctionAzimuthDeg","suction","discharge"],
+            "properties":{"family":{"type":"string","enum":["OH3","OH6"]},
+              "mounting":{"type":"string","enum":["anchored","unanchored","pipingOnly"]},
+              "steelCasing":{"type":"boolean","const":true},
+              "suctionAzimuthDeg":{"type":"number","minimum":0,"exclusiveMaximum":360},
+              "suction":port,"discharge":port}}}}
+    })
+}
+
 fn provenance_api610() -> CodeProvenance {
     CodeProvenance {
         standard: "API 610 / ISO 13709".into(),
@@ -1739,6 +1778,8 @@ pub fn describe_tools() -> Value {
                         "fromCondition": { "type": "string" },
                         "toCondition": { "type": "string" },
                         "stepsPerLeg": { "type": "integer", "minimum": 2, "maximum": 32 },
+                        "wallTeeModel": { "type":"string", "enum":["flexible","rigid"], "default":"flexible", "description":"Only with wallContact. Continuous solid intersections by default. Select rigid for a separate tied-ring comparison." },
+                        "wallContact": { "type": "boolean", "description": "Compute an independent 3D elastic wall contact history. Uniform bare pipes directed from one end anchor with one to eight vertical rests. Supports smooth bends on a single chain or straight runs with free, equal right-angle tees on a tree. No thermal strain or load overrides. No change to beam results." },
                         "bendOpenings": {
                             "type": "array", "description": "Optional experimental second contact history. Positive free reduction in turn per MPa on each named generated smooth elbow, limited to 0.01 rad at peak pressure. Does not change the base cycle.",
                             "items": { "type": "object", "additionalProperties": false,
@@ -2241,6 +2282,7 @@ pub fn describe_tools() -> Value {
             },
             flange_design_tool(&network_schema, &stress_options_schema),
             flange_contact_tool(),
+            vertical_tool(),
             {
                 "name": "reviewFlanges",
                 "description": "Screen explicit pipe-end cuts using simultaneous static SUS/OPE forces, pressure and temperature in each condition. Supply gasket reaction diameter G in mm. No leak-tightness or design verdict.",
@@ -2952,14 +2994,23 @@ pub fn execute(cmd: Command) -> CommandResponse {
             steps_per_leg,
             cycles,
             bend_openings,
-        } => from_result(piping_stress::pressure_cycle::review_with_bend_openings(
-            &network,
-            &from_condition,
-            &to_condition,
-            steps_per_leg,
-            cycles,
-            &bend_openings,
-        )),
+            wall_contact,
+            wall_tee_model,
+        } => {
+            use piping_stress::pressure_cycle::{review_with_bend_openings, review_with_wall_tees};
+            if wall_contact {
+                from_result(review_with_wall_tees(
+                    &network, &from_condition, &to_condition, steps_per_leg, cycles,
+                    &bend_openings, wall_tee_model.unwrap_or_default(),
+                ))
+            } else if wall_tee_model.is_some() {
+                from_result::<()>(Err("wallTeeModel requires wallContact".into()))
+            } else {
+                from_result(review_with_bend_openings(
+                    &network, &from_condition, &to_condition, steps_per_leg, cycles, &bend_openings,
+                ))
+            }
+        },
         Command::CompareWeldingTees { network, condition_id } => {
             from_result(piping_stress::tee_comparison::compare(&network, &condition_id))
         }
@@ -3419,6 +3470,10 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 "provenance": provenance_flange_leakage(),
             }))
         }
+        Command::ReviewVerticalPump { input } => match piping_stress::api610::vertical::review(&input) {
+            Ok(reading) => ok_with_provenance(&reading, vertical_provenance()),
+            Err(message) => CommandResponse::Error { message, details: None },
+        },
         Command::CheckApi610 {
             suction,
             discharge,

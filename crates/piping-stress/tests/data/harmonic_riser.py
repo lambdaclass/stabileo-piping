@@ -8,6 +8,7 @@ import json
 
 import numpy as np
 from scipy.linalg import solveh_banded
+from scipy.linalg.blas import dgemm, dgemv
 
 from pressure_3d import advance
 
@@ -93,7 +94,7 @@ def traction(x, rule, cap):
     shape, grad, w = rule
     ds, dr, dt = np.einsum('qi,aqj->jai', x, grad)
     area = np.cross(dr, dt) if cap else np.cross(dt, ds)
-    return shape.T @ (area * (w*1000*(BORE/AREA if cap else 1.))[:, None])
+    return dgemm(1., shape.T, area * (w*1000*(BORE/AREA if cap else 1.))[:, None])
 
 
 def element(x, rule):
@@ -113,7 +114,9 @@ def element(x, rule):
         b[j+3, :, :, k] = np.sqrt(G)*g[:, :, j]
     b[6] = np.sqrt(LAME)*g
     b = b.reshape(-1, x.size)
-    return b.T @ b, -BODY*(shape.T @ dv)
+    # Use the same BLAS as SciPy's linear solves. The default NumPy
+    # matmul on Accelerate can flag overflow for these finite products.
+    return dgemm(1., b.T, b), dgemv(-BODY, shape.T, dv)
 
 
 def solve(n, order, radius=NOMINAL):
@@ -147,7 +150,7 @@ def solve(n, order, radius=NOMINAL):
     np.testing.assert_allclose(np.cross(xyz, p).sum(axis=0), 0., atol=1e-10)
     f = loads[width:]  # clamp the entire inlet
     u = solveh_banded(band[:, width:], f, lower=True)
-    response = f[:, :6].T @ u
+    response = dgemm(1., f[:, :6].T, u)
     h = response[:, :6]
     np.testing.assert_allclose(h, h.T, atol=1e-11, rtol=0)
     np.linalg.cholesky(h)

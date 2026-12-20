@@ -6,6 +6,7 @@ import { memberPanel } from "./member-diagram.ts";
 import { waveControls } from "./wave-playback.ts";
 import { modalControls } from "./modal-playback.ts";
 import { revisionPanel } from "./revisions.ts";
+import { addPressureExamples, pressureExamples } from "./pressure-examples.ts";
 import { StructuralReview } from "./structural-review.ts";
 import { reviewReducers } from "./reducer-review.ts";
 import {bindWorkbenchLayout} from "./workbench-layout.ts";
@@ -27,6 +28,7 @@ import "./review-side.css";
 import { ReviewSide } from "./review-side.ts";
 import {bindWorkbenchTools, openContextMenu, type Action} from "./workbench-tools.ts";
 import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
+import { openVerticalPump, verticalExample } from "./vertical-pump.ts";
 import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
@@ -956,10 +958,11 @@ class PipingWorkbenchApp {
     });
 
     // Example switcher
+    addPressureExamples(byId("example-menu"));
     document.querySelectorAll<HTMLButtonElement>("[data-example]").forEach((btn) => {
       btn.addEventListener("click", () => {
         const ex = btn.dataset.example;
-        if (ex !== "pump-to-vessel" && ex !== "loop-network") return;
+        if (!ex) return;
         void this.loadExample(ex);
       });
     });
@@ -1859,7 +1862,7 @@ class PipingWorkbenchApp {
 
   private renderPumps(): void {
     if (this.resultGrid !== "pumps" || !["solved", "preview"].includes(this.solveState)) return;
-    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => this.framePump(id, "Connections"));
+    renderPumpReview(byId("pump-result-grid"), this.bundle, this.units, id => this.framePump(id, "Connections"), () => openVerticalPump(downloadText));
   }
 
   private fitPiping(): void {
@@ -1996,15 +1999,23 @@ class PipingWorkbenchApp {
 
   // ── Engine Actions ────────────────────────────────────────────────
 
-  private async loadExample(name: "pump-to-vessel" | "loop-network"): Promise<void> {
+  private async loadExample(name: string): Promise<void> {
+    const revision = ++this.importRevision;
     try {
-      const res = await engine.loadExample(name);
+      const example = pressureExamples.find(sample=>sample.id===name);
+      const res = example ? await engine.evaluateWireNetwork(example.network)
+        : name==="pump-to-vessel" || name==="loop-network" ? await engine.loadExample(name) : undefined;
+      if (!res || revision !== this.importRevision) return;
       this.reportInfo = undefined;
       this.selection = null;
       this.renderedEditorKey = "";
       this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
       this.updateExampleSelection(name);
+      if (example) {
+        this.switchTab("issues");
+        this.structuralReview.startWallExample(this.bundle.network, example);
+      }
     } catch (err) {
       this.toast("fail", "Example Failed", err instanceof Error ? err.message : String(err));
     }
@@ -2045,7 +2056,7 @@ class PipingWorkbenchApp {
       const active = button.dataset.example === name;
       button.classList.toggle("active", active);
       button.setAttribute("aria-pressed", String(active));
-      if (active) label = button.textContent?.trim() || label;
+      if (active) label = button.querySelector("b")?.textContent || button.textContent?.trim() || label;
     }
     byId("example-summary").title = name ? `Built-in examples · ${label}` : "Built-in examples";
   }
@@ -3004,6 +3015,7 @@ class PipingWorkbenchApp {
       }
     }
     switch (command) {
+      case "reviewVerticalPump": return { command, input: verticalExample };
       case "reviewFlangeContact":
         return { command, input: {
           studCount: 12, boltCircleMm: 269.9, gasketIdMm: 168, gasketDiameterMm: 186, gasketOdMm: 205,

@@ -501,6 +501,38 @@ impl RitzModel {
         (1000. * dot(x, &self.mass.sym_mat_vec(x))).max(0.).sqrt()
     }
 
+    /// Dense physical operators for small independent integration benchmarks.
+    /// Each outer list is a column. Use the sparse mass product and unaveraged
+    /// unit responses, without projection or the complete basis eigensolver.
+    pub fn validation_operators(&self) -> Result<serde_json::Value, String> {
+        let n = self.free_dofs();
+        if n > 512 {
+            return Err("Export limited to 512 free DOFs".into());
+        }
+        let mut f = vec![0.; self.dofs.n_total];
+        let mut flexibility = Vec::new();
+        let mut reactions = Vec::new();
+        let mut mass = Vec::new();
+        let mut coupling = Vec::new();
+        for j in 0..n {
+            f[j] = 1.;
+            let (u, r) = self.static_solve(&f)?;
+            let m = self.mass.sym_mat_vec(&f);
+            flexibility.push(u[..n].to_vec());
+            reactions.push(r);
+            mass.push(m[..n].to_vec());
+            coupling.push(self.mass_rows_of(&m));
+            f[j] = 0.;
+        }
+        let channels: Vec<_> = (0..self.channels.len())
+            .map(|c| self.channel_load(c)[..n].to_vec())
+            .collect();
+        Ok(
+            serde_json::json!({"flexibility":flexibility,"reaction":reactions,"mass":mass,
+            "coupling":coupling,"channels":channels,"rows":self.rows}),
+        )
+    }
+
     /// Every free mode from dense flexibility and mass. Costs one static solve per free DOF
     /// and O(n³) work. Independent of the production eigensolver.
     pub fn complete(&self) -> Result<(ReactionBasis, CompleteDiagnostics), String> {
@@ -1476,6 +1508,14 @@ pub fn convergence_guard(
             Some(compare(&a, &b)?)
         }
     };
+    Ok(make_guard(basis, time, coarse_time_step))
+}
+
+fn make_guard(
+    basis: ReactionComparison,
+    time: Option<ReactionComparison>,
+    coarse_time_step: bool,
+) -> ConvergenceGuard {
     let check = if basis.check == LoadModeCheck::Review
         || time
             .as_ref()
@@ -1486,12 +1526,52 @@ pub fn convergence_guard(
     } else {
         LoadModeCheck::WithinThreshold
     };
-    Ok(ConvergenceGuard {
+    ConvergenceGuard {
         basis,
         time,
         coarse_time_step,
         check,
-    })
+    }
+}
+
+/// Dynamics 11 diagnostic. Compare b blocks to b + ceil(b/4), probing drift
+/// beyond a single adjacent block when b > 4.
+pub fn forward_blocks(blocks: usize) -> Result<usize, String> {
+    if blocks < 2 {
+        return Err("The forward comparison needs at least two Ritz blocks".into());
+    }
+    blocks
+        .checked_add(blocks.div_ceil(4))
+        .ok_or_else(|| "Too many Ritz blocks".into())
+}
+
+/// Compare the actual candidate (analytical or Newmark) against the analytical
+/// response of a basis with 25% more Krylov blocks. No complete basis is needed.
+/// The denominator is the refined history's peak at the same support. As with
+/// [`compare`], `sensitive` is the raw 5% screen. This is not an error bound.
+pub fn forward_comparison(
+    basis: &ReactionBasis,
+    refined: &ReactionBasis,
+    damping_ratio: f64,
+    loads: &[LoadHistory],
+    duration_s: f64,
+    steps: usize,
+    integration: Integration,
+) -> Result<ReactionComparison, String> {
+    match (basis.enrichment, refined.enrichment) {
+        (Some([r, b]), Some([rr, br]))
+            if r == rr
+                && br == forward_blocks(b)?
+                && Arc::ptr_eq(&basis.model_id, &refined.model_id)
+                && basis.rows == refined.rows => {}
+        _ => return Err("Expected a forward refinement of the same Ritz model".into()),
+    }
+    let run =
+        |b: &ReactionBasis, i| reaction_history(b, damping_ratio, loads, duration_s, steps, i);
+    compare(
+        &run(basis, integration)?,
+        &run(refined, Integration::Analytical)?,
+    )
 }
 
 /// Safety factor of [`error_estimate`]: a support is flagged when its estimate exceeds
@@ -1570,8 +1650,8 @@ pub struct ReactionErrorEstimate {
 
 /// Experimental a-posteriori estimate of the reaction error of an enriched history, without
 /// any reference. `basis` and `next` must be [`RitzModel::ritz`] with `b` and `b + 1` blocks
-/// from the same `RitzModel` instance. Diagnostic only: it is not a bound, it does not replace
-/// [`convergence_guard`], and nothing depends on it.
+/// from the same `RitzModel` instance. This is the Core 10.1 baseline. For the three
+/// checks together use [`RitzModel::reaction_review_basis`].
 ///
 /// - **Residual.** The Galerkin displacement misses `e ≈ K⁻¹ r(t)` for the dynamic residual
 ///   `r = B f − M ü − K u`. Its part outside the space only involves the image of the inertia
@@ -1595,6 +1675,36 @@ pub fn error_estimate(
     steps: usize,
     integration: Integration,
 ) -> Result<ReactionErrorEstimate, String> {
+    Ok(estimate_run(
+        basis,
+        next,
+        damping_ratio,
+        loads,
+        duration_s,
+        steps,
+        integration,
+    )?
+    .estimate)
+}
+
+// Keep each trace available for the nested and forward comparisons. Every
+// detector uses the same candidate, including the same Newmark substeps.
+struct EstimateRun {
+    candidate: ReactionHistory,
+    analytical: ReactionHistory,
+    fine: Option<ReactionHistory>,
+    estimate: ReactionErrorEstimate,
+}
+
+fn estimate_run(
+    basis: &ReactionBasis,
+    next: &ReactionBasis,
+    damping_ratio: f64,
+    loads: &[LoadHistory],
+    duration_s: f64,
+    steps: usize,
+    integration: Integration,
+) -> Result<EstimateRun, String> {
     let residual = basis
         .residual
         .as_ref()
@@ -1791,7 +1901,7 @@ pub fn error_estimate(
             .iter()
             .map(|a| a.force_kn.flagged || a.moment_knm.flagged),
     );
-    Ok(ReactionErrorEstimate {
+    let estimate = ReactionErrorEstimate {
         integration,
         force_flags,
         moment_flags,
@@ -1804,7 +1914,185 @@ pub fn error_estimate(
         check,
         anchors,
         coordinates,
+    };
+    Ok(EstimateRun {
+        candidate,
+        analytical,
+        fine,
+        estimate,
     })
+}
+
+/// Four reduced bases of one model, reusable across load histories. The
+/// complete modal basis is neither built nor accepted by this diagnostic.
+pub struct ReactionReviewBasis {
+    candidate: ReactionBasis,
+    half: ReactionBasis,
+    next: ReactionBasis,
+    refined: ReactionBasis,
+    refined_blocks: usize,
+}
+
+impl RitzModel {
+    /// Prepare the reference-free Dynamics 11 diagnostic. A failed enrichment
+    /// is an error, never a quiet comparison or an automatic fallback.
+    pub fn reaction_review_basis(
+        &self,
+        blocks: usize,
+    ) -> Result<(ReactionReviewBasis, RitzDiagnostics), String> {
+        let refined_blocks = forward_blocks(blocks)?;
+        let (candidate, diag) = self.ritz(blocks)?;
+        let half = self.ritz(blocks / 2)?.0;
+        let next = self.ritz(blocks + 1)?.0;
+        let refined = if refined_blocks == blocks + 1 {
+            next.clone()
+        } else {
+            self.ritz(refined_blocks)?.0
+        };
+        Ok((
+            ReactionReviewBasis {
+                candidate,
+                half,
+                next,
+                refined,
+                refined_blocks,
+            },
+            diag,
+        ))
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewFlags {
+    pub estimate: bool,
+    pub nested: bool,
+    pub forward: bool,
+    pub review: bool,
+}
+
+impl ReviewFlags {
+    fn new(
+        estimate: &EstimatedError,
+        nested: &VectorError,
+        time: Option<&VectorError>,
+        refined: &VectorError,
+    ) -> Self {
+        let estimate = estimate.flagged;
+        let nested = nested.sensitive || time.is_some_and(|v| v.sensitive);
+        // Same safety factor as the adjacent-block test. Use the refined
+        // support peak here, retaining the absolute floor even near zero.
+        let forward = ESTIMATE_SAFETY * refined.difference > (0.05 * refined.peak).max(1e-6);
+        Self {
+            estimate,
+            nested,
+            forward,
+            review: estimate || nested || forward,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnchorReview {
+    pub node_id: NodeId,
+    pub force: ReviewFlags,
+    pub moment: ReviewFlags,
+}
+
+/// Request review when ANY of the three signals fires at the same support
+/// and component. A quiet screen supplies no bound or design verdict.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReactionReview {
+    pub check: LoadModeCheck,
+    pub anchors: Vec<AnchorReview>,
+    pub estimate: ReactionErrorEstimate,
+    pub old_guard: ConvergenceGuard,
+    pub forward: ReactionComparison,
+    pub refined_blocks: usize,
+}
+
+impl ReactionReviewBasis {
+    /// Return the exact candidate used to form the checks, so a benchmark
+    /// can score it independently after making the reference-free decision.
+    pub fn review(
+        &self,
+        damping_ratio: f64,
+        loads: &[LoadHistory],
+        duration_s: f64,
+        steps: usize,
+        integration: Integration,
+    ) -> Result<(ReactionHistory, ReactionReview), String> {
+        let EstimateRun {
+            candidate,
+            analytical,
+            fine,
+            estimate,
+        } = estimate_run(
+            &self.candidate,
+            &self.next,
+            damping_ratio,
+            loads,
+            duration_s,
+            steps,
+            integration,
+        )?;
+        let run = |b: &ReactionBasis| {
+            reaction_history(
+                b,
+                damping_ratio,
+                loads,
+                duration_s,
+                steps,
+                Integration::Analytical,
+            )
+        };
+        let nested = compare(&run(&self.half)?, &analytical)?;
+        let forward = compare(&candidate, &run(&self.refined)?)?;
+        let time = fine.as_ref().map(|f| compare(&candidate, f)).transpose()?;
+        let coarse = match integration {
+            Integration::Analytical => false,
+            Integration::Newmark { substeps } => {
+                duration_s / (steps * substeps) as f64 * self.candidate.highest_hz() > 1. / 20.
+            }
+        };
+        let old_guard = make_guard(nested, time, coarse);
+        let mut anchors = Vec::with_capacity(estimate.anchors.len());
+        // Every comparison above checked the identical support slots and time grid.
+        for (i, e) in estimate.anchors.iter().enumerate() {
+            let n = &old_guard.basis.anchors[i];
+            let t = old_guard.time.as_ref().map(|c| &c.anchors[i]);
+            let r = &forward.anchors[i];
+            anchors.push(AnchorReview {
+                node_id: e.node_id,
+                force: ReviewFlags::new(
+                    &e.force_kn,
+                    &n.force_kn,
+                    t.map(|v| &v.force_kn),
+                    &r.force_kn,
+                ),
+                moment: ReviewFlags::new(
+                    &e.moment_knm,
+                    &n.moment_knm,
+                    t.map(|v| &v.moment_knm),
+                    &r.moment_knm,
+                ),
+            });
+        }
+        let check = summarize(anchors.iter().map(|a| a.force.review || a.moment.review));
+        Ok((
+            candidate,
+            ReactionReview {
+                check,
+                anchors,
+                estimate,
+                old_guard,
+                forward,
+                refined_blocks: self.refined_blocks,
+            },
+        ))
+    }
 }
 
 #[cfg(test)]

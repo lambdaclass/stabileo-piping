@@ -1,11 +1,13 @@
 //! Dynamics 10: load-dependent Ritz enrichment of support reactions, compared against a
 //! complete dense modal reference. Diagnostic only. See docs/CORE_10_DYNAMICS.md.
 //!
-//! core10_dynamics <header|loop|riser> <divisions> <retained modes> <Ritz blocks> <intervals>
+//! core10_dynamics <header|loop|riser|ring|ladder|fork> <divisions> <retained modes> <Ritz blocks> <intervals>
 //!                 [--substeps N] [--json PATH]
-//! core10_dynamics diagnose <header|loop|riser> <divisions> <retained modes> <intervals>
-//!                 --blocks B1,B2,… [--substeps N] [--json PATH]
+//! core10_dynamics diagnose <header|loop|riser|ring|ladder|fork> <divisions> <retained modes> <intervals>
+//!                 --blocks B1,B2,… [--substeps N] [--forward] [--json PATH]
 //! core10_dynamics summarize PATH…
+//! core10_dynamics <ring-validation|ladder-validation|fork-validation> PATH
+//! See docs/CORE_11_DYNAMICS.md for the three-way diagnostic. --forward is accepted for compatibility.
 //!
 //! `diagnose` scores reference-free error detectors against the complete modal reference,
 //! support by support. `summarize` pools the records of several `diagnose` JSON files.
@@ -19,12 +21,15 @@ use piping_stress::{
     dynamics::{
         ritz::{
             self, CompleteDiagnostics, ConvergenceGuard, Integration, LoadChannel, LoadHistory,
-            ReactionBasis, ReactionComparison, ReactionErrorEstimate, RitzDiagnostics, RitzModel,
+            ReactionBasis, ReactionComparison, ReactionReview, RitzDiagnostics, RitzModel,
         },
         ModalOptions,
     },
     StressOptions,
 };
+
+#[path = "core10_dynamics/holdout.rs"]
+mod holdout;
 
 const DURATION_S: f64 = 1.2;
 const DAMPING: f64 = 0.035;
@@ -416,11 +421,124 @@ fn riser_case(parts: usize) -> Case {
     }
 }
 
+/// A skew closed loop and three out-of-plane anchor legs. The first closed cycle in
+/// this benchmark. The series is locked before scoring any reaction differences.
+fn ring_case(parts: usize) -> Case {
+    let points = [
+        [0., 0., 3.],
+        [8., 0., 3.],
+        [12., 5., 4.],
+        [9., 11., 5.],
+        [2., 10., 4.],
+        [-3., 4., 3.],
+        [0., 0., -1.],
+        [16., 5., 1.],
+        [2., 14., 8.],
+    ];
+    let nodes = points
+        .into_iter()
+        .enumerate()
+        .map(|(i, p)| station(i + 1, p, i >= 6))
+        .collect();
+    let runs = [
+        (1, 2, 150),
+        (2, 3, 150),
+        (3, 4, 150),
+        (4, 5, 150),
+        (5, 6, 150),
+        (6, 1, 150),
+        (1, 7, 100),
+        (3, 8, 80),
+        (5, 9, 150),
+    ];
+    let channels = vec![
+        LoadChannel {
+            node_id: 2,
+            axis: [1., -2., 3.],
+        },
+        LoadChannel {
+            node_id: 4,
+            axis: [2., 1., 0.],
+        },
+        LoadChannel {
+            node_id: 6,
+            axis: [-1., 1., 2.],
+        },
+    ];
+    // Fixed LCG, high 32 bits. Signed amplitudes in whole newtons, timing
+    // in half-millisecond ticks. The twelve histories vary in bandwidth.
+    let mut seed = 11_235_813_u64;
+    let mut draw = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        (seed >> 32) as u32
+    };
+    let mut loads = Vec::new();
+    for (i, name) in [
+        "r01", "r02", "r03", "r04", "r05", "r06", "r07", "r08", "r09", "r10", "r11", "r12",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut histories = Vec::new();
+        for _ in &channels {
+            let mut tick = 1 + draw() % 60;
+            let mut knots = vec![0., tick as f64 / 2000.];
+            let mut forces = vec![0., 0.];
+            for _ in 0..12 {
+                tick += (1 + draw() % 4) * [1, 2, 6, 24][i % 4];
+                knots.push(tick as f64 / 2000.);
+                forces.push((draw() % 6001) as f64 - 3000.);
+            }
+            knots.extend([(tick + 1 + draw() % 8) as f64 / 2000., DURATION_S]);
+            forces.extend([0., 0.]);
+            histories.push(history(&knots, &forces));
+        }
+        loads.push((name, histories));
+    }
+    Case {
+        net: network("Dynamics 11 skew ring", nodes, &runs, parts),
+        channels,
+        loads,
+    }
+}
+
+/// Provide the physical input and complete response for the independent SciPy check.
+/// No Rust eigenvectors, mode participation or modal reaction coefficients are used
+/// for the other integrator.
+fn validation(name: &str, path: &str) -> Result<(), String> {
+    let case = case_named(name, 6)?;
+    let model = build(&case, 24)?;
+    let (complete, _) = model.complete()?;
+    let mut histories = Vec::new();
+    for (name, loads) in &case.loads {
+        let result = ritz::reaction_history(
+            &complete,
+            DAMPING,
+            loads,
+            DURATION_S,
+            2400,
+            Integration::Analytical,
+        )?;
+        histories.push(serde_json::json!({
+            "name":name, "loads":loads, "nodes":result.nodes, "values":result.values
+        }));
+    }
+    let out = serde_json::json!({
+        "case":name, "network":case.net, "operators":model.validation_operators()?, "omega":complete.omega,
+        "durationS":DURATION_S,"damping":DAMPING,"steps":2400,"histories":histories
+    });
+    let file = std::fs::File::create(path).map_err(|e| e.to_string())?;
+    serde_json::to_writer(std::io::BufWriter::new(file), &out).map_err(|e| e.to_string())
+}
+
 fn case_named(name: &str, parts: usize) -> Result<Case, String> {
     Ok(match name {
         "header" => header_case(parts),
         "loop" => loop_case(parts),
         "riser" => riser_case(parts),
+        "ring" => ring_case(parts),
+        "ladder" => holdout::ladder(parts),
+        "fork" => holdout::fork(parts),
         _ => return Err(format!("Unknown case {name}")),
     })
 }
@@ -606,6 +724,20 @@ struct Record {
     composite_flag: bool,
     /// `blocks` against `blocks + 1`, both analytical.
     next_block_percent: f64,
+    /// Dynamics 11. Older reports have no forward comparison, never count them as quiet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    forward: Option<Forward>,
+    /// Actual diagnostic decision made before scoring against the reference.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    review_flag: Option<bool>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct Forward {
+    blocks: usize,
+    percent: f64,
+    flag: bool,
 }
 
 #[derive(serde::Serialize)]
@@ -615,8 +747,8 @@ struct DiagnoseHistory {
     held_out: bool,
     integration: Integration,
     truth: ReactionComparison,
-    estimate: ReactionErrorEstimate,
-    old_guard: ConvergenceGuard,
+    #[serde(flatten)]
+    review: ReactionReview,
 }
 
 #[derive(serde::Serialize)]
@@ -672,75 +804,56 @@ fn diagnose(
     let mut configs = Vec::new();
     let mut records = Vec::new();
     for &b in blocks {
-        let (enriched, ritz_diag) = model.ritz(b)?;
-        let (next, _) = model.ritz(b + 1)?;
+        let (probe, ritz_diag) = model.reaction_review_basis(b)?;
+        let size = ritz_diag.retained_modes + ritz_diag.ritz_vectors;
         let mut histories = Vec::new();
         for (label, loads) in &case.loads {
-            let go = |basis: &ReactionBasis, i| {
-                ritz::reaction_history(basis, DAMPING, loads, DURATION_S, steps, i)
-            };
-            let reference = go(&complete, Integration::Analytical)?;
-            let analytical = go(&enriched, Integration::Analytical)?;
-            let old_guard = ritz::convergence_guard(
-                &model,
-                b,
+            let reference = ritz::reaction_history(
+                &complete,
                 DAMPING,
                 loads,
                 DURATION_S,
                 steps,
-                Some(substeps),
+                Integration::Analytical,
             )?;
-            let time = old_guard.time.as_ref().ok_or("Missing time guard")?;
             for integration in [Integration::Analytical, Integration::Newmark { substeps }] {
-                let candidate = match integration {
-                    Integration::Analytical => analytical.clone(),
-                    _ => go(&enriched, integration)?,
-                };
+                let (candidate, review) =
+                    probe.review(DAMPING, loads, DURATION_S, steps, integration)?;
+                // No complete solution enters the decision above.
                 let truth = ritz::compare(&candidate, &reference)?;
-                let estimate = ritz::error_estimate(
-                    &enriched,
-                    &next,
-                    DAMPING,
-                    loads,
-                    DURATION_S,
-                    steps,
-                    integration,
-                )?;
-                let newmark = matches!(integration, Integration::Newmark { .. });
-                // The nested basis comparison is analytical. Only the Newmark
-                // candidate uses the step refinement and shortest-period check.
-                let mut guard = old_guard.clone();
-                if !newmark {
-                    guard.time = None;
-                    guard.coarse_time_step = false;
-                    guard.check = guard.basis.check;
-                }
                 for (i, t) in truth.anchors.iter().enumerate() {
-                    let e = &estimate.anchors[i];
-                    let n = &old_guard.basis.anchors[i];
-                    let tm = &time.anchors[i];
-                    assert!(
-                        e.node_id == t.node_id && n.node_id == t.node_id && tm.node_id == t.node_id
-                    );
-                    let components = [
-                        ("force", &t.force_kn, &e.force_kn, &n.force_kn, &tm.force_kn),
+                    let decision = &review.anchors[i];
+                    let e = &review.estimate.anchors[i];
+                    let n = &review.old_guard.basis.anchors[i];
+                    let tm = review.old_guard.time.as_ref().map(|time| &time.anchors[i]);
+                    let f = &review.forward.anchors[i];
+                    assert_eq!(decision.node_id, t.node_id);
+                    for (component, tv, ev, nv, tmv, fv, flags) in [
+                        (
+                            "force",
+                            &t.force_kn,
+                            &e.force_kn,
+                            &n.force_kn,
+                            tm.map(|m| m.force_kn),
+                            &f.force_kn,
+                            decision.force,
+                        ),
                         (
                             "moment",
                             &t.moment_knm,
                             &e.moment_knm,
                             &n.moment_knm,
-                            &tm.moment_knm,
+                            tm.map(|m| m.moment_knm),
+                            &f.moment_knm,
+                            decision.moment,
                         ),
-                    ];
-                    for (component, tv, ev, nv, tmv) in components {
-                        let time_flag = newmark && tmv.sensitive;
-                        let time_percent = if newmark { tmv.percent } else { 0. };
+                    ] {
                         records.push(Record {
                             grid: (parts, steps),
                             case: name.into(),
                             retained: model.production_modes(),
                             blocks: b,
-                            size: enriched.len(),
+                            size,
                             history: (*label).into(),
                             held_out: held_out(name, model.production_modes()),
                             integration: integration_tag(integration),
@@ -749,14 +862,20 @@ fn diagnose(
                             true_percent: tv.percent,
                             true_flag: tv.sensitive,
                             estimate_percent: ev.percent,
-                            estimate_flag: ev.flagged,
+                            estimate_flag: flags.estimate,
                             residual_percent: ev.residual_percent,
                             time_percent: ev.time_percent,
                             unresolved_percent: ev.unresolved_percent,
-                            nested_percent: nv.percent + time_percent,
-                            nested_flag: nv.sensitive || time_flag,
-                            composite_flag: nv.sensitive || time_flag || guard.coarse_time_step,
+                            nested_percent: nv.percent + tmv.map_or(0., |v| v.percent),
+                            nested_flag: flags.nested,
+                            composite_flag: flags.nested || review.old_guard.coarse_time_step,
                             next_block_percent: ev.next_block_percent,
+                            forward: Some(Forward {
+                                blocks: review.refined_blocks,
+                                percent: fv.percent,
+                                flag: flags.forward,
+                            }),
+                            review_flag: Some(flags.review),
                         });
                     }
                 }
@@ -765,14 +884,13 @@ fn diagnose(
                     held_out: held_out(name, model.production_modes()),
                     integration,
                     truth,
-                    estimate,
-                    old_guard: guard,
+                    review,
                 });
             }
         }
         configs.push(DiagnoseConfig {
             blocks: b,
-            size: enriched.len(),
+            size,
             ritz: ritz_diag,
             histories,
         });
@@ -820,7 +938,7 @@ fn score(records: &[Record]) -> Vec<Score> {
         let v = basis + r.time_percent;
         (v > 5. || r.unresolved_percent > 5., Some(v))
     }
-    let detectors: [(&'static str, Get); 6] = [
+    let mut detectors: Vec<(&'static str, Get)> = vec![
         ("estimate", |r| (r.estimate_flag, Some(r.estimate_percent))),
         // Exploratory union after inspecting the original misses. This combines
         // flags, not numerical bounds. It has no role in the production check.
@@ -830,6 +948,26 @@ fn score(records: &[Record]) -> Vec<Score> {
         ("nested", |r| (r.nested_flag, Some(r.nested_percent))),
         ("composite", |r| (r.composite_flag, None)),
     ];
+    if records.iter().all(|r| r.review_flag.is_some()) {
+        detectors.insert(0, ("review", |r| (r.review_flag.unwrap(), None)));
+    }
+    if records.iter().all(|r| r.forward.is_some()) {
+        detectors.push(("forwardOnly", |r| {
+            let f = r.forward.as_ref().unwrap();
+            (f.flag, Some(f.percent))
+        }));
+        // Compare both directions of enrichment: a small forward change can coincide
+        // with a large change when removing blocks, and vice versa.
+        detectors.push(("forward", |r| {
+            (r.estimate_flag || r.forward.as_ref().unwrap().flag, None)
+        }));
+        detectors.push(("threeWay", |r| {
+            (
+                r.estimate_flag || r.nested_flag || r.forward.as_ref().unwrap().flag,
+                None,
+            )
+        }));
+    }
     let subsets: [(&'static str, fn(&Record) -> bool); 3] = [
         ("all", |_| true),
         ("designed", |r| !r.held_out),
@@ -847,7 +985,7 @@ fn score(records: &[Record]) -> Vec<Score> {
         if chosen.is_empty() {
             continue;
         }
-        for (detector, get) in detectors {
+        for &(detector, get) in &detectors {
             let mut s = Score {
                 detector,
                 level: "support",
@@ -929,45 +1067,52 @@ fn print_diagnose(d: &Diagnose) {
         "Percent of each support's peak, worst support. resid/next/time/unres are the estimate's parts (max of force and moment)."
     );
     println!(
-        "blocks size history  integration   true F%/M%        estimate F%/M%     resid    next    time   unres  est   nested F%/M%      old   top coordinate"
+        "blocks size history  integration   true F%/M%        estimate F%/M%     resid    next    time   unres  est   nested F%/M%      old   decision   top coordinate"
     );
     let review = |c| c == piping_stress::dynamics::transient::LoadModeCheck::Review;
     for c in &d.configs {
         for h in &c.histories {
             let newmark = matches!(h.integration, Integration::Newmark { .. });
-            let t = h.old_guard.time.as_ref().filter(|_| newmark);
+            let t = h.review.old_guard.time.as_ref().filter(|_| newmark);
             let add = |f: fn(&ReactionComparison) -> f64| t.map_or(0., f);
             let most = |f: fn(&ritz::EstimatedError) -> f64| {
-                h.estimate
+                h.review
+                    .estimate
                     .anchors
                     .iter()
                     .flat_map(|a| [f(&a.force_kn), f(&a.moment_knm)])
                     .fold(0., f64::max)
             };
-            let top = h.estimate.coordinates.first().map_or(String::new(), |k| {
-                format!(
-                    "#{} {:.0} Hz rho={:.1e} {:.2}%",
-                    k.index, k.hz, k.pair_residual, k.percent
-                )
-            });
+            let top = h
+                .review
+                .estimate
+                .coordinates
+                .first()
+                .map_or(String::new(), |k| {
+                    format!(
+                        "#{} {:.0} Hz rho={:.1e} {:.2}%",
+                        k.index, k.hz, k.pair_residual, k.percent
+                    )
+                });
             println!(
-                "{:>6} {:>4} {:<8} {:<13} {:>7.3}/{:<7.3}  {:>7.3}/{:<7.3}  {:>7.2} {:>7.2} {:>7.2} {:>7.2}  {:<4}  {:>7.3}/{:<7.3}  {:<4}  {}",
+                "{:>6} {:>4} {:<8} {:<13} {:>7.3}/{:<7.3}  {:>7.3}/{:<7.3}  {:>7.2} {:>7.2} {:>7.2} {:>7.2}  {:<4}  {:>7.3}/{:<7.3}  {:<4}  {:<8}   {}",
                 c.blocks,
                 c.size,
                 h.history,
                 integration_tag(h.integration),
                 h.truth.max_force_percent,
                 h.truth.max_moment_percent,
-                h.estimate.max_force_percent,
-                h.estimate.max_moment_percent,
+                h.review.estimate.max_force_percent,
+                h.review.estimate.max_moment_percent,
                 most(|e| e.residual_percent),
                 most(|e| e.next_block_percent),
                 most(|e| e.time_percent),
                 most(|e| e.unresolved_percent),
-                if review(h.estimate.check) { "rev" } else { "ok" },
-                h.old_guard.basis.max_force_percent + add(|c| c.max_force_percent),
-                h.old_guard.basis.max_moment_percent + add(|c| c.max_moment_percent),
-                if review(h.old_guard.check) { "rev" } else { "ok" },
+                if review(h.review.estimate.check) { "rev" } else { "ok" },
+                h.review.old_guard.basis.max_force_percent + add(|c| c.max_force_percent),
+                h.review.old_guard.basis.max_moment_percent + add(|c| c.max_moment_percent),
+                if review(h.review.old_guard.check) { "rev" } else { "ok" },
+                if review(h.review.check) { "review" } else { "quiet" },
                 top
             );
         }
@@ -1057,9 +1202,15 @@ fn print(o: &Output) {
 
 fn main() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [action, path] = args.as_slice() {
+        if let Some(name @ ("ring" | "ladder" | "fork")) = action.strip_suffix("-validation") {
+            return validation(name, path);
+        }
+    }
     let mut substeps = 16;
     let mut json = None;
     let mut blocks: Option<String> = None;
+    let mut forward = false;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(a) = it.next() {
@@ -1071,9 +1222,13 @@ fn main() -> Result<(), String> {
                     .ok_or("--substeps N")?
             }
             "--json" => json = Some(it.next().ok_or("--json PATH")?.clone()),
+            "--forward" => forward = true,
             "--blocks" => blocks = Some(it.next().ok_or("--blocks B1,B2,…")?.clone()),
             _ => positional.push(a.clone()),
         }
+    }
+    if forward && positional.first().map(String::as_str) != Some("diagnose") {
+        return Err("--forward is only available with diagnose".into());
     }
     if positional.first().map(String::as_str) == Some("summarize") {
         let scores = summarize(&positional[1..])?;
@@ -1086,7 +1241,7 @@ fn main() -> Result<(), String> {
         return Ok(());
     }
     if positional.first().map(String::as_str) == Some("diagnose") {
-        let usage = "Expected diagnose <header|loop|riser> <divisions 1-16> <retained modes 2-256> <intervals 1-9600> --blocks B1,B2,… (each 2-256)";
+        let usage = "Expected diagnose <header|loop|riser|ring|ladder|fork> <divisions 1-16> <retained modes 2-256> <intervals 1-9600> --blocks B1,B2,… (each 2-256)";
         let [_, case, numbers @ ..] = positional.as_slice() else {
             return Err(usage.into());
         };
@@ -1113,7 +1268,7 @@ fn main() -> Result<(), String> {
         }
         return Ok(());
     }
-    let usage = "Expected <header|loop|riser> <divisions 1-16> <retained modes 2-256> <Ritz blocks 2-256> <intervals 1-9600>";
+    let usage = "Expected <header|loop|riser|ring|ladder|fork> <divisions 1-16> <retained modes 2-256> <Ritz blocks 2-256> <intervals 1-9600>";
     let [case, numbers @ ..] = positional.as_slice() else {
         return Err(usage.into());
     };
@@ -1308,17 +1463,201 @@ mod tests {
     }
 
     #[test]
+    fn skew_ring_histories_are_reproducible_and_grid_aligned() {
+        let case = ring_case(6);
+        assert_eq!(case.loads.len(), 12);
+        assert_eq!(case.loads, ring_case(6).loads);
+        assert_eq!(case.loads[0].1[0].force_n[2], -169.);
+        assert_eq!(case.loads[0].1[0].knots_s[2], 0.0295);
+        for (_, loads) in &case.loads {
+            assert_eq!(loads.len(), 3);
+            for load in loads {
+                assert_eq!(load.knots_s.last(), Some(&DURATION_S));
+                assert!(load.knots_s.windows(2).all(|w| w[1] > w[0]));
+                assert!(load
+                    .knots_s
+                    .iter()
+                    .all(|t| (t * 2000. - (t * 2000.).round()).abs() < 1e-9));
+            }
+        }
+        let model = build(&case, 24).unwrap();
+        assert_eq!(model.free_dofs(), 306);
+        let dense = model.validation_operators().unwrap();
+        assert_eq!(dense["reaction"].as_array().unwrap().len(), 306);
+        assert_eq!(dense["rows"].as_array().unwrap().len(), 18);
+    }
+
+    #[test]
+    fn forward_refinement_compares_the_signed_candidate_with_a_larger_analytical_basis() {
+        assert_eq!(ritz::forward_blocks(5).unwrap(), 7);
+        assert!(ritz::forward_blocks(1).is_err());
+        assert!(ritz::forward_blocks(usize::MAX).is_err());
+        let case = loop_case(2);
+        let model = build(&case, 12).unwrap();
+        let loads = &case.loads[2].1;
+        let basis = model.ritz(8).unwrap().0;
+        let refined = model.ritz(10).unwrap().0;
+        let check = |b: &ReactionBasis, i| {
+            ritz::forward_comparison(&basis, b, DAMPING, loads, DURATION_S, 600, i)
+        };
+        let analytical = Integration::Analytical;
+        assert!(check(&model.ritz(9).unwrap().0, analytical).is_err());
+        assert!(check(&refined.truncated(refined.len()), analytical).is_err());
+        let other = build(&case, 12).unwrap();
+        assert!(check(&other.ritz(10).unwrap().0, analytical).is_err());
+        let history = |b, i| ritz::reaction_history(b, DAMPING, loads, DURATION_S, 600, i).unwrap();
+        let reference = history(&refined, analytical);
+        for integration in [analytical, Integration::Newmark { substeps: 2 }] {
+            let candidate = history(&basis, integration);
+            let direct = ritz::compare(&candidate, &reference).unwrap();
+            let guard = check(&refined, integration).unwrap();
+            assert_eq!(
+                serde_json::to_value(guard).unwrap(),
+                serde_json::to_value(direct).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn ring_r07_is_flagged_before_any_complete_reference_is_built() {
+        let case = ring_case(6);
+        let model = build(&case, 24).unwrap();
+        let loads = &case.loads.iter().find(|(id, _)| *id == "r07").unwrap().1;
+        assert!(model.reaction_review_basis(1).is_err());
+        let (probe, _) = model.reaction_review_basis(32).unwrap();
+        for integration in [
+            Integration::Analytical,
+            Integration::Newmark { substeps: 8 },
+        ] {
+            let (_, review) = probe
+                .review(DAMPING, loads, DURATION_S, 2400, integration)
+                .unwrap();
+            assert_eq!(review.refined_blocks, 40);
+            let n7 = review.anchors.iter().find(|a| a.node_id == 7).unwrap();
+            assert!(!n7.force.estimate);
+            assert!(n7.force.forward && n7.force.nested && n7.force.review);
+            assert_eq!(
+                review.estimate.check,
+                transient::LoadModeCheck::WithinThreshold
+            );
+            assert_eq!(review.check, transient::LoadModeCheck::Review);
+            let f = &review
+                .forward
+                .anchors
+                .iter()
+                .find(|a| a.node_id == 7)
+                .unwrap()
+                .force_kn;
+            assert!(f.percent > 3.8 && f.percent < 3.9 && !f.sensitive);
+        }
+    }
+
+    #[test]
+    fn review_matches_the_separate_detectors_including_newmark_step_doubling() {
+        let case = loop_case(2);
+        let model = build(&case, 12).unwrap();
+        let loads = &case.loads[2].1;
+        let (probe, _) = model.reaction_review_basis(8).unwrap();
+        let basis = model.ritz(8).unwrap().0;
+        let next = model.ritz(9).unwrap().0;
+        let refined = model.ritz(10).unwrap().0;
+        for integration in [
+            Integration::Analytical,
+            Integration::Newmark { substeps: 4 },
+        ] {
+            let (_, review) = probe
+                .review(DAMPING, loads, DURATION_S, 600, integration)
+                .unwrap();
+            let substeps = match integration {
+                Integration::Analytical => None,
+                Integration::Newmark { substeps } => Some(substeps),
+            };
+            let old_guard =
+                ritz::convergence_guard(&model, 8, DAMPING, loads, DURATION_S, 600, substeps)
+                    .unwrap();
+            let estimate =
+                ritz::error_estimate(&basis, &next, DAMPING, loads, DURATION_S, 600, integration)
+                    .unwrap();
+            let forward = ritz::forward_comparison(
+                &basis,
+                &refined,
+                DAMPING,
+                loads,
+                DURATION_S,
+                600,
+                integration,
+            )
+            .unwrap();
+            assert_eq!(
+                serde_json::to_value(review.old_guard).unwrap(),
+                serde_json::to_value(old_guard).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(review.estimate).unwrap(),
+                serde_json::to_value(estimate).unwrap()
+            );
+            assert_eq!(
+                serde_json::to_value(review.forward).unwrap(),
+                serde_json::to_value(forward).unwrap()
+            );
+        }
+    }
+
+    #[test]
+    fn forward_flags_complement_the_previous_guards_and_do_not_depend_on_reference_values() {
+        let mut records = Vec::new();
+        for (estimate_flag, nested_flag, flag) in [
+            (false, false, true),
+            (false, true, false),
+            (true, false, false),
+            (true, true, true),
+        ] {
+            records.push(Record {
+                node: records.len(),
+                estimate_flag,
+                nested_flag,
+                forward: Some(Forward {
+                    blocks: 10,
+                    percent: if flag { 7. } else { 0. },
+                    flag,
+                }),
+                true_flag: true,
+                ..Default::default()
+            });
+        }
+        let count = |records: &[Record], detector: &str| {
+            score(records)
+                .into_iter()
+                .find(|s| s.detector == detector && s.level == "support" && s.subset == "all")
+                .unwrap()
+        };
+        assert_eq!(count(&records, "either").caught, 3);
+        assert_eq!(count(&records, "forward").caught, 3);
+        assert_eq!(count(&records, "threeWay").caught, 4);
+        for r in &mut records {
+            r.true_flag = false;
+        }
+        assert_eq!(count(&records, "threeWay").false_alarms, 4);
+        records[0].forward = None;
+        assert!(!score(&records)
+            .iter()
+            .any(|s| s.detector == "threeWay" || s.detector.starts_with("forward")));
+    }
+
+    #[test]
     fn analytical_histories_ignore_newmark_step_warnings() {
         let run = diagnose("loop", 2, 12, 2400, &[8], 2).unwrap();
         let histories = &run.configs[0].histories;
-        assert!(histories.iter().any(|h| h.old_guard.coarse_time_step));
+        assert!(histories
+            .iter()
+            .any(|h| h.review.old_guard.coarse_time_step));
         for h in histories
             .iter()
             .filter(|h| h.integration == Integration::Analytical)
         {
-            assert!(h.old_guard.time.is_none());
-            assert!(!h.old_guard.coarse_time_step);
-            assert_eq!(h.old_guard.check, h.old_guard.basis.check);
+            assert!(h.review.old_guard.time.is_none());
+            assert!(!h.review.old_guard.coarse_time_step);
+            assert_eq!(h.review.old_guard.check, h.review.old_guard.basis.check);
         }
         let analytical: Vec<_> = run
             .records
