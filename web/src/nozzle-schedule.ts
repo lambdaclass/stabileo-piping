@@ -46,7 +46,7 @@ export function nozzleSchedule(bundle: PipingBundle, u: Units, vessels: Readonly
     const loads = byNode.get(port.node)?.filter(l => l.pumpEdgeId === port.pump) ?? [];
     const split = set?.splitSupportState;
     for (const operating of [true, false]) {
-      const bases = !split ? ["common"] : port.pump !== undefined ? ["held", "installed"] : [operating ? "held" : "installed"];
+      const bases = split ? ["held", "installed"] : ["common"];
       for (const basis of bases) {
         const matching = loads.filter(l => l.operating === operating && l.basis === basis);
         const load = matching.length === 1 && loads.every(l => (l.basis !== "common") === split) ? matching[0].load : undefined;

@@ -410,3 +410,49 @@ fn nozzle_sets_preserve_simultaneous_vectors_before_friction_and_condition_envel
         assert!(case.loads.iter().any(|l| l.node_id == 2 && l.pump_edge_id == Some(1)));
     }
 }
+
+#[test]
+fn vessel_keeps_both_sustained_and_operating_bases_when_a_rest_lifts() {
+    use piping_stress::NozzleBasis::{Held, Installed};
+
+    let mut net = network(
+        vec![
+            node(1, [0.0, 0.0, 0.0], SupportKind::Anchor),
+            node(2, [1.0, 0.0, 0.0], SupportKind::Anchor),
+            node(3, [1.0, 4.0, 0.0], SupportKind::Rest { friction: 0.0 }),
+            node(5, [1.0, 4.0, -4.0], SupportKind::Free),
+            node(4, [1.0, 4.5, -4.0], SupportKind::Anchor),
+        ],
+        vec![pump(1, 1, 2, 150), pipe(2, 2, 3, 150), pipe(3, 3, 5, 150), pipe(4, 5, 4, 150)],
+    );
+    net.conditions[0].temperature_c = 300.0;
+    for auto_check_api610 in [true, false] {
+        let opts = StressOptions { auto_check_api610, cold_spring_fraction: 0.0, ..Default::default() };
+        let res = solve_stress(&net, &opts).unwrap();
+        let set = &res.nozzle_load_sets[0];
+        assert!(set.split_support_state);
+        let rows: Vec<_> = set.loads.iter().filter(|l| l.node_id == 4).collect();
+        assert_eq!(rows.len(), 4);
+        let load = |operating, basis| {
+            let l = rows.iter().find(|l| l.operating == operating && l.basis == basis).unwrap();
+            assert_eq!(l.pump_edge_id, None);
+            [l.load.fx, l.load.fy, l.load.fz, l.load.mx, l.load.my, l.load.mz]
+        };
+        let r = res.reactions.iter().find(|r| r.node_id == 4).unwrap();
+        let opposite = |f: [f64; 3], m: [f64; 3]| [-f[0], -f[1], -f[2], -m[0], -m[1], -m[2]];
+        let held = load(false, Held);
+        let installed = load(false, Installed);
+        assert_eq!(held, opposite(r.sus_held_force_kn.unwrap(), r.sus_held_moment_knm.unwrap()));
+        assert_eq!(installed, opposite(r.sus_force_kn, r.sus_moment_knm));
+        assert!(held[2].abs() > 3.0 * installed[2].abs());
+        assert!(held[3].abs() > 5.0 * installed[3].abs());
+        let ope = load(true, Held);
+        assert_eq!(ope, opposite(r.ope_force_kn, r.ope_moment_knm));
+        // The raw hot reaction is shared. Only the base used to scale the range changes.
+        let alt = load(true, Installed);
+        for i in 0..6 {
+            let shift = (1.0 - r.reaction_modulus_ratio) * (installed[i] - held[i]);
+            assert!((alt[i] - ope[i] - shift).abs() < 1e-9);
+        }
+    }
+}

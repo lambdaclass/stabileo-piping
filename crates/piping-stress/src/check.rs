@@ -1183,16 +1183,16 @@ fn evaluate_compiled_results(
     let (held_sus_reactions, inst_sus_reactions) = (sustained_only(true), sustained_only(false));
     // Keep signed simultaneous vectors. Neither the worst pump check nor a
     // component envelope can reconstruct these after the cases are combined.
+    let primary = if inst_ef.is_some() { NozzleBasis::Held } else { NozzleBasis::Common };
+    let mut bases = vec![
+        ApiBase { basis: primary, sus_ef: &sus_ef, reactions: &reactions, hot: true },
+        ApiBase { basis: primary, sus_ef: &sus_ef, reactions: &held_sus_reactions, hot: false },
+    ];
+    if let Some(inst_ef) = inst_ef.as_ref() {
+        bases.push(ApiBase { basis: NozzleBasis::Installed, sus_ef: inst_ef, reactions: &alt_reactions, hot: true });
+        bases.push(ApiBase { basis: NozzleBasis::Installed, sus_ef: inst_ef, reactions: &inst_sus_reactions, hot: false });
+    }
     let (mut pump_checks, mut loads) = if opts.auto_check_api610 {
-        let primary = if inst_ef.is_some() { NozzleBasis::Held } else { NozzleBasis::Common };
-        let mut bases = vec![
-            ApiBase { basis: primary, sus_ef: &sus_ef, reactions: &reactions, hot: true },
-            ApiBase { basis: primary, sus_ef: &sus_ef, reactions: &held_sus_reactions, hot: false },
-        ];
-        if let Some(inst_ef) = inst_ef.as_ref() {
-            bases.push(ApiBase { basis: NozzleBasis::Installed, sus_ef: inst_ef, reactions: &alt_reactions, hot: true });
-            bases.push(ApiBase { basis: NozzleBasis::Installed, sus_ef: inst_ef, reactions: &inst_sus_reactions, hot: false });
-        }
         evaluate_pump_api610_checks(
             net,
             compiled,
@@ -1214,17 +1214,16 @@ fn evaluate_compiled_results(
         .filter(|n| !pump_nodes.contains(&n.id))
         .map(|n| n.id)
         .collect();
-    for r in reactions.iter().filter(|r| eligible.contains(&r.node_id)) {
-        for (operating, basis, f, m) in [
-            (true, NozzleBasis::Held, r.ope_force_kn, r.ope_moment_knm),
-            (false, NozzleBasis::Installed, r.sus_force_kn, r.sus_moment_knm),
-        ] {
+    // Keep both sustained bases even when automatic pump checks are disabled.
+    // ApiBase stores the simultaneous vector for each case in the ope_* fields.
+    for base in &bases {
+        for r in base.reactions.iter().filter(|r| eligible.contains(&r.node_id)) {
             loads.push(NozzleLoad {
                 node_id: r.node_id,
                 pump_edge_id: None,
-                operating,
-                basis: if inst_ef.is_some() { basis } else { NozzleBasis::Common },
-                load: Load6::from_support_reaction(f, m),
+                operating: base.hot,
+                basis: base.basis,
+                load: Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm),
             });
         }
     }

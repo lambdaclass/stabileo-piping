@@ -3361,7 +3361,7 @@ class PipingWorkbenchApp {
       chip.title = problem ?? "Open solve error";
       byId("engine-status-text").textContent = "Geometry only · no coupled results";
     }
-    for (const id of ["btn-report-csv", "btn-report-csv-all"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
+    for (const id of ["btn-report-csv", "btn-report-csv-all", "btn-report-print"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
     byId<HTMLButtonElement>("btn-solve").disabled = state === "solving" || state === "loading";
     for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
       byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
@@ -3369,7 +3369,12 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-export-offline").disabled = state !== "solved";
     byId<HTMLButtonElement>("btn-review-comments").disabled = state !== "solved";
     if (state !== "solved" && byId("command-result").querySelector(".review-comments")) this.closeDockTool(false);
-    if (!hasResults) byId("report-preview").textContent = "Solve the current model to view its report.";
+    if (!hasResults) {
+      byId("report-preview").textContent = "Solve the current model to view its report.";
+      byId("report-body").replaceChildren();
+      byId("print-root").replaceChildren();
+      byId("nozzle-assign").hidden = true;
+    }
     // The model can always be saved, also while it does not solve.
     byId<HTMLButtonElement>("btn-export-json").disabled = false;
     byId("result-data").hidden = !hasResults;
@@ -4790,6 +4795,8 @@ class PipingWorkbenchApp {
   }
 
   private renderReports(): void {
+    // An unsuccessful edit can leave the previous evaluation on the mutated network.
+    if (this.solveState !== "solved" && this.solveState !== "preview") return;
     const perCase = REPORTS.find((r) => r.id === this.reportId)?.perCase ?? false;
     byId("report-case-field").hidden = !perCase;
     byId<HTMLSelectElement>("report-select").value = this.reportId;
@@ -4809,6 +4816,7 @@ class PipingWorkbenchApp {
 
   /** Every report for every case on one printable page (the browser can save it as PDF). */
   private printReports(): void {
+    if (this.solveState !== "solved" && this.solveState !== "preview") return;
     const keys = this.caseSet.cases.map((c) => c.key);
     const root = byId("print-root");
     const { stress } = this.bundle.evaluation;

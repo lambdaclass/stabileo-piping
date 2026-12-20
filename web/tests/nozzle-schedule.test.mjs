@@ -72,6 +72,8 @@ test("scheduled pump and vessel vectors survive CSV, print and unit changes and 
   const before = await csv();
   assert.match(before,/PUMP_A,Discharge E4,N5,OPE1,SUS · installed/);
   assert.match(before,/V-201,Vessel,N17,OPE1,OPE · held/);
+  assert.match(before,/V-201,Vessel,N17,OPE1,OPE · installed,Model,-?\d/);
+  assert.match(before,/V-201,Vessel,N17,OPE1,SUS · held,Model,-?\d/);
   assert.match(before,/V-201,Vessel,N17,OPE1,SUS · installed/);
   assert.ok((await csv("btn-report-csv-all")).includes(before.trim()));
   const row = report.locator('tr').filter({hasText:"V-201"}).first();
@@ -83,7 +85,7 @@ test("scheduled pump and vessel vectors survive CSV, print and unit changes and 
   assert.match(await csv(),/FX \(lb\)/);
   await p.evaluate(()=>{window.print=()=>window.dispatchEvent(new Event("afterprint"));});
   await p.click("#btn-report-print");
-  assert.match(await p.locator("#print-root").textContent(),/V-201/);
+  assert.equal(await p.locator("#print-root tr").filter({hasText:"V-201"}).count(),4);
   await row.locator("button").click();
   assert.equal(await p.getAttribute('button[data-layout="split"]',"aria-pressed"),"true");
   await p.click("#nozzle-tags button");
@@ -93,4 +95,33 @@ test("scheduled pump and vessel vectors survive CSV, print and unit changes and 
   await p.click("#nozzle-assign [type=submit]");
   await p.click("#btn-solve");
   await p.waitForFunction(()=>!document.querySelector("#btn-solve").disabled && !document.querySelector("#nozzle-tags button"));
+});
+
+test("a failed edit cannot relabel old nozzle loads with the edited network fingerprint", async t => {
+  const p = await open(t);
+  await p.setViewportSize({width:1600, height:1000});
+  await p.click('[data-workspace="deliverables"]');
+  await p.selectOption("#report-select","nozzles");
+  await p.evaluate(() => { window.print = () => window.dispatchEvent(new Event("afterprint")); });
+  await p.click("#btn-report-print");
+  for (const id of ["report-body","print-root"]) {
+    assert.match(await p.locator("#"+id).textContent(), /Network SHA-256/);
+  }
+  await p.evaluate(() => {
+    const input = document.querySelector("#op-corrosion");
+    input.value = "1000";
+    input.dispatchEvent(new Event("change"));
+  });
+  await p.waitForSelector('#btn-undo[title*="unsolved"]');
+  for (const id of ["btn-report-print","btn-report-csv","btn-report-csv-all"]) {
+    assert.ok(await p.isDisabled("#"+id));
+  }
+  await p.click("#btn-units");
+  await p.dispatchEvent("#btn-report-print","click");
+  for (const id of ["report-body","print-root"]) {
+    assert.equal(await p.locator("#"+id).textContent(), "");
+  }
+  await p.click("#btn-undo");
+  await p.waitForSelector("#btn-report-print:enabled", {state:"attached"});
+  assert.match(await p.locator("#report-body").textContent(), /Network SHA-256/);
 });
