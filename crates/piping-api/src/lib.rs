@@ -226,6 +226,40 @@ mod tests {
     }
 
     #[test]
+    fn rack_second_order_is_an_explicit_top_level_option() {
+        let request = include_str!("../../../docs/examples/rack-coupling.json");
+        let linear = parse_ok_response(&execute_json(request));
+        let mut req: Value = serde_json::from_str(request).unwrap();
+        req["rackSecondOrder"] = serde_json::json!(false);
+        assert_eq!(parse_ok_response(&execute_json(&req.to_string())), linear);
+        assert!(linear["cases"].as_array().unwrap().iter().all(|c| c.get("secondOrder").is_none()));
+        req["rackSecondOrder"] = serde_json::json!(true);
+        let second = parse_ok_response(&execute_json(&req.to_string()));
+        assert_ne!(second["studyFingerprint"], linear["studyFingerprint"]);
+        assert_eq!(second["stiffness"], linear["stiffness"]);
+        for case in second["cases"].as_array().unwrap() {
+            let s = &case["secondOrder"];
+            assert!(s["iterations"].is_u64() && s["couplingIterations"].is_u64());
+            assert!(s["b2Factor"].as_f64().unwrap() >= 1.);
+            assert!(s["relativeResidual"].as_f64().unwrap() <= 1e-6);
+            assert!(s["deformedEquilibriumOk"].is_boolean() && s["deformedMaxImbalance"].is_number());
+        }
+        assert!(second.get("passed").is_none());
+        // The option belongs to the command, never to the study.
+        let mut nested: Value = serde_json::from_str(request).unwrap();
+        nested["study"]["rackSecondOrder"] = serde_json::json!(true);
+        let error: Value = serde_json::from_str(&execute_json(&nested.to_string())).unwrap();
+        assert_eq!(error["status"], "error");
+        req["study"]["memberScreen"] = serde_json::json!({"limits":[{"members":[1,2,3,4],"tensionKn":120,"compressionKn":10,
+            "shearYKn":20,"shearZKn":20,"torsionKnm":6,"bendingYKnm":4,"bendingZKnm":12}]});
+        let error: Value = serde_json::from_str(&execute_json(&req.to_string())).unwrap();
+        assert_eq!(error["status"], "error");
+        let tools = parse_ok_response(&execute_json(r#"{"command":"describeTools"}"#));
+        let rack = tools["tools"].as_array().unwrap().iter().find(|t| t["name"] == "reviewRackCoupling").unwrap();
+        assert_eq!(rack["inputSchema"]["properties"]["rackSecondOrder"]["type"], "boolean");
+    }
+
+    #[test]
     fn describe_tools_returns_mcp_manifest_for_all_commands() {
         let out = execute_json(r#"{"command":"describeTools"}"#);
         let data = parse_ok_response(&out);

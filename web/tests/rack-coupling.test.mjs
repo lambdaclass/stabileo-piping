@@ -259,3 +259,36 @@ test("member limits rank re-solved combinations and export every endpoint withou
   await panel.getByText(/Supply limits for every rack member/).waitFor();
   assert.equal(await menu.count(),0);
 });
+
+test("an imported rack P-Δ request cannot silently fall back to a linear rack review",async t=>{
+  const p=await open(t);
+  p.setDefaultTimeout(20000);
+  const path="../docs/examples/rack-braced.json";
+  const request=JSON.parse(await readFile(path,"utf8"));
+  await p.setInputFiles("#file-upload",path);
+  await p.waitForFunction(name=>document.querySelector("#network-title").textContent===name,request.network.name);
+  await p.click("#tab-button-issues");
+  await p.click("#toggle-structural-review");
+  const panel=p.locator("#structural-review");
+  await panel.getByLabel("Structural analysis mode").selectOption("rack");
+  const run=panel.getByRole("button",{name:"Solve rack"});
+  const choice=panel.getByLabel("Rack P-Δ");
+  assert.ok(!await choice.isChecked());
+  const saveResult=panel.getByRole("button",{name:"Export rack results"});
+  await panel.getByLabel("Rack study JSON").setInputFiles({name:"second.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({...request,rackSecondOrder:true,network:{},conditionId:"NOT-A-CASE"}))});
+  await run.click();
+  await panel.getByText(/Enable Rack P-Δ/).waitFor();
+  assert.equal(await saveResult.count(),0);
+  await choice.check();
+  await run.click();
+  await saveResult.waitFor();
+  assert.equal(await panel.locator(".rack-feedback").count(),2);
+  const report=JSON.parse(await download(p,()=>saveResult.click()));
+  assert.equal(report.conditionId,"HOT");
+  assert.ok(report.cases.every(c=>c.secondOrder.b2Factor>1 && c.secondOrder.relativeResidual<=1e-6));
+  assert.equal(report.passed,undefined);
+  await choice.uncheck();
+  assert.equal(await saveResult.count(),0);
+  assert.equal(await panel.locator(".rack-feedback").count(),0);
+});

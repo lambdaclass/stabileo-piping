@@ -10,6 +10,8 @@
 //! - Supports (anchors, rests, guides, line stops, springs, directional stops, and support merging)
 //! - Collinear pipe run simplification and duplicate pipeline deduplication
 
+pub(crate) mod pump;
+
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use piping_ir::{
@@ -698,6 +700,7 @@ struct GraphNode {
 
 #[derive(Debug, Clone)]
 enum EdgeComponent {
+    Pump(Box<pump::Pump>),
     Valve {
         name: String,
         skey: String,
@@ -715,6 +718,7 @@ enum EdgeComponent {
 impl EdgeComponent {
     fn name(&self) -> &str {
         match self {
+            EdgeComponent::Pump(p) => p.name.as_deref().unwrap_or("PUMP"),
             EdgeComponent::Valve { name, .. }
             | EdgeComponent::Flange { name }
             | EdgeComponent::Inline { name, .. } => name,
@@ -803,12 +807,26 @@ fn parse_keypoint(r: &PcfRecord, key: &str, index: usize, to_m: f64, to_mm: f64)
     if !(x.is_finite() && y.is_finite() && z.is_finite()) {
         return None;
     }
+    // Some exporters include the nominal-size prefix in the fourth token.
+    // Only accept NPS in full inches. A sixteenth-inch header needs a different
+    // scale, and interpreting NPS2 as two millimetres would corrupt the size.
     let bore_mm = attr
         .values
         .get(3)
-        .and_then(|v| v.parse::<f64>().ok())
-        .filter(|v| v.is_finite() && *v > 0.0)
-        .map(|v| v * to_mm);
+        .and_then(|v| {
+            let token = if to_mm == 25.4 && v.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("NPS")) {
+                let size = &v[3..];
+                if !size.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+                    return None;
+                }
+                size
+            } else {
+                v.as_str()
+            };
+            token.parse::<f64>().ok()
+        })
+        .map(|v| v * to_mm)
+        .filter(|v| v.is_finite() && *v > 0.0);
     Some(KeyPoint {
         at: [x, y, z],
         bore_mm,
@@ -1119,6 +1137,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     let mut joint_skeys: HashSet<String> = HashSet::new();
     let mut reducer_count = 0usize;
     let mut recognized_components = 0usize;
+    let mut pump_records = 0usize;
 
     let kg_of = |r: &PcfRecord| -> Option<f64> {
         let w = r.attribute("WEIGHT")?;
@@ -1135,6 +1154,26 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         let e1 = parse_keypoint(r, "END-POINT", 0, to_m, to_mm);
         let e2 = parse_keypoint(r, "END-POINT", 1, to_m, to_mm);
         let cp = parse_keypoint(r, "CENTRE-POINT", 0, to_m, to_mm);
+
+        if pump::marked(r)
+            || r.skey().is_some_and(|s| s.eq_ignore_ascii_case("PUMP"))
+            || t == "PUMP"
+        {
+            if let (Some(a), Some(b)) = (&e1, &e2) {
+                if let Some((dn, pump)) = pump::decode(r, a, b) {
+                    recognized_components += 1;
+                    pump_records += 1;
+                    let component = Some(EdgeComponent::Pump(Box::new(pump)));
+                    add_edge(a.at, b.at, Some(dn), component, &mut nodes, &mut edges, &alias);
+                    continue;
+                }
+            }
+            warnings.push(ImportWarning::new(
+                "pcfPumpUnavailable",
+                "Missing, unsupported or inconsistent Stabileo pump data. No hydraulic pump inferred. Check any inline pipe approximation and restore the curve and direction before analysis.",
+                Some(r.line),
+            ));
+        }
 
         if t == "SUPPORT" {
             recognized_components += 1;
@@ -1473,6 +1512,10 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     edges.retain(|e| {
         if e.a == e.b {
             return false;
+        }
+        // Two explicitly defined pumps may operate in parallel on the same nodes.
+        if matches!(e.component, Some(EdgeComponent::Pump(_))) {
+            return true;
         }
         let key = (
             e.a.min(e.b),
@@ -1849,7 +1892,16 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     }
 
     if edges.is_empty() {
-        return Err("PCF file contains no valid piping components".to_string());
+        let hint = if !pcf.components.iter().any(|r| r.has_attribute("END-POINT")) {
+            "No component has END-POINT records."
+        } else if pcf.components.iter().any(|r| {
+            matches!(r.record_type.as_str(), "ELBOW" | "BEND") && !r.has_attribute("CENTRE-POINT")
+        }) {
+            "Check for missing elbow CENTRE-POINT records and nominal bore at each END-POINT."
+        } else {
+            "Check END-POINT coordinates, nominal bores and UNITS-BORE."
+        };
+        return Err(format!("PCF file contains no valid piping components. {hint}"));
     }
 
     // 9. Deterministic traversal from degree-1 anchors/endpoints (never starting at a bend corner)
@@ -1966,14 +2018,22 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         .enumerate()
         .map(|(idx, &(from_k, to_k, edge_idx))| {
             let e = &edges[edge_idx];
-            let from_id = id_of[&from_k];
-            let to_id = id_of[&to_k];
+            let mut from_id = id_of[&from_k];
+            let mut to_id = id_of[&to_k];
+            let mut hydraulic_data = piping_ir::model::EdgeHydraulicData::default();
             let bend_radius_m = nodes[to_k]
                 .bend_radius
                 .filter(|_| bend_assigned.insert(to_k))
                 .map(|r| (r * 1e6).round() / 1e6);
 
             let (name, kind) = match &e.component {
+                Some(EdgeComponent::Pump(pump)) => {
+                    // DFS can walk from discharge to suction. The PCF order governs.
+                    from_id = id_of[&e.a];
+                    to_id = id_of[&e.b];
+                    hydraulic_data.pump_curve = pump.table.clone();
+                    (pump.name.clone(), pump.kind.clone())
+                }
                 Some(EdgeComponent::Valve {
                     name,
                     skey,
@@ -2028,7 +2088,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             };
 
             PipingEdge {
-                hydraulic_data: Default::default(),
+                hydraulic_data,
                 id: idx + 1,
                 name,
                 from: from_id,
@@ -2045,11 +2105,13 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     let op_temp = design_temp_c.unwrap_or(DEFAULT_INSTALL_TEMP_C);
     let op_pressure = design_pressure_pa.unwrap_or(0.0);
 
-    warnings.push(ImportWarning::new(
-        "assumedSchedule",
-        format!("Assumed Schedule {} for all imported PCF sizes", DEFAULT_SCHEDULE),
-        None,
-    ));
+    if ir_edges.iter().any(|e| !matches!(e.kind, EdgeKind::Pump { .. })) {
+        warnings.push(ImportWarning::new(
+            "assumedSchedule",
+            format!("Assumed Schedule {} for components without a Stabileo pump definition", DEFAULT_SCHEDULE),
+            None,
+        ));
+    }
     warnings.push(ImportWarning::new(
         "assumedMaterial",
         "Assumed ASTM A106 Gr. B (PCF does not carry stress properties)",
@@ -2098,6 +2160,18 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     };
 
     finalize_network(&mut network, &mut warnings, op_pressure, false);
+
+    if pump_records > 0 {
+        let kept = network.edges.iter().filter(|e| matches!(e.kind, EdgeKind::Pump { .. })).count();
+        if kept != pump_records {
+            return Err(format!("PCF topology retained only {kept} of {pump_records} defined pumps. Check coincident endpoints and disconnected components."));
+        }
+        warnings.push(ImportWarning::new(
+            "pcfPumpExtension",
+            format!("Read {kept} pump(s) from private Stabileo PCF attributes. Other readers may ignore the curves and direction. Verify hydraulic boundaries and nozzle geometry before analysis."),
+            None,
+        ));
+    }
 
     if network.nodes.is_empty() || network.edges.is_empty() {
         return Err("PCF file produced no non-degenerate piping edges".to_string());
@@ -2675,6 +2749,23 @@ SUPPORT
         assert_eq!(res.summary.bend_count, 0);
         assert_eq!(res.summary.dns_used, vec![50, 200, 250]);
         assert!(res.warnings.iter().any(|w| w.code == "trunnionOnElbow"));
+    }
+
+    #[test]
+    fn prefixed_nps_respects_bore_units_and_keeps_metric_coordinates() {
+        let source = "UNITS-BORE INCH\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0 NPS2\n    END-POINT 1500 0 0 NPS2\n";
+        for (size, dn) in [("NPS2", 50), ("nps1.5", 40), ("2", 50)] {
+            let net = import_pcf(&source.replace("NPS2", size)).unwrap().network;
+            assert_eq!(net.edges.len(), 1);
+            assert!(matches!(net.edges[0].kind, EdgeKind::Pipe { dn: actual, .. } if actual == dn));
+            assert_eq!((net.nodes[0].position[0] - net.nodes[1].position[0]).abs(), 1.5);
+        }
+        for bad in ["NPS", "NPS-2", "NPS2x", "NPS0", "NPS2e3"] {
+            assert!(import_pcf(&source.replace("NPS2", bad)).is_err());
+        }
+        for unit in ["MM", "INCH-SIXTEENTH"] {
+            assert!(import_pcf(&source.replace("INCH", unit)).is_err());
+        }
     }
 
     #[test]

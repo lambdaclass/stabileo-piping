@@ -1,0 +1,32 @@
+#run-study { margin-top: 6px; }
+#pipe-study { padding: 0; width: min(900px, 96vw); font: 12px/1.45 var(--font-sans); color: var(--text); }
+#pipe-study::backdrop { background: rgb(7 19 31 / 48%); }
+#pipe-study [hidden] { display: none; }
+#pipe-study .modal-body > * { flex: none; }
+#pipe-study .modal-foot { border-top: var(--rule); padding: 10px 16px; }
+#ps-export { margin-right: auto; }
+.ps-setup { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ps-setup .field { min-width: 145px; }
+.ps-setup strong { font-size: 14px; }
+#ps-pipes, .ps-note { color: var(--text-muted); margin: 4px 0; }
+#ps-pipes { max-height: 46px; overflow: auto; }
+#ps-status { color: var(--tool-ink); background: var(--bg-subtle); border-left: 3px solid var(--active); padding: 7px 10px; }
+.ps-scroll { overflow: auto; border: var(--rule); border-radius: 5px; }
+#pipe-study table { border-collapse: collapse; width: 100%; white-space: nowrap; text-align: right; }
+#pipe-study :is(td,th) { padding: 5px 10px; }
+#pipe-study th { color: var(--text-muted); background: var(--bg-subtle); font-size: 11px; }
+#pipe-study :is(td,th):nth-child(-n+2) { text-align: left; }
+#pipe-study td { font: 12px var(--font-mono); border-top: var(--rule); }
+#pipe-study tbody tr { cursor: pointer; }
+#pipe-study tbody tr:hover { background: var(--bg-hover); }
+#pipe-study .ps-selected { background: #e5f4fa; box-shadow: inset 3px 0 var(--active); }
+#pipe-study td button { background: transparent; color: #075571; border: 0; cursor: pointer; font: 600 12px var(--font-sans); padding: 0; }
+#pipe-study [data-status] { font: 600 11px var(--font-sans); color: var(--text-muted); }
+#pipe-study [data-status="fail"] { color: var(--fail); }
+#pipe-study [data-status="incomplete"] { color: var(--warn); }
+#ps-detail { padding: 8px 12px; background: var(--bg-subtle); max-height: 112px; overflow: auto; overflow-wrap: anywhere; margin-top: 10px; }
+#ps-confirm { display: flex; gap: 6px; align-items: center; margin-top: 8px; }
+#ps-detail .ps-failure { color: var(--fail); }
+#pipe-study .ps-ratio { background: linear-gradient(to right, #1683a629 var(--fill), transparent var(--fill)) left bottom / 100% 3px no-repeat; }
+.ps-section { color: var(--tool-ink); padding: 8px 10px; font: 12px/1.55 var(--font-sans); border-left: 3px solid var(--active); background: var(--bg-subtle); }
+.ps-section div:last-child { color: var(--text-muted); font-size: 11px; }

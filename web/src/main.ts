@@ -1,3 +1,7 @@
+import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from "./code-trace-load.ts";
+import { codeTracePanel } from "./code-trace-view.ts";
+import { openImportAudit } from "./import-audit-view.ts";
+import { bindStructureExchange } from "./structure-exchange-view.ts";
 import { surgeTrace } from "./surge-trace.ts";
 import { sites as flangeSites, FlangeBook, type Cut as FlangeCut } from "./flange-data.ts";
 import { showTemperatures } from "./temperature-map.ts";
@@ -25,11 +29,14 @@ import "./styles.css";
 import "./workbench.css";
 import "./desk.css";
 import "./review-side.css";
+import "./direct-move-search.css";
 import { ReviewSide } from "./review-side.ts";
 import {bindWorkbenchTools, openContextMenu, type Action} from "./workbench-tools.ts";
 import { EXAMPLE_RACK, StructuralLayer } from "./structure.ts";
 import { openVerticalPump, verticalExample } from "./vertical-pump.ts";
 import { pumpCriterion, renderPumpReview } from "./pump-review.ts";
+import { showSection } from "./pipe-study-view.ts";
+import { routeRack } from "./bypass-rack.ts";
 import { RunSelection } from "./run-selection.ts";
 import { ProjectExplorer } from "./project-explorer.ts";
 import { longRadiusM, openNewModelDialog } from "./new-model.ts";
@@ -516,6 +523,7 @@ class PipingWorkbenchApp {
   private clearance: ClearanceReview;
   private exportRevision=0;
   private referenceRead = 0;
+  private pendingReference?: number;
   private loadModelRead = 0;
   private readingLoadModel = false;
   private showSupportLegend = false;
@@ -575,6 +583,7 @@ class PipingWorkbenchApp {
     }
 
     this.runs = new RunSelection(byId("run-selection"), ids => {
+      this.viewer.move.close();
       this.viewer.setGroupedRuns(ids);
       this.syncOverview();
       byId("btn-zoom-selection").toggleAttribute("disabled", !ids.size && !this.selection);
@@ -589,11 +598,12 @@ class PipingWorkbenchApp {
         this.setPanel("properties", true);
         byId("properties").querySelector(".property-scroll")!.scrollTop = 0;
       } else this.setGroupPicking(false);
-    }, network => {
+    }, (network,seats) => {
+      if (seats?.length) this.viewer.placeRackSeats(seats);
       this.bundle.network = network;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
-    }, () => this.solveState === "solved" ? this.bundle.network : undefined);
+    }, () => this.solveState === "solved" ? this.bundle.network : undefined, () => importNotes(this.bundle), downloadText, () => this.visibleRack());
     populateSelects(["add-dn", "rt-dn"], STANDARD_DNS, 150);
     populateSelects(["add-schedule", "rt-sched"], STANDARD_SCHEDULES, "40");
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
@@ -818,18 +828,19 @@ class PipingWorkbenchApp {
     byId("btn-move-node").onclick = () => {
       const move = this.viewer.move;
       if (move.active) { move.close(); return; }
-      const issue = move.edit(this.bundle.network,this.selection,()=>{
+      const group = this.runs.active ? this.runs.selectedIds : undefined;
+      const issue = move.edit(()=>this.bundle.network,this.selection,()=>{
         this.sideReview.close();
+        if (this.layout==="table") this.setLayout("split");
         this.viewer.clearMode();
         this.viewer.measure.setActive(false);
         if (this.showDeformed) { this.showDeformed = false; this.applyCase(); }
-      },(node,position,gap)=>{
-        node.position = position;
-        if (gap!=null && (node.support.kind==="guide" || node.support.kind==="lineStop")) node.support.clearanceM = gap;
+      },network=>{
+        this.bundle.network = network;
         this.renderedEditorKey = "";
         this.scheduleLiveResolve();
-      });
-      if (issue) this.toast("warn","Move point",issue);
+      },group,()=>this.visibleRack());
+      if (issue) this.toast("warn",group ? "Move group" : "Move point",issue);
     };
     byId("deform-compare").onchange = () => this.applyCase();
     byId("btn-compare-split").onclick = () => {
@@ -879,6 +890,20 @@ class PipingWorkbenchApp {
     }, true);
     byId("pump-result-grid").addEventListener("change", () => this.selectReviewPump());
     byId("btn-pump-loads").onclick = () => this.showResults("pumps");
+    const locateRun = (id: number) => {
+      if (this.layout === "table") this.setLayout("split");
+      this.handleSelect({kind:"edge", id}, true);
+      this.viewer.resize();
+      this.viewer.focusEdge(id);
+    };
+    byId("btn-import-audit").onclick = () => openImportAudit(this.bundle, () => this.bundle, locateRun, downloadText, engine.mode === "wasm");
+    byId("btn-code-trace").onclick = () => this.openReviewPanel("Code trace",
+      codeTracePanel(this.bundle, this.selection?.kind === "edge" ? this.selection.id : undefined, {
+        download: downloadText,
+        solved: () => this.solveState === "solved" && engine.mode === "wasm" &&
+          this.history.current?.snapshot === snapshotNetwork(this.bundle.network),
+        locate: locateRun,
+      }));
     byId("btn-member-diagram").onclick = () => this.openReviewPanel("Member diagrams",
       memberPanel(this.bundle.network, engine, this.selection?.kind === "edge" ? this.selection.id : undefined));
     byId("btn-compare-revisions").onclick = () => this.openReviewPanel("Compare revisions",
@@ -1360,6 +1385,9 @@ class PipingWorkbenchApp {
       void this.submitAutoRoute();
     });
 
+    byId("checks-tool").addEventListener("input", () => {
+      byId("checks-results").textContent = "Inputs changed. Re-run to refresh the checks and export.";
+    });
     // Checks modal
     byId<HTMLButtonElement>("btn-rerun-checks").addEventListener("click", () => {
       void this.runOccasionalAndHydrotest();
@@ -1911,6 +1939,7 @@ class PipingWorkbenchApp {
 
   private clearPreviousChecks(): void {
     this.inputIssues = [];
+    byId("checks-results").replaceChildren();
     byId("model-check-results").hidden = true;
     if (this.dockTool === "command" || this.dockTool === "checks") this.closeDockTool(false);
   }
@@ -2432,6 +2461,14 @@ class PipingWorkbenchApp {
     const outEl = byId<HTMLElement>("checks-results");
     outEl.innerHTML = `<p class="empty-hint">Running ASME B31.3 §302.3.6 &amp; §345 checks…</p>`;
 
+    const pending = outEl.firstChild;
+    const network = this.bundle.network;
+    const snapshot = snapshotNetwork(network);
+    const current = () => this.bundle.network === network && snapshotNetwork(network) === snapshot;
+    if ([...document.querySelectorAll<HTMLInputElement>("#checks-tool input")].some(el => el.validity.badInput)) {
+      outEl.textContent = "Check the acceleration and test pressure inputs.";
+      return;
+    }
     const gx = Number(byId<HTMLInputElement>("chk-gx").value) || 0;
     const gy = Number(byId<HTMLInputElement>("chk-gy").value) || 0;
     const gz = Number(byId<HTMLInputElement>("chk-gz").value) || 0;
@@ -2443,11 +2480,26 @@ class PipingWorkbenchApp {
         engine.solveOccasional(this.bundle.network, [gx, gy, gz], `Seismic [${gx}, ${gy}, ${gz}]g`, 1.33),
         engine.solveHydrotest(this.bundle.network, hydroPa),
       ]);
-      outEl.innerHTML = `${this.renderOccasionalCard(occ.result, occ.solveMs)}${this.renderHydrotestCard(hydro.result, hydro.solveMs)}`;
+      if (outEl.firstChild !== pending || !current()) return;
+      const traces = [
+        traceOccasional(occ.result, { accelerationG:[gx,gy,gz], conditionIndex:0 }),
+        traceHydrotest(hydro.result, { testPressurePa:hydroPa }),
+      ];
+      outEl.innerHTML = `<div class="load-evidence">
+        <button type="button" class="btn" id="export-load-trace">Trace JSON</button>
+        ${traces.map(t=>renderLoadTrace(t)).join("")}</div>
+        ${this.renderOccasionalCard(occ.result, occ.solveMs)}${this.renderHydrotestCard(hydro.result, hydro.solveMs)}`;
+      const save = byId<HTMLButtonElement>("export-load-trace");
+      save.onclick = async () => {
+        const hash = await fingerprint(snapshot);
+        if (outEl.contains(save) && current())
+          downloadText("load-trace.json",loadTraceJson(traces,engine.version,hash,this.bundle.evaluation.stress.unverifiedSifNodes),"application/json");
+      };
       this.upsertOccasional({ source: "checks-seismic", kind: "U", title: occ.result.caseName, result: occ.result });
       this.hydroResult = hydro.result;
       this.rebuildCases();
     } catch (err) {
+      if (outEl.firstChild !== pending || !current()) return;
       outEl.innerHTML = `<div class="issue-row fail">${escapeHtml(err instanceof Error ? err.message : String(err))}</div>`;
     }
   }
@@ -3872,6 +3924,13 @@ class PipingWorkbenchApp {
         this.viewer.resize();
       }
     });
+    bindStructureExchange(() => {
+      const state = this.currentSupportSheets();
+      return this.solveState === "solved" && this.bundle.evaluation.stress.converged && this.stabileoModel &&
+        state?.exports && this.stabileoReady(state) ? {
+          network: this.bundle.network, model: this.stabileoModel, sheets: state.sheets, exports: state.exports, cases: this.caseSet.cases,
+        } : undefined;
+    }, downloadText);
     byId<HTMLButtonElement>("btn-report-stabileo").addEventListener("click", () => {
       const slug = slugify(this.bundle.network.name);
       const state = this.currentSupportSheets();
@@ -4554,6 +4613,12 @@ class PipingWorkbenchApp {
     }
   }
 
+  private visibleRack() {
+    if (this.pendingReference===this.referenceRead) throw Error("Reading rack reference…");
+    const ref=this.reference;
+    return ref && ref.source!=="demo" && ref.layer.visible ? routeRack(ref.layer,ref.name) : undefined;
+  }
+
   // Never measure against the previous position or a zero substituted for an empty field.
   private syncStructurePlacement(): void {
     if (!this.reference) return;
@@ -4570,6 +4635,8 @@ class PipingWorkbenchApp {
     const toggle = byId<HTMLInputElement>("structure-visible");
     toggle.disabled = !valid;
     layer.visible = valid && toggle.checked;
+    this.viewer.move.rackChanged();
+    this.viewer.syncRackSeats();
     byId<HTMLButtonElement>("structure-fit").disabled = !layer.visible;
     const caption = byId("structure-caption");
     caption.hidden = valid && !layer.visible;
@@ -4590,11 +4657,18 @@ class PipingWorkbenchApp {
       if (!file) return;
       this.clearance.clear();
       const read = ++this.referenceRead;
+      this.pendingReference = read;
+      this.viewer.move.rackChanged();
       try {
         const text = await file.text();
         if (read === this.referenceRead) this.showStructure(text, file.name, "file");
       } catch {
         this.toast("fail", "Structural reference", "Could not read the model file.");
+      } finally {
+        if (read===this.referenceRead) {
+          this.pendingReference=undefined;
+          this.viewer.move.rackChanged();
+        }
       }
     };
     byId<HTMLInputElement>("structure-fade").onchange = () => {
@@ -4632,7 +4706,7 @@ class PipingWorkbenchApp {
       byId("structure-placement").hidden = source === "demo";
       byId("structure-placement").textContent = source === "loads"
         ? "Linked to Support loads placement. Clear removes only the drawing."
-        : "Visual reference only · not saved or used for load export.";
+        : "Visible profiles guide rerouting. Reference excluded from project saves and load export.";
       byId<HTMLInputElement>("structure-visible").checked = true;
       byId<HTMLInputElement>("structure-fade").checked = false;
       this.syncStructurePlacement();
@@ -4644,6 +4718,7 @@ class PipingWorkbenchApp {
   private clearStructure(): void {
     this.referenceRead++;
     this.reference = undefined;
+    this.viewer.move.rackChanged();
     this.viewer.setStructure();
     this.clearance.reference();
     byId("structure-offsets").hidden = true;
@@ -5346,7 +5421,14 @@ class PipingWorkbenchApp {
   private renderSelectedEditor(preserveIfSame: boolean): void {
     const sel = this.selection;
     const key = sel ? `${sel.kind}:${sel.id}` : "none";
-    if (preserveIfSame && key === this.renderedEditorKey) return;
+    if (preserveIfSame && key === this.renderedEditorKey) {
+      if (sel?.kind === "edge") {
+        const body = byId<HTMLElement>("editor-body");
+        body.querySelector(".ps-section")?.remove();
+        showSection(body, this.bundle.network, sel.id, engine.mode === "wasm");
+      }
+      return;
+    }
     this.renderedEditorKey = key;
 
     const titleEl = byId<HTMLElement>("editor-title");
@@ -5459,6 +5541,7 @@ class PipingWorkbenchApp {
       <label class="field"><span>Material</span><select id="ed-e-mat">${materialOpts}</select></label>
       ${specificHtml}
       <div class="row-actions">
+        ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
       </div>
       ${edge.kind.kind === "pipe" ? `<div class="split-bar">
@@ -5473,6 +5556,12 @@ class PipingWorkbenchApp {
     `;
 
     const edgeId = edge.id;
+    showSection(bodyEl, net, edgeId, engine.mode === "wasm");
+    if (net.edges.some(e => e.kind.kind !== "pump" && net.stressData?.sections?.[e.id])) {
+      const applyLine = byId<HTMLButtonElement>("btn-ed-apply-line");
+      applyLine.disabled = true;
+      applyLine.title = "This line includes recorded sections. Select editable pipes as a group instead.";
+    }
     const commitEdge = () => {
       const edge = this.bundle.network.edges.find((item) => item.id === edgeId);
       if (!edge) return;
@@ -5559,6 +5648,12 @@ class PipingWorkbenchApp {
       }
     });
 
+    for (const button of ["btn-ed-sizes", "btn-ed-bypass"]) document.getElementById(button)?.addEventListener("click", () => {
+      if (this.solveState !== "solved") return this.toast("warn", "Compare sizes", "Solve the network first.");
+      this.handleSelect(null, false, true);
+      this.runs.select([edgeId]);
+      this.runs.compareSizes(button === "btn-ed-bypass");
+    });
     byId<HTMLButtonElement>("btn-ed-apply-line").addEventListener("click", () => {
       const current = this.bundle.network.edges.find((item) => item.id === edgeId);
       if (!current) return;

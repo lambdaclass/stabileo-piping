@@ -1,0 +1,182 @@
+{
+  "network": {
+    "version": 1,
+    "name": "Near lift · synthetic load case",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998.2,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "steel": {
+        "name": "Reference steel",
+        "grade": "custom",
+        "eAmbientMpa": 200000,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.2e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "HOT",
+        "name": "Operating",
+        "pressurePa": 1000000.0,
+        "temperatureC": 81,
+        "cycles": 7000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Anchor",
+        "position": [
+          10,
+          -4,
+          2
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 80
+        }
+      },
+      {
+        "id": 2,
+        "name": "First rest",
+        "position": [
+          12.5,
+          -4,
+          2
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 3,
+        "name": "Corner rest",
+        "position": [
+          15,
+          -4,
+          2
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 4,
+        "name": "Rising outlet rest",
+        "position": [
+          15,
+          -1,
+          2.4
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "name": "Inlet",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      },
+      {
+        "id": 2,
+        "from": 2,
+        "to": 3,
+        "name": "Header",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      },
+      {
+        "id": 3,
+        "from": 3,
+        "to": 4,
+        "name": "Rising outlet",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      }
+    ],
+    "obstacles": [],
+    "stressData": {
+      "cases": {
+        "HOT": {
+          "loads": {
+            "2": [
+              0,
+              0,
+              0.85,
+              0,
+              0,
+              0
+            ],
+            "4": [
+              6,
+              -0.27,
+              1.3185,
+              -0.32,
+              0.24,
+              0.18
+            ]
+          }
+        }
+      }
+    }
+  }
+}

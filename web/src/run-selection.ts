@@ -1,3 +1,7 @@
+import type { RouteRack,RackSeat } from "./bypass-rack.ts";
+import { openBypass } from "./bypass-view.ts";
+import { openPipeStudy } from "./pipe-study-view.ts";
+import type { ImportNotes } from "./history.ts";
 import { engine } from "./engine.ts";
 import { openGroupTransform } from "./group-transform.ts";
 import type { PipingEdge, PipingNetwork } from "./types.ts";
@@ -36,19 +40,24 @@ function extend(net: PipingNetwork, selected: PipingEdge[]) {
 
 export class RunSelection {
   private network!: PipingNetwork;
+  private closeStudy?: () => void;
   private ids = new Set<number>();
   private catalog?: ReturnType<typeof engine.materialCatalog>;
 
   constructor(
     private host: HTMLElement,
     private onSelection: (ids: Set<number>) => void,
-    private onApply: (network: PipingNetwork) => void,
+    private onApply: (network: PipingNetwork,seats?:RackSeat[]) => void,
     private currentNetwork: () => PipingNetwork | undefined,
+    private notes: () => ImportNotes,
+    private download: (name: string, content: string, mime: string) => void,
+    private rack: () => RouteRack | undefined,
   ) {
     host.hidden = true;
   }
 
   get active() { return this.ids.size > 0; }
+  get selectedIds() { return new Set(this.ids); }
   has(edgeId: number) { return this.ids.has(edgeId); }
 
   setNetwork(network: PipingNetwork) {
@@ -73,7 +82,17 @@ export class RunSelection {
     this.update();
   }
 
+  compareSizes(route = false) {
+    const open = route ? openBypass : openPipeStudy;
+    this.closeStudy = open(this.network, [...this.ids], this.notes(), this.currentNetwork, (network:PipingNetwork,seats?:RackSeat[]) => {
+      this.clear();
+      this.onApply(network,seats);
+    }, this.download,this.rack);
+  }
+
   private update() {
+    this.closeStudy?.();
+    this.closeStudy = undefined;
     this.host.hidden = !this.active;
     this.host.replaceChildren();
     if (this.active) this.render(this.network);
@@ -91,7 +110,10 @@ export class RunSelection {
       <p>Ctrl or ⌘ + click a pipe to add or remove it.</p>
       <div class="run-list"></div>
       <button type="button" class="btn full-width" id="run-extend">Extend to tee or equipment${added ? ` (+${added})` : ""}</button>
+      <button type="button" class="btn full-width" id="run-move">Move group in 3D</button>
       <button type="button" class="btn full-width" id="run-transform" aria-haspopup="dialog">Transform or copy…</button>
+      <button type="button" class="btn full-width" id="run-bypass" aria-haspopup="dialog">Reroute around obstacles…</button>
+      <button type="button" class="btn full-width" id="run-study" aria-haspopup="dialog">Compare pipe sizes…</button>
       <dl></dl>
       <label class="field"><span>New material</span><select id="run-material"><option value="">Choose material…</option></select></label>
       <p id="run-preview" role="status"></p>
@@ -100,6 +122,9 @@ export class RunSelection {
     button("clear").onclick = () => this.clear();
     button("extend").disabled = !added;
     button("extend").onclick = () => { this.ids = extended; this.update(); };
+    button("move").onclick = () => document.getElementById("btn-move-node")!.click();
+    button("bypass").onclick = () => this.compareSizes(true);
+    button("study").onclick = () => this.compareSizes();
     button("transform").onclick = () => openGroupTransform(this.host, net, selected, this.currentNetwork, network => {
       this.clear();
       this.onApply(network);

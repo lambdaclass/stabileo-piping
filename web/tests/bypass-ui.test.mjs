@@ -1,0 +1,64 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {open,save,download} from "./workbench.mjs";
+import {readFile} from "node:fs/promises";
+import {join} from "node:path";
+
+test("bypass around a blocked corridor keeps endpoints fixed and applies the preview in one change",async t=>{
+  const page=await open(t);
+  page.setDefaultTimeout(25000);
+  await page.setViewportSize({width:1440,height:930});
+  const buffer=await readFile(new URL("../../docs/examples/blocked-corridor.json",import.meta.url));
+  await page.setInputFiles("#file-upload",{name:"blocked-corridor.json",mimeType:"application/json",buffer});
+  await page.waitForFunction(()=>document.querySelector("#network-title").textContent==="Corridor 17");
+  const before=await save(page);
+  await page.locator('#project-tree [data-edge="1"]').click();
+  await page.click("#btn-ed-bypass");
+  const dialog=page.locator("#bypass");
+  const read=async()=>{
+    await page.waitForFunction(()=>!document.querySelector("#bp-save").disabled || /error|failed/i.test(document.querySelector("#bp-status").innerText));
+    assert.equal(await page.isDisabled("#bp-save"),false,await dialog.innerText());
+    return JSON.parse(await download(page,()=>page.click("#bp-save")));
+  };
+  const study=await read();
+  assert.equal(study.rows.length,13,JSON.stringify(study.rejected));
+  const [, ...all]=study.rows;
+  const ranked=all.filter(x=>x.result.status==="pass").sort((a,b)=>a.result.cost-b.result.cost);
+  assert.ok(ranked.length>0);
+  const chosen=ranked[0];
+  assert.equal(chosen.direction,"-Y");
+  assert.equal(chosen.rests,2);
+  assert.equal(await dialog.locator("tbody tr.bp-picked").first().innerText(),await dialog.locator("tbody tr").nth(study.rows.indexOf(chosen)).innerText());
+  assert.ok(study.constraints.hydraulicOptions.includeLossDetails);
+  await dialog.locator('tbody tr').nth(study.rows.indexOf(chosen)).click();
+  await dialog.locator('select').selectOption(chosen.direction.endsWith("Y")?"XY":"XZ");
+  if(process.env.STUDY_SHOTS) await dialog.screenshot({path:join(process.env.STUDY_SHOTS,"bypass-study.png")});
+  await dialog.locator("form input").first().fill("0.8");
+  assert.ok(await page.isDisabled("#bp-apply"));
+  assert.ok(await page.isDisabled("#bp-save"));
+  await page.click("#bp-cancel");
+  assert.deepEqual((await save(page)).network,before.network);
+  await page.click("#run-bypass");
+  await read();
+  await dialog.locator('tbody tr').nth(study.rows.indexOf(chosen)).click();
+  if (await dialog.locator('footer input').isVisible()) await dialog.locator('footer input').check();
+  await page.click("#bp-apply");
+  await page.waitForSelector("#btn-undo:enabled");
+  await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  if (process.env.STUDY_SHOTS) {
+    await page.click('[data-preset="iso"]');
+    await page.waitForTimeout(5000);
+    await page.screenshot({path:join(process.env.STUDY_SHOTS,"bypass-applied.png")});
+  }
+  const after=await save(page);
+  assert.deepEqual(after.network.nodes.slice(0,2),before.network.nodes);
+  assert.equal(after.network.edges.length,5+chosen.rests);
+  assert.equal(after.network.edges.filter(e=>e.kind.bend_radius_m>0).length,4);
+  assert.equal(after.network.edges.flatMap(e=>e.hydraulicData?.fittings??[]).length,4);
+  assert.equal(after.evaluation.estimatedCostUsd,chosen.result.cost);
+  assert.equal(after.evaluation.stress.maxRatio,chosen.result.ratio);
+  assert.equal(after.evaluation.clearance.collisionCount,0);
+  await page.click("#btn-undo");
+  await page.waitForSelector("#btn-redo:enabled");
+  assert.deepEqual((await save(page)).network,before.network);
+});

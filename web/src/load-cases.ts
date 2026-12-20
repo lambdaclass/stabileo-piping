@@ -487,6 +487,7 @@ export function parseOccasional(data: unknown, fallbackName: string, fallbackFac
   const verified = r.verified === true;
   const edges = r.edges as OccasionalStressResult["edges"];
   return {
+    provenance: r.provenance as OccasionalStressResult["provenance"],
     caseName: typeof r.caseName === "string" ? r.caseName : fallbackName,
     kFactor: num(r.kFactor) || fallbackFactor,
     passed: verified && r.passed === true,

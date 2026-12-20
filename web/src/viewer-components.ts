@@ -728,6 +728,7 @@ export function buildSupport(
   key: string,
   posts: boolean,
   clearance = 0,
+  onRack = false,
 ): void {
   const horiz = new THREE.Vector3(tangent.x, tangent.y, 0);
   const frame = Math.abs(tangent.z) <= .95 && horiz.lengthSq() > 1e-5 ? makeFrame(anchor, horiz) : makeFrame(anchor, new THREE.Vector3(1, 0, 0));
@@ -755,6 +756,15 @@ export function buildSupport(
   const stanchion = (top: number) => {
     if (!posts) return;
     const above = anchor.z - groundZ + top;
+    if (onRack) {
+      // Display only the shoe extension to top of steel, without a grade footing.
+      if (above>0) {
+        add(box(r*1.4,r*.16,above,0,0,top-above/2),post);
+        const plate=Math.min(above,r*.15);
+        add(box(1.8*r,2.4*r,plate,0,0,top-above+plate/2),plateC);
+      }
+      return;
+    }
     const postH = THREE.MathUtils.clamp(above, r * 2.0, maxPost);
     // Schematic steel I-post, cap and sole plate. These dimensions are display-only.
     const z = top - postH / 2;

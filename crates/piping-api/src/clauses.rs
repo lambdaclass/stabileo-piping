@@ -236,7 +236,11 @@ fn state_label(s: Option<SustainedSupportState>) -> Option<String> {
 }
 
 /// Condition whose sustained case gives the edge's enveloped S_L.
-fn sl_condition<'a>(eval: &'a CoupledEvaluation, e: &EdgeStressResult) -> Option<&'a str> {
+fn sl_condition<'a>(eval: &'a CoupledEvaluation, e: &'a EdgeStressResult) -> Option<&'a str> {
+    // A tie among ratios need not select the last condition in display order.
+    if let Some(end) = &e.sl_end {
+        return Some(&end.condition_id);
+    }
     eval.stress
         .condition_stresses
         .iter()
@@ -368,7 +372,10 @@ pub fn element_checks(
                     .map_or("installed".to_string(), |c| format!("condition {c}")),
                 r.to_condition
             ),
-            None => format!("EXP = OPE − SUS, condition {governing}"),
+            None => format!(
+                "EXP = OPE − SUS, condition {}",
+                es.se_end.as_ref().map_or(governing.as_str(), |end| &end.condition_id)
+            ),
         };
         if let Some(n) = es.se_equivalent_cycles {
             se.load_case.push_str(&format!("; f from N = {n} equivalent cycles, eq. (1d)"));

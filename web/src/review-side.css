@@ -86,3 +86,10 @@
 .move-coords {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
 .move-coords label {font-weight:600}
 .move-draft small {display:block;font-size:11px;color:var(--text-muted);margin:8px 0}
+.move-draft .move-connections, .move-draft .move-clearance {max-height:96px;overflow:auto;overflow-wrap:anywhere}
+.move-draft .move-connections {margin-top:8px;font:11px/1.5 var(--font-mono)}
+.move-draft .move-clearance {font-size:11px;padding:6px 8px;border-left:3px solid var(--active);background:var(--bg-subtle);margin:6px 0}
+.move-draft .move-clearance.has-issue {border-color:#e08329}
+.move-draft .move-clearance.has-issue strong {color:var(--warn)}
+.move-draft>.move-consent {justify-content:flex-start;cursor:pointer;font-size:11px}
+.move-draft>.move-consent input {appearance:auto;width:auto;margin:0;flex:none}

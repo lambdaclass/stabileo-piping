@@ -191,6 +191,9 @@ pub enum Command {
         #[serde(rename = "conditionId")]
         condition_id: String,
         study: Box<piping_stress::rack_coupling::RackStudy>,
+        /// Optional rack P-Delta feedback on the linear pipe. Off by default.
+        #[serde(rename = "rackSecondOrder", default, skip_serializing_if = "std::ops::Not::not")]
+        rack_second_order: bool,
     },
     /// 3D corotational versus linear OPE motion for mechanical frames. Requires zero pressure. Includes B31J tees. Excludes thermal strain, prescribed motion, node links, rotational springs, contact and bilinear stops. No design verdict.
     ReviewLargeRotation {
@@ -1816,6 +1819,7 @@ pub fn describe_tools() -> Value {
                         "command": { "type": "string", "const": "reviewRackCoupling" },
                         "network": network_schema,
                         "conditionId": { "type": "string" },
+                        "rackSecondOrder": { "type": "boolean", "default": false, "description": "Optional diagnostic. Rack P-Delta feedback on the linear pipe. Anchors and frictionless rests only; excludes memberScreen. Each case adds secondOrder. Stiffness and condensedLoad stay the linear seed. Rejects instability and nonconvergence. No verdict." },
                         "study": {
                             "type": "object",
                             "properties": {
@@ -3014,8 +3018,8 @@ pub fn execute(cmd: Command) -> CommandResponse {
         Command::CompareWeldingTees { network, condition_id } => {
             from_result(piping_stress::tee_comparison::compare(&network, &condition_id))
         }
-        Command::ReviewRackCoupling { network, condition_id, study } => {
-            from_result(piping_stress::rack_coupling::review(&network, &condition_id, &study))
+        Command::ReviewRackCoupling { network, condition_id, study, rack_second_order } => {
+            from_result(piping_stress::rack_coupling::review_with(&network, &condition_id, &study, rack_second_order))
         }
         Command::ReviewLargeRotation { network, condition_id, increments, divisions } => {
             from_result(piping_stress::rotation::review_large_rotation(&network, &condition_id, increments, divisions))

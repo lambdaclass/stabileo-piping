@@ -942,7 +942,11 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
                 (*dn, schedule, 0.0, 0.0, Some(*mass_kg))
             }
             EdgeKind::Pump { dn, schedule, .. } => {
-                warnings.insert("Pump curves and nozzle ratings are outside the neutral model. Pumps use RIGID elements.".into());
+                let representation = match net.stress_data.sections.get(&edge.id) {
+                    Some(s) if s.rigid_mass_kg.is_none() => "a pipe section (reimports as pipe)",
+                    _ => "a RIGID element (reimports as valve)",
+                };
+                warnings.insert(format!("Pump E{} uses {representation}. The neutral export omits pump identity, curves and nozzle ratings.", edge.id));
                 (*dn, schedule, 0.0, 0.0, Some(0.0))
             }
         };

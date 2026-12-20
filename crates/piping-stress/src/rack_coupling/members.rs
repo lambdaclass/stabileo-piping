@@ -203,7 +203,7 @@ impl MemberScreen {
                 let [a, b, d] = l.moment_knm;
                 add_load(&mut extra.frame, l.rack_node, [x, y, z, a, b, d]);
             }
-            let r = solve_study(net, &base.condition_id, &extra)
+            let r = solve_study(net, &base.condition_id, &extra, false)
                 .map_err(|e| format!("Rack combination {}: {e}", c.name))?;
             collect(&c.name, &r)?;
             for w in r.warnings {

@@ -1,0 +1,96 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {open,save,download} from "./workbench.mjs";
+import {join} from "node:path";
+
+test("positions rests over transverse rack members and reapplies the evaluated network",async t=>{
+  const page=await open(t);
+  page.setDefaultTimeout(25000);
+  await page.setViewportSize({width:1440,height:940});
+  await page.setInputFiles("#file-upload","../docs/examples/blocked-corridor.json");
+  await page.waitForFunction(()=>document.querySelector("#network-title").textContent==="Corridor 17");
+  await page.setInputFiles("#structure-file","../docs/examples/corridor-rack.txt");
+  await page.waitForFunction(()=>document.querySelector("#structure-count").textContent==="8");
+  await page.click('[data-preset="iso"]');
+  if(process.env.STUDY_SHOTS) {
+    await page.waitForTimeout(4000);
+    await page.screenshot({path:join(process.env.STUDY_SHOTS,"rack-before.png")});
+  }
+  await page.locator('#project-tree [data-edge="1"]').click();
+  await page.click("#btn-ed-bypass");
+  await page.waitForSelector("#bp-save:enabled");
+  const study=JSON.parse(await download(page,()=>page.click("#bp-save")));
+  assert.equal(study.options.rack.name,"corridor-rack.txt");
+  const best=study.rows.filter(r=>r.direction && r.result.status==="pass").sort((a,b)=>a.result.cost-b.result.cost)[0];
+  assert.deepEqual(best?.sites.map(s=>s.member),[7,8],JSON.stringify(study.rejected));
+  assert.ok(best.closest.gapM>=study.options.clearance);
+  assert.equal(study.rows.filter(r=>r.direction==="-Y").length,4);
+  await page.locator('#bypass select').selectOption("XY");
+  if(process.env.STUDY_SHOTS) await page.locator("#bypass").screenshot({path:join(process.env.STUDY_SHOTS,"rack-study.png")});
+  const gap=page.locator(".bp-rack input");
+  await gap.fill("100");
+  await page.click("#bypass button[type=submit]");
+  await page.waitForSelector("#bp-save:enabled");
+  const limited=JSON.parse(await download(page,()=>page.click("#bp-save")));
+  assert.ok(limited.rows.every(r=>!r.rests));
+  assert.ok(limited.rejected.some(r=>r.includes("No eligible beam")));
+  await gap.fill("250");
+  await page.click("#bypass button[type=submit]");
+  await page.waitForSelector("#bp-apply:enabled");
+  await page.click("#bp-apply");
+  await page.waitForSelector("#btn-undo:enabled");
+  await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  if(process.env.STUDY_SHOTS) {
+    await page.click('[data-preset="iso"]');
+    await page.waitForTimeout(4500);
+    await page.screenshot({path:join(process.env.STUDY_SHOTS,"rack-after.png")});
+  }
+  const after=await save(page);
+  assert.deepEqual(after.network.nodes.filter(n=>n.support.kind==="rest").map(n=>n.position[0]),[3.4,6.6]);
+  assert.equal(after.evaluation.estimatedCostUsd,best.result.cost);
+  assert.equal(after.evaluation.stress.maxRatio,best.result.ratio);
+});
+
+test("reroute prices additional steel and shoes, re-solves schedules, and applies the exact selected wall", async t=>{
+  const page=await open(t);
+  page.setDefaultTimeout(30000);
+  await page.setViewportSize({width:1550,height:1080});
+  await page.setInputFiles("#file-upload","../docs/examples/blocked-corridor.json");
+  await page.waitForFunction(()=>document.querySelector("#network-title").textContent==="Corridor 17");
+  await page.setInputFiles("#structure-file","../docs/examples/corridor-rack.txt");
+  await page.waitForFunction(()=>document.querySelector("#structure-count").textContent==="8");
+  await page.locator('#project-tree [data-edge="1"]').click();
+  await page.click("#btn-ed-bypass");
+  const box=page.locator("#bypass");
+  await box.locator('#bp-walls [value="10S"]').check();
+  await box.locator('#bp-walls [value="80"]').check();
+  await box.locator("#bp-shoe").fill("90");
+  await box.locator("#bp-steel").fill("75");
+  await box.locator("button[type=submit]").click();
+  await page.waitForSelector("#bp-save:enabled");
+  const study=JSON.parse(await download(page,()=>page.click("#bp-save")));
+  assert.deepEqual(study.pricing,{shoeExtraUsd:90,steelExtraUsd:75,schedules:['10S','80']});
+  assert.equal(study.rows.length,22,JSON.stringify(study.rejected));
+  for (const r of study.rows) assert.equal(r.total,r.result.cost+r.rests*165);
+  const chosen=study.rows[1];
+  assert.equal(chosen.result.status,'pass');
+  assert.ok(study.rows.slice(1).every(r=>r.result.status!=="pass"||r.total>=chosen.total));
+  assert.equal(chosen.schedule,"10S");
+  assert.deepEqual(chosen.sites.map(s=>s.member),[7,8]);
+  assert.ok(study.rows.some(r=>r.result.status==="fail" && r.total<chosen.total));
+  assert.equal(new Set(study.rows.filter(r=>r.direction==="-Y" && r.rests===2).map(r=>r.result.velocity)).size,3);
+  await box.locator('select').selectOption("XY");
+  if(process.env.STUDY_SHOTS) await box.screenshot({path:join(process.env.STUDY_SHOTS,"joint-cost.png")});
+  const alt=study.rows.find(r=>r.schedule==='80' && r.result.status==='pass');
+  assert.ok(alt);
+  await box.locator("tbody tr").nth(study.rows.indexOf(alt)).click();
+  assert.ok(await page.isDisabled("#bp-apply"));
+  await box.locator("footer input").check();
+  await page.click("#bp-apply");
+  await page.waitForSelector("#btn-undo:enabled");
+  await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  const after=await save(page);
+  assert.ok(after.network.edges.every(e=>e.kind.schedule==="80"));
+  assert.equal(after.evaluation.estimatedCostUsd,alt.result.cost);
+  assert.equal(after.evaluation.stress.maxRatio,alt.result.ratio);
+});

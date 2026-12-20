@@ -1,3 +1,4 @@
+import type { RackSeat } from "./bypass-rack.ts";
 import { jointProfile, type JointProfile } from "./flange-profile.ts";
 import type { Site } from "./flange-data.ts";
 import { fourViews } from "./four-views.ts";
@@ -550,6 +551,25 @@ export class PipingViewer3D {
   private readonly shadowGround: THREE.Mesh;
 
   private structure?: StructuralLayer;
+  // Only seats explicitly accepted in this session can shorten a schematic post.
+  private rackSeats = new Map<number,RackSeat>();
+  private seatPlacement = "";
+
+  public placeRackSeats(seats:RackSeat[]) {
+    if (!this.structure?.visible) return;
+    this.seatPlacement = this.structure.matrixWorld.elements.join(",");
+    for (const seat of seats) this.rackSeats.set(seat.node,{...seat,position:[...seat.position]});
+  }
+
+  public syncRackSeats() {
+    if (!this.rackSeats.size) return;
+    if (!this.structure || this.structure.matrixWorld.elements.join(",")!==this.seatPlacement)
+      this.rackSeats.clear();
+    if (this.bundle) {
+      this.rebuildScene();
+      this.applySelectionHighlight();
+    }
+  }
   private readonly gridGroup = new THREE.Group();
   private readonly solidGroup = new THREE.Group();
   private readonly insulationGroup = new THREE.Group();
@@ -964,6 +984,11 @@ export class PipingViewer3D {
     // kept apart rather than read from the old bundle.
     const previous = this.knownNodeIds;
     this.knownNodeIds = new Set(bundle.network.nodes.map((n) => n.id));
+    if (!preserveCamera) this.rackSeats.clear();
+    for (const [id,seat] of this.rackSeats) {
+      const n=bundle.network.nodes.find(n=>n.id===id);
+      if (n?.support.kind!=="rest" || n.position.some((v,i)=>v!==seat.position[i])) this.rackSeats.delete(id);
+    }
     this.measure.setNodes(bundle.network.nodes, preserveCamera);
     const added = bundle.network.nodes.filter((n) => previous && !previous.has(n.id));
     // New geometry is never drawn ghosted: an edit that adds points ends the isolation.
@@ -1756,6 +1781,10 @@ export class PipingViewer3D {
       this.structure?.dispose();
       this.structure = layer;
       if (layer) this.scene.add(layer);
+      if (this.rackSeats.size) {
+        this.seatPlacement="";
+        this.syncRackSeats();
+      }
     }
     this.labelsDirty = true;
   }
@@ -3131,8 +3160,9 @@ export class PipingViewer3D {
           }
           run = sum.lengthSq()>1e-12 ? sum.normalize() : first;
         }
-        if (!item?.family.endsWith("Hanger")) buildSupport(sink,node.support.kind,at,run,r,this.boundsMinZ,
-          maxPost(r),SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44,key,this.display.posts,clearance);
+        const seat=this.structure?.visible ? this.rackSeats.get(node.id) : undefined;
+        if (!item?.family.endsWith("Hanger")) buildSupport(sink,node.support.kind,at,run,r,seat?.topM??this.boundsMinZ,
+          maxPost(r),SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44,key,this.display.posts,clearance,!!seat);
         const riser = directional && Math.abs(run.z)>.95;
         const frame = makeFrame(at,Math.abs(run.z)>.95 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(run.x,run.y,0));
         const halfX=1.6*r+(node.support.kind==="lineStop" || riser ? clearance : 0);
@@ -3140,7 +3170,7 @@ export class PipingViewer3D {
         // An anchor has a foot, not a post to grade. A ground-height hit box would
         // intercept clicks on the entire vertical pipe immediately below that anchor.
         const depth = riser ? 1.6*r+clearance : node.support.kind === "anchor" ? 2.5 * r : node.support.kind === "spring" ? 1.2 * r
-          : node.support.kind === "flexible" ? 3.4 * r : !this.display.posts ? 1.6 * r : Math.min(maxPost(r) + 1.6 * r, Math.max(3.6 * r, at.z - this.boundsMinZ));
+          : node.support.kind === "flexible" ? 3.4 * r : !this.display.posts ? 1.6 * r : seat ? Math.max(1.6*r,at.z-seat.topM) : Math.min(maxPost(r) + 1.6 * r, Math.max(3.6 * r, at.z - this.boundsMinZ));
         this.pickPrims.push({
           kind: "obb",
           inv: frame.invert(),

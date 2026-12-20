@@ -501,7 +501,7 @@ function main() {
       return;
     }
     const n = nodes.get(selection.id)!;
-    selBox.append(el("p", "muted", supportLabel(n) + " · case " + condition + " · load of the pipe on the support, global axes"));
+    selBox.append(el("p", "muted", supportLabel(n) + " · case " + condition + " · reaction of the support on the pipe, global axes"));
     const p = n.position;
     selBox.append(facts([["Position X · Y · Z", p.map(x => x.toFixed(3)).join(" · ") + " m"]]));
     const bend = bendAt.get(n.id);
