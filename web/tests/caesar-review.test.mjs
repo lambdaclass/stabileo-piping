@@ -45,6 +45,7 @@ test('recorded XML dimensions stay visible and separate from catalogue edits', a
   const box = p.locator('.ps-section');
   assert.match(await box.innerText(), /OD 273.05 mm · Wall 9.27 mm/);
   assert.ok(await p.isDisabled('#btn-ed-apply-line'));
+  assert.match(await p.getAttribute('#btn-ed-apply-line','title'),/every pipe and valve in the model/);
   assert.equal(await p.locator('#btn-ed-sizes').count(), 0);
   if (process.env.STUDY_SHOTS) await p.locator('#properties').screenshot({path:process.env.STUDY_SHOTS+'/03-section.png'});
   assert.deepEqual((await save(p)).network,before.network);

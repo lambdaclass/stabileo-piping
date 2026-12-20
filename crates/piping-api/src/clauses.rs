@@ -270,7 +270,8 @@ pub fn element_checks(
         .governing_condition_id
         .clone()
         .or_else(|| net.conditions.first().map(|c| c.id.clone()))
-        .unwrap_or_else(|| "OPE".into());
+        // solve_stress synthesizes DEFAULT for a network without operating cases.
+        .unwrap_or_else(|| "DEFAULT".into());
     let mut rows = Vec::new();
     for edge in &net.edges {
         let Some(es) = stress.edges.iter().find(|e| e.edge_id == edge.id) else {

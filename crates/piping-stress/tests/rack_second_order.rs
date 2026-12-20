@@ -475,6 +475,26 @@ fn pipe_braced_portal_matches_monolithic_pdelta_with_column_force_feedback() {
 }
 
 #[test]
+fn second_order_balance_warnings_identify_each_affected_case() {
+    let req: Value =
+        serde_json::from_str(include_str!("../../../docs/examples/rack-braced.json")).unwrap();
+    let net = serde_json::from_value(req["network"].clone()).unwrap();
+    let study = serde_json::from_value(req["study"].clone()).unwrap();
+    let report = review_second_order(&net, "HOT", &study).unwrap();
+    let balance: Vec<_> = report
+        .warnings
+        .iter()
+        .filter(|w| w.contains("P-Delta satisfies"))
+        .collect();
+    assert_eq!(balance.len(), 2, "{balance:?}");
+    for case in &report.cases {
+        assert!(!case.second_order.as_ref().unwrap().deformed_equilibrium_ok);
+        let prefix = format!("{}: ", case.label);
+        assert!(balance.iter().any(|w| w.starts_with(&prefix)), "{prefix}");
+    }
+}
+
+#[test]
 fn default_path_is_unchanged_and_the_option_is_explicit() {
     let (net, study) = fixture();
     let a = serde_json::to_value(review(&net, "HOT", &study).unwrap()).unwrap();

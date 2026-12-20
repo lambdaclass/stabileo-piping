@@ -5560,7 +5560,7 @@ class PipingWorkbenchApp {
     if (net.edges.some(e => e.kind.kind !== "pump" && net.stressData?.sections?.[e.id])) {
       const applyLine = byId<HTMLButtonElement>("btn-ed-apply-line");
       applyLine.disabled = true;
-      applyLine.title = "This line includes recorded sections. Select editable pipes as a group instead.";
+      applyLine.title = "This action affects every pipe and valve in the model. Recorded sections prevent a model-wide size change.";
     }
     const commitEdge = () => {
       const edge = this.bundle.network.edges.find((item) => item.id === edgeId);

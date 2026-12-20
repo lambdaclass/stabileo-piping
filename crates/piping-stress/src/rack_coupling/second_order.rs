@@ -316,7 +316,7 @@ impl Interface<'_> {
                     "{label}: rest contact is indeterminate within tolerance"
                 ));
             }
-            warnings.extend(accepted);
+            warnings.extend(accepted.into_iter().map(|w| format!("{label}: {w}")));
             return Ok(case);
         }
         Err(format!(

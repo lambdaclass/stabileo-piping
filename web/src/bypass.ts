@@ -36,7 +36,9 @@ export function corridor(net: PipingNetwork, ids: number[]) {
   for (const [key,data] of Object.entries(net.stressData ?? {})) {
     if (key === "pumps" || key === "corrosionAllowanceM" || data == null ||
         (typeof data === "object" && !Object.keys(data).length)) continue;
-    throw Error("Cannot remap stress data for this bypass (" + key + ").");
+    if (key==="sections")
+      throw Error("Reroute replaces runs and cannot preserve recorded sections. This restriction applies to the entire model, even when the selected runs have no recorded section.");
+    throw Error("Reroute cannot remap this model's stress data (" + key + ").");
   }
   const next = new Map(pipes.map(e => [e.from,e]));
   const ends = new Set(pipes.map(e => e.to));

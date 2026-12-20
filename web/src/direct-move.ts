@@ -284,7 +284,8 @@ export class DirectMove {
           }
           links.forEach((l,i)=>l.setAttribute("stroke",problem || clashes.has(edges[i].id) ? "#ff7468" : ids.has(edges[i].id) ? "#69f1fd" : "#ffd277"));
           const summary = group ? moving.size+" points" : "Run length "+distance(pos(run.from),pos(run.to)).toFixed(3)+" m";
-          note.textContent = problem || `${summary} · ${adjacent.length} adjacent. ${snap}`;
+          const impact = adjacent.length ? `Applying also moves the connected ends of ${adjacent.length} adjacent run${adjacent.length===1?"":"s"}.` : "No adjacent runs.";
+          note.textContent = problem || `${summary} · ${impact} ${snap}`;
           submit.disabled = !!problem || !candidate || (!consent.hidden && !accept.checked);
         } else {
           if (!problem && edges.some(e=>distance(pos(e.from===node.id?e.to:e.from),value)<1e-6))

@@ -50,6 +50,7 @@ test("Move previews a snapped drag of both ends, cancels, protects anchors and s
   const mm=Number(await z.inputValue())*1000;
   assert.ok(mm>0 && Math.abs(mm-Math.round(mm/10)*10)<1e-7);
   assert.ok(await submit.isEnabled());
+  assert.match(await p.innerText(".move-note"),/connected ends of 2 adjacent runs/);
   assert.deepEqual((await save(p)).network,before);
   await p.keyboard.press("Escape");
   await whole(3);

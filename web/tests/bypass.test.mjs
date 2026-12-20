@@ -49,6 +49,8 @@ test("coincident stations, unsupported paths and assigned data fail closed",()=>
   assert.throws(()=>bypass(net,[12],"+Y",{...options,minimum:Infinity},0));
   net.stressData={sections:{12:{rigidMassKg:0}}};
   assert.throws(()=>bypass(net,[12],"+Y",options,0),/locked/);
+  net.stressData={sections:{14:{rigidMassKg:0}}};
+  assert.throws(()=>bypass(net,[12],"+Y",options,0),/recorded sections.*entire model/);
   delete net.stressData;
   net.edges[0].hydraulicData={fittings:[{kind:"elbow45",radiusRatio:1.5}]};
   assert.throws(()=>bypass(net,[12],"+Y",options,0),/fittings/);

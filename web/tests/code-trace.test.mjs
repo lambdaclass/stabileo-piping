@@ -140,11 +140,51 @@ test('fixed straight pipe reports compressive thermal action in either orientati
 test('empty operating list identifies the actual ambient fallback throughout the report',()=>{
   const {network}=structuredClone(pump);
   network.conditions=[];
-  const {trace}=report({network});
+  const {data,trace}=report({network});
+  const plain=JSON.parse(execute_command_json(JSON.stringify({
+    command:'generateReport',network,constraints:{...constraints,stressOptions:{}}
+  })));
+  assert.equal(plain.status,'ok',plain.message);
+  assert.deepEqual(plain.data.elementChecks,data.elementChecks);
+  assert.doesNotMatch(plain.data.markdown,/condition OPE\b/);
+  assert.match(plain.data.markdown,/condition DEFAULT/);
   for (const edge of trace().edges) {
     assert.equal(edge.result.slEnd.conditionId,"DEFAULT");
     assert.equal(edge.result.seEnd.conditionId,"DEFAULT");
     for (const row of edge.checks.filter(r=>r.check!=="wallThickness"))
       assert.match(row.loadCase,/condition DEFAULT/);
+  }
+});
+
+test('a sustained tie away from the governing case follows solve order, with and without actions',()=>{
+  const {network}=JSON.parse(readFileSync(new URL('../../docs/examples/rack-coupling.json',import.meta.url)));
+  delete network.stressData;
+  network.nodes[2].support={kind:'anchor'};
+  const [base]=network.conditions;
+  const hot={...base,id:'HOT',temperatureC:150,pressurePa:1e6};
+  const cold={...base,id:'COLD1',temperatureC:50,pressurePa:2e6};
+  const other={...cold,id:'COLD2'};
+  for (const order of [[hot,cold,other],[other,hot,cold]]) {
+    network.conditions=order;
+    const first=order.find(c=>c!==hot).id;
+    const solve=recordEndActions=>{
+      // The shared hydraulic pressure would mask the pressure difference.
+      const request={command:'generateReport',network,constraints:{
+        ...constraints,coupleEdgePressures:false,stressOptions:{recordEndActions}
+      }};
+      const reply=JSON.parse(execute_command_json(JSON.stringify(request)));
+      assert.equal(reply.status,'ok',reply.message);
+      return reply.data;
+    };
+    const data=solve(true),plain=solve(false);
+    const stress=data.evaluation.stress;
+    assert.equal(stress.governingConditionId,'HOT');
+    const ratios=Object.fromEntries(stress.conditionStresses.map(c=>[c.conditionId,c.edges.find(e=>e.edgeId===1).slRatio]));
+    assert.equal(ratios.COLD1,ratios.COLD2);
+    assert.ok(ratios.COLD1>ratios.HOT);
+    assert.equal(stress.edges.find(e=>e.edgeId===1).slEnd.conditionId,first);
+    assert.equal(data.elementChecks.find(e=>e.edgeId===1 && e.check==='sustained').loadCase,
+      'SUS (W + P), condition '+first);
+    assert.deepEqual(plain.elementChecks,data.elementChecks);
   }
 });
