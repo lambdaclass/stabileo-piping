@@ -237,21 +237,26 @@ fn state_label(s: Option<SustainedSupportState>) -> Option<String> {
 
 /// Condition whose sustained case gives the edge's enveloped S_L.
 fn sl_condition<'a>(eval: &'a CoupledEvaluation, e: &'a EdgeStressResult) -> Option<&'a str> {
-    // A tie among ratios need not select the last condition in display order.
     if let Some(end) = &e.sl_end {
         return Some(&end.condition_id);
     }
-    eval.stress
-        .condition_stresses
-        .iter()
-        .filter_map(|c| {
-            c.edges
-                .iter()
-                .find(|x| x.edge_id == e.edge_id)
-                .map(|x| (c.condition_id.as_str(), x.sl_ratio))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(id, _)| id)
+    // envelope_conditions copies the winning ratio verbatim. Its seed wins
+    // ties, then the first matching condition in solve order.
+    let governing = eval.stress.governing_condition_id.as_deref();
+    let mut first = None;
+    for c in &eval.stress.condition_stresses {
+        if c.edges
+            .iter()
+            .any(|x| x.edge_id == e.edge_id && x.sl_ratio == e.sl_ratio)
+        {
+            let id = c.condition_id.as_str();
+            if Some(id) == governing {
+                return Some(id);
+            }
+            first.get_or_insert(id);
+        }
+    }
+    first
 }
 
 /// Every check of every element, in network edge order.

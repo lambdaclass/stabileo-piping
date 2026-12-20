@@ -213,7 +213,6 @@ impl Interface<'_> {
                     .zip(&active)
                     .any(|(p, &on)| !on && p.pipe == s.node_id)
             });
-            let mut trial = BTreeSet::new();
             // K_r + K_p for this contact set. The pipe is linear, so it is exact.
             let coupled = self.stiffness(&pipe, &active)?;
             // Pipe interface stiffness alone. K_p (q_δ − q) is the exact change in
@@ -237,6 +236,8 @@ impl Interface<'_> {
             let mut previous: Option<(Vec<f64>, Vec<f64>)> = None;
             for _ in 0..max_coupling {
                 coupling += 1;
+                // Only the converged iterate describes the accepted support loads.
+                let mut trial = BTreeSet::new();
                 let eval = self.evaluate(&pipe, &active, &q, label, &mut trial)?;
                 let delta: Vec<f64> = eval.motion.iter().zip(&q).map(|(a, b)| a - b).collect();
                 let action = mat_vec(&pipe_k, &delta, n)
@@ -248,7 +249,7 @@ impl Interface<'_> {
                 // Close both the motion and the action tolerance. Stiff pipe anchors
                 // turn a motion within tolerance into a large force difference.
                 if delta.iter().all(|d| d.abs() <= COUPLING_TOL) && action <= COUPLING_ACTION_TOL {
-                    converged = Some(eval);
+                    converged = Some((eval, trial));
                     break;
                 }
                 if let Some((step, last)) = previous.take() {
@@ -278,12 +279,11 @@ impl Interface<'_> {
                 }
                 previous = Some((step, delta));
             }
-            let eval = converged.ok_or_else(|| {
+            let (eval, mut accepted) = converged.ok_or_else(|| {
                 format!(
                     "{label}: rack P-Delta feedback did not converge in {max_coupling} coupling iterations"
                 )
             })?;
-            let mut accepted = BTreeSet::new();
             let case = self.verify(
                 &pipe,
                 &active,
@@ -316,7 +316,6 @@ impl Interface<'_> {
                     "{label}: rest contact is indeterminate within tolerance"
                 ));
             }
-            warnings.extend(trial);
             warnings.extend(accepted);
             return Ok(case);
         }

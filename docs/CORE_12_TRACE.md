@@ -13,7 +13,7 @@ Each run lists the pressure, sustained and expansion checks returned by [the rep
 
 ## Signed actions at the governing end
 
-The worker requests `constraints.stressOptions.recordEndActions = true`. The option is off by default. The checker records each winner in the same comparison that selects the stress ratio. This preserves tie handling and keeps the selected support state, friction case and operating condition together. A different member or end can govern each row on the same run. The highest utilization can also differ from the largest stress when allowable values vary.
+The worker requests `constraints.stressOptions.recordEndActions = true`. The option is off by default. The checker records each winner in the same comparison that selects the stress ratio. For equal sustained ratios, the report and the trace both prefer the overall governing condition if it shares the maximum. Otherwise the first condition attaining that maximum in solve order wins. The selected support state, friction case and condition stay together. A different member or end can govern each row on the same run. The highest utilization can also differ from the largest stress when allowable values vary.
 
 **Trace JSON** includes `result.slEnd` and `result.seEnd` per run, when available. The solver member ID, start/end flag and solver node ID identify a station in this calculation. Generated bend stations and rigid lengths can have their own IDs. Do not interpret those IDs as plant tags or compare solver IDs across different meshes. The pressure row has no member-end action. Older data without recorded actions displays an unavailable notice.
 

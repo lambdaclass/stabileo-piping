@@ -42,6 +42,35 @@ test('WASM report keeps each citation, load case, value and SIF at the correct r
   assert.equal(matchesActive(result,changed.slice(1)),false);
 });
 
+test('the report and end trace name the same sustained condition on exact ties',()=>{
+  const {network}=JSON.parse(readFileSync(new URL('../../docs/examples/rack-coupling.json', import.meta.url)));
+  delete network.stressData;
+  const [base]=network.conditions;
+  const hot={...base,id:'HOTA',temperatureC:150};
+  const cold={...base,id:'COLDB',temperatureC:60};
+  // With a free end the overall maximum also ties. Anchoring it makes
+  // thermal expansion govern in HOTA, even when that condition is last.
+  for (const [order,anchored] of [[[hot,cold],false],[[cold,hot],false],[[cold,hot],true]]) {
+    if (anchored) network.nodes[2].support={kind:'anchor'};
+    network.conditions=order;
+    const {data}=report({network});
+    const plain=JSON.parse(execute_command_json(JSON.stringify({
+      command:'generateReport',network,constraints:{...constraints,stressOptions:{}}
+    })));
+    assert.equal(plain.status,'ok',plain.message);
+    const stress=data.evaluation.stress;
+    const ratios=stress.conditionStresses.map(c=>c.edges.find(e=>e.edgeId===1).slRatio);
+    assert.equal(ratios.length,2);
+    assert.equal(ratios[0],ratios[1]);
+    const sustained=d=>d.elementChecks.filter(r=>r.check==='sustained');
+    const row=sustained(data).find(r=>r.edgeId===1);
+    const winner=anchored ? hot.id : order[0].id;
+    assert.equal(stress.governingConditionId,winner);
+    assert.equal(row.loadCase,`SUS (W + P), condition ${winner}`);
+    assert.deepEqual(sustained(plain.data),sustained(data));
+  }
+});
+
 test('unverified pressure ranges keep null verdict even well below the allowable',()=>{
   const {trace} = report(riser);
   for(const edge of trace().edges) {
