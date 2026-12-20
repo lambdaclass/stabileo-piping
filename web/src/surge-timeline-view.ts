@@ -1,3 +1,4 @@
+import type { SurgeTrace } from "./surge-trace.ts";
 import { nearestStep, plotIndices, surgeTimeline, timelineCsv } from "./surge-timeline.ts";
 import "./surge-timeline.css";
 
@@ -5,7 +6,7 @@ const fmt = (value: number) => String(Number(value.toPrecision(6)));
 type Download = (name: string, content: string, mime: string) => void;
 
 export function renderTimeline(out: HTMLElement, data: Record<string, unknown>, history: Record<string, unknown>,
-  nodeName: (id: number) => string, verified: boolean, issues: string, download?: Download) {
+  nodeName: (id: number) => string, verified: boolean, issues: string, trace: SurgeTrace | undefined, download?: Download) {
   const model = surgeTimeline(data, history);
   if (!model) {
     const warning = document.createElement("p");
@@ -75,7 +76,7 @@ export function renderTimeline(out: HTMLElement, data: Record<string, unknown>, 
   }
   save.hidden = !download;
   save.onclick = () => download?.("surge-timeline-N" + select.value + ".csv",
-    timelineCsv(model,select.selectedIndex,verified,issues), "text/csv;charset=utf-8");
+    timelineCsv(model,select.selectedIndex,verified,issues,trace), "text/csv;charset=utf-8");
 
   const headTimes = probeSteps.map(i => times[i]);
   const updates: ((i:number)=>void)[] = [];

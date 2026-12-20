@@ -1009,6 +1009,12 @@
                         <button type="button" class="btn btn-xs btn-primary" id="btn-report-print" title="Printable report of every table (use the browser's Save as PDF)">Print / PDF</button>
                       </span>
                     </div>
+                    <form id="nozzle-assign" hidden>
+                      <label class="field-inline">Vessel nozzle <select class="select-compact" id="nozzle-point" required></select></label>
+                      <input class="input-compact" id="nozzle-tag" aria-label="Vessel tag" placeholder="Equipment tag" maxlength="64" pattern=".*\S.*" required>
+                      <button class="btn btn-xs btn-primary" type="submit">Add vessel</button>
+                      <span id="nozzle-tags"></span>
+                    </form>
                     <div class="report-toolbar stabileo-placement" id="stabileo-placement" hidden>
                       <span class="field-inline" title="Where the piping model sits in the Stabileo model: p' = Rz(θ)·p + (dx, dy, dz); forces and moments are turned by Rz">Stabileo placement</span>
                       <label class="field-inline"><span>dx (m)</span><input type="number" class="input-compact" id="stabileo-dx" step="0.1" value="0" /></label>

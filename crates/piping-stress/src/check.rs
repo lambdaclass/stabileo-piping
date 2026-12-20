@@ -17,6 +17,7 @@ use dedaliano_engine::solver::linear::solve_3d;
 use dedaliano_engine::types::{AnalysisResults3D, ElementForces3D, Reaction3D};
 use piping_ir::{EdgeId, EdgeKind, MaterialGrade, NodeId, OperatingCondition, PipingNetwork, SupportKind, Vec3};
 
+use crate::{NozzleBasis, NozzleLoad, NozzleLoadSet};
 use crate::api610::{check_api610, Api610NozzleInput, Api610PumpCheckResult, Load6};
 use crate::b31j::{
     cycle_factor_f, max_stress_range_factor,
@@ -175,7 +176,7 @@ pub(crate) fn evaluate_solution(
     for (k, case) in sol.cases.iter().enumerate() {
         #[cfg(feature = "formal-bundle")]
         crate::formal_bundle::set_context(&sol.cond.id, k);
-        let res = evaluate_compiled_results(
+        let mut res = evaluate_compiled_results(
             net,
             &sol.cond,
             opts,
@@ -190,6 +191,9 @@ pub(crate) fn evaluate_solution(
             case.bounds.as_ref(),
             floors.map(|f| f.case(k)),
         )?;
+        for set in &mut res.nozzle_load_sets {
+            set.frictionless_repeat = k != 0;
+        }
         out = Some(match out {
             Some(prev) => envelope_stress_results(prev, res),
             None => res,
@@ -1177,15 +1181,18 @@ fn evaluate_compiled_results(
             .collect()
     };
     let (held_sus_reactions, inst_sus_reactions) = (sustained_only(true), sustained_only(false));
-    let mut pump_checks = if opts.auto_check_api610 {
-        let mut bases = vec![
-            ApiBase { sus_ef: &sus_ef, reactions: &reactions, hot: true },
-            ApiBase { sus_ef: &sus_ef, reactions: &held_sus_reactions, hot: false },
-        ];
-        if let Some(inst_ef) = inst_ef.as_ref() {
-            bases.push(ApiBase { sus_ef: inst_ef, reactions: &alt_reactions, hot: true });
-            bases.push(ApiBase { sus_ef: inst_ef, reactions: &inst_sus_reactions, hot: false });
-        }
+    // Keep signed simultaneous vectors. Neither the worst pump check nor a
+    // component envelope can reconstruct these after the cases are combined.
+    let primary = if inst_ef.is_some() { NozzleBasis::Held } else { NozzleBasis::Common };
+    let mut bases = vec![
+        ApiBase { basis: primary, sus_ef: &sus_ef, reactions: &reactions, hot: true },
+        ApiBase { basis: primary, sus_ef: &sus_ef, reactions: &held_sus_reactions, hot: false },
+    ];
+    if let Some(inst_ef) = inst_ef.as_ref() {
+        bases.push(ApiBase { basis: NozzleBasis::Installed, sus_ef: inst_ef, reactions: &alt_reactions, hot: true });
+        bases.push(ApiBase { basis: NozzleBasis::Installed, sus_ef: inst_ef, reactions: &inst_sus_reactions, hot: false });
+    }
+    let (mut pump_checks, mut loads) = if opts.auto_check_api610 {
         evaluate_pump_api610_checks(
             net,
             compiled,
@@ -1196,8 +1203,53 @@ fn evaluate_compiled_results(
             &mut warnings,
         )
     } else {
-        Vec::new()
+        (Vec::new(), Vec::new())
     };
+    let pump_nodes: std::collections::HashSet<_> = net.edges.iter()
+        .filter(|e| matches!(e.kind, EdgeKind::Pump { .. }))
+        .flat_map(|e| [e.from, e.to])
+        .collect();
+    let eligible: std::collections::HashSet<_> = net.nodes.iter()
+        .filter(|n| matches!(n.support, SupportKind::Anchor | SupportKind::Flexible { .. }))
+        .filter(|n| !pump_nodes.contains(&n.id))
+        .map(|n| n.id)
+        .collect();
+    // Keep both sustained bases even when automatic pump checks are disabled.
+    // ApiBase stores the simultaneous vector for each case in the ope_* fields.
+    for base in &bases {
+        for r in base.reactions.iter().filter(|r| eligible.contains(&r.node_id)) {
+            loads.push(NozzleLoad {
+                node_id: r.node_id,
+                pump_edge_id: None,
+                operating: base.hot,
+                basis: base.basis,
+                load: Load6::from_support_reaction(r.ope_force_kn, r.ope_moment_knm),
+            });
+        }
+    }
+    // The legacy reaction list zero-fills missing components. A schedule
+    // must instead omit any row lacking its required solver resultants.
+    loads.retain(|row| {
+        if row.pump_edge_id.is_some() && !net.node(row.node_id).is_some_and(|n| {
+            matches!(n.support, SupportKind::Anchor | SupportKind::Flexible { .. })
+        }) {
+            return true;
+        }
+        let reference = if row.basis == NozzleBasis::Installed {
+            inst_rxn_map.as_ref().unwrap_or(&sus_rxn_map)
+        } else {
+            &sus_rxn_map
+        };
+        reference.contains_key(&row.node_id) && (!row.operating || ope_rxn_map.contains_key(&row.node_id))
+    });
+    let nozzle_load_sets = vec![NozzleLoadSet {
+        condition_id: cond.id.clone(),
+        frictionless_repeat: false,
+        converged,
+        split_support_state: inst_ef.is_some(),
+        initial_stiffness_only: !backbone && !bilinear_screens.is_empty(),
+        loads,
+    }];
     for check in &mut pump_checks {
         check.condition_id = Some(cond.id.clone());
     }
@@ -1252,6 +1304,7 @@ fn evaluate_compiled_results(
         warnings,
         solver_diagnostics,
         pump_checks,
+        nozzle_load_sets,
         detected_tees: compiled.tees.len(),
         unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
         friction_enveloped: false,
@@ -1348,6 +1401,7 @@ pub(crate) fn displacement_index(r: &AnalysisResults3D) -> HashMap<usize, NodalD
 /// support reactions whose `ope_*` part holds the loads to check. With `hot` those are the
 /// operating loads scaled from that state; without it, the sustained loads alone.
 struct ApiBase<'a> {
+    basis: NozzleBasis,
     sus_ef: &'a HashMap<usize, &'a ElementForces3D>,
     reactions: &'a [SupportReactionResult],
     hot: bool,
@@ -1362,11 +1416,12 @@ fn evaluate_pump_api610_checks(
     ope_ef: &HashMap<usize, &ElementForces3D>,
     hot_cs_scale: f64,
     warnings: &mut Vec<String>,
-) -> Vec<Api610PumpCheckResult> {
+) -> (Vec<Api610PumpCheckResult>, Vec<NozzleLoad>) {
     let edge_meta_by_id: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
         compiled.edges.iter().map(|e| (e.edge_id, e)).collect();
 
     let mut checks = Vec::new();
+    let mut loads = Vec::new();
     for edge in &net.edges {
         let EdgeKind::Pump {
             dn,
@@ -1639,6 +1694,24 @@ fn evaluate_pump_api610_checks(
                 at: pt,
                 load: extract_nozzle_load(n_to, false),
             };
+            // The schedule requires the actual pump end forces. Never export
+            // the API check's reaction-only / zero fallback as a measured load.
+            if pump_fs.is_some() && pump_fo.is_some() {
+                for (node, load) in [(n_from, suction.load), (n_to, discharge.load)] {
+                    if matches!(node.support, SupportKind::Anchor | SupportKind::Flexible { .. })
+                        && !rxn_by_node.contains_key(&node.id)
+                    {
+                        continue;
+                    }
+                    loads.push(NozzleLoad {
+                        node_id: node.id,
+                        pump_edge_id: Some(edge.id),
+                        operating: base.hot,
+                        basis: base.basis,
+                        load,
+                    });
+                }
+            }
             let mut res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
             res.center_inferred = geometry.center_m.is_none();
             res.shaft_inferred = given_shaft.is_none();
@@ -1671,7 +1744,7 @@ fn evaluate_pump_api610_checks(
         }
         checks.push(res);
     }
-    checks
+    (checks, loads)
 }
 
 /// Whether pump check `b` is worse than `a`: a larger ratio, a ratio where `a` has none, or a
@@ -2250,6 +2323,7 @@ pub(crate) fn envelope_conditions(
     out.warnings = warnings;
     out.governing_condition_id = Some(runs[governing].1.cond.id.clone());
     out.bilinear_screens = runs.iter().flat_map(|(r, _)| r.bilinear_screens.iter().cloned()).collect();
+    out.nozzle_load_sets = runs.iter().flat_map(|(r, _)| r.nozzle_load_sets.iter().cloned()).collect();
     out.condition_reactions = runs
         .iter()
         .map(|(r, sol)| ConditionReactions {
@@ -2529,6 +2603,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         warnings,
         solver_diagnostics,
         pump_checks,
+        nozzle_load_sets: a.nozzle_load_sets.into_iter().chain(b.nozzle_load_sets).collect(),
         detected_tees: a.detected_tees.max(b.detected_tees),
         unverified_sif_nodes: &a.unverified_sif_nodes | &b.unverified_sif_nodes,
         friction_enveloped: true,

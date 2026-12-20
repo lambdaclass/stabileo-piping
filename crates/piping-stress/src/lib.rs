@@ -709,6 +709,39 @@ pub(crate) fn absorb_solver_diagnostics(into: &mut Vec<SolverDiagnostic>, from: 
     }
 }
 
+/// Simultaneous global pipe-on-equipment vectors, kept before any envelopes.
+/// A missing pump edge denotes an anchor/flexible reaction available for explicit
+/// vessel assignment, never an inferred vessel.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NozzleLoad {
+    pub node_id: NodeId,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pump_edge_id: Option<EdgeId>,
+    pub operating: bool,
+    pub basis: NozzleBasis,
+    pub load: api610::Load6,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub enum NozzleBasis {
+    Common,
+    Held,
+    Installed,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct NozzleLoadSet {
+    pub condition_id: String,
+    pub frictionless_repeat: bool,
+    pub split_support_state: bool,
+    pub converged: bool,
+    pub initial_stiffness_only: bool,
+    pub loads: Vec<NozzleLoad>,
+}
+
 /// Complete piping stress analysis output.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -738,6 +771,9 @@ pub struct StressResult {
     /// Automatic API 610 Table 5 / Annex F pump nozzle checks for `EdgeKind::Pump` edges.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pump_checks: Vec<crate::api610::Api610PumpCheckResult>,
+    /// OPE and SUS equipment loads per condition and friction variant, in kN and kN·m.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub nozzle_load_sets: Vec<NozzleLoadSet>,
     /// Number of B31J tee branch junctions automatically detected during compilation.
     #[serde(default)]
     pub detected_tees: usize,

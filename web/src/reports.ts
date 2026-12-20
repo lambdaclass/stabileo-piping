@@ -2,18 +2,20 @@
  * CAESAR-style output reports as plain table models, rendered to HTML, CSV or a printable page.
  * Every value comes from the engine result or the input network; units convert display only.
  */
+import { nozzleSchedule } from "./nozzle-schedule.ts";
 import { caseGoverning, type LoadCase, type LoadCaseSet } from "./load-cases.ts";
 import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportKind, SupportLoadEnvelope, SupportLoadSheet } from "./types.ts";
 import type { Units } from "./units.ts";
 import { seatChange, seatOpening, type SeatState } from "./support-seats.ts";
 
-export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "displacements" | "hangers" | "input";
+export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "nozzles" | "displacements" | "hangers" | "input";
 
 export const REPORTS: { id: ReportId; label: string; perCase: boolean }[] = [
   { id: "summary", label: "Stress summary", perCase: false },
   { id: "elements", label: "Element stresses", perCase: true },
   { id: "restraints", label: "Restraint summary", perCase: true },
   { id: "supportLoads", label: "Support load sheet", perCase: false },
+  { id: "nozzles", label: "Nozzle load schedule", perCase: false },
   { id: "displacements", label: "Displacements", perCase: true },
   { id: "hangers", label: "Hanger table", perCase: false },
   { id: "input", label: "Input echo", perCase: false },
@@ -26,6 +28,7 @@ export interface Cell {
   tone?: "fail" | "warn" | "muted";
   supportTarget?: { nodeId: number; conditionId: string; reference: "SUS" | "OPE" };
   seatState?: SeatState;
+  nozzleNode?: number;
 }
 
 export interface ReportTable {
@@ -270,6 +273,7 @@ export function buildReport(
   u: Units,
   caseKeys: readonly string[],
   supportSheets?: SupportSheets,
+  vessels: ReadonlyMap<number, string> = new Map(),
 ): ReportTable[] {
   const { network } = bundle;
   const pending = bundle.evaluation.stress.unverifiedSifNodes;
@@ -279,6 +283,7 @@ export function buildReport(
   const caseTitle = (lc: LoadCase, combo = lc.combo) => `${lc.name} (${lc.type}) ${combo}`;
 
   switch (id) {
+    case "nozzles": return [nozzleSchedule(bundle, u, vessels)];
     case "summary": {
       const rows = set.cases.map((lc) => {
         const g = caseGoverning(lc);
@@ -540,7 +545,9 @@ export function tableToHtml(t: ReportTable, ratioColor: (r: number) => string, h
         let content = cell.ratio !== undefined
           ? `<span class="ratio-value"><span class="swatch" style="background:${ratioColor(cell.ratio)}"></span>${escapeHtml(cell.text)}</span>`
           : escapeHtml(cell.text);
-        if (headingTag === "h3" && cell.supportTarget) {
+        if (headingTag === "h3" && cell.nozzleNode !== undefined) {
+          content = `<button type="button" class="seat-target" data-nozzle-node="${cell.nozzleNode}" title="Locate N${cell.nozzleNode} in 3D">${content}</button>`;
+        } else if (headingTag === "h3" && cell.supportTarget) {
           const { nodeId, conditionId, reference } = cell.supportTarget;
           content = `<button type="button" class="seat-target" data-support-node="${nodeId}" data-support-condition="${escapeHtml(conditionId)}" data-support-reference="${reference}" title="Locate N${nodeId} in 3D">${content}</button>`;
         } else if (cell.seatState) {
