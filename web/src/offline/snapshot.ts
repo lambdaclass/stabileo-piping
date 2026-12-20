@@ -13,7 +13,7 @@ export const SNAPSHOT_VERSION = 1;
 
 export interface SnapshotReaction {
   nodeId: number;
-  /** Operating reactions exerted by the pipe on the support, global axes, kN and kN·m. */
+  /** Operating reactions exerted by the support on the pipe, global axes, kN and kN·m. */
   opeForceKn: Vec3 | null;
   opeMomentKnm: Vec3 | null;
   /** Sustained reactions of the installed support state. */

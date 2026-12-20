@@ -3,7 +3,7 @@ import type { PipingViewer3D } from "./viewer3d.ts";
 import { showPressureCycle, type PressureCycle } from "./pressure-cycle.ts";
 import { BendOpeningInputs } from "./pressure-cycle-bends.ts";
 import { showTees, type TeeComparison } from "./tee-comparison.ts";
-import { showRackReview, type RackReview } from "./rack-coupling.ts";
+import { checkedSecondOrder, showRackReview, type RackReview } from "./rack-coupling.ts";
 import { showPath, showRotation, type LoadPath, type RotationReview } from "./load-path.ts";
 import type { StructuralSummary } from "./structural-review.worker.ts";
 import type { Issue, PipingNetwork } from "./types.ts";
@@ -45,6 +45,7 @@ export class StructuralReview {
   private hasTees = false;
   private wall = document.createElement("input");
   private hold = document.createElement("input");
+  private rackSecondOrder = document.createElement("input");
   private rackFile = document.createElement("input");
   private movementAvailable = false;
   private frictionless = document.createElement("input");
@@ -85,7 +86,7 @@ export class StructuralReview {
     const controls = document.createElement("div");
     controls.className = "review-controls";
     controls.append(this.stiffness, this.condition, this.destination, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
-      check(this.frictionless, "Frictionless"), this.rackFile, this.bends.toggle, check(this.wall, "3D wall contact"), this.teeModel, this.action, this.jumps);
+      check(this.frictionless, "Frictionless"), this.rackFile, check(this.rackSecondOrder,"Rack P-Δ"), this.bends.toggle, check(this.wall, "3D wall contact"), this.teeModel, this.action, this.jumps);
     controls.onchange = e => {
       if (e.target === this.stiffness) this.configure();
       if (e.target === this.condition) this.syncDestination();
@@ -116,6 +117,7 @@ export class StructuralReview {
     const rack = mode === "rack";
     const tees = mode === "tees";
     this.rackFile.hidden = !rack;
+    this.rackSecondOrder.parentElement!.hidden = !rack;
     this.hold.parentElement!.hidden = pressure || rack || tees || !this.movementAvailable;
     this.frictionless.parentElement!.hidden = pressure || rack || tees || rotation || !this.condition.length;
     for (const o of this.condition.options) {
@@ -170,6 +172,7 @@ export class StructuralReview {
     this.stiffness.options[1].disabled = !Object.values(network?.stressData?.bilinearStops ?? {}).some(s => s.length);
     for (const option of Array.from(this.stiffness.options).slice(2)) option.disabled = !this.condition.length;
     this.rackFile.value = "";
+    this.rackSecondOrder.checked=false;
     this.bends.reset(network);
     const origins = new Set<number>();
     this.hasTees = network?.edges.some(({from}) => {
@@ -209,7 +212,9 @@ export class StructuralReview {
       : this.stiffness.value === "tees"
       ? "Compare declared welding tees under B31J-2017 and the historical Tutorial A convention. Default stress options. Design settings stay unchanged."
       : this.stiffness.value === "rack"
-      ? "Choose a rack study JSON. Uses the current pipe model and selected condition. For friction include frictionStepsPerLeg. Rough guides and stops also need tangentialStiffnessKnM. Set faceFriction on the attachment for side faces. Exclude pipe loads from the rack."
+      ? this.rackSecondOrder.checked
+        ? "Coupled P-Δ · Use anchors and frictionless vertical rests. Exclude memberScreen and pipe loads from the rack study."
+        : "Choose a rack study JSON. Uses the current pipe model and selected condition. For friction include frictionStepsPerLeg. Rough guides and stops also need tangentialStiffnessKnM. Set faceFriction on the attachment for side faces. Exclude pipe loads from the rack."
       : this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."
       : this.stiffness.value === "rotation"
@@ -306,7 +311,13 @@ export class StructuralReview {
         }
         if (data.rack) {
           const review = data.rack;
-          finish(`Rack equilibrium · ${review.conditionId} · ${this.rackFile.files?.[0]?.name} · Diagnostic only · No sign-off`);
+          if (this.rackSecondOrder.checked) {
+            if (review.cases.length!==2 || !["SUS","OPE"].every(label=>review.cases.some(c=>c.label===label)))
+              return finish("Incomplete P-Δ case pair. No results available.");
+            try { for (const c of review.cases) checkedSecondOrder(c.secondOrder,c.label); }
+            catch (e) { return finish(String(e)); }
+          } else if (review.cases.some(c=>c.secondOrder)) return finish("Unexpected second-order result.");
+          finish(`Rack equilibrium · ${review.conditionId}${this.rackSecondOrder.checked?" · Coupled P-Δ":""} · ${this.rackFile.files?.[0]?.name} · Diagnostic only · No sign-off`);
           this.active(true);
           showRackReview(this.output, review, this.row, this.download);
           const exportButton = document.createElement("button");
@@ -357,7 +368,7 @@ export class StructuralReview {
       if (this.stiffness.value === "rack") {
         const file = this.rackFile.files?.[0];
         if (!file) return finish("Choose a rack study JSON with frame and attachments first.");
-        worker.postMessage({command:"reviewRackCoupling", conditionId:this.condition.value, file, network:toWasmNetwork(network)});
+        worker.postMessage({command:"reviewRackCoupling",rackSecondOrder:this.rackSecondOrder.checked, conditionId:this.condition.value, file, network:toWasmNetwork(network)});
         return;
       }
       const scenario = stressScenario(network, {

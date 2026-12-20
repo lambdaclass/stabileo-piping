@@ -236,18 +236,27 @@ fn state_label(s: Option<SustainedSupportState>) -> Option<String> {
 }
 
 /// Condition whose sustained case gives the edge's enveloped S_L.
-fn sl_condition<'a>(eval: &'a CoupledEvaluation, e: &EdgeStressResult) -> Option<&'a str> {
-    eval.stress
-        .condition_stresses
-        .iter()
-        .filter_map(|c| {
-            c.edges
-                .iter()
-                .find(|x| x.edge_id == e.edge_id)
-                .map(|x| (c.condition_id.as_str(), x.sl_ratio))
-        })
-        .max_by(|a, b| a.1.total_cmp(&b.1))
-        .map(|(id, _)| id)
+fn sl_condition<'a>(eval: &'a CoupledEvaluation, e: &'a EdgeStressResult) -> Option<&'a str> {
+    if let Some(end) = &e.sl_end {
+        return Some(&end.condition_id);
+    }
+    // envelope_conditions copies the winning ratio verbatim. Its seed wins
+    // ties, then the first matching condition in solve order.
+    let governing = eval.stress.governing_condition_id.as_deref();
+    let mut first = None;
+    for c in &eval.stress.condition_stresses {
+        if c.edges
+            .iter()
+            .any(|x| x.edge_id == e.edge_id && x.sl_ratio == e.sl_ratio)
+        {
+            let id = c.condition_id.as_str();
+            if Some(id) == governing {
+                return Some(id);
+            }
+            first.get_or_insert(id);
+        }
+    }
+    first
 }
 
 /// Every check of every element, in network edge order.
@@ -261,7 +270,8 @@ pub fn element_checks(
         .governing_condition_id
         .clone()
         .or_else(|| net.conditions.first().map(|c| c.id.clone()))
-        .unwrap_or_else(|| "OPE".into());
+        // solve_stress synthesizes DEFAULT for a network without operating cases.
+        .unwrap_or_else(|| "DEFAULT".into());
     let mut rows = Vec::new();
     for edge in &net.edges {
         let Some(es) = stress.edges.iter().find(|e| e.edge_id == edge.id) else {
@@ -368,7 +378,10 @@ pub fn element_checks(
                     .map_or("installed".to_string(), |c| format!("condition {c}")),
                 r.to_condition
             ),
-            None => format!("EXP = OPE − SUS, condition {governing}"),
+            None => format!(
+                "EXP = OPE − SUS, condition {}",
+                es.se_end.as_ref().map_or(governing.as_str(), |end| &end.condition_id)
+            ),
         };
         if let Some(n) = es.se_equivalent_cycles {
             se.load_case.push_str(&format!("; f from N = {n} equivalent cycles, eq. (1d)"));

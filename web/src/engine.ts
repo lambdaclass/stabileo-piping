@@ -718,6 +718,7 @@ export class PipingEngine {
     this.lastSolveMs = solveMs;
     return {
       result: {
+        provenance: raw.provenance as HydrotestResult["provenance"],
         testPressurePa: typeof raw.testPressurePa === "number" ? raw.testPressurePa : 0,
         recommendedPressureUsed:
           typeof raw.recommendedPressureUsed === "boolean"

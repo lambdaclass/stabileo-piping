@@ -53,7 +53,7 @@ async function openOffline(t, file) {
 const find = (viewer, text) => viewer.getByLabel("Find node, run or tag").fill(text);
 
 test("export a solved model as one HTML that opens offline, read-only, with signed support reactions", async t => {
-  const { html, file } = await exportedFile(t);
+  const { html, file, data } = await exportedFile(t);
   assert.match(html, /^<!DOCTYPE html>/);
   assert.match(html, /default-src 'none'/);
   assert.doesNotMatch(html, /<script[^>]+src=|<link[^>]+href=|sourceMappingURL/);
@@ -70,6 +70,10 @@ test("export a solved model as one HTML that opens offline, read-only, with sign
   await viewer.waitForTimeout(400);
   if (shots) await viewer.screenshot({ path: join(shots, "01-offline-review-overview.png") });
   await viewer.locator(".support-row", { hasText: "N5" }).first().click();
+  assert.match(await viewer.locator(".selection").innerText(), /reaction of the support on the pipe, global axes/);
+  const n5 = Object.values(data.reactions)[0].find(r => r.nodeId === 5);
+  const values = await viewer.locator(".selection table.reactions td.num").evaluateAll(cells => cells.map(c => Number(c.title)));
+  assert.deepEqual(values, [...n5.opeForceKn, ...n5.opeMomentKnm, ...n5.susForceKn, ...n5.susMomentKnm]);
   const cells = await viewer.locator(".selection table.reactions td.num").allInnerTexts();
   assert.equal(cells.length, 12);
   assert.ok(cells.every(c => c === "—" || c === "0" || /^[+−]\d/.test(c)), cells.join(" "));

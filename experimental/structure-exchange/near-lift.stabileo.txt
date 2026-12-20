@@ -1,0 +1,24 @@
+stabileo-model 1
+mode 3d
+# Bare steel frame for docs/examples/rack-near-lift.json
+# The four top nodes coincide with pipe supports in plant coordinates.
+# No gravity, offsets, pre-existing loads or load combinations.
+material 1 e=200000 nu=0.3
+section 1 declared=true a=0.006 iy=0.000005 iz=0.000005 j=0.00001
+node 1 10 -4 0
+node 2 15 -1 0
+node 3 10 -4 1
+node 101 10 -4 2
+node 102 12.5 -4 2
+node 103 15 -4 2
+node 104 15 -1 2.4
+member 1 frame 1 3 materialId=1 sectionId=1
+member 2 frame 3 101 materialId=1 sectionId=1
+member 3 frame 101 102 materialId=1 sectionId=1
+member 4 frame 102 103 materialId=1 sectionId=1
+member 5 frame 103 104 materialId=1 sectionId=1
+member 6 frame 2 104 materialId=1 sectionId=1
+member 7 frame 3 102 materialId=1 sectionId=1
+member 8 frame 2 103 materialId=1 sectionId=1
+support 1 1 fixed3d
+support 2 2 fixed3d

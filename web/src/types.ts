@@ -1,4 +1,4 @@
-import { pruneStressData } from "./stress-data";
+import { pruneStressData } from "./stress-data.ts";
 
 export type Vec3 = [number, number, number];
 
@@ -705,6 +705,7 @@ export interface OccasionalReactionResult {
 }
 
 export interface OccasionalStressResult {
+  provenance?: CodeProvenance;
   caseName: string;
   kFactor: number;
   passed: boolean;
@@ -732,6 +733,7 @@ export interface HydrotestEdgeResult {
 }
 
 export interface HydrotestResult {
+  provenance?: CodeProvenance;
   testPressurePa: number;
   recommendedPressureUsed?: boolean;
   passed: boolean;

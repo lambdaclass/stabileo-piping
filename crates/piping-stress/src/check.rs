@@ -32,7 +32,7 @@ use crate::compiler::{
 use crate::{
     AllowableSustained, BendPoint, ConditionDisplacements, ConditionRangeStresses, ConditionReactions,
     ConditionStresses, EdgeStressResult, NodalDisplacement, NodeDisplacementResult,
-    ExpansionRange, RangeEdgeStress, StressCertificate, StressOptions,
+    ExpansionRange, RangeEdgeStress, StressCertificate, StressEnd, StressOptions,
     StressResult, SupportReactionResult, SustainedSupportState,
 };
 
@@ -182,6 +182,7 @@ pub(crate) fn evaluate_solution(
             opts,
             &sol.compiled,
             sol.backbone,
+            k != 0,
             &case.sus,
             &case.ope,
             case.sus_installed.as_ref(),
@@ -487,6 +488,45 @@ impl ExpansionSifs {
     }
 }
 
+/// Record the same inputs used by the check, before any rounding or edge envelope.
+/// A missing member leaves the trace absent, never an inferred pipe endpoint.
+#[allow(clippy::too_many_arguments)]
+fn stress_end(
+    compiled: &CompiledModel,
+    id: usize,
+    start: bool,
+    condition: (&str, bool),
+    subtract: Option<(&str, bool)>,
+    [axial_kn, mt, my, mz]: [f64; 4],
+    section: &EdgeSection,
+    sustained: Option<(f64, f64)>,
+    sif: &ExpansionSifs,
+    stress_scale: f64,
+) -> Option<Box<StressEnd>> {
+    let member = compiled.ope_input.elements.get(&id.to_string())?;
+    let (area_m2, section_modulus_m3, indices, in_plane_yz) = match sustained {
+        Some((i, t)) => (section.a_corr, section.z_corr, [1.0, i, i, t], None),
+        None => (section.a_nom, section.z_nom, [sif.i_a, sif.i_in, sif.i_out, sif.i_t], sif.in_plane),
+    };
+    Some(Box::new(StressEnd {
+        element_id: id,
+        start,
+        solver_node_id: if start { member.node_i } else { member.node_j },
+        condition_id: condition.0.to_owned(),
+        frictionless_repeat: condition.1,
+        subtract_condition_id: subtract.map(|(c, _)| c.to_owned()),
+        subtract_frictionless_repeat: subtract.map(|(_, repeat)| repeat),
+        axial_kn,
+        moments_knm: [mt, my, mz],
+        pressure_thrust_kn: sustained.map(|_| section.thrust_kn),
+        area_m2,
+        section_modulus_m3,
+        indices,
+        in_plane_yz,
+        stress_scale,
+    }))
+}
+
 impl EdgeSection {
     /// Sustained longitudinal stress S_L (MPa) from member end forces (kN, kN·m; `n` positive
     /// in tension). F_a is the member force plus the pressure force P·A_f, added with their
@@ -590,6 +630,7 @@ fn evaluate_compiled_results(
     opts: &StressOptions,
     compiled: &CompiledModel,
     backbone: bool,
+    frictionless_repeat: bool,
     sus_results: &AnalysisResults3D,
     ope_results: &AnalysisResults3D,
     // SUS with the installed support state, when it differs from `sus_results` (held state).
@@ -773,6 +814,8 @@ fn evaluate_compiled_results(
         };
         let pressure_thickness_ok = pressure_pass == Some(true);
 
+        let mut sl_end = None;
+        let mut se_end = None;
         let mut best_sl = 0.0_f64;
         let mut best_sl_ratio = 0.0_f64;
         let mut best_sl_state = inst_ef.as_ref().map(|_| SustainedSupportState::Operating);
@@ -960,12 +1003,32 @@ fn evaluate_compiled_results(
                     best_sl = sl;
                     best_sl_ratio = sl_r;
                     best_sl_state = sl_state;
+                    if opts.record_end_actions {
+                        let q = match (sl_state, inst) {
+                            (Some(SustainedSupportState::Installed), Some(q)) => q,
+                            _ => [n_s, mt_s, my_s, mz_s],
+                        };
+                        sl_end = stress_end(
+                            compiled, em.solver_element_id, start, (&cond.id, frictionless_repeat),
+                            None, q, &sec, Some((i_sus, i_t_sus)), &sif, 1.0,
+                        );
+                    }
                 }
                 if se_r >= best_se_ratio {
                     best_se = se;
                     best_sa = sa;
                     best_se_ratio = se_r;
                     best_se_state = se_state;
+                    if opts.record_end_actions {
+                        let q = match (se_state, d_inst) {
+                            (Some(SustainedSupportState::Installed), Some(q)) => q,
+                            _ => d,
+                        };
+                        se_end = stress_end(
+                            compiled, em.solver_element_id, start, (&cond.id, frictionless_repeat),
+                            None, q, &sec, None, &sif, edge_meta.displacement_scale,
+                        );
+                    }
                     best_sa_sustained = opts.allowable_credits_sustained().then(|| {
                         floor_sl.cloned().unwrap_or_else(|| AllowableSustained {
                             sl_mpa: sl,
@@ -982,6 +1045,8 @@ fn evaluate_compiled_results(
         max_se_ratio = max_se_ratio.max(best_se_ratio);
 
         edge_results.push(EdgeStressResult {
+            sl_end,
+            se_end,
             edge_id: edge_meta.edge_id,
             sl_mpa: best_sl,
             sh_mpa: sh,
@@ -1804,6 +1869,7 @@ fn weld_factor(
 /// Displacement stress range of one edge between two operating conditions.
 #[derive(Clone)]
 struct OperatingRangeEdge {
+    se_end: Option<Box<StressEnd>>,
     se_mpa: f64,
     sa_mpa: f64,
     se_ratio: f64,
@@ -1892,6 +1958,7 @@ fn operating_range(
         let sec_b = edge_section(net, opts, meta_b)?;
 
         let mut best = OperatingRangeEdge {
+            se_end: None,
             se_mpa: 0.0,
             sa_mpa: opts.allowable_range(f_cycle, sc, sh, 0.0),
             se_ratio: 0.0,
@@ -2076,6 +2143,17 @@ fn operating_range(
                         best.sa_mpa = sa;
                         best.se_ratio = se_r;
                         best.se_support_state = se_state;
+                        if opts.record_end_actions {
+                            let q = match (se_state, d_inst) {
+                                (Some(SustainedSupportState::Installed), Some(q)) => q,
+                                _ => d,
+                            };
+                            best.se_end = stress_end(
+                                &a.compiled, id, start, (&a.cond.id, k != 0 && a.cases.len() > 1),
+                                Some((&b.cond.id, k != 0 && b.cases.len() > 1)),
+                                q, &sec_a, None, &sif, 1.0,
+                            );
+                        }
                         best.sa_sustained = opts.allowable_credits_sustained().then(|| {
                             floor_sl.cloned().unwrap_or_else(|| AllowableSustained {
                                 sl_mpa: sl_ab,
@@ -2148,6 +2226,7 @@ pub(crate) fn envelope_conditions(
             per_edge.insert(
                 e.edge_id,
                 OperatingRangeEdge {
+                    se_end: e.se_end.clone(),
                     se_mpa: e.se_mpa,
                     sa_mpa: e.sa_mpa,
                     se_ratio: e.se_ratio,
@@ -2206,6 +2285,7 @@ pub(crate) fn envelope_conditions(
                 continue;
             };
             if e.sl_ratio > edge.sl_ratio {
+                edge.sl_end.clone_from(&e.sl_end);
                 edge.sl_mpa = e.sl_mpa;
                 edge.sh_mpa = e.sh_mpa;
                 edge.sl_ratio = e.sl_ratio;
@@ -2287,6 +2367,7 @@ pub(crate) fn envelope_conditions(
             }
         }
         if let Some((r, from, to, n_eq)) = best {
+            edge.se_end = r.se_end;
             edge.se_mpa = r.se_mpa;
             edge.sa_mpa = r.sa_mpa;
             edge.se_ratio = r.se_ratio;
@@ -2440,15 +2521,14 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
 
     for ea in &a.edges {
         let merged = if let Some(eb) = b_edges.get(&ea.edge_id) {
-            let (sl_mpa, sl_ratio, sl_support_state) = if eb.sl_ratio > ea.sl_ratio {
-                (eb.sl_mpa, eb.sl_ratio, eb.sl_support_state)
-            } else {
-                (ea.sl_mpa, ea.sl_ratio, ea.sl_support_state)
-            };
+            let sl = if eb.sl_ratio > ea.sl_ratio { *eb } else { ea };
+            let (sl_mpa, sl_ratio, sl_support_state) = (sl.sl_mpa, sl.sl_ratio, sl.sl_support_state);
             // N stays with the S_A it produced (eq. (1c)).
             let se = if eb.se_ratio > ea.se_ratio { *eb } else { ea };
             let se_ratio = se.se_ratio;
             EdgeStressResult {
+                sl_end: sl.sl_end.clone(),
+                se_end: se.se_end.clone(),
                 edge_id: ea.edge_id,
                 sl_mpa,
                 sh_mpa: ea.sh_mpa.min(eb.sh_mpa),

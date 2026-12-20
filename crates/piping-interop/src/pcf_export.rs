@@ -2,7 +2,8 @@
 //!
 //! Converts a [`piping_ir::PipingNetwork`] into standard ISOGEN metric PCF syntax (`UNITS-BORE MM`,
 //! `UNITS-CO-ORDS MM`, `UNITS-WEIGHT KGS`) suitable for CAD/CAE exchange (AutoCAD Plant 3D,
-//! SmartPlant, CAESAR II PCF import) and clean round-tripping through [`crate::pcf::import_pcf`].
+//! SmartPlant, CAESAR II PCF import) and internal exchange through [`crate::pcf::import_pcf`].
+//! Pump hydraulics require a private versioned component attribute.
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -604,7 +605,7 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                 )
                 .unwrap();
                 writeln!(out, "    SKEY PUMP").unwrap();
-                writeln!(out, "    WEIGHT 150.0").unwrap();
+                writeln!(out, "    {}", crate::pcf::pump::attribute(edge, pa, pb)?).unwrap();
                 writeln!(out, "    ITEM-CODE {}", code).unwrap();
             }
         }

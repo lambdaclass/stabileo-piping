@@ -3514,6 +3514,15 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         })
         .collect();
 
+    let rigid_count = segments.iter().filter(|s| s.rigid_mass_kg.is_some()).count();
+    if rigid_count > 0 {
+        warnings.push(ImportWarning::new(
+            "ciiRigidHydraulics",
+            format!("{rigid_count} RIGID segment(s) use open valve placeholders (K = 0.5). Equipment identity and pump curves cannot be inferred. Verify before hydraulic analysis."),
+            None,
+        ));
+    }
+
     let ir_edges: Vec<PipingEdge> = segments
         .iter()
         .enumerate()

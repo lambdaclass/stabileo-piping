@@ -8,6 +8,7 @@ interface Connection {
   restraints?: Restraint[];
   clearanceM: number;
   pipeMotion: number[];
+  rackMotion: number[];
   seatMotion: number[];
   onPipe: number[];
   onRack: number[];
@@ -17,6 +18,14 @@ interface RackCase {
   label: "SUS" | "OPE" | "RETURN";
   cycle?: number;
   iterations: number;
+  secondOrder?: {
+    iterations: number;
+    couplingIterations?: number;
+    b2Factor: number;
+    relativeResidual: number;
+    deformedEquilibriumOk: boolean;
+    deformedMaxImbalance: number;
+  };
   connections: Connection[];
   maxForceResidualKn: number;
   maxMomentResidualKnm: number;
@@ -62,6 +71,17 @@ export interface RackReview {
   warnings: string[];
 }
 
+export function checkedSecondOrder(m:RackCase["secondOrder"],name:string) {
+    const positiveInt=(x:number)=>Number.isSafeInteger(x) && x>0;
+    if (!m || !positiveInt(m.iterations) ||
+        (m.couplingIterations!==undefined && !positiveInt(m.couplingIterations)) ||
+        !Number.isFinite(m.b2Factor) || m.b2Factor<=0 ||
+        !Number.isFinite(m.relativeResidual) || m.relativeResidual<0 || m.relativeResidual>1e-6 ||
+        typeof m.deformedEquilibriumOk!=="boolean" || !Number.isFinite(m.deformedMaxImbalance) || m.deformedMaxImbalance<0)
+      throw Error("Missing or invalid P-Δ equilibrium diagnostics for "+name+".");
+    return m;
+}
+
 export function showRackReview(root: HTMLElement, data: RackReview, row: (issue: Issue) => HTMLElement, download: Download) {
   const value = (x: number) => Math.abs(x) < 5e-10 ? "0" : Math.abs(x) < 0.001 ? x.toExponential(2) : x.toFixed(3);
   const all = data.cases.flatMap(c => c.connections.map(p => ({label:caseName(data,c), p})));
@@ -97,7 +117,8 @@ export function showRackReview(root: HTMLElement, data: RackReview, row: (issue:
   const details = document.createElement("details");
   const summary = document.createElement("summary");
   const n = 6 * data.rackNodes.length;
-  summary.textContent = `Equilibrium · ${n} × ${n} rack stiffness · ${data.studyFingerprint}`;
+  const feedback=data.cases.some(c=>!!c.secondOrder);
+  summary.textContent = `Equilibrium · ${feedback?"Linear seed · ":""}${n} × ${n} rack stiffness · ${data.studyFingerprint}`;
   details.append(summary);
   for (const c of data.cases) {
     const residual = document.createElement("div");
@@ -138,6 +159,18 @@ export function showRackReview(root: HTMLElement, data: RackReview, row: (issue:
   scroll.style.overflowX = "auto";
   scroll.append(table);
   root.append(summaryLine);
+  if (feedback) {
+    for (const c of data.cases) {
+      const m=c.secondOrder!;
+      const line=document.createElement("div");
+      line.className="rack-feedback";
+      line.textContent=c.label+" · Coupled P-Δ · B2 "+m.b2Factor.toFixed(6)+" · "+
+        m.iterations+" P-Δ iterations · Residual "+m.relativeResidual.toExponential(2);
+      root.append(line);
+      if (!m.deformedEquilibriumOk) root.append(row({source:c.label,severity:"warn",
+        message:"Deformed equilibrium outside tolerance · "+m.deformedMaxImbalance.toExponential(2)+" kN equivalent. Review reactions before use."}));
+    }
+  }
   showMembers(root, data, value, download);
   if (data.frictionHistory) showFriction(root, data.frictionHistory, value, id => targets.get(id)?.click(), download);
   showRestraints(root, data, value, id => targets.get(id)?.click(), download);

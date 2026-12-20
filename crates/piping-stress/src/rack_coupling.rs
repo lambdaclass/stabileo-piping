@@ -6,6 +6,8 @@ mod friction;
 mod members;
 pub use members::{MemberScreen, MemberScreenResult};
 mod restraints;
+mod second_order;
+pub use second_order::SecondOrder;
 pub use friction::{ContactSample, FrictionHistory, FrictionSample, FrictionStep};
 pub use restraints::Restraint;
 
@@ -99,6 +101,9 @@ pub struct RackCase {
     pub max_translation_residual_m: f64,
     pub max_rotation_residual_rad: f64,
     pub connections: Vec<Connection>,
+    /// Present only with the optional rack P-Delta feedback.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub second_order: Option<SecondOrder>,
     // Retain only for the optional member screen, after contact acceptance.
     #[serde(skip)]
     member_forces: Vec<dedaliano_engine::types::ElementForces3D>,
@@ -541,6 +546,7 @@ impl Interface<'_> {
                 cycle: None,
                 iterations,
                 connections: vec![],
+                second_order: None,
                 member_forces: std::mem::take(&mut structure.element_forces),
                 max_force_residual_kn: 0.,
                 max_moment_residual_knm: 0.,
@@ -733,10 +739,33 @@ pub fn review(
     condition_id: &str,
     study: &RackStudy,
 ) -> Result<RackReview, String> {
+    review_with(net, condition_id, study, false)
+}
+
+/// Optional diagnostic: the same coupling with rack P-Delta feedback.
+/// The pipe stays linear. Anchors and frictionless rests only. No verdict.
+pub fn review_second_order(
+    net: &PipingNetwork,
+    condition_id: &str,
+    study: &RackStudy,
+) -> Result<RackReview, String> {
+    review_with(net, condition_id, study, true)
+}
+
+/// `second_order` selects the rack P-Delta feedback. False keeps the linear path.
+pub fn review_with(
+    net: &PipingNetwork,
+    condition_id: &str,
+    study: &RackStudy,
+    second_order: bool,
+) -> Result<RackReview, String> {
+    if second_order && study.member_screen.is_some() {
+        return Err("rackSecondOrder excludes memberScreen. Its limits screen linear member forces.".into());
+    }
     if let Some(screen) = &study.member_screen {
         screen.validate(&study.frame)?;
     }
-    let mut result = solve_study(net, condition_id, study)?;
+    let mut result = solve_study(net, condition_id, study, second_order)?;
     if let Some(screen) = &study.member_screen {
         result.member_screen = Some(screen.run(net, study, &result)?);
         result.warnings.push("Member limits are project inputs. Screening covers case endpoints only. Intermediate friction steps, code interaction, stability and connections are outside this check.".into());
@@ -751,6 +780,7 @@ fn solve_study(
     net: &PipingNetwork,
     condition_id: &str,
     study: &RackStudy,
+    second_order: bool,
 ) -> Result<RackReview, String> {
     if let Err(errors) = piping_ir::validate_network(net) {
         // A stand-alone stress review does not need a hydraulic boundary.
@@ -833,6 +863,9 @@ fn solve_study(
         return Err("tangentialStiffnessKnM must be finite and positive".into());
     }
     let mixed = mixed || study.friction_steps_per_leg.is_some();
+    if second_order && mixed {
+        return Err("rackSecondOrder supports rigid anchors and frictionless rests only. Guides, line stops, springs and friction are not supported.".into());
+    }
     let opts = StressOptions {
         // Use the compiler's gap axes even for oblique runs and risers.
         use_nonlinear_contact: mixed,
@@ -921,6 +954,13 @@ fn solve_study(
     } else if mixed {
         warnings.insert("Diagnostic only. Frictionless rigid contacts and linear spring hangers act on pipe motion relative to the moving rack seat. No stress, travel or capacity verdict.".into());
         (interface.restrained(net, &model, &mut warnings)?, None)
+    } else if second_order {
+        warnings.insert("Diagnostic only. Rack P-Delta (small displacement, consistent geometric stiffness) coupled to a linear pipe with rigid anchors and frictionless vertical rests. The condensed stiffness and load are the linear seed. No stability, stress or capacity verdict.".into());
+        let mut cases = vec![];
+        for (frame, label) in [(&model.sus_input, "SUS"), (&model.ope_input, "OPE")] {
+            cases.push(interface.second_order(frame, label, &mut warnings)?);
+        }
+        (cases, None)
     } else {
         warnings.insert("Diagnostic only. Linear frame equilibrium with rigid anchors and frictionless vertical rests. No stress or capacity verdict.".into());
         (
@@ -932,7 +972,13 @@ fn solve_study(
         )
     };
     // Sort the engine hash tables before hashing so a JSON round trip keeps its identity.
-    let value = serde_json::to_value((condition_id, study)).map_err(|e| e.to_string())?;
+    // The linear identity is unchanged. The feedback option is part of the second-order identity.
+    let value = if second_order {
+        serde_json::to_value((condition_id, study, "rackSecondOrder"))
+    } else {
+        serde_json::to_value((condition_id, study))
+    }
+    .map_err(|e| e.to_string())?;
     let hash = serde_json::to_vec(&value)
         .map_err(|e| e.to_string())?
         .into_iter()

@@ -20,7 +20,7 @@ The button is enabled after a successful solve. The file contains:
 - node coordinates, node and run names, pipe DN, schedule and outside diameter, support types and declared bend radii;
 - operating case IDs, names, temperatures and pressures;
 - the design verdict of the whole network, solver convergence, the maximum stress ratio of all cases, unverified SIF nodes, violations, warnings and issues;
-- per case operating and sustained support reactions in global axes, as load of the pipe on the support.
+- per case operating and sustained support reactions in global axes, as reaction of the support on the pipe.
 
 The standalone file restricts resource loading with a Content Security Policy and works without network access. The snapshot is embedded as inert JSON and every model string reaches the page as text.
 

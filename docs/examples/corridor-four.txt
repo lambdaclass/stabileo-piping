@@ -1,0 +1,38 @@
+stabileo-model 1
+mode 3d
+section 1 shape="H" b=0.18 h=0.18 tw=0.008 tf=0.012
+section 2 shape="I" b=0.16 h=0.24 tw=0.008 tf=0.012
+node 1 2 -2.45 0
+node 2 2 -1.35 0
+node 3 4 -2.45 0
+node 4 4 -1.35 0
+node 5 6 -2.45 0
+node 6 6 -1.35 0
+node 7 8 -2.45 0
+node 8 8 -1.35 0
+node 9 2 -2.45 2.65
+node 10 2 -1.35 2.65
+node 11 4 -2.45 2.65
+node 12 4 -1.35 2.65
+node 13 6 -2.45 2.65
+node 14 6 -1.35 2.65
+node 15 8 -2.45 2.65
+node 16 8 -1.35 2.65
+member 1 frame 1 9 sectionId=1
+member 2 frame 2 10 sectionId=1
+member 3 frame 3 11 sectionId=1
+member 4 frame 4 12 sectionId=1
+member 5 frame 5 13 sectionId=1
+member 6 frame 6 14 sectionId=1
+member 7 frame 7 15 sectionId=1
+member 8 frame 8 16 sectionId=1
+member 9 frame 9 11 sectionId=1
+member 10 frame 10 12 sectionId=1
+member 11 frame 11 13 sectionId=1
+member 12 frame 12 14 sectionId=1
+member 13 frame 13 15 sectionId=1
+member 14 frame 14 16 sectionId=1
+member 15 frame 9 10 sectionId=2
+member 16 frame 11 12 sectionId=2
+member 17 frame 13 14 sectionId=2
+member 18 frame 15 16 sectionId=2

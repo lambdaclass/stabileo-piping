@@ -51,6 +51,9 @@ pub use hanger_design::{design_spring_hangers, HangerDesignResult, SizedHangerEn
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
 pub struct StressOptions {
+    /// Retain the signed local inputs that attained each edge's S_L and S_E ratios.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub record_end_actions: bool,
     /// Corrosion, erosion, and mechanical wall allowance `c` (m).
     pub corrosion_allowance_m: f64,
     /// Mill under-tolerance fraction (e.g. `0.125` for 12.5%).
@@ -210,6 +213,7 @@ impl StressOptions {
 impl Default for StressOptions {
     fn default() -> Self {
         Self {
+            record_end_actions: false,
             corrosion_allowance_m: 0.0,
             mill_tolerance: 0.125,
             quality_factor_e: 1.0,
@@ -286,10 +290,46 @@ pub enum SifSource {
     Flange { node_id: NodeId },
 }
 
+/// Inputs at the solver member end selected by the stress ratio comparison.
+/// Solver node numbers include generated stations and need not be piping node IDs.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct StressEnd {
+    pub element_id: usize,
+    pub start: bool,
+    pub solver_node_id: usize,
+    pub condition_id: String,
+    pub frictionless_repeat: bool,
+    /// For a pair the input is the first displacement action minus this second one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtract_condition_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subtract_frictionless_repeat: Option<bool>,
+    /// Positive in tension, before adding any pressure thrust.
+    pub axial_kn: f64,
+    /// Signed local torsion, My and Mz.
+    pub moments_knm: [f64; 3],
+    /// Added to axial_kn in S_L only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pressure_thrust_kn: Option<f64>,
+    pub area_m2: f64,
+    pub section_modulus_m3: f64,
+    /// Actual indices for axial, in-plane bending, out-of-plane bending and torsion.
+    pub indices: [f64; 4],
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub in_plane_yz: Option<[f64; 2]>,
+    /// Final multiplier on stress. Paired ranges already include both modulus scales.
+    pub stress_scale: f64,
+}
+
 /// Governing ASME B31.3 stress check results for one `PipingEdge`.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct EdgeStressResult {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sl_end: Option<Box<StressEnd>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub se_end: Option<Box<StressEnd>>,
     pub edge_id: EdgeId,
     pub sl_mpa: f64,
     pub sh_mpa: f64,

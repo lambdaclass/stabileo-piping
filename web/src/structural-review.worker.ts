@@ -67,6 +67,12 @@ self.onmessage = async ({data: request}) => {
       const input = JSON.parse(await request.file.text());
       // Only take the structural study. A saved request must never replace the active pipe model.
       request.study = input?.study ?? input;
+      if (request.study && Object.hasOwn(request.study,"rackSecondOrder"))
+        throw Error("Put rackSecondOrder on the command, outside study.");
+      if (input?.rackSecondOrder!==undefined && typeof input.rackSecondOrder!=="boolean")
+        throw Error("rackSecondOrder must be a boolean.");
+      if (input?.rackSecondOrder && !request.rackSecondOrder)
+        throw Error("This file requests second order. Enable Rack P-Δ before solving.");
       delete request.file;
       if (!request.study?.frame || !Array.isArray(request.study.attachments)) {
         throw new Error("Expected a rack study JSON with frame and attachments.");

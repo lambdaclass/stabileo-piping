@@ -36,6 +36,21 @@ async function load(p, name, text) {
 }
 const title = (p, name) => p.waitForFunction(name => document.querySelector('#network-title').textContent === name, name);
 
+test('recorded XML dimensions stay visible and separate from catalogue edits', async t => {
+  const p = await open(t);
+  await load(p,'Section.xml',xml(elements.slice(0,1)));
+  await title(p,'Section');
+  const before = await save(p);
+  await p.locator('#project-tree button[data-edge]').first().click();
+  const box = p.locator('.ps-section');
+  assert.match(await box.innerText(), /OD 273.05 mm · Wall 9.27 mm/);
+  assert.ok(await p.isDisabled('#btn-ed-apply-line'));
+  assert.match(await p.getAttribute('#btn-ed-apply-line','title'),/every pipe and valve in the model/);
+  assert.equal(await p.locator('#btn-ed-sizes').count(), 0);
+  if (process.env.STUDY_SHOTS) await p.locator('#properties').screenshot({path:process.env.STUDY_SHOTS+'/03-section.png'});
+  assert.deepEqual((await save(p)).network,before.network);
+});
+
 test('a reducer review is reversible until import and applies only the chosen source pair',async t=>{
   const p = await open(t);
   const original = await save(p);

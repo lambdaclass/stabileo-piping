@@ -1303,6 +1303,8 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       renderBom(out, data);
       return { download: { label: "Download CSV", extension: "csv", mime: "text/csv;charset=utf-8", text: contentText(payload, "csv") } };
     case "exportPcf":
+      if (contentText(payload, "pcf").includes("COMPONENT-ATTRIBUTE1 STABILEO-PUMP-V1 "))
+        renderWarnings(out, ["This PCF includes readable pump tags, curves and flow direction in private Stabileo attributes. Check before sharing. Other readers may ignore them."]);
       labeledValues(out, [["Lines", cell(field(data, "lineCount"), 0)], ["Size (bytes)", cell(field(data, "byteLength"), 0)]]);
       return { download: { label: "Download PCF", extension: "pcf", mime: "text/plain;charset=utf-8", text: contentText(payload, "pcf") } };
     case "exportCii":
