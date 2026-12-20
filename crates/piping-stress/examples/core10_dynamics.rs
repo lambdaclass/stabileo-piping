@@ -707,6 +707,14 @@ fn diagnose(
                     integration,
                 )?;
                 let newmark = matches!(integration, Integration::Newmark { .. });
+                // The nested basis comparison is analytical. Only the Newmark
+                // candidate uses the step refinement and shortest-period check.
+                let mut guard = old_guard.clone();
+                if !newmark {
+                    guard.time = None;
+                    guard.coarse_time_step = false;
+                    guard.check = guard.basis.check;
+                }
                 for (i, t) in truth.anchors.iter().enumerate() {
                     let e = &estimate.anchors[i];
                     let n = &old_guard.basis.anchors[i];
@@ -747,9 +755,7 @@ fn diagnose(
                             unresolved_percent: ev.unresolved_percent,
                             nested_percent: nv.percent + time_percent,
                             nested_flag: nv.sensitive || time_flag,
-                            composite_flag: nv.sensitive
-                                || tmv.sensitive
-                                || old_guard.coarse_time_step,
+                            composite_flag: nv.sensitive || time_flag || guard.coarse_time_step,
                             next_block_percent: ev.next_block_percent,
                         });
                     }
@@ -760,7 +766,7 @@ fn diagnose(
                     integration,
                     truth,
                     estimate,
-                    old_guard: old_guard.clone(),
+                    old_guard: guard,
                 });
             }
         }
@@ -983,6 +989,10 @@ fn summarize(paths: &[String]) -> Result<Vec<Score>, String> {
         let mut r: Records = serde_json::from_str(&text).map_err(|e| format!("{p}: {e}"))?;
         for record in &mut r.records {
             record.grid = (r.divisions, r.steps);
+            // Early reports also applied Newmark flags to analytical histories.
+            if record.integration == "analytical" {
+                record.composite_flag = record.nested_flag;
+            }
         }
         all.extend(r.records);
     }
@@ -1298,6 +1308,32 @@ mod tests {
     }
 
     #[test]
+    fn analytical_histories_ignore_newmark_step_warnings() {
+        let run = diagnose("loop", 2, 12, 2400, &[8], 2).unwrap();
+        let histories = &run.configs[0].histories;
+        assert!(histories.iter().any(|h| h.old_guard.coarse_time_step));
+        for h in histories
+            .iter()
+            .filter(|h| h.integration == Integration::Analytical)
+        {
+            assert!(h.old_guard.time.is_none());
+            assert!(!h.old_guard.coarse_time_step);
+            assert_eq!(h.old_guard.check, h.old_guard.basis.check);
+        }
+        let analytical: Vec<_> = run
+            .records
+            .iter()
+            .filter(|r| r.integration == "analytical")
+            .collect();
+        assert!(analytical.iter().any(|r| !r.nested_flag));
+        assert!(analytical.iter().all(|r| r.composite_flag == r.nested_flag));
+        assert!(run
+            .records
+            .iter()
+            .any(|r| r.integration == "newmark/2" && !r.nested_flag && r.composite_flag));
+    }
+
+    #[test]
     fn residual_estimate_uses_the_next_block_and_flags_an_unresolved_burst() {
         let case = loop_case(2);
         let model = build(&case, 12).unwrap();
@@ -1366,6 +1402,17 @@ mod tests {
             Integration::Analytical,
         );
         assert!(wrong.is_err());
+        let other = build(&case, 12).unwrap().ritz(3).unwrap().0;
+        assert!(ritz::error_estimate(
+            &basis,
+            &other,
+            DAMPING,
+            loads,
+            DURATION_S,
+            600,
+            Integration::Analytical
+        )
+        .is_err());
         let (plain, _) = model.ritz(0).unwrap();
         let (one, _) = model.ritz(1).unwrap();
         let none = ritz::error_estimate(

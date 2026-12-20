@@ -25,7 +25,7 @@ The following conditions stop the calculation with a diagnostic.
 
 Each build also returns static closure, orthogonality, projection symmetry, production mode residual and, for the complete basis, agreement with the production frequencies.
 
-`convergence_guard` needs no reference. It compares `blocks` against `blocks/2` enrichment, both analytical, and Newmark at `s` and `2s` substeps. It also raises `coarseTimeStep` below 20 substeps per shortest projected period. Any flag returns `review`. A quiet guard is necessary but not sufficient. It is unchanged. The experimental estimate of [Dynamics 10.1](#dynamics-101--reference-free-reaction-error-estimate) is reported beside it and replaces nothing.
+`convergence_guard` needs no reference. It compares `blocks` against `blocks/2` enrichment, both analytical, and Newmark at `s` and `2s` substeps. It also raises `coarseTimeStep` below 20 substeps per shortest projected period. Any flag returns `review`. A quiet guard does not establish convergence. The experimental estimate of [Dynamics 10.1](#dynamics-101--reference-free-reaction-error-estimate) is reported beside it and replaces nothing.
 
 ## Reproduce
 
@@ -40,7 +40,7 @@ target/release/examples/core10_dynamics header 8 128 128 2400 --substeps 16 --js
 target/release/examples/core10_dynamics loop 8 24 64 2400 --substeps 16 --json /tmp/core10-loop.json
 ```
 
-The `header` and `loop` cases now also run the histories added in Dynamics 10.1 (`impact`, `sweep`, `step`), and a third case `riser` exists. The rows of the tables below are unchanged.
+The tables below focus on the original header and loop histories. The detector study also exercises `impact`, `sweep`, `step` and a third geometry, `riser`.
 
 Arguments are case, divisions per run, production modes, Ritz blocks and output intervals over 1.2 s. Each run prints a table and optionally writes every per-support record, with signed vectors at the worst instant, diagnostics, guards, warnings and phase timings.
 
@@ -116,48 +116,50 @@ There were no missed flags, but this sample is small and does not bound the miss
 
 ## Dynamics 10.1 | Reference-free reaction error estimate
 
-**On 1,664 support components outside its calibration set, `ritz::error_estimate` missed 4 flags and raised 116 false alarms. The previous nested guard missed 2 and raised 315. The composite guard raised 1,059.** It is experimental. It does not replace `convergence_guard`, does not relax any production guard and verifies nothing. The complete modal reference is used only to score it in the bench.
+**On 1,664 support components outside its calibration set, `ritz::error_estimate` missed 4 flags and raised 116 false alarms. The nested guard missed 2 and raised 315. The composite guard missed 1 and raised 687.** It is experimental. It does not replace `convergence_guard`, does not relax any production guard and verifies nothing. The complete modal reference is used only to score it in the bench.
 
 ### What it estimates
 
 `error_estimate(basis, next, …)` takes the enrichment with `b` blocks and the one with `b + 1`, both from the same `RitzModel`. It reports, per support and separately for force and moment, four quantities in percent of the candidate's own peak.
 
-- **Residual.** The Galerkin displacement misses `e ≈ K⁻¹ r(t)` for the dynamic residual `r = B f − M ü − K u`. The static loads are in the space, and the image `K⁻¹ M x` of every earlier block is in it by construction. So the part outside the space is `e⊥ ≈ −Σⱼ q̈ⱼ (I − P) K⁻¹ M ψⱼ`, with `q̈ⱼ = pⱼ − ωⱼ² qⱼ`. Only the next block, which `ritz` already solved and previously discarded, enters. A coordinate contributes only if it is both an inexact eigenpair and dynamically excited. Very stiff coordinates that respond quasi-statically do not contribute, unlike the old highest-frequency rule. This term neglects the inertia of `e`, damping and `M_rf ë`. It underestimates omitted modes driven near resonance (median 0.54 of the true error).
+- **Residual.** The Galerkin displacement misses `e ≈ K⁻¹ r(t)` for the dynamic residual `r = B f − M ü − K u`. The static loads are in the space, and the image `K⁻¹ M x` of every earlier block is in it by construction. So the part outside the space is `e⊥ ≈ −Σⱼ q̈ⱼ (I − P) K⁻¹ M ψⱼ`, with `q̈ⱼ = pⱼ − ωⱼ² qⱼ`. Only the next block enters. Modal acceleration for this term is evaluated analytically even for Newmark candidates. A coordinate contributes only if it is both an inexact eigenpair and dynamically excited. Very stiff coordinates that respond quasi-statically do not contribute, unlike the old highest-frequency rule. This term neglects the inertia of `e`, damping and `M_rf ë`. It underestimates omitted modes driven near resonance (median 0.54 of the true error).
 - **Next block.** The largest vector change of the reaction when one block is added, both integrated analytically. It carries the dynamic part the residual misses.
 - **Time** (Newmark only). Richardson extrapolation `4/3 |h(s) − h(2s)|`.
 - **Unresolved exposure** (Newmark only). The analytical dynamic reaction `K_rf ψ (q − p/ω²) + M_rf ψ (p − ω² q)` of the coordinates above 20 substeps per period. Large exposure means the Richardson estimate cannot be trusted.
 
 A support is flagged when `1.5 · (max(residual, next block) + time)` or the exposure exceeds 5% of its peak, with the same 10⁻⁶ floor as the screen. The output also lists the five coordinates with the largest share of the residual estimate, with their frequency and out-of-space residual `ω² ‖(I − P) K⁻¹ M ψ‖_M`. That residual is a lower bound of the Ritz pair residual `‖K⁻¹(Kψ − ω²Mψ)‖_M`.
 
-`RitzDiagnostics.residualCrossCheck` solves `K⁻¹ M ψ` directly for five coordinates and compares the projected result with the cheap residual. In every bench configuration the difference was below 6 × 10⁻¹⁴, so neglecting the earlier blocks' images is exact to rounding.
+`RitzDiagnostics.residualCrossCheck` solves `K⁻¹ M ψ` directly for five coordinates and compares the projected result with the cheap residual. The displacement difference uses the mass norm of the full direct image as its denominator. The reaction difference uses the largest absolute reaction of that same image. Both denominators are taken before projection. The normalized difference was below 6 × 10⁻¹⁴ in the benchmark. The relative error in a small projected remainder can be much larger.
 
 A variant with the full mode-acceleration correction (the in-space part as well, one more static solve per column) was tried on the calibration set and discarded. It caught 2 more components but raised 6 false alarms and added cost, so the rule with the next block was kept.
 
 ### How it was calibrated and tested
 
-The combination (`max` of the two basis terms) and the factor 1.5 were chosen on the expansion loop with 24 production modes alone (8, 16, 32 and 64 blocks, five histories). The residual alone missed 29 of 187 flagged components there, and the next block alone missed 7. Everything else was run once afterwards and is out-of-sample.
+The combination (`max` of the two basis terms) and the factor 1.5 were chosen on the expansion loop with 24 production modes alone (8, 16, 32 and 64 blocks, five histories). Using the residual as the sole basis term missed 29 of 187 flagged components there. Using the next block instead missed 7. The following runs were held out during calibration.
 
 - the loop with 48 production modes (16 and 32 blocks) and with 96 (32 and 64 blocks), each on its own mesh
 - the Core 9 header with 128 modes (32, 64 and 128 blocks) and six histories, including two new ones: `impact`, a 2 ms 3 kN triangle at N31, and `sweep`, triangular half waves at N6 from 50 to 500 Hz
 - a new topology, `riser`: a DN200 riser with two offsets, a DN150 arm with a 12 m DN100 drop, a DN200 header and a DN80 branch, four anchors, 366 free DOFs. Channels act at N2 (X), N4 (Y) and N5 (Z). Histories are `original`, `fast`, an 83 Hz `burst` on the arm and `impact`.
 
-Each history is scored analytically and with Newmark at 16 substeps over 2,400 intervals. Truth is the complete-basis screen of each support component (above 5% of the reference peak).
+Each history is scored analytically and with Newmark at 16 substeps over 2,400 intervals. The reference flags a difference above both 5% of the reference peak and the absolute floor of 10⁻⁶ in the row units.
+
+For analytical candidates the composite and nested guards both use only the basis comparison. For Newmark both also check step refinement, and the composite guard additionally checks the shortest period. The residual and next-block rows each use one basis term without the safety factor. On Newmark rows both still include Richardson and unresolved exposure.
 
 | Detector | Calibration: caught / missed / false / quiet | Out-of-sample: caught / missed / false / quiet | Out-of-sample histories: missed / false of 108 |
 | --- | ---: | ---: | ---: |
 | Estimate (rule above) | 187 / 0 / 21 / 192 | 575 / **4** / **116** / 969 | 0 / 11 |
-| Residual alone, 5% | 158 / 29 / 0 / 213 | 416 / 163 / 14 / 1,071 | 8 / 4 |
-| Next block alone, 5% | 180 / 7 / 5 / 208 | 544 / 35 / 41 / 1,044 | 1 / 2 |
-| Previous nested guard (`b/2` vs `b`, plus `s` vs `2s`) | 187 / 0 / 55 / 158 | 577 / 2 / 315 / 770 | 0 / 20 |
-| Previous composite guard (with `coarseTimeStep`) | 187 / 0 / 145 / 68 | 579 / 0 / 1,059 / 26 | 0 / 50 |
+| Residual basis term, 5% | 158 / 29 / 0 / 213 | 416 / 163 / 14 / 1,071 | 8 / 4 |
+| Next-block basis term, 5% | 180 / 7 / 5 / 208 | 544 / 35 / 41 / 1,044 | 1 / 2 |
+| Nested guard (`b/2` vs `b`, plus `s` vs `2s`) | 187 / 0 / 55 / 158 | 577 / 2 / 315 / 770 | 0 / 20 |
+| Composite guard (with `coarseTimeStep` for Newmark) | 187 / 0 / 100 / 113 | 578 / 1 / 687 / 398 | 0 / 35 |
 
 For components with a true error of at least 1%, the estimate over the true error ranged from 0.17 to 10.3, with median 1.03. For the nested guard it ranged from 0.31 to 34.0, median 2.48.
 
-The four misses are the header with 64 blocks, `burst` at N14 (true 5.07%, estimate 2.72%) and `sweep` at N1 (6.24% and 3.04%), each both analytical and Newmark. In both histories other supports are flagged, so the history still returns `review`. The previous nested guard missed two components in the loop with 48 modes.
+The four misses are the header with 64 blocks, `burst` at N14 (true 5.07%, estimate 2.72%) and `sweep` at N1 (6.24% and 3.04%), each both analytical and Newmark. In both histories other supports are flagged, so the history still returns `review`. The nested guard missed two components in the loop with 48 modes. The composite guard missed the analytical N10 moment under `sweep` with 16 blocks. The reference error there was 10.13% and the basis comparison gave 4.07%. Other supports still flagged that history.
 
-Most false alarms are in histories that do have a flagged support. At history level there are 11, all with a true worst error between 2.0% and 4.3%, so none is far from the screen. Examples are the header `burst` with 128 blocks, where the residual is 6.9% against a true 2.0%, and the header `sweep` with 128 blocks (true 4.2%). The loop `burst` with 96 modes and 32 blocks (true 3.7%) and the riser `original` with 8 blocks (true 3.5%) appear too. Three Newmark cases are raised by the unresolved exposure or the safety factor on the Richardson term: header `fast` with 128 blocks (exposure 5.9%, true 2.1%), and riser `fast` and `impact` with 64 blocks (true 2.3% and 3.4%, exposure 3.9% and 7.3%). Unlike the composite guard, the header `original` and `slow` histories now pass at every block count, and so do the header `fast` with 128 blocks, analytical, and the loop and riser cases that converge.
+Most estimator false alarms are in histories that do have a flagged support. At history level there are 11, all with a true worst error between 2.0% and 4.3%, so none is far from the screen. Examples are the header `burst` with 128 blocks, where the residual is 6.9% against a true 2.0%, and the header `sweep` with 128 blocks (true 4.2%). The loop `burst` with 96 modes and 32 blocks (true 3.7%) and the riser `original` with 8 blocks (true 3.5%) appear too. Three Newmark cases are raised by the unresolved exposure or the safety factor on the Richardson term: header `fast` with 128 blocks (exposure 5.9%, true 2.1%), and riser `fast` and `impact` with 64 blocks (true 2.3% and 3.4%, exposure 3.9% and 7.3%). The estimator stays quiet on the header `original` and `slow` histories at every block count, and so do the header `fast` with 128 blocks, analytical, and the loop and riser cases that converge.
 
-This is one sample of three topologies and 15 histories, with one calibrated factor. It shows an improvement over the previous guard on this sample. The ratio of estimated to actual error spans nearly two orders of magnitude. A quiet estimate does not prove a small error.
+This is one sample of three topologies and 15 histories, with one calibrated factor. The estimator raised fewer false alarms but missed more individual components than the nested guard. The ratio of estimated to actual error spans nearly two orders of magnitude. A quiet estimate does not prove a small error.
 
 ### Combining the checks after inspecting the misses
 
@@ -182,9 +184,9 @@ $B summarize /tmp/diag-loop-24.json /tmp/diag-loop-48.json /tmp/diag-loop-96.jso
 $B diagnose loop 6 32 2400 --blocks 16,24,48 --substeps 16 --json /tmp/extra-loop.json
 ```
 
-Each `diagnose` prints one line per block count, history and integration: the true worst error, the estimate and its four parts, the previous guard and the top contributing coordinate. It then prints the confusion table. The JSON holds `configs` (Ritz diagnostics and, per history, the full `truth`, `estimate` and `oldGuard` objects with signed vectors) and a flat `records` array with one entry per support component and every detector's percent and flag, ready to plot. `summarize` pools the `records` of several files. The five runs took 167 s in total at 216 MiB peak RSS, of which 107 s were the header.
+Each `diagnose` prints one line per block count, history and integration: the true worst error, the estimate and its four parts, the composite guard and the top contributing coordinate. It then prints the confusion table. The JSON holds `configs` (Ritz diagnostics and, per history, the full `truth`, `estimate` and `oldGuard` objects with signed vectors) and a flat `records` array with one entry per support component and every detector's percent and flag, ready to plot. `summarize` pools the `records` of several files. The five runs took 167 s in total at 216 MiB peak RSS, of which 107 s were the header.
 
-The example test `residual_estimate_uses_the_next_block_and_flags_an_unresolved_burst` checks the cross-check below 10⁻⁶, near-zero residuals for the retained modes, that every support the reference flags under the loop burst is flagged, the Newmark terms, and rejection of a `next` basis that is not exactly one block larger.
+The example test `residual_estimate_uses_the_next_block_and_flags_an_unresolved_burst` checks the cross-check below 10⁻⁶, near-zero residuals for the retained modes, that every support the reference flags under the loop burst is flagged, the Newmark terms, and rejection of a `next` basis from another model instance or with the wrong block count.
 
 ## Cost
 

@@ -16,6 +16,7 @@
 //! are in N, reactions in kN and kN·m.
 use super::transient::LoadModeCheck;
 use super::*;
+use std::sync::Arc;
 
 /// One fixed force direction at a pipe node. Unit vectors are not required.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
@@ -64,6 +65,9 @@ pub enum Integration {
 /// Decoupled coordinates with everything needed to recover support reactions.
 #[derive(Debug, Clone)]
 pub struct ReactionBasis {
+    // Two models may share support rows and mode counts while having different
+    // stiffness, mass or forcing. Only compare successive bases from one build.
+    model_id: Arc<()>,
     /// Circular frequencies in rad/s, ascending.
     pub omega: Vec<f64>,
     /// Per coordinate, ψᵀ along each channel's unit axis.
@@ -115,6 +119,7 @@ impl ReactionBasis {
     pub fn truncated(&self, n: usize) -> Self {
         let n = n.min(self.len());
         Self {
+            model_id: self.model_id.clone(),
             omega: self.omega[..n].to_vec(),
             participation: self.participation[..n].to_vec(),
             stiffness_rows: self.stiffness_rows[..n].to_vec(),
@@ -224,6 +229,7 @@ pub struct ReactionComparison {
 
 /// Prepared operators of one condition. Construction runs the production modal solver.
 pub struct RitzModel {
+    id: Arc<()>,
     prepared: PreparedStatic3D,
     dofs: DofNumbering,
     mass: dedaliano_engine::linalg::sparse::CscMatrix,
@@ -288,6 +294,7 @@ impl RitzModel {
             channel_dofs.push(entries);
         }
         let mut model = Self {
+            id: Arc::new(()),
             prepared,
             dofs,
             mass,
@@ -570,6 +577,7 @@ impl RitzModel {
         let rt = mat_mul(&react, &t, nr, n, n);
         let mg = mat_mul(&mrf, &g, nr, n, n);
         let mut out = ReactionBasis {
+            model_id: self.id.clone(),
             omega: Vec::with_capacity(n),
             participation: Vec::with_capacity(n),
             stiffness_rows: Vec::with_capacity(n),
@@ -764,6 +772,7 @@ impl Basis {
             out
         };
         let mut out = ReactionBasis {
+            model_id: model.id.clone(),
             omega: Vec::with_capacity(n),
             participation: Vec::with_capacity(n),
             stiffness_rows: Vec::with_capacity(n),
@@ -1496,7 +1505,8 @@ pub struct EstimatedError {
     /// The candidate history's largest norm at this support.
     pub peak: f64,
     /// Largest norm over the samples of the quasi-static residual correction
-    /// `−K_rf (I − P) K⁻¹ M Ψ q̈`.
+    /// `−K_rf (I − P) K⁻¹ M Ψ q̈`. The modal acceleration here is evaluated
+    /// analytically even when the candidate uses Newmark integration.
     pub residual: f64,
     pub residual_time_s: f64,
     /// Largest norm of the difference to the same history with one more Ritz block, both
@@ -1560,7 +1570,7 @@ pub struct ReactionErrorEstimate {
 
 /// Experimental a-posteriori estimate of the reaction error of an enriched history, without
 /// any reference. `basis` and `next` must be [`RitzModel::ritz`] with `b` and `b + 1` blocks
-/// of the same model. Diagnostic only: it is not a bound, it does not replace
+/// from the same `RitzModel` instance. Diagnostic only: it is not a bound, it does not replace
 /// [`convergence_guard`], and nothing depends on it.
 ///
 /// - **Residual.** The Galerkin displacement misses `e ≈ K⁻¹ r(t)` for the dynamic residual
@@ -1590,7 +1600,11 @@ pub fn error_estimate(
         .as_ref()
         .ok_or("The error estimate needs a Ritz basis with at least one block")?;
     match (basis.enrichment, next.enrichment) {
-        (Some([r, b]), Some([rn, bn])) if r == rn && bn == b + 1 && basis.rows == next.rows => {}
+        (Some([r, b]), Some([rn, bn]))
+            if r == rn
+                && bn == b + 1
+                && Arc::ptr_eq(&basis.model_id, &next.model_id)
+                && basis.rows == next.rows => {}
         _ => return Err("`next` must be the same model enriched with one more block".into()),
     }
     let run =
@@ -1714,9 +1728,15 @@ pub fn error_estimate(
             e.unresolved_percent = pc(e.unresolved);
             let limit = (0.05 * e.peak).max(1e-6);
             e.flagged = ESTIMATE_SAFETY * total > limit || e.unresolved > limit;
-            if ![e.percent, e.next_block_percent, e.unresolved_percent]
-                .iter()
-                .all(|x| x.is_finite())
+            if ![
+                e.percent,
+                e.residual_percent,
+                e.time_percent,
+                e.next_block_percent,
+                e.unresolved_percent,
+            ]
+            .iter()
+            .all(|x| x.is_finite())
             {
                 return Err(format!("Unrepresentable error estimate at N{node_id}"));
             }
@@ -1902,6 +1922,7 @@ mod tests {
     #[test]
     fn odd_substeps_and_off_grid_knots_are_rejected() {
         let basis = ReactionBasis {
+            model_id: Arc::new(()),
             omega: vec![10.],
             participation: vec![vec![1.]],
             stiffness_rows: vec![vec![1.]],

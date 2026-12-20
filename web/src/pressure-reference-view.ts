@@ -73,6 +73,8 @@ export function referenceView(root:HTMLElement, data:PressureCycle, network:Pipi
         refresh();
       };
       save.before(demo);
+    } else {
+      help.append(" The riser benchmark requires the original two-elbow model and contacts, LOW to HIGH, 16 steps per leg and two cycles.");
     }
   }
   save.onclick=async()=>{
@@ -161,6 +163,10 @@ export function referenceView(root:HTMLElement, data:PressureCycle, network:Pipi
     };
     const right=document.createElement("div");
     right.innerHTML=`<strong></strong><table><thead><tr><th>Model</th><th>Reading</th><th>Δ</th><th>Max |Δ|</th><th>Step</th></tr></thead><tbody></tbody></table>`;
+    if (matched.length < samples.length) {
+      const caption=right.querySelector("table")!.createCaption();
+      caption.textContent=`Maxima use only ${matched.length} of ${samples.length} steps shared by all models.`;
+    }
     const status=right.querySelector("strong")!;
     const rows=labels.map((label,m)=>{
       const row=right.querySelector("tbody")!.insertRow();

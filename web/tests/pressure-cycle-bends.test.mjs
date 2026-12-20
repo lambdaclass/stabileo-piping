@@ -201,6 +201,7 @@ test("paired contact readings share the cycle cursor, reject stale files and cle
   }
   await upload("reference",inputs);
   await box.getByText("65 / 65 shared samples").waitFor();
+  assert.equal(await box.locator("caption").count(),0);
   await box.getByLabel("Reference contact").selectOption("0");
   assert.equal(await panel.getByLabel("Pressure contact").inputValue(),"0");
   assert.equal(await box.locator("tr.ref-0 td").nth(3).textContent(),"0.22498");
@@ -209,6 +210,7 @@ test("paired contact readings share the cycle cursor, reject stale files and cle
   assert.equal(await box.locator("tr.ref-1 td").nth(3).textContent(),"0.0043793");
   await upload("trial",[inputs[0],inputs[32]]);
   await box.getByText("1 / 65 shared samples").waitFor();
+  assert.match(await box.locator("caption").textContent(),/Maxima use only 1 of 65 steps/);
   await box.getByRole("button",{name:"Trial maximum difference at step 15"}).click();
   assert.equal(await panel.getByLabel("Pressure cycle step").inputValue(),"15");
   await box.getByText("Plot trial only").click();
@@ -222,4 +224,14 @@ test("paired contact readings share the cycle cursor, reject stale files and cle
   assert.equal(await box.locator("table").count(),0);
   await n3.fill("2");
   assert.equal(await box.count(),0);
+});
+
+
+test("the reference panel explains why a modified riser cannot load the benchmark", async t => {
+  const {panel,run}=await setup(t, network => {network.name="Edited riser";});
+  await run.click();
+  const box=panel.locator(".pressure-ref");
+  await box.locator(".ref-help").waitFor();
+  assert.match(await box.locator(".ref-help").textContent(),/requires the original two-elbow model/);
+  assert.equal(await box.getByText("Load riser benchmark").count(),0);
 });
