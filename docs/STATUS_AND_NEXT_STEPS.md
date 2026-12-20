@@ -1,15 +1,16 @@
 # Stabileo Piping | Status and next steps
 
-**Engineering snapshot · 19 December 2026**
+**Engineering snapshot · 20 December 2026**
 
 The workbench can solve and review a piping network locally in the browser. It is ready for demonstrations, model review and reproducible engineering comparisons. Project acceptance still requires independent checks of inputs, assumptions and results. A passing test suite does not establish code compliance.
 
 ## Where each change lives
 
-LambdaClass main at `d927add` includes [Core 9 and Viewer 12](https://github.com/lambdaclass/stabileo-piping/pull/80), [Flange Engineering](https://github.com/lambdaclass/stabileo-piping/pull/81) and [web review](https://github.com/lambdaclass/stabileo-piping/pull/82). The original 127 feature states remain unchanged during the Core 10 validation work.
+LambdaClass main at `ee0b0df` includes [Core 9 and Viewer 12](https://github.com/lambdaclass/stabileo-piping/pull/80), [Flange Engineering](https://github.com/lambdaclass/stabileo-piping/pull/81), [web review](https://github.com/lambdaclass/stabileo-piping/pull/82) and [Core 10.1](https://github.com/lambdaclass/stabileo-piping/pull/83). The original 127 feature states remain unchanged during the Core 10 validation work.
 
 | Scope | State | What is available |
 |---|---|---|
+| [Nozzle schedule](NOZZLE_SCHEDULE.md) and [transient exports](CORE_5_REACTION_HISTORY.md) | In this branch | Review pump and assigned vessel loads in global axes. Match dynamic CSVs to the same run and model. |
 | [Core 10.1 pressure](CORE_10_PRESSURE.md) | Experimental | Compare support histories with CSV readings or the two-elbow wall benchmark. The wall calculation reproduces the lower reaction within 1.61 N of CalculiX on this run. The beam discrepancy and independent physical validation remain open. |
 | [Dynamics 10.1](CORE_10_DYNAMICS.md) | Experimental | The estimator flagged all affected histories but missed four individual reaction checks outside calibration and four in a separate loop run. Combining it with the nested check caught those misses at the cost of more false alarms. The production transient is unchanged. |
 | [Web review](OFFLINE_REVIEW.md) | Merged in #82 | Annotate a solved model per revision in this browser, exchange JSON and share a standalone viewer. [Change reports](REVISION_RESULTS.md) highlight sign reversals. |
@@ -52,7 +53,7 @@ No CI configuration was added.
 | Hydraulics | Network solution, pumps, valves, NPSH, flow and head views, surge events, pressure histories and valve flow CSV | Wider validation of complex transients and large industrial networks |
 | Stress and supports | B31.3 sustained, expansion and occasional checks, contact, friction, support reactions, SIF diagnostics and audit tools. Partial B31.4/B31.8 checks | Resolve reference discrepancies and audit changing pressure, contact and code applicability. Preserve explicit limitations when inputs are missing. |
 | Dynamics | Modal, response spectrum, load factors, transient response, damping, deformed views and local mode animation | Industrial network comparison, modal truncation, sampling, nonlinear support response, transient hoop stress and fluid–structure feedback |
-| Equipment loads | Pump nozzle review and local vessel shell analysis | Implement and validate the vertical pump check. Validate nozzle flexibility against an independent shell model. |
+| Equipment loads | [Pump and vessel load schedule](NOZZLE_SCHEDULE.md), pump nozzle review and local vessel shell analysis | Implement and validate the vertical pump check. Validate nozzle flexibility against an independent shell model. |
 | Rack integration | Structural reference, support load export, displacement comparison, clearance review and two-way static equilibrium in the review tool | Industrial rack comparison, second-order effects, measured friction, independent validation of load combinations, code capacity and joint optimization |
 | Clearance | Viewer 6 checks the rack. Viewer 7 checks declared paths, rims, boxes and cylinders against each other, with filters and JSON evidence. | Validate coverage, exclusions, omitted parts and geometry uncertainty. Positive distance still needs comparison with the project minimum. |
 | Deliverables | Reports, print, isometrics, material lists, support loads, PCF and CAESAR II exchange | Verify downstream round trips, improve dimensioning, weld and spool schedules, fabrication drawings, revision quantities beyond bare pipe and IFC/DXF workflows |
@@ -292,7 +293,7 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 | 106 | Independent CalculiX checks | Partial | P1 | Extend component references to support interaction and full dynamic networks. |
 | 107 | Industrial model size | Partial | P1 | Six XML inputs displayed through 378 elements. C solves with both tees. E and F have cancellable stress-only review. Confirm the missing hydraulic boundaries and repeat on larger networks. |
 | 108 | Performance and memory | Partial | P2 | Measure solver time, peak memory, frame latency and export cost. |
-| 109 | Result traceability | Partial | P1 | XML reducer choices retained. Link reported values to revision, units, load case and assumptions. |
+| 109 | Result traceability | Partial | P1 | XML reducer choices retained. Transient load and timeline CSVs share a run ID, revision fingerprint, event and condition. Extend traceability to other deliverables and assumptions. |
 | 110 | Reproducible validation manual | Ready | P1 | Regenerate the manual from benchmark tests and preserve exceptions. |
 
 ### 08 · Engineering deliverables
@@ -307,7 +308,7 @@ Keep a drawing, the material quantities and the calculation report tied to the s
 | 114 | Spool breakdown | Open | P2 | Define shop and field boundaries and issue a spool schedule. |
 | 115 | Material quantities and weights | Ready | P2 | Export the bill of materials and check the basis of reported weights. |
 | 116 | Support schedules | Ready | P1 | Review loads, support types, locations and applicable cases. |
-| 117 | Nozzle load schedules | Partial | P1 | Consolidate pump and vessel loads in one exportable equipment schedule. |
+| 117 | Nozzle load schedules | Partial | P1 | [Static schedule](NOZZLE_SCHEDULE.md) combines pump and explicitly assigned vessel ports with signed OPE/SUS vectors in global axes, separated by condition and friction variant. CSV and print carry units and the network fingerprint. Assignments last one solve. Validate the export with equipment reviewers. |
 | 118 | Custom calculation reports | Partial | P2 | Expand project headers and case selection into reusable templates. |
 | 119 | DXF export | Open | P2 | Preserve layers, units, dimensions and drawing scale in CAD. |
 | 120 | IFC exchange | Open | P3 | Preserve object identifiers, placement and system membership. |
@@ -323,5 +324,5 @@ Retain these checks as regression targets even where the original defect has bee
 | 123 | Recover a catalog on undo | Ready | P1 | Restore a compatible catalog in the same history. Loading a replacement catalog starts a new catalog history. |
 | 124 | Incomplete rack placement | Ready | P1 | Suspend measurement while placement inputs are incomplete. |
 | 125 | Vertical pump warnings | Partial | P1 | Explicit vertical or invalid axes keep plant loads and block horizontal approval. |
-| 126 | Unverified dynamic results | Partial | P0 | [Verification signals](CORE_5_REACTION_HISTORY.md#read-the-verification-fields-before-transferring-loads) reach reports, CSV and transfer checks. Legacy or unverified occasional results cannot feed a load sheet. Check external consumers. |
+| 126 | Unverified dynamic results | Partial | P0 | [Verification signals](CORE_5_REACTION_HISTORY.md#read-the-verification-fields-before-transferring-loads) reach reports, CSV and transfer checks. Legacy or unverified occasional results cannot feed a load sheet. The [external load reader](CORE_5_REACTION_HISTORY.md#match-downloads-from-one-solve) checks complete reaction and damper CSVs for missing flags, overloads and mixed runs. Other downstream tools still need checks. |
 | 127 | Saved view documentation | Ready | P2 | Record the catalog content and rack placement checks used when restoring a view. |

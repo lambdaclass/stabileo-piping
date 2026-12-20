@@ -1,3 +1,4 @@
+import { surgeTrace } from "./surge-trace.ts";
 import { sites as flangeSites, FlangeBook, type Cut as FlangeCut } from "./flange-data.ts";
 import { showTemperatures } from "./temperature-map.ts";
 import "./support-seats.css";
@@ -52,6 +53,7 @@ import {
   type OccasionalRecord,
   allowableSustainedNote,
 } from "./load-cases.ts";
+import { vesselPoints } from "./nozzle-schedule.ts";
 import {
   buildReport, REPORTS, sifReview, stressVerdict, supportTypeLabel, tablesToCsv, tableToHtml, type ReportId, type SupportSheets,
 } from "./reports.ts";
@@ -500,6 +502,7 @@ class PipingWorkbenchApp {
   private historyResetPending = true;
   private autosavePaused = false;
   private solveGeneration = 0;
+  private readonly scheduledVessels = new Map<number, string>();
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
@@ -2849,17 +2852,22 @@ class PipingWorkbenchApp {
         return { nodeId: Number(row.querySelector("select")!.value), axis: [x,y,z], dampingNsM, deadbandMS: deadband / 1000 };
       });
       results.innerHTML = `<p class="empty-hint">Running transient…</p>`;
-      engine
-        .analyzeSurge(
-          network,
-          event,
-          options,
-          history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true, modes: value("modes"), damping: value("damping") / 100, dampers }
-            : modalInput.checked || dlf > 0 ? stress : undefined,
-        )
-        .then((data) => {
+      // The workbench uses the first operating condition (ambient when absent).
+      // Capture the network before dispatch so later edits cannot relabel results.
+      const trace = history.checked
+        ? surgeTrace(snapshotNetwork(network), network.conditions[0]?.id ?? "DEFAULT", event)
+        : undefined;
+      const request = engine.analyzeSurge(
+        network,
+        event,
+        options,
+        history.checked ? { ...stress, timeHistory: true, recordProbeMotion: true, modes: value("modes"), damping: value("damping") / 100, dampers }
+          : modalInput.checked || dlf > 0 ? stress : undefined,
+      );
+      Promise.all([trace, request])
+        .then(([trace, data]) => {
           if (generation !== surgeGeneration || !results.isConnected) return;
-          renderSurge(results, data, nodeName, downloadText);
+          renderSurge(results, data, nodeName, trace, downloadText);
           waveControls(results, data, this.viewer, network, downloadText, () => {
             if (this.layout === "table") this.setLayout("split");
             this.viewer.move.close();
@@ -3136,6 +3144,8 @@ class PipingWorkbenchApp {
       }
     }
     byId("structure-demo").hidden = !bundle.network.nodes.some(n => n.name === "RACK_MID");
+    this.scheduledVessels.clear();
+    byId<HTMLFormElement>("nozzle-assign").reset();
     this.bundle = bundle;
     this.runs.setNetwork(bundle.network);
     this.setGroupPicking(false);
@@ -3794,15 +3804,36 @@ class PipingWorkbenchApp {
       this.renderReports();
     });
     byId<HTMLButtonElement>("btn-report-csv").addEventListener("click", () => {
-      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets());
+      const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels);
       downloadText(`${slugify(this.bundle.network.name)}-${this.reportId}.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
     });
     byId<HTMLButtonElement>("btn-report-csv-all").addEventListener("click", () => {
       const keys = this.caseSet.cases.map((c) => c.key);
-      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets()));
+      const tables = REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels));
       downloadText(`${slugify(this.bundle.network.name)}-stress-report.csv`, tablesToCsv(tables), "text/csv;charset=utf-8");
     });
+    byId("nozzle-assign").addEventListener("submit", event => {
+      event.preventDefault();
+      const id = Number(byId<HTMLSelectElement>("nozzle-point").value);
+      const input = byId<HTMLInputElement>("nozzle-tag");
+      if (!input.value.trim() || !vesselPoints(this.bundle.network).some(n => n.id === id)) return;
+      this.scheduledVessels.set(id, input.value.trim());
+      input.value = "";
+      this.renderReports();
+    });
     byId("report-body").addEventListener("click", event => {
+      const target = (event.target as Element).closest<HTMLButtonElement>("button[data-nozzle-node]");
+      if (target) {
+        const id = Number(target.dataset.nozzleNode);
+        if (this.layout === "table") this.setLayout("split");
+        if (this.viewer.isIsolated) {
+          this.viewer.setIsolation(null);
+          this.syncIsolation();
+        }
+        this.handleSelect({kind:"node", id}, true);
+        this.viewer.focusNode(id);
+        return;
+      }
       const button = (event.target as Element).closest<HTMLButtonElement>("button[data-support-node]");
       if (!button) return;
       const id = Number(button.dataset.supportNode);
@@ -4735,6 +4766,29 @@ class PipingWorkbenchApp {
     })();
   }
 
+  private renderNozzlePicker(): void {
+    const form = byId<HTMLFormElement>("nozzle-assign");
+    form.hidden = this.reportId !== "nozzles";
+    if (form.hidden) return;
+    const select = byId<HTMLSelectElement>("nozzle-point");
+    const previous = select.value;
+    const choices = vesselPoints(this.bundle.network).filter(n => !this.scheduledVessels.has(n.id));
+    select.replaceChildren(...choices.map(n => new Option("N" + n.id + (n.name ? " · " + n.name : ""), String(n.id))));
+    if (choices.some(n => String(n.id) === previous)) select.value = previous;
+    if (!choices.length) select.add(new Option("No more eligible nodes", ""));
+    for (const input of form.querySelectorAll("select, input, button[type=submit]")) input.toggleAttribute("disabled", !choices.length);
+    const tags = byId("nozzle-tags");
+    tags.replaceChildren();
+    for (const [id, tag] of this.scheduledVessels) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = tag + " · N" + id + "  ×";
+      button.title = "Remove vessel assignment";
+      button.onclick = () => { this.scheduledVessels.delete(id); this.renderReports(); };
+      tags.append(button);
+    }
+  }
+
   private renderReports(): void {
     const perCase = REPORTS.find((r) => r.id === this.reportId)?.perCase ?? false;
     byId("report-case-field").hidden = !perCase;
@@ -4747,8 +4801,9 @@ class PipingWorkbenchApp {
     byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady || !this.stabileoReady(this.currentSupportSheets());
     byId<HTMLButtonElement>("btn-report-sheet-json").disabled = !sheetReady;
     if (this.resultGrid !== "reports") return;
+    this.renderNozzlePicker();
     if (sheetReport) this.ensureSupportSheets();
-    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets());
+    const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels);
     byId("report-body").innerHTML = tables.map((t) => tableToHtml(t, stressRatioColor)).join("");
   }
 
@@ -4761,7 +4816,7 @@ class PipingWorkbenchApp {
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
       <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
         · verdict ${this.rangeReviewOnly ? "INCOMPLETE (range)" : stressVerdict(stress.pass, stress.unverifiedSifNodes)} ${sifReview(stress.unverifiedSifNodes)}</p>
-      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets())).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
+      ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
     document.body.classList.add("printing-report");
     window.print();
   }

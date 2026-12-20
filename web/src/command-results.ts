@@ -1,3 +1,4 @@
+import { traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
 import { renderTimeline } from "./surge-timeline-view.ts";
 import type { NetworkCommand } from "./engine.ts";
 
@@ -409,21 +410,24 @@ function stressVerified(h: RecordData): boolean {
 }
 
 // Repeat scope on every exported row so subsets retain the same diagnostics.
-const reviewColumns = "stress_verified,stress_issues,load_mode_check";
+const reviewColumns = traceColumns + ",export_rows,network_peak_stress_ratio,stress_verified,stress_issues,load_mode_check";
 function stressIssues(h: RecordData): string {
   const issues = Array.isArray(h.verificationIssues) ? h.verificationIssues : [];
   const codes = issues.map(s => typeof s === "string" && /^[A-Za-z0-9]+$/.test(s) ? s : "unknownIssue");
   return codes.join("|") || (stressVerified(h) ? "" : "unverified");
 }
-function reviewValues(h: RecordData, check: unknown): string {
+function reviewValues(h: RecordData, check: unknown, trace: SurgeTrace, count: number): string {
   const issue = stressIssues(h);
   const comparison = check === "review" || check === "withinThreshold" || check === "notCompared" ? check : "unknown";
-  return [stressVerified(h), issue, comparison].join(",");
+  const ratios = h.governingRatio;
+  const peak = Array.isArray(ratios) && ratios.length && ratios.every(r => Number.isFinite(r) && r >= 0)
+    ? ratios.reduce((a, b) => Math.max(a, b)) : "";
+  return [traceValues(trace), count, peak, stressVerified(h), issue, comparison].join(",");
 }
 
 /** Water hammer result: verdict, key numbers, findings, head history and pipe envelopes. */
 export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: number) => string,
-  download?: DownloadText): void {
+  trace: SurgeTrace | undefined, download?: DownloadText): void {
   out.replaceChildren();
   const data = record(payload);
   const pass = data.pass === true;
@@ -508,7 +512,13 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     out.append(list);
   }
 
-  if (Array.isArray(history.timesS)) renderTimeline(out, data, history, nodeName, stressVerified(history), stressIssues(history), download);
+  if (Array.isArray(history.timesS)) {
+    if (trace) {
+      const label = setText(out, "p", `Run ${trace.run.slice(0,12)} · Revision ${trace.revision.slice(0,12)} · ${trace.condition} · E${trace.edge} · Dynamic loads for review only`, "surge-trace");
+      label.title = `Run ${trace.run} · Network SHA-256 ${trace.revision}`;
+    }
+    renderTimeline(out, data, history, nodeName, stressVerified(history), stressIssues(history), trace, download);
+  }
   const times = Array.isArray(field(data, "historyTimesS")) ? (field(data, "historyTimesS") as number[]) : [];
   const series = rows(data.history).map((h) => ({
     label: nodeName(Number(field(h, "nodeId"))),
@@ -559,7 +569,7 @@ export function renderSurge(out: HTMLElement, payload: unknown, nodeName: (id: n
     [0, 1, 2, 3, 4, 5, 6, 7],
   );
   surgeProtections(out, data, nodeName);
-  if (Array.isArray(history.timesS)) renderStructuralHistory(out, history, nodeName, download);
+  if (Array.isArray(history.timesS)) renderStructuralHistory(out, history, nodeName, trace, download);
   surgeLoads(out, data, nodeName);
   const assumptions = Array.isArray(data.assumptions) ? data.assumptions : [];
   if (assumptions.length) {
@@ -762,7 +772,7 @@ interface DeviceSummary {
 }
 
 function showDamperLoads(out: HTMLElement, devices: DeviceSummary[], h: RecordData,
-  download?: DownloadText): void {
+  trace: SurgeTrace | undefined, download?: DownloadText): void {
   const modes = (h.frequenciesHz as number[]).length, reduced = Number(h.reducedModes);
   setText(out, "h4", "Viscous dampers · force on pipe", "surge-subtitle");
   setText(out, "p", "Compare peak magnitudes and signed forces at the same instant. Review changes above both 5% of the full peak and 0.001 N. Energy covers the full event. This comparison does not verify device capacity.");
@@ -777,12 +787,12 @@ function showDamperLoads(out: HTMLElement, devices: DeviceSummary[], h: RecordDa
       cell(v.forceDifference?.magnitudeN, 4), cell(v.forceDifference?.timeS, 6),
       cell(v.forceDifference?.reducedN, 4), cell(v.forceDifference?.fullN, 4),
     ]), [3,4,5,6,7,8,9,10]);
-  if (!download) return;
+  if (!download || !trace) return;
   const button = setText(out, "button", "Export damper loads CSV", "btn btn-xs") as HTMLButtonElement;
   button.type = "button";
   button.onclick = () => {
     const lines = ["device,node_id,axis_x,axis_y,axis_z,damping_Ns_m,deadband_m_s,mode_check,basis,modes,peak_force_on_pipe_N,peak_time_s,dissipated_energy_J,difference_time_s,reduced_N,full_N,difference_N,same_time_review,peak_review," + reviewColumns];
-    const review = reviewValues(h, h.damperModeCheck);
+    const review = reviewValues(h, h.damperModeCheck, trace, devices.length + devices.filter(d => d.reduced).length);
     devices.forEach((v, i) => {
       const d = v.device;
       const delta = v.forceDifference;
@@ -814,12 +824,16 @@ function reactionDifferences(h: RecordData) {
     const d = comparison?.[key] as ReactionDifference | undefined;
     if (!d) return [];
     const peak = Math.hypot(...s[vector] as number[]);
-    return [{id:Number(s.nodeId), name, unit, peak, d, peakSensitive:comparison?.[flag] === true}];
+    const smaller = record(comparison?.[name === "Force" ? "reducedForcePeak" : "reducedMomentPeak"])[vector];
+    const reducedPeak = Array.isArray(smaller) && smaller.length === 3 && smaller.every(Number.isFinite)
+      ? Math.hypot(...smaller) : undefined;
+    const peakSensitive = typeof comparison?.[flag] === "boolean" ? comparison[flag] : undefined;
+    return [{id:Number(s.nodeId), name, unit, peak, reducedPeak, d, peakSensitive}];
   }));
 }
 
 function showReactionDifferences(out: HTMLElement, h: RecordData, nodeName: (id: number) => string,
-  download?: DownloadText): void {
+  trace: SurgeTrace | undefined, download?: DownloadText): void {
   const entries = reactionDifferences(h);
   if (!entries.length) return;
   const modes = (h.frequenciesHz as number[]).length;
@@ -829,15 +843,15 @@ function showReactionDifferences(out: HTMLElement, h: RecordData, nodeName: (id:
   const section = setText(out, "section", "", "reaction-differences");
   const heading = setText(section, "div", "", "reaction-heading");
   setText(heading, "h4", "Largest same-time differences", "surge-subtitle");
-  const check = (d: ReactionDifference) => d.sensitive ? "Review" : "Within threshold";
-  if (download) {
+  const check = (d: ReactionDifference) => d.sensitive === true ? "Review" : d.sensitive === false ? "Within threshold" : "Not compared";
+  if (download && trace) {
     const button = setText(heading, "button", "Export reaction differences CSV", "btn btn-xs") as HTMLButtonElement;
     button.type = "button";
     button.onclick = () => {
-      const lines = ["node_id,quantity,unit,reduced_modes,full_modes,time_s,reduced_x,reduced_y,reduced_z,full_x,full_y,full_z,difference_norm,full_peak_norm,vector_review,peak_review," + reviewColumns];
-      const review = reviewValues(h, h.supportModeCheck);
-      for (const {id,name,unit,d,peak,peakSensitive} of entries) {
-        lines.push([id,name,unit,reduced,modes,d.timeS,...d.reduced,...d.full,d.magnitude,peak,d.sensitive,peakSensitive,review].join(","));
+      const lines = ["node_id,quantity,unit,reduced_modes,full_modes,time_s,reduced_x,reduced_y,reduced_z,full_x,full_y,full_z,difference_norm,full_peak_norm,vector_review,peak_review,reduced_peak_norm," + reviewColumns];
+      const review = reviewValues(h, h.supportModeCheck, trace, entries.length);
+      for (const {id,name,unit,d,peak,peakSensitive,reducedPeak} of entries) {
+        lines.push([id,name,unit,reduced,modes,d.timeS,...d.reduced,...d.full,d.magnitude,peak,d.sensitive,peakSensitive,reducedPeak,review].join(","));
       }
       download("reaction-differences.csv", lines.join("\r\n") + "\r\n", "text/csv;charset=utf-8");
     };
@@ -855,7 +869,7 @@ function showReactionDifferences(out: HTMLElement, h: RecordData, nodeName: (id:
 }
 
 function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id: number) => string,
-  download?: DownloadText): void {
+  trace: SurgeTrace | undefined, download?: DownloadText): void {
   const times = h.timesS as number[];
   const displacement = (h.maxDisplacementM as number[]).map(x => x * 1000);
   const ratios = (h.governingRatio as number[]).map(x => x * 100);
@@ -873,7 +887,7 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
   surgeChart(out, times, [{ label: "Largest nodal displacement", values: displacement }], "mm");
   surgeChart(out, times, [{ label: "Governing stress utilization", values: ratios }], "%");
   const devices = (h.damperSummaries ?? []) as DeviceSummary[];
-  if (devices.length) showDamperLoads(out, devices, h, download);
+  if (devices.length) showDamperLoads(out, devices, h, trace, download);
   const mid = times.slice(1).map((t,i) => (times[i] + t) / 2);
   (h.damperForcesN as number[][]).forEach((forces,i) => {
     const j = peak(forces);
@@ -892,7 +906,7 @@ function renderStructuralHistory(out: HTMLElement, h: RecordData, nodeName: (id:
   setText(out, "p", comparisons.size
     ? `Peak magnitudes with ${h.reducedModes} and ${(h.frequenciesHz as number[]).length} modes. Review changes above both 5% of the full peak and 10⁻⁶ kN or kN·m. This check is separate from stress verification.`
     : "No reduced-mode comparison available. Check support loads independently.");
-  showReactionDifferences(out, h, nodeName, download);
+  showReactionDifferences(out, h, nodeName, trace, download);
   for (const [name, peaks, vector, reduced, flag, unit] of [
     ["force", h.supportPeaks, "forceKn", "reducedForcePeak", "forceSensitive", "kN"],
     ["moment", h.supportMomentPeaks, "momentKnm", "reducedMomentPeak", "momentSensitive", "kN·m"],

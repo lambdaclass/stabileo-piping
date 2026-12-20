@@ -1,3 +1,4 @@
+import { traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
 // Structural time history retains every hydraulic step. Node histories can be
 // decimated, including an irregular last interval. Both clocks use solver seconds.
 type Motion = { point: "node" | "bendMidpoint"; translationM: [number,number,number][] };
@@ -94,11 +95,12 @@ export function plotIndices(times: number[], values: number[], steps?: number[],
   return out;
 }
 
-export function timelineCsv(data: Timeline, selected: number, stressVerified: boolean, issues: string) {
+export function timelineCsv(data: Timeline, selected: number, stressVerified: boolean, issues: string, trace?: SurgeTrace) {
   const { times, probes, probeIndex, maxDisplacementM, governingRatio } = data;
   const {nodeId,headM,motion} = probes[selected];
+  const suffix = trace ? "," + traceValues(trace) : "";
   const rows = ["time_s,probe_node_id,head_m,head_recorded,network_max_displacement_m,network_governing_ratio,stress_verified,stress_issues" +
-    (motion ? ",probe_point,probe_ux_m,probe_uy_m,probe_uz_m,probe_displacement_m" : "")];
+    (motion ? ",probe_point,probe_ux_m,probe_uy_m,probe_uz_m,probe_displacement_m" : "") + (trace ? "," + traceColumns : "")];
   for (const [i,t] of times.entries()) {
     const j = probeIndex[i];
     const row = [t,nodeId,headM[j] ?? "",j >= 0,maxDisplacementM[i],governingRatio[i],stressVerified,issues];
@@ -106,7 +108,7 @@ export function timelineCsv(data: Timeline, selected: number, stressVerified: bo
       const u = motion.translationM[i];
       row.push(motion.point,...u,Math.hypot(...u));
     }
-    rows.push(row.join(","));
+    rows.push(row.join(",") + suffix);
   }
   return rows.join("\r\n") + "\r\n";
 }

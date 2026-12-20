@@ -579,7 +579,36 @@ export interface PumpCheck {
   diagnostics?: string[];
 }
 
+export interface NozzleLoad {
+  nodeId: number;
+  pumpEdgeId?: number;
+  operating: boolean;
+  basis: "common" | "held" | "installed";
+  load: Record<PumpComponent, number>;
+}
+export interface NozzleLoadSet {
+  conditionId: string;
+  frictionlessRepeat: boolean;
+  splitSupportState: boolean;
+  converged: boolean;
+  initialStiffnessOnly: boolean;
+  loads: NozzleLoad[];
+}
+
+function isNozzleSet(value: unknown): value is NozzleLoadSet {
+  const set = asRec(value);
+  return typeof set.conditionId === "string" && typeof set.frictionlessRepeat === "boolean"
+    && typeof set.splitSupportState === "boolean" && typeof set.converged === "boolean" && typeof set.initialStiffnessOnly === "boolean"
+    && Array.isArray(set.loads) && set.loads.every(item => {
+      const row = asRec(item);
+      return Number.isSafeInteger(row.nodeId) && (row.pumpEdgeId === undefined || Number.isSafeInteger(row.pumpEdgeId))
+        && typeof row.operating === "boolean" && ["common", "held", "installed"].includes(String(row.basis))
+        && ["fx", "fy", "fz", "mx", "my", "mz"].every(k => Number.isFinite(asRec(row.load)[k]));
+    });
+}
+
 export interface StressResult {
+  nozzleLoadSets?: NozzleLoadSet[];
   /** Nodes whose automatic junction factors cannot be validated by the engine. */
   unverifiedSifNodes: number[];
   conditionId?: string;
@@ -1501,6 +1530,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const stressConverged = pickBool(stressRaw, ["converged"], true);
 
   const stress: StressResult = {
+    nozzleLoadSets: Array.isArray(stressRaw.nozzleLoadSets) && stressRaw.nozzleLoadSets.every(isNozzleSet)
+      ? stressRaw.nozzleLoadSets : undefined,
     conditionId: asStr(
       stressRaw.conditionId ?? stressRaw.condition_id,
       network.conditions[0]?.id ?? "OPE1",

@@ -2186,3 +2186,15 @@ dialog.modal-card:not([open]) { display: none; }
   border-radius: 2px;
   background: linear-gradient(to right, currentColor var(--demand), var(--bg-subtle) var(--demand));
 }
+
+#nozzle-assign:not([hidden]), #nozzle-tags { display:flex; align-items:center; flex-wrap:wrap; gap:6px; }
+#nozzle-assign { margin:0 0 9px; padding:6px 8px; background:#eff6fa; border-left:3px solid #26889b; }
+#nozzle-point { max-width:240px; }
+#nozzle-tag { width:135px; padding:3px 6px; font-size:12px; }
+#nozzle-tags button { background:white; color:#145e73; border:1px solid #a7cdd6; border-radius:12px; padding:3px 9px; font:600 11px var(--font-sans, sans-serif); cursor:pointer; }
+#nozzle-tags button:hover { border-color:currentColor; }
+#nozzle-assign:not([hidden]) ~ #report-body .report-table td { padding:4px 6px; }
+#nozzle-assign:not([hidden]) ~ #report-body .report-table td:first-child { font-weight:600; color:#115a71; }
+#nozzle-assign:not([hidden]) ~ #report-body .report-table td.num { font-variant-numeric:tabular-nums; }
+#nozzle-assign:not([hidden]) ~ #report-body .report-table td:nth-child(7),
+#nozzle-assign:not([hidden]) ~ #report-body .report-table td:nth-child(10) { border-left:1px solid #cbdde6; }

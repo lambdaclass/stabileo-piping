@@ -26,6 +26,22 @@ An occasional result with a missing or negative `verified` flag remains diagnost
 
 A support sheet that failed to converge or used only the initial slope of bilinear stops still exposes its numerical rows for diagnosis. The API returns `transferIssue` and omits the Stabileo fragment and merged model. The workbench keeps the sheet JSON available. A later attempt to export or envelope the saved sheet also checks `converged` and `initialStiffnessOnly`. The `piping-support-loads/2` schema requires an explicit `initialStiffnessOnly` flag, including when false. Regenerate version 1 sheets from the source network before export or enveloping. Older sheets lack this evidence.
 
+### Match downloads from one solve
+
+The structural timeline, reaction differences and damper loads CSVs share `run_id`, `network_sha256`, `condition_id`, `event` and `event_edge_id`. Use column names when reading these files. The workbench shows the first 12 characters of each identifier. The network fingerprint covers the JSON snapshot used by the review tools. Ordering and formatting can affect it. Repeating the solve on the same revision creates a fresh run ID. The operating condition is the first on the network, or DEFAULT at installation temperature when there are none. Spreadsheet-sensitive condition IDs receive a leading apostrophe.
+
+The two load tables repeat `export_rows` and `network_peak_stress_ratio` on every row. The peak is the largest sampled SUS plus transient utilization across the network. An overload and missing verification can occur together. Support rows also include `reduced_peak_norm`, in the row units. Support reactions exclude sustained loads. Damper forces act on the pipe. The timeline has its own clock and stays separate from the two load tables.
+
+Run the [external reader](../experimental/transient-review/check_loads.py) with Python 3.8+ on one or both complete load tables from a single run. Preserve original precision. Filtered rows still carry the review fields, but a subset cannot establish the aggregate comparison.
+
+```sh
+python3 experimental/transient-review/check_loads.py reaction-differences.csv damper-loads.csv
+```
+
+Exit 2 indicates invalid, missing or inconsistent evidence, including mixed runs or legacy exports without identity fields. Exit 1 calls for review when stress is unverified, utilization exceeds one, a load comparison is missing or either supplied family is sensitive. Exit 0 means the supplied tables raised no flags. The reader checks the saved differences, thresholds and comparison flags. It cannot authenticate the file, reconstruct the original time histories, check an omitted family or approve loads for transfer. A matching network hash alone says nothing about the transient settings or solver version.
+
+The browser integration test writes real workbench downloads to a temporary directory and invokes the reader. From `web/`, run `npm run build:wasm && npm run build && node --test ../experimental/transient-review/export.test.mjs` with Chromium installed for Playwright.
+
 ## Comparison
 
 The [integrator](../crates/piping-stress/src/dynamics/transient.rs) recovers full and reduced reactions on the same mesh. It includes the respective damper reactions and sums ground reactions by physical node before the comparison. At each common interval midpoint, compute the Euclidean norm of the full vector minus the reduced vector. Keep the first maximum and the two simultaneous vectors. Force and moment have separate maxima. This adds constant storage per support, independent of the number of time steps.
