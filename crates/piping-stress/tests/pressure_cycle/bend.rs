@@ -582,3 +582,62 @@ fn invalid_opening_inputs_cannot_disappear_from_a_review() {
         .insert(2, piping_ir::MiterBend { joints: 3 });
     assert!(reject(&net, &both(46.)).contains("generated smooth elbow"));
 }
+
+#[test]
+fn rotation_refinement_uses_a_separate_history_in_both_directions() {
+    let (net, _) = example();
+    let inputs = both(46.677356);
+    let distance = |a: [f64; 3], b: [f64; 3]| (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2]);
+    for (from, to) in [("LOW", "HIGH"), ("HIGH", "LOW")] {
+        let run = |n| review_with_bend_openings(&net, from, to, n, 2, &inputs).unwrap();
+        let requested = run(16);
+        let fine = requested.bend_opening_study.unwrap();
+        let coarse = run(8).bend_opening_study.unwrap();
+        let check = fine.step_sensitivity.unwrap();
+        assert_eq!(check.coarser_steps_per_leg, 8);
+        assert_eq!(check.compared_steps, 33);
+        let mut maxima = [0_f64; 3];
+        let mut changes = 0;
+        for (i, row) in coarse.steps.iter().enumerate() {
+            let step = &fine.steps[2 * i];
+            assert_eq!(step.pressure_pa, row.pressure_pa);
+            for (a, b) in step.contacts.iter().zip(&row.contacts) {
+                assert_eq!((a.gap_id, a.node_id), (b.gap_id, b.node_id));
+                maxima[0] = maxima[0].max(distance(a.relative_m, b.relative_m));
+                maxima[1] = maxima[1].max(distance(a.friction_kn, b.friction_kn));
+                maxima[2] = maxima[2].max((a.normal_kn - b.normal_kn).abs());
+                if a.state != b.state {
+                    if changes == 0 {
+                        let first = check.first_state_change.as_ref().unwrap();
+                        assert_eq!((first.step, first.gap_id), (2 * i, a.gap_id));
+                        assert_eq!(
+                            (first.coarser_state, first.requested_state),
+                            (b.state, a.state)
+                        );
+                    }
+                    changes += 1;
+                }
+            }
+        }
+        assert_eq!(check.state_changes, changes);
+        assert_eq!(check.first_state_change.is_none(), changes == 0);
+        close(check.max_motion_difference_m, maxima[0], 1e-12);
+        close(check.max_friction_difference_kn, maxima[1], 1e-9);
+        close(check.max_normal_difference_kn, maxima[2], 1e-9);
+        assert!(
+            (check.max_motion_difference_m
+                - requested.step_sensitivity.unwrap().max_motion_difference_m)
+                .abs()
+                > 1e-10
+        );
+    }
+    for count in [2, 5] {
+        let result = review_with_bend_openings(&net, "LOW", "HIGH", count, 1, &inputs).unwrap();
+        assert!(result
+            .bend_opening_study
+            .unwrap()
+            .step_sensitivity
+            .is_none());
+        assert!(result.warnings.iter().any(|w| w.contains("even number")));
+    }
+}

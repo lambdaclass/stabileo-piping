@@ -86,15 +86,26 @@ function coefficients(study: Study) {
   return study.bendOpenings.map(b => `N${b.nodeId} ${b.microRadPerMpa}`).join(" · ");
 }
 
+// Keep consecutive samples in traversal order, including on unloading.
+// Stick ↔ slide is a change of regime, not a loss of contact.
+function transition(path: Study["steps"], i: number, j: number) {
+  if (!i) return "";
+  const open = path[i].contacts[j].state === "open";
+  return open === (path[i-1].contacts[j].state === "open") ? "" : open ? "opening" : "closure";
+}
+
 function comparisonCsv(data: PressureCycle, study: Study, quote: (text: string) => string) {
-  const rows = ["from_condition,to_condition,step,pressure_Pa,node,gap,base_state,rotated_state,base_opening_m,rotated_opening_m,delta_opening_m,base_normal_kN,rotated_normal_kN,delta_normal_kN,prescribed_rotations_urad_per_MPa,scope"];
+  const rows = ["from_condition,to_condition,step,pressure_Pa,node,gap,base_state,rotated_state,base_opening_m,rotated_opening_m,delta_opening_m,base_normal_kN,rotated_normal_kN,delta_normal_kN,prescribed_rotations_urad_per_MPa,scope,cycle,leg,previous_pressure_Pa,base_transition,rotated_transition"];
   const bends = quote(coefficients(study));
   data.steps.forEach((s, i) => s.contacts.forEach((c, j) => {
     const d = study.steps[i].contacts[j];
     rows.push([quote(data.fromCondition), quote(data.toCondition), i, s.pressurePa, c.nodeId, c.gapId,
       c.state, d.state, c.openingM, d.openingM, d.openingM - c.openingM,
       c.normalKn, d.normalKn, d.normalKn - c.normalKn, bends,
-      "Experimental bend rotation minus base. No design verdict."].join(","));
+      "Experimental bend rotation minus base. No design verdict.",
+      i ? Math.ceil(i/(2*data.stepsPerLeg)) : 0,
+      !i ? "initial" : (i-1)%(2*data.stepsPerLeg) < data.stepsPerLeg ? "outbound" : "return",
+      i ? data.steps[i-1].pressurePa : "", transition(data.steps, i, j), transition(study.steps, i, j)].join(","));
   }));
   return rows.join("\r\n");
 }
@@ -128,8 +139,35 @@ export function bendComparison(root: HTMLElement, data: PressureCycle,
       <div><button type="button" class="btn btn-xs"></button> <span></span></div>
       <small>First sampled transitions · Δ = rotation − base</small>
     </div>
+    <div class="bend-events"><label>Contact changes · MPa
+      <select aria-label="Contact transition intervals"></select></label>
+      <button type="button" class="btn btn-xs">Go to step</button>
+      <small>Adjacent pressure samples, in travel order. Exact crossing unknown.</small>
+    </div>
+    <div class="bend-grid-check"></div>
     <footer></footer>`;
   const [contact, signal] = box.querySelectorAll("select");
+  const events = box.querySelector<HTMLSelectElement>(".bend-events select")!;
+  const jumpEvent = box.querySelector<HTMLButtonElement>(".bend-events button")!;
+  jumpEvent.onclick = () => go(Number(events.value));
+  const check = study.stepSensitivity;
+  const grid = box.querySelector<HTMLElement>(".bend-grid-check")!;
+  grid.textContent = check
+    ? `Rotation · all contacts · ${check.coarserStepsPerLeg} vs ${data.stepsPerLeg} steps/leg · ${check.stateChanges} state differences at ${check.comparedSteps} shared samples. ` +
+      `Max differences · normal ${fmt(check.maxNormalDifferenceKn)} kN · friction ${fmt(check.maxFrictionDifferenceKn)} kN · motion ${fmt(1000*check.maxMotionDifferenceM)} mm`
+    : "Rotation step comparison unavailable. Check warnings.";
+  const first = check?.firstStateChange;
+  if (first) {
+    const jump = document.createElement("button");
+    jump.type = "button";
+    jump.className = "btn btn-xs";
+    jump.textContent = `N${first.nodeId} · Step ${first.step} · ${first.coarserState} → ${first.requestedState}`;
+    jump.onclick = () => {
+      changeFace(steps[0].contacts.findIndex(c => c.nodeId === first.nodeId && c.gapId === first.gapId));
+      go(first.step);
+    };
+    grid.append(" ", jump);
+  }
   const graph = box.querySelector<HTMLElement>(".bend-lines")!;
   const body = box.querySelector("tbody")!;
   const cursor = box.querySelector<HTMLElement>(".bend-readings strong")!;
@@ -160,6 +198,18 @@ export function bendComparison(root: HTMLElement, data: PressureCycle,
     if (j !== active) {
       active = contact.selectedIndex = j;
       const paths = [steps, study!.steps].map(path => path.map(s => s.contacts[j]));
+      events.replaceChildren();
+      steps.forEach((step, i) => {
+        for (const [model, path] of [["Base", steps], ["Rotation", study!.steps]] as const) {
+          const kind = transition(path, i, j);
+          if (!kind) continue;
+          const cycle = Math.ceil(i/(2*data.stepsPerLeg));
+          const interval = [steps[i-1], step].map(s => fmt(s.pressurePa/1e6)).join(" → ");
+          events.add(new Option(`Cycle ${cycle} · ${model} ${kind} · ${interval} · Step ${i}`, String(i)));
+        }
+      });
+      events.disabled = jumpEvent.disabled = !events.length;
+      if (!events.length) events.add(new Option("No sampled opening or closure"));
       const opened = paths.some(path => path.some(c => c.openingM > 0));
       signal.selectedIndex = opened ? 0 : 1;
       signal.onchange = () => { redraw(); move(frame); };
@@ -186,7 +236,7 @@ export function bendComparison(root: HTMLElement, data: PressureCycle,
           tr.insertCell().textContent = side ? "Rotation" : "Base";
           const reading = tr.insertCell();
           for (const open of [true, false]) {
-            const at = path.findIndex((c,k) => k > 0 && (c.state === "open") === open && (path[k-1].state === "open") !== open);
+            const at = path.findIndex((_,k) => transition(side ? study!.steps : steps, k, j) === (open ? "opening" : "closure"));
             const cell = tr.insertCell();
             if (at < 0) { cell.textContent = "—"; continue; }
             const jump = document.createElement("button");
@@ -194,7 +244,7 @@ export function bendComparison(root: HTMLElement, data: PressureCycle,
             jump.className = "btn btn-xs";
             jump.textContent = String(at);
             jump.setAttribute("aria-label", `${side ? "Rotation" : "Base"} first ${open ? "opening" : "closure"} at step ${at}`);
-            jump.title = fmt(steps[at].pressurePa/1e6) + " MPa";
+            jump.title = fmt(steps[at-1].pressurePa/1e6) + " → " + fmt(steps[at].pressurePa/1e6) + " MPa";
             jump.onclick = () => go(at);
             cell.append(jump);
           }

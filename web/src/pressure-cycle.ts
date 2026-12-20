@@ -1,4 +1,5 @@
 import { stressInspector, stressExports } from "./pressure-stress.ts";
+import { referenceView } from "./pressure-reference-view.ts";
 import { bendComparison } from "./pressure-cycle-bends.ts";
 import type { PipingViewer3D } from "./viewer3d.ts";
 import { pressurePlayback, type PressurePlayback } from "./pressure-playback.ts";
@@ -58,6 +59,7 @@ export interface PressureCycle {
   };
   bendOpeningStudy?: {
     bendOpenings: {nodeId: number; microRadPerMpa: number}[];
+    stepSensitivity?: PressureCycle["stepSensitivity"];
     steps: {pressurePa: number; contacts: Contact[]}[];
   };
   warnings: string[];
@@ -221,16 +223,19 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
     axis.selectedIndex = peak.indexOf(Math.max(...peak));
     draw();
   };
-  const renderBends = bendComparison(root, data, face, j => {
+  const changeFace = (j:number) => {
     face.selectedIndex = j;
     chooseAxis();
-  }, go, download, quote);
+  };
+  const renderBends = bendComparison(root, data, face, changeFace, go, download, quote);
+  const renderReference = referenceView(root, data, network, face, changeFace, go, download);
   function draw() {
     const i = step(), cycle = cycleAt(i,n);
     const start = (cycle-1)*2*n, j = face.selectedIndex, a = axis.selectedIndex;
     const sample = steps[i], c = sample.contacts[j];
     playback?.sync(i,j);
     renderBends?.(i,j);
+    renderReference(i,j);
     renderStress(i);
     returns.innerHTML = `<strong>Return minus start · N${c.nodeId} · ${axes[a]} axis</strong>
       <table><thead><tr><th>Cycle</th><th>Residual (mm)</th><th>Δ friction (kN)</th></tr></thead><tbody></tbody></table>`;

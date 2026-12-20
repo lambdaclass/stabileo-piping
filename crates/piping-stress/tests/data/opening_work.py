@@ -10,8 +10,8 @@ import numpy as np
 from pressure_bend import E, I, R, SEATS, advance, flexibility, geometry, influence
 
 
-def transfer(rate, count=16):
-    points, edges, bends = geometry(8)
+def response(rate, radius=R):
+    points, edges, bends = geometry(8, radius)
     lengths = np.linalg.norm(np.diff(points, axis=0), axis=1)
     kn = 3e4*E*I/np.array([lengths[0], lengths[1:].sum()])**3
     c, g = influence(points)
@@ -21,6 +21,11 @@ def transfer(rate, count=16):
         use = (edges == edge) & bends
         centre = np.average(((points[:-1]+points[1:])/2)[use], axis=0, weights=lengths[use])
         dx[3:] += rate*1e-6*np.cross(axis, SEATS[1]-centre)
+    return c, g, twice, weight, kn, dx
+
+
+def transfer(rate, count=16):
+    c, g, twice, weight, kn, dx = response(rate)
     offset = np.zeros((2, 3))
     for i in range(4*count+1):
         phase = i % (2*count)

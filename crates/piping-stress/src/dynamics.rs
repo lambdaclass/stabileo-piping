@@ -1176,6 +1176,7 @@ fn modal_static_response(
     Ok(res)
 }
 
+pub mod ritz;
 pub mod transient;
 
 #[cfg(test)]
