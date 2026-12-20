@@ -235,3 +235,156 @@ test("the reference panel explains why a modified riser cannot load the benchmar
   assert.match(await box.locator(".ref-help").textContent(),/requires the original two-elbow model/);
   assert.equal(await box.getByText("Load riser benchmark").count(),0);
 });
+
+test("wall and beam remain distinct across cursor, graph, CSV, JSON and edits", async t => {
+  const {p, panel, run, json} = await setup(t);
+  const enabled = panel.getByLabel("3D wall contact");
+  const study = panel.locator(".wall-contact");
+  assert.equal(await enabled.isChecked(), false);
+  await enabled.check();
+  await run.click();
+  await study.waitFor({timeout:30000});
+  await study.getByLabel("Wall support").selectOption({label:"N5"});
+  await study.getByText("Largest difference").click();
+  const result = await json();
+  const wall = result.wallContactStudy;
+  assert.equal(wall.stateDifferences,27);
+  assert.equal(wall.steps.length,65);
+  const step = Number(await study.getByLabel("Wall step").inputValue());
+  assert.equal(step,58);
+  assert.equal(await panel.getByLabel("Pressure cycle step").inputValue(),String(step));
+  const n5 = wall.steps[step].contacts.find(c=>c.nodeId===5);
+  assert.ok(Math.abs(n5.normalKn*1000-3.52)<0.2);
+  assert.ok(result.steps[step].contacts.find(c=>c.nodeId===5).normalKn>0.14);
+  assert.match(await study.innerText(),/27\/65 states differ/);
+  assert.equal(Number(await study.locator("tbody tr:first-child td").nth(2).textContent()),Number((1000*n5.normalKn).toPrecision(5)));
+  if (process.env.WALL_SHOT) {
+    await p.click('[data-layout="table"]');
+    await study.scrollIntoViewIfNeeded();
+    await study.screenshot({path:process.env.WALL_SHOT});
+  }
+  const csv = await download(p,()=>study.getByText("Export wall CSV").click());
+  const [header,...rows] = csv.trim().split(/\r?\n/).map(line=>line.split(","));
+  assert.equal(rows.length,130);
+  for (const row of rows) {
+    assert.equal(row.length, header.length);
+    const field = key => row[header.indexOf(key)];
+    const c = wall.steps[Number(field("step"))].contacts.find(c=>c.nodeId===Number(field("node")));
+    assert.equal(Number(field("normal_kN")),c.normalKn);
+    assert.equal(Number(field("opening_m")),c.openingM);
+    assert.equal(field("state"),c.state);
+    assert.match(field("scope"), /wall contacts only/);
+  }
+  await study.getByLabel("Wall quantity").selectOption({index:1});
+  await study.getByText("Largest difference").click();
+  assert.match(await study.locator(".wall-readout").innerText(), /µm at step/);
+  await enabled.uncheck();
+  assert.equal(await study.count(),0);
+  assert.equal(await panel.locator(".pressure-review").count(),0);
+});
+
+test("adaptive wall comparison keeps the cursor and exports the displayed history", async t => {
+  const {p, panel, run, json} = await setup(t);
+  await panel.getByLabel("3D wall contact").check();
+  await run.click();
+  const study = panel.locator(".wall-contact");
+  await study.waitFor({timeout:30000});
+  await study.getByLabel("Wall support").selectOption({label:"N2"});
+  await study.getByLabel("Wall comparison").selectOption({label:"Adaptive vs uniform"});
+  await study.getByText("Largest difference").click();
+  const wall = (await json()).wallContactStudy;
+  const at = async () => Number(await study.getByLabel("Wall step").inputValue());
+  assert.equal(await at(),1);
+  assert.equal(await panel.getByLabel("Pressure cycle step").inputValue(),"1");
+  assert.match(await study.innerText(), /23\.78 N at step 1/);
+  assert.match(await study.innerText(), /Local tolerance 0\.01 N/);
+  assert.equal(await study.locator("tfoot td").nth(2).textContent(),"+23.78");
+  if (process.env.ADAPTIVE_SHOT) {
+    await p.click('[data-layout="table"]');
+    await study.screenshot({path:process.env.ADAPTIVE_SHOT});
+  }
+  const csv = await download(p,()=>study.getByText("Export adaptive CSV").click());
+  const [header,...rows] = csv.trim().split(/\r?\n/).map(line=>line.split(","));
+  assert.equal(rows.length,130);
+  for (const row of rows) {
+    const field = key => row[header.indexOf(key)];
+    const c = wall.adaptive.steps[Number(field("step"))].contacts.find(c=>c.nodeId===Number(field("node")));
+    assert.equal(Number(field("normal_kN")),c.normalKn);
+    assert.match(field("scope"), /adaptive/);
+  }
+  await study.locator(".wall-bars i").nth(32).click();
+  assert.equal(await at(),32);
+  await study.getByLabel("Wall comparison").selectOption({label:"Adaptive vs beam"});
+  assert.equal(await at(),32);
+  assert.match(await study.locator("tbody").innerText(), /Beam/);
+});
+
+test("three rest state bands jump to lift and reseating with matching support IDs", async t => {
+  const {network}=JSON.parse(await readFile("../docs/examples/pressure-three-rests.json","utf8"));
+  const {p, panel, run} = await setup(t, net=>Object.assign(net,network));
+  await panel.getByLabel("3D wall contact").check();
+  await run.click();
+  const study = panel.locator(".wall-contact");
+  await study.waitFor({timeout:30000});
+  await study.getByLabel("Wall comparison").selectOption({label:"Adaptive vs beam"});
+  await study.getByRole("button",{name:"N2 · open · steps 27–34"}).click();
+  assert.equal(await study.getByLabel("Wall step").inputValue(),"27");
+  assert.match(await study.locator("tbody tr").first().innerText(), /open/);
+  await study.getByRole("button",{name:"N5 · slide · steps 29–35"}).click();
+  assert.equal(await study.getByLabel("Wall support").inputValue(),"N5");
+  assert.equal(await panel.getByLabel("Pressure cycle step").inputValue(),"29");
+  if (process.env.THREE_SHOT) {
+    await p.click('[data-layout="table"]');
+    await study.screenshot({path:process.env.THREE_SHOT});
+  }
+  await study.getByRole("button",{name:"N6 · stick · steps 33–36"}).click();
+  assert.match(await study.locator(".wall-readout").innerText(),/N6 · Step 33/);
+  assert.match(await study.locator("tbody tr").first().innerText(),/stick/);
+});
+
+test("rigid tee keeps both reactions in sync through branch lift and reseating", async t => {
+  const {network}=JSON.parse(await readFile("../docs/examples/pressure-tee-lift.json","utf8"));
+  const {p,panel,run,json}=await setup(t,net=>Object.assign(net,network));
+  await panel.getByLabel("3D wall contact").check();
+  await panel.getByLabel("Wall tee model").selectOption("rigid");
+  await run.click();
+  const study=panel.locator(".wall-contact");
+  await study.waitFor({timeout:30000});
+  const result=await json();
+  assert.deepEqual(result.wallContactStudy.rigidTeeNodes,[2]);
+  assert.match(result.warnings.join(" "),/three end rings/);
+  await p.click('[data-layout="table"]');
+  await study.getByLabel("Wall comparison").selectOption({label:"Adaptive vs beam"});
+  await study.getByLabel("Wall quantity").selectOption({index:1});
+  await study.getByRole("button",{name:"N4 · open · steps 15–17"}).click();
+  const n4=study.getByLabel("Inspect wall reaction at N4");
+  assert.match(await n4.innerText(),/open/i);
+  assert.equal(await study.getByLabel("Wall step").inputValue(),"15");
+  await study.getByLabel("Wall step").evaluate(el=>{
+    el.value="16";
+    el.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  assert.equal(await panel.getByLabel("Pressure cycle step").inputValue(),"16");
+  assert.equal(await n4.locator("strong").textContent(),"0 N");
+  assert.equal(await n4.locator("svg g").count(),0);
+  const capture = async path => {
+    await p.setViewportSize({width:1280,height:1800});
+    await study.evaluate(el=>el.scrollIntoView({block:"center"}));
+    await study.screenshot({path});
+  };
+  if (process.env.TEE_SHOT) await capture(process.env.TEE_SHOT);
+  await study.getByRole("button",{name:"N4 · slide · steps 18–32"}).click();
+  await study.getByLabel("Wall quantity").selectOption({index:0});
+  assert.equal(await n4.locator("svg g").count(),1);
+  assert.equal(await panel.getByLabel("Pressure cycle step").inputValue(),"18");
+  if (process.env.RETURN_SHOT) await capture(process.env.RETURN_SHOT);
+  await study.getByLabel("Inspect wall reaction at N3").click();
+  assert.equal(await study.getByLabel("Wall support").inputValue(),"N3");
+  assert.equal(await n4.getAttribute("aria-pressed"),"false");
+  const csv=await download(p,()=>study.getByText("Export adaptive CSV").click());
+  assert.match(csv,/rigid tees N2/);
+  await panel.getByLabel("Wall tee model").selectOption("flexible");
+  assert.equal(await study.count(),0);
+  await panel.getByLabel("3D wall contact").uncheck();
+  assert.ok(await panel.getByLabel("Wall tee model").isHidden());
+});

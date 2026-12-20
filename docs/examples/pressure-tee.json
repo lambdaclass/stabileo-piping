@@ -1,0 +1,169 @@
+{
+  "command": "solveStress",
+  "options": {
+    "enableBourdon": true,
+    "allowableRangeEquation": "eq1a"
+  },
+  "network": {
+    "version": 1,
+    "name": "Pressure tee · Two frictional rests",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 998.2,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "steel": {
+        "name": "Reference steel",
+        "grade": "custom",
+        "eAmbientMpa": 200000,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.2e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "LOW",
+        "name": "LOW",
+        "temperatureC": 21,
+        "pressurePa": 100000,
+        "cycles": 7000
+      },
+      {
+        "id": "HIGH",
+        "name": "HIGH",
+        "temperatureC": 21,
+        "pressurePa": 8000000,
+        "cycles": 7000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "Anchor",
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 80
+        }
+      },
+      {
+        "id": 2,
+        "name": "Tee",
+        "position": [
+          1,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 3,
+        "name": "Run rest",
+        "position": [
+          2,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        }
+      },
+      {
+        "id": 4,
+        "name": "Branch rest",
+        "position": [
+          1,
+          1,
+          0
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0.25
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.001
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "name": "Inlet",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      },
+      {
+        "id": 2,
+        "from": 2,
+        "to": 3,
+        "name": "Run",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      },
+      {
+        "id": 3,
+        "from": 2,
+        "to": 4,
+        "name": "Branch",
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      }
+    ],
+    "obstacles": []
+  }
+}

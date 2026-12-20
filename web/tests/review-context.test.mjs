@@ -99,7 +99,7 @@ test('pump focus gives the drawing room and keeps table and model selections lin
   assert.ok((await drawing.boundingBox()).height >= 510);
   await page.click('[data-workspace="results"]');
   await page.click('[data-result-grid="pumps"]');
-  await page.click('#pump-result-grid button');
+  await page.locator('#pump-result-grid').getByRole('button', {name:'Focus in model',exact:true}).click();
   const box = await drawing.boundingBox();
   assert.ok(box.width >= 1050 && box.height >= 510);
   assert.ok(await page.isHidden('#inspector-body'));

@@ -103,16 +103,22 @@ function matrix(parent: HTMLElement, p: PumpCheck, units: Units) {
   }
 }
 
-export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units: Units, focus: (edgeId: number) => void): void {
+export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units: Units, focus: (edgeId: number) => void, vertical: () => void): void {
   const checks = bundle.evaluation.stress.pumpChecks ?? [];
   host.replaceChildren();
   const panel = add(host, "div", "", "pump-review");
+  const bar = add(panel, "div", "", "pr-strip pr-bar");
+  add(bar, "strong", "API 610");
+  const addVertical = () => {
+    const open = add(bar, "button", "Vertical in-line…");
+    open.type = "button";
+    open.onclick = vertical;
+  };
   if (!checks.length) {
+    addVertical();
     add(panel, "div", "No API 610 pump checks in these results.", "pr-strip");
     return;
   }
-  const bar = add(panel, "div", "", "pr-strip pr-bar");
-  add(bar, "strong", "API 610");
   const select = add(bar, "select");
   select.setAttribute("aria-label", "Review pump");
   for (const p of checks) {
@@ -125,6 +131,7 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
   const condition = add(bar, "span");
   const verdict = add(bar, "strong");
   const governing = add(bar, "b");
+  addVertical();
   const detail = add(panel, "div");
   function show() {
     const p = checks[select.selectedIndex];

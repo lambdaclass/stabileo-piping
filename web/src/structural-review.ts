@@ -1,3 +1,4 @@
+import type { WallFocus } from "./pressure-examples.ts";
 import type { PipingViewer3D } from "./viewer3d.ts";
 import { showPressureCycle, type PressureCycle } from "./pressure-cycle.ts";
 import { BendOpeningInputs } from "./pressure-cycle-bends.ts";
@@ -40,6 +41,9 @@ export class StructuralReview {
   private steps = document.createElement("select");
   private repeats = document.createElement("select");
   private bends = new BendOpeningInputs(() => this.clear());
+  private teeModel = document.createElement("select");
+  private hasTees = false;
+  private wall = document.createElement("input");
   private hold = document.createElement("input");
   private rackFile = document.createElement("input");
   private movementAvailable = false;
@@ -76,10 +80,12 @@ export class StructuralReview {
       label.append(input, text);
       return label;
     };
+    this.teeModel.setAttribute("aria-label","Wall tee model");
+    this.teeModel.append(new Option("Flexible tees","flexible"), new Option("Rigid tees","rigid"));
     const controls = document.createElement("div");
     controls.className = "review-controls";
     controls.append(this.stiffness, this.condition, this.destination, this.steps, this.repeats, check(this.hold, "Hold movements at zero"),
-      check(this.frictionless, "Frictionless"), this.rackFile, this.bends.toggle, this.action, this.jumps);
+      check(this.frictionless, "Frictionless"), this.rackFile, this.bends.toggle, check(this.wall, "3D wall contact"), this.teeModel, this.action, this.jumps);
     controls.onchange = e => {
       if (e.target === this.stiffness) this.configure();
       if (e.target === this.condition) this.syncDestination();
@@ -103,6 +109,7 @@ export class StructuralReview {
     const mode = this.stiffness.value;
     const pressure = mode === "pressure";
     this.bends.configure(pressure);
+    this.wall.parentElement!.hidden = !pressure;
     this.destination.hidden = !pressure;
     this.syncDestination();
     const rotation = mode === "rotation";
@@ -164,11 +171,18 @@ export class StructuralReview {
     for (const option of Array.from(this.stiffness.options).slice(2)) option.disabled = !this.condition.length;
     this.rackFile.value = "";
     this.bends.reset(network);
+    const origins = new Set<number>();
+    this.hasTees = network?.edges.some(({from}) => {
+      if (origins.has(from)) return true;
+      origins.add(from);
+      return false;
+    }) ?? false;
+    this.teeModel.value = "flexible";
     this.movementAvailable = !!network && hasMovement(network);
     this.stiffness.value = teeReview && this.condition.length ? "tees" : "initial";
     this.configure();
     this.clear();
-    this.hold.checked = this.frictionless.checked = false;
+    this.wall.checked = this.hold.checked = this.frictionless.checked = false;
     this.action.onclick = network ? () => this.run(network) : null;
   }
 
@@ -181,6 +195,7 @@ export class StructuralReview {
   }
 
   private clear(): void {
+    this.teeModel.hidden = !(this.hasTees && this.wall.checked && this.stiffness.value === "pressure");
     this.worker?.terminate();
     this.worker = undefined;
     this.jumps.replaceChildren();
@@ -189,6 +204,7 @@ export class StructuralReview {
     this.action.textContent = this.actionLabel();
     this.status.textContent = this.stiffness.value === "pressure"
       ? this.action.disabled ? "Choose a starting condition with a second pressure at the same temperature."
+        : this.wall.checked ? "Closed-end wall study · Up to 24 uniform bare runs from one anchor, 1–8 rests at installation temperature. Smooth bends on a single line or straight branches with right-angle tees. Flexible tees use a continuous wall, up to 20,000 solid elements."
         : "Vary pressure only. Loads, movements and friction settings must match. Bourdon elongation on. No design verdict."
       : this.stiffness.value === "tees"
       ? "Compare declared welding tees under B31J-2017 and the historical Tutorial A convention. Default stress options. Design settings stay unchanged."
@@ -214,7 +230,19 @@ export class StructuralReview {
     return layout;
   }
 
-  private run(network: PipingNetwork): void {
+  startWallExample(network: PipingNetwork, focus: WallFocus): void {
+    if (this.root.hidden) document.getElementById("toggle-structural-review")!.click();
+    this.stiffness.value = "pressure";
+    this.condition.value = "LOW";
+    this.configure();
+    this.steps.value = "16";
+    this.wall.checked = true;
+    this.clear();
+    this.run(network, focus);
+    this.root.scrollIntoView({block:"start"});
+  }
+
+  private run(network: PipingNetwork, focus?: WallFocus): void {
     if (this.worker) {
       this.clear();
       return;
@@ -229,13 +257,14 @@ export class StructuralReview {
       this.status.textContent = message;
     };
     try {
+      const wall = this.stiffness.value === "pressure" && this.wall.checked;
       const bendOpenings = this.stiffness.value === "pressure" ? this.bends.read() : undefined;
       const worker = new Worker(new URL("./structural-review.worker.ts", import.meta.url), {type:"module"});
       this.worker = worker;
       this.action.textContent = "Cancel";
       this.status.textContent = this.stiffness.value === "history"
         ? `Solving ${1+2*Number(this.steps.value)*Number(this.repeats.value)} states · ${this.condition.value} · Linear geometry…`
-        : "Solving structural cases…";
+        : wall ? "Solving beam and 3D wall contact histories…" : "Solving structural cases…";
       worker.onerror = () => {
         if (this.worker === worker) finish("Structural worker failed. No results available.");
       };
@@ -243,13 +272,21 @@ export class StructuralReview {
         if (this.worker !== worker) return;
         if (data.pressure) {
           const cycle = data.pressure;
+          if (wall && this.hasTees && !(this.teeModel.value === "flexible"
+              ? cycle.wallContactStudy?.flexibleTeeNodes?.length && cycle.wallContactStudy.solidMesh
+              : cycle.wallContactStudy?.rigidTeeNodes?.length)) {
+            return finish("The engine did not return the selected tee model. No results available.");
+          }
+          if (wall && !cycle.wallContactStudy) {
+            return finish("The engine did not return the requested wall history. No results available.");
+          }
           if (bendOpenings && !cycle.bendOpeningStudy) {
             return finish("The engine did not return the requested bend comparison. No results available.");
           }
           finish(`Pressure cycle · ${cycle.fromCondition} → ${cycle.toCondition} → ${cycle.fromCondition} · Diagnostic only · No design verdict`);
           this.active(true);
           this.jumps.append(this.layoutButton());
-          showPressureCycle(this.output, cycle, this.row, this.download, network, this.preparePressure);
+          showPressureCycle(this.output, cycle, this.row, this.download, network, this.preparePressure, focus);
           return;
         }
         if (data.tees) {
@@ -308,7 +345,8 @@ export class StructuralReview {
       if (this.stiffness.value === "pressure") {
         worker.postMessage({command:"reviewPressureCycle", fromCondition:this.condition.value,
           toCondition:this.destination.value, stepsPerLeg:Number(this.steps.value),
-          ...(bendOpenings && {bendOpenings}),
+          ...(bendOpenings && {bendOpenings}), ...(wall && {wallContact:true}),
+          ...(wall && this.hasTees && {wallTeeModel:this.teeModel.value}),
           cycles:Number(this.repeats.value), network:toWasmNetwork(network)});
         return;
       }

@@ -1,3 +1,5 @@
+import type { WallFocus } from "./pressure-examples.ts";
+import { wallPanel } from "./pressure-wall.ts";
 import { stressInspector, stressExports } from "./pressure-stress.ts";
 import { referenceView } from "./pressure-reference-view.ts";
 import { bendComparison } from "./pressure-cycle-bends.ts";
@@ -57,6 +59,22 @@ export interface PressureCycle {
     maxStressDifferenceMpa?:number; maxRangeDifferenceMpa?:number; stateChanges:number;
     firstStateChange?: {step:number; gapId:number; nodeId:number; baseState:string; refinedState:string};
   };
+  wallContactStudy?: {
+    rigidTeeNodes:number[];
+    flexibleTeeNodes:number[];
+    solidMesh?:{sectors:number;layers:number;nodesPerBrick:number};
+    elements:number;
+    harmonicOrder?:number;
+    stateDifferences:number;
+    maxNormalDifferenceKn:number;
+    maxOpeningDifferenceM:number;
+    adaptive:{
+      steps:{pressurePa:number;contacts:Contact[]}[];
+      toleranceN:number; solves:number; solvesPerStep:number[]; subdivisions:number; maxDepth:number;
+    };
+    refinement:{stepsPerLeg:number; maxNormalDifferenceKn:number; maxOpeningDifferenceM:number; stateDifferences:number};
+    steps:{pressurePa:number; contacts:Contact[]}[];
+  };
   bendOpeningStudy?: {
     bendOpenings: {nodeId: number; microRadPerMpa: number}[];
     stepSensitivity?: PressureCycle["stepSensitivity"];
@@ -71,13 +89,18 @@ const cycleAt = (i: number, n: number) => Math.max(1, Math.ceil(i / (2*n)));
 
 const quote = (s: string) => '"' + (/^\s*[=+@-]/.test(s) ? "'" : "") + s.replaceAll('"', '""') + '"';
 
-function csv(data: PressureCycle) {
+function csv(data: PressureCycle, wall?: "uniform" | "adaptive") {
   const lines = ["from_condition,to_condition,cycle,step,pressure_Pa,node,gap,state,normal_x,normal_y,normal_z,normal_kN,limit_kN,friction_on_pipe_x_kN,friction_on_pipe_y_kN,friction_on_pipe_z_kN,relative_x_m,relative_y_m,relative_z_m,opening_m,scope"];
-  data.steps.forEach((s, i) => {
+  const study = data.wallContactStudy;
+  const teeScope = study?.flexibleTeeNodes.length
+    ? " · flexible tees "+study.flexibleTeeNodes.map(id=>"N"+id).join(" ")+" · continuous solid wall · welds and reinforcement excluded · stick/slide can depend on mesh · no design loads"
+    : study?.rigidTeeNodes.length ? " · rigid tees "+study.rigidTeeNodes.map(id=>"N"+id).join(" ")+" · no fitting flexibility · contact state and friction may differ · no design loads" : "";
+  const steps = wall === "adaptive" ? study!.adaptive.steps : wall ? study!.steps : data.steps;
+  steps.forEach((s, i) => {
     for (const c of s.contacts) lines.push([
       quote(data.fromCondition), quote(data.toCondition), i ? cycleAt(i,data.stepsPerLeg) : 0, i,
       s.pressurePa, c.nodeId, c.gapId, c.state, ...c.normal, c.normalKn, c.limitKn,
-      ...c.frictionKn, ...c.relativeM, c.openingM, "Pressure-only diagnostic without design verdict",
+      ...c.frictionKn, ...c.relativeM, c.openingM, wall ? `3D wall contacts only · ${wall}${teeScope} · without design verdict` : "Pressure-only diagnostic without design verdict",
     ].join(","));
   });
   return lines.join("\r\n");
@@ -85,7 +108,7 @@ function csv(data: PressureCycle) {
 
 export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (issue: Issue) => HTMLElement,
   download: (name: string, text: string, mime: string) => void, network: PipingNetwork,
-  prepare: () => PipingViewer3D) {
+  prepare: () => PipingViewer3D, focus?: WallFocus) {
   let playback: PressurePlayback | undefined;
   let viewer: PipingViewer3D | undefined;
   const {steps, stepsPerLeg:n} = data;
@@ -103,7 +126,11 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
   slider.type = "range";
   slider.min = "0";
   slider.max = String(steps.length - 1);
-  slider.value = String(n);
+  slider.value = String(focus?.step ?? n);
+  if (focus) {
+    const j = steps[0].contacts.findIndex(c=>c.nodeId===focus.node);
+    if (j>=0) face.selectedIndex = j;
+  }
   slider.setAttribute("aria-label", "Pressure cycle step");
   const position = document.createElement("strong");
   const values = document.createElement("div");
@@ -227,6 +254,8 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
     face.selectedIndex = j;
     chooseAxis();
   };
+  const renderWall = wallPanel(root, data, changeFace, go, mode => download(mode === "adaptive" ? "pressure-wall-adaptive.csv" : "pressure-wall.csv", csv(data, mode), "text/csv"), focus);
+  if (renderWall) save.textContent = "Export beam CSV";
   const renderBends = bendComparison(root, data, face, changeFace, go, download, quote);
   const renderReference = referenceView(root, data, network, face, changeFace, go, download);
   function draw() {
@@ -234,6 +263,7 @@ export function showPressureCycle(root: HTMLElement, data: PressureCycle, row: (
     const start = (cycle-1)*2*n, j = face.selectedIndex, a = axis.selectedIndex;
     const sample = steps[i], c = sample.contacts[j];
     playback?.sync(i,j);
+    renderWall?.(i,j);
     renderBends?.(i,j);
     renderReference(i,j);
     renderStress(i);
