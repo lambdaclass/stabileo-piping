@@ -796,6 +796,22 @@ fn collect_header_items(pcf: &PcfRaw) -> Vec<HeaderItem> {
     items
 }
 
+// Some writers prefix both endpoint and component sizes with NPS. Only
+// interpret that prefix in full inches, never in sixteenths or millimetres.
+fn parse_bore_mm(value: &str, to_mm: f64) -> Option<f64> {
+    let token = if to_mm == 25.4 && value.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("NPS")) {
+        let size = &value[3..];
+        if !size.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
+        }
+        size
+    } else {
+        value
+    };
+    let mm = token.parse::<f64>().ok()? * to_mm;
+    (mm.is_finite() && mm > 0.0).then_some(mm)
+}
+
 fn parse_keypoint(r: &PcfRecord, key: &str, index: usize, to_m: f64, to_mm: f64) -> Option<KeyPoint> {
     let attr = *r.attributes(key).get(index)?;
     if attr.values.len() < 3 {
@@ -807,26 +823,7 @@ fn parse_keypoint(r: &PcfRecord, key: &str, index: usize, to_m: f64, to_mm: f64)
     if !(x.is_finite() && y.is_finite() && z.is_finite()) {
         return None;
     }
-    // Some exporters include the nominal-size prefix in the fourth token.
-    // Only accept NPS in full inches. A sixteenth-inch header needs a different
-    // scale, and interpreting NPS2 as two millimetres would corrupt the size.
-    let bore_mm = attr
-        .values
-        .get(3)
-        .and_then(|v| {
-            let token = if to_mm == 25.4 && v.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("NPS")) {
-                let size = &v[3..];
-                if !size.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-                    return None;
-                }
-                size
-            } else {
-                v.as_str()
-            };
-            token.parse::<f64>().ok()
-        })
-        .map(|v| v * to_mm)
-        .filter(|v| v.is_finite() && *v > 0.0);
+    let bore_mm = attr.values.get(3).and_then(|v| parse_bore_mm(v, to_mm));
     Some(KeyPoint {
         at: [x, y, z],
         bore_mm,
@@ -840,7 +837,7 @@ fn apply_component_bore(
     start: &mut KeyPoint,
     end: &mut KeyPoint,
     has_centre: bool,
-    to_mm: f64,
+    bore_unit: &str,
     to_m: f64,
 ) -> Result<bool, String> {
     let t = r.record_type.as_str();
@@ -851,12 +848,27 @@ fn apply_component_bore(
         return Ok(false);
     }
     let size = r.attributes("NOMINAL-BORE");
+    let to_mm = bore_scale_to_mm(bore_unit);
     let bore = match size.as_slice() {
-        [attr] if attr.values.len() == 1 => attr.values[0].parse::<f64>().ok(),
+        [attr] => match attr.values.as_slice() {
+            [value] => {
+                let token = if to_mm == 25.4 {
+                    value.strip_suffix('"').unwrap_or(value)
+                } else {
+                    value
+                };
+                parse_bore_mm(token, to_mm)
+            }
+            [value, unit] if bore_unit == "MM" && unit.eq_ignore_ascii_case("MM") => {
+                parse_bore_mm(value, to_mm)
+            }
+            [value, unit] if to_mm == 25.4 && matches!(unit.to_ascii_uppercase().as_str(), "IN" | "INCH") => {
+                parse_bore_mm(value, to_mm)
+            }
+            _ => None,
+        },
         _ => None,
     }
-    .map(|n| n * to_mm)
-    .filter(|mm| mm.is_finite() && *mm > 0.0)
     .ok_or_else(|| format!("Invalid or ambiguous NOMINAL-BORE on {t} at line {}", r.line))?;
     if matches!(t, "ELBOW" | "BEND") && !has_centre {
         let mut reason = format!("{t} at line {} needs a CENTRE-POINT", r.line);
@@ -1202,7 +1214,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         let cp = parse_keypoint(r, "CENTRE-POINT", 0, to_m, to_mm);
 
         if let (Some(start), Some(end)) = (&mut e1, &mut e2) {
-            if apply_component_bore(r, start, end, cp.is_some(), to_mm, to_m)? {
+            if apply_component_bore(r, start, end, cp.is_some(), &bore_unit, to_m)? {
                 warnings.push(ImportWarning::new(
                     "pcfComponentBore",
                     format!("Used component NOMINAL-BORE for both {t} endpoints"),
@@ -2857,6 +2869,30 @@ SUPPORT
         }
         for unit in ["MM", "INCH-SIXTEENTH"] {
             assert!(import_pcf(&source.replace("INCH", unit)).is_err());
+        }
+    }
+
+    #[test]
+    fn component_bore_accepts_matching_units_and_rejects_conflicts() {
+        let source = "UNITS-BORE INCH\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1500 0 0\n    NOMINAL-BORE SIZE\n";
+        for (unit, size, dn) in [
+            ("INCH", "NPS4", 100),
+            ("IN", "nps1.5", 40),
+            ("INCH", "4\"", 100),
+            ("INCH", "4 in", 100),
+            ("MM", "100 MM", 100),
+            ("INCH-SIXTEENTH", "64", 100),
+        ] {
+            let result = import_pcf(&source.replace("INCH", unit).replace("SIZE", size)).unwrap();
+            assert_eq!(result.summary.dns_used, [dn]);
+            assert!(result.warnings.iter().any(|w| w.code == "pcfComponentBore"));
+        }
+        for (unit, size) in [
+            ("MM", "NPS4"), ("MM", "4\""), ("INCH", "100 mm"), ("MM", "4 IN"),
+            ("INCH-SIXTEENTH", "NPS4"), ("INCH-SIXTEENTH", "4\""), ("INCH", "NPS4x"),
+        ] {
+            let file = source.replace("INCH", unit).replace("SIZE", size);
+            assert!(import_pcf(&file).unwrap_err().contains("NOMINAL-BORE"));
         }
     }
 

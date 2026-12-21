@@ -229,6 +229,19 @@ test("compare special support laws, linked degrees of freedom and load case valu
     ["Bilinear stops","Snubbers","Linked node pairs · returned IDs","HOT · Load · kN, kN·m","HOT · Motion · m, rad"].sort());
 });
 
+test('component sizes respect the PCF bore header independently of coordinate units',()=>{
+  const parse=(unit,size)=>JSON.parse(execute(JSON.stringify({command:'importPcf',
+    content:`UNITS-BORE ${unit}\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1500 0 0\n    NOMINAL-BORE ${size}\n`})));
+  for (const [unit,size] of [['INCH','NPS4'],['INCH','4"'],['MM','100 MM']]) {
+    const {status,data}=parse(unit,size);
+    assert.equal(status,'ok');
+    assert.equal(data.network.edges[0].kind.dn,100);
+    assert.equal(Math.abs(data.network.nodes[1].position[0]-data.network.nodes[0].position[0]),1.5);
+  }
+  for (const [unit,size] of [['MM','NPS4'],['INCH','100 MM'],['INCH-SIXTEENTH','4"']])
+    assert.equal(parse(unit,size).status,'error');
+});
+
 test('a component bore supplies both plain endpoints, but an impossible elbow cannot drop out of a received file',async()=>{
   const pipe='UNITS-BORE MM\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1000 0 0\n    NOMINAL-BORE 25\n';
   const source=JSON.parse(execute(JSON.stringify({command:'importPcf',content:pipe})));
