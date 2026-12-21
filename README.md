@@ -1,19 +1,169 @@
-# Stabileo Piping
+<h1 align="center">
+  <img src="docs/brand/piping-mark.svg" width="36" height="36" align="absmiddle" alt="Pipe elbow mark" />
+  Stabileo Piping
+</h1>
 
-Model a piping installation in 3D, solve its hydraulics and pipe stresses, and see how a layout change affects pumps, supports and steelwork. The workbench runs locally in your browser. It uses Rust compiled to WebAssembly and the same finite element engine as [Stabileo](https://github.com/lambdaclass/stabileo).
+<p align="center">
+  <strong>Pipe stress and hydraulics, in a browser tab.</strong><br>
+  Free, open-source software for industrial piping analysis.<br>
+  Build a 3D model and run the calculations on your own computer.
+</p>
 
-[Run locally](#run-locally) · [Try the example](#why-are-two-pipes-red) · [Exchange files](#exchange-files) · [Validation and limits](#validation-and-limits)
+<p align="center">
+  <a href="#what-it-is"><strong>What it is</strong></a> ·
+  <a href="#a-tour-of-the-workbench"><strong>Take a tour</strong></a> ·
+  <a href="#run-it-locally"><strong>Run it locally</strong></a> ·
+  <a href="docs/VV_MANUAL.md">Verification manual</a> ·
+  <a href="docs/STATUS_AND_NEXT_STEPS.md">Roadmap</a> ·
+  <a href="#contributing">Contributing</a>
+</p>
 
-[![Full hot water installation with two vessels, two parallel pumps, a control valve and a steel pipe rack](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
+[![A hot water installation with a deaerator, two parallel pumps, a control valve, a steel pipe rack and a separator](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
 
-*Follow the yellow arrows from the deaerator on the left, through two pumps and a control valve, across the rack and up to the separator on the right. [Recreate this view](#recreate-the-installation).*
+<p align="center"><sub>
+  Follow the yellow arrows from the deaerator on the left, through two parallel pumps and a control
+  valve, across the steel rack and up to the separator on the right. This is the workbench itself,
+  and you can <a href="#recreate-the-installation">rebuild this view</a> from files in the repository.
+</sub></p>
 
 > [!WARNING]
-> **Under development and uncertified.** Some checks can report a pass with incomplete or incorrect assumptions. Review the [known issues](docs/KNOWN_ISSUES.md) and verify models and results independently. Do not use this software for design decisions.
+> **In development and uncertified.** Some checks can report a pass on incomplete or incorrect
+> assumptions. Read the [known issues](docs/KNOWN_ISSUES.md), verify models and results
+> independently, and do not use this software for design decisions.
 
-## Run locally
+---
 
-Install stable Rust with `rustup`, Node.js 24 or later, npm and `wasm-pack`. From the repository root, build the solver and start the workbench.
+## What it is
+
+Stabileo Piping brings flow, heat transfer and pipe stress analysis into one 3D model of an
+industrial installation. You can follow a line from a pump to a vessel, see how much pressure
+it loses along the way and find out how hard it pushes on the pump as it heats up.
+
+It is part of [Stabileo](https://github.com/lambdaclass/stabileo), the open-source structural
+analysis project. The same finite element engine that Stabileo uses for buildings and industrial
+structures calculates how the pipes and their supporting frames deform.
+
+A layout designer can move a pump and check that there is room to remove its motor. A piping
+engineer can inspect the loads on its nozzles and trace a stress check back to the forces,
+moments and code equation behind it. A structural engineer can take the support reactions
+into Stabileo and check how far the rack moves.
+
+The solver, interface and benchmark tests are open source. Engineers, students and researchers
+can follow a calculation from the model to the source code, reproduce it against a published
+example and contribute a test for a case that disagrees.
+
+## Why Stabileo Piping exists
+
+Moving a pump changes the length and shape of the pipes connected to it. If the hydraulic model,
+stress model and support load sheet are separate, each person reviewing the change has to check
+that all three still describe the same installation. Stabileo Piping keeps the geometry and
+operating conditions together so the team can review the consequences of one edit.
+
+Take the hot water line above. What happens if you move one of the pumps?
+
+1. **Hydraulics.** The new route changes the pipe length and may add bends. Enter the losses
+   for the new fittings and solve again to see where the pumps operate on their curves.
+2. **Temperature.** The flow rate affects how much heat the water loses on the way to the
+   separator. The thermal calculation supplies a mean fluid temperature for each run. You can
+   inspect [which temperature the stress analysis used](docs/INDUSTRIAL_VIEWER_11.md), including overrides.
+3. **Stress.** As the pipe heats up, its anchors, guides and nozzles restrain its growth.
+   Check the sustained and expansion stresses against ASME B31.3 and the forces and moments
+   on the pump nozzles against API 610.
+4. **Structure.** The support loads deflect the rack. A moving support can lose contact with
+   the pipe. In a separate [coupled study](docs/STRUCTURAL_COUPLING.md), the solver updates
+   pipe reactions and rack movements together. The steelwork in the picture is a visual reference.
+
+In the built-in example, runs **E3** and **E5** reach 109.8% of the allowable expansion stress and
+the pump nozzle check fails as well. You can compare both results before and after moving
+the pump.
+
+## A tour of the workbench
+
+### Why are two pipes red?
+
+![Two pumps feeding a hot water line. Runs E3 and E5 are red at 109.8% of the allowable expansion stress.](docs/media/stress-overview.webp)
+
+<sub>The built-in Pump-to-Vessel model under expansion load case L4. The dashed box reserves space
+for a rack column and a heat exchanger.</sub>
+
+The [code trace](docs/CORE_12_TRACE.md) shows which end of the pipe governs the expansion check,
+the local forces and moments there, the equation used and the allowable stress. In this example
+it also flags a tee whose type was never declared.
+
+[![Code trace for E3 with the expansion check, governing member end, signed actions and tee assumption](docs/media/stress-trace.webp)](docs/media/stress-trace.webp)
+
+### Change the layout and see what follows
+
+| [Move a pump and reconnect it](docs/WORKBENCH_12.md) | [Keep room to pull the motor](docs/WORKBENCH_11.md) |
+| --- | --- |
+| [![Teal preview of a translated pump and both new pipe connections](docs/media/pump-move.webp)](docs/media/pump-move.webp) | [![A motor withdrawal envelope extending past the installed pump](docs/media/motor-pull.webp)](docs/media/motor-pull.webp) |
+| Moving equipment previews the new ports and proposes bends on each connecting pipe. Review the new bends and enter any additional hydraulic losses. | Check the space needed to withdraw a motor before accepting a new route. |
+
+| [Route around an obstruction](docs/WORKBENCH_9.md) | [Let the rack respond](docs/STRUCTURAL_COUPLING.md) |
+| --- | --- |
+| [![Detour around an obstacle with two reducers and four required rack seats](docs/media/route-study.webp)](docs/media/route-study.webp) | [![Linear and second-order rack response compared, with a change of contact at N4](docs/media/rack-contact.webp)](docs/media/rack-contact.webp) |
+| Compare pipe sizes, bends, reducers, support positions and estimated cost with the tie-ins held fixed. | In the near-lift example, a linear rack leaves a 39.8 µm gap at N4. With rack P-Δ feedback the support seats and carries 1.25 N. |
+
+### Exchange and review
+
+| [Edit many runs at once](docs/WORKBENCH_12.md#paste-pipe-properties) | [Review a returned file](docs/INTEROP_4.md) |
+| --- | --- |
+| [![Pipe worksheet with edited tags, schedules and loss coefficients](docs/media/sheet.webp)](docs/media/sheet.webp) | [![Import review showing a possible merge, a split and a missing intermediate restraint](docs/media/segments.webp)](docs/media/segments.webp) |
+| Paste spreadsheet cells into the run worksheet. Every edited row is validated before the group is applied. | Import PCF, CAESAR II neutral `.cii` or CAESAR II input XML, then inspect splits, merges, loads and restraints that changed in transit. |
+
+### Look inside a flange
+
+| [Flange at E7 / N5](docs/FLANGE_ENGINEERING_1.md) | Stud and gasket contact |
+| --- | --- |
+| ![Pump discharge flange in the plant alongside an exploded view and load screening](docs/media/flange-inspector.webp) | ![Stud loads and sampled gasket compression around a partially open joint](docs/media/flange-contact.webp) |
+
+Select the pipe end that carries the load, inspect the joint in 3D and see how bending redistributes
+stud tension and gasket compression. The contact map uses rigid rings and unilateral springs with an
+illustrative preload. A separate bolt design check takes the real dimensions, gasket and bolt data.
+
+### Other analyses and deliverables
+
+- **Hydraulics and temperature.** Network flow and head, pump operating points, NPSH,
+  [temperature maps](docs/INDUSTRIAL_VIEWER_11.md) and [water hammer](docs/SURGE_REFERENCE.md)
+  with the resulting support loads.
+- **Stress and dynamics.** B31.3 sustained, expansion, occasional and hydrotest checks, B31J
+  fitting factors, modal and response spectrum analysis and
+  [pressure cycles](docs/CORE_11_PRESSURE.md). B31.4 and B31.8 coverage is partial.
+- **Equipment and supports.** [Pump and vessel nozzle loads](docs/NOZZLE_SCHEDULE.md),
+  [vertical in-line pumps](docs/EQUIPMENT_2_VERTICAL.md), a [visual catalog](docs/VISUAL_CATALOG.md)
+  of instruments and supports, and a [support load sheet](docs/media/support-load-sheet.webp).
+- **Deliverables and reviews.** Reports, isometrics and material lists,
+  [revision comparison](docs/REVISION_RESULTS.md) with reaction sign reversals, comments pinned to
+  a view, and a [standalone 3D snapshot](docs/OFFLINE_REVIEW.md) a reviewer can open without
+  installing anything.
+
+## Where it stands
+
+The workbench is in active development. You can run examples, review models and reproduce
+engineering comparisons locally. Independent validation is still in progress.
+
+The [roadmap](docs/STATUS_AND_NEXT_STEPS.md#product-priorities) tracks five priorities and the
+evidence still needed for each one. They cover industrial modelling, CAESAR II and PCF exchange,
+traceable code checks, structural coupling, and optimisation of routes, supports and costs.
+
+## Checked, in numbers
+
+The [verification and validation manual](docs/VV_MANUAL.md) is generated from the repository's own
+tests. For each comparison it records the reference, the computed value, the error and the
+tolerance. In the published snapshot at `8addfa5`, **1,745 of 1,756** quantities met their
+tolerances, across closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, NRC piping
+benchmarks and EPANET, among others. All 11 differences outside tolerance are in the
+[CAESAR II Tutorial A comparisons](docs/VV_MANUAL.md#caesar-tutorial-a).
+
+These results describe the cases tested at that revision. The [CAESAR II comparison](docs/CAESAR_COMPARISON.md)
+uses existing exports. Differences at [tees and reducers](docs/INTEROP_3.md) remain open, and
+files exported by Stabileo Piping still need independent checks in the receiving software.
+The [known issues](docs/KNOWN_ISSUES.md) document the assumptions and limits of each check.
+
+## Run it locally
+
+Install stable Rust with `rustup`, Node.js 24 or later, npm and `wasm-pack`. Run these commands from the
+repository root.
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -23,97 +173,82 @@ npm run build:wasm
 npm run dev
 ```
 
-Open the local URL printed by Vite. The two-pump example loads automatically. Press **Z** to focus the drawing and **Z** again to restore the workspace.
+Open the local URL printed by Vite. The two-pump example loads automatically. Press **Z** to focus
+the drawing and **Z** again to restore the workspace.
 
-## Recreate the installation
+### Recreate the installation
 
-Start with **Examples → Pump-to-Vessel**. Save the two example files below using **Download raw file** on GitHub.
+Start with **Examples → Pump-to-Vessel**. Save the two example files below using **Download raw
+file** on GitHub.
 
-1. In **Views → Visual catalog → Load JSON**, open the [equipment catalog](docs/examples/hot-water.catalog.json). It places the deaerator at N1 and the separator at N17, plus the control valve, gauge and U-bolt.
-2. In **Structure → Open Stabileo…**, open the [steel frame](docs/examples/hot-water-frame.txt). Choose **Fit all**, then **Plant**.
-3. In **Display**, choose **CAD** and turn on **Flow direction on model**. Hide equipment names, node numbers, obstacles and schematic support posts. Orbit and zoom to frame both vessels.
+1. In **Views → Visual catalog → Load JSON**, open the
+   [equipment catalog](docs/examples/hot-water.catalog.json). It places the deaerator at N1 and the
+   separator at N17, plus the control valve, gauge and U-bolt.
+2. In **Structure → Open Stabileo…**, open the [steel frame](docs/examples/hot-water-frame.txt).
+   Choose **Fit all**, then **Plant**.
+3. In **Display**, choose **CAD** and turn on **Flow direction on model**. Hide equipment names,
+   node numbers, obstacles and schematic support posts. Orbit and zoom to frame both vessels.
 
-The vessel dimensions and 50 steel members are illustrative. Loading them changes the drawing only. Use [coupled analysis](docs/STRUCTURAL_COUPLING.md) with a separate structural study to calculate rack movement.
+The vessel dimensions and the 50 steel members are illustrative. Loading them changes the drawing
+only. Use [coupled analysis](docs/STRUCTURAL_COUPLING.md) with a separate structural study to
+calculate rack movement.
 
-## Why are two pipes red?
+### Follow the tour yourself
 
-![Two pumps feeding a hot water line. E3 and E5 are red at 109.8% of the allowable expansion stress.](docs/media/stress-overview.webp)
+1. **Find the red runs.** In the default **Pump-to-Vessel** view, select **B31.3** and **L4 EXP**.
+   Runs **E3** and **E5** reach 109.8% of the allowable expansion stress. Switch to **L2 SUS** to
+   see weight and pressure alone.
+2. **Trace the verdict.** Open **Results → Code trace → Peak stress**, choose **Locate** to find the
+   run in the drawing and export **Trace JSON** to keep the checks and the model fingerprint
+   together. The API 610 pump nozzle check is separate and also fails in this example.
+3. **Move a pump.** Select pump **E4**, choose **Move equipment…** and enter **1050 mm** for ΔX.
+   Check the new runs, clearances and supports before **Apply & solve**. One **Undo** restores the
+   original network.
+4. **Try the studies.** Open [Corridor 17](docs/examples/blocked-corridor.json) for the route study
+   and load the [near-lift example](docs/examples/rack-near-lift.json) with its
+   [matching frame](experimental/structure-exchange/near-lift.stabileo.txt) for rack feedback. The
+   [coupled review](docs/STRUCTURE_2.md) iterates pipe reactions and rack movement for sustained and
+   operating loads. The optional second-order calculation applies to the rack. The pipe stays
+   linear and friction is excluded in that mode.
+5. **Open a flange.** In **Analysis → More → Flange Engineering**, select the loaded pipe end and
+   open the contact map. For an Appendix 2 calculation and an optional PCC-1 assembly check, choose
+   **Bolt design**.
 
-*The built-in pump-to-separator model under expansion load case L4. The dashed box reserves space for a rack column and heat exchanger.*
+### Exchange files carefully
 
-1. In the default **Pump-to-Vessel** view, select **B31.3** and **L4 EXP**. Runs **E3** and **E5** reach 109.8% of the allowable expansion stress. Switch to **L2 SUS** to see the effect of weight and pressure alone.
-2. Open [**Results → Code trace → Peak stress**](docs/CORE_12_TRACE.md). The trace shows which end of the member governs, the local forces and moments, the equation and the allowable stress. In this example, it also flags an undeclared tee type.
-3. Choose **Locate** to find the run in the drawing. Export **Trace JSON** to keep the checks and model fingerprint together. The API 610 pump nozzle check is separate and also fails in this example.
+Import PCF, CAESAR II neutral `.cii` or CAESAR II input XML. Export PCF or CII v14. Keep the project
+JSON and the original source files so you can see what changed at each transfer. PCF and CII
+exports can carry readable pump tags, curves and coordinates in Stabileo extensions, which a
+receiving application may discard. Review them before sharing a file. See
+[transfer limits and the receiver test](docs/INTEROP_TRANSFER.md) before exchanging a model.
 
-[![Code trace for E3 with the expansion check, governing member, signed actions and tee assumption](docs/media/stress-trace.webp)](docs/media/stress-trace.webp)
+## Privacy
 
-## Change the layout
+The workbench solves models locally without an account. It can store an autosaved model, saved
+views and review comments in your browser profile. Anyone using that profile may be able to
+read them. Undo history lasts for the current session. Save a project file before clearing site
+data and check exports and offline snapshots for plant or vendor information before sharing them.
 
-Select pump **E4** and choose **Move equipment…**. Enter **1050 mm** for ΔX. The preview moves both ports and proposes two bends on each connecting pipe. Check the new runs, clearances and supports before **Apply & solve**. One **Undo** restores the original network.
+## Under the hood
 
-| [Reconnect the pump](docs/WORKBENCH_12.md) | [Check motor removal](docs/WORKBENCH_11.md) |
-| --- | --- |
-| [![Teal preview of a translated pump and both new pipe connections](docs/media/pump-move.webp)](docs/media/pump-move.webp) | [![A motor withdrawal envelope extending past the installed pump](docs/media/motor-pull.webp)](docs/media/motor-pull.webp) |
-| Snap a port or midpoint to a chosen axis, crossing or box face. Review hydraulic losses for the added bends. | Compare withdrawal along six directions. A reserved access volume stays fixed when the equipment moves. |
+The [workbench](web) uses TypeScript and Three.js. The engineering libraries are written in Rust
+and compiled to WebAssembly for the browser. The command line runs the same libraries natively.
 
-Use the [visual catalog](docs/VISUAL_CATALOG.md) to place instruments, U-bolts, trunnions or a local STL mesh. Catalog dimensions contribute to clearance checks. Define the analytical supports and stiffness separately.
+### Command line and MCP
 
-## Exchange files
-
-Import PCF, CAESAR II neutral `.cii` or CAESAR II input XML. Export PCF or CII v14. Keep the project JSON and original source files so you can inspect what changed at each transfer.
-
-| [Edit a set of runs](docs/WORKBENCH_12.md#paste-pipe-properties) | [Review a returned file](docs/INTEROP_4.md) |
-| --- | --- |
-| [![Pipe worksheet with edited tags, schedules and loss coefficients](docs/media/sheet.webp)](docs/media/sheet.webp) | [![Import review showing a possible merge, a split and a missing intermediate restraint](docs/media/segments.webp)](docs/media/segments.webp) |
-| Paste spreadsheet cells into **Runs → Worksheet…**. The workbench validates every edited row before applying the group. Recorded sections stay locked. | Open **Issues → Import review → Compare file…**. Inspect possible splits and merges, then check the loads and restraints at intermediate nodes. |
-
-PCF and CII exports can include readable pump tags, curves and coordinates in Stabileo extensions. Review these before sharing a file. A receiving application can discard those extensions. The CII review can display original expansion-joint and distributed-load records that the solver omits. See [transfer limits and the receiver test](docs/INTEROP_TRANSFER.md) before exchanging a model.
-
-## Compare routes and rack response
-
-| [Route around an obstruction](docs/WORKBENCH_9.md) | [Account for rack movement](docs/STRUCTURAL_COUPLING.md) |
-| --- | --- |
-| [![Detour around an obstacle with two reducers and four required rack seats](docs/media/route-study.webp)](docs/media/route-study.webp) | [![Comparison of linear and second-order rack response highlighting a change of contact at N4](docs/media/rack-contact.webp)](docs/media/rack-contact.webp) |
-| In [Corridor 17](docs/examples/blocked-corridor.json), compare pipe sizes, bends, reducers, support positions and estimated costs while keeping the tie-ins fixed. | In the [near-lift example](docs/examples/rack-near-lift.json), linear coupling leaves a 39.8 µm gap at N4. With rack P-Δ feedback the support seats and carries 1.25 N. |
-
-The [coupled review](docs/STRUCTURE_2.md) iterates pipe reactions and rack movement for sustained and operating loads. The optional second-order calculation applies to the rack. The pipe remains linear and this mode excludes friction.
-
-## Inspect a flange joint
-
-In **Analysis → More → Flange Engineering**, select the pipe end that carries the load. Inspect the connection in 3D, review the governing case and open the contact map to see how bending redistributes stud tension and gasket compression.
-
-| [Flange at E7 / N5](docs/FLANGE_ENGINEERING_1.md) | [Contact map with illustrative preload](docs/media/flange-contact.webp) |
-| --- | --- |
-| ![Pump discharge flange in the plant alongside an exploded view and load screening](docs/media/flange-inspector.webp) | ![Stud loads and sampled gasket compression around a partially open joint](docs/media/flange-contact.webp) |
-
-The contact map uses rigid rings and unilateral springs. For a separate Appendix 2 calculation and optional PCC-1 assembly check, choose **Bolt design** and supply the actual dimensions, gasket and bolt data.
-
-## More analyses and deliverables
-
-- **Hydraulics and temperature.** Review flow, head, pump operating points, NPSH and [temperature maps](docs/INDUSTRIAL_VIEWER_11.md). Inspect pressure waves and support response in a [surge study](docs/SURGE_REFERENCE.md).
-- **Stress and dynamics.** Review B31.3 sustained, expansion, occasional and hydrotest checks, B31J fitting factors, modal response and [pressure cycles](docs/CORE_11_PRESSURE.md). B31.4 and B31.8 coverage is partial.
-- **Equipment and supports.** Inspect [nozzle loads](docs/NOZZLE_SCHEDULE.md), [vertical pump pairs](docs/EQUIPMENT_2_VERTICAL.md) and the [support load sheet](docs/media/support-load-sheet.webp). Check the coordinate frame and signs before transferring loads.
-- **Design reviews.** [Compare revisions](docs/REVISION_RESULTS.md), find reaction sign reversals, attach comments to a view and [share a standalone 3D snapshot](docs/OFFLINE_REVIEW.md). The recipient can review the snapshot without installing the solver.
-
-## Validation and limits
-
-The [verification manual](docs/VV_MANUAL.md) records the reference, computed value, error and tolerance for each comparison. In the published snapshot at `8addfa5`, **1,745 of 1,756** quantities met their tolerances. The manual covers closed-form solutions, ASME B31.3 Appendix S, CAESAR II Tutorial A, NRC piping benchmarks and EPANET, among others.
-
-The [CAESAR II comparison](docs/CAESAR_COMPARISON.md) uses existing exports. [Tee and reducer discrepancies](docs/INTEROP_3.md) remain open. Commercial import of the exported models still needs independent validation. See the [engineering status](docs/STATUS_AND_NEXT_STEPS.md) for current evidence, scope and priorities.
-
-## Command line and development
-
-With Rust alone, generate a standalone HTML report from either `pump-to-vessel` or `loop-network`. The [CLI](crates/piping-api/src/main.rs) also accepts JSON commands and provides an MCP server over stdio.
+With Rust alone you can generate a standalone HTML report from the `pump-to-vessel` or
+`loop-network` example. The [CLI](crates/piping-api/src/main.rs) also accepts JSON commands and
+provides an MCP server over stdio, so an assistant can drive the same command API the workbench
+uses.
 
 ```sh
 cargo run --locked --release -p piping-api --bin piping-cli -- --example pump-to-vessel --report-html > report.html
 cargo run --locked --release -p piping-api --bin piping-cli -- --mcp
 ```
 
-<details>
-<summary>Run the Rust and browser checks</summary>
+### Tests
 
-From the repository root, after installing the dependencies above, run
+After installing the dependencies above, run these checks from the repository root.
 
 ```sh
 cargo test --workspace --release --locked
@@ -125,12 +260,10 @@ npx playwright install chromium
 npm test
 ```
 
-Some comparisons require [local CAESAR II exports](docs/CAESAR_RERUN.md). Keep private project files out of the repository.
+Some comparisons require [local CAESAR II exports](docs/CAESAR_RERUN.md). Keep private project
+files out of the repository.
 
-</details>
-
-<details>
-<summary>Repository layout</summary>
+### Repository layout
 
 | Path | Responsibility |
 | --- | --- |
@@ -143,14 +276,21 @@ Some comparisons require [local CAESAR II exports](docs/CAESAR_RERUN.md). Keep p
 | [piping-api](crates/piping-api) · [piping-wasm](crates/piping-wasm) | Command API, CLI, MCP and browser bindings |
 | [piping-vv](crates/piping-vv) · [docs](docs) | Benchmarks, generated manual and engineering guides |
 
-The structural engine revision is pinned in [Cargo.toml](Cargo.toml). Run the checks again whenever that revision changes.
-
-</details>
+The Stabileo structural engine revision is pinned in [Cargo.toml](Cargo.toml). Run the checks again
+whenever that revision changes.
 
 ## Contributing
 
-For a numerical discrepancy, include a minimal shareable model, the load case, reference, expected result and actual result. Remove confidential plant and vendor data before filing an issue.
+A small model with a known answer makes a particularly useful contribution.
+
+- **Report a numerical discrepancy.** Include a minimal shareable model, the load case, the
+  reference, the expected result and the actual result.
+- **Check an assumption.** The [known issues](docs/KNOWN_ISSUES.md) and the open acceptance tests in
+  the [engineering status](docs/STATUS_AND_NEXT_STEPS.md) say exactly which comparisons are missing.
+- **Contribute code.** Include a regression test and run the relevant checks above.
+
+Remove confidential plant and vendor data before filing an issue or attaching a model.
 
 ## License
 
-[AGPL-3.0-only](LICENSE), the same licence as the Stabileo engine.
+[AGPL-3.0-only](LICENSE), the same license as the Stabileo engine.

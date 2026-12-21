@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="64" height="64">
+  <title>Stabileo Piping</title>
+  <!-- The workbench brand mark from web/index.html. -->
+  <rect width="32" height="32" rx="4" fill="#00869b"/>
+  <path transform="translate(4 4)" d="M3 17h5a3 3 0 0 0 3-3v-4a3 3 0 0 1 3-3h7M3 21h5a7 7 0 0 0 7-7v-4M3 15v8M21 4v6"
+        fill="none" stroke="white" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
