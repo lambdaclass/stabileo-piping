@@ -1,0 +1,25 @@
+stabileo-model 1
+mode 3d
+# Two bays. All pipe supports are 150 mm above beam axes.
+material 1 e=200000 nu=0.3
+section 1 declared=true a=0.006 iy=0.00005 iz=0.00005 j=0.0001
+node 1 9 -4 0
+node 2 16 -4 0
+node 3 15 -2 0
+node 4 15 0 0
+node 11 9 -4 1.85
+node 12 16 -4 1.85
+node 13 15 -2 2.25
+node 14 15 0 2.25
+member 1 frame 1 11 materialId=1 sectionId=1
+member 2 frame 2 12 materialId=1 sectionId=1
+member 3 frame 3 13 materialId=1 sectionId=1
+member 4 frame 4 14 materialId=1 sectionId=1
+member 5 frame 11 12 materialId=1 sectionId=1
+member 6 frame 13 14 materialId=1 sectionId=1
+member 7 frame 12 13 materialId=1 sectionId=1
+member 8 frame 2 13 materialId=1 sectionId=1
+support 1 1 fixed3d
+support 2 2 fixed3d
+support 3 3 fixed3d
+support 4 4 fixed3d

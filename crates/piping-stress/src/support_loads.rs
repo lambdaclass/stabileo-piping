@@ -575,7 +575,7 @@ pub fn support_load_sheet(
         ));
     }
     let c = compile_network(net, cond, opts)?;
-    crate::compiler::check_case_movements(net, &cond.id, &c)?;
+    crate::compiler::check_operating_movements(net, &cond.id, &c)?;
     let mut warnings = c.warnings.clone();
     let mut notes = Vec::new();
     let gaps = c.gap_elements.clone();

@@ -3284,9 +3284,9 @@ export class PipingViewer3D {
           seg,
         });
         this.pickPrims.push({ kind: "obb", inv: new THREE.Matrix4(), box: vb, target });
-      } else if (item?.family!=="blindFlange" && node.hydraulic.kind === "reservoir" && inc.length && node.support.kind === "free") {
-        // A reservoir is only a hydraulic boundary: no size is modelled. Where it sits on an anchor
-        // (CAESAR imports put one at every anchored terminal) the anchor symbol already marks the end.
+      } else if (item?.family!=="blindFlange" && node.hydraulic.kind === "reservoir" && inc.length === 1 && node.support.kind === "free") {
+        // A schematic nozzle can terminate a free end. An internal fixed-head
+        // node keeps its actual fitting and carries the hydraulic label only.
         buildBoundary(sink, p, outward, r * 2, key, seg);
       }
 
@@ -3784,7 +3784,9 @@ export class PipingViewer3D {
     const { nodes, edges, materials } = this.bundle.network;
 
     const radiusAt = new Map<number,number>();
+    const degree = new Map<number,number>();
     for (const edge of edges) {
+      for (const id of [edge.from,edge.to]) degree.set(id,(degree.get(id) ?? 0)+1);
       const r = (this.edgeGeoms.get(edge.id)?.od ?? 0.1) / 2;
       for (const id of [edge.from,edge.to]) radiusAt.set(id,Math.max(radiusAt.get(id) ?? 0.05,r));
     }
@@ -3816,7 +3818,8 @@ export class PipingViewer3D {
       const load = loads.get(node.id);
       if (load) this.addLabel(load.text, target, load.anchor, "load", 3, true);
       if (node.hydraulic.kind === "reservoir") {
-        this.addLabel(`Reservoir · H ${node.hydraulic.totalHeadM.toFixed(1)} m`, target, anchor.clone().addScaledVector(WORLD_Z, r * 3), "equipment", 3, true);
+        const boundary = (degree.get(node.id) ?? 0) > 1 ? "Fixed head" : "Reservoir";
+        this.addLabel(`${boundary} · H ${node.hydraulic.totalHeadM.toFixed(1)} m`, target, anchor.clone().addScaledVector(WORLD_Z, r * 3), "equipment", 3, true);
       } else if (node.hydraulic.kind === "tank") {
         this.addLabel(`Tank Ø${node.hydraulic.diameterM.toFixed(2)} m`, target, anchor.clone().addScaledVector(WORLD_Z, r * 3), "equipment", 3, true);
       }

@@ -586,6 +586,44 @@ fn an_open_guide_side_or_riser_stop_does_not_indicate_lift_off() {
 }
 
 #[test]
+fn operating_movements_must_reach_a_restraint_or_contact() {
+    let mut net = network(
+        &[[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]],
+        vec![SupportKind::Anchor, SupportKind::Rest { friction: 0. }, SupportKind::Free],
+        INSTALL_C,
+        1000.,
+    );
+    let opts = StressOptions::default();
+    let loads = |n: &PipingNetwork| support_load_sheet(n, &n.conditions[0], &opts, &Default::default());
+    let reject = |n: &PipingNetwork, location: &str| {
+        for err in [solve_stress(n, &opts).unwrap_err(), loads(n).unwrap_err()] {
+            assert!(err.contains(location) && err.contains("prescribed movements"), "{err}");
+        }
+    };
+
+    // N4 exists only as the generated ground of the rest at N2.
+    let case = net.stress_data.cases.entry("T1".into()).or_default();
+    case.movements.insert(4, [None, None, Some(0.), None, None, None]);
+    reject(&net, "T1 N4 Z");
+    net.stress_data.cases.clear();
+
+    net.nodes[2].imposed_displacement_m = Some([0., 0., -0.02]);
+    reject(&net, "T1 N3 Z");
+    // An all-null case row leaves the node translation in effect.
+    net.stress_data.cases.entry("T1".into()).or_default().movements.insert(3, [None; 6]);
+    reject(&net, "T1 N3 Z");
+
+    // A zero legacy translation is inert. Tangential motion of the seat
+    // requires friction, even when the vertical travel is supported.
+    net.nodes[2].imposed_displacement_m = Some([0.; 3]);
+    net.nodes[1].imposed_displacement_m = Some([0.001, 0., 0.0001]);
+    reject(&net, "T1 N2 X");
+    net.nodes[1].support = SupportKind::Rest { friction: 0.3 };
+    solve_stress(&net, &opts).unwrap();
+    loads(&net).unwrap();
+}
+
+#[test]
 fn opening_is_relative_to_the_moving_seat_and_unknown_for_linearized_contact() {
     let mut net = network(
         &[[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]],

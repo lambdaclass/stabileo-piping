@@ -3123,6 +3123,8 @@ class PipingWorkbenchApp {
         const to = network.conditions.find(c => c.temperatureC === from?.temperatureC && c.pressurePa !== from.pressurePa);
         return { ...base, fromCondition: from?.id ?? "", toCondition: to?.id ?? "", stepsPerLeg: 8, cycles: 2 };
       }
+      case "reviewTeeDirection":
+        return { ...base, conditionId: this.structuralReview.selectedConditionId || network.conditions[0]?.id || "DEFAULT", options: {corrosionAllowanceM: 0} };
       case "compareWeldingTees":
         return { ...base, conditionId: this.structuralReview.selectedConditionId || network.conditions[0]?.id || "" };
       case "loadExample":

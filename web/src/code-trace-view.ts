@@ -1,6 +1,7 @@
 import { matchesActive, traceState, type CodeTrace, type TraceCheck, type StressEnd } from "./code-trace.ts";
 import type { PipingBundle } from "./types.ts";
 import "./code-trace.css";
+import {teeStudyView} from "./tee-study-view.ts";
 
 type Actions = {
   solved: () => boolean;
@@ -94,6 +95,13 @@ export function codeTracePanel(bundle: PipingBundle, selected: number | undefine
     const controls = add(panel, "div", "", "review-controls");
     const edges = add(controls, "select", "");
     edges.setAttribute("aria-label", "Trace run");
+    const nodes=trace.directionalTeeNodes;
+    if (nodes.length) {
+      const note = add(panel, "div", "", "ct-inclined");
+      add(note, "strong", "Directional tee flexibility · " + nodes.map(n => "N"+n).join(", "));
+      add(note, "span", " The stress calculation uses separate stiffnesses for in-plane bending, out-of-plane bending and torsion.");
+      teeStudyView(panel, bundle.network, trace.networkSha256, valid, actions.download);
+    }
     const detail = add(panel, "div", "", "ct-body");
     const source = add(panel, "details", "");
     const notes = [...(bundle.importWarnings ?? []), ...trace.warnings,

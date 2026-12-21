@@ -37,6 +37,9 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
             <label>Uniform density <input type="number" data-density value="7850" min="0" step="any" disabled> kg/m³</label>
             <strong data-weight></strong>
           </div>
+          <div class="sx-seats" hidden><strong data-stations></strong>
+            <label><input type="checkbox" data-offsets> Use rigid arms from rack axes to pipe supports</label>
+          </div>
           <details class="sx-permanent">
             <summary>Permanent rack loads<span data-action-count></span></summary>
             <p>Rack XYZ · Each row acts once in every coupled SUS and OPE case. Exclude pipe loads and self-weight.
@@ -63,6 +66,7 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
             <button class="btn" data-pdelta-export hidden>Second-order JSON</button>
             <button class="btn" data-feedback-export hidden>Feedback JSON</button>
           </div>
+          <div data-all-cases hidden></div>
           <div data-linear>
           <div class="sx-tools">
             <button class="btn" data-return hidden>Return JSON</button>
@@ -121,6 +125,18 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
       const select = get<HTMLSelectElement>("select");
       for (const entry of exchange.entries) select.add(new Option(entry.caseKey + " · " + entry.combo));
       const active = ()=>exchange.entries[select.selectedIndex];
+      const offsets = get<HTMLInputElement>("[data-offsets]");
+      const seats=exchange.entries[0].supports;
+      const layout=seats.flatMap(({pipe,target:t})=>{
+        if(t.kind!=="member" && t.kind!=="node") return [];
+        const mm=t.distanceM*1000;
+        if(t.kind==="node" && mm<=.001) return [];
+        const where=t.kind==="member" ? "M"+t.memberId+" at "+fmt(t.aM)+" m" : "N"+t.modelNodeId;
+        return ["N"+pipe+" → "+where+(mm>.001 ? " ("+fmt(mm)+" mm offset)" : "")];
+      });
+      get(".sx-seats").hidden=!layout.length;
+      get("[data-stations]").textContent="Coupled seats · "+layout.join("  /  ");
+      offsets.parentElement!.hidden=!seats.some(({target:t})=>"distanceM" in t && t.distanceM>1e-6);
       const file = get<HTMLInputElement>('input[type=file]');
       let loaded: ReturnType<typeof readReturn> | undefined;
       let fileName = "";
@@ -174,6 +190,28 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
         twoWay.replaceChildren();
         second.replaceChildren();
         get("[data-notes]").textContent = entry.warnings.join("\n") || "No transfer warnings.";
+        const all=get("[data-all-cases]");
+        const results=view==="coupled" ? coupled?.conditions.flatMap(c=>c.cases) :
+          view==="feedback" ? feedback?.conditions.flatMap(c=>c.secondOrder.cases) : undefined;
+        all.hidden=!results || results.length<=2;
+        all.replaceChildren();
+        if(results && !all.hidden) for(const [i,option] of exchange.entries.entries()) {
+          const c=results.find(c=>c.caseKey===option.caseKey)!;
+          const worst=c.connections.reduce((a,b)=>a.forceKn>=b.forceKn?a:b);
+          const lift=c.connections.filter(p=>p.state==="lifted").map(p=>"N"+p.pipeNode);
+          const pick=document.createElement("button");
+          pick.type="button";
+          pick.setAttribute("aria-pressed",String(i===select.selectedIndex));
+          const title=document.createElement("strong");
+          title.textContent=c.caseKey;
+          pick.append(title,"Peak |F| "+fmt(worst.forceKn)+" kN · N"+worst.pipeNode);
+          const note=document.createElement("span");
+          note.textContent=lift.length?"Lifted "+lift.join(", "):"No lift";
+          if(lift.length) note.className="sx-lift";
+          pick.append(note);
+          pick.onclick=()=>{select.selectedIndex=i;render();};
+          all.append(pick);
+        }
         const weight=(report ?? coupled ?? secondOrder ?? feedback)?.selfWeight;
         get("[data-weight]").textContent = weight ? fmt(weight.totalWeightKN)+" kN ↓" : "";
         if (view==="feedback" && feedback) {
@@ -277,6 +315,14 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
         feedback=undefined;
         render();
       });
+      offsets.onchange=()=>{
+        ++revision;
+        stopJob();
+        coupled=undefined;
+        feedback=undefined;
+        error.textContent="";
+        render();
+      };
       gravity.onchange=density.oninput=()=>{
         stopJob();
         density.disabled=!gravity.checked;
@@ -363,7 +409,7 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
             error.textContent="No new solution · "+String(e)+(loaded ? " Previous return retained." : "");
           }
         };
-        worker.postMessage({model:source.model.text,exchange,densityKgM3,actions,
+        worker.postMessage({model:source.model.text,exchange,densityKgM3,actions,allowOffsets:offsets.checked,
           mode,network:mode==="coupled" || mode==="feedback" ? source.network : undefined});
       };
       file.onchange = async()=>{

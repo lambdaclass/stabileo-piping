@@ -65,6 +65,7 @@ export interface TraceData {
       warnings: string[];
       solverDiagnostics?: { cases: string[]; code: string; severity: string; message: string }[];
       unverifiedSifNodes?: number[];
+      directionalTeeNodes?: number[];
       certificate: {note: string};
     };
     issues: Issue[];
@@ -142,6 +143,7 @@ export function buildTrace(network: PipingNetwork, data: TraceData, version: str
     scope: "Coupled wall, sustained and expansion checks. Row verdicts only. Citation verification applies to the reference. No sign-off, occasional or hydrotest review.",
     limits: "Local actions apply only to the indicated solver end. Expansion actions are signed differences. Declared pressures may differ from coupled pressures.",
     stressPassed: stress.passed, certificate: stress.certificate, unverifiedSifNodes: stress.unverifiedSifNodes ?? [],
+    directionalTeeNodes: stress.directionalTeeNodes ?? [],
     warnings: stress.warnings, solverDiagnostics: stress.solverDiagnostics ?? [], issues, edges,
   };
 }

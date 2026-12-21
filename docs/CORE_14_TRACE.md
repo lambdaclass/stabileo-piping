@@ -77,6 +77,11 @@ for expansion. Include pressure thrust once in sustained stress. Take the
 signed operating minus sustained actions for expansion. Compare the two
 ends and then the two friction variants independently for each ratio.
 
+The project uses the sustained stress at the same cut and in the same
+friction variant to calculate each expansion allowable. This is a modeling
+choice. The reference checks that the implementation follows that choice.
+It does not establish whether the choice complies with the applicable code.
+
 ## Results
 
 The table gives operating drag **on the base** with friction enabled. The last
@@ -105,10 +110,10 @@ operating states. `OVERLOAD` reaches an expansion ratio of 1.202020 in the
 friction run and must return a failed expansion row.
 
 The local run used Node 26.13.1 and a rebuilt WASM binary with SHA-256
-`84394f852367baf52fab2e6ffdd98873fb0bd50a5533898f0466b3ca9b948267`.
+`e27f5dbf333b713f65886c64d6a07ca6e23a6a77b47cd1778a2c155087103184`.
 All 44 comparisons, one coverage check and 10 negative controls passed.
-The movement regression below also passed. Together with Core 13 this
-gives 136 passing tests.
+Both movement regressions below also passed. Together with Core 13 this
+gives 137 passing tests.
 
 | Quantity | Largest absolute difference | Absolute tolerance |
 |---|---:|---:|
@@ -135,6 +140,14 @@ reaction at (−0.580697, −1.065390, 3.466769) kN. The regression now
 requires `solveStress`, `supportLoadSheet` and `generateReport` to reject
 this case with the condition, node and unsupported axis. An explicit zero
 is a constraint as well. The tests retain valid movement of the rest base.
+
+A second regression checks both a legacy 20 mm translation on a free pipe
+node and a zero movement targeting a deleted node. An internal contact
+ground may have the deleted ID. It cannot represent an actual pipe node.
+The three static commands above and `designSpringHangers` now reject both
+inputs. Hanger sizing checks its released operating model. Existing
+models relying on silently ignored translations will need to correct the
+support or remove the unintended movement before solving.
 
 The comparison shares the solver's penalty law, small-displacement beam
 assumptions and stress conventions. It covers one seated rest under two
