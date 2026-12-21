@@ -930,8 +930,7 @@ fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Re
         for check in &res.pump_checks {
             let key = |c: &api610::Api610PumpCheckResult| (c.edge_id, c.label.clone());
             match pumps.iter_mut().find(|p| key(p) == key(check)) {
-                Some(prev) if pump_check_is_worse(check, prev) => *prev = check.clone(),
-                Some(_) => {}
+                Some(prev) => prev.include(check.clone()),
                 None => pumps.push(check.clone()),
             }
         }
@@ -966,21 +965,6 @@ fn solve_static(net: &PipingNetwork, opts: &StressOptions, backbone: bool) -> Re
         governing.passed = false;
     }
     Ok(governing)
-}
-
-/// Whether `a` is a worse API 610 outcome than `b`: unevaluated or failing beats passing,
-/// then the higher ratio.
-fn pump_check_is_worse(a: &api610::Api610PumpCheckResult, b: &api610::Api610PumpCheckResult) -> bool {
-    let rank = |c: &api610::Api610PumpCheckResult| match c.passed {
-        None => 2,
-        Some(false) => 1,
-        Some(true) => 0,
-    };
-    match rank(a).cmp(&rank(b)) {
-        std::cmp::Ordering::Greater => true,
-        std::cmp::Ordering::Less => false,
-        std::cmp::Ordering::Equal => a.ratio.unwrap_or(f64::INFINITY) > b.ratio.unwrap_or(f64::INFINITY),
-    }
 }
 
 #[cfg(test)]

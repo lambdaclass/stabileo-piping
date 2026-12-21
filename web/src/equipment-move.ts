@@ -2,7 +2,12 @@ import { Vector3 as V } from "three";
 import { pipeSpans } from "./bypass-pipe-clearance.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
 
-export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number) {
+export type Fabrication = {angle:45|90; inletFraction:number; outletFraction:number};
+
+export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number,pattern?:Fabrication) {
+  if(pattern && (![45,90].includes(pattern.angle) ||
+    ![pattern.inletFraction,pattern.outletFraction].every(x=>x>0 && x<1)))
+    throw Error("Invalid elbow pattern.");
   if(offset.length!==3 || !offset.every(Number.isFinite) || Math.hypot(...offset)<1e-6)
     throw Error("Enter a displacement of at least 0.001 mm.");
   if(!Number.isFinite(radius)||radius<=0) throw Error("Enter a positive bend radius.");
@@ -58,7 +63,8 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number) 
   const routes:{source:number;ids:number[];turn:number}[]=[];
   const affected=[unit];
   // Work from the original 'from' to 'to'. Preserve both end tangents.
-  // The central diagonal consumes 1/3 of the available axial projection.
+  // Free move uses thirds. A standard dogleg uses exactly the transverse
+  // offset as axial travel for 45° elbows and none for 90° elbows.
   for(const link of links) {
     if(link.kind.kind!=="pipe") throw Error("Expected a pipe.");
     const {from,to}=link;
@@ -66,14 +72,20 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number) 
     const a=pos(from), b=pos(to), d=b.clone().sub(a);
     const along=d.dot(axis), across=d.clone().addScaledVector(axis,-along).length();
     if(along<=1e-6) throw Error("Move would collapse or reverse E"+link.id+".");
-    const turn=Math.atan2(across,along/3);
+    const advance=pattern ? (pattern.angle===45 ? across : 0) : along/3;
+    const turn=across<=1e-9 ? 0 : Math.atan2(across,advance);
     if(!Number.isFinite(along+across)) throw Error("Invalid pipe geometry.");
     if(link.kind.bendRadiusM && ports.has(to)) throw Error("Check bend placement at N"+to+".");
     const ids=[link.id];
     affected.push(link);
     if(across>1e-9) {
       if(turn<=1e-3) throw Error("Offset too shallow for two distinct bends on E"+link.id+".");
-      const first=insert(a.addScaledVector(axis,along/3)), last=insert(b.addScaledVector(axis,-along/3));
+      const spare=along-advance;
+      if(spare<=1e-6) throw Error("Insufficient axial space for 45° elbows on E"+link.id+".");
+      const nozzle=ports.has(from)?from:to;
+      const fraction=pattern ? (nozzle===unit.from?pattern.inletFraction:pattern.outletFraction) : 0.5;
+      const startM=spare*(nozzle===from?fraction:1-fraction);
+      const first=insert(a.addScaledVector(axis,startM)), last=insert(b.addScaledVector(axis,startM-spare));
       const {bendRadiusM,minorLossK:_,...kind}=link.kind;
       const {fittings:__,...fluid}=link.hydraulicData??{};
       link.to=first;
@@ -84,6 +96,16 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number) 
         network.edges.push(leg);
         affected.push(leg);
         ids.push(leg.id);
+      }
+      if(pattern) {
+        // One local loss per new elbow. The old K and fitting list remain on
+        // the original run only. The solver's fitting catalogue uses R/DN.
+        const ratio=radius*1000/link.kind.dn;
+        if(!(ratio>=1-1e-9 && ratio<=1.5+1e-9)) throw Error("Elbow radius must be 1 to 1.5 × DN.");
+        for(const e of [link,network.edges.at(-2)!]) {
+          const data=e.hydraulicData??={};
+          (data.fittings??=[]).push({kind:pattern.angle===90?"elbow90":"elbow45",radiusRatio:Math.min(1.5,Math.max(1,ratio))});
+        }
       }
     }
     routes.push({source:link.id,ids,turn:turn*180/Math.PI});

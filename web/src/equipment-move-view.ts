@@ -24,10 +24,11 @@ export function moveEquipment(net:PipingNetwork,id:number,viewer:PipingViewer3D,
       <section><b></b><select aria-label="Preview camera"><option>Iso</option><option>Top</option><option>Front</option></select></section>
       <div>Plant offset · mm</div>
       <div class="shift">${["X","Y","Z"].map(s=>'<label>Δ'+s+'<input type="number" step="any" required value="0"></label>').join("")}</div>
+      <label>Reconnect<select name="elbow"><option value="">Free angle</option><option value="45">45° pair</option><option value="90">90° pair</option></select></label>
       <label>Bend radius · mm<input name="radius" type="number" step="any" value="${1.5*unit.kind.dn}" required></label>
       <div id="relocate-target"><label>Snap from<select name="port"><option>Midpoint</option><option>N${unit.from}</option><option>N${unit.to}</option></select></label></div>
       <div class="move-result" role="status"></div>
-      <small>Teal shows the proposed position and pipe axes. Elbows are rounded on apply. Review bend losses, supports and equipment clearances.</small>
+      <small>Teal shows the proposed position and pipe axes. Elbows are rounded on apply. Standard pairs include new fitting losses. Check losses for free angles, supports and clearances.</small>
       <label class="signoff"><input type="checkbox"> I reviewed the connections and warnings</label>
       <footer><button type="button" class="btn btn-sm">Cancel</button><button type="submit" class="btn btn-sm btn-primary" disabled>Apply &amp; solve</button></footer>
     </form>`;
@@ -65,7 +66,9 @@ export function moveEquipment(net:PipingNetwork,id:number,viewer:PipingViewer3D,
     draft=undefined;
     try {
       offset=inputs.map(el=>el.valueAsNumber/1000) as Vec3;
-      const result=relocate(net,id,offset,form.querySelector<HTMLInputElement>("[name=radius]")!.valueAsNumber/1000);
+      const angle=Number(form.querySelector<HTMLSelectElement>("[name=elbow]")!.value);
+      const pattern=angle===45||angle===90 ? {angle:angle as 45|90,inletFraction:.5,outletFraction:.5} : undefined;
+      const result=relocate(net,id,offset,form.querySelector<HTMLInputElement>("[name=radius]")!.valueAsNumber/1000,pattern);
       const split=new Set(result.routes.filter(r=>r.ids.length>1).map(r=>r.source));
       if(catalog?.lines.some(l=>split.has(l.edge)) || catalog?.reducers.some(l=>split.has(l.edge)) ||
         catalog?.envelopes.some(v=>v.anchor==="edge" && result.routes.some(r=>r.source===v.id)))
@@ -89,6 +92,7 @@ export function moveEquipment(net:PipingNetwork,id:number,viewer:PipingViewer3D,
   }
   inputs.forEach(el=>el.oninput=update);
   form.querySelector<HTMLInputElement>("[name=radius]")!.oninput=update;
+  form.querySelector<HTMLSelectElement>("[name=elbow]")!.onchange=update;
   camera.onchange=draw;
   consent.onchange=()=>submit.disabled=!draft||!consent.checked;
   const close=()=>dialog.close();

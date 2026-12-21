@@ -221,10 +221,28 @@ pub struct Api610CheckResult {
     pub diagnostics: Vec<String>,
 }
 
+/// Simultaneous network cases in the pump envelope. The first case supplies
+/// the detailed nozzle vectors. Never compare Table 5 and Annex F as one scale.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct PumpCase {
+    pub condition_id: String,
+    pub operating: bool,
+    pub support_basis: crate::NozzleBasis,
+    pub frictionless_repeat: bool,
+    pub table5: Option<f64>,
+    pub annex_f: Option<f64>,
+    pub basis: Api610Basis,
+    pub passed: Option<bool>,
+    pub requires_purchaser_approval: bool,
+}
+
 /// Complete pump-level API 610 evaluation covering all nozzles and Annex F centre transfer.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct Api610PumpCheckResult {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cases: Vec<PumpCase>,
     pub label: String,
     pub nozzles: Vec<Api610CheckResult>,
     /// Plant coordinates actually used for the load transformation.
@@ -265,6 +283,23 @@ pub struct Api610PumpCheckResult {
     /// Operating condition the check was evaluated at (the worst one after enveloping).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition_id: Option<String>,
+}
+
+impl Api610PumpCheckResult {
+    /// Retain the complete case trace, with the most restrictive decision first.
+    /// Ratios are comparable only within the same acceptance basis.
+    pub(crate) fn include(&mut self, mut other: Self) {
+        let priority = |check: &Self| match check.passed {
+            None => 3,
+            Some(false) => 2,
+            Some(true) if check.requires_purchaser_approval => 1,
+            Some(true) => 0,
+        };
+        if (priority(&other), other.ratio) > (priority(self), self.ratio) {
+            std::mem::swap(self, &mut other);
+        }
+        self.cases.append(&mut other.cases);
+    }
 }
 
 /// Returns the API 610 Table 5 column index for a flange size `dn` (DN).
@@ -568,6 +603,7 @@ pub fn check_api610(
     }
 
     Api610PumpCheckResult {
+        cases: Vec::new(),
         label,
         nozzles,
         center_m: Some(centre),

@@ -13,7 +13,7 @@ const bounds=(box:ObstacleBox)=>new Box3(new Vector3(...box.min),new Vector3(...
 
 // The equipment itself stays in the model. Only the adjacent removal volume
 // becomes a keep-out, so the equipment's own ports need no collision exemption.
-export function accessContext(net:PipingNetwork,id:number,volumes:Envelope[]=[],rack?:RouteRack) {
+export function accessContext<T extends Pick<Envelope,"bounds"|"error"|"spec">=Envelope>(net:PipingNetwork,id:number,volumes:T[]=[],rack?:RouteRack) {
   const edge=net.edges.find(e=>e.id===id);
   if (!edge || edge.kind.kind==="pipe" || net.stressData?.sections?.[id]?.rigidMassKg!=null)
     throw Error("Choose a pump or valve.");
@@ -30,7 +30,7 @@ export function accessContext(net:PipingNetwork,id:number,volumes:Envelope[]=[],
   // Report exactly which equipment is outside this check.
   const covered=new Set<number>();
   const own=new Box3();
-  const parts=new Map<AccessPart,{volume:Envelope;box:Box3}>();
+  const parts=new Map<AccessPart,{volume:T;box:Box3}>();
   const boxes=[...net.obstacles,...rack?.boxes??[]].map(b=>{
     if (b.min.length!==3 || b.max.length!==3 || ![...b.min,...b.max,b.marginM??0].every(Number.isFinite) || (b.marginM??0)<0 || bounds(b).isEmpty())
       throw Error("Invalid obstacle or rack bounds.");
