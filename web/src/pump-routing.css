@@ -1,0 +1,147 @@
+#pump-routes {
+  width: min(474px, 96vw);
+  max-height: 94vh;
+  margin: auto 14px auto auto;
+  padding: 0;
+  overflow: auto;
+  font: 12px/1.5 var(--font-sans);
+  color: var(--text);
+}
+#pump-routes::backdrop {
+  background: #1029390c;
+}
+#pump-routes .pr-body {
+  padding: 12px 16px;
+}
+#pump-routes :is(section, footer, .pr-pumps, .pr-confirm) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#pump-routes .pr-pumps {
+  justify-content: start;
+  flex-wrap: wrap;
+  color: var(--active);
+  font-weight: 600;
+}
+#pump-routes label {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+#pump-routes input[type="checkbox"] {
+  appearance: auto;
+  width: auto;
+}
+#pump-routes section select {
+  width: auto;
+  max-width: 180px;
+}
+#pump-routes section label {
+  white-space: nowrap;
+}
+#pump-routes .pr-inputs {
+  display: grid;
+  grid-template-columns: 0.65fr 1fr 1fr 1fr 1fr;
+  gap: 6px;
+  margin: 10px 0;
+}
+#pump-routes .pr-inputs label {
+  display: grid;
+  min-width: 0;
+  font-size: 11px;
+}
+#pump-routes :is(select, input[type="number"]) {
+  min-width: 0;
+  max-width: 100%;
+  padding: 4px;
+  font: 12px var(--font-mono);
+}
+#pump-routes small {
+  color: var(--text-muted);
+  font-size: 11px;
+}
+#pump-routes [role="status"]:not(:empty) {
+  border-top: var(--rule);
+  margin-top: 10px;
+  padding: 10px 0;
+  color: #036876;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+#pump-routes .pr-scroll {
+  margin: 9px 0;
+  max-height: clamp(125px, 23vh, 265px);
+  overflow: auto;
+  border: var(--rule);
+}
+#pump-routes table {
+  width: 100%;
+  font: 11px/1.5 var(--font-mono);
+  border-spacing: 0;
+}
+#pump-routes :is(td, th) {
+  padding: 5px 6px;
+  text-align: right;
+  white-space: nowrap;
+  border-bottom: var(--rule);
+}
+#pump-routes :is(td, th):first-child {
+  text-align: left;
+}
+#pump-routes th {
+  font: 600 11px var(--font-sans);
+  position: sticky;
+  top: 0;
+  background: #ecf1f4;
+}
+#pump-routes tbody tr:first-child {
+  position: sticky;
+  top: 24px;
+  background: #f7fafc;
+  color: #4b5b6f;
+}
+#pump-routes td button {
+  background: none;
+  color: inherit;
+  border: none;
+  padding: 0;
+  font: inherit;
+}
+#pump-routes tbody tr:not(:first-child) {
+  cursor: pointer;
+}
+#pump-routes tbody tr:is(:hover, [data-current="true"]):not(:first-child) {
+  background: #d8f4f3;
+  color: #00525c;
+}
+#pump-routes .pr-info {
+  padding: 8px 10px;
+  background: #f0f6f8;
+  border-left: 3px solid #009698;
+  font-size: 11px;
+}
+#pump-routes .pr-decision {
+  font-size: 12px;
+  color: #904808;
+  font-weight: 650;
+}
+#pump-routes details {
+  padding: 6px 0;
+  border-bottom: var(--rule);
+  overflow-wrap: anywhere;
+}
+#pump-routes summary {
+  cursor: pointer;
+  font-weight: 550;
+}
+#pump-routes details div div {
+  margin-top: 4px;
+  font-size: 11px;
+}
+#pump-routes .pr-confirm {
+  justify-content: start;
+  margin: 10px 0;
+}

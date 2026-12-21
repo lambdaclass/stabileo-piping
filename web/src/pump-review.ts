@@ -138,12 +138,14 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     host.dataset.pump = select.value;
     locate.disabled = p.edgeId == null;
     locate.onclick = () => { if (p.edgeId != null) focus(p.edgeId); };
-    condition.textContent = `Condition ${p.conditionId ?? "—"}`;
-    verdict.textContent = p.passed == null ? "NOT EVALUATED" : p.passed ? "PASS" : "FAIL";
+    const primary = p.cases?.[0];
+    condition.textContent = "Condition " + (p.conditionId ?? "—") + (primary ?
+      " · " + (primary.operating ? "OPE" : "SUS") + " · " + primary.supportBasis + (primary.frictionlessRepeat ? " · μ=0 repeat" : "") : "");
+    verdict.textContent = p.passed == null ? "NOT EVALUATED" : !p.passed ? "FAIL" : p.requiresPurchaserApproval ? "APPROVAL REQUIRED" : "PASS";
     verdict.className = p.passed == null || p.requiresPurchaserApproval ? "pr-warn" : p.passed ? "pr-ok" : "pr-over";
     governing.textContent = `${pumpCriterion(p)} · ${ratio(p.ratio)}`;
     detail.replaceChildren();
-    if (p.requiresPurchaserApproval) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
+    if (p.requiresPurchaserApproval || p.cases?.some(c => c.requiresPurchaserApproval)) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
     if (p.nozzles?.some(n => n.face === "unknown")) {
       add(detail, "div", p.diagnostics?.[0] ?? "Unsupported shaft. Loads shown in plant axes.", "pr-strip pr-warn");
       add(detail, "div", `Plant axes · F (${units.label("force")}) · M (${units.label("moment")}) · r resultant`, "pr-strip pr-meta");
@@ -159,6 +161,21 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
       add(footer, "span", "Centre: F.3 Fr · F.4 My · F.5 Mr");
     } else {
       add(detail, "div", "No nozzle load details in these results. Solve again to refresh.", "pr-strip");
+    }
+    if (p.cases?.length) {
+      const cases = add(detail, "details");
+      add(cases, "summary", "All load cases (" + p.cases.length + ") · governing case first");
+      const table = add(cases, "table");
+      const header = table.createTHead().insertRow();
+      for (const col of ["Condition", "Load", "Supports", "Friction", "Table 5", "Annex F", "Decision"]) add(header, "th", col);
+      const body = table.createTBody();
+      for (const c of p.cases) {
+        const row = body.insertRow();
+        for (const cell of [c.conditionId, c.operating ? "OPE" : "SUS", c.supportBasis,
+          c.frictionlessRepeat ? "μ=0 repeat" : "As modeled", ratio(c.table5 ?? undefined), ratio(c.annexF ?? undefined),
+          c.passed == null ? "Not evaluated" : !c.passed ? "Fail" : c.requiresPurchaserApproval ? "Purchaser approval required" : "Table 5 pass"])
+          row.insertCell().textContent = cell;
+      }
     }
     const notes = [...(p.diagnostics ?? []), ...(p.nozzles ?? []).flatMap(n => n.diagnostics ?? [])];
     if (notes.length) {

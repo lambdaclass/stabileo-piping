@@ -1,4 +1,5 @@
 import { pipeSheet } from "./pipe-sheet-view.ts";
+import { suggestRoutes } from "./pump-routing-view.ts";
 import { moveEquipment } from "./equipment-move-view.ts";
 import { openAccess } from "./equipment-access-view.ts";
 import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from "./code-trace-load.ts";
@@ -1829,8 +1830,8 @@ class PipingWorkbenchApp {
       title = "API 610 · Pump review";
       body = pump ? row("Equipment", pump.label) + row("Condition", pump.conditionId ?? "—")
         + row("Governing", pumpCriterion(pump)) + row("Ratio / limit", (pump.ratio?.toFixed(3) ?? "—") + " / 1.000")
-        + row("Check", pump.passed == null ? "Not evaluated" : pump.passed ? "Pass" : "Fail")
-        + (pump.requiresPurchaserApproval ? row("Approval", "Purchaser required") : "")
+        + row("Check", pump.passed == null ? "Not evaluated" : !pump.passed ? "Fail" : pump.requiresPurchaserApproval ? "Purchaser approval required" : "Pass")
+        + (pump.cases?.length ? row("Load", (pump.cases[0].operating ? "OPE" : "SUS")+" · "+pump.cases[0].supportBasis) : "")
         : row("Checks", "None available");
     } else if (this.resultGrid === "hydraulics") {
       const hyd = evaluation.hydraulics;
@@ -3752,16 +3753,18 @@ class PipingWorkbenchApp {
     };
     const verdict = byId("stress-verdict");
     const pumps = (stress.pumpChecks ?? []).filter(p => p.passed !== true);
+    const approval = (stress.pumpChecks ?? []).filter(p => p.requiresPurchaserApproval);
     const pending = stress.unverifiedSifNodes;
     const notes = [this.solveState === "preview" ? "Static preview" : "", !stress.converged ? "Solver not converged" : "",
       pumps.length ? `API 610: ${pumps.map(p => p.label).join(", ")} — see Pump loads` : "",
+      approval.length ? "API 610 purchaser approval required for " + approval.map(p=>p.label).join(", ") : "",
       pending.length ? `${this.rangeReviewOnly ? "INCOMPLETE" : stressVerdict(stress.pass, pending)}: ${sifReview(pending)}` : "",
       stress.elements.some(e => !e.pressureThicknessOk) ? "Wall thickness flagged" : "",
       stress.elements.some(e => e.temperatureWithinLimits === false) ? "Temperature outside material limits" : "",
       this.rangeReviewOnly ? "INCOMPLETE · verify operating range" : !stress.pass && stress.maxRatio <= 1 && !pumps.length ? "Stress check failed · see Issues" : ""].filter(Boolean);
     verdict.hidden = this.resultGrid !== "stress" || !notes.length;
     verdict.textContent = notes.length ? `Line checks · ${notes.join(" · ")}` : "";
-    verdict.dataset.tone = this.rangeReviewOnly ? "warn" : !stress.pass ? "fail" : pending.length ? "warn" : "neutral";
+    verdict.dataset.tone = this.rangeReviewOnly ? "warn" : !stress.pass ? "fail" : pending.length || approval.length ? "warn" : "neutral";
     this.setGridRows("stress-summary", governing.map((item) => `<tr class="clickable" data-select-edge="${item.id}">
       <td>${item.name}</td><td>${this.rowButton(`E${item.id}`, edgeNames.get(item.id) || undefined)}</td>
       <td class="num"><span class="ratio-value"><span class="swatch" style="background:${stressRatioColor(item.ratio)}"></span>${ratio(item.ratio)}</span></td></tr>`),
@@ -4340,7 +4343,9 @@ class PipingWorkbenchApp {
     const pressure = cond ? `${this.units.fmt("pressure",cond.pressurePa)} ${this.units.label("pressure")}` : "—";
     const material = [...new Set(pipes.map(e => net.materials[e.material]?.name ?? e.material))].join(", ");
     const failed = ready ? elements.filter(e => !e.pass).sort((a,b) => b.governingRatio-a.governingRatio) : [];
-    const pumps = ready ? (this.bundle.evaluation.stress.pumpChecks ?? []).filter(p => p.passed === false) : [];
+    const checks = ready ? (this.bundle.evaluation.stress.pumpChecks ?? []) : [];
+    const pumps = checks.filter(p => p.passed === false);
+    const approval = checks.filter(p => p.requiresPurchaserApproval);
     overview.innerHTML = `<h3>Line data</h3><dl>${row("Design code", "ASME B31.3")}
       ${row("Material", material || "—")}${row("Pipe spec", spec)}${row("Corrosion allow.", corrosionText)}</dl>
       <h3>Conditions · ${escapeHtml(cond?.id ?? "—")}</h3><dl>
@@ -4350,6 +4355,7 @@ class PipingWorkbenchApp {
         <button id="focus-critical" title="Locate governing run" class="critical-run ${peak.ratio>1?"over":""}">
         <span>E${peak.edgeId} · Focus run</span><strong>${(peak.ratio*100).toFixed(1)}%</strong>
         <i style="width:${Math.min(100,Math.max(0,peak.ratio*100))}%"></i></button>` : ""}
+      ${approval.length ? `<h3>Purchaser approval required</h3>${approval.map(p => `<button class="finding" data-pump data-focus-edge="${p.edgeId ?? ""}"><b>API 610</b><span>${escapeHtml(p.label)}</span><strong>Annex F</strong></button>`).join("")}` : ""}
       ${failed.length || pumps.length ? `<h3>Failed checks · envelope</h3>
       ${failed.slice(0,4).map(e => `<button class="finding" data-focus-edge="${e.edgeId}"><b>E${e.edgeId}</b><span>${e.temperatureWithinLimits === false ? "Temperature" : !e.pressureThicknessOk ? "Wall thickness" : e.expansionRatio > e.sustainedRatio ? "Expansion" : "Sustained"}</span><strong>${e.governingRatio > 1 ? `${(e.governingRatio*100).toFixed(1)}%` : "FAIL"}</strong></button>`).join("")}
       ${pumps.slice(0,4).map(p => `<button class="finding" data-pump data-focus-edge="${p.edgeId ?? ""}"><b>API 610</b><span>${escapeHtml(p.label)}</span><strong>FAIL</strong></button>`).join("")}
@@ -5560,6 +5566,7 @@ class PipingWorkbenchApp {
       ${specificHtml}
       <div class="row-actions">
         ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
+        ${edge.kind.kind==="pump" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-pump-routes">Suggest routes…</button>' : ""}
         ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-relocate">Move equipment…</button><button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
       </div>
@@ -5667,7 +5674,8 @@ class PipingWorkbenchApp {
       }
     });
 
-    document.getElementById("btn-ed-relocate")?.addEventListener("click",()=>{
+    for(const [button,open] of [["btn-ed-relocate",moveEquipment],["btn-pump-routes",suggestRoutes(downloadText)]] as const)
+      document.getElementById(button)?.addEventListener("click",()=>{
       if (this.solveState!=="solved") return this.toast("warn","Move equipment","Solve the network first.");
       try {
         if(this.layout==="table") this.setLayout("split");
@@ -5676,7 +5684,7 @@ class PipingWorkbenchApp {
         this.viewer.measure.setActive(false);
         if (this.showDeformed) { this.showDeformed=false; this.applyCase(); }
         const network=this.bundle.network, catalog=this.catalog;
-        moveEquipment(network,edgeId,this.viewer,catalog,()=>this.visibleRack(),
+        open(network,edgeId,this.viewer,catalog,()=>this.visibleRack(),
           ()=>this.solveState==="solved" && network===this.bundle.network && catalog===this.catalog, next=>{
             this.bundle.network=next;
             this.renderedEditorKey="";

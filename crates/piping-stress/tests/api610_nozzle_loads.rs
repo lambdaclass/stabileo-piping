@@ -396,6 +396,10 @@ fn nozzle_sets_preserve_simultaneous_vectors_before_friction_and_condition_envel
     let opts = StressOptions { friction_envelope: true, ..Default::default() };
     let result = solve_stress(&net, &opts).unwrap();
     assert_eq!(result.nozzle_load_sets.len(), 4);
+    let pump = &result.pump_checks[0];
+    assert_eq!(pump.cases.len(), result.nozzle_load_sets.iter().map(|s| if s.split_support_state { 4 } else { 2 }).sum::<usize>());
+    assert_eq!(pump.cases[0].table5, pump.table5);
+    assert_eq!(pump.cases[0].condition_id, pump.condition_id.as_deref().unwrap());
     for (i, case) in result.nozzle_load_sets.iter().enumerate() {
         assert_eq!(case.condition_id, net.conditions[i / 2].id);
         assert_eq!(case.frictionless_repeat, i % 2 == 1);
@@ -406,6 +410,10 @@ fn nozzle_sets_preserve_simultaneous_vectors_before_friction_and_condition_envel
         }
         let single = solve_stress(&single, &StressOptions { friction_envelope: false, ..opts.clone() }).unwrap();
         assert_eq!(case.loads, single.nozzle_load_sets[0].loads);
+        for mut expected in single.pump_checks[0].cases.clone() {
+            expected.frictionless_repeat = case.frictionless_repeat;
+            assert!(pump.cases.contains(&expected), "lost case {expected:?}");
+        }
         assert!(case.loads.iter().any(|l| l.node_id == 4 && l.pump_edge_id.is_none()));
         assert!(case.loads.iter().any(|l| l.node_id == 2 && l.pump_edge_id == Some(1)));
     }

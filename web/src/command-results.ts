@@ -1261,7 +1261,7 @@ function renderNozzleRelief(out: HTMLElement, data: RecordData): void {
   if (pumps.length) {
     resultTable(out, ["Pump", "API 610 basis", "Use (%)", "Check"], pumps.map((pump) => [cell(pump.label),
       pump.basis === "annexF" ? "Annex F" : pump.basis === "table5" ? "Table 5" : spacedLabel(pump.basis),
-      cell(pump.ratio, 1, 100), verdict(pump.passed)]), [2]);
+      cell(pump.ratio, 1, 100), pump.requiresPurchaserApproval ? "Purchaser approval required" : verdict(pump.passed)]), [2]);
     renderWarnings(out, [...new Set(pumps.flatMap((pump) => Array.isArray(pump.diagnostics) ? pump.diagnostics : []))]);
   } else setText(out, "p", "The network returned no pump nozzle checks.", "empty-hint");
 }

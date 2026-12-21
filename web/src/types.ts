@@ -557,7 +557,29 @@ export interface PumpNozzleCheck {
   diagnostics?: string[];
 }
 
+export interface PumpCase {
+  conditionId: string;
+  operating: boolean;
+  supportBasis: "held" | "installed" | "common";
+  frictionlessRepeat: boolean;
+  table5?: number | null;
+  annexF?: number | null;
+  basis: "table5" | "annexF";
+  passed?: boolean | null;
+  requiresPurchaserApproval: boolean;
+}
+
+function isPumpCase(value: unknown): value is PumpCase {
+  const c = asRec(value);
+  return typeof c.conditionId === "string" && typeof c.operating === "boolean"
+    && ["held","installed","common"].includes(String(c.supportBasis))
+    && typeof c.frictionlessRepeat === "boolean" && typeof c.requiresPurchaserApproval === "boolean"
+    && (c.basis === "table5" || c.basis === "annexF") && (c.passed == null || typeof c.passed === "boolean")
+    && [c.table5,c.annexF].every(n => n == null || (typeof n === "number" && Number.isFinite(n) && n >= 0));
+}
+
 export interface PumpCheck {
+  cases?: PumpCase[];
   centerM?: Vec3;
   shaftAxis?: Vec3;
   centerInferred?: boolean;
@@ -922,6 +944,7 @@ function normalizePumpCheck(raw: unknown): PumpCheck {
   const check = asRec(raw);
   const vector = (v: unknown) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite) ? asVec3(v) : undefined;
   return {
+    cases: Array.isArray(check.cases) && check.cases.every(isPumpCase) ? check.cases : undefined,
     centerM: vector(check.centerM ?? check.center_m),
     shaftAxis: vector(check.shaftAxis ?? check.shaft_axis),
     centerInferred: optionalBool(check.centerInferred ?? check.center_inferred),

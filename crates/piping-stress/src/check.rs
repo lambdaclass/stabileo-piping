@@ -1265,6 +1265,7 @@ fn evaluate_compiled_results(
             &bases,
             &ope_ef,
             hot_cs_scale,
+            (&cond.id, frictionless_repeat),
             &mut warnings,
         )
     } else {
@@ -1473,6 +1474,7 @@ struct ApiBase<'a> {
 }
 
 /// API 610 checks of every pump, each with the worse result over `bases`.
+#[allow(clippy::too_many_arguments)]
 fn evaluate_pump_api610_checks(
     net: &PipingNetwork,
     compiled: &CompiledModel,
@@ -1480,6 +1482,7 @@ fn evaluate_pump_api610_checks(
     bases: &[ApiBase],
     ope_ef: &HashMap<usize, &ElementForces3D>,
     hot_cs_scale: f64,
+    case: (&str, bool),
     warnings: &mut Vec<String>,
 ) -> (Vec<Api610PumpCheckResult>, Vec<NozzleLoad>) {
     let edge_meta_by_id: HashMap<EdgeId, &crate::compiler::CompiledEdgeMeta> =
@@ -1661,7 +1664,7 @@ fn evaluate_pump_api610_checks(
             }
         }
 
-        let mut worst: Option<(Api610PumpCheckResult, bool)> = None;
+        let mut worst: Option<Api610PumpCheckResult> = None;
         for base in bases {
             let hot_scale = if base.hot { 1.0 } else { 0.0 };
             let hot_factor = hot_factor * hot_scale;
@@ -1780,14 +1783,26 @@ fn evaluate_pump_api610_checks(
             let mut res = check_api610(pump_label.clone(), centre, shaft, &[suction, discharge]);
             res.center_inferred = geometry.center_m.is_none();
             res.shaft_inferred = given_shaft.is_none();
-            if worst.as_ref().is_none_or(|(w, _)| pump_check_worse(&res, w)) {
-                worst = Some((res, base.hot));
+            res.cases.push(crate::api610::PumpCase {
+                condition_id: case.0.into(),
+                frictionless_repeat: case.1,
+                operating: base.hot,
+                support_basis: base.basis,
+                basis: res.basis,
+                table5: res.table5,
+                annex_f: res.annex_f,
+                passed: res.passed,
+                requires_purchaser_approval: res.requires_purchaser_approval,
+            });
+            match &mut worst {
+                Some(w) => w.include(res),
+                None => worst = Some(res),
             }
         }
-        let Some((mut res, hot)) = worst else {
+        let Some(mut res) = worst else {
             continue;
         };
-        if !hot {
+        if !res.cases[0].operating {
             res.diagnostics.push(
                 "The sustained loads alone (pump cold) govern over the operating loads.".into(),
             );
@@ -1810,16 +1825,6 @@ fn evaluate_pump_api610_checks(
         checks.push(res);
     }
     (checks, loads)
-}
-
-/// Whether pump check `b` is worse than `a`: a larger ratio, a ratio where `a` has none, or a
-/// failure where `a` does not fail.
-fn pump_check_worse(b: &Api610PumpCheckResult, a: &Api610PumpCheckResult) -> bool {
-    match (a.ratio, b.ratio) {
-        (Some(ra), Some(rb)) => rb > ra,
-        (None, Some(_)) => true,
-        _ => b.passed == Some(false) && a.passed != Some(false),
-    }
 }
 
 /// DN of the pipe attached to a pump flange node, if exactly one size meets there.
@@ -2623,7 +2628,9 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
     let mut pump_checks = Vec::with_capacity(a.pump_checks.len());
     for (idx, pa) in a.pump_checks.iter().enumerate() {
         if let Some(pb) = b.pump_checks.get(idx) {
-            pump_checks.push(if pump_check_worse(pb, pa) { pb.clone() } else { pa.clone() });
+            let mut check = pa.clone();
+            check.include(pb.clone());
+            pump_checks.push(check);
         } else {
             pump_checks.push(pa.clone());
         }

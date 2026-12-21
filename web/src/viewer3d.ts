@@ -1650,13 +1650,13 @@ export class PipingViewer3D {
 
   private accessDraft?: THREE.Group;
 
-  public previewRelocation(id:number, offset:Vec3, runs:Vec3[][], panelWidth:number, view:string) {
+  public previewRelocation(id:number|number[], offset:Vec3, runs:Vec3[][], panelWidth:number, view:string) {
     this.previewAccess();
     const group=this.accessDraft=new THREE.Group();
     const bounds=new THREE.Box3();
-    for(const batch of this.batches) {
+    for(const edge of Array.isArray(id)?id:[id]) for(const batch of this.batches) {
       if(!batch.mesh?.visible || !batch.mesh.parent?.visible) continue;
-      const part=batch.partGeometry("edge:"+id);
+      const part=batch.partGeometry("edge:"+edge);
       if(!part) continue;
       const moved=new THREE.Mesh(part,new THREE.MeshStandardMaterial({color:0x00b9bc,roughness:.48}));
       moved.position.fromArray(offset);
@@ -1667,6 +1667,15 @@ export class PipingViewer3D {
     const marker=new THREE.SphereGeometry(.046,16,10);
     for(const points of runs) {
       const path=points.map(vec3ToThree);
+      if(path.length>4) {
+        // The route study supplies sampled, trimmed half-elbows.
+        const curve=new THREE.CatmullRomCurve3(path);
+        const elbow=new THREE.Mesh(new THREE.TubeGeometry(curve,path.length-1,.024,10),material);
+        elbow.renderOrder=98;
+        group.add(elbow);
+        bounds.expandByObject(elbow);
+        continue;
+      }
       for(const [i,p] of path.entries()){
         bounds.expandByPoint(p);
         const dot=new THREE.Mesh(marker,material);

@@ -42,6 +42,11 @@ pub fn render_markdown_report_with(
     let _ = writeln!(out, "**Network:** {}  ", net.name);
     let _ = writeln!(out, "**IR Schema Version:** {}  ", net.version);
     let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval));
+    if eval.stress.pump_checks.iter().any(|p| {
+        p.requires_purchaser_approval || p.cases.iter().any(|case| case.requires_purchaser_approval)
+    }) {
+        let _ = writeln!(out, "**Pump review:** API 610 Annex F requires purchaser approval. See the pump cases below.  ");
+    }
     if !eval.stress.unverified_sif_nodes.is_empty() {
         let nodes = eval.stress.unverified_sif_nodes.iter()
             .map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ");
@@ -786,7 +791,7 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(out, "|---|---:|---|---|---:|---:|---:|---:|---|");
     for p in pumps {
         let status = match p.passed {
-            Some(true) if p.requires_purchaser_approval => "PASS (Annex F, purchaser approval)",
+            Some(true) if p.requires_purchaser_approval => "PURCHASER APPROVAL REQUIRED (Annex F)",
             Some(true) => "PASS",
             Some(false) => "FAIL",
             None => "NOT EVALUATED",
@@ -808,6 +813,29 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
         );
     }
     let _ = writeln!(out);
+
+    if pumps.iter().any(|p| !p.cases.is_empty()) {
+        let _ = writeln!(out, "Pump cases (governing case first per pump)\n");
+        let _ = writeln!(out, "| Edge | Condition | Load | Support state | Repeat | Table 5 | Annex F | Decision |");
+        let _ = writeln!(out, "|---|---|---|---|---|---:|---:|---|");
+        for p in pumps {
+            for c in &p.cases {
+                let decision = match c.passed {
+                    None => "Not evaluated",
+                    Some(false) => "Fail",
+                    Some(true) if c.requires_purchaser_approval => "Purchaser approval required",
+                    Some(true) => "Within Table 5",
+                };
+                let _ = writeln!(out, "| {} | {} | {} | {:?} | {} | {} | {} | {} |",
+                    p.edge_id.map_or("—".to_string(), |e| e.to_string()),
+                    c.condition_id.replace('|', "\\|").replace(['\r', '\n'], " "),
+                    if c.operating { "OPE" } else { "SUS" }, c.support_basis,
+                    if c.frictionless_repeat { "μ=0" } else { "Base" },
+                    ratio(c.table5), ratio(c.annex_f), decision);
+            }
+        }
+        let _ = writeln!(out);
+    }
 
     let _ = writeln!(
         out,
@@ -1371,7 +1399,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation) {
     } else if pumps.iter().any(|p| p.passed.is_none()) {
         "NOT EVALUATED"
     } else if pumps.iter().any(|p| p.requires_purchaser_approval) {
-        "PASS (Annex F, purchaser approval)"
+        "PURCHASER APPROVAL REQUIRED (Annex F)"
     } else {
         "PASS"
     };
