@@ -12,6 +12,7 @@ export interface TraceCheck {
   unit: string;
   ratio: number | null;
   pass: boolean | null;
+  incompleteReason?: "range" | "range and SIF";
   loadCase: string;
   supportState?: string;
   sif?: [number, number];

@@ -395,3 +395,21 @@ test('initial-slope support loads remain inspectable without a structural transf
   await page.getByText(/Stabileo export unavailable.*initial stiffness/).first().waitFor({state:"attached"});
   assert.ok(await page.isDisabled('#btn-report-stabileo'));
 });
+
+test("duplicate conditions and stale pressure cases explain the error and preserve the open model", async t => {
+  const page = await open(t);
+  const original = await save(page);
+  for (const [mutate, reason] of [
+    [net => net.conditions.push({...net.conditions[0], pressurePa: 3000000}), /Duplicate operating condition id/],
+    [net => net.stressData = {cases:{High:{edges:{1:{pressurePa:3000000, temperatureC:60}}}}}, /unknown operating condition 'High'/],
+  ]) {
+    const network = structuredClone(original.network);
+    mutate(network);
+    network.name = "Rejected input";
+    await page.setInputFiles("#file-upload", {
+      name:"bad-case.json", mimeType:"application/json", buffer:Buffer.from(JSON.stringify({network})),
+    });
+    await page.locator(".toast.fail").filter({hasText:reason}).waitFor();
+    assert.deepEqual((await save(page)).network, original.network);
+  }
+});

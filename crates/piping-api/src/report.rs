@@ -1772,6 +1772,19 @@ mod tests {
                 assert!(line_starting(&md, prefix).contains(expected), "{prefix} expected {expected}");
             }
         }
+        let edge = &net.edges[0];
+        eval.stress.unverified_sif_nodes.insert(edge.from);
+        let es = eval.stress.edges.iter_mut().find(|e| e.edge_id == edge.id).unwrap();
+        es.se_ratio = 0.8;
+        let extras = ReportExtras::default();
+        let expansion = |eval: &CoupledEvaluation| {
+            element_checks(&net, eval, &extras).into_iter()
+                .find(|r| r.edge_id == edge.id && r.check == crate::clauses::CheckKind::Expansion)
+                .unwrap()
+        };
+        assert_eq!(expansion(&eval).incomplete_reason, Some("range and SIF"));
+        eval.stress.edges.iter_mut().find(|e| e.edge_id == edge.id).unwrap().se_ratio = 1.2;
+        assert_eq!(expansion(&eval).pass, Some(false));
         constraints.max_stress_ratio = 0.5;
         let strict = evaluate_coupled(&net, &constraints).unwrap();
         assert!(strict.stress.max_ratio < 1. && strict.violations.len() > 1);

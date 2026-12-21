@@ -377,3 +377,22 @@ fn modal_display_keeps_interior_stations_and_normalizes_translations() {
         }
     }
 }
+
+#[test]
+fn stale_pressure_keys_cannot_silently_fall_back_to_nominal_pressure() {
+    let mut net = anchored_line(vec![condition("HOT", HOT_C), condition("HOT", COLD_C)]);
+    let mut opts = StressOptions::default();
+    assert!(solve_stress(&net, &opts).unwrap_err().contains("Duplicate operating condition"));
+    net.conditions[1].id = "COLD".into();
+    opts.edge_pressures_pa_by_condition.insert("Cold".into(), [(1, 0.)].into());
+    assert!(solve_stress(&net, &opts).unwrap_err().contains("unknown operating condition 'Cold'"));
+    opts.edge_pressures_pa_by_condition.clear();
+    opts.edge_pressures_pa.insert(99, 1e6);
+    assert!(solve_stress(&net, &opts).unwrap_err().contains("unknown edge E99"));
+    // The ambient condition is synthesized only for a model without explicit conditions.
+    opts.edge_pressures_pa.clear();
+    opts.edge_pressures_pa_by_condition.insert("DEFAULT".into(), [(1, 0.)].into());
+    assert!(solve_stress(&net, &opts).is_err());
+    net.conditions.clear();
+    solve_stress(&net, &opts).unwrap();
+}

@@ -321,6 +321,37 @@ fn plan_offset(net: &PipingNetwork) -> Option<[f64; 2]> {
     (c.iter().all(|v| v.is_finite()) && c[0].hypot(c[1]) > PLAN_OFFSET_THRESHOLD_M).then_some(c)
 }
 
+/// Catch stale pressure and temperature inputs before merging case values with defaults.
+fn validate_overrides(net: &PipingNetwork, opts: &StressOptions) -> Result<(), String> {
+    piping_ir::validate::validate_operating_cases(net)?;
+    let edge_ids = std::cell::OnceCell::new();
+    let check = |source: &str, values: &BTreeMap<EdgeId, f64>| -> Result<(), String> {
+        if !values.is_empty() {
+            let ids = edge_ids.get_or_init(|| net.edges.iter().map(|e| e.id).collect::<BTreeSet<_>>());
+            if let Some(edge) = values.keys().find(|edge| !ids.contains(*edge)) {
+                return Err(format!("{source} references unknown edge E{edge}"));
+            }
+        }
+        Ok(())
+    };
+    check("edgePressuresPa", &opts.edge_pressures_pa)?;
+    check("edgeTemperaturesC", &opts.edge_temperatures_c)?;
+    for (field, cases) in [
+        ("edgePressuresPaByCondition", &opts.edge_pressures_pa_by_condition),
+        ("edgeTemperaturesCByCondition", &opts.edge_temperatures_c_by_condition),
+    ] {
+        for (id, values) in cases {
+            if !(net.conditions.is_empty() && id == "DEFAULT")
+                && !net.conditions.iter().any(|c| c.id == *id)
+            {
+                return Err(format!("{field} references unknown operating condition '{id}'"));
+            }
+            check(&format!("{field} '{id}'"), values)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn compile_network(
     net: &PipingNetwork,
     cond: &OperatingCondition,
@@ -356,6 +387,7 @@ pub(crate) fn compile_frame(
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Piping network must contain at least one node and one edge".into());
     }
+    validate_overrides(net, opts)?;
     // Plant coordinates (e.g. UTM, 10⁵–10⁷ m) cost digits in every element length and in the
     // contact spring arms. The frame model is translation invariant, so far from the origin
     // it is built about the plan centre. z stays absolute: wind and seismic use it as height.

@@ -23,3 +23,5 @@ The current report CSV, full CSV and print view use the workbench pressure units
 A pressure review alone leaves the design **INCOMPLETE** and excludes it from feasible optimization results. Independent failures still give **FAIL**. Missing range verification in older results requires a fresh solve. A pair with incompatible structural models has no numerical comparison to display. Check the solver diagnostics even if the pressure table is absent.
 
 The table explains why a review is open. It does not compute a pressure-cycle allowable or establish suitability for service. See [known limitations](KNOWN_ISSUES.md) for the displacement calculation and reference tests.
+
+See the [independent pressure-range validation](PRESSURE_RANGE_VALIDATION.md) for the six-condition example, input checks and report regressions.

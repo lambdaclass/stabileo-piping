@@ -137,6 +137,7 @@ fn pressure_reversal_tracks_shear_and_reseating_on_both_grids() {
 fn nonzero_drag_range_does_not_clear_a_zero_static_displacement_range() {
     let mut n = line();
     n.conditions.truncate(2);
+    n.stress_data.cases.remove("LIFT");
     let path = review_pressure_cycle(&n, "LOW", "HIGH", 8, 1).unwrap();
     let start = &path.steps[0].contacts[0];
     let peak = &path.steps[8].contacts[0];

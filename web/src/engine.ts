@@ -95,6 +95,7 @@ export function describeValidationError(error: unknown): string | null {
   const e = error as Record<string, unknown>;
   const ids = (v: unknown, p: string) => (Array.isArray(v) ? v.map((x) => `${p}${x}`) : []);
   switch (e.kind) {
+    case "invalidOperatingCase": return typeof e.message === "string" ? e.message : null;
     case "duplicateNodeId": return `Point N${e.node_id} is defined twice.`;
     case "duplicateEdgeId": return `Run E${e.edge_id} is defined twice.`;
     case "nonFiniteNodePosition": return `Point N${e.node_id} has an invalid position.`;
@@ -126,7 +127,9 @@ function unwrapResponse(parsed: unknown): unknown {
       return env.data;
     }
     if (env.status === "error") {
-      const sentences = Array.isArray(env.details) ? env.details.map(describeValidationError) : [];
+      const errors = Array.isArray(env.details) ? env.details :
+        (env.details as {validationErrors?: unknown} | undefined)?.validationErrors;
+      const sentences = Array.isArray(errors) ? errors.map(describeValidationError) : [];
       if (sentences.length && sentences.every((s): s is string => s !== null)) {
         throw new Error(`The model is not valid. ${sentences.join(" ")}`);
       }

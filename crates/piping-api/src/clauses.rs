@@ -171,6 +171,9 @@ pub struct ElementCheck {
     /// Separates missing load verification from a pending junction SIF.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub occasional_verified: Option<bool>,
+    /// Reasons an otherwise passing expansion row cannot be verified.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub incomplete_reason: Option<&'static str>,
     /// `None` when the check could not be evaluated (see `equation`).
     pub pass: Option<bool>,
 }
@@ -293,6 +296,7 @@ pub fn element_checks(
             sif: None,
             sif_source: None,
             occasional_verified: None,
+            incomplete_reason: None,
             pass: None,
         };
 
@@ -370,7 +374,11 @@ pub fn element_checks(
         se.computed = Some(es.se_mpa);
         se.allowable = Some(es.sa_mpa);
         se.ratio = Some(es.se_ratio);
-        se.pass = stress.sif_check(edge, es.se_ratio <= 1.0).filter(|pass| !pass || ranges_verified);
+        se.pass = stress.sif_check(edge, es.se_ratio <= 1.0);
+        if !ranges_verified && se.pass != Some(false) {
+            se.incomplete_reason = Some(if se.pass.is_none() { "range and SIF" } else { "range" });
+            se.pass = None;
+        }
         se.load_case = match &es.se_range {
             Some(r) => format!(
                 "EXP: {} → condition {}",
@@ -506,6 +514,8 @@ pub fn write_clause_section(out: &mut String, rows: &[ElementCheck], extras: &Re
         let status = match r.pass {
             Some(true) => "PASS",
             Some(false) => "**FAIL**",
+            None if r.incomplete_reason == Some("range and SIF") => "INCOMPLETE (range and SIF)",
+            None if r.incomplete_reason == Some("range") => "INCOMPLETE (range)",
             None if r.occasional_verified == Some(false) => "INCOMPLETE",
             None if r.sif.is_some() || matches!(r.check, CheckKind::HydrotestLongitudinal) => "INCOMPLETE (SIF)",
             None => "NOT EVALUATED",

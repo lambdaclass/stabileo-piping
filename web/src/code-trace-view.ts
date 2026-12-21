@@ -152,7 +152,12 @@ export function codeTracePanel(bundle: PipingBundle, selected: number | undefine
         right.replaceChildren();
         add(right, "strong", names[row.check] + " · " + row.code.equation);
         add(right, "div", row.loadCase + (row.supportState ? " · " + row.supportState : ""));
-        if (traceState(row) === "Incomplete") add(right, "div", "Verification incomplete. Review the network notes.", "ct-warn");
+        if (traceState(row) === "Incomplete") {
+          const reason = row.incompleteReason === "range" ? "Verify the operating range."
+            : row.incompleteReason === "range and SIF" ? "Verify the operating range and junction SIF."
+            : "Review the network notes.";
+          add(right, "div", "Verification incomplete. " + reason, "ct-warn");
+        }
         add(right, "div", row.code.formula, "ct-formula");
         if (row.check!=="wallThickness" && result && Number.isFinite(result.slInstalledMpa)) {
           const basis=add(right,"div","","ct-basis");
