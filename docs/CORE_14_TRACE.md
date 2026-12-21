@@ -149,6 +149,13 @@ inputs. Hanger sizing checks its released operating model. Existing
 models relying on silently ignored translations will need to correct the
 support or remove the unintended movement before solving.
 
+The [browser regression](../web/tests/caesar-review.test.mjs) prescribes
+100 mm along the Y axis of a yielding spring at N1. The ordinary JSON
+import reports the unsupported movement in OPE1 and leaves the previous
+model open. A stress-only draft retains the 100 mm input for inspection
+with coupled reports disabled. Both the backbone and cycle reviews reject
+the prescribed stop movement before reporting travel.
+
 The comparison shares the solver's penalty law, small-displacement beam
 assumptions and stress conventions. It covers one seated rest under two
 static load states. It does not establish friction history across a cycle,
