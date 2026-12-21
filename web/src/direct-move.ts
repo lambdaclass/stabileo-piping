@@ -1,3 +1,4 @@
+import { snapControl } from "./plant-snap.ts";
 import { Camera, Raycaster, Vector2, Vector3, Vector4 } from "three";
 import { isArcPiece } from "./stress-data.ts";
 import type { RouteRack } from "./bypass-rack.ts";
@@ -288,6 +289,8 @@ export class DirectMove {
           note.textContent = problem || `${summary} · ${impact} ${snap}`;
           submit.disabled = !!problem || !candidate || (!consent.hidden && !accept.checked);
         } else {
+          if (!problem && net.nodes.some(n=>n.id!==node.id && distance(n.position,value)<1e-6))
+            problem = "Move would merge distinct stations.";
           if (!problem && edges.some(e=>distance(pos(e.from===node.id?e.to:e.from),value)<1e-6))
             problem = "Move would collapse a connected run.";
           note.textContent = problem || edges.length+" connected · "+snap;
@@ -297,6 +300,15 @@ export class DirectMove {
         this.draw();
         return candidate;
       };
+      panel.querySelector(".plant-snap")?.remove();
+      const snap=snapControl(panel,net,net.obstacles,(point,dims)=>{
+        inputs.forEach((input,i)=>{
+          if(dims.includes(axes[i])) input.value=String(point[i]-(midpoint?midpoint[i]:0));
+        });
+        refresh();
+      });
+      changes.before(snap);
+      snap.hidden=!!lock;
       const unchanged=()=>current()===net && JSON.stringify(net)===snapshot;
       search=clearSearch(panel.querySelector(".move-search")!,{
         trials:(direction,step,travel)=>clearanceTrials(net,ids,xyz(),rack,direction,step,travel),

@@ -6,6 +6,37 @@ En **Views → Visual catalog → Template** se descarga una plantilla con los i
 
 La especificación visual controla la presentación. El cálculo, las pérdidas, las masas y el archivo de la red permanecen iguales. Para insertar físicamente una válvula en el modelo usar **Insert valve**. La referencia de catálogo indica procedencia y revisión declaradas por quien preparó el archivo. La aplicación no certifica esas dimensiones.
 
+## Biblioteca de soportes e instrumentos
+
+1. Abrir **Catalog → Library…** y elegir una referencia. **Import JSON / STL** permite cargar [plantillas de ejemplo](examples/component-library.json) o una malla propia. La vista previa usa la geometría del visor. **Open data sheet** abre la fuente declarada.
+2. Revisar fabricante, modelo, revisión y cotas en **mm**. El editor marca cambios de cotas o DN como **Edited dimensions**. El giro y la extensión de montaje pertenecen a cada asignación. **Save locally** conserva una plantilla en ese navegador y sitio. Para crear una variante, cambiar el nombre antes de guardar. **Export JSON** descarga la plantilla activa sin identificadores de red.
+3. Seleccionar nodos con Ctrl, ⌘ o Shift, o usar **Select all**. Al aplicar, cada tag usa el prefijo seguido del ID, por ejemplo `PG-12`. Para sustituir accesorios existentes hay que marcar la casilla de reemplazo. Un error de compatibilidad, una envolvente manual con la misma clave o un tag duplicado cancela todo el lote.
+4. **Apply to nodes** asigna una copia de las cotas y procedencia a cada nodo. Guardar o borrar una plantilla local no modifica piezas ya colocadas. Para editar una copia, seleccionar el nodo y abrir **Catalog → Library…**. Para retirarla, usar **Catalog → Accessory → Remove**. Las envolventes derivadas se actualizan con su pieza.
+5. Guardar las asignaciones con **Catalog → Export**. El JSON del catálogo incluye las plantillas y mallas aplicadas junto con los montajes. Al cargarlo se regeneran las envolventes. **Save** de la red conserva solo los datos de cálculo. Antes de compartir el catálogo, comprobar que se cuenta con permisos para distribuir las mallas.
+
+Para probarlo en la red de dos bombas DN 150, abrir **Views → Visual catalog → Load JSON** con [library-check.json](examples/library-check.json). Se asignan un manómetro en N11, un perno U en N12 y un muñón en N14. Las cinco envolventes se usan en las revisiones de separación de tuberías y de estructura. Para verlas usar **All declared geometry** y **Show envelopes**. Los informes identifican la fuente de cada volumen generado en `templateSource`.
+
+**Cómo leer el resultado.** El escaneo compara las envolventes de nodo también con la tubería donde se montan. Un vástago o muñón que parte del centro del tubo y la caja del perno U pueden generar solapes esperados con esa línea. Revisar por separado los encuentros de montaje, el cuerpo y los elementos vecinos. La caja de una geometría hueca puede señalar una interferencia dentro del hueco. Las tolerancias, el recorrido de mantenimiento y la idoneidad mecánica se verifican por separado. Las piezas conservan el nodo analítico como origen, incluso en un codo.
+
+### Cotas y procedencia
+
+| Familia | Referencia y convención de montaje | Alcance del escaneo |
+|---|---|---|
+| `gauge` | [WIKA 213.53, PM 02.12, 11/2026, pp. 8 y 9](https://www.wika.com/media/Data-sheets/Pressure/Pressure-gauges/ds_pm0212_en_co.pdf#page=8). Montaje radial EN 837-1. NS 50 y 63 G ¼ B y NS 100 G ½ B. Se usan D, b, a, h y SW. La caja mira hacia −Y a giro cero. La distancia vertical del nodo al centro es la extensión del proyecto más h. La extensión inicial de 150 mm es editable. | Cilindro exterior para la caja y prisma de sección SW para la conexión y extensión. Aguja y conexión esquemáticas. |
+| `uBolt` | [ASC / Anvil Fig. 137, SS-SUB-137-137S-v01 20240306, p. 1](https://www.asc-es.com/resource/137%20and%20137S%20Standard%20U-Bolt%20Submittal). DN 50, 65, 80, 100, 125, 150, 200, 250 y 300. Se convierten A, B, D y E con 25,4 mm/in. La separación de ejes es A + B. Montaje invertido, extremos hacia −Z, varilla sin tuercas. El color distingue la zona roscada. | Caja exterior de la U completa. Requiere apoyo y línea recta horizontal del DN indicado. Se comprueba el ancho libre contra el diámetro del tubo desnudo. Revisar el aislamiento. |
+| `trunnion` | Ejemplo editable de proyecto. Poste circular en −Z desde un nodo con apoyo, seguido de placa rectangular centrada bajo el poste. | Cilindro del poste y caja de la placa. |
+| `transmitter` | STL binario local en mm con el origen situado en el nodo, Z hacia arriba. La malla se orienta alrededor de Z. El campo de diámetro muestra el mayor ancho local X/Y y la altura muestra el alcance Z. | Caja local de la malla, girada junto con la pieza. La revisión no intersecta directamente los triángulos. |
+
+La ficha de cada fabricante respalda las cotas indicadas. Las mallas paramétricas son reconstrucciones. Verificar la revisión de la ficha si cambia el documento enlazado. La aplicación valida el formato de lo importado y conserva la procedencia declarada. No comprueba la autenticidad de un archivo, la capacidad de carga ni el cumplimiento de una norma.
+
+### Intercambio
+
+El [JSON de biblioteca](examples/component-library.json) usa `format` igual a `stabileo-component-library/1` y una lista `templates` de 1 a 250 nombres únicos, hasta 4 MiB. Se exigen `name`, `family`, `maker`, `model`, `revision`, `url` HTTPS y `mm` con los campos de la familia. Para diseños locales usar `maker` igual a `Project` y `url` vacío. Las cotas se admiten de 0,1 a 10 000 mm. El perno requiere además `dn`. Para una malla se usa `mm` vacío y `trianglesMm` con nueve coordenadas por triángulo. Se aceptan hasta 5 000 triángulos por malla, coordenadas finitas dentro de ±10 m y 50 000 triángulos importados por catálogo aplicado. El formato STL carece de unidades explícitas. Comprobar las tres dimensiones mostradas y el origen antes de aplicar.
+
+En el catálogo visual se mantienen las dimensiones habituales en metros. Las excepciones son las cotas de plantilla en `template.mm`, las mallas en `template.trianglesMm` y la extensión de montaje `extensionMm`, todas en mm. El giro `rotationDeg` se expresa en grados.
+
+[Pruebas de biblioteca, mallas, separación y persistencia](../web/tests/catalog-library.test.mjs)
+
 ## Ejemplo de formato
 
 Las siguientes cifras son datos ficticios de prueba. Cambiar identificadores, tamaño y dimensiones para la red propia. Las longitudes del JSON se expresan en metros, incluso cuando la pantalla usa unidades inglesas.

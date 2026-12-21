@@ -453,13 +453,55 @@ fn nodal_data(
         }
     }
     for s in net.stress_data.snubbers.get(&n.id).into_iter().flatten() {
-        let len = s.direction.iter().map(|c| c * c).sum::<f64>().sqrt();
-        let Some(j) = (0..3).find(|&j| len > 0.0 && (s.direction[j].abs() / len - 1.0).abs() < 1e-9) else {
-            warnings.insert(format!("Node {} has a snubber off the global axes; it was not exported.", n.id));
+        let len = crate::norm3(s.direction);
+        if !len.is_finite()
+            || len <= 1e-12
+            || s.stiffness_kn_m.is_some_and(|k| !k.is_finite() || k <= 0.0)
+        {
+            warnings.insert(format!(
+                "Node {} has an invalid snubber axis or stiffness. Snubber omitted.",
+                n.id
+            ));
             continue;
+        }
+        let (code, cosines) = match (0..3).find(|&j| s.direction[j].abs() == len) {
+            Some(j) => (10 + j as u8, [0.0; 3]),
+            None => (10, crate::mul3(s.direction, 1.0 / len)),
         };
-        let stiffness = s.stiffness_kn_m.map_or(RIGID_STIFFNESS, |k| k * STIFFNESS_N_CM_PER_KN_M);
-        add(10 + j as u8, stiffness, 0.0, 0.0, [0.0; 3]);
+        let stiffness = s
+            .stiffness_kn_m
+            .map_or(RIGID_STIFFNESS, |k| k * STIFFNESS_N_CM_PER_KN_M);
+        add(code, stiffness, 0.0, 0.0, cosines);
+    }
+    // X2..RZ2 reuse the gap and friction columns for K2 and Fy in file units.
+    // Never turn a missing threshold or a one-way stop into a two-slope model.
+    if let Some(stops) = net.stress_data.bilinear_stops.get(&n.id) {
+        for stop in stops {
+            let j = stop.dof;
+            let valid = j < 6
+                && matches!(n.support, SupportKind::Flexible { .. })
+                && stops.iter().filter(|s| s.dof == j).count() == 1
+                && stop.yield_load.is_some_and(|fy| fy.is_finite() && fy > 0.0)
+                && stop.second_stiffness.is_finite()
+                && stop.second_stiffness > 0.0;
+            let row = data
+                .restraints
+                .iter_mut()
+                .find(|r| valid && r[1] == 2.0 + j as f64 && r[2] < RIGID_STIFFNESS / 10.0);
+            if let Some(row) = row {
+                row[1] = 36.0 + j as f64;
+                row[3] = stop.second_stiffness
+                    * if j < 3 {
+                        STIFFNESS_N_CM_PER_KN_M
+                    } else {
+                        STIFFNESS_NM_DEG_PER_KNM_RAD
+                    };
+                row[4] = stop.yield_load.unwrap() * 1000.0;
+                warnings.insert("Double-acting bilinear stops include K1, K2 and Fy. Check activation against the CAESAR cases. Stabileo uses K1 by default.".into());
+            } else {
+                warnings.insert(format!("Node {} DOF {j} omitted bilinear K2/Fy. Check for a unique two-way flexible axis, no imposed motion, and positive stiffness and yield values.", n.id));
+            }
+        }
     }
     if along.is_none()
         && matches!(
@@ -713,6 +755,14 @@ fn report_unmapped(net: &PipingNetwork, warnings: &mut BTreeSet<String>) {
     {
         warnings.insert("The hanger-preload flag belongs to the CAESAR load combination. Set the H term in CAESAR when building load cases.".into());
     }
+    if net
+        .stress_data
+        .cases
+        .values()
+        .any(|c| c.friction_multiplier.is_some())
+    {
+        warnings.insert("Case friction multipliers are omitted. Reapply them when defining CAESAR load combinations.".into());
+    }
     if net.stress_data.cases.keys().any(|id| {
         !(net.conditions.is_empty() && id == "DEFAULT")
             && !net.conditions.iter().any(|c| &c.id == id)
@@ -773,6 +823,7 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
     let mut forces = vec![Vec::new(); count];
     let mut intersections = vec![Vec::new(); count];
     let mut hangers = Vec::new();
+    let mut titles = crate::cii::titles::Titles::default();
     let mut axes = BTreeMap::new();
     for e in &net.edges {
         let from = geometry.numbers[&e.from];
@@ -790,6 +841,8 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
             if node.support != SupportKind::Free
                 || node.external_load_kn.is_some()
                 || node.imposed_displacement_m.is_some()
+                || net.stress_data.snubbers.contains_key(&node.id)
+                || net.stress_data.bilinear_stops.contains_key(&node.id)
                 || net.stress_data.branches.contains_key(&node.id)
                 || net.stress_data.joints.contains_key(&node.id)
                 || net
@@ -806,6 +859,18 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
             continue;
         };
         let id = geometry.numbers[&node.id];
+        if let Some(permanent) = node.external_load_kn {
+            let operating = slots.map(|slot| {
+                slot.and_then(|c| net.stress_data.cases.get(&c.id))
+                    .and_then(|case| case.loads.get(&node.id))
+                    .copied()
+            });
+            titles.loads.push(crate::cii::titles::LoadRecord {
+                node: id,
+                permanent,
+                operating,
+            });
+        }
         let nodal = nodal_data(
             net,
             node,
@@ -943,10 +1008,26 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
             }
             EdgeKind::Pump { dn, schedule, .. } => {
                 let representation = match net.stress_data.sections.get(&edge.id) {
-                    Some(s) if s.rigid_mass_kg.is_none() => "a pipe section (reimports as pipe)",
-                    _ => "a RIGID element (reimports as valve)",
+                    Some(s) if s.rigid_mass_kg.is_none() => "a pipe section",
+                    _ => "a RIGID element",
                 };
-                warnings.insert(format!("Pump E{} uses {representation}. The neutral export omits pump identity, curves and nozzle ratings.", edge.id));
+                warnings.insert(format!("Pump E{} uses {representation}. CAESAR receives no native pump curve or nozzle ratings.", edge.id));
+                let pump = crate::pcf::pump::Pump::from_edge(
+                    edge,
+                    geometry.positions[&element.from],
+                    geometry.positions[&element.to],
+                    net.stress_data.pumps.get(&edge.id).copied(),
+                );
+                if pump.valid_dn().is_none() {
+                    warnings.insert(format!("Pump E{} has invalid hydraulic or geometry data. Its private pump definition was omitted.", edge.id));
+                } else {
+                    titles.pumps.push(crate::cii::titles::PumpRecord {
+                        index: i,
+                        from: element.from,
+                        to: element.to,
+                        pump,
+                    });
+                }
                 (*dn, schedule, 0.0, 0.0, Some(0.0))
             }
         };
@@ -1138,9 +1219,7 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
         warnings.insert("The job title was shortened or converted to ASCII.".into());
     }
     writeln!(out.text, "  {title:<75}\r").unwrap();
-    for _ in 1..60 {
-        writeln!(out.text, "  {:75}\r", "").unwrap();
-    }
+    let mut header = std::mem::take(&mut out.text);
     out.section("CONTROL");
     out.integers(&[count, 0, hangers.len(), 0, auxiliary.reducers.len(), 0]);
     out.integers(&[
@@ -1178,10 +1257,12 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
     if out.invalid {
         return Err("A CAESAR II number is non-finite or exceeds its fixed-width field.".into());
     }
+    titles.write(&mut header, &out.text, &mut warnings);
+    header.push_str(&out.text);
     Ok(CiiExport {
-        line_count: out.text.lines().count(),
-        byte_length: out.text.len(),
-        cii: out.text,
+        line_count: header.lines().count(),
+        byte_length: header.len(),
+        cii: header,
         warnings: warnings.into_iter().collect(),
     })
 }

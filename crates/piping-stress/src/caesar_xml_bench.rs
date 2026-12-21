@@ -1786,7 +1786,11 @@ mod fitting_review {
                 for (n, expr) in [(8, "L8=L3-L5"), (9, "L9=L4-L5")] {
                     let case = expansion(&out, n, expr)?;
                     for &&(a, b) in &legs {
-                        printed(case, a, b)?;
+                        let ends = printed(case, a, b)?;
+                        let at_tee = ends[usize::from(node == b)];
+                        if at_tee != [1.0; 2] {
+                            return Err(format!("C L{n} tee N{node} on {a}-{b} changed: {at_tee:?}"));
+                        }
                     }
                 }
             }
@@ -1855,6 +1859,22 @@ mod fitting_review {
             println!("  default={baseline:.6?} {source:?} inferred={assumed:.6?} {origin:?}");
             for (n, expr) in [(21, "L21=L20-L19"), (40, "L40=L2-L17")] {
                 let ends = printed(expansion(&out, n, expr)?, a, b)?;
+                // Freeze observations on the original exports, including mismatches.
+                // These are regression checks, never inputs to the calculation.
+                let (reported, inferred_sif) = match key {
+                    (20220, 20230) => (1.452221, 1.534344),
+                    (20280, 20290) => (1.673871, 1.673871),
+                    (22000, 22010) | (22100, 22110) => (1.463127, 1.871941),
+                    _ => return Err(format!("unexpected reducer {a}-{b}")),
+                };
+                if ends != [[reported; 2]; 2]
+                    || baseline != [1.0; 2]
+                    || assumed.iter().any(|x| format!("{x:.6}") != format!("{inferred_sif:.6}"))
+                {
+                    return Err(format!(
+                        "D L{n} reducer {a}-{b} changed: export {ends:?}, default {baseline:?}, inferred {assumed:?}"
+                    ));
+                }
                 println!(
                     "  L{n} EXP (in,out) from={:?} to={:?} max abs delta default={:.6} inferred={:.6}",
                     ends[0], ends[1], max_error(ends, baseline), max_error(ends, assumed)

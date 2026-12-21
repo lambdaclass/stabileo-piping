@@ -42,7 +42,7 @@ test('import review keeps source assumptions, exports all rows through a filter 
   assert.deepEqual((await save(page)).network,before.network);
 });
 
-test('PCF retains pumps and CII exposes conversions, with warnings and exact file digests without editing',async t=>{
+test('PCF and CII retain pumps privately, with warnings and exact file digests without editing',async t=>{
   const {createHash}=await import('node:crypto');
   const page=await open(t);
   await page.setViewportSize({width:1440,height:950});
@@ -54,17 +54,14 @@ test('PCF retains pumps and CII exposes conversions, with warnings and exact fil
     await dialog.getByText(format+' round trip').click();
     await dialog.locator('#ia-ready').waitFor();
     const rows=dialog.locator('#ia-table .ia-type');
-    assert.equal(await rows.count(), format==='PCF' ? 0 : 2);
+    assert.equal(await rows.count(), 0);
     assert.match(await dialog.locator('#ia-trip p').innerText(),
-      format==='PCF' ? /private Stabileo attributes/ : /CII drops pump identity/);
+      format==='PCF' ? /private Stabileo attributes/ : /private Stabileo titles/);
     assert.match(await dialog.locator('#ia-trip p').innerText(),/Obstacle boxes missing on return .*OBS-BAY-1/);
-    if (format==='CII')
-      assert.deepEqual(await rows.nth(1).locator('td').allTextContents(),['E6','E6','Component type','pump','valve']);
     if (process.env.IMPORT_AUDIT_SHOTS && format==='PCF')
       await dialog.screenshot({path:join(process.env.IMPORT_AUDIT_SHOTS,'pcf-roundtrip.png')});
     await dialog.getByLabel('Find a difference').fill('component type');
-    if (format==='PCF') assert.match(await dialog.locator('#ia-table tbody').innerText(),/No matching changes/);
-    else assert.equal(await dialog.locator('#ia-table tbody tr').count(),2);
+    assert.match(await dialog.locator('#ia-table tbody').innerText(),/No matching changes/);
     const file=await download(page,()=>dialog.locator('#ia-file').click());
     const result=JSON.parse(await download(page,()=>dialog.getByText('Export all JSON').click()));
     assert.equal(result.roundTrip.fileSha256,createHash('sha256').update(file).digest('hex'));
@@ -76,8 +73,9 @@ test('PCF retains pumps and CII exposes conversions, with warnings and exact fil
       assert.equal(file.match(/STABILEO-PUMP-V1/g)?.length,2);
     }
   }
-  await dialog.locator('#ia-table .ia-type button').nth(1).click();
-  assert.equal(await page.inputValue('#quick-select'),'edge:6');
+  await dialog.getByLabel('Find a difference').fill('minor_loss_k');
+  await dialog.locator('#ia-table').getByRole('button',{name:'E1',exact:true}).first().click();
+  assert.equal(await page.inputValue('#quick-select'),'edge:1');
   assert.deepEqual((await save(page)).network,before.network);
 });
 
@@ -109,19 +107,19 @@ test('review fitting changes by physical site and locate the original tee in the
   const audit=page.locator('#import-audit');
   await audit.getByText('PCF round trip').click();
   await audit.getByRole('button',{name:'Review changes'}).click();
-  assert.equal(await audit.locator('#ia-table tbody tr').count(),5);
-  assert.equal(await audit.locator('#ia-table td.ia-missing').count(),5);
-  assert.deepEqual(await audit.locator('#ia-table tr').filter({hasText:'Pump centre'}).locator('td').allTextContents(),
-    ['E6','E9','Pump centre · m','[4.25,2.5,1]','Missing']);
+  assert.equal(await audit.locator('#ia-table tbody tr').count(),3);
+  assert.equal(await audit.locator('#ia-table td.ia-missing').count(),3);
+  assert.equal(await audit.locator('#ia-table tr').filter({hasText:'Pump centre'}).count(),0);
+  assert.match(await download(page,()=>audit.locator('#ia-file').click()),/STABILEO-PUMP-V2/);
   if (process.env.IMPORT_AUDIT_SHOTS)
     await audit.screenshot({path:join(process.env.IMPORT_AUDIT_SHOTS,'pcf-fittings.png')});
   await audit.getByRole('button',{name:'Show all changes'}).click();
   assert.ok(await audit.locator('#ia-table tbody tr').count()>5);
   await audit.getByLabel('Find a difference').fill('missing');
-  assert.equal(await audit.locator('#ia-table td.ia-missing').count(),5);
+  assert.equal(await audit.locator('#ia-table td.ia-missing').count(),3);
   await audit.getByLabel('Find a difference').fill('weldingTee');
   const result=JSON.parse(await download(page,()=>audit.getByText('Export all JSON').click()));
-  assert.equal(result.roundTrip.changes.filter(c=>c.group==='Fittings').length,5);
+  assert.equal(result.roundTrip.changes.filter(c=>c.group==='Fittings').length,3);
   await audit.locator('#ia-table tr').filter({hasText:'Branch type'}).getByRole('button',{name:'N3',exact:true}).click();
   assert.equal(await page.inputValue('#quick-select'),'node:3');
 });
@@ -231,4 +229,86 @@ test('align a received model by explicit nodes, restore file coordinates and ref
   assert.deepEqual(await result(),original);
   await page.keyboard.press('Escape');
   assert.deepEqual((await save(page)).network,before.network);
+});
+
+test('returned PCF keeps candidate splits and merges separate from matches and locates a missing support',async t=>{
+  const page = await open(t);
+  await page.setViewportSize({width:1440,height:1020});
+  function line(runs) {
+    return "ISOGEN-FILES ISOGEN.FLS\nUNITS-BORE MM\nUNITS-CO-ORDS MM\nPIPELINE-REFERENCE FW-201\n"+
+      runs.map(([x,y,dn])=>"PIPE\n    END-POINT "+x+" 0 0 "+dn+"\n    END-POINT "+y+" 0 0 "+dn+"\n").join("");
+  }
+  const file=(name,content)=>({name,mimeType:'text/plain',buffer:Buffer.from(content)});
+  const current=line([[0,1000,100],[1000,3000,150],[3000,6000,100],[6000,7000,150]]);
+  const returned=line([[0,3000,150],[3000,5000,100],[5000,6000,200],[6000,7000,150]]);
+  await page.setInputFiles('#file-upload',file('FW-201.pcf',current));
+  await page.waitForFunction(()=>document.querySelector('#network-title').textContent==='FW-201');
+  const {network}=await save(page);
+  network.name='FW-201 · Feedwater';
+  const support=network.nodes.find(n=>n.id===20);
+  support.support={kind:'guide',clearance_m:0.003,friction:0.2};
+  support.externalLoadKn=[0,0,-8,0,0,0];
+  await page.setInputFiles('#file-upload',file('FW-201.json',JSON.stringify({network})));
+  await page.waitForFunction(name=>document.querySelector('#network-title').textContent===name,network.name);
+  const before=await save(page);
+  await page.click('#tab-button-issues');
+  await page.click('#btn-import-audit');
+  const audit=page.locator('#import-audit');
+  await audit.getByLabel('Return model file').setInputFiles(file('FW-201-Rev-B.pcf',returned));
+  await audit.locator('#ia-ready').waitFor();
+  assert.match(await audit.locator('#ia-segments').innerText(),/2 spans.*2 unpaired support or load records/);
+  await audit.getByRole('button',{name:'Review spans'}).click();
+  const table=audit.locator('#ia-table');
+  assert.equal(await table.locator('tr.ia-span').count(),2);
+  assert.equal(await table.locator('.ia-missing').count(),2);
+  assert.match(await table.innerText(),/Merge.*2 → 1 runs/);
+  assert.match(await table.innerText(),/Split.*1 → 2 runs/);
+  if (process.env.IMPORT_AUDIT_SHOTS)
+    await audit.screenshot({path:join(process.env.IMPORT_AUDIT_SHOTS,'segments.png')});
+  await audit.getByLabel('Find a difference').fill('guide');
+  assert.equal(await table.locator('tr.ia-span').count(),1);
+  const {receivedFile:r}=JSON.parse(await download(page,()=>audit.getByText('Export all JSON').click()));
+  assert.deepEqual(r.edgePairs,[[4,4]]);
+  assert.deepEqual(r.segments.map(s=>s.kind),['merge','split']);
+  assert.ok(r.changes.some(c=>c.field==='Unpaired run' && c.source==='E1'));
+  assert.deepEqual(r.segments[0].evidence.find(c=>c.field==='Restraint').before,support.support);
+  assert.deepEqual(r.segments[0].evidence.find(c=>c.field.startsWith('External')).before,support.externalLoadKn);
+  await table.getByRole('row').filter({hasText:'Restraint'}).getByRole('button',{name:'N20'}).click();
+  assert.equal(await page.inputValue('#quick-select'),'node:20');
+  assert.deepEqual((await save(page)).network,before.network);
+});
+
+test("a CII return exposes source-only expansion joints and uniform loads without attaching them to the live network",async t=>{
+  const page=await open(t);
+  await page.setViewportSize({width:1460,height:1030});
+  const before=(await save(page)).network;
+  await page.click('#tab-button-issues');
+  await page.click('#btn-import-audit');
+  const dialog=page.locator('#import-audit');
+  await dialog.getByText("CII round trip").click();
+  await dialog.locator("#ia-file").waitFor();
+  const rows=(await download(page,()=>dialog.locator("#ia-file").click())).split(/\r?\n/);
+  const control=rows.indexOf("#$ CONTROL"), element=rows.indexOf("#$ ELEMENTS");
+  assert.ok(control>=0 && element>control);
+  for(const [i,j] of [[control+2,2],[control+3,0],[element+13,2],[element+14,0]]) {
+    const start=2+j*13;
+    rows[i]=rows[i].slice(0,start)+"            1"+rows[i].slice(start+13);
+  }
+  const block=Array(36).fill(0);
+  block.splice(4,4,1.2,-.25,.3,1);
+  const uniform=Array.from({length:6},(_,i)=>"  "+block.slice(i*6,i*6+6).map(x=>String(x).padStart(13)).join("")).join("\n");
+  const text=rows.join("\n").replace("#$ EXPJT\n","#$ EXPJT\n  10 12 20 5 118.5\n")
+    .replace("#$ UNIFORM\n","#$ UNIFORM\n"+uniform+"\n");
+  await dialog.getByLabel("Return model file").setInputFiles({name:"source-only.cii",mimeType:"text/plain",buffer:Buffer.from(text)});
+  const panel=dialog.locator("#ia-source-records");
+  await panel.waitFor();
+  assert.match(await panel.innerText(),/effective Ø 118.5/);
+  assert.match(await panel.innerText(),/U2 \[1.2, -0.25, 0.3\] g/);
+  const {receivedFile}=JSON.parse(await download(page,()=>dialog.getByRole("button",{name:"Export all JSON"}).click()));
+  assert.equal(receivedFile.sourceRecords.expansionJoints[0].axialStiffness,10);
+  assert.equal(receivedFile.sourceRecords.assignments[0].uniform,1);
+  assert.ok(receivedFile.importWarnings.some(w=>w.code==="ciiPumpUnavailable"));
+  if(process.env.IMPORT_AUDIT_SHOTS) await dialog.screenshot({path:join(process.env.IMPORT_AUDIT_SHOTS,'cii-records.png')});
+  await page.keyboard.press('Escape');
+  assert.deepEqual((await save(page)).network,before);
 });

@@ -5,6 +5,10 @@
 //! `#$ RIGID`, `#$ SIF&TEES`, `#$ ALLOWBLS`, `#$ REDUCERS`, `#$ MISCEL_1`, `#$ COORDS`, `#$ UNITS`)
 //! and converts them into a validated [`piping_ir::PipingNetwork`].
 
+mod auxiliary;
+pub(crate) mod titles;
+pub use auxiliary::{Assignment, CiiExpansionJoint, CiiUniformLoad, SourceRecords};
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 
 use piping_ir::{
@@ -290,6 +294,13 @@ pub struct CiiRaw {
     pub sifs: Vec<Vec<CiiSif>>,
     pub displacements: Vec<CiiDisplacement>,
     pub forces: Vec<CiiForce>,
+    /// Parsed EXPJT records in file units. None reserves an invalid slot.
+    #[serde(default)]
+    pub expansion_joints: Vec<Option<CiiExpansionJoint>>,
+    /// UNIFORM auxiliary blocks in file units and axes, including the G flags.
+    #[serde(default)]
+    pub uniform_blocks: Vec<Option<[CiiUniformLoad; 9]>>,
+    /// Components for older readers. Use uniform_blocks for assignments and units.
     pub uniform_loads: Vec<[f64; 3]>,
     pub wind_records: Vec<Vec<f64>>,
     pub allowables: Vec<CiiAllowable>,
@@ -590,6 +601,8 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         ("ELEMENTS", element_lines, first_control(0)),
         ("BEND", bend_lines_per_block, aux_count(0)),
         ("RIGID", 1, aux_count(1)),
+        ("EXPJT", 1, aux_count(2)),
+        ("UNIFORM", 6, aux_count(6)),
         (
             "RESTRANT",
             restraint_slots * restraint_slot_lines,
@@ -919,13 +932,20 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         i += FORCE_LINES;
     }
 
-    // UNIFORM (each line holds up to 3 vector components; CAESAR writes 3 vectors per block or 1 line per vector)
-    let uniform_loads: Vec<[f64; 3]> = lines_of("UNIFORM")
+    let expansion_joints = auxiliary::joints(&sec_map, &mut format_warnings);
+    let uniform_blocks = auxiliary::uniform(&sec_map, &mut format_warnings);
+    let mut uniform_loads: Vec<_> = uniform_blocks
         .iter()
-        .map(|l| parse_numbers(l))
-        .filter(|v| v.len() >= 3)
-        .map(|v| [v[0], v[1], v[2]])
+        .flatten()
+        .flatten()
+        .map(|v| v.components)
         .collect();
+    // Preserve the old unassigned three-number diagnostic, never an assigned block.
+    if let [line] = lines_of("UNIFORM") {
+        if let Ok(vector) = <[f64; 3]>::try_from(parse_numbers(line)) {
+            uniform_loads.push(vector);
+        }
+    }
 
     // WIND
     let wind_records: Vec<Vec<f64>> = lines_of("WIND")
@@ -1054,6 +1074,8 @@ pub fn parse_cii_raw(input: &str) -> CiiRaw {
         sifs,
         displacements,
         forces,
+        expansion_joints,
+        uniform_blocks,
         uniform_loads,
         wind_records,
         allowables,
@@ -1714,12 +1736,16 @@ fn expand_bend(
 
 /// Parse a CAESAR II neutral file (`.cii`) and convert it into a validated [`PipingNetwork`].
 pub fn import_cii(input: &str) -> Result<ImportResult, String> {
-    import_cii_raw(parse_cii_raw(input))
+    import_records(parse_cii_raw(input), Some(input))
 }
 
 /// Convert parsed neutral-file records into a [`PipingNetwork`]. Also used for the CAESAR II
 /// XML input export, which carries the same records ([`crate::caesar_xml`]).
 pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
+    import_records(raw, None)
+}
+
+fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, String> {
     let mut warnings = raw.format_warnings.clone();
 
     if raw.elements.is_empty() {
@@ -1838,6 +1864,8 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         for (section, pointer, count) in [
             ("BEND", e.aux.bend, raw.bends.len()),
             ("RIGID", e.aux.rigid, raw.rigids.len()),
+            ("EXPJT", e.aux.expansion_joint, raw.expansion_joints.len()),
+            ("UNIFORM", e.aux.uniform, raw.uniform_blocks.len()),
             ("RESTRANT", e.aux.restraint, raw.restraints.len()),
             ("DISPLMNT", e.aux.displacement, raw.displacements.len() / 2),
             ("FORCMNT", e.aux.force, raw.forces.len() / 2),
@@ -2677,7 +2705,10 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
             let name = restraint_type_name(r.restraint_type);
             let at = format!("{} {}", r.node, name);
 
-            if r.cosines.iter().any(|&c| c != 0.0) && axis_of(to_z_up(r.cosines)).is_none() {
+            if !matches!(r.restraint_type, 10..=12)
+                && r.cosines.iter().any(|&c| c != 0.0)
+                && axis_of(to_z_up(r.cosines)).is_none()
+            {
                 warnings.push(ImportWarning::new(
                     "ciiSkewed",
                     format!("Skewed restraint {} skipped", at),
@@ -2909,6 +2940,18 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
                     let k = axis_map[(r.restraint_type - 10) as usize];
                     let mut direction = [0.0; 3];
                     direction[k] = 1.0;
+                    if r.cosines != [0.0; 3] {
+                        let length = norm3(r.cosines);
+                        if !length.is_finite() || length <= 1e-12 {
+                            warnings.push(ImportWarning::new(
+                                "ciiRestraintSkipped",
+                                format!("Invalid direction for snubber {at}. Snubber skipped."),
+                                Some(e.line),
+                            ));
+                            continue;
+                        }
+                        direction = mul3(to_z_up(r.cosines), 1.0 / length);
+                    }
                     if gap_m.is_some() || friction.is_some() {
                         warnings.push(ImportWarning::new(
                             "ciiSnubber",
@@ -3330,6 +3373,8 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         }
     }
 
+    auxiliary::report_losses(&raw, &mut warnings);
+
     // Unread sections diagnostics.
     let expjt_runs: Vec<String> = raw
         .elements
@@ -3514,7 +3559,15 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         })
         .collect();
 
-    let rigid_count = segments.iter().filter(|s| s.rigid_mass_kg.is_some()).count();
+    let mut extensions = input
+        .map(|text| titles::Extensions::read(text, &segments, &mut warnings))
+        .unwrap_or_default();
+    let pump_count = extensions.pumps.len();
+    let rigid_count = segments
+        .iter()
+        .enumerate()
+        .filter(|(i, s)| s.rigid_mass_kg.is_some() && !extensions.pumps.contains_key(&(i + 1)))
+        .count();
     if rigid_count > 0 {
         warnings.push(ImportWarning::new(
             "ciiRigidHydraulics",
@@ -3527,6 +3580,23 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
         .iter()
         .enumerate()
         .map(|(idx, s)| {
+            if let Some(pump) = extensions.pumps.remove(&(idx + 1)) {
+                if let Some(geometry) = pump.geometry {
+                    stress_data.pumps.insert(idx + 1, geometry);
+                }
+                return PipingEdge {
+                    id: idx + 1,
+                    name: pump.name,
+                    from: s.from,
+                    to: s.to,
+                    kind: pump.kind,
+                    material: "a106".to_string(),
+                    hydraulic_data: piping_ir::model::EdgeHydraulicData {
+                        pump_curve: pump.table,
+                        ..Default::default()
+                    },
+                };
+            }
             let kind = if let Some(mass_kg) = s.rigid_mass_kg {
                 EdgeKind::Valve {
                     dn: s.dn,
@@ -3630,6 +3700,17 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
     };
 
     finalize_network(&mut network, &mut warnings, max_design_pressure_pa, true);
+    if pump_count > 0
+        && network
+            .edges
+            .iter()
+            .filter(|e| matches!(e.kind, EdgeKind::Pump { .. }))
+            .count()
+            != pump_count
+    {
+        return Err("CII topology discarded a defined pump. Check coincident endpoints.".into());
+    }
+    extensions.restore_loads(&mut network, &mut warnings);
     let live_edges: HashSet<_> = network.edges.iter().map(|e| e.id).collect();
     let live_nodes: HashSet<_> = network.nodes.iter().map(|n| n.id).collect();
     network
@@ -3682,6 +3763,7 @@ pub fn import_cii_raw(raw: CiiRaw) -> Result<ImportResult, String> {
     );
 
     Ok(ImportResult {
+        source_records: SourceRecords::capture(&raw),
         network,
         warnings,
         summary,

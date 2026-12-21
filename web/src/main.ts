@@ -1,3 +1,5 @@
+import { pipeSheet } from "./pipe-sheet-view.ts";
+import { moveEquipment } from "./equipment-move-view.ts";
 import { openAccess } from "./equipment-access-view.ts";
 import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from "./code-trace-load.ts";
 import { codeTracePanel } from "./code-trace-view.ts";
@@ -1181,6 +1183,17 @@ class PipingWorkbenchApp {
     document.querySelectorAll<HTMLButtonElement>("[data-result-grid]").forEach((button) => {
       button.addEventListener("click", () => this.switchResultGrid(button.dataset.resultGrid as ResultGrid));
     });
+    byId("btn-sheet").onclick=()=>{
+      const network=this.bundle.network;
+      if (engine.mode!=="wasm" || this.solveState!=="solved") return this.toast("warn","Worksheet","Solve the network first.");
+      try {
+        pipeSheet(network,()=>network===this.bundle.network && this.solveState==="solved",next=>{
+          this.bundle.network=next;
+          this.renderedEditorKey="";
+          void this.resolveCurrentNetwork(true);
+        });
+      }catch(e){ this.toast("warn","Worksheet",String(e)); }
+    };
     byId("btn-add-pipe").addEventListener("click", () => this.openDockTool("add-pipe", "Append pipe"));
     byId("btn-add-obstacle").addEventListener("click", () => this.openDockTool("add-obstacle", "Add obstacle"));
     byId("btn-model-check").addEventListener("click", () => this.runModelCheck());
@@ -4546,7 +4559,7 @@ class PipingWorkbenchApp {
     this.viewer.setCatalog(data);
     if (this.mode === "property") this.renderLegend();
     byId("catalog-status").textContent=data ? [data.spec,data.source,data.revision,data.valves.length+" valves",
-      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments",data.envelopes.length+" envelopes","Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
+      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments",data.envelopes.length+" envelopes",data.accessories.some(a=>a.template)?"Declared · visual only":"Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
     this.refreshProject();
     this.renderReviewContext();
   }
@@ -5547,7 +5560,7 @@ class PipingWorkbenchApp {
       ${specificHtml}
       <div class="row-actions">
         ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
-        ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
+        ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-relocate">Move equipment…</button><button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
       </div>
       ${edge.kind.kind === "pipe" ? `<div class="split-bar">
@@ -5654,6 +5667,23 @@ class PipingWorkbenchApp {
       }
     });
 
+    document.getElementById("btn-ed-relocate")?.addEventListener("click",()=>{
+      if (this.solveState!=="solved") return this.toast("warn","Move equipment","Solve the network first.");
+      try {
+        if(this.layout==="table") this.setLayout("split");
+        this.viewer.move.close();
+        this.viewer.clearMode();
+        this.viewer.measure.setActive(false);
+        if (this.showDeformed) { this.showDeformed=false; this.applyCase(); }
+        const network=this.bundle.network, catalog=this.catalog;
+        moveEquipment(network,edgeId,this.viewer,catalog,()=>this.visibleRack(),
+          ()=>this.solveState==="solved" && network===this.bundle.network && catalog===this.catalog, next=>{
+            this.bundle.network=next;
+            this.renderedEditorKey="";
+            void this.resolveCurrentNetwork(true);
+          });
+      } catch(e) { this.toast("warn","Move equipment",String(e)); }
+    });
     document.getElementById("btn-ed-access")?.addEventListener("click",()=>{
       if (this.solveState!=="solved") return this.toast("warn","Maintenance access","Solve the network first.");
       try {

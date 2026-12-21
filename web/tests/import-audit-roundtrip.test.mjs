@@ -17,12 +17,12 @@ test('WASM PCF and CII neutral round trips expose changes behind equal node and 
     assert.equal(a.edgePairs.length,17);
     assert.equal(new Map(a.edgePairs).get(6),id);
     assert.deepEqual(a.changes.filter(c=>c.field==='Component type').map(c=>[c.source,c.before,c.after]),
-      format==='pcf' ? [] : [['E4','pump','valve'],['E6','pump','valve']]);
+      []);
     if (format==='pcf') {
       assert.ok(a.importWarnings.some(w=>w.code==='pcfPumpExtension'));
       assert.deepEqual(a.changes.filter(c=>['E4','E6'].includes(c.source)),[]);
     } else {
-      assert.ok(a.importWarnings.some(w=>w.code==='ciiRigidHydraulics'));
+      assert.ok(a.importWarnings.some(w=>w.code==='ciiPumpExtension'));
       for (const pumpId of [4,6])
         assert.ok(a.exportWarnings.some(w=>w.includes('Pump E'+pumpId+' uses a RIGID element')));
     }
@@ -109,7 +109,7 @@ test('maintenance and obstacle boxes lost on exchange remain individually tracea
   assert.throws(()=>compareWire(net,back),/Ambiguous obstacle/);
 });
 
-test('pump geometry and miter losses surface even when PCF retains the pump curves',()=>{
+test('both formats retain pump geometry and disclose lost miter details',()=>{
   const net=structuredClone(pump);
   net.stressData={
     pumps:{6:{centerM:[4.25,2.5,1],shaftAxis:[1,0,0]}},
@@ -118,14 +118,12 @@ test('pump geometry and miter losses surface even when PCF retains the pump curv
   for (const format of ['pcf','cii']) {
     const {audit}=roundTrip(net,format,execute);
     const rows=audit.changes.filter(c=>c.group==='Fittings');
-    const [e6,e7] = format==='pcf' ? ['E9','E5'] : ['E6','E7'];
+    const e7 = format==='pcf' ? 'E5' : 'E7';
     assert.deepEqual(rows.map(c=>[c.source,c.returned,c.field,c.before,c.after]),[
       ...(format==='pcf' ? [
         ['N3','N30','Branch type','weldingTee',null],
         ['N14','N140','Pipe joint','threaded',null],
       ] : []),
-      ['E6',e6,'Pump centre · m',[4.25,2.5,1],null],
-      ['E6',e6,'Pump shaft axis',[1,0,0],null],
       ['E7',e7,'Miter joints',2,null],
     ]);
     if (format==='pcf')
@@ -216,4 +214,40 @@ test("tie points translate pump centres, never axes or loads, and require unique
   assert.deepEqual((await run()).changes.map(c=>c.field),["Pump shaft axis"]);
   other.nodes[1].position=[...other.nodes[0].position];
   await assert.rejects(run(),/ambiguous reference/);
+});
+
+test("compare special support laws, linked degrees of freedom and load case values in paired node space",()=>{
+  const a=structuredClone(pump);
+  a.stressData={cases:{HOT:{loads:{1:[0,1,0,0,0,0]},movements:{2:[null,null,.03]}}},
+    snubbers:{1:[{direction:[.6,.8,0]}]},bilinearStops:{2:[{dof:0,yieldLoad:10,secondStiffness:5}]},
+    nodeLinks:[{a:1,b:2,dofs:[true,false,false,false,false,false]}]};
+  const b=structuredClone(a);
+  b.stressData.nodeLinks[0]={...b.stressData.nodeLinks[0],a:2,b:1};
+  assert.deepEqual(compareWire(a,b).changes,[]);
+  delete b.stressData;
+  assert.deepEqual(compareWire(a,b).changes.map(x=>x.field).sort(),
+    ["Bilinear stops","Snubbers","Linked node pairs · returned IDs","HOT · Load · kN, kN·m","HOT · Motion · m, rad"].sort());
+});
+
+test('component sizes respect the PCF bore header independently of coordinate units',()=>{
+  const parse=(unit,size)=>JSON.parse(execute(JSON.stringify({command:'importPcf',
+    content:`UNITS-BORE ${unit}\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1500 0 0\n    NOMINAL-BORE ${size}\n`})));
+  for (const [unit,size] of [['INCH','NPS4'],['INCH','4"'],['MM','100 MM']]) {
+    const {status,data}=parse(unit,size);
+    assert.equal(status,'ok');
+    assert.equal(data.network.edges[0].kind.dn,100);
+    assert.equal(Math.abs(data.network.nodes[1].position[0]-data.network.nodes[0].position[0]),1.5);
+  }
+  for (const [unit,size] of [['MM','NPS4'],['INCH','100 MM'],['INCH-SIXTEENTH','4"']])
+    assert.equal(parse(unit,size).status,'error');
+});
+
+test('a component bore supplies both plain endpoints, but an impossible elbow cannot drop out of a received file',async()=>{
+  const pipe='UNITS-BORE MM\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1000 0 0\n    NOMINAL-BORE 25\n';
+  const source=JSON.parse(execute(JSON.stringify({command:'importPcf',content:pipe})));
+  assert.equal(source.status,'ok');
+  assert.equal(source.data.network.edges[0].kind.dn,25);
+  assert.ok(source.data.warnings.some(w=>w.code==='pcfComponentBore'));
+  const elbow='ELBOW\n    END-POINT 1000 0 0\n    END-POINT 1000 1000 0\n    NOMINAL-BORE 25\n    RADIUS 38\n';
+  await assert.rejects(compareReceived(pump,new File([pipe+elbow],'bad-elbow.pcf'),execute),/CENTRE-POINT.*exceeds twice/);
 });

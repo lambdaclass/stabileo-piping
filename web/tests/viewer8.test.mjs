@@ -153,7 +153,7 @@ test("Move previews and cancels a drag, rejects a collapsed pipe, solves and und
   for (const [i,axis] of ["X","Y","Z"].entries())
     await p.getByLabel("Move "+axis+" (m)").fill(String(other.position[i]));
   assert.ok(await p.locator(".move-draft [type=submit]").isDisabled());
-  await p.click(".move-draft [type=button]");
+  await p.locator(".move-draft").getByRole("button",{name:"Cancel",exact:true}).click();
   await p.click("#btn-move-node");
   await z.fill(String(node.position[2]+.02));
   await p.click(".move-draft [type=submit]");
@@ -169,7 +169,7 @@ test("Move previews and cancels a drag, rejects a collapsed pipe, solves and und
   const old=Number(await length.inputValue());
   await length.fill(String(old+.2));
   assert.equal(await p.locator(".move-draft [type=submit]").isDisabled(),false);
-  await p.click(".move-draft [type=button]");
+  await p.locator(".move-draft").getByRole("button",{name:"Cancel",exact:true}).click();
   assert.deepEqual((await save(p)).network,before);
 });
 

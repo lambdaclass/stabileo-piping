@@ -796,6 +796,22 @@ fn collect_header_items(pcf: &PcfRaw) -> Vec<HeaderItem> {
     items
 }
 
+// Some writers prefix both endpoint and component sizes with NPS. Only
+// interpret that prefix in full inches, never in sixteenths or millimetres.
+fn parse_bore_mm(value: &str, to_mm: f64) -> Option<f64> {
+    let token = if to_mm == 25.4 && value.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("NPS")) {
+        let size = &value[3..];
+        if !size.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
+            return None;
+        }
+        size
+    } else {
+        value
+    };
+    let mm = token.parse::<f64>().ok()? * to_mm;
+    (mm.is_finite() && mm > 0.0).then_some(mm)
+}
+
 fn parse_keypoint(r: &PcfRecord, key: &str, index: usize, to_m: f64, to_mm: f64) -> Option<KeyPoint> {
     let attr = *r.attributes(key).get(index)?;
     if attr.values.len() < 3 {
@@ -807,30 +823,72 @@ fn parse_keypoint(r: &PcfRecord, key: &str, index: usize, to_m: f64, to_mm: f64)
     if !(x.is_finite() && y.is_finite() && z.is_finite()) {
         return None;
     }
-    // Some exporters include the nominal-size prefix in the fourth token.
-    // Only accept NPS in full inches. A sixteenth-inch header needs a different
-    // scale, and interpreting NPS2 as two millimetres would corrupt the size.
-    let bore_mm = attr
-        .values
-        .get(3)
-        .and_then(|v| {
-            let token = if to_mm == 25.4 && v.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("NPS")) {
-                let size = &v[3..];
-                if !size.bytes().all(|b| b.is_ascii_digit() || b == b'.') {
-                    return None;
-                }
-                size
-            } else {
-                v.as_str()
-            };
-            token.parse::<f64>().ok()
-        })
-        .map(|v| v * to_mm)
-        .filter(|v| v.is_finite() && *v > 0.0);
+    let bore_mm = attr.values.get(3).and_then(|v| parse_bore_mm(v, to_mm));
     Some(KeyPoint {
         at: [x, y, z],
         bore_mm,
     })
+}
+
+// Some writers put a single bore on a constant-size component.
+// Never override explicit or malformed inline bores, reducers or branches.
+fn apply_component_bore(
+    r: &PcfRecord,
+    start: &mut KeyPoint,
+    end: &mut KeyPoint,
+    has_centre: bool,
+    bore_unit: &str,
+    to_m: f64,
+) -> Result<bool, String> {
+    let t = r.record_type.as_str();
+    if !matches!(t, "PIPE" | "ELBOW" | "BEND" | "VALVE")
+        || !r.has_attribute("NOMINAL-BORE")
+        || !matches!(r.attributes("END-POINT").as_slice(), [a, b] if a.values.len() == 3 && b.values.len() == 3)
+    {
+        return Ok(false);
+    }
+    let size = r.attributes("NOMINAL-BORE");
+    let to_mm = bore_scale_to_mm(bore_unit);
+    let bore = match size.as_slice() {
+        [attr] => match attr.values.as_slice() {
+            [value] => {
+                let token = if to_mm == 25.4 {
+                    value.strip_suffix('"').unwrap_or(value)
+                } else {
+                    value
+                };
+                parse_bore_mm(token, to_mm)
+            }
+            [value, unit] if bore_unit == "MM" && unit.eq_ignore_ascii_case("MM") => {
+                parse_bore_mm(value, to_mm)
+            }
+            [value, unit] if to_mm == 25.4 && matches!(unit.to_ascii_uppercase().as_str(), "IN" | "INCH") => {
+                parse_bore_mm(value, to_mm)
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+    .ok_or_else(|| format!("Invalid or ambiguous NOMINAL-BORE on {t} at line {}", r.line))?;
+    if matches!(t, "ELBOW" | "BEND") && !has_centre {
+        let mut reason = format!("{t} at line {} needs a CENTRE-POINT", r.line);
+        if let Some(radius) = r.attribute("RADIUS")
+            .and_then(|attr| attr.values.first()?.parse::<f64>().ok())
+            .map(|v| v * to_m)
+            .filter(|v| v.is_finite() && *v > 0.0)
+        {
+            let chord = norm3(sub3(start.at, end.at));
+            if chord > 2.0 * radius + SAME_POINT_M {
+                reason.push_str(&format!(
+                    ". Endpoint distance {chord:.6} m exceeds twice the declared radius {radius:.6} m in coordinate units"
+                ));
+            }
+        }
+        return Err(reason);
+    }
+    start.bore_mm = Some(bore);
+    end.bore_mm = Some(bore);
+    Ok(true)
 }
 
 /// Recover the true elbow tangent intersection corner when an exporter writes two non-corner
@@ -1151,9 +1209,50 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
 
     for r in &pcf.components {
         let t = r.record_type.as_str();
-        let e1 = parse_keypoint(r, "END-POINT", 0, to_m, to_mm);
-        let e2 = parse_keypoint(r, "END-POINT", 1, to_m, to_mm);
+        let mut e1 = parse_keypoint(r, "END-POINT", 0, to_m, to_mm);
+        let mut e2 = parse_keypoint(r, "END-POINT", 1, to_m, to_mm);
         let cp = parse_keypoint(r, "CENTRE-POINT", 0, to_m, to_mm);
+
+        if let (Some(start), Some(end)) = (&mut e1, &mut e2) {
+            if apply_component_bore(r, start, end, cp.is_some(), &bore_unit, to_m)? {
+                warnings.push(ImportWarning::new(
+                    "pcfComponentBore",
+                    format!("Used component NOMINAL-BORE for both {t} endpoints"),
+                    Some(r.line),
+                ));
+            }
+        }
+
+        if matches!(t, "EXPANSION-JOINT" | "BELLOWS" | "EXPANSION-BELLOWS") {
+            let ends = e1.as_ref().zip(e2.as_ref()).filter(|(a, b)| {
+                r.attributes("END-POINT").len() == 2 && norm3(sub3(a.at, b.at)) >= SAME_POINT_M
+            });
+            let representation = if let Some((a, b)) = ends {
+                let dn = resolve_dn(a.bore_mm.or(b.bore_mm), r.line, &mut warnings);
+                let component = EdgeComponent::Inline {
+                    name: t.into(),
+                    minor_loss_k: 0.0,
+                };
+                add_edge(
+                    a.at,
+                    b.at,
+                    dn,
+                    Some(component),
+                    &mut nodes,
+                    &mut edges,
+                    &alias,
+                );
+                recognized_components += 1;
+                "approximated by straight pipe with no added loss"
+            } else {
+                *skipped.entry(t.to_string()).or_insert(0) += 1;
+                "skipped due to missing, ambiguous or coincident ends"
+            };
+            warnings.push(ImportWarning::new("pcfExpansionJointLoss",
+                format!("{t} {representation}. Joint stiffness and pressure thrust are absent from analysis and re-export."),
+                Some(r.line)));
+            continue;
+        }
 
         if pump::marked(r)
             || r.skey().is_some_and(|s| s.eq_ignore_ascii_case("PUMP"))
@@ -2013,6 +2112,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         .collect();
 
     let mut bend_assigned: HashSet<usize> = HashSet::new();
+    let mut stress_data = piping_ir::StressModelData::default();
     let ir_edges: Vec<PipingEdge> = ordered_edges
         .iter()
         .enumerate()
@@ -2032,6 +2132,9 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     from_id = id_of[&e.a];
                     to_id = id_of[&e.b];
                     hydraulic_data.pump_curve = pump.table.clone();
+                    if let Some(geometry) = pump.geometry {
+                        stress_data.pumps.insert(idx + 1, geometry);
+                    }
                     (pump.name.clone(), pump.kind.clone())
                 }
                 Some(EdgeComponent::Valve {
@@ -2155,7 +2258,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         }],
         nodes: ir_nodes,
         edges: ir_edges,
-        stress_data: Default::default(),
+        stress_data,
         obstacles: Vec::new(),
     };
 
@@ -2168,7 +2271,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         }
         warnings.push(ImportWarning::new(
             "pcfPumpExtension",
-            format!("Read {kept} pump(s) from private Stabileo PCF attributes. Other readers may ignore the curves and direction. Verify hydraulic boundaries and nozzle geometry before analysis."),
+            format!("Read {kept} pump(s) from private Stabileo PCF attributes. Other readers may ignore the curves, direction and any centre or shaft data. Verify hydraulic boundaries and nozzle geometry before analysis."),
             None,
         ));
     }
@@ -2188,6 +2291,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     );
 
     Ok(ImportResult {
+        source_records: None,
         network,
         warnings,
         summary,
@@ -2766,6 +2870,48 @@ SUPPORT
         for unit in ["MM", "INCH-SIXTEENTH"] {
             assert!(import_pcf(&source.replace("INCH", unit)).is_err());
         }
+    }
+
+    #[test]
+    fn component_bore_accepts_matching_units_and_rejects_conflicts() {
+        let source = "UNITS-BORE INCH\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1500 0 0\n    NOMINAL-BORE SIZE\n";
+        for (unit, size, dn) in [
+            ("INCH", "NPS4", 100),
+            ("IN", "nps1.5", 40),
+            ("INCH", "4\"", 100),
+            ("INCH", "4 in", 100),
+            ("MM", "100 MM", 100),
+            ("INCH-SIXTEENTH", "64", 100),
+        ] {
+            let result = import_pcf(&source.replace("INCH", unit).replace("SIZE", size)).unwrap();
+            assert_eq!(result.summary.dns_used, [dn]);
+            assert!(result.warnings.iter().any(|w| w.code == "pcfComponentBore"));
+        }
+        for (unit, size) in [
+            ("MM", "NPS4"), ("MM", "4\""), ("INCH", "100 mm"), ("MM", "4 IN"),
+            ("INCH-SIXTEENTH", "NPS4"), ("INCH-SIXTEENTH", "4\""), ("INCH", "NPS4x"),
+        ] {
+            let file = source.replace("INCH", unit).replace("SIZE", size);
+            assert!(import_pcf(&file).unwrap_err().contains("NOMINAL-BORE"));
+        }
+    }
+
+    #[test]
+    fn component_bore_requires_two_bare_ends_and_consistent_geometry() {
+        let pipe = "UNITS-BORE MM\nUNITS-CO-ORDS MM\nPIPE\n    END-POINT 0 0 0\n    END-POINT 1000 0 0\n    NOMINAL-BORE 25\n";
+        let result = import_pcf(pipe).unwrap();
+        assert_eq!(result.summary.dns_used, [25]);
+        assert!(result.warnings.iter().any(|w| w.code == "pcfComponentBore"));
+        let inch = pipe.replace("BORE MM", "BORE INCH").replace("BORE 25", "BORE 2");
+        assert_eq!(import_pcf(&inch).unwrap().summary.dns_used, [50]);
+        let explicit = pipe.replace(" 0 0\n", " 0 0 80\n");
+        assert_eq!(import_pcf(&explicit).unwrap().summary.dns_used, [80]);
+        for suffix in ["NaN", "-1", "0", "25 50", "25\n    NOMINAL-BORE 50"] {
+            assert!(import_pcf(&pipe.replace("25", suffix)).is_err());
+        }
+        let elbow = "ELBOW\n    END-POINT 1000 0 0\n    END-POINT 1000 1000 0\n    NOMINAL-BORE 25\n    RADIUS 38\n";
+        let err = import_pcf(&format!("{pipe}{elbow}")).unwrap_err();
+        assert!(err.contains("CENTRE-POINT") && err.contains("exceeds twice"));
     }
 
     #[test]

@@ -1,3 +1,4 @@
+import { findSegments } from "./import-audit-roundtrip-segments.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
 import type { StressModelData, Vec3 } from "./types.ts";
 
@@ -5,8 +6,14 @@ import type { StressModelData, Vec3 } from "./types.ts";
 // inside tagged unions. IDs are labels only. PCF can reorder or split runs.
 type Node = { id: number; position: Vec3; support: unknown; hydraulic: unknown; externalLoadKn?: unknown; imposedDisplacementM?: unknown; name?: string };
 type Edge = { id: number; from: number; to: number; name?: string; kind: Record<string, unknown>; material: string; hydraulicData?: unknown };
-type Wire = { nodes: Node[]; edges: Edge[]; conditions: {id:string}[]; installTemperatureC: number;
-  stressData?: Pick<StressModelData, "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints"> & {
+export type Wire = { nodes: Node[]; edges: Edge[]; conditions: {id:string}[]; installTemperatureC: number;
+  stressData?: Pick<StressModelData, "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "bilinearStops"> & {
+    ciiBends?: {chords:number[]}[];
+    nodeLinks?: {a:number;b:number;dofs?:boolean[]}[];
+    guideStops?: Record<string,number>;
+    fixedDofs?: Record<string,boolean[]>;
+    oneWayDofs?: Record<string,number[]>;
+    cases?: Record<string,{loads?:Record<string,number[]>; movements?:Record<string,(number|null)[]>; edges?:Record<string,unknown>}>;
     pumps?: Record<string,{centerM?:Vec3; shaftAxis?:Vec3}>
   }; materials:unknown; fluid:unknown; obstacles?:{id:string;min:Vec3;max:Vec3}[] };
 export type Transfer = "pcf" | "cii";
@@ -59,6 +66,12 @@ function indexEdges(edges:Edge[]) {
   return groups;
 }
 
+function recordDifferences(changes:Change[]) {
+  return function(group:Category,field:string,before:unknown,after:unknown,source?:string,returned?:string) {
+    if (!same(before,after)) changes.push({group,field,before:before??null,after:after??null,source,returned});
+  }
+}
+
 export function compareWire(a:Wire, b:Wire) {
   for (const net of [a,b]) {
     unique(net.nodes,"node");
@@ -67,10 +80,9 @@ export function compareWire(a:Wire, b:Wire) {
     if (net.edges.some(e=>!ids.has(e.from) || !ids.has(e.to) || e.from===e.to)) throw Error("Invalid run endpoints.");
   }
   const changes:Change[] = [];
-  function check(group:Category,field:string,before:unknown,after:unknown,source?:string,returned?:string) {
-    if (!same(before,after)) changes.push({group,field,before:before??null,after:after??null,source,returned});
-  }
+  const check = recordDifferences(changes);
   const left = a.stressData, right = b.stressData;
+  const names=new Set([...Object.keys(left?.cases??{}),...Object.keys(right?.cases??{})]);
   const oldReducers = new Set(left?.ciiReducerMidpoints), newReducers = new Set(right?.ciiReducerMidpoints);
   const oldNodes = indexNodes(a.nodes), newNodes = indexNodes(b.nodes);
   const nodes = new Map<number,number>();
@@ -91,24 +103,39 @@ export function compareWire(a:Wire, b:Wire) {
     check("Loads","Hydraulic boundary",n.hydraulic,mate.hydraulic,...ids);
     check("Loads","External load · kN, kN·m",n.externalLoadKn,mate.externalLoadKn,...ids);
     check("Loads","Imposed motion · m",n.imposedDisplacementM,mate.imposedDisplacementM,...ids);
+    for(const [key,label] of [["snubbers","Snubbers"],["bilinearStops","Bilinear stops"],
+      ["oneWayDofs","One-way DOFs"],["fixedDofs","Fixed DOFs"],["guideStops","Guide stop · m"]] as const)
+      check("Supports",label,left?.[key]?.[n.id],right?.[key]?.[mate.id],...ids);
+    for(const name of names){
+      const x=left?.cases?.[name],y=right?.cases?.[name];
+      check("Loads",name+" · Load · kN, kN·m",x?.loads?.[n.id],y?.loads?.[mate.id],...ids);
+      check("Loads",name+" · Motion · m, rad",x?.movements?.[n.id],y?.movements?.[mate.id],...ids);
+    }
     check("Labels","Node tag",n.name,mate.name,...ids);
   }
   const usedNodes = new Set(nodes.values());
+  // Compare links in the received ID space only when BOTH endpoints
+  // matched. An ambiguous pair is a topology issue, not a changed support.
+  const links=(net:Wire,source:boolean)=>{
+    const pairs:string[]=[];
+    for(const {a,b,dofs} of net.stressData?.nodeLinks??[]){
+      const x=source?nodes.get(a):usedNodes.has(a)?a:undefined;
+      const y=source?nodes.get(b):usedNodes.has(b)?b:undefined;
+      if(x===undefined||y===undefined) {
+        const link={a,b,dofs};
+        check("Topology","Unpaired linked nodes",source?link:null,source?null:link);
+      } else pairs.push(JSON.stringify([Math.min(x,y),Math.max(x,y),dofs]));
+    }
+    return pairs.sort();
+  };
+  check("Supports","Linked node pairs · returned IDs",links(a,true),links(b,false));
   for (const n of b.nodes) if (!usedNodes.has(n.id))
     check("Topology","Unpaired return node · m",null,n.position,undefined,"N"+n.id);
-  const oldEdges = indexEdges(a.edges), newEdges = indexEdges(b.edges);
-  const edges = new Map<number,number>();
-  for (const e of a.edges) {
-    const u = nodes.get(e.from), v = nodes.get(e.to);
-    const matches = u===undefined || v===undefined ? [] : newEdges.get(pair(u,v)) ?? [];
-    const item = "E"+e.id;
-    if (matches.length !== 1 || oldEdges.get(pair(e.from,e.to))!.length !== 1) {
-      check("Topology",matches.length ? "Ambiguous run" : "Unpaired run", [e.from,e.to],null,item);
-      continue;
-    }
-    const mate = matches[0], ids = [item,"E"+mate.id] as const;
-    edges.set(e.id,mate.id);
-    if (mate.from !== u) check("Topology","Direction","Forward","Reversed",...ids);
+  function edgeChanges(e:Edge,mate:Edge,opposite:boolean) {
+    const ids = ["E"+e.id,"E"+mate.id] as const;
+    const rows: Change[] = [];
+    const check = recordDifferences(rows);
+    if (opposite) check("Topology","Direction","Forward","Reversed",...ids);
     for (const k of new Set([...Object.keys(e.kind),...Object.keys(mate.kind)])) {
       check("Components", k==="kind" ? "Component type" : k, e.kind[k],mate.kind[k],...ids);
     }
@@ -121,10 +148,27 @@ export function compareWire(a:Wire, b:Wire) {
     check("Fittings","Miter joints",miter?.joints,otherMiter?.joints,...ids);
     // A miter belongs to the downstream node of its carrying edge. The
     // same count on a reversed edge would put it at the opposite end.
-    if (miter && otherMiter && mate.to !== v)
+    if (miter && otherMiter && opposite)
       check("Fittings","Miter location","At source end N"+e.to,"At opposite end N"+mate.to,...ids);
     check("Loads","Hydraulic data",e.hydraulicData,mate.hydraulicData,...ids);
     check("Labels","Run tag",e.name,mate.name,...ids);
+    for(const name of names)
+      check("Loads",name+" · Run conditions",left?.cases?.[name]?.edges?.[e.id],right?.cases?.[name]?.edges?.[mate.id],...ids);
+    return rows;
+  }
+  const oldEdges = indexEdges(a.edges), newEdges = indexEdges(b.edges);
+  const edges = new Map<number,number>();
+  for (const e of a.edges) {
+    const u = nodes.get(e.from), v = nodes.get(e.to);
+    const matches = u===undefined || v===undefined ? [] : newEdges.get(pair(u,v)) ?? [];
+    const item = "E"+e.id;
+    if (matches.length !== 1 || oldEdges.get(pair(e.from,e.to))!.length !== 1) {
+      check("Topology",matches.length ? "Ambiguous run" : "Unpaired run", [e.from,e.to],null,item);
+      continue;
+    }
+    const mate = matches[0];
+    edges.set(e.id,mate.id);
+    changes.push(...edgeChanges(e,mate,mate.from !== u));
   }
   const used = new Set(edges.values());
   for (const e of b.edges) if (!used.has(e.id))
@@ -147,7 +191,12 @@ export function compareWire(a:Wire, b:Wire) {
   const order = ["Fittings","Topology","Components","Supports","Loads","Properties","Labels"];
   const rank = (r:Change) => r.field==="Component type" ? -1 : order.indexOf(r.group);
   changes.sort((x,y)=>rank(x)-rank(y));
-  return {toleranceM, missingObstacleIds, nodePairs:[...nodes], edgePairs:[...edges], changes,
+  // Suggestions never turn an unpaired run into a unique match. Interior
+  // points must be isolated in their own file and absent in the other.
+  const segments = edges.size === a.edges.length && edges.size === b.edges.length ? []
+    : findSegments(a,b,nodes,toleranceM,n=>oldNodes(n).length + newNodes(n).length===1,
+      (x,y,opposite)=>edgeChanges(x,y,opposite));
+  return {toleranceM, segments, missingObstacleIds, nodePairs:[...nodes], edgePairs:[...edges], changes,
     counts:{sourceNodes:a.nodes.length, returnedNodes:b.nodes.length, sourceEdges:a.edges.length, returnedEdges:b.edges.length}};
 }
 
@@ -213,6 +262,9 @@ export async function compareReceived(network: Wire, file: File, execute: (s:str
     format:extension, command, fileName:file.name, fileBytes:bytes.length, fileSha256:sha256Hex(bytes),
     scope:"User-supplied return compared locally after import. No external program was run. File origin, engineering equivalence and design acceptance are unverified.",
     importWarnings:reply.data.warnings ?? [],
+    // These assignments refer to the original neutral file. A landmark
+    // translation must never move or renumber this evidence.
+    ...(reply.data.sourceRecords ? {sourceRecords:reply.data.sourceRecords} : {}),
     ...(placed??raw),
     alignment:placed && {...placed.alignment,originalPairedNodes:raw.nodePairs.length,originalPairedRuns:raw.edgePairs.length,
       originalChanges:raw.changes.length,scope:"User-selected translation of received points into current axes. No rotation or unit conversion. Check a second landmark."},

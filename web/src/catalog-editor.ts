@@ -1,3 +1,4 @@
+import { openLibrary } from "./catalog-library-view.ts";
 import { envelopeParts, nodeFamilies, valveFamilies, type VisualCatalog } from "./catalog.ts";
 import type { PipingNetwork, SelectionTarget } from "./types.ts";
 
@@ -7,7 +8,7 @@ const sections: Record<Section, string> = {
 };
 
 export function catalogFile(data: VisualCatalog) {
-  return { ...data, valves: data.valves.map(({native, ...v}) => native ? {...v, faceM:"native"} : v) };
+  return { ...data, envelopes:data.envelopes.filter(v=>!v.templateSource), valves: data.valves.map(({native, ...v}) => native ? {...v, faceM:"native"} : v) };
 }
 
 export function editCatalog(network: PipingNetwork, selection: SelectionTarget, current: VisualCatalog | undefined,
@@ -16,7 +17,7 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
   dialog.id = "catalog-editor";
   dialog.setAttribute("aria-labelledby", "catalog-heading");
   dialog.innerHTML = `
-    <header><strong id="catalog-heading">Visual catalog</strong><button type="button" aria-label="Close">×</button></header>
+    <header><strong id="catalog-heading">Visual catalog</strong><button type="button" data-library>Library…</button><button type="button" aria-label="Close">×</button></header>
     <form>
       <div class="catalog-meta"></div>
       <nav aria-label="Assignment type"></nav>
@@ -37,8 +38,20 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
   const save = form.querySelector<HTMLButtonElement>("[data-export]")!;
   save.disabled = !current;
   save.onclick = download;
-  dialog.querySelectorAll<HTMLButtonElement>("header button,[data-cancel]").forEach(b => b.onclick = () => dialog.close());
+  dialog.querySelectorAll<HTMLButtonElement>("header [aria-label=Close],[data-cancel]").forEach(b => b.onclick = () => dialog.close());
   dialog.onclose = () => dialog.remove();
+  dialog.querySelector<HTMLButtonElement>("[data-library]")!.onclick=()=>{
+    const id=section==="accessories" ? Number(target.value) : lastNode;
+    openLibrary(network,id,current,async(items)=>{
+      const data=current ? catalogFile(current) : {
+        spec:"Component library",source:"Per component",revision:"1",accessories:[]
+      };
+      const assigned=new Set(items.map(item=>item.node));
+      data.accessories=[...data.accessories.filter(a=>!assigned.has(a.node)),...items];
+      await apply(data,{kind:"node",id:items[0].node});
+      dialog.close();
+    });
+  };
 
   function control(parent: Element, title: string, input: HTMLInputElement | HTMLSelectElement, name: string, value?: string | number) {
     const label = document.createElement("label");
@@ -75,13 +88,20 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
     const rows=current?.envelopes.filter(e=>e.anchor===anchor && e.id===Number(raw)) ?? [];
     const selected=part ?? rows[0]?.part ?? (anchor==="node"?"support":"body");
     const row=rows.find(e=>e.part===selected);
-    remove.disabled=!row;
+    remove.disabled=!row || !!row.templateSource;
+    submit.disabled=!!row?.templateSource;
     const parts=choice("Component","part",Object.keys(envelopeParts),selected);
     for(const option of parts.options) {
       const key=option.value as keyof typeof envelopeParts;
       option.textContent=(rows.some(e=>e.part===key)?"✓ ":"")+envelopeParts[key];
     }
     parts.onchange=()=>populate(parts.value);
+    if(row?.templateSource) {
+      const note=document.createElement("small");
+      note.textContent="Generated from "+row.templateSource.model+". Edit in Library or remove its Accessory. Review expected host pipe contact.";
+      fields.append(note);
+      return;
+    }
     const shape=choice("Envelope","shape",["box","cylinderX","cylinderY","cylinderZ"],row?.shape ?? "box");
     const desc=document.createElement("small");
     desc.className="envelope-help";
@@ -161,6 +181,14 @@ export function editCatalog(network: PipingNetwork, selection: SelectionTarget, 
       field("Line ID","line",line?.line);
     } else if (section === "accessories") {
       const a = current?.accessories.find(r => r.node === id);
+      if(a?.template) {
+        const note=document.createElement("small");
+        note.className="envelope-help";
+        note.textContent=a.tag+" · "+a.template.name+". Edit via Library or remove here.";
+        fields.append(note);
+        submit.disabled=true;
+        return;
+      }
       choice("Family","family",nodeFamilies,a?.family ?? "gauge");
       field("Tag","tag",a?.tag);
       field("Diameter (mm)","diameter",mm(a?.diameterM),true);
