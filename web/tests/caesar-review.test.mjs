@@ -304,10 +304,20 @@ test('a prescribed 100 mm on a yielding spring axis cannot appear as zero travel
   network.nodes[1].support = {kind:'anchor'};
   network.stressData.fixedDofs[1] = [true,false,true,true,true,true];
   network.stressData.bilinearStops[1] = [{dof:1,yieldLoad:5,secondStiffness:10}];
-  await p.setInputFiles('#file-upload',{name:'stop.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({network}))});
+  // The ordinary solve now rejects the unrepresented movement during
+  // import. It must leave the active, solved model intact.
+  const before = await save(p);
+  await load(p,'stop.json',JSON.stringify({network}));
+  await p.locator('.toast.fail').filter({hasText:/OPE1 N1 Y: prescribed movements cannot be applied/}).waitFor();
+  assert.deepEqual((await save(p)).network,before.network);
+
+  // A stress-only draft retains the input for both diagnostic paths.
+  await load(p,'stop-draft.json',JSON.stringify({importFormat:'stress',network}));
   await title(p,network.name);
-  await p.click('#tab-button-issues');
-  await p.click('#toggle-structural-review');
+  const draft = await save(p);
+  assert.equal(draft.evaluation,undefined);
+  assert.deepEqual(draft.network.nodes[0].imposedDisplacementM,[0,0.1,0]);
+  assert.equal(await p.isEnabled('#btn-export-md'),false);
   const panel = p.locator('#structural-review');
   for (const [mode,label] of [['backbone','Run stress only'],['history','Run cycles']]) {
     await panel.getByLabel('Structural analysis mode').selectOption(mode);

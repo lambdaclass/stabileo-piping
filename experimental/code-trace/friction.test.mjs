@@ -173,3 +173,26 @@ test('static reporting rejects prescribed pipe travel on a nonlinear rest instea
     assert.match(result.message, /HEAT N22 X.*prescribed movements/, request.command);
   }
 });
+
+test('unsupported node translations and stale case movements fail across WASM reporting paths', () => {
+  for (const legacy of [true, false]) {
+    const network = frictionSpan('HEAT');
+    if (legacy) {
+      network.nodes[1].support = {kind: 'free'};
+      network.nodes[1].imposedDisplacementM = [0, 0, -0.02];
+    } else {
+      // N23 is not in the pipe network, even if the rest creates an internal node there.
+      network.stressData.cases.HEAT.movements = {23: [null, null, 0, null, null, null]};
+    }
+    for (const request of [
+      { command: 'solveStress', options: constraints.stressOptions },
+      { command: 'generateReport', constraints },
+      { command: 'supportLoadSheet', conditionIndex: 0, options: constraints.stressOptions },
+      { command: 'designSpringHangers', hangerNodes: [22], options: constraints.stressOptions },
+    ]) {
+      const result = JSON.parse(execute_command_json(JSON.stringify({ ...request, network })));
+      assert.equal(result.status, 'error', request.command);
+      assert.match(result.message, legacy ? /HEAT N22 Z.*prescribed movements/ : /HEAT N23 Z.*prescribed movements/, request.command + ' · ' + result.message);
+    }
+  }
+});

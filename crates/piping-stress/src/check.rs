@@ -97,7 +97,7 @@ pub(crate) fn solve_solution(
     if backbone {
         crate::compiler::check_review_movements(net, &cond.id, &compiled)?;
     } else {
-        crate::compiler::check_case_movements(net, &cond.id, &compiled)?;
+        crate::compiler::check_operating_movements(net, &cond.id, &compiled)?;
     }
 
     let has_friction = compiled.use_nonlinear_contact
@@ -1374,6 +1374,8 @@ fn evaluate_compiled_results(
         pump_checks,
         nozzle_load_sets,
         detected_tees: compiled.tees.len(),
+        directional_tee_nodes: compiled.inclined_fittings.iter().map(|t| t.fitting.node_id)
+            .collect::<std::collections::BTreeSet<_>>().into_iter().collect(),
         unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
         friction_enveloped: false,
         pipeline,
@@ -2685,6 +2687,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> Result<StressRes
         pump_checks,
         nozzle_load_sets: a.nozzle_load_sets.into_iter().chain(b.nozzle_load_sets).collect(),
         detected_tees: a.detected_tees.max(b.detected_tees),
+        directional_tee_nodes: a.directional_tee_nodes,
         unverified_sif_nodes: &a.unverified_sif_nodes | &b.unverified_sif_nodes,
         friction_enveloped: true,
         pipeline: envelope_pipeline(a.pipeline, b.pipeline),

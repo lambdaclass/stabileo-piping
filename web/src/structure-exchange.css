@@ -57,3 +57,10 @@
 #structure-exchange .sx-action label { font-size:11px; color:var(--text-muted); }
 #structure-exchange .sx-action input { display:block; width:100%; min-width:0; padding:5px; margin-top:2px; font:12px var(--font-mono); }
 @media(max-width:760px) { #structure-exchange .sx-action { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+#structure-exchange .sx-seats { display:grid; gap:5px; padding:9px; background:#eef6fa; margin-top:8px; }
+#structure-exchange .sx-seats strong { font-size:11px; font-weight:500; }
+#structure-exchange [data-all-cases] { display:grid; grid-template-columns:repeat(auto-fit,minmax(165px,1fr)); gap:6px; margin:8px 0; max-height:175px; overflow:auto; }
+#structure-exchange [data-all-cases] button { display:grid; gap:3px; padding:7px 9px; border:var(--rule); border-radius:4px; background:var(--bg-subtle); text-align:left; color:inherit; font:11px var(--font-sans); cursor:pointer; }
+#structure-exchange [data-all-cases] strong { font-size:13px; }
+#structure-exchange [data-all-cases] button:is([aria-pressed="true"],:hover) { border-color:var(--active); background:#e5f4fa; color:#075571; }
+#structure-exchange .sx-lift { color:#914500; font-weight:600; }

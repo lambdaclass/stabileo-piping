@@ -2,6 +2,31 @@
 
 The [review command](../crates/piping-stress/src/rack_coupling.rs) exchanges pipe reactions and rack motion in both directions. By default it solves sustained (SUS) and operating (OPE) equilibrium separately. The optional [friction study](#coulomb-loading-and-unloading) supports [mixed friction and repeated cycles](#mixed-friction-and-repeated-cycles). The optional [member screen](#member-limits-and-rack-load-combinations) checks project limits for additional rack load combinations. Results are diagnostic and leave the design evaluation, model geometry and standard displacement plots unchanged.
 
+## Place supports along rack members
+
+Open the [transfer header](examples/rack-bays.json). Under **Deliverables
+→ Support load sheet**, set **Tol (mm)** to 160 and load the [two-bay
+rack](examples/rack-bays.stabileo.txt). In **Rack exchange**, review the
+matched locations. The pipe supports sit 150 mm above the beam axes.
+
+Select **Use rigid arms** to include these offsets, then **Include rack
+self-weight** at 7,850 kg/m³ and **Coupled P-Δ**. Compare the sustained
+and operating cases for HOT and COLD. The HOT operating case lifts the
+rests at N2 and N4. The JSON includes the four matched stations and both
+conditions. Changing the placement or offset option invalidates the study.
+
+The coupled solve splits M5 at 1, 3.5 and 6 m and M6 at 1 m in a temporary
+frame. Each segment contributes its own weight once. The original structural
+file remains intact. Additional permanent loads must refer to original
+nodes. An ambiguous attachment or an offset over 1 µm without explicit
+consent stops the calculation.
+
+This workflow accepts a bare 3D frame with fixed bases and declared
+sections with equal bending inertias. The nonlinear rack option excludes
+friction. Inspect the deformed moment balance warning even when the
+force checks and iteration tolerances pass. The [station tests](../web/tests/structure-exchange-seats.test.mjs)
+compare these results with an explicitly subdivided frame.
+
 ## Optional rack P-Delta feedback
 
 In **Issues → Structural review → Rack coupling · Static 3D**, activate **Rack P-Δ** to update the pipe loads under second-order rack motion. Use [the braced rack](examples/rack-braced.json) for a study with applied frame loads, rotated coordinates and offset attachments. In the API, set `rackSecondOrder` to `true` alongside `study` on `reviewRackCoupling`. The default is false. Uploading a request that explicitly asks for second order requires activating the option in the UI. For a comparison of both solutions with a bare Stabileo frame and optional self-weight, see [Rack exchange](STRUCTURE_2.md).

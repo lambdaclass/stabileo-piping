@@ -8,7 +8,7 @@ use std::f64::consts::PI;
 use dedaliano_engine::element::compute_local_axes_3d;
 use crate::support_contact::GapElement;
 use dedaliano_engine::types::{
-    AnalysisResults3D, ConnectorElement, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
+    AnalysisResults3D, ConnectorElement, Constraint, EqualDOFConstraint, LinearMPCConstraint, MPCTerm, MassInput3D, SolverDistributedLoad3D, SolverElement3D, SolverInput3D,
     SolverLoad3D, SolverMaterial, SolverNodalLoad3D, SolverNode3D, SolverSection3D,
     SolverSupport3D, SolverThermalLoad3D,
 };
@@ -205,6 +205,8 @@ pub(crate) struct CompiledModel {
     pub node_modulus_ratio: BTreeMap<NodeId, f64>,
     /// Junctions on the original members, before branch flexibility splits the frame.
     pub tees: Vec<Junction>,
+    /// Rotational springs projected into the principal frames of inclined branches.
+    pub inclined_fittings: Vec<InclinedFitting>,
     pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub warnings: Vec<String>,
     /// Plan translation subtracted from every node's x, y when the model was built about the
@@ -1290,9 +1292,9 @@ pub(crate) fn compile_frame(
                 }
             }
             let translation = fittings_of(&node_fittings, |eid| elem_fitting_pipe.get(&eid).copied());
-            for f in translation.fittings.iter().filter(|f| !f.directional && (!turning || f.axes.is_none())) {
+            for f in translation.fittings.iter().filter(|f| f.axes.is_none()) {
                 warnings.push(format!(
-                    "Node {}: B31J branch connection is not aligned with the global axes; its branch flexibility uses k_ib about every axis instead of k_ib, k_ob and k_tb in their directions.",
+                    "Node {}: B31J branch plane is undefined; its branch flexibility uses k_ib about every axis instead of k_ib, k_ob and k_tb in their directions.",
                     f.node_id
                 ));
             }
@@ -1873,6 +1875,7 @@ pub(crate) fn compile_frame(
 
     // Apply identical twin nodes, rigid lengths & rotational connectors to SUS and OPE models.
     let mut branch_rigid_lengths = Vec::new();
+    let mut inclined_fittings = Vec::new();
     if !fitting_specs.is_empty() {
         let mut sus_next_node = next_node_id;
         let mut sus_next_conn = 1usize;
@@ -1882,6 +1885,7 @@ pub(crate) fn compile_frame(
             &mut sus_next_node,
             &mut sus_next_conn,
             turning,
+            &mut inclined_fittings,
         )?;
 
         let mut ope_next_node = next_node_id;
@@ -1892,6 +1896,7 @@ pub(crate) fn compile_frame(
             &mut ope_next_node,
             &mut ope_next_conn,
             turning,
+            &mut Vec::new(),
         )?;
         debug_assert_eq!(rigid_lengths, ope_rigid_lengths);
 
@@ -2108,6 +2113,7 @@ pub(crate) fn compile_frame(
         edges,
         node_modulus_ratio,
         tees,
+        inclined_fittings,
         unverified_sif_nodes,
         warnings,
         plan_offset: offset,
@@ -2440,8 +2446,8 @@ impl CompiledModel {
 /// Inserts the ASME B31J branch flexibility of each branch connection as in B31J-2017 Figure
 /// 1-6: a rigid length along the branch from the intersection point `f.node_id` to the run
 /// pipe surface (`f.surface_offset_m`), then a zero-length connector to a twin node where the
-/// branch element starts, rigid in translation (`1e12 kN/m`) with the rotational stiffnesses
-/// `f.stiffness_knm_per_rad` about global X, Y and Z. Without an offset, or when the branch
+/// branch element starts. The connector uses `TEE_TRANSLATION_KN_M` and the three rotational
+/// stiffnesses in the tee frame. Without an offset, or when the branch
 /// element is not longer than twice the offset, the connector sits at the intersection point.
 ///
 /// The rigid length is a new element (`RIGID_STIFFNESS_FACTOR` times the branch section) that
@@ -2457,6 +2463,7 @@ pub(crate) fn apply_fittings(
     next_node_id: &mut usize,
     next_connector_id: &mut usize,
     turning: bool,
+    inclined: &mut Vec<InclinedFitting>,
 ) -> Result<Vec<Option<usize>>, String> {
     let mut next_elem_id = input.elements.values().map(|e| e.id).max().unwrap_or(0) + 1;
     let mut next_sec_id = input.sections.values().map(|s| s.id).max().unwrap_or(0) + 1;
@@ -2578,9 +2585,60 @@ pub(crate) fn apply_fittings(
         input.nodes.insert(twin.to_string(), SolverNode3D { id: twin, ..twin_at });
         let cid = *next_connector_id;
         *next_connector_id += 1;
-        input.connectors.insert(cid.to_string(), ConnectorElement { id: cid, ..fitting_connector(f, base, twin) });
+        let mut connector = fitting_connector(f, base, twin);
+        connector.id = cid;
+        if let Some(frame) = f.axes.filter(|_| !f.directional) {
+            inclined.push(InclinedFitting { connector_id: cid, run: base, branch: twin, fitting: *f });
+            let directions = [frame.normal, cross3(frame.normal, frame.branch), frame.branch];
+            connector.node_i = principal_node(input, next_node_id, base, directions);
+            connector.node_j = principal_node(input, next_node_id, twin, directions);
+            // The zero-length connector maps global XYZ to local x, z, -y.
+            [connector.k_moment, connector.k_bend_z, connector.k_bend_y] = f.joint_stiffness_knm_per_rad;
+        }
+        input.connectors.insert(cid.to_string(), connector);
     }
     Ok(rigid_ids)
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct InclinedFitting {
+    pub connector_id: usize,
+    pub run: usize,
+    pub branch: usize,
+    pub fitting: FittingSpec,
+}
+
+/// The engine's coincident spring is diagonal. At each end introduce a
+/// dependent node with the same translation and rotation Rθ. The engine
+/// eliminates these coordinates, assembling Rᵀ diag(K) R on the real
+/// rotations. This adds neither support reactions nor external loads.
+fn principal_node(
+    input: &mut SolverInput3D,
+    next_id: &mut usize,
+    master: usize,
+    directions: [[f64; 3]; 3],
+) -> usize {
+    let id = *next_id;
+    *next_id += 1;
+    let node = input.nodes[&master.to_string()].clone();
+    input.nodes.insert(id.to_string(), SolverNode3D { id, ..node });
+    input.constraints.push(Constraint::EqualDOF(EqualDOFConstraint {
+        master_node: master,
+        slave_node: id,
+        dofs: vec![0, 1, 2],
+    }));
+    for (row, direction) in directions.into_iter().enumerate() {
+        let mut terms = Vec::with_capacity(4);
+        for (axis, coefficient) in direction.into_iter().enumerate() {
+            if coefficient != 0.0 {
+                terms.push(MPCTerm { node_id: master, dof: axis + 3, coefficient });
+            }
+        }
+        // The engine eliminates the last largest coefficient on ties.
+        terms.push(MPCTerm { node_id: id, dof: row + 3, coefficient: -1.0 });
+        input.constraints.push(Constraint::LinearMPC(LinearMPCConstraint { terms }));
+    }
+    id
 }
 
 /// Tee flexibility for a finite-rotation frame: a member one run diameter long, centred on the run
@@ -2882,37 +2940,70 @@ fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
     }
 }
 
-/// A history or rotation review must not silently lose a prescribed axis.
-/// Static solves and review paths must not silently drop a prescribed pipe
-/// degree of freedom. Even a zero is a constraint. Ground motion on a gap
-/// uses the separate node translation field and cannot satisfy this check.
-pub(crate) fn check_case_movements(
+/// Validate the compiled operating state before solving it. Case movements
+/// prescribe the pipe DOF, including Some(0). The legacy translation vector
+/// instead moves an existing restraint or contact ground, with zero inert.
+pub(crate) fn check_operating_movements(
     net: &PipingNetwork,
     condition: &str,
     model: &CompiledModel,
 ) -> Result<(), String> {
     let axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
-    if let Some(case) = net.stress_data.cases.get(condition) {
+    let case = net.stress_data.cases.get(condition);
+    if let Some(case) = case {
         for (&id, motion) in &case.movements {
+            // A generated contact ground can have the ID of a stale node
+            // and is fixed on all axes. It must never satisfy a pipe DOF.
+            let pipe_node = net.node(id).is_some();
             for (axis, &value) in motion.iter().enumerate() {
                 let Some(value) = value else { continue };
+                if !value.is_finite() {
+                    return Err(format!("{condition} N{id} {}: prescribed movements must be finite.", axes[axis]));
+                }
                 let represented = model.ope_input.supports.values().any(|s| {
                     s.node_id == id
                         && s.is_inclined != Some(true)
                         && [s.rx, s.ry, s.rz, s.rrx, s.rry, s.rrz][axis]
                         && [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz][axis].unwrap_or(0.) == value
                 });
-                if !represented || !value.is_finite() {
+                if !pipe_node || !represented {
                     return Err(format!("{condition} N{id} {}: prescribed movements require a matching restrained pipe axis. Check the support and any trimmed bend corner.", axes[axis]));
                 }
+            }
+        }
+    }
+    for node in &net.nodes {
+        let Some(values) = node.imposed_displacement_m else {
+            continue;
+        };
+        let id = node.id;
+        if case.and_then(|c| c.movement(id)).is_some() {
+            continue; // Condition-specific values override the node default.
+        }
+        for (axis, value) in values.into_iter().enumerate() {
+            if !value.is_finite() {
+                return Err(format!("{condition} N{id} {}: prescribed movements must be finite.", axes[axis]));
+            }
+            if value == 0. {
+                continue;
+            }
+            let represented = model.ope_input.supports.values().any(|s| {
+                let on_pipe = s.node_id == id;
+                let on_ground = model.ground_to_pipe.get(&s.node_id) == Some(&id)
+                    && model
+                        .gap_elements
+                        .iter()
+                        .any(|g| g.node_i == s.node_id && g.carries_translation(axis));
+                (on_pipe || on_ground) && [s.dx, s.dy, s.dz][axis] == Some(value)
+            });
+            if !represented {
+                return Err(format!("{condition} N{id} {}: prescribed movements cannot be applied to this support. Check the restrained axes.", axes[axis]));
             }
         }
     }
     Ok(())
 }
 
-/// Case movements prescribe the pipe DOF, including Some(0). The legacy
-/// translation vector instead moves an existing restraint or contact ground.
 pub(crate) fn check_review_movements(
     net: &PipingNetwork,
     condition: &str,
@@ -2936,34 +3027,7 @@ pub(crate) fn check_review_movements(
             }
         }
     }
-    check_case_movements(net, condition, model)?;
-    for node in &net.nodes {
-        let Some(values) = node.imposed_displacement_m else {
-            continue;
-        };
-        let id = node.id;
-        if case.and_then(|c| c.movement(id)).is_some() {
-            continue; // Condition-specific values override the node default.
-        }
-        for (axis, value) in values.into_iter().enumerate() {
-            if value == 0. {
-                continue;
-            }
-            let represented = model.ope_input.supports.values().any(|s| {
-                let on_pipe = s.node_id == id;
-                let on_ground = model.ground_to_pipe.get(&s.node_id) == Some(&id)
-                    && model
-                        .gap_elements
-                        .iter()
-                        .any(|g| g.node_i == s.node_id && g.carries_translation(axis));
-                (on_pipe || on_ground) && [s.dx, s.dy, s.dz][axis] == Some(value)
-            });
-            if !represented || !value.is_finite() {
-                return Err(format!("{condition} N{id} {}: prescribed movements cannot be applied to this support. Check the restrained axes.", axes[axis]));
-            }
-        }
-    }
-    Ok(())
+    check_operating_movements(net, condition, model)
 }
 
 fn with_imposed_disp(mut sup: SolverSupport3D, imposed: Option<Vec3>) -> SolverSupport3D {

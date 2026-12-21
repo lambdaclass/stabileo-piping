@@ -83,7 +83,7 @@ type Output = {
 // Uniform load over the true member length. The local axes follow Stabileo's
 // compute_local_axes_3d with no roll or orientation override. Local z is the
 // projection of global Z normal to the member (global X near vertical).
-function rackGravity(frame:ReturnType<typeof bareFrame>, densityKgM3:number) {
+export function rackGravity(frame:ReturnType<typeof bareFrame>, densityKgM3:number) {
   if (!Number.isFinite(densityKgM3) || densityKgM3<=0)
     throw Error("Rack density must be a positive number in kg/m³.");
   const gravityMPerS2 = 9.80665;

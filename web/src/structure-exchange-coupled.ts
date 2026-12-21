@@ -2,7 +2,8 @@ import { execute_command_json, version } from "./wasm/piping_wasm.js";
 import { toWasmNetwork } from "./engine.ts";
 import { fingerprint } from "./offline/snapshot.ts";
 import { permanentLoads,type RackAction } from "./structure-exchange-actions.ts";
-import { prepareFrame } from "./structure-exchange-frame.ts";
+import { splitSeats } from "./structure-exchange-seats.ts";
+import { prepareFrame, rackGravity } from "./structure-exchange-frame.ts";
 import type { Exchange } from "./structure-exchange.ts";
 import { checkedSecondOrder,type RackReview } from "./rack-coupling.ts";
 import type { PipingNetwork } from "./types.ts";
@@ -52,13 +53,15 @@ function reviewCondition(wire:ReturnType<typeof toWasmNetwork>, conditionId:stri
   return {...review,cases};
 }
 
-async function solvePairs(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3:number|undefined, feedback:boolean, actions:RackAction[]) {
+async function solvePairs(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3:number|undefined, feedback:boolean, actions:RackAction[],allowOffsets:boolean) {
   if (await fingerprint(JSON.stringify(network))!==exchange.pipingSha256) throw Error("Pipe network changed.");
-  const {frame,selfWeight}=await prepareFrame(text,exchange,densityKgM3);
+  const {frame}=await prepareFrame(text,exchange);
   const wire=toWasmNetwork(network);
   // The engine computes the pipe actions. Never pass a merged model, sheet
   // totals, linear return or the study embedded in the original project file.
   const extra=permanentLoads(frame.nodes,actions);
+  const {attachments,stations,segments}=splitSeats(frame,exchange,network,allowOffsets);
+  const selfWeight=densityKgM3===undefined ? null : rackGravity(frame,densityKgM3);
   const rack={...frame,loads:[...selfWeight?.loads ?? [],...extra]};
   const conditions=[];
   const ids=network.conditions.length ? network.conditions.map(c=>c.id) : ["DEFAULT"];
@@ -66,32 +69,21 @@ async function solvePairs(text:string, exchange:Exchange, network:PipingNetwork,
     const entries=exchange.entries.filter(e=>e.conditionId===conditionId);
     if (entries.length!==2 || !["ope","sus"].every(t=>entries.some(e=>e.caseKey===t+":"+conditionId)))
       throw Error("Expected a SUS and OPE pair for "+conditionId+".");
-    const mapped=entries.map(e=>{
-      const attachments=e.supports.map(({pipe,target})=>{
-        if (target.kind!=="node" || !(target.distanceM>=0 && target.distanceM<=1e-6) || !frame.nodes[target.modelNodeId])
-          throw Error("N"+pipe+" needs a coincident rack node for coupling.");
-        return {pipeNode:pipe,rackNode:target.modelNodeId};
-      }).sort((a,b)=>a.pipeNode-b.pipeNode);
-      if (new Set(attachments.map(a=>a.rackNode)).size!==attachments.length ||
-          new Set(attachments.map(a=>a.pipeNode)).size!==attachments.length)
-        throw Error("Coupling needs a distinct rack node for each pipe support.");
-      return {attachments,placement:e.placement};
-    });
-    if (JSON.stringify(mapped[0])!==JSON.stringify(mapped[1])) throw Error("SUS and OPE placements differ.");
-    const study={...mapped[0],frame:rack};
+    const mapping={attachments,placement:entries[0].placement};
+    const study={...mapping,frame:rack};
     const linear=reviewCondition(wire,conditionId,study,entries,false);
     const second=feedback ? reviewCondition(wire,conditionId,study,entries,true) : undefined;
-    conditions.push({...mapped[0],linear,second});
+    conditions.push({...mapping,linear,second});
   }
-  return {version:version(),pipingSha256:exchange.pipingSha256,rackSha256:exchange.rackSha256,frame,selfWeight,conditions,...(extra.length ? {permanentRackLoads:extra} : {})};
+  return {version:version(),pipingSha256:exchange.pipingSha256,rackSha256:exchange.rackSha256,frame,selfWeight,conditions,...(stations.length?{stations,segments}:{}),...(extra.length ? {permanentRackLoads:extra} : {})};
 }
 
 function extraScope(loads?:ReturnType<typeof permanentLoads>) {
   return loads?.length ? "Apply permanentRackLoads once per SUS and OPE case in rack XYZ (kN, kN·m). These additional loads are included in the study fingerprint. " : "";
 }
 
-export async function solveCoupled(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number, actions:RackAction[]=[]) {
-  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,false,actions);
+export async function solveCoupled(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number, actions:RackAction[]=[], allowOffsets=false) {
+  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,false,actions,allowOffsets);
   return {format:"piping-rack-coupled/1",...inputs,
     conditions:conditions.map(({attachments,placement,linear})=>({attachments,placement,...linear})),
     scope:"Two-way static diagnostic only. Design unchanged. Apply selfWeight.loads once to the bare frame when present. "+
@@ -163,8 +155,8 @@ export function compareFeedback(linear:Review, second:Review) {
   });
 }
 
-export async function solveFeedback(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number, actions:RackAction[]=[]) {
-  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,true,actions);
+export async function solveFeedback(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number, actions:RackAction[]=[], allowOffsets=false) {
+  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,true,actions,allowOffsets);
   return {format:"piping-rack-feedback/1",...inputs,
     conditions:conditions.map(({attachments,placement,linear,second})=>{
       if (!second) throw Error("Missing coupled P-Δ solution.");

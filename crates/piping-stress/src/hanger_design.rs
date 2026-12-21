@@ -20,7 +20,7 @@ use dedaliano_engine::types::Displacement3D;
 use piping_ir::{NodeId, OperatingCondition, PipingNetwork, SupportKind};
 use serde::{Deserialize, Serialize};
 
-use crate::compiler::compile_network;
+use crate::compiler::{check_operating_movements, compile_network};
 use crate::springs::{
     choose_spring, hanger_in_condition, hanger_schedule, standard_spring_catalog, HangerKind,
     HangerRow, HangerSpec, SpringSelection,
@@ -165,6 +165,9 @@ pub fn design_spring_hangers(
     let mut travels_by_cond: Vec<BTreeMap<NodeId, f64>> = Vec::with_capacity(conditions.len());
     for cond in conditions {
         let compiled_pass2 = compile_network(&free_net, cond, &pass_opts)?;
+        // The released model must still represent every imposed movement
+        // before its hot travel can be used to select a hanger.
+        check_operating_movements(&free_net, &cond.id, &compiled_pass2)?;
         let sus_pass2 = solve_3d(&compiled_pass2.sus_input).map_err(|e| {
             format!(
                 "Hanger Pass 2 (free SUS) solve failed (ensure non-hanger restraints exist): {e}"
@@ -453,6 +456,31 @@ mod tests {
                 }
             );
         }
+    }
+
+    #[test]
+    fn operating_movements_are_checked_on_the_released_hanger_model_in_every_condition() {
+        let mut net = riser_plus_horizontal_network(250., 6.);
+        net.nodes[2].support = SupportKind::Free;
+        let mut second = net.conditions[0].clone();
+        second.id = "OPE2".into();
+        net.conditions.push(second);
+        let design = |n: &PipingNetwork| design_spring_hangers(n, &[2], &StressOptions::default(), MAX_VARIABILITY);
+        let original = design(&net).unwrap();
+        for (node, value) in [(3, -0.02), (2, 0.)] {
+            let case = net.stress_data.cases.entry("OPE2".into()).or_default();
+            case.movements.clear();
+            case.movements.insert(node, [None, None, Some(value), None, None, None]);
+            let err = design(&net).unwrap_err();
+            assert!(err.contains(&format!("OPE2 N{node} Z")), "{err}");
+        }
+        net.stress_data.cases.clear();
+        net.nodes[2].imposed_displacement_m = Some([0., 0., -0.02]);
+        assert!(design(&net).unwrap_err().contains("OPE1 N3 Z"));
+        net.nodes[2].imposed_displacement_m = None;
+        net.nodes[0].imposed_displacement_m = Some([0., 0., 0.01]);
+        let moved = design(&net).unwrap();
+        assert!(moved.hangers[0].row.travel_m > original.hangers[0].row.travel_m + 0.009);
     }
 
     #[test]

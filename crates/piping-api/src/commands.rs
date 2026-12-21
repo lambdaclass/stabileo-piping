@@ -179,6 +179,14 @@ pub enum Command {
         #[serde(default, rename = "wallTeeModel")]
         wall_tee_model: Option<piping_stress::pressure_cycle::WallTeeModel>,
     },
+    /// Structural-only comparison of global and directional tee springs for one condition.
+    ReviewTeeDirection {
+        network: PipingNetwork,
+        #[serde(default, rename = "conditionId")]
+        condition_id: Option<String>,
+        #[serde(default)]
+        options: piping_stress::tee_direction::Options,
+    },
     /// Diagnostic only. Compare declared welding tees against the historical Tutorial A convention.
     CompareWeldingTees {
         network: PipingNetwork,
@@ -1499,6 +1507,23 @@ pub fn describe_tools() -> Value {
         "additionalProperties": false
     });
 
+    let tee_direction = json!({
+        "name": "reviewTeeDirection",
+        "description": "Compare the former all-axis in-plane approximation and production directional rotational stiffness of one to twelve inclined tee connectors. Linear supports only. Structural SUS/OPE at one operating condition, without hydraulic or thermal coupling. No design verdict.",
+        "inputSchema": {
+            "type": "object", "additionalProperties": false,
+            "properties": {
+                "command": { "type": "string", "const": "reviewTeeDirection" },
+                "network": network_schema,
+                "conditionId": { "type": "string", "description": "Required for multiple conditions." },
+                "options": { "type":"object", "additionalProperties": false, "properties": {
+                    "corrosionAllowanceM": { "type": "number", "minimum": 0, "default": 0 }
+                }}
+            },
+            "required": ["command", "network"]
+        }
+    });
+
     json!({
         "schemaVersion": "1.1",
         "protocol": "mcp-compatible",
@@ -1796,6 +1821,7 @@ pub fn describe_tools() -> Value {
                     "additionalProperties": false
                 }
             },
+            tee_direction,
             {
                 "name": "compareWeldingTees",
                 "description": "Compare B31J-2017 with the historical Appendix D welding tee convention used in Tutorial A for one condition. Diagnostic only. No design verdict.",
@@ -3015,6 +3041,9 @@ pub fn execute(cmd: Command) -> CommandResponse {
                 ))
             }
         },
+        Command::ReviewTeeDirection { network, condition_id, options } => {
+            from_result(piping_stress::tee_direction::review(&network, condition_id.as_deref(), &options))
+        }
         Command::CompareWeldingTees { network, condition_id } => {
             from_result(piping_stress::tee_comparison::compare(&network, &condition_id))
         }

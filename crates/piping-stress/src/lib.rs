@@ -31,6 +31,7 @@ pub mod support_contact;
 pub mod stabileo_export;
 pub mod support_loads;
 pub mod tee_comparison;
+pub mod tee_direction;
 pub mod tees;
 
 #[cfg(test)]
@@ -817,6 +818,9 @@ pub struct StressResult {
     /// Number of B31J tee branch junctions automatically detected during compilation.
     #[serde(default)]
     pub detected_tees: usize,
+    /// Inclined B31J branches solved in their local principal directions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub directional_tee_nodes: Vec<usize>,
     /// True when results represent the governing envelope of friction and frictionless (`mu = 0`) cases.
     #[serde(default)]
     pub friction_enveloped: bool,

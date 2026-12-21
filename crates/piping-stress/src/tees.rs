@@ -1376,17 +1376,17 @@ pub struct FittingPipe {
     pub d_mean_m: f64,
 }
 
-/// Rotational stiffnesses `E * I / (k * d)` (kN·m/rad) of a branch connection, about the
-/// global X, Y and Z axes.
+/// Rotational stiffnesses `E * I / (k * d)` (kN·m/rad) of a branch connection,
+/// with the local directions and global diagonal where available.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct FittingSpec {
     pub element_id: usize,
     pub node_id: usize,
     pub stiffness_knm_per_rad: [f64; 3],
-    /// `true` when each B31J direction lies on a global axis and got its own factor. `false`
-    /// when the connection is skewed to the global axes: the solver's zero-length connector
-    /// acts in global axes, so the in-plane stiffness (`k_ib`) is applied about all three.
+    /// True when the global diagonal above represents all three principal
+    /// stiffnesses directly. For inclined joints the compiler instead
+    /// projects the rotations onto `axes` and uses the local stiffnesses.
     pub directional: bool,
     /// Branch and in-plane bending axes, when the run and branch define a plane.
     #[serde(default)]
