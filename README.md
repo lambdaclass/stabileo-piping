@@ -4,9 +4,9 @@
 </h1>
 
 <p align="center">
-  <strong>Open-source piping analysis, in a browser tab.</strong><br>
-  Move a pump or reroute a line in 3D. See how the change affects pressure drop, pipe stress
-  and the loads on equipment and supports.
+  <strong>Industrial piping analysis, in a browser tab.</strong><br>
+  Stabileo Piping is a free, open-source workbench for modeling pipe networks in 3D
+  and calculating flow, temperature, stress and equipment loads. The solver runs on your computer.
 </p>
 
 <p align="center">
@@ -18,12 +18,14 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-[![A hot water installation with a deaerator, two parallel pumps, a control valve, a steel pipe rack and a separator](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
+[![A twin-pump hot water station before and after rerouting. Moving the pumps 3 m and adding two suction supports brings peak expansion stress from 116.8% to 25.3% of the allowable. Both pumps meet API 610 Table 5 in the revised model.](docs/media/twin-pump-routing.gif)](docs/media/twin-pump-routing.gif)
 
 <p align="center"><sub>
-  Follow the yellow arrows from the deaerator on the left, through two parallel pumps and a control
-  valve, across the steel rack and up to the separator on the right. This is the workbench itself,
-  and you can <a href="#recreate-the-installation">rebuild this view</a> from files in the repository.
+  Peak expansion stress drops from <strong>116.8% to 25.3%</strong> of the allowable while each pump still delivers <strong>22 L/s</strong>.<br>
+  Both pumps meet <strong>API 610 Table 5</strong> in the revised model. The highest nozzle load reaches <strong>90.4%</strong> of its limit.<br>
+  <a href="#recreate-the-installation">Compare the two models</a> ·
+  <a href="docs/PUMP_ROUTING.md#a-station-within-table-5">Check the numbers</a> ·
+  <a href="docs/media/twin-pump-routing.gif">Watch at full size</a>
 </sub></p>
 
 > [!WARNING]
@@ -35,13 +37,14 @@
 
 ## What it is
 
-Stabileo Piping is a free, open-source workbench for engineers who design and review industrial piping systems.
-It combines hydraulics, heat transfer and pipe stress analysis in one 3D model. The solver runs
-locally in your browser, so you can analyse a plant without uploading its model to a server.
+Stabileo Piping brings the layout of an industrial piping system and its engineering calculations
+into one model. A line drawn between two vessels defines the path the fluid follows, the length
+of pipe that expands as it heats up and the points where loads reach the supporting structure.
 
-It is part of [Stabileo](https://github.com/lambdaclass/stabileo), the open-source structural
-analysis project. Both use the same finite element engine. Stabileo Piping adds the fluid network,
-operating conditions and piping code checks needed to study how a line behaves in service.
+The project shares its finite element engine with [Stabileo](https://github.com/lambdaclass/stabileo),
+the open-source structural analysis project. The piping solver adds the fluid network, operating
+conditions and piping code checks. Rust compiled to WebAssembly runs the calculations locally
+in the browser.
 
 A layout designer can move a pump and check that there is room to remove its motor. A piping
 engineer can inspect the loads on its nozzles and trace a stress check back to the forces,
@@ -59,27 +62,37 @@ stress model and support load sheet are separate, each person reviewing the chan
 that all three still describe the same installation. Stabileo Piping keeps the geometry and
 operating conditions together so the team can review the consequences of one edit.
 
-Take the hot water line above. What happens if you move one of the pumps?
+The two pumps in the animation each deliver 22 L/s of water at 150 °C. In the original
+layout, the short suction branches leave little room for thermal expansion. Both exceed
+the allowable expansion stress where they meet the supply header.
 
-1. **Hydraulics.** The new route changes the pipe length and may add bends. Enter the losses
-   for the new fittings and solve again to see where the pumps operate on their curves.
-2. **Temperature.** The flow rate affects how much heat the water loses on the way to the
-   separator. The thermal calculation supplies a mean fluid temperature for each run. You can
-   inspect [which temperature the stress analysis used](docs/INDUSTRIAL_VIEWER_11.md), including overrides.
-3. **Stress.** As the pipe heats up, its anchors, guides and nozzles restrain its growth.
-   Check the sustained and expansion stresses against ASME B31.3 and the forces and moments
-   on the pump nozzles against API 610.
-4. **Structure.** The support loads deflect the rack. A moving support can lose contact with
-   the pipe. In a separate [coupled study](docs/STRUCTURAL_COUPLING.md), the solver updates
-   pipe reactions and rack movements together. The steelwork in the picture is a visual reference.
+Moving the pumps 3 m toward the supply vessel makes room for eight 90° elbows.
+The longer runs give the pipe room to flex, but they also need support. With the new
+routing alone, the highest nozzle load still reaches **116.2% of its API 610 Table 5 limit**.
+Adding a sliding rest under each suction line brings that figure down to **90.4%**.
 
-In the built-in example, runs **E3** and **E5** reach 109.8% of the allowable expansion stress and
-the pump nozzle check fails as well. You can compare both results before and after moving
-the pump.
+- **Pipe stress.** Peak expansion stress falls from 116.8% to 25.3% of the ASME B31.3
+  allowable. The workbench shows which pipe governs in each layout.
+- **Pump loads.** The transverse force on the discharge nozzle governs for both pumps.
+  It reaches 90.4% of its limit on PUMP_A and 79.2% on PUMP_B. Both pumps also
+  meet Table 5 when the solver repeats the check without support friction.
+- **Hydraulics.** Both pumps still deliver 22 L/s. The maximum head loss across a pump’s
+  suction and discharge connections rises from 0.078 m to 0.187 m.
+  The minimum NPSH margin drops from 34.39 m to 34.34 m.
+- **Supports and cost.** The new rests, N40 and N41, carry part of the pipe weight.
+  The example estimate rises from $11,548 to $15,954, excluding installation,
+  foundations and new steelwork.
+
+The steelwork in this example is a clearance reference. The [study notes](docs/PUMP_ROUTING.md#a-station-within-table-5)
+list the remaining clearance and engineering checks. A separate [coupled study](docs/STRUCTURAL_COUPLING.md)
+calculates how rack movement changes the forces the pipe sends back to its supports.
 
 ## A tour of the workbench
 
 ### Why are two pipes red?
+
+The rest of this tour uses **Pump-to-Vessel**, the smaller example that opens by default.
+It has fewer valves and supports than the station in the animation, so its results differ.
 
 ![Two pumps feeding a hot water line. Runs E3 and E5 are red at 109.8% of the allowable expansion stress.](docs/media/stress-overview.webp)
 
@@ -178,8 +191,28 @@ the drawing and **Z** again to restore the workspace.
 
 ### Recreate the installation
 
-Start with **Examples → Pump-to-Vessel**. Save the two example files below using **Download raw
-file** on GitHub.
+The animation compares two saved models. Download the [original station](docs/examples/twin-pump-station.json)
+and the [revised station with suction supports](docs/examples/twin-pump-station-table5.json).
+Use **Download raw file** on GitHub for each model and the two reference files below.
+
+1. Choose **Model → Open** and load the original station.
+2. Load the [station catalog](docs/examples/twin-pump-station.catalog.json) in **Views → Visual catalog → Load JSON**.
+3. Load the [station steelwork](docs/examples/twin-pump-station.frame.txt) in **Structure → Open Stabileo…**.
+   Keep its original placement. Choose **Fit all** and **Plant**.
+4. Select **B31.3 → L4 EXP** to see the expansion stress. Open **Results → Pump loads**,
+   select each pump and expand **All load cases** to inspect the operating and sustained loads.
+5. Repeat with the revised station. Turn on **Display → Support tags** to locate N40 and N41.
+
+To explore other layouts, start from the original station and choose **Suggest routes…**
+on PUMP_A. The [route search](docs/PUMP_ROUTING.md#reproduce-the-two-pump-example) moves
+the pumps and reconnects the pipes. The revised example also includes two new supports
+that the search does not place automatically.
+
+### Recreate the smaller example
+
+[![The built-in example with both vessels, the pumps and the steel rack](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
+
+Start with **Examples → Pump-to-Vessel**. Save the two files below using **Download raw file** on GitHub.
 
 1. In **Views → Visual catalog → Load JSON**, open the
    [equipment catalog](docs/examples/hot-water.catalog.json). It places the deaerator at N1 and the
