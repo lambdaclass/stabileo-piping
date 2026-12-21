@@ -1,4 +1,4 @@
-import type { Transfer, roundTrip } from "./import-audit-roundtrip.ts";
+import type { TiePoint, Transfer, roundTrip, compareReceived } from "./import-audit-roundtrip.ts";
 import { auditImport, auditLabels, type AuditKind, type AuditSource } from "./import-audit.ts";
 import { fingerprint } from "./offline/snapshot.ts";
 import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
@@ -9,7 +9,7 @@ const section = (s?: {odMm?:number; wallMm?:number}) => s ? value(s.odMm) + " ×
 const format = (src?: string) => src === "cii" ? "CAESAR II" : src?.toUpperCase() || "Current network";
 
 export function openImportAudit(source: AuditSource, current: () => AuditSource, locate: (id: number) => void,
-  download: (name: string, content: string, mime: string) => void, live: boolean) {
+  download: (name: string, content: string, mime: string) => void, live: boolean, locateNode?: (id:number) => void) {
   const dialog = document.createElement("dialog");
   dialog.id = "import-audit";
   dialog.className = "modal-card";
@@ -22,6 +22,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
         <button class="btn" aria-pressed="true">Sections</button>
         <button class="btn" aria-pressed="false">PCF round trip</button>
         <button class="btn" aria-pressed="false">CII round trip</button>
+        <button class="btn" aria-pressed="false" title="Compare a PCF, CII neutral or CAESAR II input XML against this network">Compare file…</button>
       </div>
       <div id="ia-sections">
       <div id="ia-metrics"></div>
@@ -36,10 +37,23 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       <div id="ia-help">OD × wall before corrosion. Δ area compares gross metal area to the catalogue.
         Differences include rounding. Matching dimensions do not establish source equivalence.</div>
       </div>
+      <input type="file" id="ia-received" accept=".pcf,.cii,.xml" aria-label="Return model file" hidden>
       <div id="ia-trip" hidden>
         <p aria-live="polite"></p>
+        <section id="ia-align" hidden>
+          <strong>Compare origins</strong>
+          <label>Current N<input type="number" min="0" step="1" required></label>
+          <label>Received N<input type="number" min="0" step="1" required></label>
+          <button class="btn" type="button" id="ia-place">Align nodes</button>
+          <button class="btn" type="button" id="ia-reset" hidden>Use file coordinates</button>
+          <span></span>
+        </section>
         <div id="ia-ready" hidden>
+          <div id="ia-origin" hidden><strong></strong><span></span></div>
           <div id="ia-summary"></div>
+          <div id="ia-fittings" hidden><div><strong></strong><span></span></div>
+            <button type="button" class="btn">Review changes</button>
+          </div>
           <details><summary></summary><ul></ul></details>
           <div id="ia-options"><select aria-label="Difference group"></select>
             <input type="search" aria-label="Find a difference" placeholder="ID, attribute or value">
@@ -48,8 +62,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
           <div id="ia-table"><table aria-label="Exchange differences">
             <thead><tr><th>Source</th><th>Return</th><th>Attribute</th><th>Current</th><th>Reimported</th></tr></thead>
             <tbody></tbody></table></div>
-          <div class="ia-scope">Internal export and reimport · Matched by position within 0.01 mm and unique endpoints.
-            IDs may change. An unpaired run needs manual review. No external application was run.</div>
+          <div class="ia-scope"></div>
         </div>
       </div>
     </div>
@@ -61,7 +74,8 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
   const body = get<HTMLTableSectionElement>("tbody");
   get("button").onclick = () => dialog.close();
   let worker: Worker | undefined;
-  let roundTripResult: ReturnType<typeof roundTrip>["audit"] | undefined;
+  type Comparison = ReturnType<typeof roundTrip>["audit"] | Awaited<ReturnType<typeof compareReceived>>;
+  let comparison: Comparison | undefined;
   dialog.onclose = () => { worker?.terminate(); dialog.remove(); };
   document.body.append(dialog);
   dialog.showModal();
@@ -156,30 +170,57 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
   }
   order.onchange = filter.onchange = search.oninput = draw;
   draw();
-  const [sections,pcf,cii] = dialog.querySelectorAll<HTMLButtonElement>("#ia-toolbar button");
+  const [sections,pcf,cii,received] = dialog.querySelectorAll<HTMLButtonElement>("#ia-toolbar button");
   const trip = get("#ia-trip"), ready = get("#ia-ready"), progress = get("#ia-trip p");
   const file = get<HTMLButtonElement>("#ia-file");
   const group = get<HTMLSelectElement>("#ia-options select"), term = get<HTMLInputElement>("#ia-options input");
   const result = get<HTMLTableSectionElement>("#ia-table tbody");
   let identified = false;
-  pcf.disabled = cii.disabled = !live;
-  function switchView(format?: Transfer) {
+  const upload = get<HTMLInputElement>("#ia-received");
+  pcf.disabled = cii.disabled = received.disabled = !live;
+  function switchView(format?: Transfer | "received", input?: File,tie?:TiePoint) {
     if (!valid()) return;
     worker?.terminate();
     worker = undefined;
     file.onclick = null;
+    get("#ia-fittings button").onclick = null;
     group.onchange = term.oninput = null;
     result.replaceChildren();
-    roundTripResult = undefined;
+    comparison = undefined;
     save.disabled = !identified || !!format;
     sections.setAttribute("aria-pressed",String(!format));
     pcf.setAttribute("aria-pressed",String(format==="pcf"));
     cii.setAttribute("aria-pressed",String(format==="cii"));
+    received.setAttribute("aria-pressed",String(format==="received"));
     get("#ia-sections").hidden = !!format;
     ready.hidden = true;
+    const align=get("#ia-align"), reset=get("#ia-reset"), place=get<HTMLButtonElement>("#ia-place");
+    const [left,right]=align.querySelectorAll("input");
+    align.hidden=true;
+    reset.onclick=place.onclick=null;
+    left.oninput=right.oninput=null;
+    if(input) {
+      left.value=tie?String(tie.current):"";
+      right.value=tie?String(tie.received):"";
+      reset.hidden=!tie;
+      reset.onclick=()=>switchView("received",input);
+      left.oninput=right.oninput=()=>{
+        ready.hidden=true;
+        comparison=undefined;
+        save.disabled=true;
+        reset.hidden=false;
+        progress.textContent="";
+        get("#ia-align span").textContent="Choose corresponding nodes in parallel axes, then align or restore file coordinates.";
+      };
+      place.onclick=()=>{
+        if (left.reportValidity() && right.reportValidity())
+          switchView("received",input,{current:left.valueAsNumber,received:right.valueAsNumber});
+      };
+      get("#ia-align span").textContent="File coordinates · To shift the received geometry, choose the same physical point in each model. Axes must be parallel.";
+    }
     trip.hidden = !format;
     if (!format) return;
-    progress.textContent = "Exporting and reading back " + format.toUpperCase() + "…";
+    progress.textContent = input ? "Reading " + input.name + "…" : "Exporting and reading back " + format.toUpperCase() + "…";
     const job = new Worker(new URL("./import-audit.worker.ts",import.meta.url),{type:"module"});
     worker = job;
     job.onerror = () => {
@@ -189,13 +230,48 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     job.onmessage = ({data}) => {
       job.terminate();
       if (worker!==job || !valid()) return;
-      if (data.error) { progress.textContent = data.error; return; }
-      const audit: ReturnType<typeof roundTrip>["audit"] = data.audit;
+      if (data.error) {
+        progress.textContent = data.error;
+        if(tie) {
+          align.hidden=false;
+          get("#ia-align span").textContent="Alignment rejected. Choose a different pair or restore file coordinates.";
+        }
+        return;
+      }
+      const audit: Comparison = data.audit;
+      const external = "fileName" in audit;
+      const origin=get("#ia-origin");
+      origin.hidden=!external;
+      if (external) {
+        align.hidden=false;
+        const a=audit.alignment;
+        if (a) get("#ia-align span").textContent="Applied to received coordinates · N"+a.received+" → current N"+a.current+
+          " · ΔXYZ ["+a.translationM.map(v=>Number(v.toFixed(8))).join(", ")+"] m · Previously paired "+
+          a.originalPairedRuns+" runs. Verify a second landmark. No rotation.";
+        const kind={pcf:"PCF",cii:"CII neutral",xml:"CAESAR II input XML"}[audit.format];
+        get("#ia-origin strong").textContent = "Received " + kind + " · " + audit.fileName;
+        get("#ia-origin span").textContent = audit.fileBytes+" bytes · SHA-256 "+audit.fileSha256.slice(0,12);
+      }
+      file.hidden=external;
+      get("#ia-table th:last-child").textContent=external ? "Received" : "Reimported";
+      get(".ia-scope").textContent=(external
+        ? "Supplied file · Check the sender, revision and import defaults. No external program was run."
+        : "Internal export and reimport · No external application was run.")+
+        " Matched by position within 0.01 mm and unique endpoints. IDs may change. Review unpaired items manually.";
       const hasPumps = net.edges.some(e => e.kind.kind === "pump");
-      progress.textContent = !hasPumps ? "" : format === "pcf"
+      progress.textContent = external || !hasPumps ? "" : format === "pcf"
         ? "Pump tags, curves and direction use readable private Stabileo attributes. Check before sharing. Other readers may ignore them."
         : "CII drops pump identity and curves. Check the returned components before hydraulic analysis.";
-      roundTripResult = audit;
+      if (external && audit.edgePairs.length < Math.max(audit.counts.sourceEdges,audit.counts.returnedEdges)) {
+        progress.textContent = audit.edgePairs.length ? "Some runs have no unique match. Review Topology." :
+          "No paired runs. Check the model, units and coordinate frame. Run attributes could not be compared.";
+      }
+      if (audit.missingObstacleIds.length) {
+        const missing=audit.missingObstacleIds;
+        progress.textContent+=(progress.textContent?" ":"")+"Obstacle boxes missing on return ("+missing.length+") · "+
+          missing.slice(0,5).join(", ")+(missing.length>5?" …":"")+". Keep the project JSON for maintenance space and clearance checks.";
+      }
+      comparison = audit;
       save.disabled = !identified;
       ready.hidden = false;
       const {changes,edgePairs,nodePairs,counts} = audit;
@@ -208,11 +284,19 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
         block.append(num,String(label));
         stats.append(block);
       }
+      const fittings = changes.filter(c=>c.group==="Fittings");
+      const fittingBar = get("#ia-fittings"), review = get<HTMLButtonElement>("#ia-fittings button");
+      fittingBar.hidden = !fittings.length;
+      get("#ia-fittings strong").textContent = "Pump and fitting data · " + fittings.length +
+        (fittings.length===1 ? " change" : " changes");
+      get("#ia-fittings span").textContent = [...new Set(fittings.map(c=>c.field))].join(" / ");
       const notes = get<HTMLDetailsElement>("#ia-trip details");
       notes.open = false;
       const list = get("#ia-trip ul");
       list.replaceChildren();
-      for (const [phase,items] of [["Export",audit.exportWarnings],["Reimport",audit.importWarnings]]) {
+      const phases = external ? [["File import",audit.importWarnings]] :
+        [["Export",audit.exportWarnings],["Reimport",audit.importWarnings]];
+      for (const [phase,items] of phases) {
         for (const entry of items) {
           const li = document.createElement("li");
           li.textContent = phase + " · " + (entry.message ?? entry);
@@ -228,21 +312,29 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       const show = (x:unknown) => x==null ? "—" : typeof x==="string" ? x : JSON.stringify(x);
       const redraw = () => {
         result.replaceChildren();
+        review.textContent = group.value==="Fittings" && !term.value ? "Show all changes" : "Review changes";
         const q = term.value.trim().toLowerCase();
         for (const change of changes) {
           if (group.value && change.group!==group.value) continue;
-          const values = [change.source ?? "Model",change.returned ?? "—",change.field,show(change.before),show(change.after)];
+          const missing = change.group==="Fittings" && change.after===null;
+          const values = [change.source ?? "Model",change.returned ?? "—",change.field,show(change.before),missing ? "Missing" : show(change.after)];
           if (!change.source && change.returned) values[0] = "—";
           if (!change.source && !change.returned) values[1] = "Model";
           if (q && !values.join(" ").toLowerCase().includes(q)) continue;
           const row = result.insertRow();
           for (const [i,v] of values.entries()) {
             const cell = row.insertCell();
-            if (!i && change.source?.startsWith("E")) {
+            const focus = change.source?.startsWith("E") ? locate : locateNode;
+            if (!i && change.source && focus) {
               const pick = document.createElement("button");
               pick.textContent = change.source;
-              pick.onclick = () => { if (valid()) { dialog.close(); locate(Number(change.source!.slice(1))); } };
+              const id = Number(change.source.slice(1));
+              pick.title = "Locate " + change.source + " in the current model";
+              pick.onclick = () => { if (valid()) { dialog.close(); focus(id); } };
               cell.append(pick);
+            } else if (i===4 && missing) {
+              cell.className = "ia-missing";
+              cell.textContent = v;
             } else if (v.length>65) {
               const details = document.createElement("details"), summary = document.createElement("summary");
               summary.textContent = v.slice(0,48) + "…";
@@ -258,23 +350,39 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
           cell.textContent = changes.length ? "No matching changes." : "No changes in the compared fields. Check exchange assumptions.";
         }
       };
+      review.onclick = () => {
+        group.value = group.value==="Fittings" && !term.value ? "" : "Fittings";
+        term.value = "";
+        redraw();
+        get("#ia-table").scrollTop = 0;
+      };
       group.onchange = term.oninput = redraw;
       redraw();
-      file.textContent = "Save ." + format;
-      file.onclick = () => { if (valid()) download("exchange."+format,data.content,"text/plain"); };
+      if (!external) {
+        file.textContent = "Save ." + format;
+        file.onclick = () => { if (valid()) download("exchange."+format,data.content,"text/plain"); };
+      }
     };
-    job.postMessage({net,format});
+    job.postMessage({net,format,file:input,tie});
   }
   sections.onclick = () => switchView();
   pcf.onclick = () => switchView("pcf");
   cii.onclick = () => switchView("cii");
+  received.onclick = () => upload.click();
+  upload.onchange = () => {
+    const input=upload.files?.[0];
+    upload.value="";
+    if (input) switchView("received",input);
+  };
   void fingerprint(JSON.stringify(net)).then(networkSha256 => {
     if (!valid()) return;
     status.textContent = "Model SHA-256 · " + networkSha256.slice(0,12);
     identified = true;
-    save.disabled = !trip.hidden && !roundTripResult;
+    save.disabled = !trip.hidden && !comparison;
     save.onclick = () => {
-      if (valid()) download("import-review.json",JSON.stringify({...report,networkSha256,roundTrip:roundTripResult},null,2),"application/json");
+      if (!valid() || (!trip.hidden && !comparison)) return;
+      const detail = comparison && "fileName" in comparison ? {receivedFile:comparison} : {roundTrip:comparison};
+      download("import-review.json",JSON.stringify({...report,networkSha256,...detail},null,2),"application/json");
     };
   }).catch(() => {status.textContent = "Could not identify the model. Export disabled.";});
 }

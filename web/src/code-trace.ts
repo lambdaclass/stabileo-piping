@@ -1,4 +1,4 @@
-import type { CoupledConstraints, ElementStressResult, Issue, PipingNetwork, TemperatureMap } from "./types.ts";
+import type { AllowableSustained, SustainedSupportState, CoupledConstraints, ElementStressResult, Issue, PipingNetwork, TemperatureMap } from "./types.ts";
 
 // The references and row decisions come from piping-api::clauses::element_checks.
 // Keep nullable quantities, repeated pressure rows and the audit's separate scope.
@@ -37,6 +37,10 @@ export interface StressEnd {
 }
 
 interface TraceEdge {
+  slSupportState?: SustainedSupportState;
+  seSupportState?: SustainedSupportState;
+  slInstalledMpa?: number;
+  saSustained?: AllowableSustained;
   slEnd?: StressEnd;
   seEnd?: StressEnd;
   seRange?: { fromCondition?: string | null; toCondition: string };

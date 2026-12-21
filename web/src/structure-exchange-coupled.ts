@@ -1,6 +1,7 @@
 import { execute_command_json, version } from "./wasm/piping_wasm.js";
 import { toWasmNetwork } from "./engine.ts";
 import { fingerprint } from "./offline/snapshot.ts";
+import { permanentLoads,type RackAction } from "./structure-exchange-actions.ts";
 import { prepareFrame } from "./structure-exchange-frame.ts";
 import type { Exchange } from "./structure-exchange.ts";
 import { checkedSecondOrder,type RackReview } from "./rack-coupling.ts";
@@ -51,13 +52,14 @@ function reviewCondition(wire:ReturnType<typeof toWasmNetwork>, conditionId:stri
   return {...review,cases};
 }
 
-async function solvePairs(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3:number|undefined, feedback:boolean) {
+async function solvePairs(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3:number|undefined, feedback:boolean, actions:RackAction[]) {
   if (await fingerprint(JSON.stringify(network))!==exchange.pipingSha256) throw Error("Pipe network changed.");
   const {frame,selfWeight}=await prepareFrame(text,exchange,densityKgM3);
   const wire=toWasmNetwork(network);
   // The engine computes the pipe actions. Never pass a merged model, sheet
   // totals, linear return or the study embedded in the original project file.
-  const rack={...frame,loads:selfWeight?.loads ?? []};
+  const extra=permanentLoads(frame.nodes,actions);
+  const rack={...frame,loads:[...selfWeight?.loads ?? [],...extra]};
   const conditions=[];
   const ids=network.conditions.length ? network.conditions.map(c=>c.id) : ["DEFAULT"];
   for (const conditionId of ids) {
@@ -81,14 +83,19 @@ async function solvePairs(text:string, exchange:Exchange, network:PipingNetwork,
     const second=feedback ? reviewCondition(wire,conditionId,study,entries,true) : undefined;
     conditions.push({...mapped[0],linear,second});
   }
-  return {version:version(),pipingSha256:exchange.pipingSha256,rackSha256:exchange.rackSha256,frame,selfWeight,conditions};
+  return {version:version(),pipingSha256:exchange.pipingSha256,rackSha256:exchange.rackSha256,frame,selfWeight,conditions,...(extra.length ? {permanentRackLoads:extra} : {})};
 }
 
-export async function solveCoupled(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number) {
-  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,false);
+function extraScope(loads?:ReturnType<typeof permanentLoads>) {
+  return loads?.length ? "Apply permanentRackLoads once per SUS and OPE case in rack XYZ (kN, kN·m). These additional loads are included in the study fingerprint. " : "";
+}
+
+export async function solveCoupled(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number, actions:RackAction[]=[]) {
+  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,false,actions);
   return {format:"piping-rack-coupled/1",...inputs,
     conditions:conditions.map(({attachments,placement,linear})=>({attachments,placement,...linear})),
-    scope:"Two-way static diagnostic only. Design unchanged. Apply only selfWeight.loads once to the bare frame when present. "+
+    scope:"Two-way static diagnostic only. Design unchanged. Apply selfWeight.loads once to the bare frame when present. "+
+      extraScope(inputs.permanentRackLoads)+
       "Motions in m and rad, actions in kN and kN·m. Pipe, seat and onPipe in plant axes. rackMotion and onRack in rack axes. "+
       "pipeMm, seatMm, relativeMm and forceKn are translation, relative translation and force magnitudes."};
 }
@@ -96,6 +103,40 @@ export async function solveCoupled(text:string, exchange:Exchange, network:Pipin
 export type CoupledReport=Awaited<ReturnType<typeof solveCoupled>>;
 
 type Review=ReturnType<typeof reviewCondition>;
+
+type Face=NonNullable<Review["cases"][number]["connections"][number]["restraints"]>[number];
+
+function compareRestraints(node:number,before:Face[]=[],after:Face[]=[]) {
+  // The sign of the axis defines both the side of a stop and the signed force.
+  const invalid=()=>Error("Unmatched or invalid P-Δ restraint at N"+node+".");
+  const index=(faces:Face[])=>{
+    const result=new Map<string,Face>();
+    for (const f of faces) {
+      if (!["guide","lineStop","spring"].includes(f.kind) || !Array.isArray(f.axis) ||
+          f.axis.length!==3 || !f.axis.every(Number.isFinite) || Math.abs(Math.hypot(...f.axis)-1)>1e-8 ||
+          !Number.isFinite(f.forceKn) || !Number.isFinite(f.relativeM) ||
+          !(f.kind==="spring" ? f.state==="spring" : ["positive","negative","free","fixed"].includes(f.state)))
+        throw invalid();
+      const key=f.kind+":"+f.axis.join(",");
+      if (result.has(key)) throw invalid();
+      result.set(key,f);
+    }
+    return result;
+  };
+  const a=index(before), b=index(after);
+  if (a.size!==b.size) throw invalid();
+  return Array.from(b,([key,f])=>{
+    const ref=a.get(key);
+    if (!ref || ref.clearanceM!==f.clearanceM || ref.coldLoadKn!==f.coldLoadKn || ref.rateKnM!==f.rateKnM)
+      throw invalid();
+    const deltaRelativeUm=(f.relativeM-ref.relativeM)*1e6;
+    const deltaForceN=(f.forceKn-ref.forceKn)*1e3;
+    if (![deltaRelativeUm,deltaForceN].every(Number.isFinite)) throw invalid();
+    return {kind:f.kind,axis:f.axis,linearState:ref.state,state:f.state,
+      linearForceKn:ref.forceKn,forceKn:f.forceKn,deltaForceN,
+      linearRelativeM:ref.relativeM,relativeM:f.relativeM,deltaRelativeUm};
+  });
+}
 
 // Both complete equilibrium solutions must refer to the same case and
 // attachments. A linear response from a legacy engine is never a P-Δ result.
@@ -114,14 +155,16 @@ export function compareFeedback(linear:Review, second:Review) {
       const deltaOnPipeN=difference(p.onPipe,ref.onPipe,1e3);
       if (![...deltaSeatUm,...deltaOnPipeN].every(Number.isFinite))
         throw Error("P-Δ differences exceed numeric range at N"+p.pipeNode+".");
-      return {pipeNode:p.pipeNode,rackNode:p.rackNode,linearState:ref.state,state:p.state,deltaSeatUm,deltaOnPipeN};
+      const restraints=compareRestraints(p.pipeNode,ref.restraints,p.restraints);
+      return {pipeNode:p.pipeNode,rackNode:p.rackNode,linearState:ref.state,state:p.state,deltaSeatUm,deltaOnPipeN,
+        ...(restraints.length ? {restraints} : {})};
     });
     return {caseKey:c.caseKey,revision:c.revision,diagnostics:m,rows};
   });
 }
 
-export async function solveFeedback(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number) {
-  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,true);
+export async function solveFeedback(text:string, exchange:Exchange, network:PipingNetwork, densityKgM3?:number, actions:RackAction[]=[]) {
+  const {conditions,...inputs}=await solvePairs(text,exchange,network,densityKgM3,true,actions);
   return {format:"piping-rack-feedback/1",...inputs,
     conditions:conditions.map(({attachments,placement,linear,second})=>{
       if (!second) throw Error("Missing coupled P-Δ solution.");
@@ -129,9 +172,10 @@ export async function solveFeedback(text:string, exchange:Exchange, network:Pipi
         comparisons:compareFeedback(linear,second)};
     }),
     scope:"Static diagnostic only. Linear and P-Δ both recalculate pipe actions under seat motion. No frozen sheet loads. "+
-      "The bare rack includes selfWeight.loads once when present. Condensed matrices and loads are linear seeds only. "+
-      "Motions in m and rad, actions in kN and kN·m. rackMotion and onRack use rack axes. Other vectors use plant axes. "+
+      extraScope(inputs.permanentRackLoads)+"The bare rack includes selfWeight.loads once when present. Condensed matrices and loads are linear seeds only. "+
+      "Motions in m and rad, actions in kN and kN·m. rackMotion, onRack and deformedBalance use rack axes. Balance moments refer to centreM of displaced bounds. Pipe actions and seat motions use plant axes. "+
       "Differences are coupled P-Δ minus coupled linear. deltaSeatUm is seat translation in µm, deltaOnPipeN force on pipe in N. "+
+      "Restraint changes use each signed plant axis. deltaRelativeUm is pipe minus seat travel change, deltaForceN is force change on pipe. "+
       "Review equilibrium warnings before use. No capacity or stability verdict."};
 }
 

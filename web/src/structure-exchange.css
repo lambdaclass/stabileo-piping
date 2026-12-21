@@ -49,3 +49,11 @@
 #structure-exchange [data-feedback] p { margin:7px 0; color:var(--text-muted); }
 #structure-exchange [data-feedback] [data-switches] { padding:6px 10px; color:#834700; background:#fff3df; font-weight:600; }
 #structure-exchange [data-feedback] .sx-change { background:#ffeed0; color:#804200; font-weight:600; }
+#structure-exchange .sx-permanent { margin:6px 0; padding:7px 10px; border:var(--rule); border-radius:4px; }
+#structure-exchange .sx-permanent summary { cursor:pointer; font-weight:600; }
+#structure-exchange .sx-permanent p { margin:4px 0 8px; color:var(--text-muted); }
+#structure-exchange [data-action-count] { color:var(--active); }
+#structure-exchange .sx-action { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)) auto; align-items:end; gap:6px; margin:6px 0; }
+#structure-exchange .sx-action label { font-size:11px; color:var(--text-muted); }
+#structure-exchange .sx-action input { display:block; width:100%; min-width:0; padding:5px; margin-top:2px; font:12px var(--font-mono); }
+@media(max-width:760px) { #structure-exchange .sx-action { grid-template-columns:repeat(4,minmax(0,1fr)); } }

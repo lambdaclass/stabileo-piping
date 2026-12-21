@@ -1280,8 +1280,13 @@ function renderProvenance(out: HTMLElement, provenance: unknown): void {
   out.append(details);
 }
 
-export function renderCommandResult(command: NetworkCommand, payload: unknown, out: HTMLElement): ResultActions {
+export function renderCommandResult(command: NetworkCommand, payload: unknown, out: HTMLElement, omittedBoxes:string[]=[]): ResultActions {
   out.replaceChildren();
+  if (omittedBoxes.length && (command==="exportPcf" || command==="exportCii")) {
+    const ids=omittedBoxes.slice(0,5).join(", ")+(omittedBoxes.length>5?" …":"");
+    renderWarnings(out,["Obstacle boxes omitted ("+omittedBoxes.length+") · "+ids+
+      ". Keep the project JSON for maintenance space and clearance checks."]);
+  }
   const data = record(payload);
   let updatedNetwork: unknown;
   switch (command) {

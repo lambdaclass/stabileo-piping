@@ -38,7 +38,7 @@ test('coupled P-Δ compares signed changes by plant axis, exports matched cases 
   const compareAxis=async (caseKey,index)=>{
     const {rows,diagnostics}=study.comparisons.find(c=>c.caseKey===caseKey);
     assert.equal(await panel.locator('[data-warning]').isVisible(),!diagnostics.deformedEquilibriumOk);
-    const body=panel.locator('tbody tr');
+    const body=panel.locator('table[aria-label="Coupled P-Delta differences"] tbody tr');
     assert.equal(await body.count(),rows.length);
     for (const [i,r] of rows.entries()) {
       const cells=await body.nth(i).locator('td').allTextContents();
@@ -100,4 +100,91 @@ test('a near-lift example re-evaluates N4, from an open gap to a compressive sea
   if(process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-contact-change.png'});
   await box.locator('select').selectOption({index:1});
   assert.ok(await note.isHidden());
+});
+
+test('coupled P-Δ reports signed guide, stop and spring response with the same axis in JSON',async t=>{
+  const page=await open(t);
+  page.setDefaultTimeout(18000);
+  await page.setViewportSize({width:1500,height:1000});
+  await page.setInputFiles('#file-upload','../docs/examples/rack-restraints.json');
+  await page.waitForFunction(()=>document.querySelector('#network-title').textContent.startsWith('Thermal movement'));
+  await page.click('[data-workspace="deliverables"]');
+  await page.selectOption('#report-select','supportLoads');
+  await page.setInputFiles('#stabileo-model-file','../experimental/structure-exchange/braced.stabileo.txt');
+  await page.locator('#stabileo-model-name').filter({hasText:'braced.stabileo'}).waitFor();
+  await page.waitForSelector('#btn-report-stabileo:enabled');
+  await page.click('#btn-structure-exchange');
+  const box=page.locator('#structure-exchange');
+  await box.locator('[data-feedback-run]').click();
+  await box.locator('[data-feedback]:visible, [role=alert]:not(:empty)').first().waitFor();
+  assert.equal(await box.locator('[role=alert]').textContent(),'');
+  const report=JSON.parse(await download(page,()=>box.locator('[data-feedback-export]').click()));
+  const study=report.conditions[0];
+  const rows=study.comparisons.find(c=>c.caseKey==='ope:HOT').rows;
+  const restraints=rows.flatMap(r=>r.restraints??[]);
+  assert.deepEqual(restraints.map(f=>f.kind).sort(),['guide','lineStop','spring']);
+  const table=box.locator('[data-faces] tbody tr');
+  assert.equal(await table.count(),3);
+  for (const [i,f] of restraints.entries()) {
+    const cells=await table.nth(i).locator('td').allTextContents();
+    assert.ok(cells[1].endsWith(f.state));
+    assert.ok(Math.abs(Number(cells[4])-f.deltaRelativeUm)<.000051);
+    assert.ok(Math.abs(Number(cells[7])-f.deltaForceN)<.000051);
+    if(f.kind==='spring') {
+      const spring=study.secondOrder.cases.find(c=>c.label==='OPE').connections.flatMap(p=>p.restraints??[]).find(v=>v.kind==='spring');
+      assert.ok(Math.abs(f.forceKn-(spring.coldLoadKn-spring.rateKnM*f.relativeM))<1e-6);
+    }
+  }
+  if (process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-guides.png'});
+});
+
+test('coupled permanent rack actions invalidate both coupled views without changing the one-way return',async t=>{
+  const page=await open(t);
+  page.setDefaultTimeout(20000);
+  await page.setViewportSize({width:1500,height:1100});
+  await page.setInputFiles('#file-upload','../docs/examples/rack-braced.json');
+  await page.waitForFunction(()=>document.querySelector('#network-title').textContent.startsWith('Braced rack'));
+  await page.click('[data-workspace="deliverables"]');
+  await page.selectOption('#report-select','supportLoads');
+  await page.setInputFiles('#stabileo-model-file','../experimental/structure-exchange/braced.stabileo.txt');
+  await page.waitForSelector('#btn-report-stabileo:enabled');
+  await page.click('#btn-structure-exchange');
+  const box=page.locator('#structure-exchange');
+  const json=async selector=>JSON.parse(await download(page,()=>box.locator(selector).click()));
+  await box.locator('[data-solve]').click();
+  const frozen=await json('[data-return]');
+  await box.locator('.sx-permanent summary').click();
+  const add=box.locator('[data-add-action]');
+  await add.click();
+  const action=box.locator('.sx-action');
+  await action.locator('[name=nodeId]').fill('103');
+  await action.locator('[name=fz]').fill('-6');
+  await action.locator('[name=fx]').fill('1.5');
+  await box.locator('[data-couple]').click();
+  const linear=await json('[data-coupled-export]');
+  await box.locator('[data-feedback-run]').click();
+  const report=await json('[data-feedback-export]');
+  assert.deepEqual(report.permanentRackLoads,[{type:"nodal",data:{nodeId:103,fx:1.5,fy:0,fz:-6,mx:0,my:0,mz:0}}]);
+  assert.deepEqual(linear.conditions[0].cases,report.conditions[0].linear.cases);
+  if (process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-permanent.png'});
+  await box.locator('.sx-permanent summary').click();
+  const detail=box.locator('[data-wrench]');
+  await detail.locator('summary').click();
+  const {deformedBalance:b}=report.conditions[0].comparisons.find(r=>r.caseKey==='ope:HOT').diagnostics;
+  assert.equal(await detail.locator('tbody tr').count(),6);
+  for(const [i,v] of b.residual.entries())
+    assert.equal(Number(await detail.locator('tbody tr').nth(i).locator('td').nth(3).textContent()),Number(v.toExponential(4)));
+  if(process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-balance.png'});
+  await box.locator('.sx-permanent summary').click();
+  await action.locator('[name=nodeId]').fill('9999');
+  assert.ok(await box.locator('[data-feedback-export]').isHidden());
+  assert.ok(await box.locator('[data-coupled-export]').isHidden());
+  await box.locator('[data-feedback-run]').click();
+  await box.locator('[role=alert]').filter({hasText:"existing rack node"}).waitFor();
+  await action.getByText('Remove').click();
+  assert.deepEqual(await json('[data-return]'),frozen);
+  await box.locator('[data-feedback-run]').click();
+  const base=await json('[data-feedback-export]');
+  assert.equal(base.permanentRackLoads,undefined);
+  assert.notEqual(base.conditions[0].linear.studyFingerprint,linear.conditions[0].studyFingerprint);
 });

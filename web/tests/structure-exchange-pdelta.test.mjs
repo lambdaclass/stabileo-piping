@@ -47,6 +47,13 @@ test('cantilever beam-column matches the closed-form P-Delta amplification and b
     close(base.linear[4],-H*L,1e-9,'linear base moment');
     assert.ok(ope.iterations>=1 && ope.iterations<=SECOND_ORDER.maxIterations);
     assert.ok(ope.relativeResidual<=SECOND_ORDER.maxRelativeResidual);
+    const b=ope.deformedBalance;
+    const [dx,,dz]=tip.secondOrderMm.map(v=>v/1000);
+    close(b.centreM[0],dx/2,1e-9);
+    close(b.centreM[2],(L+dz)/2,1e-9);
+    close(b.diagonalM,Math.hypot(dx,L+dz),1e-9);
+    close(b.applied[4],(H*(L+dz)+P*dx)/2,1e-9);
+    close(b.residual[4],base.secondOrder[4]+H*(L+dz)+P*dx,1e-7);
     // Pure axial SUS has no sway to amplify.
     assert.ok(sus.rows.every(r=>Math.abs(r.secondOrderMm[0])<1e-9 && Math.abs(r.secondOrderMm[1])<1e-9));
     // The first-order part equals the linear bare rack for the same loads.

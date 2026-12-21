@@ -584,9 +584,9 @@ fn rejects_instability_and_unsupported_combinations() {
         clearance_m: 0.,
         friction: 0.,
     };
+    // Frictionless guides are admitted. See tests/rack_second_order_restraints.rs.
     assert!(review(&net, "HOT", &study).is_ok());
-    let error = review_second_order(&net, "HOT", &study).unwrap_err();
-    assert!(error.contains("rackSecondOrder"), "{error}");
+    assert!(review_second_order(&net, "HOT", &study).is_ok());
 
     let (mut net, mut study) = fixture();
     net.nodes[1].support = SupportKind::Rest { friction: 0.3 };

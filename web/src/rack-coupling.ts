@@ -1,3 +1,4 @@
+import {checkBalance,type RackBalance} from "./structure-exchange-balance.ts";
 import { showMembers, type MemberScreen } from "./rack-members.ts";
 import type { Issue } from "./types.ts";
 
@@ -25,6 +26,7 @@ interface RackCase {
     relativeResidual: number;
     deformedEquilibriumOk: boolean;
     deformedMaxImbalance: number;
+    deformedBalance?: RackBalance;
   };
   connections: Connection[];
   maxForceResidualKn: number;
@@ -79,6 +81,7 @@ export function checkedSecondOrder(m:RackCase["secondOrder"],name:string) {
         !Number.isFinite(m.relativeResidual) || m.relativeResidual<0 || m.relativeResidual>1e-6 ||
         typeof m.deformedEquilibriumOk!=="boolean" || !Number.isFinite(m.deformedMaxImbalance) || m.deformedMaxImbalance<0)
       throw Error("Missing or invalid P-Δ equilibrium diagnostics for "+name+".");
+    if (m.deformedBalance!==undefined) checkBalance(m.deformedBalance,m.deformedMaxImbalance,name);
     return m;
 }
 

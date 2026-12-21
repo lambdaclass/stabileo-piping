@@ -1,0 +1,169 @@
+{
+  "network": {
+    "conditions": [
+      {
+        "cycles": 7000,
+        "id": "OPE1",
+        "name": "Corridor service at installation temperature",
+        "pressurePa": 200000,
+        "temperatureC": 21
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05
+        }
+      }
+    ],
+    "fluid": {
+      "densityKgM3": 998,
+      "dynamicViscosityPaS": 0.000978,
+      "name": "Water 21C",
+      "vaporPressurePa": 2490
+    },
+    "installTemperatureC": 21,
+    "materials": {
+      "a106": {
+        "alphaPerC": 1.21e-05,
+        "densityKgM3": 7850,
+        "eAmbientMpa": 202280,
+        "grade": "a106GrB",
+        "name": "ASTM A106 Gr. B",
+        "nu": 0.3,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "name": "Offset corridor",
+    "nodes": [
+      {
+        "id": 1,
+        "position": [
+          0,
+          0,
+          3
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 30
+        }
+      },
+      {
+        "id": 2,
+        "position": [
+          10,
+          0,
+          3
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.005
+        }
+      }
+    ],
+    "obstacles": [
+      {
+        "id": "C1",
+        "name": "Central column",
+        "min": [
+          4,
+          -1,
+          0
+        ],
+        "max": [
+          5,
+          1,
+          6
+        ],
+        "marginM": 0.1
+      },
+      {
+        "id": "C2",
+        "name": "Transverse duct",
+        "min": [
+          5.5,
+          -3,
+          2.2
+        ],
+        "max": [
+          6.5,
+          3,
+          3.8
+        ],
+        "marginM": 0.1
+      },
+      {
+        "id": "W1",
+        "name": "North wall",
+        "min": [
+          -0.5,
+          2.4,
+          0
+        ],
+        "max": [
+          10.5,
+          2.6,
+          6
+        ]
+      },
+      {
+        "id": "W2",
+        "name": "South wall",
+        "min": [
+          -0.5,
+          -2.6,
+          0
+        ],
+        "max": [
+          10.5,
+          -2.4,
+          6
+        ]
+      },
+      {
+        "id": "W3",
+        "name": "Floor",
+        "min": [
+          -0.5,
+          -3,
+          0.6
+        ],
+        "max": [
+          10.5,
+          3,
+          0.8
+        ]
+      },
+      {
+        "id": "W4",
+        "name": "Ceiling",
+        "min": [
+          -0.5,
+          -3,
+          5.2
+        ],
+        "max": [
+          10.5,
+          3,
+          5.4
+        ]
+      }
+    ],
+    "version": 1
+  }
+}

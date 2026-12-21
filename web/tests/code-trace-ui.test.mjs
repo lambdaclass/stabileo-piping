@@ -65,3 +65,35 @@ test('a pressure range without verification remains incomplete in the browser',a
   assert.match(await panel.locator('.ct-picked').innerText(),/Incomplete/);
   assert.match(await panel.locator('.ct-evidence').innerText(),/Verification incomplete/);
 });
+
+test('trace distinguishes installed peak, governing support state and credit at the expansion end',async t=>{
+  const {propped}=await import('../../experimental/code-trace/reference.mjs');
+  const p=await open(t);
+  const network=propped(false,'LIFT');
+  await p.setInputFiles('#file-upload',{name:'rest.json',mimeType:'application/json',buffer:Buffer.from(JSON.stringify({network}))});
+  await p.waitForFunction(name=>document.querySelector('#network-title').textContent===name,network.name);
+  const panel=await show(p);
+  await panel.getByRole('button',{name:/Expansion/}).click();
+  const json=JSON.parse(await download(p,()=>panel.getByText('Trace JSON').click()));
+  const {result}=json.edges[0];
+  const card=panel.locator('.ct-basis');
+  const fields=await card.locator('dd').allTextContents();
+  assert.equal(result.seSupportState,'operating');
+  assert.ok(result.slMpa>result.slInstalledMpa);
+  assert.deepEqual(fields,[+result.slInstalledMpa.toPrecision(6)+' MPa',
+    +result.slMpa.toPrecision(6)+' MPa · Operating held','Operating held',
+    +result.saSustained.slMpa.toPrecision(6)+' MPa · LIFT · Operating held']);
+  if (process.env.CODE_TRACE_SHOTS) {
+    await p.setViewportSize({width:1360,height:1100});
+    const grip=await p.locator('#inspector-resize').boundingBox();
+    await p.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);
+    await p.mouse.down();
+    await p.mouse.move(grip.x+grip.width/2,grip.y-225,{steps:6});
+    await p.mouse.up();
+    await panel.screenshot({path:process.env.CODE_TRACE_SHOTS+'/trace-held.png'});
+  }
+  await panel.getByRole('button',{name:/Sustained/}).click();
+  assert.equal(await card.locator('dd').count(),2);
+  await panel.getByRole('button',{name:/Pressure/}).click();
+  assert.ok(await card.isHidden());
+});

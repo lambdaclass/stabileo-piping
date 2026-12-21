@@ -42,6 +42,23 @@ pub(super) struct Direction {
     pub(super) law: Law,
 }
 
+/// Contact set of a force solution: +1/−1 for a loaded face or an always
+/// active law, 0 for a released face.
+pub(super) fn contact_set(dirs: &[Direction], forces: &[f64]) -> Vec<f64> {
+    dirs.iter()
+        .zip(forces)
+        .map(|(d, &f)| {
+            if d.always_active() {
+                1.
+            } else if f != 0. {
+                f.signum()
+            } else {
+                0.
+            }
+        })
+        .collect()
+}
+
 impl Direction {
     pub(super) fn project(&self, v: &[f64]) -> f64 {
         (0..3).map(|i| self.axis[i] * v[3 * self.index + i]).sum()
@@ -144,18 +161,14 @@ impl Flexibility<'_> {
         Ok(directions)
     }
 
-    fn solve_directions(
-        &self,
-        dirs: &[Direction],
-        free: &[f64],
-    ) -> Result<(usize, Vec<f64>), String> {
+    /// Relative flexibility on the restraint axes, spring flexibility included.
+    fn matrix(&self, dirs: &[Direction], len: usize) -> Vec<f64> {
         let n = dirs.len();
-        let b: Vec<_> = dirs.iter().map(|d| d.project(free)).collect();
         let mut c = vec![0.; n * n];
         for (i, d) in dirs.iter().enumerate() {
             for (j, e) in dirs.iter().enumerate() {
                 for a in 0..3 {
-                    let start = (3 * d.index + a) * free.len();
+                    let start = (3 * d.index + a) * len;
                     c[i * n + j] += d.axis[a] * e.project(&self.compliance[start..]);
                 }
             }
@@ -163,6 +176,56 @@ impl Flexibility<'_> {
                 c[i * n + i] += 1. / rate;
             }
         }
+        c
+    }
+
+    /// Forces for a fixed contact set `signs` (as in `solve_directions`). The
+    /// law is not checked here. `homogeneous` drops gaps and spring presets,
+    /// which leaves the linear part of the force map.
+    pub(super) fn solve_fixed(
+        &self,
+        dirs: &[Direction],
+        free: &[f64],
+        signs: &[f64],
+        homogeneous: bool,
+    ) -> Result<Vec<f64>, String> {
+        let n = dirs.len();
+        let c = self.matrix(dirs, free.len());
+        let active: Vec<_> = (0..n).filter(|&i| signs[i] != 0.).collect();
+        let mut f = vec![0.; n];
+        if active.is_empty() {
+            return Ok(f);
+        }
+        let mut a = vec![];
+        let mut rhs = vec![];
+        for &i in &active {
+            let offset = if homogeneous {
+                0.
+            } else {
+                dirs[i].offset(signs[i])
+            };
+            rhs.push(-dirs[i].project(free) - offset);
+            a.extend(active.iter().map(|&j| c[i * n + j]));
+        }
+        let trial = cholesky_solve(&mut a, &rhs, active.len())
+            .ok_or("Unstable or redundant rack restraints")?;
+        for (&i, v) in active.iter().zip(trial) {
+            if !v.is_finite() {
+                return Err("Non-finite rack restraint force".into());
+            }
+            f[i] = v;
+        }
+        Ok(f)
+    }
+
+    pub(super) fn solve_directions(
+        &self,
+        dirs: &[Direction],
+        free: &[f64],
+    ) -> Result<(usize, Vec<f64>), String> {
+        let n = dirs.len();
+        let b: Vec<_> = dirs.iter().map(|d| d.project(free)).collect();
+        let c = self.matrix(dirs, free.len());
         let mut f = vec![0.; n];
         // Active signs +1 and −1 allow reactions in that direction. Fixed
         // axes and springs have unrestricted sign. Zero denotes a free axis.

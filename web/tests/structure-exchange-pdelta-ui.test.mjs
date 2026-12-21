@@ -30,7 +30,10 @@ test('second-order check runs P-Delta on the braced rack, exports it and leaves 
   assert.match(await panel.locator('[data-amplification]').innerText(),/ope:HOT · Peak N\d+ .* → .* mm .*B2/);
   assert.match(await panel.locator('[data-iterations]').innerText(),/P-Delta converged · \d+ iteration/);
   assert.match(await panel.locator('[data-balance]').innerText(),/Relative residual .* Tolerance 1e-8 · Max 50 iterations/);
-  assert.equal(await panel.locator('tbody tr').count(),7);
+  assert.equal(await panel.locator('.sx-scroll').first().locator('tbody tr').count(),7);
+  const detail=panel.locator('[data-wrench]');
+  assert.equal(await detail.locator('tbody tr').count(),6);
+  assert.match(await detail.locator('summary').innerText(),/Rack equilibrium · ope:HOT/);
   assert.equal(await panel.locator('tr[data-rack=true]').count(),4);
   if (process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-second-order.png'});
   const report=await json('[data-pdelta-export]');

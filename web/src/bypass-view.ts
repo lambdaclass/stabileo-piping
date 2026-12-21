@@ -1,9 +1,11 @@
+import { sizedBypass } from "./bypass-reducers.ts";
+import { obstacleSections } from "./bypass-sections.ts";
 import { checkRules,readMembers,type RouteRack,type RackSeat,type StationRules } from "./bypass-rack.ts";
 import { bypass, corridor, type Bypass, type BypassOptions } from "./bypass.ts";
 import type { RouteRow,StationSearch } from "./bypass.worker.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
 import { parseRouteStudy, type RouteStudy, type RackCheck } from "./bypass-structure.ts";
-import { routeDiameter,routeSection,comparePrice,eligible,routePrice,priceWindow,beamAlternatives,rankedUsd } from "./bypass-cost.ts";
+import { externalEnds,tieInBreakEven,comparePrice,eligible,routePrice,priceWindow,beamAlternatives,rankedUsd } from "./bypass-cost.ts";
 import { DEFAULT_CONSTRAINTS,STANDARD_DNS,STANDARD_SCHEDULES } from "./types.ts";
 import { fingerprint } from "./offline/snapshot.ts";
 import type { ImportNotes } from "./history.ts";
@@ -66,6 +68,10 @@ function drawing(svg: SVGSVGElement, net: PipingNetwork, original: Vec3[], draft
   for (const [i,p] of pts.entries()) {
     const end = i === 0 || i === pts.length-1;
     const rest = draft?.supports.find(id=>draft.network.nodes.find(n=>n.id===id)?.position===route[i]);
+    if (draft?.reducers && (i===1 || i===pts.length-2)) {
+      const node=draft.reducers.nodes[i===1?0:1];
+      bits.push('<path class="bp-reducer" d="M'+p+' m0 -8 l8 8 -8 8 -8 -8 Z"><title>Reducer N'+node+'</title></path>');
+    }
     if (draft && !end && !rest) continue;
     bits.push('<circle cx="'+p[0]+'" cy="'+p[1]+'" r="'+(end ? 5 : 3)+'"/>');
     if (rest && lifted.includes(rest)) {
@@ -73,7 +79,12 @@ function drawing(svg: SVGSVGElement, net: PipingNetwork, original: Vec3[], draft
       bits.push('<path class="bp-rest bp-lift" d="M'+p+' m0 5 l-9 15 h18 Z"/>');
       bits.push('<text class="bp-lift" x="'+p[0]+'" y="'+y+'">N'+rest+' · Lift</text>');
     } else if (rest) bits.push('<path class="bp-rest" d="M'+p+' l-9 15 h18 Z"/>');
-    if (end) bits.push('<text x="'+p[0]+'" y="'+(p[1]-12)+'">'+(i===0?"IN":"OUT")+'</text>');
+    if (end) {
+      const same=Math.hypot(pts[0][0]-pts.at(-1)![0],pts[0][1]-pts.at(-1)![1])<30;
+      const neighbor=pts[i===0?1:i-1];
+      const labelY=p[1]+(neighbor[1]<p[1]?20:-12);
+      if (!same || i===0) bits.push('<text class="bp-end" x="'+p[0]+'" y="'+labelY+'">'+(same?"IN / OUT":i===0?"IN":"OUT")+'</text>');
+    }
   }
   if (draft?.closest) {
     const {point,target}=draft.closest;
@@ -109,11 +120,19 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           <label>Keep clear of rests <input id="bp-excluded" type="text" placeholder="Beam IDs" autocomplete="off"></label>
           <button class="btn btn-xs" type="button" id="bp-reset">Reset beams</button>
         </div>
+        <label class="bp-spatial" title="Straight chains only. Try both orders of two perpendicular offsets."><input id="bp-spatial" type="checkbox"> Two-axis detours <small>6 elbows</small></label>
         <div id="bp-sizes" role="group" aria-label="Nominal diameters"><strong>Compare DN</strong></div>
         <div class="bp-price">
           <div id="bp-walls" role="group" aria-label="Additional schedules"><strong>Also try Sch</strong></div>
           <label>Extra shoe · USD/rest <input type="number" min="0" required value="0" step="any" id="bp-shoe"></label>
           <label>Extra steel · USD/rest <input type="number" min="0" required value="0" step="any" id="bp-steel"></label>
+        </div>
+        <div id="bp-ties" class="bp-price" hidden>
+          <label class="bp-keep"><input id="bp-keep" type="checkbox"> Keep end sizes · 2 reducers</label>
+          <label hidden>Axial cone · mm <input id="bp-length" type="number" min="1" step="any" required disabled></label>
+          <label hidden>Extra USD/reducer <input id="bp-rate" type="number" min="0" step="0.01" required disabled></label>
+          <div id="bp-ends" role="group" aria-label="External tie-ins"></div>
+          <label>DN change · USD/end <input id="bp-tie" type="number" min="0" step="0.01" required value="0" disabled></label>
         </div>
       </form>
       <input type="file" id="bp-file" accept=".json" hidden>
@@ -123,10 +142,10 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
       <div class="bp-grid" hidden>
         <div class="bp-scene">
           <div class="bp-strip"><strong id="bp-selection"></strong><select aria-label="Projection">
-            <option>Iso</option><option>XY</option><option>XZ</option><option>YZ</option></select></div>
+            <option>Iso</option><option>XY</option><option>XZ</option><option>YZ</option><option hidden>Sections</option></select></div>
           <div id="bp-coverage" hidden></div>
           <svg viewBox="0 0 800 220" role="img" aria-label="Bypass and original centrelines"></svg>
-          <div class="bp-strip"><span>━━ Proposed　┄┄ Original　▲ New rest　▧ Obstacle</span><span><span id="bp-key">48 chords per elbow</span></span></div>
+          <div class="bp-strip"><span id="bp-symbols">━━ Proposed　┄┄ Original　▲ New rest　▧ Obstacle</span><span><span id="bp-key">48 chords per elbow</span></span></div>
         </div>
         <div id="bp-fallbacks" hidden></div>
         <div id="bp-range" hidden></div>
@@ -136,7 +155,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
         <div id="bp-detail"></div>
       </div>
       <details><summary>Scope and excluded routes</summary>
-        <p>Four long-radius elbows and four hydraulic losses. Endpoints stay fixed. New rests are frictionless on the longest horizontal leg. The original DN and schedule are always included. Each extra DN changes the selected chain and the four new elbows. Existing bend radii stay fixed. Transitions and equipment resizing are excluded. Verify material specification, pressure rating and tie-ins before changing wall. Extra shoe and steel costs apply once per new rest on top of the network estimate including basic rests. These study allowances are not stored in the model. Clearance uses obstacle margins and the insulated sweep at internal elbows. Visible file-based rack profiles use conservative bounding boxes. With a rack, new rests require transverse beams under the pipe. Try up to eight distinct positions per route. Required beams take priority. Excluded beams still count for clearance. A station limit below the available count samples the remaining positions across the span. Each backup excludes one beam from the best route and uses only eligible alternatives already compared. Rerun with an exclusion to resample the span. Clearance between pipes includes nearby elbow arcs and insulation, excluding directly connected runs. An optional rack study evaluates all declared conditions and combinations against project member limits. New rests require matching structural nodes and contact at reported endpoints. Supply rack weight in frame loads. Network results use the original support assumptions. Check stability, rack design, shoe geometry, equipment envelopes and maintenance space separately.</p>
+        <p>Each detour adds four long-radius elbows, or six for two-axis routes, with one hydraulic loss per elbow. Two-axis search tests a limited set of offsets on straight chains and retains the first clear path per direction pair. Endpoints stay fixed. New rests are frictionless on the longest horizontal leg. The original DN and schedule are always included. Each extra DN changes the selected chain and all new elbows. Existing bend radii stay fixed. Only check terminals that connect to an external line of the original DN. The allowance applies once per checked terminal on changed-DN routes. External allowances cover cost only. Instead, Keep end sizes inserts two concentric reducers on changed-DN routes. Both end stubs keep their DN and schedule. Supply the axial cone length for hydraulic losses and clearance, plus the installation premium over pipe cost for each reducer. Stress uses default junction geometry. Check actual dimensions and welds. Equipment is never resized. Verify material specification, pressure rating and tie-ins before changing wall. Extra shoe and steel costs apply once per new rest on top of the network estimate including basic rests. These study allowances are not stored in the model. Clearance uses obstacle margins and the insulated sweep at internal elbows. Visible file-based rack profiles use conservative bounding boxes. With a rack, new rests require transverse beams under the pipe. Try up to eight distinct positions per route. Required beams take priority. Excluded beams still count for clearance. A station limit below the available count samples the remaining positions across the span. Each backup excludes one beam from the best route and uses only eligible alternatives already compared. Rerun with an exclusion to resample the span. Clearance between pipes includes nearby elbow arcs and insulation, excluding directly connected runs. An optional rack study evaluates all declared conditions and combinations against project member limits. New rests require matching structural nodes and contact at reported endpoints. Supply rack weight in frame loads. Network results use the original support assumptions. Check stability, rack design, shoe geometry, equipment envelopes and maintenance space separately.</p>
         <div id="bp-rejected"></div></details>
     </div>
     <footer class="modal-foot">
@@ -147,6 +166,15 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
   const get = <T extends HTMLElement = HTMLElement>(id:string) => dialog.querySelector<T>("#bp-"+id)!;
   const form = dialog.querySelector("form")!;
   const [minimum,clearance,count,maxGap] = form.querySelectorAll("input");
+  const spatial=get<HTMLInputElement>("spatial");
+  let ends:number[]=[], inlet:number|undefined;
+  try {
+    const corridorInfo=corridor(net,ids);
+    spatial.disabled=corridorInfo.directions.length!==4;
+    ends=externalEnds(net,corridorInfo.chain);
+    inlet=corridorInfo.chain[0].from;
+  }
+  catch { spatial.disabled=true; }
   const initialDn=net.edges.find(e=>e.id===ids[0])?.kind.dn;
   const sizes=STANDARD_DNS.map(dn=>{
     const label=document.createElement("label");
@@ -159,6 +187,28 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
     get("sizes").append(label);
     return box;
   });
+  const ties=get("ties"), endList=get("ends"), tieRate=get<HTMLInputElement>("tie");
+  endList.textContent=ends.length ? "External line stays DN "+initialDn+" at" : "No external terminals. Check adjoining pipe and equipment sizes.";
+  const terminals=ends.map(id=>{
+    const label=document.createElement("label");
+    const input=document.createElement("input");
+    input.type="checkbox";
+    input.value=String(id);
+    label.append(input,"N"+id+(id===inlet?" · IN":" · OUT"));
+    endList.append(label);
+    return input;
+  });
+  const keep=get<HTMLInputElement>("keep"), length=get<HTMLInputElement>("length"), rate=get<HTMLInputElement>("rate");
+  function syncTies() {
+    ties.hidden=!sizes.some(box=>box.checked && !box.disabled);
+    endList.hidden=keep.checked;
+    tieRate.parentElement!.hidden=keep.checked || !ends.length;
+    tieRate.disabled=ties.hidden || keep.checked || !terminals.some(box=>box.checked);
+    for (const input of [length,rate]) {
+      input.parentElement!.hidden=!keep.checked;
+      input.disabled=ties.hidden || !keep.checked;
+    }
+  }
   const originalWalls = new Set(net.edges.filter(e=>ids.includes(e.id)).map(e=>e.kind.schedule));
   const wallLabel = originalWalls.size===1 ? [...originalWalls][0] : "Mixed";
   const walls = STANDARD_SCHEDULES.filter(s=>originalWalls.size!==1 || !originalWalls.has(s)).map(s=>{
@@ -186,6 +236,8 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
   } else maxGap.disabled=true;
   const grid = dialog.querySelector<HTMLElement>(".bp-grid")!;
   const svg = dialog.querySelector("svg")!, view = dialog.querySelector("select")!;
+  const symbols=get("symbols"), standardSymbols=symbols.textContent;
+  const sectionOption=view.querySelector<HTMLOptionElement>("option:last-child")!;
   const table = dialog.querySelector("tbody")!, detail = get("detail"), status = get("status");
   const consent = dialog.querySelector("footer label")! as HTMLLabelElement, accept = consent.querySelector("input")!;
   const submit = get<HTMLButtonElement>("apply"), save = get<HTMLButtonElement>("save");
@@ -272,19 +324,26 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
       const {path,chain,radius} = corridor(net,ids);
       const options: BypassOptions = {minimum:minimum.valueAsNumber, clearance:clearance.valueAsNumber/1000, rests:count.valueAsNumber>0,maxRests:count.valueAsNumber,
         diameters:sizes.filter(s=>!s.disabled && s.checked).map(s=>Number(s.value)),rack,maxGap:rack?maxGap.valueAsNumber/1000:undefined};
+      if (spatial.checked && !spatial.disabled) options.spatial=true;
       if (rack) {
         options.stations={limit:get<HTMLInputElement>("limit").valueAsNumber,
           required:readMembers(get<HTMLInputElement>("required").value,rack),
           excluded:readMembers(get<HTMLInputElement>("excluded").value,rack)};
         checkRules(options.stations,count.valueAsNumber);
       }
-      const pricing = {schedules:walls.filter(el=>el.checked).map(el=>el.value),
+      if (!length.disabled) options.reducerLengthM=length.valueAsNumber/1000;
+      const reducers=rate.disabled ? undefined : {existingDn:chain[0].kind.dn,usdEach:rate.valueAsNumber};
+      const externalTieIns=tieRate.disabled ? undefined : {
+        nodes:terminals.filter(box=>box.checked).map(box=>Number(box.value)),
+        existingDn:chain[0].kind.dn, usdPerEnd:tieRate.valueAsNumber
+      };
+      const pricing = {externalTieIns,reducers,schedules:walls.filter(el=>el.checked).map(el=>el.value),
         shoeExtraUsd:get<HTMLInputElement>("shoe").valueAsNumber,steelExtraUsd:get<HTMLInputElement>("steel").valueAsNumber};
-      // Only the two installation prices may reuse these engineering results.
+      // Installation allowances and confirmed external ends never affect the engineering solve.
       // File changes always discard the cache. valid() checks both model snapshots.
       const key=JSON.stringify([options,pricing.schedules]);
       const present=(data:SolvedRoutes)=>{
-        const priced=data.rows.map(row=>({...row,...routePrice(row.result.cost,row.rests,pricing)}));
+        const priced=data.rows.map(row=>({...row,...routePrice(row.result.cost,row.rests,pricing,row.dn)}));
         const [base,...alternatives] = priced;
         const screening=!!study;
         get("column").hidden=get("screen").hidden=!screening;
@@ -300,8 +359,12 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           const r=bound.route;
           limits.push(label+" ≈ USD "+bound.usd.toFixed(2)+"/rest → DN "+r.dn+" Sch "+(r.schedule??wallLabel)+" · "+r.rests+(r.rests===1?" rest":" rests"));
         }
-        range.hidden=!limits.length;
-        range.textContent="Shoe + steel · "+limits.join("   /   ");
+        const breakEven=tieInBreakEven(alternatives,externalTieIns??reducers,screening);
+        const sensitivity=limits.length ? ["Shoe + steel · "+limits.join("   /   ")] : [];
+        if (breakEven!==undefined)
+          sensitivity.push((reducers?"Reducers":"External tie-ins")+" · DN "+initialDn+" becomes cheaper above ≈ USD "+money(breakEven)+(reducers?"/reducer":"/end"));
+        range.hidden=!sensitivity.length;
+        range.textContent=sensitivity.join("     |     ");
         compare.textContent="Compare routes";
         status.textContent = alternatives.length + " detours compared · " + (best ? (screening?"Lowest cost within network and rack limits · ":"Lowest passing detour · ") + best.direction +
           " · DN "+best.dn+" · Sch "+(best.schedule??wallLabel)+" · USD " + money(best.total)
@@ -319,7 +382,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
             s.compared+" of "+s.layouts*s.schedules+" proposals compared"+(s.considered.length?" · M"+s.considered.join(", M"):""));
         }
         for (const item of data.rejected) add(get("rejected"),item);
-        if (!alternatives.length && data.rejected.length) dialog.querySelector("details")!.open = true;
+        dialog.querySelector("details")!.open = !alternatives.length && !!data.rejected.length;
         report = {format:"piping-bypass/1",version:data.version,ids,options,...notes,
           constraints:{...DEFAULT_CONSTRAINTS,hydraulicOptions:{
             useFluidProperties:net.fluid.propertyModel!==undefined,includeLossDetails:true,
@@ -330,6 +393,10 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
               member,status,backupRow:alternative ? rows.indexOf(alternative):undefined,extraUsd
             }))
           }:undefined,
+          reducerBreakEvenUsdEach:reducers && breakEven,
+          reducerScope:reducers && "Two concentric reducer junctions per changed DN. User cone length for space and hydraulic losses. Default stress geometry. Premium over centreline pipe cost. BOM mass uses its own length estimate.",
+          tieInBreakEvenUsdPerEnd:externalTieIns && breakEven,
+          tieInScope:externalTieIns && "USD per selected external terminal when route DN differs from existing DN. Cost only. Transition geometry and losses excluded.",
           rankCostsToUsd:0.01,costTies:screening?"Lower governing member ratio first":"Search order",
           extraUsdPerRest:{lower:window?.lower?.usd,upper:window?.upper?.usd},
           rackStudy:study?{name:studyName,study,scope:"Coupled member limits and new rest endpoint contact only. Independent network checks. Review stability separately."}:undefined,rows,rejected:data.rejected};
@@ -342,15 +409,15 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           const row = rows[index];
           for (const b of backups.querySelectorAll("button"))
             b.setAttribute("aria-pressed",String(b.dataset.row===String(index)));
-          draft = row.direction ? bypass(routeDiameter(net,ids,row.dn),ids,row.direction,options,row.rests,row.sites) : undefined;
-          if (draft) draft.network=routeSection(draft.network,draft.runIds,row.schedule);
+          draft = row.direction ? bypass(net,ids,row.direction,options,row.rests,row.sites,row.dn) : undefined;
+          if (draft) draft.network=sizedBypass(draft,row.schedule);
           selected = row;
           for (const [i,tr] of [...table.rows].entries()) {
             tr.classList.toggle("bp-picked",i===index);
             tr.querySelector("button")!.setAttribute("aria-pressed",String(i===index));
           }
           get("selection").textContent = "N"+chain[0].from+" → N"+chain.at(-1)!.to+" · "+(draft ?
-            draft.direction+" · DN "+row.dn+" · +"+fmt(draft.addedLength)+" m · 4 elbows R"+fmt(draft.radius*1000)+" mm" : "Original");
+            draft.direction+" · DN "+(row.reducers?initialDn+" → "+row.dn+" → "+initialDn:row.dn)+" · +"+fmt(draft.addedLength)+" m · "+(draft.secondOffset==null?4:6)+" elbows R"+fmt(draft.radius*1000)+" mm" : "Original");
           const check=row.rackCheck;
           const coverage=get("coverage");
           const search=data.searches.find(s=>s.direction===row.direction && s.dn===row.dn);
@@ -374,7 +441,21 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
               coverage.append(label);
             }
           }
-          const render=()=>drawing(svg,net,path,draft,view.value,rack,check && check.status!=="unavailable" ? check.lifted : [],options.stations);
+          const cuts=draft ? obstacleSections(draft,options.clearance) : [];
+          sectionOption.hidden=!cuts.length;
+          if (!cuts.length && view.value==="Sections") view.value="Iso";
+          const render=()=>{
+            const section=view.value==="Sections" && cuts.length>0;
+            symbols.textContent=section?"● Insulated OD　○ Original centre　┄ Required gap　▧ Obstacle + margin":standardSymbols+(row.reducers?"　◆ Reducer":"");
+            get("key").textContent=section?"Sample planes · Obstacles only":rack?"Brown · Rack beams":"48 chords per elbow";
+            svg.setAttribute("aria-label",section?"Offset leg at obstacle sections":"Bypass and original centrelines");
+            if (!section) return drawing(svg,net,path,draft,view.value,rack,check && check.status!=="unavailable" ? check.lifted : [],options.stations);
+            svg.innerHTML=cuts.map(c=>c.svg).join("");
+            svg.querySelectorAll("[data-label]").forEach((node,i)=>{
+              const name=cuts[i].name;
+              node.textContent=name.length>40?name.slice(0,39)+"…":name;
+            });
+          };
           view.onchange=render;
           render();
           detail.replaceChildren();
@@ -406,9 +487,21 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
             }
           }
           if (draft) {
+            if (row.secondOffset!=null) {
+              const [first,second]=draft.direction.split("/");
+              add(detail,first+" "+fmt(row.offset,6)+" m  →  "+second+" "+fmt(row.secondOffset,6)+" m · Reverse both offsets at the outlet");
+            }
             const diff = row.total!==undefined && base.total!==undefined ? row.total-base.total : undefined;
-            if (pricing.steelExtraUsd || pricing.shoeExtraUsd)
-              add(detail,"USD · Network "+money(row.result.cost)+" + shoes "+money(row.shoes)+" + steel "+money(row.steel)+" = "+money(row.total));
+            if (pricing.steelExtraUsd || pricing.shoeExtraUsd || externalTieIns || reducers)
+              add(detail,"USD · Network "+money(row.result.cost)+" + shoes "+money(row.shoes)+" + steel "+money(row.steel)+
+                (externalTieIns?" + tie-ins "+money(row.tieIns):reducers?" + reducers "+money(row.reducerExtra):"")+" = "+money(row.total));
+            if (row.reducers) {
+              add(detail,"2 concentric reducers · "+row.reducers.map(r=>"N"+r.nodeId+" · "+fmt(r.includedAngleDeg,2)+"° · K "+
+                (r.kOnStub===undefined?"— (no flow)":fmt(r.kOnStub,4))+" on E"+r.edgeId).join("   /   "));
+              add(detail,"Stress uses default reducer geometry. BOM mass uses its own length estimate.");
+            }
+            if (externalTieIns && row.dn!==externalTieIns.existingDn)
+              add(detail,"N"+externalTieIns.nodes.join(", N")+" · External DN "+externalTieIns.existingDn+" ↔ DN "+row.dn+" · Cost only. No reducer modeled.");
             add(detail,(diff!==undefined ? "Δ USD "+(diff>0?"+":"")+fmt(diff,2)+" · " : "") +
               (draft.supports.length ? "New rests "+draft.supports.map(id=>"N"+id).join(", ") : "Keep existing supports") +
               (row.closest ? " · Min. box gap ≥ "+Math.floor(1000*row.closest.gapM)+" mm · "+row.closest.name : ""));
@@ -420,7 +513,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           for (const issue of row.result.issues) if (issue.severity==="warn") add(detail,issue.message);
           detail.scrollTop=0;
           accept.checked=false;
-          get("confirm").textContent=row.dn!==initialDn ? " Accept DN "+row.dn+" Sch "+(row.schedule??wallLabel)+" and review tie-ins" : row.schedule ? " Accept Sch "+row.schedule+" and review open checks" : " Apply as a model edit with open checks";
+          get("confirm").textContent=row.reducers ? " Accept central DN "+row.dn+" Sch "+(row.schedule??wallLabel)+" and review both reducers" : row.dn!==initialDn ? " Accept DN "+row.dn+" Sch "+(row.schedule??wallLabel)+" and review tie-ins" : row.schedule ? " Accept Sch "+row.schedule+" and review open checks" : " Apply as a model edit with open checks";
           consent.hidden = blocked || !draft || row.result.status==="unavailable" || (!screening && row.dn===initialDn && !row.schedule && row.result.status==="pass" && !notes.importWarnings?.length && !rack?.omitted);
           submit.disabled = blocked || !draft || row.result.status==="unavailable" || !consent.hidden;
         };
@@ -429,7 +522,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           button.textContent=row.direction ?? "Current";
           button.onclick=()=>pick(i);
           tr.insertCell().append(button);
-          for (const v of [row.dn,row.schedule??wallLabel,fmt(row.offset),row.sites.length ? row.sites.map(s=>"M"+s.member).join(" + ") : row.rests,money(row.total),row.result.velocity===undefined?"—":fmt(row.result.velocity,2),row.result.ratio===undefined?"—":fmt(row.result.ratio*100,2)+"%",row.result.status])
+          for (const v of [row.dn,row.schedule??wallLabel,row.secondOffset==null?fmt(row.offset):fmt(row.offset)+" / "+fmt(row.secondOffset),row.sites.length ? row.sites.map(s=>"M"+s.member).join(" + ") : row.rests,money(row.total),row.result.velocity===undefined?"—":fmt(row.result.velocity,2),row.result.ratio===undefined?"—":fmt(row.result.ratio*100,2)+"%",row.result.status])
             tr.insertCell().textContent=String(v);
           if (screening) {
             const cell=tr.insertCell(tr.cells.length-1);
@@ -440,7 +533,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           tr.onclick=e=>{if(e.target!==button) button.click();};
         }
         const filters=get("filter");
-        filters.hidden=!options.diameters?.length && count.valueAsNumber<=2;
+        filters.hidden=!options.spatial && !options.diameters?.length && count.valueAsNumber<=2;
         filters.replaceChildren();
         function filter(label:string,include:(r:RouteRow)=>boolean,active=false) {
           const matches=rows.map(include);
@@ -490,6 +583,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           }
         }
         filter("All",()=>true,true);
+        if(options.spatial) filter("Two axes",r=>r.secondOffset!=null);
         filter("Eligible",r=>!!r.direction && eligible(r,screening));
         if (screening) {
           filter("Over limit",r=>!!r.direction && r.rackCheck?.status==="above");
@@ -522,11 +616,12 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
         try { present(data); }
         catch (e) { clear(); status.textContent=String(e); }
       };
-      worker.postMessage({net,ids,options,pricing,study});
+      worker.postMessage({net,ids,options,requestedSchedules:pricing.schedules,study});
     } catch (e) { clear(); status.textContent=String(e); }
   }
   form.oninput = event => {
-    clear(event.target===get("shoe") || event.target===get("steel"));
+    syncTies();
+    clear(event.target===get("shoe") || event.target===get("steel") || (ties.contains(event.target as Node) && event.target!==length && event.target!==keep));
     status.textContent=studyError||(cache?"Installation costs changed. Update prices using the solved routes.":"Inputs changed. Compare routes again.");
   };
   form.onsubmit = e => {e.preventDefault(); refresh();};

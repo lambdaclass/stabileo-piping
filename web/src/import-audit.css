@@ -45,3 +45,17 @@
 #ia-table summary { cursor:pointer; }
 #ia-table .ia-type { background:#fff6e6; color:#834510; }
 .ia-scope { color:var(--text-muted); }
+#ia-fittings {
+  display: flex; align-items: center; gap: 10px; justify-content: space-between;
+  padding: 8px 12px; border: 1px solid #e8cc9e; border-radius: 6px; background: #fff8eb;
+}
+#ia-fittings strong, #ia-table .ia-missing { color: #834510; font: 600 12px var(--font-sans); }
+#ia-fittings span { display: block; color: #604725; }
+#ia-fittings button { white-space: nowrap; }
+#ia-origin { display:flex; gap:4px 14px; flex-wrap:wrap; justify-content:space-between; align-items:center;
+  border-left:3px solid var(--active); background:#e5f4fa; color:#075571; padding:8px 12px; overflow-wrap:anywhere; }
+#ia-origin span { font:11px var(--font-mono); }
+#ia-align { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; padding:8px 12px; border:var(--rule); border-radius:6px; background:var(--bg-subtle); }
+#ia-align input { margin-left:5px; width:94px; font:12px var(--font-mono); }
+#ia-align span { flex-basis:100%; color:var(--text-muted); overflow-wrap:anywhere; }
+#ia-align:has(#ia-reset:not([hidden])) span { color:var(--active); font-weight:600; }

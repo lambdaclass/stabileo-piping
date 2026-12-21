@@ -1,5 +1,7 @@
+import {showBalance} from "./structure-exchange-balance.ts";
 import { compareMotion, exchangeTemplate, prepareExchange, readReturn, type ExchangeSource } from "./structure-exchange.ts";
 import type { solveFrame } from "./structure-exchange-frame.ts";
+import { bindRackActions } from "./structure-exchange-actions-view.ts";
 import { showFeedback } from "./structure-exchange-feedback.ts";
 import type { CoupledReport, FeedbackReport } from "./structure-exchange-coupled.ts";
 import type { SecondOrderReport } from "./structure-exchange-pdelta.ts";
@@ -35,6 +37,13 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
             <label>Uniform density <input type="number" data-density value="7850" min="0" step="any" disabled> kg/m³</label>
             <strong data-weight></strong>
           </div>
+          <details class="sx-permanent">
+            <summary>Permanent rack loads<span data-action-count></span></summary>
+            <p>Rack XYZ · Each row acts once in every coupled SUS and OPE case. Exclude pipe loads and self-weight.
+              Frozen loads, placed models and external returns stay separate.</p>
+            <div data-action-rows></div>
+            <button class="btn btn-xs" data-add-action>+ Add nodal load</button>
+          </details>
           <div class="sx-methods">
             <div><strong>Frozen pipe loads</strong>
               <button class="btn" data-solve>Solve bare rack</button>
@@ -261,6 +270,13 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
         couple.textContent="Solve coupled rack";
         pdelta.textContent="Second-order check";
       };
+      const readActions=bindRackActions(get(".sx-permanent"),()=>{
+        if (job) { ++revision; stopJob(); }
+        error.textContent="";
+        coupled=undefined;
+        feedback=undefined;
+        render();
+      });
       gravity.onchange=density.oninput=()=>{
         stopJob();
         density.disabled=!gravity.checked;
@@ -290,6 +306,11 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
           error.textContent="Rack density must be a positive number in kg/m³.";
           density.focus();
           return;
+        }
+        let actions;
+        if (mode==="coupled" || mode==="feedback") {
+          try { actions=readActions(); }
+          catch (e) { error.textContent=String(e); return; }
         }
         const read = ++revision;
         const worker = new Worker(new URL("./structure-exchange.worker.ts",import.meta.url),{type:"module"});
@@ -342,7 +363,7 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
             error.textContent="No new solution · "+String(e)+(loaded ? " Previous return retained." : "");
           }
         };
-        worker.postMessage({model:source.model.text,exchange,densityKgM3,
+        worker.postMessage({model:source.model.text,exchange,densityKgM3,actions,
           mode,network:mode==="coupled" || mode==="feedback" ? source.network : undefined});
       };
       file.onchange = async()=>{
@@ -417,7 +438,9 @@ function showSecondOrder(root:HTMLElement,report:SecondOrderReport,caseKey:strin
     </table></div>
     <p>Rack axes. X, Y and Z are second-order translations. Ratio is |P-Δ| / |linear|.</p>
     <div data-warning></div>
+    <div data-equilibrium></div>
     <p>Second-order diagnostic of the bare rack under frozen OPE and SUS totals, no piping feedback. Not a design check. Coupled and one-way results unchanged.</p>`;
+  showBalance(root,caseKey,c.deformedBalance);
   const p=c.peak;
   root.querySelector("[data-amplification]")!.textContent=caseKey+" · Peak N"+p.node+" · "+fmt(p.linearAbsMm)+" → "+
     fmt(p.secondOrderAbsMm)+" mm"+(p.ratio===null ? "" : " (×"+fmt(p.ratio)+")")+" · B2 "+fmt(c.b2Factor);

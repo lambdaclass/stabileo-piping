@@ -1646,6 +1646,65 @@ export class PipingViewer3D {
     this.framePoints(this.boxCorners(box), view, true);
   }
 
+  private accessDraft?: THREE.Group;
+
+  public previewAccess(box?:ObstacleBox, ends:THREE.Vector3[]=[], blocked=false, panelWidth=0, view="Iso",part?:Envelope,shift?:number[]) {
+    if (this.accessDraft) {
+      this.accessDraft.removeFromParent();
+      disposeObjectTree(this.accessDraft);
+      this.accessDraft=undefined;
+    }
+    if (!box) return;
+    const bounds=new THREE.Box3(vec3ToThree(box.min),vec3ToThree(box.max));
+    const group=new THREE.Group();
+    const center=bounds.getCenter(new THREE.Vector3());
+    const geometry=new THREE.BoxGeometry(...bounds.getSize(new THREE.Vector3()).toArray());
+    const color=blocked ? 0xff653b : 0x00bcdc;
+    const solid=new THREE.Mesh(geometry,new THREE.MeshBasicMaterial({
+      color,transparent:true,opacity:.28,side:THREE.DoubleSide,depthWrite:false
+    }));
+    const outline=new THREE.LineSegments(new THREE.EdgesGeometry(geometry),
+      new THREE.LineBasicMaterial({color,transparent:true,depthWrite:false,depthTest:false}));
+    outline.renderOrder=97;
+    solid.position.copy(center);
+    outline.position.copy(center);
+    group.add(solid,outline);
+    const origin=ends[0].clone().lerp(ends[1],.5);
+    const vector=center.clone().sub(origin);
+    if (part && shift) {
+      part.bounds.getCenter(origin);
+      vector.fromArray(shift);
+      bounds.union(part.bounds).union(part.bounds.clone().translate(vector));
+      const mesh=envelopeMesh(part);
+      const edges=new THREE.EdgesGeometry(mesh,12);
+      const start=new THREE.LineSegments(edges,new THREE.LineBasicMaterial({
+        color:0xffbe35,transparent:true,depthTest:false,depthWrite:false
+      }));
+      const end=new THREE.LineSegments(edges.clone(),new THREE.LineDashedMaterial({
+        color:0x99f4ff,transparent:true,depthTest:false,depthWrite:false,dashSize:.06,gapSize:.025
+      }));
+      end.computeLineDistances();
+      end.position.copy(vector);
+      start.renderOrder=end.renderOrder=98;
+      const ghost=new THREE.Mesh(mesh,new THREE.MeshBasicMaterial({
+        color:0x136379,transparent:true,opacity:.28,side:THREE.DoubleSide,depthWrite:false
+      }));
+      ghost.position.copy(vector);
+      group.add(start,end,ghost);
+    }
+    const arrow=new THREE.ArrowHelper(vector.clone().normalize(),origin,vector.length(),color);
+    // ArrowHelper shares its default geometries across instances.
+    arrow.line.geometry=arrow.line.geometry.clone();
+    arrow.cone.geometry=arrow.cone.geometry.clone();
+    group.add(arrow);
+    this.accessDraft=group;
+    this.scene.add(group);
+    for(const point of ends) bounds.expandByPoint(point);
+    const dir=view==="Top" ? new THREE.Vector3(0,-.0001,1) :
+      view==="Front" ? new THREE.Vector3(0,-1,0) : new THREE.Vector3(1,-1.65,1.05);
+    this.framePoints(this.boxCorners(bounds.expandByScalar(.4)),dir.normalize(),false,panelWidth);
+  }
+
   private envelopeLayer?: THREE.Group;
 
   public rackEnvelopes():Envelope[] {
@@ -2013,6 +2072,7 @@ export class PipingViewer3D {
     this.renderer.dispose();
 
     this.markDistance();
+    this.previewAccess();
     this.showEnvelopes();
     this.move.close();
     this.measure.dispose();
