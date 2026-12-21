@@ -97,13 +97,35 @@ for (const revised of [false, true])
     await field("restraint").selectOption("anchor");
     await field("shaft").selectOption("left");
     const check = dialog.getByText("Check pump", { exact: true });
-    await check.click();
-    await dialog.locator("[role=status]:not(:empty)").waitFor();
+    const preview = async () => {
+      await check.click();
+      await dialog.getByText("Insert & solve", { exact: true }).waitFor();
+      return dialog.locator("[role=status]").innerText();
+    };
+    if (revised) {
+      // At X = 5.5 m the network is feasible only with Annex F approval.
+      await field("centre").fill("2.5");
+      const conditional = await preview();
+      assert.match(conditional, /Network REVIEW/);
+      assert.match(conditional, /Annex F requires purchaser approval/);
+      assert.match(conditional, /Table 5 193\.63 %/);
+      await capture("water-approval");
+      await field("centre").fill("1.5");
+      await field("shaft").selectOption("inferred");
+      const inferred = await preview();
+      assert.match(inferred, /Network REVIEW/);
+      assert.match(inferred, /inferred shaft/i);
+      assert.doesNotMatch(inferred, /purchaser approval/);
+      await capture("water-inferred");
+      await field("shaft").selectOption("left");
+    }
+    await preview();
     await capture("water-pump-duty");
     const decision = await dialog.locator("[role=status]").innerText();
     console.log(decision);
     assert.match(decision, revised ? /Network PASS/ : /Network FAIL/);
     assert.match(decision, /72.00 m³\/h/);
+    assert.doesNotMatch(decision, /purchaser approval|inferred shaft/i);
     assert.match(decision, revised ? /Discharge FY.*1\.237/ : /Suction FY.*-106\.456/);
     await field("head").fill("29");
     assert.equal(await dialog.locator("[role=status]").innerText(), "");

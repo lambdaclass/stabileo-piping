@@ -40,7 +40,10 @@ pressure, or whether a pump will deliver this flow on its system curve.
    72 m³/h, design head 28 m, shutoff head 34 m and required NPSH 2.8 m.
    Anchor both flanges and choose the shaft to the left when facing downstream.
 6. **Check pump** solves a temporary network. Inspect the governing nozzle,
-   signed component and limit. Changing a field clears the trial. **Insert
+   signed component and limit. A feasible network still shows **REVIEW**
+   if Annex F requires purchaser approval or the pump geometry is inferred.
+   With the offset, try 2.5 m from the start of E7 to see the approval
+   warning, then return to 1.5 m. Changing a field clears the trial. **Insert
    & solve** accepts the geometry even if a design check fails, so it can
    be investigated. One **Undo** restores the line.
 

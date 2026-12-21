@@ -46,8 +46,10 @@ greater, on either side after trimming. Runs with assigned fittings,
 pump curves, catalog line tags, reducers or edge-mounted envelopes are
 excluded. The upstream piece keeps its ID. The downstream piece retains
 the far elbow. The two pieces share the original minor loss K in proportion
-to their centerline lengths. Verify any localized losses and specify the
-actual tee type and branch losses separately.
+to their centerline lengths. Flow can differ on either side of the new
+branch, so this allocation can change the calculated head loss. Assign
+localized losses to their actual run and specify the tee type and branch
+losses separately.
 
 ## Move the routing elevation
 

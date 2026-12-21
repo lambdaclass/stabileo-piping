@@ -109,8 +109,33 @@ export function pumpInsertion(
       const fmt = (x: number | undefined, unit: string) =>
         x != null && Number.isFinite(x) ? x.toFixed(2) + " " + unit : "unavailable";
       const check = r.stress.pumpChecks?.find((x) => x.edgeId === proposed.pumpId);
-      const verdict = r.designVerdict?.toUpperCase() ?? "REVIEW";
-      status.className = r.designVerdict === "pass" ? "" : "review";
+      // Network feasibility alone does not settle API 610 acceptance.
+      const notes: string[] = [];
+      if (p.closed) notes.push("The proposed pump is closed. Check the operating point.");
+      if (!check) notes.push("API 610 was not evaluated for the proposed pump.");
+      for (const pump of r.stress.pumpChecks ?? []) {
+        const tag = pump.label || "E" + pump.edgeId;
+        if (pump.passed == null) notes.push(tag + " · API 610 was not evaluated.");
+        else if (pump.passed && pump.requiresPurchaserApproval)
+          notes.push(tag + " · API 610 Annex F requires purchaser approval.");
+        if (pump.shaftInferred || pump.centerInferred) {
+          const geometry = pump.shaftInferred
+            ? pump.centerInferred
+              ? "shaft and centre"
+              : "shaft"
+            : "centre";
+          notes.push(tag + " · Inferred " + geometry + ". Verify the geometry and nozzle loads.");
+        }
+      }
+      const failed = r.designVerdict === "fail" || r.stress.pumpChecks?.some((pump) => pump.passed === false);
+      const verdict = failed
+        ? "FAIL"
+        : r.designVerdict === "incomplete"
+          ? "INCOMPLETE"
+          : r.designVerdict === "pass" && !notes.length
+            ? "PASS"
+            : "REVIEW";
+      status.className = verdict === "PASS" ? "" : "review";
       status.textContent =
         "Network " +
         verdict +
@@ -148,9 +173,10 @@ export function pumpInsertion(
           status.append(item);
         }
       }
-      if (r.violations.length) {
+      if (r.violations.length) notes.unshift(r.violations[0]);
+      for (const message of notes) {
         const note = document.createElement("div");
-        note.textContent = r.violations[0];
+        note.textContent = message;
         status.append(note);
       }
       trial = proposed;
