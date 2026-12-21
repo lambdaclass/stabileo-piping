@@ -201,7 +201,7 @@ pub struct ContactResult3D {
     /// Present when `certify` was asked.
     pub certificate: Option<ContactCertificate>,
     /// Contact conditions checked on the final solution; `converged` requires every
-    /// solved-for gap within `tolerance · stiffness`.
+    /// solved-for gap within both bounds described by [`ContactResidual`].
     pub residual: ContactResidual,
 }
 
@@ -1265,7 +1265,7 @@ pub struct ContactResidual {
     pub normal_kn: f64,
     /// Largest `|applied friction − exact Coulomb force|` (kN) at the final displacement.
     pub friction_kn: f64,
-    /// Gaps whose violation exceeds the tolerance (`tolerance · stiffness`).
+    /// Gaps where either violation exceeds `min(tolerance · stiffness, 1e-6 · max(1 kN, N))`.
     pub violating_gaps: Vec<usize>,
 }
 
@@ -1501,43 +1501,14 @@ fn solve_with_holds(
         })
         .collect();
     let offsets0: Vec<(f64, f64)> = (0..ng).map(|gi| (st.offset[gi], st.offset_2[gi])).collect();
-    // The Newton tolerance is tighter than the reported one, so the final check has margin.
-    let newton_tol = 0.01 * tol;
+    // A tiny displacement error can imply substantial slip-force error on stiff
+    // gaps. Resolve the condensed equations to at most 1e-12 m before replay.
+    let newton_tol = (0.01 * tol).min(1e-12);
 
     // Direct solve: the whole load at once, friction measured from the initial reference.
     let mut u = sys.u0.clone();
     let (mut solved, mut iterations) =
         newton(&sys, gaps, &mut u, 1.0, &offsets0, &held, Some(&initial), max_iter, newton_tol);
-    // Several bearings can slide in different directions. A stuck seed can
-    // then cycle even at very small load fractions. Try a frictionless seed
-    // at full load before introducing a proportional loading history.
-    let mut friction_retry = false;
-    let retryable = |g: &GapElement, hold: &Hold| {
-        matches!(hold, Hold::Free | Hold::Normal(true))
-            && g.mu().is_some_and(|mu| mu > 0.)
-            && g.friction_axes().0.is_some()
-    };
-    if !solved && previous.is_none() && gaps.iter().zip(&held).any(|(g, h)| retryable(g, h)) {
-        let mut trial = gaps.to_vec();
-        for (g, hold) in trial.iter_mut().zip(&held) {
-            if retryable(g, hold) {
-                g.friction = None;
-                g.friction_coefficient = None;
-            }
-        }
-        let mut candidate = sys.u0.clone();
-        let (ok, it) = newton(&sys, &trial, &mut candidate, 1., &offsets0, &held, Some(&initial), max_iter, newton_tol);
-        iterations += it;
-        if ok {
-            let (ok, it) = newton(&sys, gaps, &mut candidate, 1., &offsets0, &held, None, max_iter, newton_tol);
-            iterations += it;
-            if ok {
-                u = candidate;
-                solved = true;
-                friction_retry = true;
-            }
-        }
-    }
     let mut offsets = offsets0.clone();
     let mut steps_used = 1;
     if let Some(previous) = previous.filter(|_| !solved) {
@@ -1566,6 +1537,54 @@ fn solve_with_holds(
             if solved { break; }
         }
         sys.u0 = target;
+    }
+    // A stuck seed can cycle between opposite slip directions. Restart from
+    // zero friction at the target load, first trying the full coefficient,
+    // then continuing in smaller increments. These trials never advance the
+    // physical slider origins or relax any prescribed friction forces.
+    let retryable = |g: &GapElement, hold: &Hold| {
+        matches!(hold, Hold::Free | Hold::Normal(true))
+            && g.mu().is_some_and(|mu| mu > 0.)
+            && g.friction_axes().0.is_some()
+    };
+    let mut friction_retry = false;
+    if !solved && gaps.iter().zip(&held).any(|(g, h)| retryable(g, h)) {
+        let mut trial = gaps.to_vec();
+        for (g, hold) in trial.iter_mut().zip(&held) {
+            if retryable(g, hold) {
+                g.friction = None;
+                g.friction_coefficient = None;
+            }
+        }
+        let mut start = sys.u0.clone();
+        let (ok, it) = newton(&sys, &trial, &mut start, 1., &offsets0, &held, Some(&initial), max_iter, newton_tol);
+        iterations += it;
+        if ok {
+            'retry: for count in [1, 4, 16] {
+                let mut candidate = start.clone();
+                for k in 1..=count {
+                    let current = if k == count {
+                        gaps
+                    } else {
+                        for ((g, base), hold) in trial.iter_mut().zip(gaps).zip(&held) {
+                            if retryable(base, hold) {
+                                g.friction = base.mu().map(|mu| mu * (k as f64 / count as f64));
+                            }
+                        }
+                        &trial
+                    };
+                    let (ok, it) = newton(&sys, current, &mut candidate, 1., &offsets0, &held, None, max_iter, newton_tol);
+                    iterations += it;
+                    if !ok {
+                        continue 'retry;
+                    }
+                }
+                u = candidate;
+                solved = true;
+                friction_retry = true;
+                break;
+            }
+        }
     }
     // Fallback: apply the loads in increments, carrying the friction history from step to
     // step (a proportional load path). Each step starts close to its solution.
@@ -1605,8 +1624,26 @@ fn solve_with_holds(
     let (_, _, status) = sys.eval(gaps, &u, 1.0, &offsets, &held, false);
     for (gi, s) in status.iter().enumerate() {
         st.closed[gi] = s.closed;
-        st.slip[gi] = s.slip.0;
-        st.slip_2[gi] = s.slip.1;
+        // At the stick/slide boundary both laws give the same force. Subtracting a
+        // large slip origin can lose the last bits of the small elastic travel.
+        // Prefer the sticking tangent in that roundoff band for the linear replay.
+        // The independent force check below still uses the exact Coulomb projection.
+        let mut slip = s.slip;
+        if slip != (0., 0.) && !matches!(held[gi], Hold::Frozen(_)) {
+            let g = &gaps[gi];
+            let du = sys.du(gi, &u, 1.);
+            let pen = -dot(g.normal(), du) - g.initial_gap;
+            if let (Some(a), b) = g.friction_axes() {
+                let (x, y) = offsets[gi];
+                let travel = (dot(a, du) - x).hypot(b.map_or(0., |b| dot(b, du) - y));
+                let roundoff = 16. * f64::EPSILON * (norm_inf(&du) + g.initial_gap + x.abs() + y.abs());
+                if pen > 0. && (travel - pen).abs() <= roundoff.min(1e-9 * pen) {
+                    slip = (0., 0.);
+                }
+            }
+        }
+        st.slip[gi] = slip.0;
+        st.slip_2[gi] = slip.1;
         st.offset[gi] = offsets[gi].0;
         st.offset_2[gi] = offsets[gi].1;
     }
@@ -1655,7 +1692,10 @@ fn solve_with_holds(
         let normal_v = if held_flag[gi] { 0.0 } else { normal_v };
         residual.normal_kn = residual.normal_kn.max(normal_v);
         residual.friction_kn = residual.friction_kn.max(friction_v);
-        let limit = tol * g.stiffness;
+        // A displacement tolerance alone can allow kN of spurious friction on
+        // a stiff guide. Also bound the error relative to the contact reaction,
+        // with a 1e-6 kN absolute tolerance close to lift-off.
+        let limit = (tol * g.stiffness).min(1e-6 * normal_force(gi, &u).max(1.));
         if !(normal_v <= limit && friction_v <= limit) {
             unsettled[gi] = true;
             residual.violating_gaps.push(g.id);
@@ -1736,7 +1776,7 @@ fn solve_with_holds(
 
     let mut diagnostics = Vec::new();
     if friction_retry {
-        diagnostics.push("Contact solved at full friction after restarting from a frictionless estimate.".into());
+        diagnostics.push("Contact solved at full friction after restarting from a frictionless estimate. Check sensitivity to the load path. Convergence does not establish uniqueness.".into());
     }
     if steps_used > 1 {
         diagnostics.push(format!(

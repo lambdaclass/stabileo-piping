@@ -109,3 +109,43 @@ test("moving guide changes contact face without clearing pressure review", async
     assert.equal(pair.verified, pressure(pair.fromCondition) === pressure(pair.toCondition));
   }
 });
+
+test("a friction guide at the stick/slide boundary survives the return leg", async () => {
+  await init({ module_or_path: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
+  const request = readFileSync(new URL("../../docs/examples/guide-friction-boundary.json", import.meta.url), "utf8");
+  const reply = JSON.parse(execute_command_json(request));
+  assert.equal(reply.status, "ok", reply.message);
+  const { steps } = reply.data;
+  assert.equal(steps.length, 17);
+  // Independent planar contact enumeration, layout 403. The two tangents
+  // describe the same traction at the boundary, so check forces and travel.
+  const guide = steps[12].contacts.find(c => c.nodeId === 4 && c.normal[0] === 1);
+  assert.ok(Math.abs(guide.normalKn - 0.8408674680116) < 1e-8);
+  assert.ok(Math.abs(guide.frictionKn[2] - 0.4204337340058) < 1e-8);
+  assert.ok(Math.abs(guide.relativeM[2] + 0.0104438334178) < 1e-10);
+  for (const step of steps) for (const c of step.contacts) {
+    assert.ok(Math.hypot(...c.frictionKn) <= c.limitKn + 1e-8);
+  }
+});
+
+test("the static solve cannot pass a guide carrying more than its friction limit", async () => {
+  await init({ module_or_path: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
+  const { network } = JSON.parse(readFileSync(new URL("../../docs/examples/guide-friction-boundary.json", import.meta.url), "utf8"));
+  network.conditions = network.conditions.filter(c => c.id === "HIGH");
+  const [, rest, corner, lower, upper] = network.nodes;
+  rest.position = [5, 0, 0];
+  corner.position = [6, 0, 0];
+  corner.externalLoadKn[2] = 3.2;
+  lower.position = [6, 0, 3];
+  upper.position = [6, 0, 4.5];
+  lower.support.clearance_m = upper.support.clearance_m = 0.0005;
+  upper.support.friction = 0.3;
+  lower.imposedDisplacementM = [0.0005, 0, 0.008];
+  upper.imposedDisplacementM = [-0.001, 0, 0.008];
+  const response = JSON.parse(execute_command_json(JSON.stringify({command: "solveStress", network, options: {enableBourdon: true}})));
+  assert.equal(response.status, "ok", response.message);
+  assert.equal(response.data.converged, true);
+  const [fx, fy, fz] = response.data.reactions.find(r => r.nodeId === lower.id).opeForceKn;
+  assert.ok(Math.abs(Math.abs(fx) - 2.04754) < 1e-4);
+  assert.ok(Math.hypot(fy, fz) <= lower.support.friction * Math.abs(fx) + 1e-6);
+});
