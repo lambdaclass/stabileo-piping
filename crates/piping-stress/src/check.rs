@@ -1878,6 +1878,7 @@ fn weld_factor(
 /// Displacement stress range of one edge between two operating conditions.
 #[derive(Clone)]
 struct OperatingRangeEdge {
+    pressure_change: Option<crate::RangePressure>,
     se_end: Option<Box<StressEnd>>,
     se_mpa: f64,
     sa_mpa: f64,
@@ -1967,6 +1968,11 @@ fn operating_range(
         let sec_b = edge_section(net, opts, meta_b)?;
 
         let mut best = OperatingRangeEdge {
+            pressure_change: (meta_a.pressure_pa != meta_b.pressure_pa).then_some(crate::RangePressure {
+                from_pa: meta_a.pressure_pa,
+                to_pa: meta_b.pressure_pa,
+                shared_hydraulic_pa: None,
+            }),
             se_end: None,
             se_mpa: 0.0,
             sa_mpa: opts.allowable_range(f_cycle, sc, sh, 0.0),
@@ -2235,6 +2241,7 @@ pub(crate) fn envelope_conditions(
             per_edge.insert(
                 e.edge_id,
                 OperatingRangeEdge {
+                    pressure_change: None,
                     se_end: e.se_end.clone(),
                     se_mpa: e.se_mpa,
                     sa_mpa: e.sa_mpa,
@@ -2256,17 +2263,15 @@ pub(crate) fn envelope_conditions(
             let (a, b) = (&runs[i].1, &runs[j].1);
             let review = match operating_range(net, opts, a, b, floors)? {
                 Some(per_edge) => {
-                    ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge));
-                    // Compare effective member pressures after all overrides. A local
-                    // pressure change can redistribute reactions throughout the frame.
-                    let pressures: HashMap<_, _> = b.compiled.edges.iter()
-                        .map(|e| (e.edge_id, e.pressure_pa)).collect();
                     let mut changed = a.compiled.edges.iter()
-                        .filter(|e| pressures.get(&e.edge_id) != Some(&e.pressure_pa));
-                    let Some(first) = changed.next() else { continue };
+                        .filter_map(|e| Some((e.edge_id, per_edge.get(&e.edge_id)?.pressure_change?)));
+                    let first = changed.next();
+                    let others = changed.count();
+                    ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge));
+                    let Some((id, pressure)) = first else { continue };
                     format!(
                         "Pressure differs on E{} ({} to {} Pa) and {} other edges. The displacement range subtracts each sustained state. Verify the pressure cycle and support states before sign-off.",
-                        first.edge_id, first.pressure_pa, pressures[&first.edge_id], changed.count()
+                        id, pressure.from_pa, pressure.to_pa, others
                     )
                 }
                 None => "The structural models differ. The displacement stress range could not be evaluated.".into(),
@@ -2443,6 +2448,7 @@ pub(crate) fn envelope_conditions(
                 .iter()
                 .map(|(&edge_id, r)| RangeEdgeStress {
                     edge_id,
+                    pressure_change: r.pressure_change,
                     se_mpa: r.se_mpa,
                     sa_mpa: r.sa_mpa,
                     se_ratio: r.se_ratio,

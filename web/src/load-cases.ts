@@ -343,6 +343,7 @@ export function buildLoadCases(
         const a = conds[i];
         const b = conds[j];
         const range = stress.conditionRanges?.find((r) => r.fromCondition === a.id && r.toCondition === b.id);
+        const verified = range?.verified === true && range.edges.length > 0 && !range.edges.some(e => e.pressureChange);
         const da = dispOf(i);
         const db = dispOf(j);
         let displacements: CasePoint[] | undefined;
@@ -362,8 +363,8 @@ export function buildLoadCases(
           displacementCombo: `${opeNames[j]}−${opeNames[i]}`,
           type: "EXP",
           description: `Expansion range, ${a.name || a.id} → ${b.name || b.id}. Stress uses matching sustained support states; displacement is the change in operating position.`,
-          codeCheck: range?.verified === false ? "Unverified · "+CODE_EXP : CODE_EXP,
-          verified: !!range && range.verified !== false,
+          codeCheck: !verified ? "Unverified · "+CODE_EXP : CODE_EXP,
+          verified,
           stresses: range?.edges.map((e) => {
             const env = stress.elements.find((x) => x.edgeId === e.edgeId);
             return {
@@ -373,7 +374,7 @@ export function buildLoadCases(
               ratio: e.seRatio,
               sifIn: env?.sifInPlane,
               sifOut: env?.sifOutPlane,
-              note: joinNotes(rangeNote(e.seSupportState), allowableSustainedNote(e.saSustained), range.verified === false ? "Unverified range · review pressure and support states" : undefined),
+              note: joinNotes(rangeNote(e.seSupportState), allowableSustainedNote(e.saSustained), !verified ? "Unverified range · review pressure and support states" : undefined),
             };
           }),
           stressNA: range ? undefined

@@ -470,10 +470,8 @@ fn review_shared_pressures(net: &PipingNetwork, opts: &StressOptions, defaults: 
         return;
     }
     let conditions: HashMap<_, _> = net.conditions.iter().map(|c| (c.id.as_str(), c)).collect();
+    let defaults: HashSet<_> = defaults.iter().copied().collect();
     for pair in &mut stress.condition_ranges {
-        if !pair.verified {
-            continue;
-        }
         let a = conditions[pair.from_condition.as_str()];
         let b = conditions[pair.to_condition.as_str()];
         let declared = |id: &str, nominal: f64, edge: EdgeId| {
@@ -481,12 +479,27 @@ fn review_shared_pressures(net: &PipingNetwork, opts: &StressOptions, defaults: 
                 .or_else(|| net.stress_data.cases.get(id)?.edges.get(&edge).map(|e| e.pressure_pa))
                 .unwrap_or(nominal)
         };
-        for &edge in defaults {
+        // Even a pair already held for effective changes can hide additional
+        // differences on other runs. Preserve both kinds without double counting.
+        let mut first = None;
+        for row in &mut pair.edges {
+            let edge = row.edge_id;
+            if !defaults.contains(&edge) || row.pressure_change.is_some() {
+                continue;
+            }
             let pa = declared(&a.id, a.pressure_pa, edge);
             let pb = declared(&b.id, b.pressure_pa, edge);
             if pa == pb {
                 continue;
             }
+            row.pressure_change = Some(piping_stress::RangePressure {
+                from_pa: pa,
+                to_pa: pb,
+                shared_hydraulic_pa: Some(opts.edge_pressures_pa[&edge]),
+            });
+            first.get_or_insert((edge, pa, pb));
+        }
+        if let Some((edge, pa, pb)) = first.filter(|_| pair.verified) {
             let diagnostic = piping_stress::SolverDiagnostic {
                 code: "UnverifiedOperatingRange".into(),
                 cases: vec![a.id.clone(), b.id.clone()],
@@ -500,7 +513,6 @@ fn review_shared_pressures(net: &PipingNetwork, opts: &StressOptions, defaults: 
             stress.passed = false;
             stress.warnings.push(diagnostic.summary());
             stress.solver_diagnostics.push(diagnostic);
-            break;
         }
     }
 }
@@ -871,6 +883,26 @@ mod tests {
         assert_eq!(masked.violations.len(), 1);
         assert!(masked.issues.iter().any(|i| i.source == "range" && i.severity == IssueSeverity::Fail));
         assert!(masked.violations[0].contains("Shared hydraulic pressure"));
+        for row in &masked.stress.condition_ranges[0].edges {
+            let p = row.pressure_change.unwrap();
+            assert_eq!((p.from_pa, p.to_pa), (2e6, 1e6));
+            assert!(p.shared_hydraulic_pa.is_some());
+        }
+        // E1 has explicit pressures, E2 still inherits the common hydraulic field.
+        constraints.stress_options = Some(StressOptions {
+            edge_pressures_pa_by_condition: [
+                ("OPE1".into(), [(1, 3e5)].into_iter().collect()),
+                ("OTHER".into(), [(1, 6e5)].into_iter().collect()),
+            ].into_iter().collect(),
+            ..Default::default()
+        });
+        let mixed = evaluate_coupled(&net, &constraints).unwrap();
+        let rows = &mixed.stress.condition_ranges[0].edges;
+        let p = rows[0].pressure_change.unwrap();
+        assert_eq!((p.from_pa, p.to_pa, p.shared_hydraulic_pa), (3e5, 6e5, None));
+        assert_eq!(rows[1].pressure_change, masked.stress.condition_ranges[0].edges[1].pressure_change);
+        assert_eq!(mixed.issues.iter().filter(|i| i.source == "range").count(), 1);
+        constraints.stress_options = None;
         constraints.couple_edge_pressures = false;
         let explicit = evaluate_coupled(&net, &constraints).unwrap();
         assert!(!explicit.feasible && !explicit.stress.ranges_verified());

@@ -61,7 +61,8 @@ const UNITS: Record<UnitSystem, Record<Quantity, UnitDef>> = {
 };
 
 export class Units {
-  constructor(public readonly system: UnitSystem) {}
+  readonly system: UnitSystem;
+  constructor(system: UnitSystem) { this.system = system; }
 
   label(q: Quantity): string {
     return UNITS[this.system][q].label;

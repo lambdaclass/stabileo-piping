@@ -2551,6 +2551,10 @@ class PipingWorkbenchApp {
       : this.stressBadge(r.passed);
   }
 
+  private get hasPressureChanges(): boolean {
+    return this.bundle.evaluation.stress.conditionRanges?.some(r => r.edges.some(e => e.pressureChange)) ?? false;
+  }
+
   private get rangeReviewOnly(): boolean {
     const evaluation = this.bundle.evaluation;
     return !evaluation.feasible && evaluation.designVerdict === "incomplete";
@@ -3937,16 +3941,20 @@ class PipingWorkbenchApp {
       this.renderReports();
     });
     byId("report-body").addEventListener("click", event => {
-      const target = (event.target as Element).closest<HTMLButtonElement>("button[data-nozzle-node]");
+      const target = (event.target as Element).closest<HTMLButtonElement>("button[data-nozzle-node],button[data-pressure-edge]");
       if (target) {
-        const id = Number(target.dataset.nozzleNode);
+        if (this.solveState !== "solved" && this.solveState !== "preview") return;
+        const isEdge = target.dataset.pressureEdge !== undefined;
+        const id = Number(target.dataset.pressureEdge ?? target.dataset.nozzleNode);
+        if (isEdge && !this.bundle.network.edges.some(e => e.id === id)) return;
         if (this.layout === "table") this.setLayout("split");
         if (this.viewer.isIsolated) {
           this.viewer.setIsolation(null);
           this.syncIsolation();
         }
-        this.handleSelect({kind:"node", id}, true);
-        this.viewer.focusNode(id);
+        this.handleSelect({kind: isEdge ? "edge" : "node", id}, true);
+        if (isEdge) this.viewer.focusEdge(id);
+        else this.viewer.focusNode(id);
         return;
       }
       const button = (event.target as Element).closest<HTMLButtonElement>("button[data-support-node]");
@@ -4933,6 +4941,11 @@ class PipingWorkbenchApp {
   private renderReports(): void {
     // An unsuccessful edit can leave the previous evaluation on the mutated network.
     if (this.solveState !== "solved" && this.solveState !== "preview") return;
+    const pressureOption = byId("report-select").querySelector<HTMLOptionElement>('option[value="pressureRanges"]');
+    if (pressureOption) {
+      pressureOption.hidden = !this.hasPressureChanges;
+      if (pressureOption.hidden && this.reportId === "pressureRanges") this.reportId = "summary";
+    }
     const perCase = REPORTS.find((r) => r.id === this.reportId)?.perCase ?? false;
     byId("report-case-field").hidden = !perCase;
     byId<HTMLSelectElement>("report-select").value = this.reportId;
@@ -5197,6 +5210,18 @@ class PipingWorkbenchApp {
       const summary = document.createElement("summary");
       summary.innerHTML = `<span>${label}</span><span class="issue-count">${group.length}</span>`;
       section.append(summary);
+      if (severity === "range" && this.hasPressureChanges) {
+        const review = document.createElement("button");
+        review.className = "btn btn-xs";
+        review.type = "button";
+        review.textContent = "Review pressure changes";
+        review.onclick = () => {
+          if (this.solveState !== "solved" && this.solveState !== "preview") return;
+          this.reportId = "pressureRanges";
+          this.showResults("reports");
+        };
+        section.append(review);
+      }
       section.append(...group.map((issue) => this.createIssueRow(issue)));
       list.append(section);
     }

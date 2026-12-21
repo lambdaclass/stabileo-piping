@@ -18,6 +18,10 @@ test("pressure alone cannot create excess sustained friction or a displacement r
   assert.equal(tip("LIFT").opeForceKn[2], 0);
   const pair = (a, b) => data.conditionRanges.find(r => r.fromCondition === a && r.toCondition === b);
   assert.equal(pair("LOW", "HIGH").verified, false);
+  for (const target of ["HIGH", "LIFT"]) {
+    assert.deepEqual(pair("LOW", target).edges[0].pressureChange, {fromPa: 10000, toPa: 1000000});
+  }
+  assert.equal(pair("HIGH", "LIFT").edges[0].pressureChange, undefined);
   assert.ok(Math.abs(pair("LOW", "HIGH").edges[0].seMpa) < 1e-7);
   assert.equal(pair("HIGH", "LIFT").verified, true);
   assert.ok(Math.abs(pair("HIGH", "LIFT").edges[0].seMpa - 61.90668926) < 1e-7);

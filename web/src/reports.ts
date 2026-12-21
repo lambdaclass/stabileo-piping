@@ -8,10 +8,11 @@ import type { PipingBundle, PipingNode, StabileoExport, StabileoTarget, SupportK
 import type { Units } from "./units.ts";
 import { seatChange, seatOpening, type SeatState } from "./support-seats.ts";
 
-export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "nozzles" | "displacements" | "hangers" | "input";
+export type ReportId = "summary" | "elements" | "restraints" | "supportLoads" | "nozzles" | "pressureRanges" | "displacements" | "hangers" | "input";
 
 export const REPORTS: { id: ReportId; label: string; perCase: boolean }[] = [
   { id: "summary", label: "Stress summary", perCase: false },
+  { id: "pressureRanges", label: "Pressure changes", perCase: false },
   { id: "elements", label: "Element stresses", perCase: true },
   { id: "restraints", label: "Restraint summary", perCase: true },
   { id: "supportLoads", label: "Support load sheet", perCase: false },
@@ -29,6 +30,7 @@ export interface Cell {
   supportTarget?: { nodeId: number; conditionId: string; reference: "SUS" | "OPE" };
   seatState?: SeatState;
   nozzleNode?: number;
+  pressureEdge?: number;
 }
 
 export interface ReportTable {
@@ -283,6 +285,30 @@ export function buildReport(
   const caseTitle = (lc: LoadCase, combo = lc.combo) => `${lc.name} (${lc.type}) ${combo}`;
 
   switch (id) {
+    case "pressureRanges": {
+      const pressure = (pa: number) => c(Number(u.value("pressure", pa).toPrecision(8)));
+      const deltaUnit = u.label("pressure").replace(/ g$/, "");
+      return (bundle.evaluation.stress.conditionRanges ?? []).flatMap(pair => {
+        const rows = pair.edges.flatMap(edge => {
+          const p = edge.pressureChange;
+          if (!p) return [];
+          const shared = p.sharedHydraulicPa;
+          return [[c(`E${edge.edgeId}`, { pressureEdge: edge.edgeId }),
+            c(shared === undefined ? "Applied" : "Masked", { tone: "warn" }),
+            pressure(p.fromPa), pressure(p.toPa), pressure(p.toPa - p.fromPa),
+            shared === undefined ? c("—") : pressure(shared)]];
+        });
+        if (!rows.length) return [];
+        return [{
+          title: `Pressure changes · ${pair.fromCondition} → ${pair.toCondition}`,
+          caption: `${rows.length} of ${pair.edges.length} runs changed. Review the entire range, including unchanged runs. ` +
+            "Applied shows the pressures used in the stress calculation. Masked shows the inputs where both conditions used one shared hydraulic pressure.",
+          columns: ["Run", "Basis", u.head("From", "pressure"), u.head("To", "pressure"), `ΔP (${deltaUnit})`, u.head("Shared", "pressure")],
+          numeric: [2, 3, 4, 5],
+          rows,
+        }];
+      });
+    }
     case "nozzles": return [nozzleSchedule(bundle, u, vessels)];
     case "summary": {
       const rows = set.cases.map((lc) => {
@@ -545,7 +571,9 @@ export function tableToHtml(t: ReportTable, ratioColor: (r: number) => string, h
         let content = cell.ratio !== undefined
           ? `<span class="ratio-value"><span class="swatch" style="background:${ratioColor(cell.ratio)}"></span>${escapeHtml(cell.text)}</span>`
           : escapeHtml(cell.text);
-        if (headingTag === "h3" && cell.nozzleNode !== undefined) {
+        if (headingTag === "h3" && cell.pressureEdge !== undefined) {
+          content = `<button type="button" class="seat-target" data-pressure-edge="${cell.pressureEdge}" title="Locate E${cell.pressureEdge} in 3D">${content}</button>`;
+        } else if (headingTag === "h3" && cell.nozzleNode !== undefined) {
           content = `<button type="button" class="seat-target" data-nozzle-node="${cell.nozzleNode}" title="Locate N${cell.nozzleNode} in 3D">${content}</button>`;
         } else if (headingTag === "h3" && cell.supportTarget) {
           const { nodeId, conditionId, reference } = cell.supportTarget;

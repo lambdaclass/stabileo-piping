@@ -174,7 +174,7 @@ fn range_review_only(eval: &CoupledEvaluation) -> bool {
 }
 
 fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
-    if range_review_only(eval) {
+    if range_review_only(eval) || (passed && !eval.stress.ranges_verified()) {
         return "INCOMPLETE";
     }
     if !passed {
@@ -187,7 +187,7 @@ fn check_status(passed: bool, eval: &CoupledEvaluation) -> &'static str {
 }
 
 fn design_check_label(eval: &CoupledEvaluation) -> String {
-    if range_review_only(eval) {
+    if range_review_only(eval) || (eval.feasible && !eval.stress.ranges_verified()) {
         return "INCOMPLETE (operating range requires independent verification)".into();
     }
     let review = eval
@@ -1075,13 +1075,14 @@ fn write_stress_section(
 
     let stress_edge_map: BTreeMap<EdgeId, _> =
         stress.edges.iter().map(|e| (e.edge_id, e)).collect();
+    let ranges_verified = stress.ranges_verified();
     for edge in &net.edges {
         let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
         if let Some(es) = stress_edge_map.get(&edge.id) {
             let wall = if es.pressure_thickness_ok { "OK" } else { "FAIL" };
             let passed = es.wall_and_temperature_ok() && es.governing_ratio <= 1.0;
             let status = match stress.sif_check(edge, passed) {
-                Some(true) if !stress.ranges_verified() => "INCOMPLETE (range)",
+                Some(true) if !ranges_verified => "INCOMPLETE (range)",
                 Some(true) => "PASS",
                 Some(false) => "FAIL",
                 None => "INCOMPLETE (SIF)",
@@ -1184,7 +1185,36 @@ fn write_stress_section(
         }
         let _ = writeln!(out);
     }
+    write_pressure_changes(out, stress);
     write_solver_diagnostics(out, stress);
+}
+
+/// List the pressure basis for each affected run, including changes hidden by hydraulic coupling.
+fn write_pressure_changes(out: &mut String, stress: &piping_stress::StressResult) {
+    let mut header = false;
+    for pair in &stress.condition_ranges {
+        let clean = |s: &str| s.replace('|', "\\|").replace(['\r', '\n'], " ");
+        for edge in &pair.edges {
+            let Some(p) = edge.pressure_change else { continue };
+            if !header {
+                let _ = writeln!(out, "### Pressure changes between operating conditions\n");
+                let _ = writeln!(out, "Review the entire range, including unchanged runs. Applied rows show pressures used in the stress solve. Masked rows show input pressures and the shared hydraulic pressure used for both conditions. All pressures are gauge values.\n");
+                let _ = writeln!(out, "| From | To | Run | Basis | From (Pa) | To (Pa) | Change (Pa) | Shared (Pa) |");
+                let _ = writeln!(out, "|---|---|---|---|---:|---:|---:|---:|");
+                header = true;
+            }
+            let (basis, shared) = match p.shared_hydraulic_pa {
+                Some(value) => ("Masked", value.to_string()),
+                None => ("Applied", "—".into()),
+            };
+            let _ = writeln!(out, "| {} | {} | E{} | {basis} | {} | {} | {} | {shared} |",
+                clean(&pair.from_condition), clean(&pair.to_condition), edge.edge_id,
+                p.from_pa, p.to_pa, p.to_pa - p.from_pa);
+        }
+    }
+    if header {
+        let _ = writeln!(out);
+    }
 }
 
 /// The structural solver's own warnings: first those that put its numbers in doubt, then the
@@ -1736,6 +1766,8 @@ mod tests {
         for (ratio, expected) in [(0.8, "INCOMPLETE"), (1.2, "FAIL")] {
             eval.stress.max_ratio = ratio;
             let md = render_markdown_report(&net, &eval);
+            assert!(md.contains("### Pressure changes between operating conditions"));
+            assert_eq!(md.matches("| Masked |").count(), net.edges.len());
             for prefix in ["**Design Check:**", "| **Overall Coupled Evaluation** |", "| ASME B31.3 Stress & Wall Thickness |", "- **Solver Status:**"] {
                 assert!(line_starting(&md, prefix).contains(expected), "{prefix} expected {expected}");
             }

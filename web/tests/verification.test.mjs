@@ -164,6 +164,14 @@ test('pressure cycle remains unverified through save, stress report and CSV', as
   assert.equal(row.verified,false);
   const tables = buildReport('summary',bundle,set,{head:name=>name,fmt:String},[key]);
   assert.match(tablesToCsv(tables),/INCOMPLETE/);
+  if (process.env.STUDY_SHOTS) {
+    await page.setViewportSize({width: 1440, height: 1024});
+    await page.click("#tab-button-issues");
+    await page.getByRole("button", {name: "Review pressure changes"}).click();
+    for (let i = 0; i < 10; i++) await page.locator("#inspector-resize").press("ArrowUp");
+    await page.locator("#toast-stack .toast").first().waitFor({state:"hidden"});
+    await page.screenshot({path: process.env.STUDY_SHOTS + "/pressure-ranges.png"});
+  }
 });
 
 test('an unverified pressure cycle alone is incomplete, while a real overload still fails', async t => {
@@ -191,6 +199,35 @@ test('an unverified pressure cycle alone is incomplete, while a real overload st
     const review = page.locator('#issues-list [data-severity="range"]');
     assert.match(await review.textContent(), /Incomplete.*Review.*Operating range/s);
     assert.match(report, new RegExp('Design Check:[*][*] ' + verdict.toUpperCase()));
+    assert.equal((report.match(/\| Masked \|/g) ?? []).length, 2);
+    for (const {pressureChange} of evaluation.stress.conditionRanges[0].edges) {
+      assert.equal(pressureChange.fromPa, 1000000);
+      assert.equal(pressureChange.toPa, 500000);
+      assert.ok(Number.isFinite(pressureChange.sharedHydraulicPa));
+    }
+    if (verdict === "incomplete") {
+      await page.click("#tab-button-issues");
+      await review.getByRole("button", {name: "Review pressure changes"}).click();
+      const body = page.locator("#report-body");
+      await body.getByText("Pressure changes · A → B").waitFor();
+      assert.equal(await body.locator("tbody tr").count(), 2);
+      const csv = await download(page, () => page.click("#btn-report-csv"));
+      assert.match(csv, /E1,Masked,10,5,-5,/);
+      assert.match(csv, /E2,Masked,10,5,-5,/);
+      await page.evaluate(() => { window.print = () => window.dispatchEvent(new Event("afterprint")); });
+      await page.click("#btn-report-print");
+      assert.match(await page.textContent("#print-root"), /Pressure changes · A → B/);
+      assert.equal(await page.locator("#print-root [data-pressure-edge]").count(), 0);
+      await body.locator('[data-pressure-edge="2"]').click();
+      assert.equal(await page.inputValue("#quick-select"), "edge:2");
+      await load(page, "Equal pressures", network => {
+        network.conditions[1].pressurePa = network.conditions[0].pressurePa;
+      });
+      assert.equal(await page.locator('#report-select option[value="pressureRanges"]').evaluate(option => option.hidden), true);
+      assert.equal(await page.locator("#report-select").inputValue(), "summary");
+      assert.equal(await body.locator("[data-pressure-edge]").count(), 0);
+      assert.equal(await page.getByRole("button", {name:"Review pressure changes"}).count(), 0);
+    }
   }
 });
 
