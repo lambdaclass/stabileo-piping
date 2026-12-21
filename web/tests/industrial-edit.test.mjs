@@ -89,7 +89,7 @@ test('3,200-row paste is atomic across pages, including a bad last cell and sect
   net.stressData.sections={3201:{odM:.1}};
   const rows=editablePipes(net);
   assert.equal(rows.length,3200);
-  const d=pasteBlock(rows,new Map(),0,1,'100\t80\r\n'.repeat(3200));
+  const d=pasteBlock(rows,new Map(),0,1,'100\t 80 \r\n'.repeat(3200));
   assert.equal(d.size,3200);
   const broken=pasteBlock(rows,d,3199,2,'unknown');
   assert.throws(()=>applySheet(net,broken,area),/Unknown DN/);
@@ -101,9 +101,10 @@ test('3,200-row paste is atomic across pages, including a bad last cell and sect
   assert.equal(fixed.edges.at(-1).kind.schedule,'40');
 });
 
-test('edits leave untouched tag and material IDs verbatim',()=>{
+test('edits leave untouched tag, schedule and material IDs verbatim',()=>{
   const net=plant();
   net.edges[0].name='  P-101 ';
+  net.edges[0].kind.schedule='40 ';
   net.edges[0].material=' steel ';
   net.materials[' steel ']={};
   const draft=pasteBlock(editablePipes(net),new Map(),0,5,'3');

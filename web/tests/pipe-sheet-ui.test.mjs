@@ -22,7 +22,7 @@ test("paste, reject, fill a filtered column, undo draft then apply all pipes as 
   assert.ok(await apply.isDisabled());
   assert.match(await d.locator("strong").innerText(),/E2/);
   await d.getByRole("button",{name:"Undo edit"}).click();
-  await paste("Feed A\t150\t80\nFeed B\t150\t80\nFeed C\t150\t80");
+  await paste("Feed A\t150\t80\nFeed B\t150\t 80 \nFeed C\t150\t80");
   await d.getByLabel("Filter pipes").fill("SUCT");
   await d.getByLabel("E1 Loss K").fill("0.45");
   await d.getByText("Fill column down").click();

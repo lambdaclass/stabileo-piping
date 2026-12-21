@@ -38,7 +38,9 @@ function numeric(raw:string,field:string){
 export function editPipe(e:PipingEdge,row:string[],net:PipingNetwork,area:(dn:number,sch:string)=>number|undefined) {
   if(row.length!==columns.length || e.kind.kind!=="pipe" || net.stressData?.sections?.[e.id])
     throw Error("Not an editable pipe.");
-  const [tag,d,schedule,material,r,k,t,rho]=row.map((x,i)=>i===0 || i===2 || i===3 ? x : x.trim());
+  const original=pipeCells(e);
+  const [tag,d,schedule,material,r,k,t,rho]=row.map((x,i)=>
+    i===0 || i===3 || (i===2 && x===original[2]) ? x : x.trim());
   const dn=numeric(d,"DN");
   if(!Number.isSafeInteger(dn)||dn<=0||dn>0xffffffff || !((area(dn,schedule)??0)>0))
     throw Error("Unknown DN / schedule combination.");
@@ -50,7 +52,6 @@ export function editPipe(e:PipingEdge,row:string[],net:PipingNetwork,area:(dn:nu
   const kind=updated.kind;
   kind.dn=dn;
   kind.schedule=schedule;
-  const original=pipeCells(e);
   if(r!==original[4]) kind.roughnessM=numeric(r,"Roughness")/1000;
   if(k!==original[5]) kind.minorLossK=numeric(k,"Loss K");
   if(t!==original[6]||rho!==original[7]){
