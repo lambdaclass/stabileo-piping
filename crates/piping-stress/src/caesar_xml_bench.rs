@@ -1680,3 +1680,259 @@ fn caesar_xml_input_matches_neutral_file() {
     }
     assert!(diffs.is_empty(), "{} differences", diffs.len());
 }
+
+// Compare fitting assumptions before solving. Keep the source stations fixed
+// across both imports, even when a reducer introduces a new internal node.
+mod fitting_review {
+    use super::*;
+    use crate::compiler::compile_network;
+
+    fn expansion<'a>(
+        out: &'a CaesarOutput,
+        number: u32,
+        definition: &str,
+    ) -> Result<&'a CaesarCase, String> {
+        let mut cases = out.cases.iter().filter(|c| c.number == Some(number));
+        let case = cases.next().ok_or_else(|| format!("missing L{number}"))?;
+        if cases.next().is_some() || out.repeated_cases.contains(&case.label) {
+            return Err(format!("ambiguous reports for L{number}"));
+        }
+        if case.kind != "EXP" || case.definition != definition || case.stresses.is_empty() {
+            return Err(format!("expected EXP stresses for {definition}"));
+        }
+        Ok(case)
+    }
+
+    // Require a single source element, even if its printed direction is reversed.
+    // The ordinary run maximum can hide a missing field or the other end's SIF.
+    fn printed(case: &CaesarCase, a: usize, b: usize) -> Result<[[f64; 2]; 2], String> {
+        let mut rows = case
+            .stresses
+            .iter()
+            .filter(|s| (s.from, s.to) == (a, b) || (s.from, s.to) == (b, a));
+        let row = rows
+            .next()
+            .ok_or_else(|| format!("missing stress row {a}-{b}"))?;
+        if rows.next().is_some() {
+            return Err(format!("ambiguous stress row {a}-{b}"));
+        }
+        let ends = [a, b].map(|node| {
+            let i = usize::from(row.from != node);
+            [row.sif_in[i], row.sif_out[i]]
+        });
+        if ends.iter().flatten().any(|x| !x.is_finite() || *x <= 0.) {
+            return Err(format!("missing or invalid SIF on {a}-{b}"));
+        }
+        Ok(ends)
+    }
+
+    fn source_runs(
+        net: &PipingNetwork,
+        stations: &HashSet<usize>,
+    ) -> BTreeMap<(usize, usize), Vec<usize>> {
+        runs(
+            &net.edges
+                .iter()
+                .map(|e| (e.from, e.to, e.id))
+                .collect::<Vec<_>>(),
+            stations,
+        )
+    }
+
+    fn review(input: &str, raw: CiiRaw, mut out: CaesarOutput) -> Result<(), String> {
+        let stations = raw.elements.iter().flat_map(|e| [e.from, e.to]).collect();
+        let opts = StressOptions::default();
+        let is_c = raw.elements.len() == 24;
+        let candidates: Vec<_> = raw
+            .format_warnings
+            .iter()
+            .flat_map(|w| &w.reducer_candidates)
+            .cloned()
+            .collect();
+        if raw.sections.contains_key("REDUCER") {
+            return Err("unrecognized REDUCER records require review".into());
+        }
+        let net = import_cii_raw(raw)?.network;
+        let direct = source_runs(&net, &stations);
+        let compile = |network: &PipingNetwork| {
+            compile_network(
+                network,
+                network.conditions.first().ok_or("missing condition")?,
+                &opts,
+            )
+        };
+        let plain = compile(&net)?;
+        if is_c {
+            out.cases.retain(|case| matches!(case.number, Some(8 | 9)));
+            let tee_nodes: BTreeSet<_> = plain
+                .tees
+                .iter()
+                .filter_map(|t| match t {
+                    crate::tees::Junction::Tee { node_id, .. } => Some(*node_id),
+                    _ => None,
+                })
+                .collect();
+            if tee_nodes != BTreeSet::from([35, 40]) {
+                return Err("expected C tees at N35 and N40".into());
+            }
+            for node in [35, 40] {
+                let legs: Vec<_> = direct
+                    .keys()
+                    .filter(|&&(a, b)| a == node || b == node)
+                    .collect();
+                if legs.len() != 3 || legs.iter().any(|key| direct[*key].len() != 1) {
+                    return Err(format!("expected three legs at N{node}"));
+                }
+                for (n, expr) in [(8, "L8=L3-L5"), (9, "L9=L4-L5")] {
+                    let case = expansion(&out, n, expr)?;
+                    for &&(a, b) in &legs {
+                        printed(case, a, b)?;
+                    }
+                }
+            }
+            return tee_ends::report(&net, &opts, &out, &stations, &direct);
+        }
+        let expected = BTreeSet::from([
+            (20220, 20230),
+            (20280, 20290),
+            (22000, 22010),
+            (22100, 22110),
+        ]);
+        if candidates.len() != expected.len()
+            || candidates
+                .iter()
+                .map(|c| (c.from, c.to))
+                .collect::<BTreeSet<_>>()
+                != expected
+        {
+            return Err("D reducer candidates changed, review source pairs".into());
+        }
+        let inferred = import_cii_raw(parse_caesar_input_xml_with(
+            input,
+            CaesarXmlOptions {
+                infer_b169_reducers: true,
+                ..Default::default()
+            },
+        )?)?
+        .network;
+        let split = source_runs(&inferred, &stations);
+        // Compare governing factors per plane across the whole source element.
+        // In the split model the reducer SIF lives at the synthetic midpoint.
+        let reduced = compile(&inferred)?;
+        for c in candidates {
+            let (a, b) = (c.from, c.to);
+            let key = (a.min(b), a.max(b));
+            println!(
+                "D {a}-{b} candidate eccentric={} H={:.3} mm, transition parameters unknown",
+                c.eccentric, c.length_mm
+            );
+            let factors = |model: &crate::compiler::CompiledModel, id: usize| {
+                let e = model
+                    .edges
+                    .iter()
+                    .find(|e| e.edge_id == id)
+                    .ok_or("missing compiled edge")?;
+                Ok::<_, String>(([e.sif_in_plane, e.sif_out_plane], e.sif_source))
+            };
+            let (Some([pipe]), Some([left, right])) = (
+                direct.get(&key).map(Vec::as_slice),
+                split.get(&key).map(Vec::as_slice),
+            ) else {
+                return Err(format!(
+                    "expected one pipe and two inferred halves for {a}-{b}"
+                ));
+            };
+            let (baseline, source) = factors(&plain, *pipe)?;
+            let (assumed, origin) = factors(&reduced, *left)?;
+            let midpoints = &inferred.stress_data.cii_reducer_midpoints;
+            if !matches!(origin, crate::SifSource::Reducer { node_id } if midpoints.contains(&node_id))
+                || (assumed, origin) != factors(&reduced, *right)?
+            {
+                return Err(format!(
+                    "no common governing midpoint reducer SIF on {a}-{b}"
+                ));
+            }
+            println!("  default={baseline:.6?} {source:?} inferred={assumed:.6?} {origin:?}");
+            for (n, expr) in [(21, "L21=L20-L19"), (40, "L40=L2-L17")] {
+                let ends = printed(expansion(&out, n, expr)?, a, b)?;
+                println!(
+                    "  L{n} EXP (in,out) from={:?} to={:?} max abs delta default={:.6} inferred={:.6}",
+                    ends[0], ends[1], max_error(ends, baseline), max_error(ends, assumed)
+                );
+            }
+        }
+        Ok(())
+    }
+
+    fn max_error(ends: [[f64; 2]; 2], factors: [f64; 2]) -> f64 {
+        ends.into_iter()
+            .flat_map(|end| end.into_iter().zip(factors))
+            .map(|(x, y)| (x - y).abs())
+            .fold(0., f64::max)
+    }
+
+    fn synthetic() -> CaesarOutput {
+        parse_caesar_output_xml(
+            r#"<CAESARII XML_TYPE="Output"><PIPINGMODEL>
+        <STRESS_REPORT LOADCASE="CASE 7 (EXP) L7=L2-L1">
+        <ELEMENT FROM_NODE="20" TO_NODE="10" STRESS_CNVCON="1">
+        <SIF_IN_PLANE FROM="1.5" TO="1"/><SIF_OUT_PLANE FROM="3" TO="4"/>
+        </ELEMENT></STRESS_REPORT></PIPINGMODEL></CAESARII>"#,
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn factor_error_preserves_reversed_ends_and_planes() {
+        let out = synthetic();
+        let case = expansion(&out, 7, "L7=L2-L1").unwrap();
+        let ends = printed(case, 10, 20).unwrap();
+        assert_eq!(ends, [[1., 4.], [1.5, 3.]]);
+        assert_eq!(max_error(ends, [1.5, 4.]), 1.);
+        assert!(printed(case, 10, 30).is_err());
+        assert!(expansion(&out, 7, "L7=L2-L3").is_err());
+    }
+
+    #[test]
+    fn insufficient_and_ambiguous_evidence_is_rejected() {
+        let mut out = synthetic();
+        let case = &mut out.cases[0];
+        let row = case.stresses[0].clone();
+        case.stresses.push(row);
+        assert!(printed(case, 10, 20).is_err());
+        case.stresses.pop();
+        case.stresses[0].sif_out[1] = 0.;
+        assert!(printed(case, 10, 20).is_err());
+        out.repeated_cases.push(case.label.clone());
+        assert!(expansion(&out, 7, "L7=L2-L1").is_err());
+    }
+
+    #[test]
+    #[ignore = "requires local paired exports C and D via CAESAR_XML_DIR"]
+    fn caesar_xml_fittings() -> Result<(), String> {
+        let dir =
+            PathBuf::from(std::env::var_os("CAESAR_XML_DIR").ok_or("missing CAESAR_XML_DIR")?);
+        let mut models = Vec::new();
+        find_models(&dir, &dir, &mut models).map_err(|e| e.to_string())?;
+        let read = |p: &Path| {
+            fs::read(p)
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .map_err(|e| e.to_string())
+        };
+        let mut found = BTreeSet::new();
+        for files in models {
+            let input = read(&files.input)?;
+            let raw = parse_caesar_input_xml_with(&input, CaesarXmlOptions::default())?;
+            let count = raw.elements.len();
+            if !matches!(count, 24 | 96) {
+                continue;
+            }
+            if !found.insert(count) {
+                return Err(format!("multiple inputs with {count} elements"));
+            }
+            review(&input, raw, parse_caesar_output_xml(&read(&files.output)?)?)?;
+        }
+        assert_eq!(found, BTreeSet::from([24, 96]));
+        Ok(())
+    }
+}

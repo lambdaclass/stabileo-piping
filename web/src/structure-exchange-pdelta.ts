@@ -1,3 +1,4 @@
+import {checkBalance} from "./structure-exchange-balance.ts";
 import { solve_pdelta_3d, version } from "./wasm/piping_wasm.js";
 import { caseLoads, prepareFrame } from "./structure-exchange-frame.ts";
 import type { Exchange } from "./structure-exchange.ts";
@@ -13,7 +14,7 @@ type Results = {
   displacements:{nodeId:number; ux:number; uy:number; uz:number}[];
   reactions:Reaction[];
   structuredDiagnostics?:{severity:string; code?:string; message:string}[];
-  equilibrium?:{relativeResidual:number; residualOk:boolean; equilibriumOk:boolean; maxImbalance:number};
+  equilibrium?:{relativeResidual:number; residualOk:boolean; equilibriumOk:boolean; maxImbalance:number; appliedForceSum:Six; reactionForceSum:Six};
 };
 type PDelta = {results:Results; linearResults:Results; iterations:number; converged:boolean; isStable:boolean; b2Factor:number|null};
 
@@ -46,8 +47,7 @@ export async function solveSecondOrder(text:string, exchange:Exchange, densityKg
     if (!eq?.residualOk || !Number.isFinite(eq.relativeResidual) || eq.relativeResidual<0 ||
         eq.relativeResidual>maxRelativeResidual || !Number.isFinite(eq.maxImbalance) || diagnostics.some(d=>d.severity==="error"))
       throw Error("Unresolved second-order residual for "+e.caseKey+". Result rejected.");
-    // Forces balance on any geometry. Moments about the undeformed origin
-    // carry P·Δ in the reactions by design and are only reported.
+    // Check forces separately from the engine’s displaced wrench warning.
     const applied = [0,0,0];
     for (const {data} of loads) [data.fx,data.fy,data.fz].forEach((v,i)=>applied[i]+=v);
     selfWeight?.resultant.slice(0,3).forEach((v,i)=>applied[i]+=v);
@@ -57,10 +57,15 @@ export async function solveSecondOrder(text:string, exchange:Exchange, densityKg
     if (!net.every(v=>Math.abs(v)<=1e-6*scale)) throw Error("Second-order force imbalance for "+e.caseKey+".");
     const linear = new Map(out.linearResults.displacements.map(d=>[d.nodeId,d]));
     const second = new Map(out.results.displacements.map(d=>[d.nodeId,d]));
-    const rows = Object.values(frame.nodes).map(({id})=>{
+    const lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+    const rows = Object.values(frame.nodes).map(({id,x,y,z})=>{
       const a = linear.get(id), b = second.get(id);
       if (!a || !b) throw Error("Missing second-order result at N"+id+".");
       if (![a.ux,a.uy,a.uz,b.ux,b.uy,b.uz].every(Number.isFinite)) throw Error("Missing translation at N"+id+".");
+      [x+b.ux,y+b.uy,z+b.uz].forEach((p,i)=>{
+        lo[i]=Math.min(lo[i],p);
+        hi[i]=Math.max(hi[i],p);
+      });
       const linearMm = mm(a), secondOrderMm = mm(b);
       if (![...linearMm,...secondOrderMm].every(Number.isFinite)) throw Error("Invalid displacement at N"+id+".");
       const l = Math.hypot(...linearMm), s = Math.hypot(...secondOrderMm);
@@ -74,11 +79,18 @@ export async function solveSecondOrder(text:string, exchange:Exchange, densityKg
         throw Error("Missing or non-finite reaction at N"+r.nodeId+".");
       return {nodeId:r.nodeId, linear:six(l), secondOrder:six(r)};
     });
+    const deformedBalance={
+      centreM:lo.map((v,i)=>(v+hi[i])/2),
+      diagonalM:Math.hypot(...lo.map((v,i)=>hi[i]-v)),
+      applied:eq.appliedForceSum,reactions:eq.reactionForceSum,
+      residual:eq.appliedForceSum.map((v,i)=>v+eq.reactionForceSum[i]),
+    };
+    checkBalance(deformedBalance,eq.maxImbalance,e.caseKey);
     const warnings = diagnostics.filter(d=>d.severity!=="info").map(d=>d.message);
     return {caseKey:e.caseKey, revision:e.revision, mergedSha256:e.mergedSha256,
       iterations:out.iterations, b2Factor:out.b2Factor, relativeResidual:eq.relativeResidual,
       deformedEquilibriumOk:eq.equilibriumOk, deformedMaxImbalance:eq.maxImbalance,
-      peak:rows[0], rows, reactions, loads, warnings};
+      deformedBalance,peak:rows[0], rows, reactions, loads, warnings};
   });
   return {format:"piping-rack-second-order/1", version:version(), pipingSha256:exchange.pipingSha256,
     rackSha256:exchange.rackSha256, settings:{engine:"solve_pdelta_3d",...SECOND_ORDER}, frame, selfWeight, cases,
@@ -86,6 +98,7 @@ export async function solveSecondOrder(text:string, exchange:Exchange, densityKg
       "Pipe actions are the frozen OPE and SUS reference totals applied once each, without piping feedback. Run Coupled P-Δ separately for updated reactions. "+
       (selfWeight ? "Includes selfWeight.loads once. " : "No rack self-weight. ")+
       "Translations in rack axes, mm. Reactions in rack axes, kN and kN·m, linear and second order. "+
+      "deformedBalance uses rack axes and moments about centreM of displaced bounds. "+
       "ratio is |second order| / |linear| per node. b2Factor is the engine's sway amplification estimate. "+
       "Any case without convergence, stability or residual is rejected."};
 }

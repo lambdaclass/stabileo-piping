@@ -213,7 +213,7 @@ export class StructuralReview {
       ? "Compare declared welding tees under B31J-2017 and the historical Tutorial A convention. Default stress options. Design settings stay unchanged."
       : this.stiffness.value === "rack"
       ? this.rackSecondOrder.checked
-        ? "Coupled P-Δ · Use anchors and frictionless vertical rests. Exclude memberScreen and pipe loads from the rack study."
+        ? "Coupled P-Δ · Use anchors, frictionless vertical rests, guides, line stops and linear springs. Exclude friction, memberScreen and pipe loads from the rack study."
         : "Choose a rack study JSON. Uses the current pipe model and selected condition. For friction include frictionStepsPerLeg. Rough guides and stops also need tangentialStiffnessKnM. Set faceFriction on the attachment for side faces. Exclude pipe loads from the rack."
       : this.stiffness.value === "history"
       ? "Start at sustained load. Cycle one operating condition with stop and friction memory. Linear geometry only."

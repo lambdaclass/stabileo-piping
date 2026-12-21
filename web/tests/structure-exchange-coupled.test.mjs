@@ -172,3 +172,110 @@ test('P-Δ feedback in a placed rack leaves the comparison in plant axes, includ
     }
   }
 });
+
+test('P-Δ matches restraint changes by signed axis and rejects ambiguous or altered faces',async()=>{
+  const [linear]=(await solveCoupled(text,exchange,network)).conditions;
+  const faces=c=>c.connections[1].restraints;
+  const ref=linear.cases[0];
+  ref.connections[1].restraints=[
+    {kind:'guide',axis:[0,1,0],relativeM:.0009,state:'free',clearanceM:.001,forceKn:0},
+    {kind:'lineStop',axis:[1,0,0],relativeM:-.001,state:'negative',clearanceM:.001,forceKn:3},
+  ];
+  const second=structuredClone(linear);
+  for (const c of second.cases)
+    c.secondOrder={iterations:5,b2Factor:1.004,relativeResidual:1e-9,deformedEquilibriumOk:true,deformedMaxImbalance:0};
+  const [guide]=faces(second.cases[0]);
+  Object.assign(guide,{relativeM:.001,state:'positive',forceKn:-.5});
+  faces(second.cases[0]).reverse();
+  const [stop,change]=compareFeedback(linear,second)[0].rows[1].restraints;
+  assert.equal(stop.deltaForceN,0);
+  assert.equal(change.linearState,'free');
+  assert.equal(change.state,'positive');
+  close(change.deltaRelativeUm,100);
+  close(change.deltaForceN,-500);
+  for (const edit of [r=>r.pop(),r=>r[0]=r[1],r=>r[1].axis[1]=-1,r=>r[1].relativeM=NaN,
+    r=>r[1].clearanceM=.002,r=>r[1].state='spring']) {
+    const bad=structuredClone(second);
+    edit(faces(bad.cases[0]));
+    assert.throws(()=>compareFeedback(linear,bad),/invalid P-Δ restraint/);
+  }
+});
+
+test('permanent rack actions act once on both cases, independently of pipe totals and rack weight',async()=>{
+  const actions=[{nodeId:3,fx:1,fy:-2,fz:-4,mx:.4,my:.125,mz:-.5},{nodeId:103,fx:0,fy:0,fz:-6,mx:0,my:0,mz:0}];
+  const inputs=structuredClone(actions);
+  const report=await solveFeedback(text,exchange,network,7850,actions);
+  const [ref]=(await solveFeedback(text,exchange,network,7850)).conditions;
+  const [{linear,secondOrder}]=report.conditions;
+  assert.deepEqual(inputs,actions);
+  assert.deepEqual(report.permanentRackLoads,actions.map(data=>({type:'nodal',data})));
+  assert.notEqual(secondOrder.studyFingerprint,ref.secondOrder.studyFingerprint);
+  assert.notEqual(linear.studyFingerprint,ref.linear.studyFingerprint);
+  assert.deepEqual(linear.cases,(await solveCoupled(text,exchange,network,7850,actions)).conditions[0].cases);
+  for (const c of secondOrder.cases) {
+    const refCase=ref.secondOrder.cases.find(r=>r.label===c.label);
+    assert.notDeepEqual(c.connections[0].onPipe,refCase.connections[0].onPipe);
+    const loads=[...report.selfWeight.loads,...report.permanentRackLoads,
+      ...c.connections.map(({rackNode,onRack:[fx,fy,fz,mx,my,mz]})=>
+        ({type:'nodal',data:{nodeId:rackNode,fx,fy,fz,mx,my,mz}}))];
+    const replay=JSON.parse(solve_pdelta_3d(JSON.stringify({...report.frame,loads}),100,1e-10));
+    assert.ok(replay.converged && replay.isStable);
+    // Rebuild both resultants without reading the engine equilibrium summary.
+    const b=c.secondOrder.deformedBalance;
+    const pos=new Map(replay.results.displacements.map(d=>{
+      const n=report.frame.nodes[d.nodeId];
+      return [d.nodeId,[n.x+d.ux,n.y+d.uy,n.z+d.uz]];
+    }));
+    const coords=[0,1,2].map(i=>[...pos.values()].map(p=>p[i]));
+    const centre=coords.map(a=>(Math.max(...a)+Math.min(...a))/2);
+    centre.forEach((v,i)=>close(v,b.centreM[i]));
+    close(Math.hypot(...coords.map(a=>Math.max(...a)-Math.min(...a))),b.diagonalM);
+    const total=list=>list.reduce((sum,{nodeId,fx,fy,fz,mx,my,mz})=>{
+      const [x,y,z]=pos.get(nodeId).map((v,i)=>v-centre[i]);
+      return [fx,fy,fz,mx+y*fz-z*fy,my+z*fx-x*fz,mz+x*fy-y*fx].map((v,i)=>sum[i]+v);
+    },Array(6).fill(0));
+    const imposed=loads.filter(l=>l.type==='nodal').map(l=>l.data);
+    // A uniform member weight splits equally. Opposite nodal couples cancel.
+    for(const {nodeI,nodeJ,sectionId} of Object.values(report.frame.elements)) {
+      const [a,d]=[nodeI,nodeJ].map(i=>report.frame.nodes[i]);
+      const length=Math.hypot(a.x-d.x,a.y-d.y,a.z-d.z);
+      const fz=-7850*9.80665*length*report.frame.sections[sectionId].a/2000;
+      for(const nodeId of [nodeI,nodeJ]) imposed.push({nodeId,fx:0,fy:0,fz,mx:0,my:0,mz:0});
+    }
+    const reactions=total(replay.results.reactions);
+    total(imposed).forEach((v,i)=>{
+      close(v,b.applied[i]); close(reactions[i],b.reactions[i]); close(v+reactions[i],b.residual[i]);
+    });
+    const bad=structuredClone(secondOrder);
+    bad.cases[0].secondOrder.deformedBalance.residual[4]+=1;
+    assert.throws(()=>compareFeedback(linear,bad),/deformed rack balance/);
+    for (const p of c.connections) {
+      const d=replay.results.displacements.find(d=>d.nodeId===p.rackNode);
+      [d.ux,d.uy,d.uz].forEach((v,i)=>close(v,p.rackMotion[i]));
+    }
+  }
+  for (const bad of [{nodeId:99},{nodeId:3},{mx:Infinity},{fz:null},{unknown:0}])
+    await assert.rejects(solveFeedback(text,exchange,network,7850,[actions[0],{...actions[1],...bad}]),/rack node|Combine permanent|six components/);
+});
+
+test('permanent actions stay in rack axes while pipe placement rotates',async()=>{
+  const rotated=text.replace(/^node (\d+) (\S+) (\S+) (\S+)$/gm,(_,id,x,y,z)=>'node '+id+' '+[3-y,5+Number(x),z].join(' '));
+  const placed=await prepare(rotated,{rotationZDeg:90,translationM:[3,5,0]});
+  const fixed={nodeId:103,fx:1.5,fy:-2,fz:-6,mx:1,my:.75,mz:-.2};
+  const turned={...fixed,fx:2,fy:1.5,mx:-.75,my:1};
+  const [original]=(await solveFeedback(text,exchange,network,7850,[fixed])).conditions;
+  const [rotatedStudy]=(await solveFeedback(rotated,placed,network,7850,[turned])).conditions;
+  for (const key of ['linear','secondOrder']) {
+    for (const c of rotatedStudy[key].cases) {
+      const reference=original[key].cases.find(base=>base.label===c.label);
+      for (const p of c.connections) {
+        const source=reference.connections.find(point=>point.pipeNode===p.pipeNode);
+        assert.equal(p.state,source.state);
+        p.onPipe.forEach((v,i)=>close(v,source.onPipe[i]));
+        p.seatMotion.forEach((v,i)=>close(v,source.seatMotion[i]));
+      }
+    }
+  }
+  const zero={nodeId:103,fx:0,fy:0,fz:0,mx:0,my:0,mz:0};
+  await assert.rejects(solveCoupled(text,exchange,network,undefined,[zero]),/nonzero action/);
+});

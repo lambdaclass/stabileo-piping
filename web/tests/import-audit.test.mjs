@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { initSync, pipe_metal_area_m2, execute_command_json } from '../src/wasm/piping_wasm.js';
 import { auditImport } from '../src/import-audit.ts';
+import { roundTrip, compareReceived } from '../src/import-audit-roundtrip.ts';
 
 initSync({module: readFileSync(new URL('../src/wasm/piping_wasm_bg.wasm',import.meta.url))});
 function input(sections) {
@@ -75,10 +76,18 @@ print(json.dumps([m['input'] for m in find_models(os.environ['CAESAR_AUDIT_DIR']
 `],{cwd:fileURLToPath(new URL('../../experimental/caesar-rerun/',import.meta.url))}));
   assert.ok(files.length);
   const counts = {models:files.length,edges:0,rigid:0,different:0,missingHead:0};
+  const exchange = Object.fromEntries(['pcf','cii'].map(format=>[format,{
+    rejected:0, pairedNodes:0, unpairedNodes:0, pairedEdges:0, unpairedEdges:0, fittingChanges:{},
+  }]));
   for (const path of files) {
     const content = readFileSync(path,'utf8');
     const {data,status} = JSON.parse(execute_command_json(JSON.stringify({command:'importCaesarXml',content})));
     assert.equal(status,'ok');
+    const returned = await compareReceived(data.network,new File([readFileSync(path)],"input.xml"),execute_command_json);
+    assert.equal(returned.command,"importCaesarXml");
+    assert.equal(returned.counts.returnedEdges,data.network.edges.length);
+    assert.equal(returned.counts.returnedNodes,data.network.nodes.length);
+    assert.ok(returned.changes.every(c=>c.group==="Topology"));
     const report = auditImport({network:data.network,importFormat:'cii'},pipe_metal_area_m2);
     assert.equal(report.rows.length,data.network.edges.length);
     assert.equal(report.orphanSectionIds.length,0);
@@ -102,6 +111,41 @@ print(json.dumps([m['input'] for m in find_models(os.environ['CAESAR_AUDIT_DIR']
         assert.ok(Math.abs(annulus-pipe_metal_area_m2(row.dn,row.schedule))<1e-12);
       }
     }
+    for (const [format, stats] of Object.entries(exchange)) {
+      let audit;
+      try { audit=roundTrip(data.network,format,execute_command_json).audit; }
+      catch(e) {
+        if (!/^(?:export|import)(?:Cii|Pcf) ·/.test(e.message)) throw e;
+        stats.rejected++;
+        continue;
+      }
+      stats.pairedNodes+=audit.nodePairs.length;
+      stats.unpairedNodes+=audit.counts.sourceNodes-audit.nodePairs.length;
+      stats.pairedEdges+=audit.edgePairs.length;
+      stats.unpairedEdges+=audit.counts.sourceEdges-audit.edgePairs.length;
+      const pairs=new Map([...audit.edgePairs.map(([s,r])=>['E'+s,'E'+r]),
+        ...audit.nodePairs.map(([s,r])=>['N'+s,'N'+r])]);
+      for (const change of audit.changes.filter(c=>c.group==='Fittings')) {
+        assert.ok(pairs.has(change.source) && pairs.get(change.source)===change.returned);
+        const field=change.field;
+        stats.fittingChanges[field]=(stats.fittingChanges[field]??0)+1;
+      }
+    }
   }
-  t.diagnostic(JSON.stringify(counts));
+  t.diagnostic(JSON.stringify({...counts,exchange}));
+});
+
+// Optional pre-identified input XML and neutral model of the same job.
+// Validate the pair with the Rust XML/CII test before comparing its frames.
+if (process.env.CAESAR_XML_CII_PAIR) test("same-job XML and neutral transfer align in either direction",async t=>{
+  const [xml,cii]=process.env.CAESAR_XML_CII_PAIR.split(":").map(p=>readFileSync(p));
+  for(const [command,input,returned,name] of [["importCaesarXml",xml,cii,"return.cii"],["importCii",cii,xml,"return.xml"]]) {
+    const {data,status}=JSON.parse(execute_command_json(JSON.stringify({command,content:input.toString()})));
+    assert.equal(status,"ok");
+    const net=data.network, id=net.nodes[0].id;
+    const report=await compareReceived(net,new File([returned],name),execute_command_json,{current:id,received:id});
+    assert.equal(report.nodePairs.length,net.nodes.length);
+    assert.equal(report.edgePairs.length,net.edges.length);
+    t.diagnostic(JSON.stringify({command,before:report.alignment.originalPairedRuns,paired:report.edgePairs.length,changes:report.changes.length}));
+  }
 });

@@ -1,6 +1,7 @@
 import { checkRules,planStations, type SeatSite } from "./bypass-rack.ts";
 import type { Witness } from "./bypass-clearance.ts";
-import { routeDiameter, routePrice, routeSchedules, routeSection, type RoutePricing } from "./bypass-cost.ts";
+import { sizedBypass, reducerReadings } from "./bypass-reducers.ts";
+import { routeSchedules } from "./bypass-cost.ts";
 import {checkRouteRack, type RackCheck, type RouteStudy} from "./bypass-structure.ts";
 import { engine, toWasmNetwork } from "./engine.ts";
 import { bypass, corridor, type BypassOptions, type Direction } from "./bypass.ts";
@@ -25,33 +26,32 @@ export interface RouteRow {
   direction?: Direction;
   dn:number;
   radius?:number;
+  reducers?: ReturnType<typeof reducerReadings>;
   rests: number;
   offset: number;
+  secondOffset?: number;
   sites: SeatSite[];
   closest?: Witness;
   path: Vec3[];
   addedRestNodes: number[];
   runIds: number[];
   schedule?: string;
-  shoes: number;
-  steel: number;
-  total?: number;
   result: StudyRow;
   rackCheck?: RackCheck;
 }
 
-self.onmessage = async ({data}: MessageEvent<{net:PipingNetwork; ids:number[]; options:BypassOptions; pricing:RoutePricing;study?:RouteStudy}>) => {
-  const { net, ids, options, pricing, study } = data;
+self.onmessage = async ({data}: MessageEvent<{net:PipingNetwork; ids:number[]; options:BypassOptions; requestedSchedules:string[];study?:RouteStudy}>) => {
+  const { net, ids, options, requestedSchedules, study } = data;
   try {
     const { version } = await engine.init();
-    const { directions, chain, path } = corridor(net,ids);
+    const { directions, chain, path } = corridor(net,ids,options);
     for (const e of chain) if (!pipe_metal_area_m2(e.kind.dn,e.kind.schedule))
       throw Error("No exact catalogue section for E" + e.id + ".");
     const base = (await engine.evaluate(net)).bundle;
     const current = summarizeSize(base);
     current.networkSha256 = await fingerprint(JSON.stringify(net));
     const originalDn=chain[0].kind.dn;
-    const rows: RouteRow[] = [{path,dn:originalDn,runIds:ids,addedRestNodes:[],rests:0,offset:0,sites:[],result:current,...routePrice(current.cost,0,pricing)}];
+    const rows: RouteRow[] = [{path,dn:originalDn,runIds:ids,addedRestNodes:[],rests:0,offset:0,sites:[],result:current}];
     function screen(network:PipingNetwork,row:RouteRow) {
       if (!study) return;
       if (!options.rack) throw Error("Missing rack geometry.");
@@ -71,11 +71,8 @@ self.onmessage = async ({data}: MessageEvent<{net:PipingNetwork; ids:number[]; o
     checkRules(rules,maxRests);
     if (options.stations && !options.rack) throw Error("Missing rack geometry.");
     const searches:StationSearch[]=[];
-    const scheduleList=routeSchedules(chain.map(e=>e.kind.schedule),pricing.schedules);
+    const scheduleList=routeSchedules(chain.map(e=>e.kind.schedule),requestedSchedules);
     for (const dn of new Set([originalDn,...options.diameters??[]])) {
-      let source:PipingNetwork;
-      try { source=routeDiameter(net,ids,dn); }
-      catch (e) { rejected.push("DN "+dn+" · "+String(e)); continue; }
       const schedules=scheduleList.filter(s=>{
         const missing=chain.find(e=>!pipe_metal_area_m2(dn,s??e.kind.schedule));
         if (!missing) return true;
@@ -89,7 +86,7 @@ self.onmessage = async ({data}: MessageEvent<{net:PipingNetwork; ids:number[]; o
         const choices:{rests:number;sites:SeatSite[]}[]=[{rests:0,sites:[]}];
         for (const {rests,sites} of choices) {
           try {
-            const draft=bypass(source,ids,direction,options,rests,sites);
+            const draft=bypass(net,ids,direction,options,rests,sites,dn);
             const {offset, conflicts, radius}=draft;
             if (conflicts.length) {
               rejected.push(prefix+" · "+conflicts.join(", "));
@@ -119,15 +116,17 @@ self.onmessage = async ({data}: MessageEvent<{net:PipingNetwork; ids:number[]; o
               const label=prefix+" · "+(sites.length?"M"+sites.map(s=>s.member).join(" + M"):rests+" new rests")+" · "+(schedule?"Sch "+schedule:"current wall");
               self.postMessage({progress:label+" · "+(rows.length-1)+" compared"});
               try {
-                const network=routeSection(draft.network,draft.runIds,schedule);
+                const network=sizedBypass(draft,schedule);
                 const solved=(await engine.evaluate(network)).bundle;
                 const result=summarizeSize(solved);
                 result.networkSha256=await fingerprint(JSON.stringify(network));
                 if (solved.evaluation.stress.warnings.some(w=>/bend radius.*ignored|insufficient tangent length|falling back to straight corner/i.test(w)))
                   throw Error("The solver omitted a bend. Review tangent lengths and restraints.");
-                if (dn!==originalDn) result.review.push("Confirm terminal sizes, line class and pressure rating. Existing bend radii retained.");
-                const row={dn,radius,path:draft.path,runIds:draft.runIds,addedRestNodes:draft.supports,direction,rests,
-                  offset,sites,closest:draft.closest,schedule,result,...routePrice(result.cost,rests,pricing)};
+                const reducers=reducerReadings(draft,solved);
+                if (reducers) result.review.push("Reducer stresses use default junction geometry. Verify fittings, welds, line class and rating.");
+                else if (dn!==originalDn) result.review.push("Confirm terminal sizes, line class and pressure rating. Existing bend radii retained.");
+                const row={dn,reducers,radius,path:draft.path,runIds:draft.runIds,addedRestNodes:draft.supports,direction,rests,
+                  offset,secondOffset:draft.secondOffset,sites,closest:draft.closest,schedule,result};
                 screen(network,row);
                 rows.push(row);
                 if (search) search.compared++;

@@ -101,3 +101,62 @@ test("joint search recomputes geometry, wall, network and rack for every DN and 
   assert.equal(old.network.edges.length,1);
   assert.equal(old.network.edges[0].kind.dn,150);
 });
+
+test("external DN change allowances re-rank solved routes without inserting fittings or changing the saved estimate",async t=>{
+  const page=await open(t);
+  page.setDefaultTimeout(30000);
+  await page.setViewportSize({width:1500,height:1180});
+  await page.setInputFiles("#file-upload","../docs/examples/blocked-corridor.json");
+  await page.waitForFunction(()=>document.querySelector("#network-title").textContent==="Corridor 17");
+  await page.locator('#project-tree [data-edge="1"]').click();
+  await page.click("#btn-ed-bypass");
+  const box=page.locator("#bypass");
+  assert.ok(await box.locator("#bp-ties").isHidden());
+  await box.locator('#bp-sizes label').filter({hasText:/^100$/}).click();
+  assert.ok(await box.locator("#bp-tie").isDisabled());
+  const price=async()=>{
+    await box.locator('button[type=submit]').click();
+    await page.waitForSelector("#bp-save:enabled");
+    return JSON.parse(await download(page,()=>page.click("#bp-save")));
+  };
+  const initial=await price();
+  assert.equal(initial.rows[1].dn,100);
+  assert.equal(initial.pricing.externalTieIns,undefined);
+  const workers=[];
+  page.on("worker",w=>workers.push(w.url()));
+  const nodes=box.locator("#bp-ends input");
+  await nodes.first().check();
+  await box.locator("#bp-tie").fill("100");
+  assert.ok(await page.isDisabled("#bp-save"));
+  assert.ok(await page.isDisabled("#bp-apply"));
+  const one=await price();
+  assert.deepEqual(one.pricing.externalTieIns,{existingDn:150,nodes:[1],usdPerEnd:100});
+  assert.equal(one.rows.find(r=>r.dn===100).tieIns,100);
+  await nodes.last().check();
+  await box.locator("#bp-tie").fill("1500");
+  const both=await price();
+  assert.deepEqual(both.pricing.externalTieIns,{existingDn:150,nodes:[1,2],usdPerEnd:1500});
+  assert.match(both.tieInScope,/Cost only/);
+  assert.equal(both.tieInBreakEvenUsdPerEnd,one.tieInBreakEvenUsdPerEnd/2);
+  assert.equal(both.tieInBreakEvenUsdPerEnd,(both.rows[1].result.cost-initial.rows[1].result.cost)/2);
+  assert.match(await box.locator("#bp-range").innerText(),/DN 150 becomes cheaper above ≈ USD 331\.3[78]\/end/);
+  assert.equal(both.rows[1].dn,150);
+  for (const row of both.rows) {
+    assert.equal(row.tieIns,row.dn===150?0:3000);
+    assert.equal(row.total,row.result.cost+row.tieIns);
+    assert.deepEqual(row.result,initial.rows.find(r=>r.result.networkSha256===row.result.networkSha256).result);
+  }
+  const idx=both.rows.findIndex(r=>r.dn===100 && r.result.status==="pass");
+  assert.ok(idx>0);
+  await box.locator("tbody tr").nth(idx).click();
+  assert.match(await box.locator("#bp-detail").innerText(),/tie-ins 3,000.00[\s\S]*N1, N2.*No reducer modeled/);
+  assert.deepEqual(workers,[]);
+  if (process.env.STUDY_SHOTS) await box.screenshot({path:join(process.env.STUDY_SHOTS,"external-tie-ins.png")});
+  await box.locator("footer input").check();
+  await page.click("#bp-apply");
+  await page.waitForSelector("#btn-undo:enabled");
+  await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  const saved=await save(page);
+  assert.equal(saved.evaluation.estimatedCostUsd,both.rows[idx].result.cost);
+  assert.deepEqual(saved.network.edges.map(e=>e.kind.dn),both.rows[idx].runIds.map(()=>100));
+});

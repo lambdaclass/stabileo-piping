@@ -10,6 +10,33 @@ interface MoveClearance {
   warnings: string[];
 }
 
+export function clearanceSpans(net:PipingNetwork,runs:PipingNetwork['edges'],clearance:number,warnings:Set<string>,checkEquipment=true) {
+  const spans=pipeSpans(net,runs,clearance,e=>{
+    if (e.kind.kind!=="pipe") {
+      if(checkEquipment) warnings.add("Check pump and valve bodies separately.");
+      return;
+    }
+    const section=net.stressData?.sections?.[e.id];
+    if (section?.rigidMassKg!=null || section?.bendArc || net.stressData?.miterBends?.[e.id]) {
+      warnings.add("Imported link or special bend excluded at E"+e.id+".");
+      return;
+    }
+    const od=section?.odM??exactPipeOdM(e.kind.dn);
+    const jacket=section?.insulationThicknessM??e.kind.insulationThicknessM??0;
+    if (od===undefined || !Number.isFinite(od) || od<=0 || !Number.isFinite(jacket) || jacket<0) {
+      warnings.add("Unknown OD or insulation at E"+e.id+". Check manually.");
+      return;
+    }
+    return od/2+jacket;
+  });
+  const arcs=new Set(spans.map(s=>s.bendNode));
+  for (const edge of net.edges) {
+    if (edge.kind.kind==="pipe" && edge.kind.bendRadiusM && !arcs.has(edge.to))
+      warnings.add("No rounded envelope at N"+edge.to+". Check bend geometry.");
+  }
+  return spans;
+}
+
 // Check the proposed pose, including connections stretched by the edit.
 // No assumption that reported conflicts were absent before the move.
 export function moveClearance(net:PipingNetwork, movingNodes:ReadonlySet<number>, rack?:RouteRack):MoveClearance {
@@ -21,29 +48,7 @@ export function moveClearance(net:PipingNetwork, movingNodes:ReadonlySet<number>
   try {
     if (new Set(net.nodes.map(n=>n.id)).size!==net.nodes.length ||
         new Set(net.edges.map(e=>e.id)).size!==net.edges.length) throw Error("Duplicate IDs.");
-    const spans=pipeSpans(net,runs,clearance,e=>{
-      if (e.kind.kind!=="pipe") {
-        warnings.add("Check pump and valve bodies separately.");
-        return;
-      }
-      const section=net.stressData?.sections?.[e.id];
-      if (section?.rigidMassKg!=null || section?.bendArc || net.stressData?.miterBends?.[e.id]) {
-        warnings.add("Imported link or special bend excluded at E"+e.id+".");
-        return;
-      }
-      const od=section?.odM??exactPipeOdM(e.kind.dn);
-      const jacket=section?.insulationThicknessM??e.kind.insulationThicknessM??0;
-      if (od===undefined || !Number.isFinite(od) || od<=0 || !Number.isFinite(jacket) || jacket<0) {
-        warnings.add("Unknown OD or insulation at E"+e.id+". Check manually.");
-        return;
-      }
-      return od/2+jacket;
-    });
-    const arcs=new Set(spans.map(s=>s.bendNode));
-    for (const edge of net.edges) {
-      if (edge.kind.kind==="pipe" && edge.kind.bendRadiusM && !arcs.has(edge.to))
-        warnings.add("No rounded envelope at N"+edge.to+". Check bend geometry.");
-    }
+    const spans=clearanceSpans(net,runs,clearance,warnings);
     // Span bounds already include half the requested gap. Only test chords
     // when the expanded obstacle can reach the insulated line or bend.
     if (rack?.omitted) warnings.add(`${rack.omitted} rack members omitted · Axis only or unsupported.`);

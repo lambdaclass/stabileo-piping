@@ -46,6 +46,15 @@ function showEnd(box: HTMLElement, kind: TraceCheck["check"], end?: StressEnd) {
   }
   if (sl) add(box, "div", "Pressure thrust added to N · " + signed(end.pressureThrustKn!) + " kN");
   if (end.stressScale !== 1) add(box, "div", "Stress scale ×" + value(end.stressScale));
+  if (!sl && end.inPlaneYz) {
+    const [y,z]=end.inPlaneYz, norm=Math.hypot(y,z);
+    const [,my,mz]=end.momentsKnm;
+    if (norm>=2**-1022 && Number.isFinite(norm)) {
+      const ny=y/norm,nz=z/norm;
+      add(box,"div","In-plane axis [Y, Z] = ["+[ny,nz].map(signed).join(", ")+"] · "+
+        "ΔMi "+signed(ny*my+nz*mz)+" · ΔMo "+signed(-nz*my+ny*mz)+" kN·m","ct-projection");
+    } else add(box,"div","Degenerate direction · Check the maximum bending index.","ct-muted");
+  }
   add(box, "div", "End indices · axial / in / out / torsion · " + end.indices.map(value).join(" / "), "ct-muted");
   add(box, "div", "A " + value(end.areaM2 * 1e6) + " mm² · Z " + value(end.sectionModulusM3 * 1e9) + " mm³", "ct-muted");
 }
@@ -137,6 +146,26 @@ export function codeTracePanel(bundle: PipingBundle, selected: number | undefine
         add(right, "div", row.loadCase + (row.supportState ? " · " + row.supportState : ""));
         if (traceState(row) === "Incomplete") add(right, "div", "Verification incomplete. Review the network notes.", "ct-warn");
         add(right, "div", row.code.formula, "ct-formula");
+        if (row.check!=="wallThickness" && result && Number.isFinite(result.slInstalledMpa)) {
+          const basis=add(right,"div","","ct-basis");
+          const state=(s?:string)=>s==="operating" ? "Operating held" : s==="installed" ? "Installed" : "—";
+          add(basis,"strong","Support states · "+names[row.check]);
+          const items=add(basis,"dl","");
+          function entry(label:string,detail:string) {
+            add(items,"dt",label);
+            add(items,"dd",detail);
+          }
+          entry("Installed S_L peak",value(result.slInstalledMpa)+" MPa");
+          entry("Sustained check",value(result.slMpa)+" MPa · "+state(result.slSupportState));
+          if (row.check==="expansion") {
+            if (!result.seRange?.fromCondition)
+              entry("SUS subtracted",state(result.seSupportState));
+            const credit=result.saSustained;
+            if (credit) entry("S_L at expansion end",value(credit.slMpa)+" MPa · "+credit.conditionId+
+              (credit.supportState ? " · "+state(credit.supportState) : ""));
+          }
+          add(basis,"div","Operating held applies sustained loads with the operating contacts fixed.", "ct-muted");
+        }
         if (row.sif) {
           add(right,"div","Edge SIF in / out · " + row.sif.map(value).join(" / ") + "   ·   k " + value(result?.flexibilityFactorK));
           add(right,"div", row.sifSource || "SIF source unavailable.");

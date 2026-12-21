@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import {readFileSync,readdirSync} from 'node:fs';
 import {join} from 'node:path';
 import {initSync,execute_command_json as execute,load_example_bundle_json} from '../src/wasm/piping_wasm.js';
-import {compareWire,roundTrip} from '../src/import-audit-roundtrip.ts';
+import {createHash} from 'node:crypto';
+import {compareWire,roundTrip,compareReceived} from '../src/import-audit-roundtrip.ts';
 
 initSync({module:readFileSync(new URL('../src/wasm/piping_wasm_bg.wasm',import.meta.url))});
 const pump=JSON.parse(load_example_bundle_json('pump-to-vessel')).data.network;
@@ -86,4 +87,133 @@ if (process.env.PCF_AUDIT_DIR) test('local PCF corpus keeps one-to-one run accou
   }
   t.diagnostic(JSON.stringify(stats));
   assert.ok(stats.compared>0);
+});
+
+test('maintenance and obstacle boxes lost on exchange remain individually traceable by ID',()=>{
+  const net=structuredClone(pump);
+  const access={id:'ACCESS-E4-1',name:'Motor access',min:[3,-5,0],max:[4,-3,1],marginM:0};
+  net.obstacles.push(access);
+  for(const format of ['pcf','cii']) {
+    const {audit}=roundTrip(net,format,execute);
+    assert.deepEqual(audit.missingObstacleIds,['OBS-BAY-1',access.id]);
+    const loss=audit.changes.find(c=>c.field==='Obstacle · '+access.id);
+    assert.deepEqual(loss.before,access);
+    assert.equal(loss.after,null);
+  }
+  const back=structuredClone(net);
+  back.obstacles.reverse();
+  assert.deepEqual(compareWire(net,back).changes,[]);
+  back.obstacles[0].marginM=.25;
+  assert.deepEqual(compareWire(net,back).changes.map(c=>c.field),['Obstacle · '+access.id]);
+  back.obstacles.push(access);
+  assert.throws(()=>compareWire(net,back),/Ambiguous obstacle/);
+});
+
+test('pump geometry and miter losses surface even when PCF retains the pump curves',()=>{
+  const net=structuredClone(pump);
+  net.stressData={
+    pumps:{6:{centerM:[4.25,2.5,1],shaftAxis:[1,0,0]}},
+    branches:{3:'weldingTee'}, joints:{14:'threaded'}, miterBends:{7:{joints:2}},
+  };
+  for (const format of ['pcf','cii']) {
+    const {audit}=roundTrip(net,format,execute);
+    const rows=audit.changes.filter(c=>c.group==='Fittings');
+    const [e6,e7] = format==='pcf' ? ['E9','E5'] : ['E6','E7'];
+    assert.deepEqual(rows.map(c=>[c.source,c.returned,c.field,c.before,c.after]),[
+      ...(format==='pcf' ? [
+        ['N3','N30','Branch type','weldingTee',null],
+        ['N14','N140','Pipe joint','threaded',null],
+      ] : []),
+      ['E6',e6,'Pump centre · m',[4.25,2.5,1],null],
+      ['E6',e6,'Pump shaft axis',[1,0,0],null],
+      ['E7',e7,'Miter joints',2,null],
+    ]);
+    if (format==='pcf')
+      assert.equal(audit.changes.some(c=>c.field==='Component type'),false);
+  }
+});
+
+test('fitting labels follow paired IDs and distinguish changed ends from a reordered transfer',()=>{
+  const a=structuredClone(pump), b=structuredClone(pump);
+  a.stressData={branches:{3:'weldingTee'},joints:{14:'threaded'},ciiReducerMidpoints:[12],
+    pumps:{6:{centerM:[4.25,2.5,1]}},miterBends:{7:{joints:2}}};
+  b.nodes.forEach(n=>n.id+=100);
+  b.edges.forEach(e=>{e.id+=100; e.from+=100; e.to+=100;});
+  b.stressData={branches:{103:'weldingTee'},joints:{114:'threaded'},ciiReducerMidpoints:[112],
+    pumps:{106:{centerM:[4.25,2.5,1]}},miterBends:{107:{joints:2}}};
+  assert.deepEqual(compareWire(a,b).changes,[]);
+  const miter=b.edges.find(e=>e.id===107);
+  [miter.from,miter.to]=[miter.to,miter.from];
+  b.stressData.ciiReducerMidpoints=[];
+  b.stressData.pumps[106].shaftAxis=[1,0,0];
+  b.stressData.branches[103]='reinforcedTee';
+  const changes=()=>compareWire(a,b).changes.filter(c=>c.group==='Fittings');
+  assert.deepEqual(changes().map(c=>[c.field,c.source,c.returned,c.before,c.after]),[
+    ['Branch type','N3','N103','weldingTee','reinforcedTee'],
+    ['CII reducer midpoint','N12','N112',true,false],
+    ['Pump shaft axis','E6','E106',null,[1,0,0]],
+    ['Miter location','E7','E107','At source end N8','At opposite end N105'],
+  ]);
+  b.nodes.push({...b.nodes[2],id:300});
+  b.edges.push({...b.edges[5],id:360});
+  assert.deepEqual(changes().map(c=>c.field),['CII reducer midpoint','Miter location']);
+});
+
+test('read a received PCF or neutral file once and identify original bytes including BOM and CRLF',async()=>{
+  const before=structuredClone(pump);
+  for (const format of ['pcf','cii']) {
+    const {content,audit}=roundTrip(pump,format,execute);
+    const bytes=Buffer.from('\uFEFF'+content.replace(/\r?\n/g,'\r\n'));
+    const name='Return - C.'+format.toUpperCase();
+    const commands=[];
+    const received=await compareReceived(pump,new File([bytes],name),request=>{
+      commands.push(JSON.parse(request).command);
+      return execute(request);
+    });
+    assert.deepEqual(commands,[format==='pcf'?'importPcf':'importCii']);
+    assert.equal(received.fileName,name);
+    assert.equal(received.fileBytes,bytes.length);
+    assert.equal(received.fileSha256,createHash('sha256').update(bytes).digest('hex'));
+    assert.equal(received.format,format);
+    assert.deepEqual(received.changes,audit.changes);
+    assert.deepEqual(received.importWarnings,audit.importWarnings);
+    assert.equal(received.exportWarnings,undefined);
+    assert.equal(received.content,undefined);
+  }
+  assert.deepEqual(pump,before);
+});
+
+test('reject malformed return files without falling back to a round trip',async()=>{
+  for (const [name,bytes,why] of [
+    ['empty.pcf','',/32 MiB/], ['bad.cii',new Uint8Array([255]),/UTF-8/],
+    ['wrong.txt','PIPE',/Choose a PCF/],['nul.pcf','PIPE\0',/nonempty/],
+    ['results.xml','<CAESARII XML_TYPE="Output"/>',/importCaesarXml/],
+    ['bad.pcf','No geometry',/importPcf/], ['bad.cii','No geometry',/importCii/],
+  ]) await assert.rejects(compareReceived(pump,new File([bytes],name),execute),why);
+  await assert.rejects(compareReceived(pump,{name:'large.cii',size:32*1024*1024+1},execute),/32 MiB/);
+});
+
+test("tie points translate pump centres, never axes or loads, and require unique landmarks",async()=>{
+  const current=structuredClone(pump);
+  const point=current.nodes[0];
+  current.obstacles=[{id:"pad",min:[0,1,2],max:[1,2,3]}];
+  current.stressData={pumps:{4:{centerM:[3,1,2],shaftAxis:[1,0,0]}}};
+  const other=structuredClone(current);
+  for(const n of other.nodes) n.position[0]+=10;
+  other.obstacles[0].min[0]+=10;
+  other.obstacles[0].max[0]+=10;
+  const motor=other.stressData.pumps[4];
+  motor.centerM[0]+=10;
+  const origin=other.nodes[0].id;
+  const file=new File(["test"],"ret.pcf");
+  const run=()=>compareReceived(current,file,()=>JSON.stringify({status:"ok",data:{network:other}}),
+    {current:point.id,received:origin});
+  const match=await run();
+  assert.equal(match.nodePairs.length,current.nodes.length);
+  assert.deepEqual(match.changes,[]);
+  assert.deepEqual(motor.centerM,[13,1,2]);
+  motor.shaftAxis=[0,1,0];
+  assert.deepEqual((await run()).changes.map(c=>c.field),["Pump shaft axis"]);
+  other.nodes[1].position=[...other.nodes[0].position];
+  await assert.rejects(run(),/ambiguous reference/);
 });

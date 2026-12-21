@@ -1,3 +1,4 @@
+import { openAccess } from "./equipment-access-view.ts";
 import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from "./code-trace-load.ts";
 import { codeTracePanel } from "./code-trace-view.ts";
 import { openImportAudit } from "./import-audit-view.ts";
@@ -890,13 +891,16 @@ class PipingWorkbenchApp {
     }, true);
     byId("pump-result-grid").addEventListener("change", () => this.selectReviewPump());
     byId("btn-pump-loads").onclick = () => this.showResults("pumps");
-    const locateRun = (id: number) => {
+    const locateItem = (kind: "edge" | "node", id: number) => {
       if (this.layout === "table") this.setLayout("split");
-      this.handleSelect({kind:"edge", id}, true);
+      this.handleSelect({kind, id}, true);
       this.viewer.resize();
-      this.viewer.focusEdge(id);
+      if (kind === "edge") this.viewer.focusEdge(id);
+      else this.viewer.focusNode(id);
     };
-    byId("btn-import-audit").onclick = () => openImportAudit(this.bundle, () => this.bundle, locateRun, downloadText, engine.mode === "wasm");
+    const locateRun = (id: number) => locateItem("edge", id);
+    byId("btn-import-audit").onclick = () => openImportAudit(this.bundle, () => this.bundle, locateRun,
+      downloadText, engine.mode === "wasm", (id:number) => locateItem("node", id));
     byId("btn-code-trace").onclick = () => this.openReviewPanel("Code trace",
       codeTracePanel(this.bundle, this.selection?.kind === "edge" ? this.selection.id : undefined, {
         download: downloadText,
@@ -2669,10 +2673,11 @@ class PipingWorkbenchApp {
         const request = readRequest();
         // Declared vessel nozzles have no place in the model; the viewer draws them while this model is open.
         if (request.command === "checkVesselNozzles") this.viewer.setVesselNozzles(request.nozzles);
+        const omittedBoxes = command === "exportPcf" || command === "exportCii" ? network.obstacles.map(b=>b.id) : [];
         const data = await engine.runNetworkCommand(network, request);
         if (results.parentElement !== out) return;
         this.recordOccasional(command, data);
-        const { download, updatedNetwork } = renderCommandResult(command, data, results);
+        const { download, updatedNetwork } = renderCommandResult(command, data, results, omittedBoxes);
         if (command === "solveModal") modalControls(results, data, this.viewer);
         if (download) {
           downloadButton.textContent = download.label;
@@ -5542,6 +5547,7 @@ class PipingWorkbenchApp {
       ${specificHtml}
       <div class="row-actions">
         ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
+        ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
       </div>
       ${edge.kind.kind === "pipe" ? `<div class="split-bar">
@@ -5648,6 +5654,24 @@ class PipingWorkbenchApp {
       }
     });
 
+    document.getElementById("btn-ed-access")?.addEventListener("click",()=>{
+      if (this.solveState!=="solved") return this.toast("warn","Maintenance access","Solve the network first.");
+      try {
+        if (this.layout==="table") this.setLayout("split");
+        this.viewer.move.close();
+        this.viewer.clearMode();
+        this.viewer.measure.setActive(false);
+        if (this.showDeformed) { this.showDeformed=false; this.applyCase(); }
+        const network=this.bundle.network;
+        openAccess(network,edgeId,this.viewer,()=>this.visibleRack(),
+          ()=>this.solveState==="solved" && network===this.bundle.network, box=>{
+            network.obstacles.push(box);
+            this.selection={kind:"obstacle",id:box.id};
+            this.renderedEditorKey="";
+            void this.resolveCurrentNetwork(true);
+          });
+      } catch(e) { this.toast("warn","Maintenance access",String(e)); }
+    });
     for (const button of ["btn-ed-sizes", "btn-ed-bypass"]) document.getElementById(button)?.addEventListener("click", () => {
       if (this.solveState !== "solved") return this.toast("warn", "Compare sizes", "Solve the network first.");
       this.handleSelect(null, false, true);

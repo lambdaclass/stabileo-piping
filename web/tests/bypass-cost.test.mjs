@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {beamAlternatives,comparePrice,priceWindow,routeDiameter,routePrice,routeSchedules,routeSection} from '../src/bypass-cost.ts';
+import {externalEnds,tieInBreakEven,beamAlternatives,comparePrice,priceWindow,routeDiameter,routePrice,routeSchedules,routeSection} from '../src/bypass-cost.ts';
 
 test('include original chain once and only change the selected walls',()=>{
   assert.deepEqual(routeSchedules(['40','40'],['40','80','80']),[undefined,'80']);
@@ -65,4 +65,37 @@ test('sub-cent changes do not override member demand when choosing the least exp
   assert.ok(comparePrice(lowDemand,highDemand,true)<0);
   assert.equal(beamAlternatives(lowDemand,[highDemand],true,[])[0].extraUsd,0);
   assert.ok(comparePrice({...lowDemand,total:120.01},highDemand,true)>0);
+});
+
+test('only unattached network terminals can be declared as external tie-ins',()=>{
+  const chain=[{id:2,from:4,to:7},{id:4,from:7,to:9}];
+  const net={edges:chain.slice()};
+  assert.deepEqual(externalEnds(net,chain),[4,9]);
+  net.edges.push({id:5,from:3,to:4,kind:{kind:"pump"}});
+  assert.deepEqual(externalEnds(net,chain),[9]);
+  net.edges.push({id:6,from:9,to:20,kind:{kind:"pipe"}});
+  assert.deepEqual(externalEnds(net,chain),[]);
+});
+
+test('price confirmed external ends exactly once per DN change and hold this cost fixed in support sensitivity',()=>{
+  const charge=(nodes,usdPerEnd)=>({shoeExtraUsd:15,steelExtraUsd:5,externalTieIns:{nodes,usdPerEnd,existingDn:150}});
+  const row=(dn,cost,rests,pricing)=>({dn,rests,result:{status:"pass",cost},...routePrice(cost,rests,pricing,dn)});
+  const p=charge([1,2],25);
+  const small=row(100,100,2,p), original=row(150,180,1,p);
+  assert.equal(small.total,190);
+  assert.equal(small.tieIns,50);
+  assert.equal(original.total,200);
+  assert.equal(original.tieIns,0);
+  assert.equal(priceWindow(small,[small,original],false).upper.usd,30);
+  assert.equal(tieInBreakEven([small,original],p.externalTieIns,false),30);
+  assert.equal(tieInBreakEven([small,original],p.externalTieIns,true),undefined);
+  assert.equal(tieInBreakEven([small],p.externalTieIns,false),undefined);
+  assert.equal(tieInBreakEven([original,row(100,210,1,p)],p.externalTieIns,false),undefined);
+  assert.equal([small,original].sort(comparePrice)[0],small);
+  assert.equal([row(100,100,2,charge([1,2],35)),original].sort(comparePrice)[0],original);
+  assert.equal(row(200,150,0,charge([2],35)).total,185);
+  assert.equal(row(200,undefined,2,p).total,undefined);
+  for (const bad of [charge([1,1],20),charge([],20),charge([1],-1),charge([1],NaN),charge([1,2],Number.MAX_VALUE)]) {
+    assert.throws(()=>row(100,100,1,bad));
+  }
 });

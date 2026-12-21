@@ -1,3 +1,4 @@
+import {showBalance} from "./structure-exchange-balance.ts";
 import type { FeedbackReport } from "./structure-exchange-coupled.ts";
 
 function signed(value:number,places:number) {
@@ -30,10 +31,40 @@ export function showFeedback(root:HTMLElement,report:FeedbackReport,conditionId:
     </table></div>
     <div data-switches hidden></div>
     <p data-legend></p>
+    <section data-faces hidden>
+      <strong>Restraints · Along each signed plant axis</strong>
+      <div class="sx-scroll"><table aria-label="Restraint differences">
+        <thead><tr><th>Node · Axis [X Y Z]</th><th>Contact</th>
+          <th>Travel · mm</th><th>P-Δ · mm</th><th>Δ · µm</th>
+          <th>Force · kN</th><th>P-Δ · kN</th><th>Δ · N</th>
+        </tr></thead><tbody></tbody>
+      </table></div>
+      <p>Travel is pipe motion relative to the rack seat. Force acts on the pipe.</p>
+    </section>
     <div data-warning hidden></div>
+    <div data-equilibrium></div>
     <details><summary>Equilibrium and solver notes</summary><div data-diagnostics></div></details>
     <p>Both solves update pipe reactions as seats move. Small-displacement rack P-Δ · Diagnostic only.</p>`;
-  const changes=rows.filter(r=>r.linearState!==r.state).length;
+  let changes=rows.filter(r=>r.linearState!==r.state).length;
+  const faces=root.querySelector<HTMLElement>("[data-faces]")!;
+  const faceBody=faces.querySelector("tbody")!;
+  for (const r of rows) for (const f of r.restraints??[]) {
+    faces.hidden=false;
+    const row=faceBody.insertRow();
+    const kind={guide:"Guide",lineStop:"Stop",spring:"Spring"}[f.kind];
+    row.insertCell().textContent="N"+r.pipeNode+" "+kind+" ["+f.axis.map(v=>Number(v.toFixed(4))).join(" ")+"]";
+    const contact=row.insertCell();
+    contact.textContent=f.state;
+    if (f.linearState!==f.state) {
+      changes++;
+      contact.className="sx-change";
+      contact.textContent=f.linearState+" → "+f.state;
+    }
+    for (const v of [f.linearRelativeM*1000,f.relativeM*1000,f.deltaRelativeUm,f.linearForceKn,f.forceKn,f.deltaForceN]) {
+      const cell=row.insertCell();
+      cell.textContent=signed(v,cell.cellIndex===4 || cell.cellIndex===7 ? 4 : 6);
+    }
+  }
   const lifted=rows.filter(r=>r.state==="lifted");
   root.querySelector("[data-contact]")!.textContent=caseKey+" · Coupled P-Δ · "+
     (lifted.length ? "Lifted at "+lifted.map(r=>"N"+r.pipeNode).join(", ") : "No lifted bearings")+
@@ -59,6 +90,7 @@ export function showFeedback(root:HTMLElement,report:FeedbackReport,conditionId:
       " kN equivalent. Review reactions before use.";
     warning.hidden=false;
   }
+  if (m.deformedBalance) showBalance(root,caseKey,m.deformedBalance);
   const notes=root.querySelector<HTMLElement>("[data-diagnostics]")!;
   for (const [name,c,warnings] of [
     ["Coupled linear",linear,study.linear.warnings],["Coupled P-Δ",second,study.secondOrder.warnings],

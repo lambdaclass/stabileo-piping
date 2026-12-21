@@ -743,7 +743,9 @@ pub fn review(
 }
 
 /// Optional diagnostic: the same coupling with rack P-Delta feedback.
-/// The pipe stays linear. Anchors and frictionless rests only. No verdict.
+/// The pipe stays linear. Anchors and frictionless rests, guides, line stops
+/// (with clearance relative to the moving seat) and linear springs. No friction,
+/// no member screen. No verdict.
 pub fn review_second_order(
     net: &PipingNetwork,
     condition_id: &str,
@@ -862,10 +864,10 @@ fn solve_study(
     {
         return Err("tangentialStiffnessKnM must be finite and positive".into());
     }
-    let mixed = mixed || study.friction_steps_per_leg.is_some();
-    if second_order && mixed {
-        return Err("rackSecondOrder supports rigid anchors and frictionless rests only. Guides, line stops, springs and friction are not supported.".into());
+    if second_order && study.friction_steps_per_leg.is_some() {
+        return Err("rackSecondOrder is frictionless. Friction (frictionStepsPerLeg) is not supported with rack P-Delta feedback.".into());
     }
+    let mixed = mixed || study.friction_steps_per_leg.is_some();
     let opts = StressOptions {
         // Use the compiler's gap axes even for oblique runs and risers.
         use_nonlinear_contact: mixed,
@@ -951,6 +953,12 @@ fn solve_study(
     let (cases, friction_history) = if let Some(steps) = study.friction_steps_per_leg {
         let (cases, path) = interface.path(net, &model, study, steps, &mut warnings)?;
         (cases, Some(path))
+    } else if mixed && second_order {
+        warnings.insert("Diagnostic only. Rack P-Delta (small displacement, consistent geometric stiffness) coupled to a linear pipe with rigid anchors, frictionless rests, guides and line stops with their clearance, and linear spring hangers, all acting on pipe travel relative to the moving rack seat. The condensed stiffness and load are the linear seed. No stability, stress, travel or capacity verdict.".into());
+        (
+            interface.second_order_restrained(net, &model, &mut warnings)?,
+            None,
+        )
     } else if mixed {
         warnings.insert("Diagnostic only. Frictionless rigid contacts and linear spring hangers act on pipe motion relative to the moving rack seat. No stress, travel or capacity verdict.".into());
         (interface.restrained(net, &model, &mut warnings)?, None)

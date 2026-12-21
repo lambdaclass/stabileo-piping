@@ -1819,7 +1819,7 @@ pub fn describe_tools() -> Value {
                         "command": { "type": "string", "const": "reviewRackCoupling" },
                         "network": network_schema,
                         "conditionId": { "type": "string" },
-                        "rackSecondOrder": { "type": "boolean", "default": false, "description": "Optional diagnostic. Rack P-Delta feedback on the linear pipe. Anchors and frictionless rests only; excludes memberScreen. Each case adds secondOrder. Stiffness and condensedLoad stay the linear seed. Rejects instability and nonconvergence. No verdict." },
+                        "rackSecondOrder": { "type": "boolean", "default": false, "description": "Optional diagnostic. Rack P-Delta feedback on the linear pipe. Supports anchors, frictionless rests, guides, line stops and linear springs. Excludes friction and memberScreen. Each case adds secondOrder. Stiffness and condensedLoad stay the linear seed. Rejects instability and nonconvergence. No verdict." },
                         "study": {
                             "type": "object",
                             "properties": {

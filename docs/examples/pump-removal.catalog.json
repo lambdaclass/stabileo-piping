@@ -1,0 +1,13 @@
+{
+  "spec": "Access demo",
+  "source": "Illustrative dimensions for pump-to-vessel",
+  "revision": "A",
+  "envelopes": [
+    {"anchor":"edge","id":4,"edgeKind":"pump","dn":150,"part":"body",
+     "shape":"box","sizeM":[0.46,0.5,0.62],"offsetM":[-0.75,0,0],"rotationDeg":[0,0,0]},
+    {"anchor":"edge","id":4,"edgeKind":"pump","dn":150,"part":"coupling",
+     "shape":"cylinderY","diameterM":0.24,"lengthM":0.36,"offsetM":[-0.75,-0.46,0],"rotationDeg":[0,0,0]},
+    {"anchor":"edge","id":4,"edgeKind":"pump","dn":150,"part":"motor",
+     "shape":"cylinderY","diameterM":0.45,"lengthM":0.65,"offsetM":[-0.75,-1,0],"rotationDeg":[0,0,0]}
+  ]
+}
