@@ -1,3 +1,7 @@
+import type { RouteRack } from "./bypass-rack.ts";
+import type { PipingNetwork } from "./types.ts";
+import { offerPortal, type PortalCheck } from "./pump-portal-view.ts";
+import { MAX_BEARING_LAYOUTS } from "./pump-rack.ts";
 import { pipeSpans } from "./bypass-pipe-clearance.ts";
 import {
   inspectPump,
@@ -33,6 +37,136 @@ function line(parent: HTMLElement, text: string) {
   return l;
 }
 
+function showSpan(
+  root: HTMLElement,
+  member: number,
+  span: NonNullable<Metrics["beamCases"]>[number]["span"],
+) {
+  if (!span) {
+    line(root, "M" + member + " · Incomplete simultaneous loads");
+    return;
+  }
+  const { lengthM, startKn, endKn, peakKnm, diagram } = span;
+  const detail = document.createElement("details");
+  const summary = document.createElement("summary");
+  summary.textContent =
+    "M" + member + " · " + num(lengthM, 2) + " m span · Peak |M| " + num(peakKnm, 3) + " kN·m";
+  detail.append(summary);
+  const x = (s: number) => 12 + (336 * s) / lengthM;
+  const y = (m: number) => 50 - (34 * m) / (peakKnm || 1);
+  const coords = diagram.map((d) => x(d.stationM) + "," + y(d.momentKnm)).join(" ");
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 360 97");
+  svg.setAttribute("aria-label", "Bending moment from start to end, sagging positive");
+  svg.setAttribute("role", "img");
+  svg.innerHTML =
+    '<path d="M12 50H348" stroke="#7193ab"/><polyline fill="#178c9424" stroke="#087b84" stroke-width="2" points="' +
+    coords +
+    '"/>';
+  for (const p of span.points) {
+    const mark = document.createElementNS(svg.namespaceURI, "text");
+    mark.setAttribute("x", String(x(p.stationM)));
+    mark.setAttribute("y", "68");
+    mark.setAttribute("text-anchor", "middle");
+    mark.setAttribute("fill", "currentColor");
+    mark.textContent = "N" + p.node;
+    svg.append(mark);
+  }
+  detail.append(svg);
+  line(detail, "Upward reactions · start " + num(startKn, 3) + " kN · end " + num(endKn, 3) + " kN");
+  line(
+    detail,
+    "Simply supported · vertical forces at new seats only. Excludes existing loads, lateral forces, steel weight and frame continuity.",
+  );
+  root.append(detail);
+}
+function showBearingLoads(
+  info: HTMLElement,
+  r: Option,
+  rack: RouteRack,
+  valid: () => boolean,
+  network: PipingNetwork,
+  pumps: number[],
+) {
+  const checks: PortalCheck[] = [];
+  const panel = document.createElement("div");
+  panel.className = "pr-bearing";
+  info.append(panel);
+  const head = document.createElement("section");
+  panel.append(head);
+  const title = line(head, "Pipe → beam · kN");
+  title.className = "pr-new";
+  const source = document.createElement("select");
+  source.setAttribute("aria-label", "Simultaneous seat loads");
+  head.append(source);
+  const values = document.createElement("div");
+  values.className = "pr-loads";
+  const spanBox = document.createElement("div");
+  spanBox.className = "pr-span";
+  panel.append(values, spanBox);
+  const choices: (() => void)[] = [];
+  for (const metrics of [r.metrics, r.frictionless]) {
+    const loads = metrics?.seatLoads;
+    if (!loads) continue;
+    for (const id of new Set(loads.map((l) => l.conditionId))) {
+      const rows = loads.filter((l) => l.conditionId === id);
+      for (const [key, label] of [
+        ["opeForceKn", "OPE"],
+        ["susForceKn", "SUS installed"],
+        ["susHeldForceKn", "SUS held"],
+      ] as const) {
+        if (!rows.some((row) => row[key])) continue;
+        source.add(new Option(id + " · " + label + (metrics === r.frictionless ? " · μ=0" : "")));
+        choices.push(() => {
+          values.replaceChildren();
+          spanBox.replaceChildren();
+          checks.length = 0;
+          for (const c of metrics.beamCases ?? []) {
+            if (c.conditionId !== id || c.key !== key) continue;
+            showSpan(spanBox, c.member, c.span);
+            const beam = rack.beams.find((b) => b.id === c.member);
+            if (c.span && beam?.portal)
+              offerPortal(
+                spanBox,
+                beam,
+                r,
+                rows,
+                key,
+                metrics === r.frictionless,
+                valid,
+                checks,
+                network,
+                pumps,
+              );
+          }
+          for (const name of ["Seat", "Beam", "Gap mm", "Fx", "Fy", "Fz"]) line(values, name);
+          for (const row of rows) {
+            const rest = r.rests.find((s) => s.node === row.node)!;
+            line(values, "N" + row.node);
+            line(values, "M" + row.member);
+            line(values, num(rest.bearing!.gapM * 1000, 1));
+            for (const i of [0, 1, 2]) {
+              const f = row[key]?.[i];
+              line(
+                values,
+                f === undefined
+                  ? "—"
+                  : f === 0
+                    ? "0"
+                    : (f > 0 ? "+" : "") + num(f, Math.abs(f) < 0.001 ? 5 : 3),
+              );
+            }
+          }
+        });
+      }
+    }
+  }
+  source.onchange = () => choices[source.selectedIndex]();
+  choices[0]();
+  line(panel, "Global axes at pipe centerline · Gap below insulation · Steel capacity unchecked");
+  return checks;
+}
+
 export function suggestRoutes(
   download: (name: string, contents: string, mime: string) => void,
 ): typeof moveEquipment {
@@ -66,6 +200,8 @@ export function suggestRoutes(
             <fieldset disabled hidden>
               <label>Friction μ<input name="mu" type="number" value="0.30" min="0" step="any" required></label>
               <label>Extra USD / rest<input name="restCost" type="number" value="0" min="0" step="any" required></label>
+              <label><input type="checkbox" name="bearing"> Require rack beams</label>
+              <label class="pr-gap">Gap ≤ mm<input name="gap" type="number" min="50" step="any" value="200" required disabled></label>
             </fieldset>
           </div>
           <section><small>45° / 90° · R = 1.5 × DN<br>Project targets and illustrative prices</small>
@@ -74,18 +210,18 @@ export function suggestRoutes(
         <div role="status"></div>
         <div class="pr-output" hidden>
           <section>
-            <label>Sort <select name="rank"><option value="balanced">Balanced</option><option value="expansion">Lowest expansion</option><option value="nozzle">Lowest Table 5</option><option value="loss">Lowest head loss</option><option value="cost">Lowest cost</option></select></label>
+            <label>Sort <select name="rank"><option value="balanced">Balanced</option><option value="expansion">Lowest expansion</option><option value="nozzle">Lowest Table 5</option><option value="loss">Lowest head loss</option><option value="cost">Lowest cost</option><option value="beam" hidden>Lowest beam |M|</option></select></label>
             <select name="camera" aria-label="Preview camera"><option>Iso</option><option>Top</option><option>Front</option></select>
           </section>
           <div class="pr-scroll"><table>
-          <thead><tr><th>Route</th><th>Move</th><th class="pr-count" title="Suction rest position from header" hidden>Rest at</th><th>EXP</th><th>Table 5</th><th class="pr-mu" title="Table 5 with zero friction" hidden>μ = 0</th><th>Loss m</th><th>Estimate</th></tr></thead>
+          <thead><tr><th>Route</th><th>Move</th><th class="pr-count" title="Suction rest position from header" hidden>Rest at</th><th title="Highest expansion ratio across the modeled and any zero-friction solves">EXP</th><th>Table 5</th><th class="pr-mu" title="Table 5 with zero friction" hidden>μ = 0</th><th class="pr-max-beam" hidden title="Largest simple-span bending from new vertical seat loads across both solves, OPE and installed SUS">|M| kN·m</th><th>Loss m</th><th>Estimate</th></tr></thead>
           <tbody></tbody></table></div>
           <div class="pr-info"></div>
           <details><summary>Pump arrangement, access and straight lengths</summary><div class="pr-legs"></div></details>
           <details><summary>Load cases and solver notes</summary><div class="pr-notes"></div></details>
           <details><summary>Ranking and exclusions</summary>
             <p>Network verdict first, then pump checks and approval status. Balanced gives equal weight to EXP, Table 5, loss and estimate, scaled to the range within each group. EXP covers the network. Table 5 is the highest selected pump ratio across load cases. Loss is the worst sum on the two connecting lines of a selected pump. Estimate adds the elbow allowance to the network cost, which already includes the rests. Extra USD / rest adds installation cost.</p>
-            <p class="pr-scope" hidden>Search one sliding rest on each horizontal suction offset at the same share from the header, or none. A second solve sets friction to zero on all rests, guides and stops. Each trial takes the less favorable eligibility tier of the two solves. Scores use as-modelled values. Applying a trial keeps the entered friction. Verify all support seats and steel independently.</p>
+            <p class="pr-scope" hidden><span class="pr-method"></span> A second solve sets friction to zero on all rests, guides and stops. Each trial takes the less favorable eligibility tier of the two solves. Expansion, nozzle and beam scores use the worse of both solves. Applying a trial keeps the entered friction. Verify all support seats and steel independently.</p>
             <div class="pr-excluded"></div>
           </details>
           <label class="pr-confirm"><input type="checkbox"> I reviewed the open checks and moved restraints.</label>
@@ -114,10 +250,16 @@ export function suggestRoutes(
     }
     const rests = get<HTMLInputElement>("[name=rests]");
     const restInputs = get<HTMLFieldSetElement>(".pr-rest fieldset");
+    const bearing = get<HTMLInputElement>("[name=bearing]");
+    const gap = get<HTMLInputElement>("[name=gap]");
+    bearing.onchange = () => {
+      gap.disabled = !bearing.checked;
+    };
     rests.onchange = () => {
       restInputs.hidden = restInputs.disabled = !rests.checked;
     };
     let worker: Worker | undefined, study: Report | undefined, chosen: Option | undefined, search: Search;
+    let portalChecks: PortalCheck[] = [];
     let draft: ReturnType<typeof route> | undefined;
     const valid = () => dlg.open && current() && snapshot === JSON.stringify([net, catalog, readRack()]);
     const restore = () => {
@@ -129,6 +271,7 @@ export function suggestRoutes(
       worker = undefined;
       study = undefined;
       chosen = undefined;
+      portalChecks = [];
       draft = undefined;
       commit.disabled = true;
       confirm.checked = false;
@@ -143,12 +286,21 @@ export function suggestRoutes(
       )
         .filter((s) => s.selected)
         .map((s) => s.points.map((p) => p.toArray()));
-      // The triangles mark analytical seats only. There is no assumption of
-      // a structural member or a particular shoe size below the pipe.
-      for (const { position } of draft.rests) {
+      // Draw the bearing line to the measured beam top, without assuming
+      // a shoe profile. Unconstrained points retain the schematic triangles.
+      const marked = new Set<number>();
+      for (const { position, bearing } of draft.rests) {
         const [x, y, z] = position;
         const d = camera.value === "Top" ? 0.33 : 0;
-        const h = d ? 0 : 0.33;
+        const h = d ? 0 : bearing ? z - bearing.topM : 0.33;
+        if (bearing && !marked.has(bearing.member)) {
+          const beam = rack!.beams.find((b) => b.id === bearing.member)!;
+          paths.push([
+            [beam.a[0], beam.a[1], beam.top],
+            [beam.b[0], beam.b[1], beam.top],
+          ]);
+          marked.add(beam.id);
+        }
         paths.push([position, [x - 0.19, y - d, z - h], [x + 0.19, y - d, z - h], position]);
       }
       const inset =
@@ -159,7 +311,8 @@ export function suggestRoutes(
     function select(r: Option, row: HTMLTableRowElement) {
       if (!valid()) return reset("Model or reference changed. Reopen the study.");
       chosen = r;
-      draft = route(net, search, r.pattern, catalog);
+      portalChecks = [];
+      draft = route(net, search, r.pattern, catalog, rack);
       commit.disabled = true;
       confirm.checked = false;
       for (const tr of body.rows) tr.dataset.current = String(tr === row);
@@ -184,7 +337,9 @@ export function suggestRoutes(
         );
         if (repeat.dutyNeedsReview || repeat.verdict !== "pass" || repeat.decision !== "Table 5")
           f.className = "pr-decision";
-        if (draft.rests.length)
+        if (m.seatLoads && rack)
+          portalChecks = showBearingLoads(info, r, rack, valid, draft.network, search.pumps);
+        else if (draft.rests.length)
           line(
             info,
             "△  New suction rests · " +
@@ -297,9 +452,33 @@ export function suggestRoutes(
       body.replaceChildren();
       const base = body.insertRow();
       get(".pr-count").hidden = get(".pr-mu").hidden = get(".pr-scope").hidden = !search.rests;
+      const onSteel = search.rests?.maxGapM !== undefined;
+      get("option[value=beam]").hidden = !onSteel;
+      get(".pr-max-beam").hidden = !onSteel;
+      if (!onSteel && order.value === "beam") order.value = "balanced";
+      get(".pr-count").textContent = onSteel ? "Beam" : "Rest at";
+      get(".pr-count").title = onSteel ? "Transverse rack members" : "Suction rest position from header";
+      get(".pr-method").textContent = onSteel
+        ? "Require one seat per pump on a transverse beam. Sample up to " +
+          MAX_BEARING_LAYOUTS +
+          " beam combinations per geometry. Beam sort uses maximum simple-span bending from new vertical seat loads, OPE and installed SUS. Excluded geometries count once. No steel or shoe cost is included."
+        : "Search one sliding rest on each horizontal suction offset at the same share from the header, or none.";
       const metrics = (m: Metrics, repeat?: Metrics) => {
         const cells = dataCells(m);
-        if (search.rests) cells.splice(2, 0, pct(repeat?.nozzle));
+        if (search.rests) {
+          cells.splice(2, 0, pct(repeat?.nozzle));
+          cells[0] = pct(
+            m.expansion != null && repeat?.expansion != null
+              ? Math.max(m.expansion, repeat.expansion)
+              : undefined,
+          );
+        }
+        if (onSteel)
+          cells.splice(
+            3,
+            0,
+            num(m.beam != null && repeat?.beam != null ? Math.max(m.beam, repeat.beam) : undefined, 3),
+          );
         return cells;
       };
       for (const c of [
@@ -327,7 +506,13 @@ export function suggestRoutes(
         get("thead th:nth-child(2)").textContent = search.rests ? "Move mm" : "Move";
         for (const c of [
           move,
-          ...(search.rests ? [pct(r.pattern.restFraction)] : []),
+          ...(search.rests
+            ? [
+                r.pattern.members
+                  ? [...new Set(r.pattern.members)].map((id) => "M" + id).join("/")
+                  : pct(r.pattern.restFraction),
+              ]
+            : []),
           ...metrics(r.metrics, r.frictionless),
         ])
           tr.insertCell().textContent = c;
@@ -358,10 +543,20 @@ export function suggestRoutes(
         minInletDn: value("inlet"),
         minStraightM: value("spool") / 1000,
         elbowUsd: value("price"),
-        ...(rests.checked ? { rests: { friction: value("mu"), extraUsd: value("restCost") } } : {}),
+        ...(rests.checked
+          ? {
+              rests: {
+                friction: value("mu"),
+                extraUsd: value("restCost"),
+                ...(bearing.checked ? { maxGapM: value("gap") / 1000 } : {}),
+              },
+            }
+          : {}),
       };
       try {
         patterns(search);
+        if (search.rests?.maxGapM !== undefined && !rack)
+          return reset("Show a placed rack before requiring beams.");
         const job = (worker = new Worker(new URL("./pump-routing.worker.ts", import.meta.url), {
           type: "module",
         }));
@@ -407,6 +602,20 @@ export function suggestRoutes(
               objective: order.value,
               selected: chosen.pattern,
               rack: rack?.name,
+              ...(search.rests?.maxGapM !== undefined
+                ? {
+                    bearingStudy: {
+                      beams: rack!.beams,
+                      selectedPortals: portalChecks,
+                      maxLayoutsPerGeometry: MAX_BEARING_LAYOUTS,
+                      seatLoads:
+                        "Forces by pipe on seat at pipe centerline, global XYZ in kN. OPE held, SUS installed, optional SUS held. Independent conditions and friction variants. No steel capacity or shoe design.",
+                      beamCases:
+                        "Simple spans under new vertical seat forces only. Reactions upward in kN, sagging positive in kN·m, station in m from beam start. Null span means incomplete simultaneous loads. Beam objective uses OPE and installed SUS across both friction variants. No weight, lateral forces, existing loads or frame continuity.",
+                      gap: "Insulated pipe underside to top of transverse beam, m.",
+                    },
+                  }
+                : {}),
               legs: draft.legs,
               addedRests: draft.rests,
               restraints: draft.restraints,
@@ -432,6 +641,10 @@ export function suggestRoutes(
       dlg.onclose = null;
       dlg.close();
       dispose();
+      if (chosen?.pattern.members)
+        viewer.placeRackSeats(
+          draft.rests.map((s) => ({ node: s.node, position: s.position, topM: s.bearing!.topM })),
+        );
       apply(draft.network);
     };
     document.body.append(dlg);

@@ -3,6 +3,7 @@ import { accessContext, accessDirections } from "./equipment-access.ts";
 import { engine } from "./engine.ts";
 import {
   connections,
+  beamPatterns,
   installedAllowance,
   patterns,
   readings,
@@ -31,7 +32,18 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       ...b,
       bounds: new Box3(new Vector3(...b.min), new Vector3(...b.max)),
     }));
-    const plans = patterns(search);
+    const rejected = new Map<string, number>();
+    let excluded = 0;
+    const plans = patterns(search).flatMap((p) => {
+      try {
+        return beamPatterns(net, search, p, catalog, rack);
+      } catch (e) {
+        const why = e instanceof Error ? e.message : String(e);
+        rejected.set(why, (rejected.get(why) ?? 0) + 1);
+        excluded++;
+        return [];
+      }
+    });
     const { version } = await engine.init();
     const paths = connections(net, search.pumps);
     const base = readings((await engine.evaluate(net)).bundle, search.pumps, 0, paths);
@@ -39,12 +51,11 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       ? readings((await engine.evaluate(zeroFriction(net))).bundle, search.pumps, 0, paths)
       : undefined;
     const rows: Option[] = [];
-    const rejected = new Map<string, number>();
     const seen = new Set<string>();
     for (const [i, pattern] of plans.entries()) {
       if (i % 3 === 0) self.postMessage({ progress: i, total: plans.length });
       try {
-        const result = route(net, search, pattern, catalog);
+        const result = route(net, search, pattern, catalog, rack);
         const { network, elbows, legs, rests } = result;
         const key = JSON.stringify(network.nodes.map((n) => n.position));
         if (seen.has(key)) throw Error("Duplicate geometry.");
@@ -54,8 +65,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         const incomplete = warnings.find((w) => w.startsWith("Incomplete clearance"));
         if (incomplete) throw Error(incomplete);
         const placed = volumes.map((v) => {
-          const moved =
-            v.spec.anchor === "edge" ? search.pumps.includes(v.spec.id) : result.ports.has(v.spec.id);
+          const moved = v.spec.anchor === "edge" ? search.pumps.includes(v.spec.id) : result.ports.has(v.spec.id);
           return moved ? { ...v, bounds: v.bounds.clone().translate(new Vector3(...pattern.offset)) } : v;
         });
         const removal = search.pumps.map((pump) => {
@@ -81,12 +91,14 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         );
         const extra = installedAllowance(search, elbows, rests.length);
         const measure = async (n: PipingNetwork) =>
-          readings((await engine.evaluate(n)).bundle, search.pumps, extra, pipeIds);
+          readings((await engine.evaluate(n)).bundle, search.pumps, extra, pipeIds, rests, rack);
         const metrics = await measure(network);
         const frictionless = search.rests ? await measure(zeroFriction(network)) : undefined;
         if (rests.length)
           warnings.push(
-            "Trial rests are analytical points. Verify bearing, shoe clearance, steel and foundation capacity.",
+            pattern.members
+              ? "Simple span under vertical seat loads only. Check shoe, steel, foundation and capacity independently."
+              : "Trial rests are analytical points. Verify bearing, shoe clearance, steel and foundation capacity.",
           );
         const inlet = Math.min(
           ...legs.filter((l) => l.nozzle && l.side === "inlet").map((l) => (1000 * l.straightM) / l.dn),
@@ -112,7 +124,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       version,
       rows,
       rejected: [...rejected],
-      total: plans.length,
+      total: plans.length + excluded,
       networkSha256: await fingerprint(JSON.stringify(net)),
     });
   } catch (e) {

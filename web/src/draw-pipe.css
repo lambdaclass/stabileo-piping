@@ -177,3 +177,401 @@
     width: 100%;
   }
 }
+#draw-pipe [hidden] {
+  display: none !important;
+}
+#draw-pipe .dp-mode,
+#draw-pipe .dp-axes {
+  display: flex;
+  padding: 3px;
+  background: #eaf0f4;
+  border-radius: 6px;
+}
+#draw-pipe .dp-mode button,
+#draw-pipe .dp-axes button {
+  flex: 1;
+  border: 0;
+  cursor: pointer;
+  padding: 5px 9px;
+  color: #344b62;
+  background: transparent;
+  font-size: 12px;
+  font-weight: 600;
+  border-radius: 4px;
+}
+#draw-pipe .dp-mode [aria-pressed="true"],
+#draw-pipe .dp-axes [aria-pressed="true"] {
+  background: #16667a;
+  color: white;
+}
+#draw-pipe .dp-sketch {
+  display: grid;
+  gap: 9px;
+}
+#draw-pipe .dp-entry {
+  align-items: end;
+}
+#draw-pipe .dp-entry button {
+  height: 28px;
+}
+#draw-pipe .dp-table {
+  max-height: 132px;
+  overflow: auto;
+}
+#draw-pipe .dp-table:empty {
+  display: none;
+}
+#draw-pipe .dp-table div {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 38px 75px 47px auto;
+  gap: 6px;
+  padding: 3px 6px;
+  border-bottom: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  font-size: 11px;
+}
+#draw-pipe .dp-table input {
+  font-size: 12px;
+  width: 100%;
+  height: 23px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  border: 1px solid var(--border);
+}
+#draw-pipe .dp-table div:last-child {
+  background: #ebf7f8;
+}
+.dp-dimensions {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.dp-dimensions span,
+.dp-dimensions b {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  background: #122b3bed;
+  border: 1px solid #7c9fb959;
+  font: 600 11px/1.3 var(--font-sans);
+  border-radius: 4px;
+  padding: 3px 5px;
+  white-space: nowrap;
+}
+.dp-dimensions b {
+  border-radius: 50%;
+  padding: 4px;
+  background: #07d0b9;
+  border: 2px solid white;
+}
+.dp-ruler i {
+  position: absolute;
+  transform-origin: left center;
+  border-top: 2px dashed #fbfafa;
+}
+.dp-ruler span {
+  background: #0d293a;
+}
+#draw-pipe.dp-new {
+  background: #203849;
+}
+#draw-pipe.dp-new .dp-surface {
+  inset: 0 346px 0 0;
+}
+#draw-pipe.dp-new canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+#draw-pipe.dp-new section {
+  top: 24px;
+  max-height: calc(100% - 48px);
+}
+.dp-heading {
+  position: absolute;
+  top: 24px;
+  left: 24px;
+  color: #84eadf;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  pointer-events: none;
+}
+.dp-heading span {
+  color: #d1e4ee;
+  letter-spacing: normal;
+  margin-left: 12px;
+}
+@media (max-width: 700px) {
+  #draw-pipe.dp-new .dp-surface {
+    inset: 0 0 52%;
+  }
+  #draw-pipe.dp-new section {
+    top: auto;
+    max-height: 52%;
+  }
+}
+#draw-pipe .dp-lift {
+  position: absolute;
+  z-index: 1;
+  transform: translate(-50%, calc(-100% - 20px));
+  cursor: ns-resize;
+  touch-action: none;
+  white-space: nowrap;
+  background: #ffe3ad;
+  color: #3b2b13;
+  border: 1px solid #ffbf59;
+  border-radius: 5px;
+  padding: 5px 10px;
+  font: 600 12px var(--font-sans);
+  box-shadow: 0 2px 8px #00132052;
+}
+.dp-lift::after {
+  content: "";
+  position: absolute;
+  top: 100%;
+  left: 50%;
+  height: 20px;
+  border-left: 2px solid #ffc26a;
+}
+.dp-rise {
+  position: absolute;
+  border-top: 2px dashed #ffca78;
+  transform-origin: left center;
+  pointer-events: none;
+}
+#draw-pipe .dp-lift:hover,
+#draw-pipe .dp-lift:focus {
+  background: #fff2cf;
+  outline: 2px solid #d28b1e;
+}
+#draw-pipe .dp-pick[aria-pressed="true"] {
+  background: #14677a;
+  color: white;
+}
+#draw-pipe .dp-nodes button[data-edge] {
+  background: #ffdc99;
+  color: #263644;
+  border-color: #fff0ce;
+}
+#draw-pipe .dp-nodes button[data-edge]:hover {
+  background: white;
+  outline: 2px solid #ffbb57;
+}
+#draw-pipe .dp-nodes button:disabled {
+  opacity: 1;
+  cursor: default;
+}
+#draw-pipe .dp-tap:not([hidden]) {
+  display: grid;
+  grid-template-columns: 121px minmax(0, 1fr);
+  gap: 10px;
+  align-items: end;
+  padding: 7px 9px;
+  background: #edf6f8;
+  color: #17455a;
+  border-radius: 5px;
+  font-size: 11px;
+}
+#draw-pipe .dp-tap + .dp-tap:not([hidden]) {
+  margin-top: 4px;
+}
+#draw-pipe .dp-tap input {
+  width: 100%;
+  box-sizing: border-box;
+  min-width: 0;
+  height: 24px;
+  accent-color: #087b84;
+  margin: 0;
+}
+#draw-pipe .dp-tap input[type="number"] {
+  border: 1px solid #a5bec9;
+  border-radius: 4px;
+  padding: 3px 5px;
+}
+#draw-pipe .dp-taps:not(:has(.dp-tap:not([hidden]))) {
+  display: none;
+}
+#draw-pipe .dp-demand label[hidden] + .dp-grid {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+#draw-pipe .dp-demand label[hidden] + .dp-grid select {
+  width: 45%;
+}
+#draw-pipe .dp-span {
+  position: absolute;
+  height: 7px;
+  background: #ffca636b;
+  border-bottom: 2px solid #ffdc8c;
+  transform-origin: 0 50%;
+  margin-top: -4px;
+  pointer-events: none;
+  border-radius: 4px;
+}
+#draw-pipe .dp-station {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  z-index: 1;
+  background: #ffe3ac;
+  color: #31220c;
+  font: 700 12px var(--font-sans);
+  box-shadow:
+    0 0 0 4px #eaa23b44,
+    0 2px 7px #03141e;
+  width: 24px;
+  height: 24px;
+  border: 2px solid white;
+  border-radius: 50%;
+  padding: 0;
+  cursor: grab;
+  touch-action: none;
+}
+#draw-pipe .dp-station::after,
+#draw-pipe .dp-target {
+  position: absolute;
+  pointer-events: none;
+  white-space: nowrap;
+  transform: translate(-50%, 12px);
+  padding: 4px 7px;
+  background: #122534;
+  color: #ffe1a5;
+  border: 1px solid #ffd084;
+  border-radius: 4px;
+  font: 600 11px var(--font-sans);
+}
+#draw-pipe .dp-target {
+  z-index: 1;
+  transform: translate(-50%, calc(-100% - 13px));
+}
+#draw-pipe .dp-target::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -14px;
+  transform: translate(-50%, 50%);
+  width: 8px;
+  height: 8px;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: #e99e3a;
+}
+#draw-pipe .dp-station::after {
+  content: attr(data-label);
+  top: 100%;
+  left: 50%;
+}
+#draw-pipe .dp-station[data-drag],
+#draw-pipe .dp-station:focus-visible {
+  cursor: grabbing;
+  outline: 3px solid #ffb23d;
+}
+#draw-pipe .dp-station[data-drag]::after {
+  background: #ffdc99;
+  color: #152e42;
+}
+
+#draw-pipe.dp-moving
+  :is(
+    .dp-nodes,
+    .dp-pick,
+    .dp-mode,
+    .dp-ends,
+    .dp-taps,
+    .dp-coords,
+    .dp-sketch,
+    .dp-rule,
+    .dp-row:has(.dp-reset),
+    .dp-elevation,
+    .dp-routes,
+    .dp-station,
+    .dp-span,
+    .dp-target,
+    .dp-dimensions
+  ) {
+  display: none;
+}
+#draw-pipe.dp-moving .dp-surface {
+  cursor: default;
+}
+#draw-pipe .dp-move {
+  color: #095b55;
+  border-color: #5dafa7;
+  background: #edf9f8;
+}
+#draw-pipe .dp-offset {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 6px;
+  background: #edf5f8;
+  border: 1px solid #d2e3eb;
+}
+#draw-pipe .dp-offset .dp-axes {
+  background: #dae8ed;
+  width: 55%;
+}
+#draw-pipe .dp-offset .dp-axes button:disabled {
+  cursor: default;
+  opacity: 0.4;
+}
+#draw-pipe .dp-grips {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  font: 600 12px var(--font-sans);
+}
+#draw-pipe .dp-grips i {
+  position: absolute;
+  transform-origin: left center;
+}
+#draw-pipe .dp-original {
+  border-top: 2px dashed #ffb555;
+  margin-top: -1px;
+}
+#draw-pipe .dp-guide {
+  border-top: 1.5px dashed #d89931;
+}
+#draw-pipe .dp-active-run {
+  border-top: 8px solid #f7b32896;
+  border-radius: 4px;
+  margin-top: -4px;
+}
+#draw-pipe .dp-run {
+  pointer-events: auto;
+  touch-action: none;
+  cursor: grab;
+  position: absolute;
+  transform: translate(-50%, -50%);
+  border-radius: 50%;
+  border: 2px solid white;
+  box-shadow: 0 1px 6px #072b34a6;
+  color: white;
+  background: #076973;
+  font: inherit;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+}
+#draw-pipe .dp-run[aria-pressed="true"],
+#draw-pipe .dp-run:hover {
+  background: #ffcc73;
+  color: #142c3a;
+  outline: 3px solid #edac3c7a;
+}
+#draw-pipe .dp-grips span {
+  position: absolute;
+  white-space: nowrap;
+  color: #d1f9f6;
+  background: #143949;
+  padding: 4px 7px;
+  border-radius: 4px;
+  transform: translate(-50%, 8px);
+}
+#draw-pipe .dp-grips .dp-move-label {
+  transform: translate(-50%, calc(-100% - 20px));
+  color: #ffdc9c;
+  border: 1px solid #ffcc73;
+  font-variant-numeric: tabular-nums;
+}

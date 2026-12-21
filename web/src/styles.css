@@ -2198,3 +2198,11 @@ dialog.modal-card:not([open]) { display: none; }
 #nozzle-assign:not([hidden]) ~ #report-body .report-table td.num { font-variant-numeric:tabular-nums; }
 #nozzle-assign:not([hidden]) ~ #report-body .report-table td:nth-child(7),
 #nozzle-assign:not([hidden]) ~ #report-body .report-table td:nth-child(10) { border-left:1px solid #cbdde6; }
+.split-bar:has(#btn-ed-pump) { grid-template-columns:repeat(2,minmax(0,1fr)); }
+#pump-install { width:min(500px,96vw); padding:0; color:var(--text); }
+#pump-install h3 { font-size:13px; margin:15px 0 7px; }
+#pump-install p { color:var(--text-muted); font-size:12px; margin:8px 0; }
+#pump-install [role=status]:not(:empty) { padding:10px; border-left:3px solid var(--active); background:var(--bg-subtle); font:12px/1.7 var(--font-mono); }
+#pump-install .review[role=status] { border-color:var(--warn); color:#874000; background:#fff3df; }
+.nm-legs-table input[data-rest] { width:15px; display:block; margin:auto; accent-color:#007e76; }
+.nm-legs-table input[data-rest][aria-invalid=true] { outline:2px solid var(--fail); }

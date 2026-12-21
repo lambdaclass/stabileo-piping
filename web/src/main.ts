@@ -1,5 +1,6 @@
 import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
+import { pumpInsertion } from "./pump-insert-view.ts";
 import { suggestRoutes } from "./pump-routing-view.ts";
 import { moveEquipment } from "./equipment-move-view.ts";
 import { openAccess } from "./equipment-access-view.ts";
@@ -1214,7 +1215,7 @@ class PipingWorkbenchApp {
             this.renderedEditorKey="";
             this.selection={kind:"edge",id:next.edges.at(-1)!.id};
             void this.resolveCurrentNetwork(true);
-          });
+          }, catalog);
       }catch(e){restore();this.toast("warn","Draw pipe",String(e));}
     });
     byId("btn-add-pipe").addEventListener("click", () => this.openDockTool("add-pipe", "Append pipe"));
@@ -5595,6 +5596,7 @@ class PipingWorkbenchApp {
       ${edge.kind.kind === "pipe" ? `<div class="split-bar">
         <label class="field"><span>At (m from N${edge.from})</span><input type="text" inputmode="decimal" id="ed-e-at" value="${+(runLength / 2).toFixed(3)}" /></label>
         <button type="button" class="btn btn-xs" id="btn-ed-split" title="Insert a free point at this distance along the run (for a branch, a support or a change of size)">Split here</button>
+        <button type="button" class="btn btn-xs" id="btn-ed-pump" title="Centre a pump on a horizontal straight run">Insert pump…</button>
         <button type="button" class="btn btn-xs" id="btn-ed-valve" title="Insert a flanged valve centred at this distance (ASME B16.10 length, catalog mass)">Insert valve…</button>
       </div>` : ""}
       <div class="row-actions">
@@ -5755,6 +5757,18 @@ class PipingWorkbenchApp {
     document.getElementById("btn-ed-split")?.addEventListener("click", () => this.splitEdge(edgeId, splitAt()));
     document.getElementById("ed-e-at")?.addEventListener("keydown", (e) => {
       if (e.key === "Enter") this.splitEdge(edgeId, splitAt());
+    });
+    document.getElementById("btn-ed-pump")?.addEventListener("click", () => {
+      if(this.solveState!=="solved") return this.toast("warn","Insert pump","Solve the network first.");
+      const original=this.bundle.network,catalog=this.catalog;
+      pumpInsertion(this.bundle,edgeId,splitAt(),catalog,
+        ()=>this.solveState==="solved" && original===this.bundle.network && catalog===this.catalog,
+        (network,pumpId)=>{
+          this.bundle.network=network;
+          this.selection={kind:"edge",id:pumpId};
+          this.renderedEditorKey="";
+          void this.resolveCurrentNetwork(true);
+        });
     });
     document.getElementById("btn-ed-valve")?.addEventListener("click", () => void this.insertValve(edgeId, splitAt()));
 

@@ -54,12 +54,167 @@ includes the network cost, eight elbow allowances and 70 USD for installing
 the two rests. The network cost already includes the standard support price.
 
 Every compared trial includes both solves in **Study JSON**. The worse
-eligibility tier of the two controls ranking. The objective values are from
-the as-modelled solve. **Apply trial & solve** keeps the entered friction.
-The search samples a finite set of positions and does not locate bearing steel
+eligibility tier of the two controls ranking. Expansion and nozzle scores use the larger
+ratio from the two solves. The EXP column shows this maximum. Head loss
+and cost come from the as-modeled solve. **Apply trial & solve** keeps the entered friction.
+With **Require rack beams** off, this search samples a finite set of positions and does not locate bearing steel
 or check shoe clearance, structural capacity or foundations. Review the
 proposed seats before using a layout. The saved example below uses slightly
 different bend positions.
+
+## Require a beam under each suction rest
+
+The 91-member station frame has no suitable bearing steel beneath the suction
+offsets. Try the joint search above with **Require rack beams** on. It returns
+no layouts. For a second run, open the [proposed low frame](examples/pump-rack-low.frame.txt)
+under **Structure** before starting the study. This example adds two illustrative
+columns M92 and M93 and a transverse beam M94 to the same station. The added
+steel is a proposal, separate from the original installation.
+
+Repeat the two-pump search with **Require rack beams** enabled and **Gap ≤ mm**
+set to 200. Keep the frame visible at its original placement. In the reference run,
+12 of 72 layouts reached the comparison table. **Balanced** selected a 3 m move
+along −X, a 70% inlet share and a 20% outlet share. The rests sit 35% of the way
+from the header along the two new offsets, directly above M94 at x = 2.45 m.
+The pipe centerlines are at z = 1 m. Subtracting 84.15 mm of pipe radius,
+50 mm of insulation and 760 mm of flange elevation leaves 105.85 mm.
+Reducing the gap limit to 100 mm eliminates every layout. Peak expansion was
+25.4% and the highest Table 5 ratio was 91.9% as modeled and 89.1% with μ = 0.
+The 16,024 USD estimate excludes the new steel, foundations and shoe fabrication.
+
+The beam search replaces fractional sampling. It needs one rest per selected
+pump on a horizontal X or Y offset. It uses the visible, placed rack and only
+horizontal transverse members with unrotated H, I, rectangular or RHS sections.
+Each seat must clear the beam ends by the insulated pipe radius and leave both
+the minimum straight length and at least one insulated radius beyond each bend
+tangent. The top elevation comes from the member profile in the placed model.
+The gap must meet the 50 mm clearance floor and the entered upper limit.
+An intervening rack member box blocks the vertical bearing line. The search
+samples up to eight combinations per geometry in station order. Each geometry
+excluded before generating seat combinations counts once. A selected triangle
+marks a proposed seat and the teal line marks the beam top.
+
+Use **Pipe → beam** to inspect simultaneous forces for one condition, load case,
+support basis and friction setting. In OPE1, operating forces on M94 at N40
+and N41 are (+0.486, −0.325, −2.002) and (+0.486, +0.325, −2.002) kN.
+These are forces exerted by the pipe at its centerline, in global XYZ, opposite
+the support reactions. **Study JSON** records the placed axes and top elevations
+in `bearingStudy.beams`, member IDs and gaps in each row's `rests[].bearing`,
+and signed vectors in `metrics.seatLoads` and `frictionless.seatLoads`.
+Keep operating, installed sustained and available held sustained vectors separate.
+Account for eccentricity when moving loads to a member axis.
+
+Open the member row to see the moment diagram for the selected case.
+The diagram isolates a simply supported beam between the declared start
+and end. It includes only vertical forces from the new seats. For a downward
+load P at distance x on a span L, the end reaction is P·x/L and the start
+reaction is P·(1−x/L). Signed moments are linear between load stations.
+The highest absolute ordinate over the supports and stations gives peak
+bending. In the example, two operating loads of 2.002 kN act 0.59 m from
+each end of a 3.80 m span. Each reaction is 2.002 kN and the peak is
+1.181 kN·m. The [beam tests](../web/tests/pump-seat-beam.test.mjs) include
+uplift, reversed beam orientation and incomplete simultaneous sets.
+
+**Lowest beam |M|** orders eligible layouts by peak absolute bending over
+the new seats' beams, operating and installed sustained cases, conditions
+and both friction settings. **Balanced** keeps the four existing objectives.
+Held sustained cases are available for inspection when recorded at every
+seat on a beam. An incomplete set has a null span in the JSON. This
+calculation excludes self-weight, existing loads, lateral forces, moments,
+frame continuity and feedback to the pipe. Use a structural model for those.
+
+Applying a layout adds ordinary pipe rests. The beam placement remains a
+session reference. Check shoe dimensions, local bearing, connection details,
+steel capacity, foundations and maintenance access independently. **Solve portal**
+keeps the pipe reactions fixed. **Solve feedback** returns the operating seat
+movements to the pipe and recomputes the reactions.
+
+### Compare the beam with a 3D portal
+
+In the low-frame example above, keep the **Balanced** winner, choose
+**OPE1 · OPE** in **Pipe → beam**, then click **Solve portal** under M94.
+The plot shows the signed crossbeam bending moment about local y from the
+start of M94 to its end, with sagging positive. The three numbers are peak
+absolute values. Only the first enters the beam ranking.
+
+| Load and structural model | Peak bending (kN·m) | Location |
+| --- | ---: | --- |
+| Vertical forces on the simple span | 1.181 | Between N40 and N41 |
+| Same vertical forces on the portal | 0.790 | Both knees, hogging |
+| Full XYZ forces on the portal, with eccentricity | 0.730 | Both knees, hogging |
+
+The placed file supplies member geometry. It does not specify the stiffness
+and boundary conditions needed to analyze the whole station. The button is
+available for an isolated horizontal beam with one vertical column at each
+end, identified by shared node IDs. All three members need unrotated,
+constant I/H sections with explicit dimensions. The linear 3D model assumes
+fixed bases, rigid knees, E = 200 GPa, ν = 0.30, sharp corners and thin-wall
+Saint-Venant torsion. It omits warping restraint, steel weight, existing loads,
+foundation flexibility, second-order effects and feedback to the pipe.
+Check the solver warnings before interpreting displacements. These moments
+do not establish steel, shoe or connection capacity.
+
+The calculation splits M94 at each seat and applies the force at the beam
+axis with a couple **r × F**. The rigid arm **r** reaches the pipe centerline,
+0.36 m above the beam axis here. A couple causes a jump in the moment diagram.
+At N40 the combined case gives 0.220 mm global X movement at the beam axis.
+Rotation adds 2.445 mm at pipe elevation, giving **2.665 mm**. This estimate
+is sensitive to the assumed torsional stiffness and the idealized rigid arm.
+
+Open **Base moments and balance** for global reactions and solver notes.
+Both portal solves must satisfy the engine equilibrium check and a relative
+residual of at most 10⁻⁶. An independent sum of the original pipe forces
+and base reactions about the first base must close within 10⁻⁶ kN and
+10⁻⁶ kN·m per component. The [portal tests](../web/tests/pump-portal.test.mjs)
+also check symmetric bending and deflection by slope-deflection, twist under
+transverse loading and invariance under a quarter turn of the installation.
+
+**Study JSON** saves the current comparison in `bearingStudy.selectedPortals`.
+Each entry includes the case, friction setting, section properties, supports,
+seat forces, movements, reactions and both diagrams alongside the simple span.
+To reproduce either solve, call `solve_3d({ ...entry.frame, loads: entry.combined.loads })`
+or substitute `entry.vertical.loads`. Changing the selected layout or load basis
+clears the comparison. Solve again before saving a different case.
+
+### Return portal movement to the pipe
+
+With **OPE1 · OPE** and the same portal selected, click **Solve feedback**.
+This study requires one operating condition and all new rests on one isolated
+portal. Run it separately for the modelled friction and μ = 0. It moves the
+new seats in operation only. Other restraints keep their specified movements
+and the sustained seat positions stay fixed. A smooth rest can slide freely
+in both horizontal directions.
+
+The low-frame example takes 12 pipe solves with friction, including replay.
+Each seat moves +0.880 mm along global X. At each seat, the X force on the
+beam falls from +0.504 to +0.161 kN. Meanwhile the global suction moment Mz
+on pump E4 changes from −0.795 to −1.066 kN·m and E6 mirrors it. Those moments
+are on the held support basis. The peak operating Table 5 ratios still round
+to 91.9% and 80.5%. A change in nozzle load can be significant even when
+another component continues to govern.
+
+The preliminary portal comparison uses the reported OPE reactions. Feedback
+needs the unscaled forces for mechanical equilibrium. It undoes the reporting
+modulus adjustment around held SUS (common SUS when there is no split), with
+zero cold spring, then reverses the sign for pipe loads on the beam. This
+gives an initial global X movement of 2.765 mm at N40 before feedback.
+API 610 comparisons retain the solver's reported nozzle loads.
+
+Each iteration solves the nonlinear pipe with prescribed seat movements and
+returns the resulting loads to the linear portal, including arm eccentricity.
+An inverse Broyden update targets agreement at pipe elevation. Once the
+maximum movement mismatch reaches 10⁻¹⁰ m, a fresh solve uses the portal's
+actual movements. The replay must reproduce the interface forces within
+10⁻⁶ kN and movements within 10⁻⁹ m per component. The study rejects incomplete
+cases and stops after at most 32 solves. These tolerances measure numerical
+agreement only. Check the contact margins and the portal assumptions above
+before using the comparison. Feedback leaves ranking and **Apply** unchanged.
+
+**Study JSON** includes `bearingStudy.selectedPortals[].feedback` with the
+initial and replayed loads, seat contacts, pump cases, diagrams, convergence
+history and solver notes. The [feedback tests](../web/tests/pump-rack.test.mjs)
+check the smooth case against a scalar force–displacement intersection, a
+lifted seat beside a loaded seat, and replay of the signed nozzle loads.
 
 ## A station within Table 5
 
@@ -195,5 +350,5 @@ cargo test --locked -p piping-stress --test api610_nozzle_loads
 cd web
 npm run build:wasm
 npm run build
-node --test tests/pump-routing*.test.mjs
+node --test tests/pump-routing*.test.mjs tests/pump-rack*.test.mjs
 ```

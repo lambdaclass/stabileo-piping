@@ -1,8 +1,9 @@
+import { portalGeometry, type PortalGeometry } from "./pump-portal-geometry.ts";
 import { Vector3 } from "three";
 import type { StructuralLayer } from "./structure.ts";
 import type { ObstacleBox,Vec3 } from "./types.ts";
 
-export type RackBeam = {id:number; a:Vec3; b:Vec3; top:number};
+export type RackBeam = {id:number; a:Vec3; b:Vec3; top:number; portal?:PortalGeometry};
 export type RouteRack = {name:string; beams:RackBeam[]; boxes:ObstacleBox[]; omitted:number};
 export type SeatSite = {member:number; alongM:number; gapM:number; axis:0|1; coordinateM:number; topM:number};
 export type RackSeat = {node:number; position:Vec3; topM:number};
@@ -13,6 +14,7 @@ export function routeRack(layer:StructuralLayer,name:string):RouteRack {
   const members=new Map(layer.data.members.map(m=>[m.id,m]));
   if (members.size!==layer.data.members.length) throw Error("Duplicate rack member IDs.");
   const world=(p:Vec3)=>new Vector3(...p).applyMatrix4(layer.matrixWorld).toArray();
+  const portalFor=portalGeometry(layer);
   for (const {id,box} of layer.memberBoxes()) {
     boxes.push({id:"rack-"+id,name:"Rack M"+id,min:box.min.toArray(),max:box.max.toArray()});
     const m=members.get(id)!;
@@ -20,7 +22,8 @@ export function routeRack(layer:StructuralLayer,name:string):RouteRack {
     const section=layer.data.sections[m.attrs.sectionId!];
     if (!["H","I","RHS","rect"].includes(section.shape??"") ||
         m.attrs.localYx!=null || m.attrs.rollAngle || section.rotation || Math.abs(a[2]-b[2])>1e-7) continue;
-    beams.push({id,a,b,top:box.max.z});
+    const portal=portalFor(m);
+    beams.push({id,a,b,top:box.max.z,...(portal?{portal}:{})});
   }
   return {name,beams,boxes,omitted:layer.axes+layer.skipped};
 }

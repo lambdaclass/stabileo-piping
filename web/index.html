@@ -1438,21 +1438,23 @@
               </div>
               <div class="nm-legs-wrap">
                 <table class="data-table nm-legs-table">
-                  <thead><tr><th scope="col">Leg</th><th scope="col">ΔX (m)</th><th scope="col">ΔY (m)</th><th scope="col">ΔZ (m)</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
+                  <thead><tr><th scope="col">Leg</th><th scope="col">ΔX (m)</th><th scope="col">ΔY (m)</th><th scope="col">ΔZ (m)</th><th scope="col">Rest</th><th scope="col"><span class="sr-only">Remove</span></th></tr></thead>
                   <tbody id="nm-legs"></tbody>
                 </table>
               </div>
               <div class="nm-legs-foot">
                 <button type="button" class="btn btn-xs" id="nm-add-leg">Add leg</button>
+                <button type="button" class="btn btn-xs" id="nm-sketch">Sketch legs…</button>
                 <span class="meta-label" id="nm-summary"></span>
               </div>
               <svg class="nm-preview" id="nm-preview" role="img" aria-label="Isometric preview of the legs"></svg>
-              <p class="empty-hint">Z is up. Press Enter in the last row to add the next leg.</p>
+              <p class="empty-hint">Z is up. Press Enter in the last row to add a leg. Select Rest at a horizontal straight station for a sliding support (μ = 0.30). Manual rests disable automatic placement.</p>
               <div class="form-grid-2">
                 <label class="field"><span>Start support</span><select id="nm-start-support"><option value="anchor" selected>Anchor</option><option value="free">Free</option></select></label>
                 <label class="field"><span>End support</span><select id="nm-end-support"><option value="anchor" selected>Anchor</option><option value="free">Free</option></select></label>
               </div>
               <label class="check-row"><input type="checkbox" id="nm-elbows" checked /> Long-radius elbow at every change of direction (ASME B16.9)</label>
+              <label class="check-row"><input type="checkbox" id="nm-losses" /> Include hydraulic losses for 90° elbows only (R/D = 1.5)</label>
               <label class="check-row"><input type="checkbox" id="nm-place-supports" checked /> Place intermediate supports at the suggested spans</label>
             </section>
           </div>
