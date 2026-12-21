@@ -75,6 +75,47 @@ export function accessory(sink:PartSink,item:Accessory,at:THREE.Vector3,pipeRadi
   const hardware=["constantHanger","variableHanger","uBolt","trunnion"].includes(item.family);
   const add=(g:THREE.BufferGeometry,color=0x9cb3bf)=>sink.add(hardware?"support":"metal",g,m,fixed(color),"node:"+item.node);
   const dark=0x345067;
+  if(item.template) {
+    const t=item.template,d=t.mm;
+    switch(t.family) {
+      case "uBolt": {
+        const wire=d.rod/2000,bend=d.clear/2000+wire;
+        const end=-d.drop/1000,thread=end+d.thread/1000;
+        add(new THREE.TorusGeometry(bend,wire,16,48,Math.PI).rotateX(Math.PI/2).rotateZ(Math.PI/2),0x387c88);
+        for(const y of [-bend,bend]) {
+          if(thread<0) add(cylZ(wire,wire,thread,0,24,0,y),0x387c88);
+          add(cylZ(wire,wire,end,thread,24,0,y),dark);
+        }
+        return;
+      }
+      case "trunnion":{
+        const z=-d.drop/1000;
+        add(cylZ(r,r,z,0,40),0x357a87);
+        add(box(d.width/1000,d.depth/1000,d.thickness/1000,0,0,(z-h)/2),dark);
+        return;
+      }
+      case "gauge":{
+        const back=d.back/1000, front=back-d.depth/1000, stem=d.square/1000;
+        const lip=Math.min(.08*r,d.depth/6000);
+        add(box(stem,stem,h,0,0,h/2),0xb98a42);
+        add(cylY(r,r,front+lip,back,64,0,h),dark);
+        add(cylY(r,r,front+.3*lip,front+lip,64,0,h),0xb8cbda);
+        add(cylY(.92*r,.92*r,front+.2*lip,front+.3*lip,64,0,h),0xf5fafc);
+        for(let i=-6;i<=6;i++) {
+          add(box(.026*r,.08*lip,.11*r).translate(0,0,.8*r).rotateY(i*Math.PI/8).translate(0,front+.13*lip,h),dark);
+        }
+        add(box(.05*r,.08*lip,.87*r).translate(0,0,.26*r).rotateY(.76).translate(0,front+.05*lip,h),0xb73330);
+        return;
+      }
+      case "transmitter":{
+        const geo=new THREE.BufferGeometry().setAttribute("position",new THREE.Float32BufferAttribute(t.trianglesMm!,3));
+        geo.scale(.001,.001,.001);
+        geo.computeVertexNormals();
+        add(geo,0x388398);
+        return;
+      }
+    }
+  }
   switch(item.family) {
     case "blindFlange":
       m.copy(makeFrame(at,tangent.clone().negate()));

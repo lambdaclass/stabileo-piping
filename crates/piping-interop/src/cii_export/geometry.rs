@@ -150,12 +150,16 @@ impl<'a> ExportGeometry<'a> {
                 n.support == piping_ir::SupportKind::Free
                     && n.external_load_kn.is_none()
                     && n.imposed_displacement_m.is_none()
-            }) && !net.stress_data.branches.contains_key(midpoint)
+            }) && !net.stress_data.snubbers.contains_key(midpoint)
+                && !net.stress_data.bilinear_stops.contains_key(midpoint)
+                && !net.stress_data.branches.contains_key(midpoint)
                 && !net.stress_data.joints.contains_key(midpoint)
                 && net.stress_data.cases.values().all(|c| {
                     !c.loads.contains_key(midpoint) && !c.movements.contains_key(midpoint)
                 });
-            if a.to != b.from
+            if !matches!(a.edge.kind, EdgeKind::Pipe { .. })
+                || !matches!(b.edge.kind, EdgeKind::Pipe { .. })
+                || a.to != b.from
                 || a.bend.is_some()
                 || b.bend.is_some()
                 || norm3(sub3(q, mul3(add3(p, r), 0.5))) > 2e-6
@@ -214,6 +218,7 @@ impl<'a> ExportGeometry<'a> {
                 .all(|w| elements[w[0]].to == elements[w[1]].from)
                 && chords.iter().all(|&i| {
                     !removed.contains(&i)
+                        && matches!(elements[i].edge.kind, EdgeKind::Pipe { .. })
                         && same_inputs(net, start.edge, elements[i].edge)
                         && net.stress_data.sections.get(&elements[i].edge.id) == Some(section)
                 });
@@ -283,6 +288,8 @@ impl<'a> ExportGeometry<'a> {
                 let attached = node.support != piping_ir::SupportKind::Free
                     || node.external_load_kn.is_some()
                     || node.imposed_displacement_m.is_some()
+                    || net.stress_data.snubbers.contains_key(&node.id)
+                    || net.stress_data.bilinear_stops.contains_key(&node.id)
                     || net.stress_data.branches.contains_key(&node.id)
                     || net.stress_data.joints.contains_key(&node.id)
                     || net.stress_data.cases.values().any(|c| {

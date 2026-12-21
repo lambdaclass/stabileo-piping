@@ -1,0 +1,38 @@
+#catalog-editor header [data-library] { margin-left:auto; margin-right:8px; border:1px solid #a2c5d0; font-size:12px; padding:4px 10px; }
+#component-library { margin:auto; width:min(740px,calc(100vw - 24px)); max-height:calc(100dvh - 24px); overflow:auto; padding:0; background:var(--bg-surface); color:var(--text); border:var(--rule); border-radius:7px; font:12px/1.35 var(--font-sans); box-shadow:0 12px 36px #091c2e55; }
+#component-library::backdrop { background:#0b21375c; }
+#component-library [hidden],#component-library output:empty { display:none; }
+#component-library :is(header,footer,.lib-actions,.lib-toolbar) { display:flex; align-items:center; gap:8px; }
+#component-library header { justify-content:space-between; padding:8px 16px; color:white; font-size:15px; background:#203b4d; }
+#component-library form { padding:14px 16px; display:grid; gap:12px; }
+#component-library .lib-toolbar { align-items:end; }
+#component-library .lib-toolbar label { flex:1; }
+#component-library label { display:grid; gap:3px; min-width:0; color:var(--text-muted); }
+#component-library :is(input,select,button) { font:12px var(--font-sans); background:var(--bg-surface); color:var(--text); border:1px solid var(--border-strong); border-radius:4px; padding:4px 7px; min-height:28px; min-width:0; }
+#component-library button { font-weight:600; cursor:pointer; }
+#component-library header button { color:white; font-size:19px; padding:0 5px; background:transparent; border:0; }
+#component-library button[type=submit] { background:#076977; color:white; padding:7px 14px; }
+#component-library button:hover:enabled { background:var(--bg-hover); color:var(--active); }
+#component-library button:disabled { opacity:.5; cursor:default; }
+#component-library section { display:grid; grid-template-columns: 42% 1fr; gap:16px; }
+#component-library :is(.lib-figure,.lib-editor,.lib-targets) { display:grid; gap:8px; min-width:0; align-content:start; }
+#component-library .lib-figure { padding:12px; background:var(--bg-subtle); border-radius:5px; }
+#component-library canvas { width:100%; background:radial-gradient(ellipse,#fff,#dce8ef); border-radius:4px; }
+#component-library .lib-figure strong { font-size:14px; }
+#component-library small { font-size:11.5px; line-height:1.4; color:var(--text-muted); }
+#component-library :is(a,[data-status]) { font-weight:600; color:var(--active); }
+#component-library .lib-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px 10px; align-content:start; }
+#component-library [data-mm] { grid-template-columns:repeat(3,minmax(0,1fr)); }
+#component-library .lib-wide { grid-column:1/-1; }
+#component-library :is(.lib-mount,footer) { border-top:var(--rule); padding-top:10px; }
+#component-library select[multiple] { padding:2px; height:82px; }
+#component-library select[multiple] option { padding:2px 5px; }
+#component-library .lib-replace:not([hidden]) { display:flex; align-items:center; gap:6px; }
+#component-library .lib-replace input { min-height:0; }
+#component-library output { color:var(--fail); }
+#component-library footer { justify-content:space-between; }
+@media(max-width:660px) {
+  #component-library section { grid-template-columns:1fr; }
+  #component-library .lib-toolbar { flex-wrap:wrap; }
+  #component-library .lib-toolbar label { flex-basis:100%; }
+}

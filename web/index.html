@@ -510,7 +510,7 @@
                   <label title="Hides markers only. Collision results stay in Issues."><input type="checkbox" data-display="collisionRings" checked /> Collision rings</label>
                   <label><input type="checkbox" data-display="obstacles" checked /> Obstacles</label>
                   <label><input type="checkbox" data-display="insulation" checked /> Insulation jacket</label>
-                  <label title="Orthographic solid views only. Turns off during measurement and sectioning."><input type="checkbox" data-display="overviewLines" checked /> Keep distant runs visible (2.4 px)</label>
+                  <label title="Large plants use symbols while navigating or zoomed out. Clear this option to retain solid detail. Measurement and sections always retain detail."><input type="checkbox" data-display="overviewLines" checked /> Keep distant runs visible (2.4 px)</label>
                   <label><input type="checkbox" data-display="shadows" checked /> Shadows</label>
                 </div>
               </details>
@@ -752,6 +752,7 @@
                 <section class="line-grid">
                   <div class="dock-heading">
                     <h2 id="line-grid-title">Runs</h2>
+                    <button id="btn-sheet" class="btn btn-xs" type="button" title="Paste and edit pipe properties in bulk">Worksheet…</button>
                     <div class="sub-pills" role="group" aria-label="Line grid">
                       <button type="button" class="sub-pill active" data-line-grid="runs" aria-pressed="true">Runs</button>
                       <button type="button" class="sub-pill" data-line-grid="points" aria-pressed="false">Points</button>

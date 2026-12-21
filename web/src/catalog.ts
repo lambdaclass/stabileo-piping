@@ -1,3 +1,4 @@
+import { libraryAssignment, librarySites, libraryVolumes, type ComponentTemplate } from "./catalog-library.ts";
 import { getPipeOdM } from "./pipe-od.ts";
 import { Vector3 } from "three";
 import type { PipingEdge, PipingNetwork, Vec3 } from "./types.ts";
@@ -22,6 +23,8 @@ export interface ValveSpec {
   pressureClass:string;
 }
 export interface Accessory {
+  template?:ComponentTemplate;
+  extensionMm?:number;
   tag:string;
   node:number;
   family:typeof nodeFamilies[number];
@@ -43,6 +46,7 @@ export const envelopeParts = {
   bonnet:"Bonnet", coupling:"Coupling", motor:"Motor", base:"Base"
 } as const;
 export type EnvelopeSpec = {
+  templateSource?:Pick<ComponentTemplate,"maker"|"model"|"revision"|"url"|"modified">;
   anchor:"edge"|"node";
   id:number;
   dn?:number;
@@ -74,9 +78,33 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
     throw Error("Expected at least one catalog assignment.");
   const nodes=new Map(net.nodes.map(n=>[n.id,n]));
   const edges=new Map(net.edges.map(e=>[e.id,e]));
+  const generated:EnvelopeSpec[]=[];
+  if(accessories.some((a:Accessory)=>a?.template!==undefined)) {
+    const site=librarySites(net);
+    let triangles=0;
+    for(const item of accessories as Accessory[]) {
+      if(item?.template===undefined) continue;
+      const node=nodes.get(item.node);
+      if(!node) throw Error("Unknown library node.");
+      const t=item.template;
+      const expected=libraryAssignment(t,node.id,item.tag,item.rotationDeg!,item.extensionMm);
+      if(item.family!==t.family || item.diameterM!==expected.diameterM || item.heightM!==expected.heightM ||
+         site(t,node,item.rotationDeg!)!==item.rotationDeg || item.extensionMm!==expected.extensionMm)
+        throw Error("N"+item.node+" · inconsistent library dimensions or changed mounting. Reapply the template.");
+      triangles+=(t.trianglesMm?.length??0)/9;
+      if(triangles>50000) throw Error("Limit the catalog to 50,000 imported triangles.");
+      generated.push(...libraryVolumes(item));
+    }
+  }
+  // The in-memory catalog is also revalidated by the history manager. Its
+  // derived volumes must still match. Exported files store the template only.
+  const previous=envelopes.filter((e:EnvelopeSpec)=>e?.templateSource!==undefined);
+  if(previous.length && JSON.stringify(previous)!==JSON.stringify(generated))
+    throw Error("Inconsistent library envelopes. Reapply the templates.");
+  const allVolumes=[...envelopes.filter((e:EnvelopeSpec)=>e?.templateSource===undefined),...generated];
   const volumes=new Set<string>();
   const triple=(a:unknown,valid:(n:number)=>boolean)=>Array.isArray(a) && a.length===3 && a.every(valid);
-  for(const v of envelopes as EnvelopeSpec[]) {
+  for(const v of allVolumes as EnvelopeSpec[]) {
     if(!v || !Number.isInteger(v.id) || !["node","edge"].includes(v.anchor) ||
        typeof v.part!=="string" || !Object.hasOwn(envelopeParts,v.part)) throw Error("Invalid envelope anchor or part.");
     const key=v.anchor+":"+v.id+":"+v.part;
@@ -157,7 +185,7 @@ export function parseCatalog(text:string,net:PipingNetwork):VisualCatalog {
     anchors.add(item.node);
     tags.add(item.tag);
   }
-  return {spec:data.spec,source:data.source,revision:data.revision,valves,accessories,lines,reducers,envelopes};
+  return {spec:data.spec,source:data.source,revision:data.revision,valves,accessories,lines,reducers,envelopes:allVolumes};
 }
 
 // A hydraulic loss has no pressure class or actuator. Only use the family when

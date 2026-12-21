@@ -597,6 +597,7 @@ export class PipingViewer3D {
 
   private batches: MeshBatch[] = [];
   private minPipeOd = Infinity;
+  private maxPipeOd = 0;
   private importedReducers = new Map<number, {
     inletOdM: number; outletOdM: number; axis: [number, number, number]; first: boolean;
     eccentric: boolean;
@@ -913,6 +914,7 @@ export class PipingViewer3D {
       this.framingPreset = null;
     };
     this.onControlsChangeBound = () => {
+      this.navigationUntil=performance.now()+180;
       this.wavePicker?.leave();
       this.labelsDirty = true;
     };
@@ -1648,6 +1650,40 @@ export class PipingViewer3D {
 
   private accessDraft?: THREE.Group;
 
+  public previewRelocation(id:number, offset:Vec3, runs:Vec3[][], panelWidth:number, view:string) {
+    this.previewAccess();
+    const group=this.accessDraft=new THREE.Group();
+    const bounds=new THREE.Box3();
+    for(const batch of this.batches) {
+      if(!batch.mesh?.visible || !batch.mesh.parent?.visible) continue;
+      const part=batch.partGeometry("edge:"+id);
+      if(!part) continue;
+      const moved=new THREE.Mesh(part,new THREE.MeshStandardMaterial({color:0x00b9bc,roughness:.48}));
+      moved.position.fromArray(offset);
+      group.add(moved);
+      bounds.expandByObject(moved);
+    }
+    const material=new THREE.MeshBasicMaterial({color:0x00c8cd,transparent:true,depthTest:false,opacity:.88});
+    const marker=new THREE.SphereGeometry(.046,16,10);
+    for(const points of runs) {
+      const path=points.map(vec3ToThree);
+      for(const [i,p] of path.entries()){
+        bounds.expandByPoint(p);
+        const dot=new THREE.Mesh(marker,material);
+        dot.renderOrder=99;
+        dot.position.copy(p);
+        group.add(dot);
+        if(i===0) continue;
+        const tube=new THREE.Mesh(new THREE.TubeGeometry(new THREE.LineCurve3(path[i-1],p),1,.024,10),material);
+        tube.renderOrder=98;
+        group.add(tube);
+      }
+    }
+    this.scene.add(group);
+    const dir=view==="Top"?new THREE.Vector3(0,-.0001,1):view==="Front"?new THREE.Vector3(0,-1,0):new THREE.Vector3(1,-1.65,1.05);
+    this.framePoints(this.boxCorners(bounds.expandByScalar(.42)),dir.normalize(),false,panelWidth);
+  }
+
   public previewAccess(box?:ObstacleBox, ends:THREE.Vector3[]=[], blocked=false, panelWidth=0, view="Iso",part?:Envelope,shift?:number[]) {
     if (this.accessDraft) {
       this.accessDraft.removeFromParent();
@@ -1995,8 +2031,37 @@ export class PipingViewer3D {
 
   // One camera, projection and clipping volume for both panes. Only the
   // displayed displacement mesh changes between the two draws.
-  private renderFrame() {
+  private navigationUntil=0;
+
+  private plantOverview(moving=false): boolean {
+    if (!this.display.overviewLines || this.display.style !== "solid" || this.colorMode !== "model" ||
+        this.edgeGeoms.size < 1500 || this.splitLabels || this.deformPoints || this.section ||
+        this.measure.active || this.accessDraft || this.envelopeLayer || this.fadedEdges.size || this.playback || this.isolated ||
+        this.display.inspection || this.display.restraintArrows || this.move.active) return false;
+    // Only substitute symbols at rest when even the widest insulated pipe is
+    // small. Hide this level of detail during inspection, measurement and export.
+    return moving || (this.camera instanceof THREE.OrthographicCamera && this.maxPipeOd > 0 &&
+      this.maxPipeOd * this.camera.zoom * this.viewHeight < 4.8);
+  }
+
+  private renderFrame(interactive=false) {
     const r = this.renderer;
+    if (interactive && this.plantOverview(!!this.cameraAnim || performance.now()<this.navigationUntil)) {
+      const groups=[this.solidGroup,this.insulationGroup,this.supportGroup,this.directionGroup];
+      const shown=groups.map(g=>g.visible), lines=this.centerlineGroup.visible;
+      const children=this.centerlineGroup.children.map(c=>c.visible);
+      try{
+        groups.forEach(g=>g.visible=false);
+        this.centerlineGroup.visible=true;
+        this.centerlineGroup.children.forEach(c=>c.visible=!(c instanceof THREE.Points));
+        r.render(this.scene,this.camera);
+      }finally{
+        groups.forEach((g,i)=>g.visible=shown[i]);
+        this.centerlineGroup.visible=lines;
+        this.centerlineGroup.children.forEach((c,i)=>c.visible=children[i]);
+      }
+      return;
+    }
     if (!this.splitLabels) {
       r.render(this.scene,this.camera);
       return;
@@ -2510,7 +2575,7 @@ export class PipingViewer3D {
       return c;
     };
     for (const batch of this.batches) batch.recolor(resolve, keys);
-    if (keys && !this.centerlineGroup.visible) return;
+    if (keys && !this.centerlineGroup.visible && !this.plantOverview()) return;
     // Single-line view: one colour per element.
     if (this.centerlineGeo && this.centerlineColors) {
       const arr = this.centerlineColors;
@@ -2591,6 +2656,7 @@ export class PipingViewer3D {
   private resolveEdgeGeoms(): void {
     this.edgeGeoms.clear();
     this.minPipeOd = Infinity;
+    this.maxPipeOd = 0;
     if (!this.bundle || !this.lookup) return;
     for (const edge of this.bundle.network.edges) {
       const na = this.lookup.nodes.get(edge.from);
@@ -2605,7 +2671,10 @@ export class PipingViewer3D {
       const nominal = getPipeOdM(edge.kind.dn);
       const od = section && section.odM > 0 && Math.abs(section.odM - nominal) <= 0.3 * nominal ? section.odM : nominal;
       const kindIns = edge.kind.kind === "pipe" ? edge.kind.insulationThicknessM ?? 0 : 0;
-      if (edge.kind.kind === "pipe" && !this.hiddenEdges.has(edge.id)) this.minPipeOd = Math.min(this.minPipeOd, od);
+      if (edge.kind.kind === "pipe" && !this.hiddenEdges.has(edge.id)) {
+        this.minPipeOd = Math.min(this.minPipeOd, od);
+        this.maxPipeOd = Math.max(this.maxPipeOd, od + 2 * kindIns);
+      }
       this.edgeGeoms.set(edge.id, {
         edge,
         a,
@@ -3142,7 +3211,7 @@ export class PipingViewer3D {
       if (this.hiddenNodes.has(node.id)) continue;
       const item=accessories.get(node.id);
       if(item) {
-        accessory(sink,item,at,r,tangent);
+        accessory(sink,item,item.template ? p : at,r,tangent);
         const box=bounds.get(key);
         if(box) this.pickPrims.push({kind:"obb",inv:new THREE.Matrix4(),box:box.clone(),target});
       }
@@ -3221,7 +3290,7 @@ export class PipingViewer3D {
           run = sum.lengthSq()>1e-12 ? sum.normalize() : first;
         }
         const seat=this.structure?.visible ? this.rackSeats.get(node.id) : undefined;
-        if (!item?.family.endsWith("Hanger")) buildSupport(sink,node.support.kind,at,run,r,seat?.topM??this.boundsMinZ,
+        if (!item?.family.endsWith("Hanger") && !(item?.template && ["uBolt","trunnion"].includes(item.family))) buildSupport(sink,node.support.kind,at,run,r,seat?.topM??this.boundsMinZ,
           maxPost(r),SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44,key,this.display.posts,clearance,!!seat);
         const riser = directional && Math.abs(run.z)>.95;
         const frame = makeFrame(at,Math.abs(run.z)>.95 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(run.x,run.y,0));
@@ -3854,7 +3923,8 @@ export class PipingViewer3D {
       if (btn.classList.contains("active") !== on) btn.classList.toggle("active", on);
     }
     const overview = this.centerlineGroup.visible && this.display.style === "solid";
-    const label = `${view}  /  ${ortho ? "ORTHO" : "PERSPECTIVE"}${overview ? " · MIN 2.4 PX" : ""}`;
+    const detail = this.plantOverview() ? " · SYMBOLS · ZOOM FOR SOLIDS" : overview ? " · MIN 2.4 PX" : "";
+    const label = `${view}  /  ${ortho ? "ORTHO" : "PERSPECTIVE"}${detail}`;
     const ringsOff = !this.display.collisionRings && this.resultsAvailable && this.lookup?.collidingEdgeIds.size;
     const text = ringsOff ? label + " · RINGS OFF" : label;
     if (this.viewLabel.textContent !== text) this.viewLabel.textContent = text;
@@ -4344,7 +4414,8 @@ export class PipingViewer3D {
       if (node.hydraulic.kind !== "junction") rows.push(["Hydraulic", node.hydraulic.kind]);
       const item=this.catalog?.accessories.find(a=>a.node===node.id);
       if(item) rows.push(["Accessory",item.tag+" · "+item.family],["Source",this.catalog!.source+" · "+this.catalog!.revision],
-        ["Ø / span",len(item.diameterM)+" / "+len(item.heightM)+" · schematic"]);
+        ["Ø / span",len(item.diameterM)+" / "+len(item.heightM)+(item.template ? item.template.modified ? " · edited" : " · dimensioned" : " · schematic")]);
+      if(item?.template) rows.push(["Part",[item.template.maker,item.template.model,item.template.revision].filter(Boolean).join(" · ")]);
       if (hNode) rows.push(["Head / P", `${hNode.totalHeadM.toFixed(2)} m · ${this.pressureFormatter(hNode.pressurePa)}`]);
       if (rx) {
         const fMag = Math.hypot(rx.opeForceKn[0], rx.opeForceKn[1], rx.opeForceKn[2]);
@@ -4435,7 +4506,7 @@ export class PipingViewer3D {
     this.controls.update();
     this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
-    this.renderFrame();
+    this.renderFrame(true);
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);
     this.drawPressureLabels();

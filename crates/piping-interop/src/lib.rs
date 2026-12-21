@@ -86,6 +86,9 @@ pub struct ImportResult {
     pub network: PipingNetwork,
     pub warnings: Vec<ImportWarning>,
     pub summary: ImportSummary,
+    /// CII records for independent review, outside the analysis network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_records: Option<cii::SourceRecords>,
 }
 
 /// Inspect file text and infer whether it is a CAESAR II neutral file (`.cii`) or a PCF file.

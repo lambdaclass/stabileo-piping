@@ -39,7 +39,7 @@ Open **Issues → Import review** and run **PCF round trip** or **CII round trip
 
 The comparison uses uniquely paired nodes for branch types, pipe joints and CII reducer midpoint markers. It uses uniquely paired edges for pump centres in plant metres, shaft vectors and miter joint counts. A miter at the opposite end of a reversed edge gets a separate row. The comparison checks recorded values exactly. Equivalent axis representations may differ. Unpaired items require manual inspection under **Topology**. A matching midpoint marker alone gives no assurance about reducer geometry.
 
-In the two-pump browser fixture, the internal PCF exchange pairs all 17 runs and keeps both pump curves. The pump at E6 returns as E9 without its declared centre or shaft axis. The fixture also loses the branch type at N3, joint at N14 and miter count at E7. A pump curve alone cannot restore the recorded nozzle-load reference frame.
+In the two-pump browser fixture, the internal PCF exchange pairs all 17 runs and keeps both pump curves. The pump at E6 returns as E9 with its declared centre and shaft axis through the [private V2 attribute](INTEROP_TRANSFER.md). The fixture also loses the branch type at N3, joint at N14 and miter count at E7. A pump curve alone cannot restore the recorded nozzle-load reference frame.
 
 With the six local CAESAR II XML inputs on 20 December 2026, both internal exchanges completed on all six models. The browser engine starts from the XML import, so these counts exclude losses during that first import.
 
@@ -63,7 +63,7 @@ cargo test --locked -p piping-stress --lib caesar_xml_bench::
 cargo test --locked -p piping-stress --lib fitting_review -- --include-ignored --nocapture
 ```
 
-The review expects one input each with 24 and 96 source elements. It checks case numbers and expressions, tee locations, candidate pairs, individual stress rows and positive factors in both planes. Missing or repeated reports, ambiguous direct rows, changed candidate sets and inconsistent reducer halves require review. It accepts reversed element directions. The local check targets the original direct XML rows and rejects a split reference row. A pass establishes coverage only. Verify job identities and units separately and keep exports and logs private.
+The review expects one input each with 24 and 96 source elements. It checks case numbers and expressions, tee locations, candidate pairs, individual stress rows and positive factors in both planes. Missing or repeated reports, ambiguous direct rows, changed candidate sets and inconsistent reducer halves require review. It accepts reversed element directions. The local check targets the original direct XML rows and rejects a split reference row. The regression pins the original C values at both tee stations in each plane and the original D values at both ends in both planes. It checks the default and inferred D factors against the observations below to six decimal places, including the three discrepancies. A pass reproduces those measurements. It cannot establish equivalence or replace a new run with confirmed fitting definitions. Verify job identities and units separately and keep exports and logs private.
 
 ## C · N35 and N40
 

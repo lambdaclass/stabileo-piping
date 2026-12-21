@@ -465,6 +465,8 @@ pub fn parse_caesar_input_xml_with(
         sifs: Vec::new(),
         displacements: Vec::new(),
         forces: Vec::new(),
+        expansion_joints: Vec::new(),
+        uniform_blocks: Vec::new(),
         uniform_loads: Vec::new(),
         wind_records: Vec::new(),
         allowables: Vec::new(),

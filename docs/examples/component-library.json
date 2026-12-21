@@ -1,0 +1,50 @@
+{
+  "format": "stabileo-component-library/1",
+  "templates": [
+    {
+      "name": "WIKA · radial gauge NS 100",
+      "family": "gauge",
+      "maker": "WIKA",
+      "model": "213.53 NS 100 G ½ B",
+      "revision": "PM 02.12 · 11/2026 p. 9",
+      "url": "https://www.wika.com/media/Data-sheets/Pressure/Pressure-gauges/ds_pm0212_en_co.pdf#page=9",
+      "mm": {
+        "diameter": 107,
+        "depth": 48,
+        "back": 15.5,
+        "height": 87,
+        "square": 22
+      }
+    },
+    {
+      "name": "Anvil · U-bolt DN 150",
+      "family": "uBolt",
+      "dn": 150,
+      "maker": "ASC / Anvil",
+      "model": "Fig. 137 · 6\" · bare",
+      "revision": "SS-SUB-137-137S-v01 20240306",
+      "url": "https://www.asc-es.com/resource/137%20and%20137S%20Standard%20U-Bolt%20Submittal",
+      "mm": {
+        "rod": 15.875,
+        "clear": 171.45,
+        "drop": 155.575,
+        "thread": 88.9
+      }
+    },
+    {
+      "name": "Trunnion · example",
+      "family": "trunnion",
+      "maker": "Project",
+      "model": "Post and plate",
+      "revision": "Example A",
+      "url": "",
+      "mm": {
+        "diameter": 88.9,
+        "drop": 350,
+        "width": 200,
+        "depth": 250,
+        "thickness": 16
+      }
+    }
+  ]
+}

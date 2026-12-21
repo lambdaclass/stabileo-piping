@@ -1,4 +1,5 @@
-import type { TiePoint, Transfer, roundTrip, compareReceived } from "./import-audit-roundtrip.ts";
+import type { Segment } from "./import-audit-roundtrip-segments.ts";
+import type { Change, TiePoint, Transfer, roundTrip, compareReceived } from "./import-audit-roundtrip.ts";
 import { auditImport, auditLabels, type AuditKind, type AuditSource } from "./import-audit.ts";
 import { fingerprint } from "./offline/snapshot.ts";
 import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
@@ -51,8 +52,12 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
         <div id="ia-ready" hidden>
           <div id="ia-origin" hidden><strong></strong><span></span></div>
           <div id="ia-summary"></div>
+          <div id="ia-source-records" hidden></div>
           <div id="ia-fittings" hidden><div><strong></strong><span></span></div>
             <button type="button" class="btn">Review changes</button>
+          </div>
+          <div id="ia-segments" hidden><div><strong></strong><span></span></div>
+            <button type="button" class="btn">Review spans</button>
           </div>
           <details><summary></summary><ul></ul></details>
           <div id="ia-options"><select aria-label="Difference group"></select>
@@ -183,7 +188,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     worker?.terminate();
     worker = undefined;
     file.onclick = null;
-    get("#ia-fittings button").onclick = null;
+    get("#ia-fittings button").onclick = get("#ia-segments button").onclick = null;
     group.onchange = term.oninput = null;
     result.replaceChildren();
     comparison = undefined;
@@ -260,16 +265,56 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
         " Matched by position within 0.01 mm and unique endpoints. IDs may change. Review unpaired items manually.";
       const hasPumps = net.edges.some(e => e.kind.kind === "pump");
       progress.textContent = external || !hasPumps ? "" : format === "pcf"
-        ? "Pump tags, curves and direction use readable private Stabileo attributes. Check before sharing. Other readers may ignore them."
-        : "CII drops pump identity and curves. Check the returned components before hydraulic analysis.";
+        ? "Pump data uses readable private Stabileo attributes. Check before sharing. Some PCF readers skip pumps."
+        : audit.importWarnings.some((w:{code:string})=>w.code==="ciiPumpExtension")
+          ? "Pumps restored from private Stabileo titles. CAESAR reads structural elements. Check the file before sharing."
+          : "Pump identity or curves may be missing. Check the returned components before hydraulic analysis.";
+      if(!external && format==="cii" && audit.importWarnings.some((w:{code:string})=>w.code==="ciiLoadSplitExtension"))
+        progress.textContent+=" Private titles restore load splits. Native F vectors combine loads.";
       if (external && audit.edgePairs.length < Math.max(audit.counts.sourceEdges,audit.counts.returnedEdges)) {
         progress.textContent = audit.edgePairs.length ? "Some runs have no unique match. Review Topology." :
-          "No paired runs. Check the model, units and coordinate frame. Run attributes could not be compared.";
+          "No runs paired one to one. Check the model, units and coordinate frame.";
       }
       if (audit.missingObstacleIds.length) {
         const missing=audit.missingObstacleIds;
         progress.textContent+=(progress.textContent?" ":"")+"Obstacle boxes missing on return ("+missing.length+") · "+
           missing.slice(0,5).join(", ")+(missing.length>5?" …":"")+". Keep the project JSON for maintenance space and clearance checks.";
+      }
+      const original=get("#ia-source-records");
+      const records=external ? audit.sourceRecords : undefined;
+      original.hidden=!records;
+      original.replaceChildren();
+      if(records){
+        const title=document.createElement("strong");
+        title.textContent="Source only · excluded from analysis and re-export";
+        const hint=document.createElement("div");
+        hint.textContent="Original file axes, units and IDs. The JSON export includes the raw slots, unit labels and assignments.";
+        const select=document.createElement("select");
+        select.setAttribute("aria-label","Source element and record");
+        const read=document.createElement("div");
+        for(const [i,a] of records.assignments.entries())
+          select.add(new Option("N"+a.from+" → N"+a.to+" · line "+a.line,String(i)));
+        const showRecord=()=>{
+          const a=records.assignments[select.selectedIndex];
+          const lines=[];
+          if(a?.expansionJoint){
+            const r=records.expansionJoints[a.expansionJoint-1];
+            lines.push("EXPJT "+a.expansionJoint+" · "+(r?
+              "Axial "+r.axialStiffness+" · transverse "+r.transverseStiffness+" · bending "+r.bendingStiffness+
+              " · torsion "+r.torsionalStiffness+" · effective Ø "+r.effectiveBellowsDiameter:"Missing or invalid"));
+          }
+          if(a?.uniform){
+            const u=records.uniformBlocks[a.uniform-1];
+            const active=u?.flatMap((v:{components:number[];inG:boolean},i:number)=>v.components.some(Boolean)?
+              ["U"+(i+1)+" ["+v.components.join(", ")+"] "+(v.inG?"g":"force/length")]:[]);
+            lines.push("UNIFORM "+a.uniform+" · "+(active?active.join(" · ")||"Zero vectors":"Missing or invalid"));
+          }
+          read.textContent=lines.join("\n")||"Unassigned records. See the JSON.";
+        };
+        select.hidden=!select.options.length;
+        select.onchange=showRecord;
+        showRecord();
+        original.append(title,hint,select,read);
       }
       comparison = audit;
       save.disabled = !identified;
@@ -290,6 +335,14 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       get("#ia-fittings strong").textContent = "Pump and fitting data · " + fittings.length +
         (fittings.length===1 ? " change" : " changes");
       get("#ia-fittings span").textContent = [...new Set(fittings.map(c=>c.field))].join(" / ");
+      const {segments} = audit;
+      const spans = get("#ia-segments"), reviewSpans = get<HTMLButtonElement>("#ia-segments button");
+      spans.hidden = !segments.length;
+      const unpaired = segments.flatMap(s=>s.evidence)
+        .filter(c=>(c.group==="Supports" || c.group==="Loads") && (!c.source || !c.returned));
+      get("#ia-segments strong").textContent = "Possible resegmentation · "+segments.length+
+        (segments.length===1 ? " span" : " spans")+(unpaired.length ? " · "+unpaired.length+" unpaired support or load "+(unpaired.length===1 ? "record" : "records") : "");
+      get("#ia-segments span").textContent = "Only the endpoints match. Check intermediate nodes and overlapping runs before assuming equivalence.";
       const notes = get<HTMLDetailsElement>("#ia-trip details");
       notes.open = false;
       const list = get("#ia-trip ul");
@@ -308,54 +361,94 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       group.replaceChildren(new Option("All changes",""));
       for (const name of new Set(changes.map(c=>c.group)))
         group.add(new Option(name+" ("+changes.filter(c=>c.group===name).length+")",name));
+      if (segments.length) group.add(new Option("Possible spans ("+segments.length+")","Segments"));
       term.value = "";
       const show = (x:unknown) => x==null ? "—" : typeof x==="string" ? x : JSON.stringify(x);
+      function sourceLink(cell:HTMLTableCellElement,id:string) {
+        const focus = id.startsWith("E") ? locate : locateNode;
+        if (!focus) { cell.append(id); return; }
+        const pick = document.createElement("button");
+        pick.textContent = id;
+        pick.title = "Locate " + id + " in the current model";
+        pick.onclick = () => { if (valid()) { dialog.close(); focus(Number(id.slice(1))); } };
+        cell.append(pick);
+      }
+      function values(c:Change) {
+        const missing = c.group==="Fittings" && c.after===null && c.returned;
+        return [c.source ?? (c.returned ? "—" : "Model"), c.returned ?? (c.source ? "—" : "Model"),
+          c.field,show(c.before),missing ? "Missing" : show(c.after)];
+      }
+      function rowFor(change:Change) {
+        const row = result.insertRow();
+        for (const [i,v] of values(change).entries()) {
+          const cell = row.insertCell();
+          if (!i && change.source) sourceLink(cell,change.source);
+          else if (i===4 && v==="Missing") {
+            cell.className = "ia-missing";
+            cell.textContent = v;
+          } else if (v.length>65) {
+            const details = document.createElement("details"), summary = document.createElement("summary");
+            summary.textContent = v.slice(0,48) + "…";
+            details.append(summary,v);
+            cell.append(details);
+          } else cell.textContent = v;
+        }
+        if (change.field==="Component type") row.className = "ia-type";
+      }
+      function showSpan(span:Segment,q:string) {
+        const label = {split:"Split",merge:"Merge",resegmented:"Changed cuts"}[span.kind];
+        const sides = [span.source,span.returned];
+        const paths = sides.map(s=>s.nodeIds.map(id=>"N"+id).join(" → ")+" · "+Number(s.lengthM.toFixed(6))+" m");
+        const ids = sides.map(s=>s.edgeIds.map(id=>"E"+id));
+        if (q && ![label,...paths,...ids.flat(),...span.evidence.flatMap(c=>[c.group,...values(c)])]
+          .join(" ").toLowerCase().includes(q)) return;
+        const row = result.insertRow();
+        row.className = "ia-span";
+        const source = row.insertCell();
+        for (const id of ids[0]) {
+          if (source.hasChildNodes()) source.append(" · ");
+          sourceLink(source,id);
+        }
+        row.insertCell().textContent = ids[1].join(" · ");
+        row.insertCell().textContent = label+" · "+ids[0].length+" → "+ids[1].length+" runs";
+        for (const path of paths) row.insertCell().textContent = path;
+        for (const c of span.evidence) {
+          rowFor(c);
+          if (!c.source || !c.returned) {
+            const cell = result.rows[result.rows.length-1].cells[c.source ? 4 : 3];
+            cell.className = "ia-missing";
+            cell.textContent = "No paired node";
+          }
+        }
+      }
       const redraw = () => {
         result.replaceChildren();
+        const spanMode = group.value==="Segments";
         review.textContent = group.value==="Fittings" && !term.value ? "Show all changes" : "Review changes";
+        reviewSpans.textContent = spanMode && !term.value ? "Show all changes" : "Review spans";
         const q = term.value.trim().toLowerCase();
-        for (const change of changes) {
+        if (spanMode) {
+          for (const span of segments) showSpan(span,q);
+        } else for (const change of changes) {
           if (group.value && change.group!==group.value) continue;
-          const missing = change.group==="Fittings" && change.after===null;
-          const values = [change.source ?? "Model",change.returned ?? "—",change.field,show(change.before),missing ? "Missing" : show(change.after)];
-          if (!change.source && change.returned) values[0] = "—";
-          if (!change.source && !change.returned) values[1] = "Model";
-          if (q && !values.join(" ").toLowerCase().includes(q)) continue;
-          const row = result.insertRow();
-          for (const [i,v] of values.entries()) {
-            const cell = row.insertCell();
-            const focus = change.source?.startsWith("E") ? locate : locateNode;
-            if (!i && change.source && focus) {
-              const pick = document.createElement("button");
-              pick.textContent = change.source;
-              const id = Number(change.source.slice(1));
-              pick.title = "Locate " + change.source + " in the current model";
-              pick.onclick = () => { if (valid()) { dialog.close(); focus(id); } };
-              cell.append(pick);
-            } else if (i===4 && missing) {
-              cell.className = "ia-missing";
-              cell.textContent = v;
-            } else if (v.length>65) {
-              const details = document.createElement("details"), summary = document.createElement("summary");
-              summary.textContent = v.slice(0,48) + "…";
-              details.append(summary,v);
-              cell.append(details);
-            } else cell.textContent = v;
-          }
-          if (change.field==="Component type") row.className = "ia-type";
+          if (q && !values(change).join(" ").toLowerCase().includes(q)) continue;
+          rowFor(change);
         }
         if (!result.rows.length) {
           const cell = result.insertRow().insertCell();
           cell.colSpan = 5;
-          cell.textContent = changes.length ? "No matching changes." : "No changes in the compared fields. Check exchange assumptions.";
+          cell.textContent = spanMode ? "No matching spans." :
+            changes.length ? "No matching changes." : "No changes in the compared fields. Check exchange assumptions.";
         }
       };
-      review.onclick = () => {
-        group.value = group.value==="Fittings" && !term.value ? "" : "Fittings";
+      function toggle(name:string) {
+        group.value = group.value===name && !term.value ? "" : name;
         term.value = "";
         redraw();
         get("#ia-table").scrollTop = 0;
-      };
+      }
+      review.onclick = () => toggle("Fittings");
+      reviewSpans.onclick = () => toggle("Segments");
       group.onchange = term.oninput = redraw;
       redraw();
       if (!external) {

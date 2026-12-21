@@ -111,6 +111,29 @@ export class MeshBatch {
     return mesh;
   }
 
+  /** Isolate one item for a disposable translation preview without copying the plant. */
+  public partGeometry(key:string) {
+    const ranges=this.byKey.get(key), geometry=this.mesh?.geometry;
+    if(!ranges || !geometry?.index) return;
+    const position=geometry.getAttribute("position"), normal=geometry.getAttribute("normal");
+    const vertices:number[]=[], normals:number[]=[], triangles:number[]=[];
+    const indices=new Map<number,number>();
+    for(const {start,count} of ranges) for(let i=start;i<start+count;i++) {
+      indices.set(i,indices.size);
+      vertices.push(position.getX(i),position.getY(i),position.getZ(i));
+      normals.push(normal.getX(i),normal.getY(i),normal.getZ(i));
+    }
+    for(const i of geometry.index.array) {
+      const index=indices.get(i);
+      if(index!==undefined) triangles.push(index);
+    }
+    const part=new THREE.BufferGeometry();
+    part.setAttribute("position",new THREE.Float32BufferAttribute(vertices,3));
+    part.setAttribute("normal",new THREE.Float32BufferAttribute(normals,3));
+    part.setIndex(triangles);
+    return part;
+  }
+
   /** Rewrites the colour of every part. `resolve` returns a linear-space colour. */
   public recolor(resolve: (color: PartColor, targetKey: string | null) => THREE.Color, keys?: string[]): void {
     const attr = this.colorAttr;

@@ -105,7 +105,13 @@ fn sanitize_token(raw: &str, fallback: &str) -> String {
 fn sanitize_line_ref(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|c| if c == '\r' || c == '\n' || c == '\t' { ' ' } else { c })
+        .map(|c| {
+            if c == '\r' || c == '\n' || c == '\t' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -146,12 +152,10 @@ fn register_material(
     code: String,
     description: String,
 ) -> String {
-    catalog
-        .entry(code.clone())
-        .or_insert(MaterialCatalogItem {
-            code: code.clone(),
-            description,
-        });
+    catalog.entry(code.clone()).or_insert(MaterialCatalogItem {
+        code: code.clone(),
+        description,
+    });
     code
 }
 
@@ -198,7 +202,10 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
             ));
         };
         if edge.from == edge.to {
-            return Err(format!("Edge {} is a self-loop on node {}", edge.id, edge.from));
+            return Err(format!(
+                "Edge {} is a self-loop on node {}",
+                edge.id, edge.from
+            ));
         }
         let len = norm3(sub3(pb, pa));
         if len <= 1e-6 {
@@ -485,8 +492,15 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
         writeln!(out, "    INSULATION-THICKNESS {} MM", fmt_mm(max_ins_m)).unwrap();
     }
 
-    // 2. Straight pipes, valves, and pumps
-    for (idx, edge) in net.edges.iter().enumerate() {
+    // Readers without MISC-COMPONENT support may append its END-POINT
+    // records to the preceding pipe. Emit these blocks before standard runs
+    // so a skipped pump cannot change a pipe into a four-ended component.
+    let edges = net.edges.iter().enumerate();
+    let pumps = edges
+        .clone()
+        .filter(|(_, e)| matches!(e.kind, EdgeKind::Pump { .. }));
+    let runs = edges.filter(|(_, e)| !matches!(e.kind, EdgeKind::Pump { .. }));
+    for (idx, edge) in pumps.chain(runs) {
         let pa = node_pos[&edge.from];
         let pb = node_pos[&edge.to];
         let len = edge_lengths[idx];
@@ -605,7 +619,17 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
                 )
                 .unwrap();
                 writeln!(out, "    SKEY PUMP").unwrap();
-                writeln!(out, "    {}", crate::pcf::pump::attribute(edge, pa, pb)?).unwrap();
+                writeln!(
+                    out,
+                    "    {}",
+                    crate::pcf::pump::attribute(
+                        edge,
+                        pa,
+                        pb,
+                        net.stress_data.pumps.get(&edge.id).copied()
+                    )?
+                )
+                .unwrap();
                 writeln!(out, "    ITEM-CODE {}", code).unwrap();
             }
         }
@@ -812,9 +836,7 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
 mod tests {
     use super::*;
     use crate::pcf::{import_pcf, parse_pcf_raw};
-    use piping_ir::{
-        validate_network, Fluid, HydraulicNodeKind, OperatingCondition, PipingNode,
-    };
+    use piping_ir::{validate_network, Fluid, HydraulicNodeKind, OperatingCondition, PipingNode};
 
     fn sample_branching_network() -> PipingNetwork {
         let mut materials = BTreeMap::new();
@@ -868,7 +890,10 @@ mod tests {
                     name: Some("SPR-4".to_string()),
                     position: [12.0, 0.0, 6.0],
                     hydraulic: HydraulicNodeKind::Junction { demand_m3_s: 0.0 },
-                    support: SupportKind::Spring { rate_kn_m: 125.0, cold_load_kn: None },
+                    support: SupportKind::Spring {
+                        rate_kn_m: 125.0,
+                        cold_load_kn: None,
+                    },
                     imposed_displacement_m: None,
                     external_load_kn: None,
                 },
@@ -1123,7 +1148,8 @@ mod tests {
         let pcf_text = export_pcf(&orig).expect("export_pcf");
         let imported = import_pcf(&pcf_text).expect("import_pcf round-trip");
 
-        let topo = validate_network(&imported.network).expect("round-tripped network must validate");
+        let topo =
+            validate_network(&imported.network).expect("round-tripped network must validate");
         assert!(topo.connected);
 
         assert_eq!(imported.network.name, "200-P-101-A1");
@@ -1137,11 +1163,7 @@ mod tests {
         assert_eq!(imported.summary.dns_used, vec![100, 150, 200]);
 
         // Verify total centerline length is preserved within 1 mm
-        let orig_len: f64 = orig
-            .edges
-            .iter()
-            .filter_map(|e| orig.edge_length(e))
-            .sum();
+        let orig_len: f64 = orig.edges.iter().filter_map(|e| orig.edge_length(e)).sum();
         assert!((imported.summary.total_length_m - orig_len).abs() < 1e-3);
 
         // Verify bend radius round-trips accurately
