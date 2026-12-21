@@ -18,12 +18,14 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-[![A hot water installation with a deaerator, two parallel pumps, a control valve, a steel pipe rack and a separator](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
+[![Two pump suction branches exceed the expansion stress limit. Moving both pumps 2 m along the X axis adds bends to their connections and brings peak expansion stress down from 109.8% to 27.3% of the allowable.](docs/media/hot-water-stress-trace.gif)](docs/media/hot-water-stress-trace.gif)
 
 <p align="center"><sub>
-  Follow the yellow arrows from the deaerator on the left, through two parallel pumps and a control
-  valve, across the steel rack and up to the separator on the right. This is the workbench itself,
-  and you can <a href="#recreate-the-installation">rebuild this view</a> from files in the repository.
+  At 150 °C, moving both pumps 2 m and rerouting their connections reduces peak expansion
+  stress from <strong>109.8% to 27.3%</strong> of the allowable.<br>
+  <a href="docs/media/hot-water-installation.webp">View the full installation</a> ·
+  <a href="#recreate-the-installation">Recreate the installation</a> ·
+  <a href="#follow-the-tour-yourself">Reproduce the change</a>
 </sub></p>
 
 > [!WARNING]
@@ -59,7 +61,7 @@ stress model and support load sheet are separate, each person reviewing the chan
 that all three still describe the same installation. Stabileo Piping keeps the geometry and
 operating conditions together so the team can review the consequences of one edit.
 
-Take the hot water line above. What happens if you move one of the pumps?
+Take the hot water line above. What changes when you move both pumps 2 m along the X axis?
 
 1. **Hydraulics.** The new route changes the pipe length and may add bends. Enter the losses
    for the new fittings and solve again to see where the pumps operate on their curves.
@@ -73,9 +75,10 @@ Take the hot water line above. What happens if you move one of the pumps?
    the pipe. In a separate [coupled study](docs/STRUCTURAL_COUPLING.md), the solver updates
    pipe reactions and rack movements together. The steelwork in the picture is a visual reference.
 
-In the built-in example, runs **E3** and **E5** reach 109.8% of the allowable expansion stress and
-the pump nozzle check fails as well. You can compare both results before and after moving
-the pump.
+In the original layout, the two straight suction branches **E3** and **E5** reach 109.8% of the
+allowable expansion stress. Moving the pumps adds bends that let the pipes flex as they heat up.
+The highest expansion stress ratio then occurs on **E1**, at 27.3% of its allowable. Both layouts
+use the same operating conditions of 150 °C and 1.5 MPa.
 
 ## A tour of the workbench
 
@@ -201,16 +204,23 @@ calculate rack movement.
 2. **Trace the verdict.** Open **Results → Code trace → Peak stress**, choose **Locate** to find the
    run in the drawing and export **Trace JSON** to keep the checks and the model fingerprint
    together. The API 610 pump nozzle check is separate and also fails in this example.
-3. **Move a pump.** Select pump **E4**, choose **Move equipment…** and enter **1050 mm** for ΔX.
-   Check the new runs, clearances and supports before **Apply & solve**. One **Undo** restores the
-   original network.
-4. **Try the studies.** Open [Corridor 17](docs/examples/blocked-corridor.json) for the route study
+3. **Move both pumps.** Select **E4 → Move equipment…**. Set ΔX to **2000 mm**, leave ΔY and ΔZ
+   at zero and keep the **225 mm** bend radius. Review the new connections, supports and clearances,
+   then choose **Apply & solve**. Repeat for **E6**. Each move adds two bends on the suction side
+   and two on the discharge side. Each **Undo** reverses one move.
+4. **Compare the same load case.** Select **B31.3** and look for **EXP · L1−L2**. The expansion
+   case changes from L4 to L3 because the revised model no longer needs a separate held support
+   case. The peak falls to **27.3%** on E1. **L2 SUS** now governs at **29.6%** on E10. Five spans
+   still exceed the suggested maximum. The pump check uses inferred shaft and centre positions
+   and requires purchaser approval under API 610 Annex F. Review the tee assumptions and enter
+   losses for the added bends before relying on the hydraulic results.
+5. **Try the studies.** Open [Corridor 17](docs/examples/blocked-corridor.json) for the route study
    and load the [near-lift example](docs/examples/rack-near-lift.json) with its
    [matching frame](experimental/structure-exchange/near-lift.stabileo.txt) for rack feedback. The
    [coupled review](docs/STRUCTURE_2.md) iterates pipe reactions and rack movement for sustained and
    operating loads. The optional second-order calculation applies to the rack. The pipe stays
    linear and friction is excluded in that mode.
-5. **Open a flange.** In **Analysis → More → Flange Engineering**, select the loaded pipe end and
+6. **Open a flange.** In **Analysis → More → Flange Engineering**, select the loaded pipe end and
    open the contact map. For an Appendix 2 calculation and an optional PCC-1 assembly check, choose
    **Bolt design**.
 
