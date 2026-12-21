@@ -6,6 +6,7 @@
 //! and converts them into a validated [`piping_ir::PipingNetwork`].
 
 mod auxiliary;
+mod support_loss;
 pub(crate) mod titles;
 pub use auxiliary::{Assignment, CiiExpansionJoint, CiiUniformLoad, SourceRecords};
 
@@ -1441,6 +1442,13 @@ fn combine_parts(
                         None,
                     ));
                 }
+                if *rate_kn_m <= 0.0 {
+                    warnings.push(ImportWarning::new(
+                        "ciiSupportApproximation",
+                        format!("Unsized hanger {} combined with other restraints acts as a rigid vertical restraint. Enter the spring rate before analysis.", p.at),
+                        None,
+                    ));
+                }
                 k_trans[2] = k_trans[2].max(if *rate_kn_m > 0.0 {
                     *rate_kn_m
                 } else {
@@ -1454,7 +1462,8 @@ fn combine_parts(
             }
             CiiPartKind::Guide => {
                 if let Some(al) = along {
-                    for (j, rate) in k_trans.iter_mut().enumerate() {
+                    // Across the pipe in the horizontal plane: a guide never holds the vertical.
+                    for (j, rate) in k_trans.iter_mut().enumerate().take(2) {
                         if j != al {
                             *rate = rate.max(k_val);
                         }
@@ -2670,6 +2679,8 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
     let mut link_labels: BTreeMap<(NodeId, NodeId), Vec<String>> = BTreeMap::new();
     let mut bilinear: Vec<String> = Vec::new();
     let mut snubbers: Vec<String> = Vec::new();
+    let mut losses = support_loss::SupportLosses::default();
+    let mut finite_stiffness: Vec<(String, f64, usize)> = Vec::new();
     for e in &raw.elements {
         if e.aux.restraint == 0 || !seen_restraint_blocks.insert(e.aux.restraint) {
             continue;
@@ -2741,6 +2752,9 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 let dof = if r.restraint_type >= 5 { 3 } else { 0 } + axis_map[k];
                 let key = (node_id.min(other), node_id.max(other));
                 links.entry(key).or_insert([false; 6])[dof] = true;
+                if r.friction > 0.0 {
+                    losses.link_friction(&at, r.friction);
+                }
                 link_labels
                     .entry(key)
                     .or_default()
@@ -2760,11 +2774,6 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             let flex_stiffness = if r.stiffness > 0.0
                 && english_stiffness(r.stiffness, rotational) < RIGID_ENGLISH
             {
-                warnings.push(ImportWarning::new(
-                    "ciiStiffness",
-                    format!("Flexible restraint stiffness preserved on {}", at),
-                    Some(e.line),
-                ));
                 Some(if rotational {
                     rot_stiffness_knm_rad(r.stiffness)
                 } else {
@@ -2786,6 +2795,7 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             };
 
             let axis = axis_at(node_id, &segments);
+            let finite_at = flex_stiffness.map(|k| (at.clone(), k));
             let part_opt: Option<CiiRestraintPart> = match r.restraint_type {
                 1 => Some(CiiRestraintPart {
                     kind: CiiPartKind::Anchor,
@@ -3007,6 +3017,12 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 }
             };
 
+            // A skipped restraint has its own warning and keeps no stiffness.
+            if let Some((at, k)) = finite_at
+                .filter(|_| part_opt.is_some() || matches!(r.restraint_type, 10..=12))
+            {
+                finite_stiffness.push((at, k, e.line));
+            }
             if let Some(part) = part_opt {
                 parts_by_node.entry(node_id).or_default().push(part);
             }
@@ -3491,6 +3507,7 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 Some(list) if !list.is_empty() => {
                     let axis = axis_at(id, &segments);
                     let s = combine_parts(list, axis, &mut warnings);
+                    losses.check(list, &s, axis);
                     if matches!(s, SupportKind::Flexible { .. }) {
                         let one_way = one_way_translations(list, axis);
                         if one_way.iter().any(|&d| d != 0) {
@@ -3558,6 +3575,8 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             }
         })
         .collect();
+
+    losses.report(finite_stiffness, &mut warnings);
 
     let mut extensions = input
         .map(|text| titles::Extensions::read(text, &segments, &mut warnings))

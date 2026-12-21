@@ -541,6 +541,8 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
         .any(|w| w == needle)
 }
 
+const SPRING_AS_REST: &str = "spring-as-rest";
+
 fn classify_support(
     text: &str,
     direction: Option<Vec3>,
@@ -566,7 +568,7 @@ fn classify_support(
             ),
             None => (
                 InternalRestraint::Rest { friction: 0.3 },
-                "spring-as-rest".to_string(),
+                SPRING_AS_REST.to_string(),
             ),
         };
     }
@@ -1146,7 +1148,17 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
 
     let resolve_dn =
         |bore_mm: Option<f64>, line: usize, warnings: &mut Vec<ImportWarning>| -> Option<u32> {
-            let mm = bore_mm?;
+            let Some(mm) = bore_mm else {
+                // Several legs of one fitting may share the missing bore.
+                if !warnings.last().is_some_and(|w| w.code == "pcfMissingBore" && w.line == Some(line)) {
+                    warnings.push(ImportWarning::new(
+                        "pcfMissingBore",
+                        "Missing or invalid nominal bore. Segments without a usable bore were omitted.",
+                        Some(line),
+                    ));
+                }
+                return None;
+            };
             let (dn, exact) = if bore_is_inches {
                 nearest_dn_from_nps(mm / 25.4)
             } else {
@@ -1306,6 +1318,12 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     direction: dir,
                     rate,
                 });
+            } else {
+                warnings.push(ImportWarning::new(
+                    "pcfComponentOmitted",
+                    "SUPPORT omitted because CO-ORDS is missing or invalid.",
+                    Some(r.line),
+                ));
             }
             continue;
         }
@@ -1358,6 +1376,12 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             if let (Some(p1), Some(p2)) = (&e1, &e2) {
                 let d = resolve_dn(p1.bore_mm.or(p2.bore_mm), r.line, &mut warnings);
                 add_edge(p1.at, p2.at, d, None, &mut nodes, &mut edges, &alias);
+            } else {
+                warnings.push(ImportWarning::new(
+                    "pcfComponentOmitted",
+                    format!("{t} omitted because two valid END-POINT records are required."),
+                    Some(r.line),
+                ));
             }
             continue;
         }
@@ -1423,6 +1447,13 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                         line: r.line,
                     });
                 }
+            } else {
+                let missing = if cp.is_none() { "CENTRE-POINT" } else { "END-POINT" };
+                warnings.push(ImportWarning::new(
+                    "pcfComponentOmitted",
+                    format!("{t} omitted because a required {missing} is missing or invalid."),
+                    Some(r.line),
+                ));
             }
             continue;
         }
@@ -1789,6 +1820,12 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         if let Some(ref br) = o.branch {
             let d = resolve_dn(br.bore_mm, o.line, &mut warnings);
             add_edge(at, br.at, d, None, &mut nodes, &mut edges, &alias);
+        } else {
+            warnings.push(ImportWarning::new(
+                "pcfBranchOmitted",
+                format!("{} has no valid BRANCH1-POINT. No branch pipe was added for this record.", o.record_type),
+                Some(o.line),
+            ));
         }
         let id = point(at, &mut nodes, &alias);
         nodes[id].branch = branch_type_of(&o.record_type);
@@ -1853,6 +1890,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     }
 
     // 7. Place supports (cutting runs, shifting bend-corner supports, merging duplicates).
+    let mut friction_sources = BTreeMap::new();
     for s in supports {
         let mut id = cut_at(s.at, &mut nodes, &mut edges, &alias);
         if !edges.iter().any(|e| e.a == id || e.b == id) {
@@ -1888,6 +1926,16 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             .find(|e| e.a == id || e.b == id)
             .map(|e| sub3(nodes[e.b].at, nodes[e.a].at));
         let (restraint, kind) = classify_support(&s.text, s.direction, s.rate, touching_axis);
+        if kind == SPRING_AS_REST {
+            warnings.push(ImportWarning::new(
+                "pcfHangerAsRest",
+                "Hanger has no usable spring rate. Treated as a rest when combining supports. Check the support type and rate before analysis.",
+                Some(s.line),
+            ));
+        }
+        if matches!(restraint, InternalRestraint::Rest { .. } | InternalRestraint::Guide { .. }) {
+            friction_sources.entry(id).or_insert(s.line);
+        }
         let before = nodes[id].restraint.clone();
         let merged = match before.clone() {
             Some(prev) => combine_restraints(prev, restraint, touching_axis),
@@ -1917,6 +1965,20 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         };
         nodes[id].restraint = Some(merged);
         nodes[id].restraint_kind = Some(next_kind);
+    }
+
+    // A merged anchor or directional restraint no longer carries the assumed friction.
+    for (id, line) in friction_sources {
+        if let Some(InternalRestraint::Rest { friction }
+            | InternalRestraint::Guide { friction, .. }
+            | InternalRestraint::LineStop { friction, .. }) = &nodes[id].restraint
+        {
+            warnings.push(ImportWarning::new(
+                "pcfAssumedFriction",
+                format!("Assumed friction coefficient {friction} at this support. Verify before analysis."),
+                Some(line),
+            ));
+        }
     }
 
     // 8. Merge collinear bare straight pipe runs of identical DN.

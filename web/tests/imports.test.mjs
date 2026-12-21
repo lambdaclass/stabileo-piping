@@ -9,6 +9,12 @@ PIPELINE-REFERENCE REVIEW-TEST
 PIPE
     END-POINT 0 0 0 100
     END-POINT 1000 0 0 100
+SUPPORT
+    CO-ORDS 500 0 0
+    SKEY HGR
+SUPPORT
+    CO-ORDS 0 0 0
+    NAME ANCHOR
 `;
 
 test('original PCF assumptions survive edits and copies but never follow another project', async t => {
@@ -22,6 +28,8 @@ test('original PCF assumptions survive edits and copies but never follow another
   const original = await save(page);
   assert.equal(original.importFormat, 'pcf');
   assert.ok(original.importWarnings.some(w => w.includes('Assumed Schedule 40')));
+  assert.ok(original.importWarnings.some(w => /Hanger.*rest.*\(line 8\)/.test(w)));
+  assert.ok(original.importWarnings.some(w => /Assumed friction coefficient 0\.3.*\(line 8\)/.test(w)));
   await page.evaluate(() => {
     const input = document.querySelector('#op-temp');
     input.value = '44';
