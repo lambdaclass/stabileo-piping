@@ -4,9 +4,9 @@
 </h1>
 
 <p align="center">
-  <strong>Pipe stress and hydraulics, in a browser tab.</strong><br>
-  Free, open-source software for industrial piping analysis.<br>
-  Build a 3D model and run the calculations on your own computer.
+  <strong>Open-source piping analysis, in a browser tab.</strong><br>
+  Move a pump or reroute a line in 3D. See how the change affects pressure drop, pipe stress
+  and the loads on equipment and supports.
 </p>
 
 <p align="center">
@@ -35,13 +35,13 @@
 
 ## What it is
 
-Stabileo Piping brings flow, heat transfer and pipe stress analysis into one 3D model of an
-industrial installation. You can follow a line from a pump to a vessel, see how much pressure
-it loses along the way and find out how hard it pushes on the pump as it heats up.
+Stabileo Piping is a free, open-source workbench for engineers who design and review industrial piping systems.
+It combines hydraulics, heat transfer and pipe stress analysis in one 3D model. The solver runs
+locally in your browser, so you can analyse a plant without uploading its model to a server.
 
 It is part of [Stabileo](https://github.com/lambdaclass/stabileo), the open-source structural
-analysis project. The same finite element engine that Stabileo uses for buildings and industrial
-structures calculates how the pipes and their supporting frames deform.
+analysis project. Both use the same finite element engine. Stabileo Piping adds the fluid network,
+operating conditions and piping code checks needed to study how a line behaves in service.
 
 A layout designer can move a pump and check that there is room to remove its motor. A piping
 engineer can inspect the loads on its nozzles and trace a stress check back to the forces,
