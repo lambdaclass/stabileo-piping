@@ -10,8 +10,9 @@ export interface Search {
   minInletDn: number;
   minStraightM: number;
   elbowUsd: number;
+  rests?: { friction: number; extraUsd: number };
 }
-export type Pattern = Fabrication & { offset: Vec3 };
+export type Pattern = Fabrication & { offset: Vec3; restFraction?: number };
 export type Objective = "balanced" | "expansion" | "nozzle" | "loss" | "cost";
 
 export function patterns(s: Search): Pattern[] {
@@ -24,12 +25,23 @@ export function patterns(s: Search): Pattern[] {
     ![s.minInletDn, s.minStraightM, s.elbowUsd].every((v) => Number.isFinite(v) && v >= 0)
   )
     throw Error("Enter travel of at least 1 mm and nonnegative limits and prices.");
+  if (s.rests && ![s.rests.friction, s.rests.extraUsd].every((v) => Number.isFinite(v) && v >= 0))
+    throw Error("Enter nonnegative rest friction and installation allowance.");
   const plans: Pattern[] = [];
   for (const scale of [0.5, 0.75, 1])
     for (const angle of [45, 90] as const)
       for (const inletFraction of [0.5, 0.6, 0.7])
-        for (const outletFraction of [0.35, 0.5, 0.65])
-          plans.push({ offset: s.travel.map((x) => x * scale) as Vec3, angle, inletFraction, outletFraction });
+        for (const outletFraction of s.rests ? [0.2, 0.35, 0.5, 0.65] : [0.35, 0.5, 0.65]) {
+          const plan = {
+            offset: s.travel.map((x) => x * scale) as Vec3,
+            angle,
+            inletFraction,
+            outletFraction,
+          };
+          plans.push(plan);
+          if (s.rests)
+            for (const restFraction of [1 / 3, 1 / 2, 2 / 3]) plans.push({ ...plan, restFraction });
+        }
   return plans;
 }
 
@@ -80,6 +92,57 @@ export function inspectPump(net: PipingNetwork, id: number, catalog?: VisualCata
   return { pump: id, incoming, outgoing, notes };
 }
 
+export interface TrialRest {
+  pump: number;
+  node: number;
+  position: Vec3;
+}
+
+// Work on the new horizontal leg between the two inlet elbows. Its downstream
+// half keeps the elbow, radius and loss exactly once. The original K lives on
+// the first leg and does not move. Fractions always start on the header side.
+function splitSuction(
+  network: PipingNetwork,
+  pump: number,
+  ids: number[],
+  fraction: number,
+  friction: number,
+): TrialRest {
+  if (!(fraction > 0 && fraction < 1) || !Number.isFinite(friction) || friction < 0)
+    throw Error("Invalid sliding rest inputs.");
+  if (ids.length !== 3) throw Error("No suction offset for a rest.");
+  const edge = network.edges.find((e) => e.id === ids[1])!;
+  if (edge.kind.kind !== "pipe") throw Error("Rest needs a pipe.");
+  const a = network.nodes.find((n) => n.id === edge.from)!.position;
+  const b = network.nodes.find((n) => n.id === edge.to)!.position;
+  if (Math.abs(a[2] - b[2]) > 1e-8) throw Error("Rest needs a horizontal offset.");
+  const port = network.edges.find((e) => e.id === pump)!.from;
+  const forward = network.edges.find((e) => e.id === ids[2])!.to === port;
+  const f = forward ? fraction : 1 - fraction;
+  const position = a.map((x, i) => x + (b[i] - x) * f) as Vec3;
+  if (network.nodes.some((n) => Math.hypot(...position.map((x, i) => x - n.position[i])) <= 1e-6))
+    throw Error("Rest would coincide with an existing node.");
+  const node = Math.max(...network.nodes.map((n) => n.id)) + 1;
+  const id = Math.max(...network.edges.map((e) => e.id)) + 1;
+  if (Math.max(node, id) > 0xffffffff) throw Error("No available IDs for a rest.");
+  network.nodes.push({
+    id: node,
+    position,
+    support: { kind: "rest", friction },
+    hydraulic: { kind: "junction", demandM3S: 0 },
+  });
+  network.edges.push({ ...structuredClone(edge), id, from: node });
+  edge.to = node;
+  delete edge.kind.bendRadiusM;
+  if (edge.hydraulicData) {
+    edge.hydraulicData = { ...edge.hydraulicData };
+    delete edge.hydraulicData.fittings;
+    if (!Object.keys(edge.hydraulicData).length) delete edge.hydraulicData;
+  }
+  ids.splice(2, 0, id);
+  return { pump, node, position };
+}
+
 export function route(net: PipingNetwork, s: Search, p: Pattern, catalog?: VisualCatalog) {
   let network = net;
   const affected: PipingNetwork["edges"] = [];
@@ -127,32 +190,54 @@ export function route(net: PipingNetwork, s: Search, p: Pattern, catalog?: Visua
     affected.push(...result.affected);
     restraints.push(...result.restraints);
     routes.push(...result.routes);
-    const spans = pipeSpans(network, result.affected, 0, () => 0);
-    for (const run of result.routes) {
-      const chain = run.ids.map((e) => result.affected.find((a) => a.id === e)!);
-      const inlet = chain.some((e) => [e.from, e.to].includes(unit.from));
-      const port = inlet ? unit.from : unit.to;
-      for (const edge of chain) {
-        const [a, b] = spans.find((h) => h.bendNode === undefined && h.edge.id === edge.id)!.points;
-        const straightM = a.distanceTo(b),
-          nozzle = [edge.from, edge.to].includes(port);
-        if (straightM + 1e-9 < s.minStraightM) throw Error("Straight spool too short after elbow trims.");
-        if (inlet && nozzle && straightM + 1e-9 < (s.minInletDn * edge.kind.dn) / 1000)
-          throw Error("Suction straight below project target.");
-        legs.push({
-          pump: id,
-          side: inlet ? "inlet" : "outlet",
-          edge: edge.id,
-          dn: edge.kind.dn,
-          straightM,
-          nozzle,
-          angle: run.turn,
-        });
-      }
-    }
   }
   const elbows = routes.reduce((n, r) => n + r.ids.length - 1, 0);
-  return { network, affected, contacts, ports, restraints, routes, access: [], legs, elbows };
+  const rests: TrialRest[] = [];
+  const chains = routes.map((run) => {
+    const source = net.edges.find((e) => e.id === run.source)!;
+    const pump = net.edges.find(
+      (e) => s.pumps.includes(e.id) && [source.from, source.to].some((n) => e.from === n || e.to === n),
+    )!;
+    const inlet = [source.from, source.to].includes(pump.from);
+    if (inlet && p.restFraction !== undefined) {
+      if (!s.rests) throw Error("Enable sliding rest search first.");
+      const rest = splitSuction(network, pump.id, run.ids, p.restFraction, s.rests.friction);
+      rests.push(rest);
+      contacts.add(rest.node);
+    }
+    return { run, id: pump.id, inlet, port: inlet ? pump.from : pump.to };
+  });
+  // relocate clones the entire network per pump. Resolve all references on
+  // the final network before checking lengths, or earlier splits go stale.
+  const byId = new Map(network.edges.map((e) => [e.id, e]));
+  const changed = [...s.pumps, ...routes.flatMap((r) => r.ids)].map((id) => byId.get(id)!);
+  const spans = pipeSpans(network, changed, 0, () => 0);
+  const arcs = new Set(spans.map((span) => span.bendNode));
+  for (const { run, id, inlet, port } of chains) {
+    const chain = run.ids.map((e) => byId.get(e)!);
+    if (chain.some((e) => e.kind.kind === "pipe" && e.kind.bendRadiusM && !arcs.has(e.to)))
+      throw Error("Rest or route would remove an elbow.");
+    for (const edge of chain) {
+      const span = spans.find((h) => h.bendNode === undefined && h.edge.id === edge.id);
+      if (!span) throw Error("Missing straight span on E" + edge.id + " after elbow trimming.");
+      const [a, b] = span.points;
+      const straightM = a.distanceTo(b),
+        nozzle = [edge.from, edge.to].includes(port);
+      if (straightM + 1e-9 < s.minStraightM) throw Error("Straight spool too short after elbow trims.");
+      if (inlet && nozzle && straightM + 1e-9 < (s.minInletDn * edge.kind.dn) / 1000)
+        throw Error("Suction straight below project target.");
+      legs.push({
+        pump: id,
+        side: inlet ? "inlet" : "outlet",
+        edge: edge.id,
+        dn: edge.kind.dn,
+        straightM,
+        nozzle,
+        angle: run.turn,
+      });
+    }
+  }
+  return { network, affected: changed, contacts, ports, restraints, routes, access: [], legs, elbows, rests };
 }
 
 export function connections(net: PipingNetwork, pumps: number[]) {
@@ -224,18 +309,37 @@ export type Option = {
   inlet: number;
   removal: { pump: number; directions?: string[] }[];
   warnings: string[];
+  rests: TrialRest[];
+  frictionless?: Metrics;
 };
+export function zeroFriction(net: PipingNetwork) {
+  const copy = structuredClone(net);
+  for (const { support } of copy.nodes) {
+    if (support.kind === "guide" || support.kind === "lineStop" || support.kind === "rest")
+      support.friction = 0;
+  }
+  return copy;
+}
+
+export function installedAllowance(s: Search, elbows: number, rests: number) {
+  const extra = elbows * s.elbowUsd + rests * (s.rests?.extraUsd ?? 0);
+  if (!Number.isFinite(extra) || extra < 0) throw Error("Check installation allowances.");
+  return extra;
+}
+
 const keys = ["expansion", "nozzle", "loss", "cost"] as const;
 
 // The same eligibility order applies to each view. Min-max scaling avoids
 // adding unlike units. A constant objective contributes no preference.
 export function rank(rows: Option[], by: Objective) {
-  const tier = (m: Metrics) =>
+  const grade = (m: Metrics) =>
     (m.verdict === "pass" ? 0 : m.verdict === "incomplete" ? 3 : 6) +
     (m.dutyNeedsReview ? 2 : m.decision === "Purchaser approval required" ? 1 : 0);
+  // A favourable as-modelled trial cannot hide a failed zero-friction repeat.
+  const tier = (r: Option) => Math.max(grade(r.metrics), r.frictionless ? grade(r.frictionless) : 0);
   const score = new Map<Option, number>();
-  for (const t of new Set(rows.map((r) => tier(r.metrics)))) {
-    const group = rows.filter((r) => tier(r.metrics) === t);
+  for (const t of new Set(rows.map(tier))) {
+    const group = rows.filter((r) => tier(r) === t);
     for (const key of keys) {
       if (by !== "balanced" && by !== key) continue;
       // A few ulps of hydraulic noise must never count as a full objective.
@@ -254,7 +358,7 @@ export function rank(rows: Option[], by: Objective) {
   }
   return [...rows].sort(
     (a, b) =>
-      tier(a.metrics) - tier(b.metrics) ||
+      tier(a) - tier(b) ||
       score.get(a)! - score.get(b)! ||
       Math.abs(a.pattern.outletFraction - 0.5) - Math.abs(b.pattern.outletFraction - 0.5),
   );

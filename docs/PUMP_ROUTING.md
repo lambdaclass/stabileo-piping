@@ -29,6 +29,38 @@ solve. No search result authorizes installation.
    **Results → Pump loads** shows the governing vectors and **All load cases**.
    **Undo** restores the entire previous network in one step.
 
+## Search pump positions and suction rests together
+
+Follow steps 1–4 above with both pumps selected. Set the axis to **−X**, travel to
+**3000 mm** and enable **Search suction rests**. Leave friction at 0.30, set the
+extra installation allowance to 35 USD per new rest and choose **Balanced**.
+Click **Compare routes**.
+
+The default search still evaluates 54 patterns without adding rests. The joint
+search also tries a 20% discharge share. For each of the 72 resulting layouts
+it tries no additional supports or a sliding rest on each horizontal suction
+offset at one third, one half or two thirds of the distance between the two
+bend vertices, measured from the header side. **Rest at** gives that common
+share. Each triangle marks a proposed support node. The split retains both
+elbow losses and checks each remaining straight length after bend trimming.
+
+With the original station, catalog and steelwork, 48 of 288 patterns reached
+the comparison table. The first balanced trial moved both pumps 3 m along −X
+with 90° elbows, 70% suction and 20% discharge shares, and one rest per pump
+at one third. Peak expansion was 25.4%. Both pumps delivered 22 L/s and the
+highest Table 5 ratio was 91.9%. A separate solve with friction removed on
+all rests, guides and line stops gave 89.1%. The estimate of 16,024 USD
+includes the network cost, eight elbow allowances and 70 USD for installing
+the two rests. The network cost already includes the standard support price.
+
+Every compared trial includes both solves in **Study JSON**. The worse
+eligibility tier of the two controls ranking. The objective values are from
+the as-modelled solve. **Apply trial & solve** keeps the entered friction.
+The search samples a finite set of positions and does not locate bearing steel
+or check shoe clearance, structural capacity or foundations. Review the
+proposed seats before using a layout. The saved example below uses slightly
+different bend positions.
+
 ## A station within Table 5
 
 Open the [supported station](examples/twin-pump-station-table5.json) in **Model → Open**.
@@ -148,9 +180,10 @@ The horizontal API 610 check now keeps operating and sustained rows together
 across held and installed supports, conditions and friction repeats.
 The detailed nozzle vectors correspond to the first case in `pumpChecks[].cases`. An unavailable
 check takes priority, then a failure, an Annex F result requiring purchaser
-approval, and finally a Table 5 result. The ratio breaks ties within each
-decision. For example, a cold Table 5 ratio of 0.757 must never hide an
-operating Annex F ratio of 0.744 with a Table 5 ratio of 1.487. The
+approval, and finally a Table 5 result. Ratios break ties only when the decision
+and acceptance basis both match. If two cases fail on different bases, the
+first stays at the top and both remain in the case table. For example,
+a cold Table 5 ratio of 0.757 must never hide an operating Annex F ratio of 0.744 with a Table 5 ratio of 1.487. The
 [solver regression](../crates/piping-stress/tests/api610_nozzle_loads.rs),
 [report tests](../web/tests/pump-routing.test.mjs) and
 [browser replay](../web/tests/pump-routing-ui.test.mjs) exercise these paths.

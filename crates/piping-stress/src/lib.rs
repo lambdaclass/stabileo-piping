@@ -2521,7 +2521,7 @@ mod tests {
     }
 
     #[test]
-    fn rotation_and_cycles_never_drop_prescribed_axes() {
+    fn static_rotation_and_cycles_never_drop_prescribed_axes() {
         for support in [
             SupportKind::Free,
             SupportKind::Spring {
@@ -2547,6 +2547,8 @@ mod tests {
                     .or_default()
                     .movements
                     .insert(2, [None, Some(value), None, None, None, None]);
+                let err = solve_stress(&net, &StressOptions::default()).unwrap_err();
+                assert!(err.contains("OPE1 N2 Y") && err.contains("prescribed movements"), "{err}");
                 let err = review_load_path(&net, "OPE1", 2, 1).unwrap_err();
                 assert!(
                     err.contains("N2 Y") && err.contains("prescribed movements"),
@@ -2564,6 +2566,7 @@ mod tests {
             .or_default()
             .movements
             .insert(2, [Some(0.), None, None, None, None, None]);
+        assert!(solve_stress(&net, &StressOptions::default()).unwrap_err().contains("N2 X"));
         assert!(review_load_path(&net, "OPE1", 2, 1).unwrap_err().contains("N2 X"));
         assert!(rotation::review_large_rotation(&net, "OPE1", 8, 4)
             .unwrap_err()

@@ -145,7 +145,7 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     verdict.className = p.passed == null || p.requiresPurchaserApproval ? "pr-warn" : p.passed ? "pr-ok" : "pr-over";
     governing.textContent = `${pumpCriterion(p)} · ${ratio(p.ratio)}`;
     detail.replaceChildren();
-    if (p.requiresPurchaserApproval || p.cases?.some(c => c.requiresPurchaserApproval)) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
+    if (p.passed && p.requiresPurchaserApproval) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
     if (p.nozzles?.some(n => n.face === "unknown")) {
       add(detail, "div", p.diagnostics?.[0] ?? "Unsupported shaft. Loads shown in plant axes.", "pr-strip pr-warn");
       add(detail, "div", `Plant axes · F (${units.label("force")}) · M (${units.label("moment")}) · r resultant`, "pr-strip pr-meta");

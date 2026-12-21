@@ -1,7 +1,16 @@
 import { Box3, Vector3 } from "three";
 import { accessContext, accessDirections } from "./equipment-access.ts";
 import { engine } from "./engine.ts";
-import { connections, patterns, readings, route, type Option, type Search } from "./pump-routing.ts";
+import {
+  connections,
+  installedAllowance,
+  patterns,
+  readings,
+  route,
+  zeroFriction,
+  type Option,
+  type Search,
+} from "./pump-routing.ts";
 import { relocationClearance } from "./relocation-clearance.ts";
 import { fingerprint } from "./offline/snapshot.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
@@ -18,11 +27,17 @@ type Request = {
 self.onmessage = async ({ data }: MessageEvent<Request>) => {
   try {
     const { net, search, catalog, rack, boxes } = data;
-    const volumes = boxes.map((b) => ({ ...b, bounds: new Box3(new Vector3(...b.min), new Vector3(...b.max)) }));
+    const volumes = boxes.map((b) => ({
+      ...b,
+      bounds: new Box3(new Vector3(...b.min), new Vector3(...b.max)),
+    }));
     const plans = patterns(search);
     const { version } = await engine.init();
     const paths = connections(net, search.pumps);
     const base = readings((await engine.evaluate(net)).bundle, search.pumps, 0, paths);
+    const baseFrictionless = search.rests
+      ? readings((await engine.evaluate(zeroFriction(net))).bundle, search.pumps, 0, paths)
+      : undefined;
     const rows: Option[] = [];
     const rejected = new Map<string, number>();
     const seen = new Set<string>();
@@ -30,7 +45,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
       if (i % 3 === 0) self.postMessage({ progress: i, total: plans.length });
       try {
         const result = route(net, search, pattern, catalog);
-        const { network, elbows, legs } = result;
+        const { network, elbows, legs, rests } = result;
         const key = JSON.stringify(network.nodes.map((n) => n.position));
         if (seen.has(key)) throw Error("Duplicate geometry.");
         seen.add(key);
@@ -39,7 +54,8 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
         const incomplete = warnings.find((w) => w.startsWith("Incomplete clearance"));
         if (incomplete) throw Error(incomplete);
         const placed = volumes.map((v) => {
-          const moved = v.spec.anchor === "edge" ? search.pumps.includes(v.spec.id) : result.ports.has(v.spec.id);
+          const moved =
+            v.spec.anchor === "edge" ? search.pumps.includes(v.spec.id) : result.ports.has(v.spec.id);
           return moved ? { ...v, bounds: v.bounds.clone().translate(new Vector3(...pattern.offset)) } : v;
         });
         const removal = search.pumps.map((pump) => {
@@ -47,23 +63,44 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
           if (!ctx.parts.has("motor")) return { pump };
           const directions = accessDirections.filter(
             (direction) =>
-              !ctx.inspect({ part: "motor", direction, start: 0, width: 0, height: 0, padding: 0.05, depth: 1.4 })
-                .hits.length,
+              !ctx.inspect({
+                part: "motor",
+                direction,
+                start: 0,
+                width: 0,
+                height: 0,
+                padding: 0.05,
+                depth: 1.4,
+              }).hits.length,
           );
           warnings.push(...ctx.warnings);
           return { pump, directions };
         });
-        const solved = (await engine.evaluate(network)).bundle;
-        const metrics = readings(
-          solved,
-          search.pumps,
-          elbows * search.elbowUsd,
-          paths.map((ids) => result.routes.filter((r) => ids.includes(r.source)).flatMap((r) => r.ids)),
+        const pipeIds = paths.map((ids) =>
+          result.routes.filter((r) => ids.includes(r.source)).flatMap((r) => r.ids),
         );
+        const extra = installedAllowance(search, elbows, rests.length);
+        const measure = async (n: PipingNetwork) =>
+          readings((await engine.evaluate(n)).bundle, search.pumps, extra, pipeIds);
+        const metrics = await measure(network);
+        const frictionless = search.rests ? await measure(zeroFriction(network)) : undefined;
+        if (rests.length)
+          warnings.push(
+            "Trial rests are analytical points. Verify bearing, shoe clearance, steel and foundation capacity.",
+          );
         const inlet = Math.min(
           ...legs.filter((l) => l.nozzle && l.side === "inlet").map((l) => (1000 * l.straightM) / l.dn),
         );
-        rows.push({ pattern, elbows, inlet, metrics, removal, warnings: [...new Set(warnings)] });
+        rows.push({
+          pattern,
+          elbows,
+          inlet,
+          metrics,
+          rests,
+          frictionless,
+          removal,
+          warnings: [...new Set(warnings)],
+        });
       } catch (e) {
         const why = e instanceof Error ? e.message : String(e);
         rejected.set(why, (rejected.get(why) ?? 0) + 1);
@@ -71,6 +108,7 @@ self.onmessage = async ({ data }: MessageEvent<Request>) => {
     }
     self.postMessage({
       base,
+      baseFrictionless,
       version,
       rows,
       rejected: [...rejected],

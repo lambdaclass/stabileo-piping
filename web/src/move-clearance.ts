@@ -39,10 +39,10 @@ export function clearanceSpans(net:PipingNetwork,runs:PipingNetwork['edges'],cle
 
 // Check the proposed pose, including connections stretched by the edit.
 // No assumption that reported conflicts were absent before the move.
-export function moveClearance(net:PipingNetwork, movingNodes:ReadonlySet<number>, rack?:RouteRack):MoveClearance {
+export function moveClearance(net:PipingNetwork, movingNodes:ReadonlySet<number>, rack?:RouteRack, added?:PipingNetwork["edges"]):MoveClearance {
   const conflicts:MoveClearance["conflicts"]=[];
   const warnings=new Set<string>();
-  const runs=net.edges.filter(e=>movingNodes.has(e.from) || movingNodes.has(e.to));
+  const runs=added ?? net.edges.filter(e=>movingNodes.has(e.from) || movingNodes.has(e.to));
   if (!runs.length) return {conflicts,warnings:["No affected pipes to check."]};
   const clearance=DEFAULT_CONSTRAINTS.minClearanceM;
   try {

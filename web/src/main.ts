@@ -1,3 +1,4 @@
+import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
 import { suggestRoutes } from "./pump-routing-view.ts";
 import { moveEquipment } from "./equipment-move-view.ts";
@@ -1195,6 +1196,27 @@ class PipingWorkbenchApp {
         });
       }catch(e){ this.toast("warn","Worksheet",String(e)); }
     };
+    byId("btn-draw-pipe").addEventListener("click",()=>{
+      if(this.solveState!=="solved")return this.toast("warn","Draw pipe","Solve the model first.");
+      const net=this.bundle.network, catalog=this.catalog, layout=this.layout, focused=this.drawingFocus;
+      this.viewer.move.close();
+      this.viewer.measure.setActive(false);
+      const restore=()=>{this.setDrawingFocus(focused);this.setLayout(layout);};
+      try{
+        this.setLayout("drawing");
+        this.setDrawingFocus(true);
+        drawPipe(net,this.viewer,this.selection?.kind==="node"?this.selection.id:undefined,
+          ()=>this.visibleRack(),()=>net===this.bundle.network&&catalog===this.catalog&&this.solveState==="solved",
+          (next)=>{
+            restore();
+            if(!next)return;
+            this.bundle.network=next;
+            this.renderedEditorKey="";
+            this.selection={kind:"edge",id:next.edges.at(-1)!.id};
+            void this.resolveCurrentNetwork(true);
+          });
+      }catch(e){restore();this.toast("warn","Draw pipe",String(e));}
+    });
     byId("btn-add-pipe").addEventListener("click", () => this.openDockTool("add-pipe", "Append pipe"));
     byId("btn-add-obstacle").addEventListener("click", () => this.openDockTool("add-obstacle", "Add obstacle"));
     byId("btn-model-check").addEventListener("click", () => this.runModelCheck());

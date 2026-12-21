@@ -145,3 +145,34 @@
   justify-content: start;
   margin: 10px 0;
 }
+#pump-routes .pr-rest,
+#pump-routes .pr-rest fieldset:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#pump-routes .pr-rest {
+  border-block: var(--rule);
+  margin-bottom: 8px;
+  padding-block: 6px;
+}
+#pump-routes .pr-rest fieldset {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  font-size: 11px;
+}
+#pump-routes .pr-rest input[type="number"] {
+  width: 55px;
+}
+#pump-routes .pr-new {
+  color: #006460;
+  font-weight: 600;
+}
+#pump-routes:has(.pr-count:not([hidden])) :is(td, th) {
+  padding-inline: 4px;
+}
+#pump-routes:has(.pr-count:not([hidden])) {
+  width: min(520px, 96vw);
+}

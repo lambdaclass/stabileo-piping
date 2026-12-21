@@ -285,6 +285,24 @@ pub struct Api610PumpCheckResult {
     pub condition_id: Option<String>,
 }
 
+/// Never combine load cases from different equipment if one solve omitted a pump.
+pub(crate) fn paired_checks(
+    mut base: Vec<Api610PumpCheckResult>,
+    mut repeat: Vec<Api610PumpCheckResult>,
+) -> Result<Vec<Api610PumpCheckResult>, String> {
+    if base.len() != repeat.len() {
+        return Err("Friction repeat has a different number of pump checks.".into());
+    }
+    for pump in &mut base {
+        let index = repeat
+            .iter()
+            .position(|p| p.edge_id == pump.edge_id && p.label == pump.label)
+            .ok_or_else(|| format!("Friction repeat missing pump check for {}.", pump.label))?;
+        pump.include(repeat.swap_remove(index));
+    }
+    Ok(base)
+}
+
 impl Api610PumpCheckResult {
     /// Retain the complete case trace, with the most restrictive decision first.
     /// Ratios are comparable only within the same acceptance basis.
@@ -295,7 +313,9 @@ impl Api610PumpCheckResult {
             Some(true) if check.requires_purchaser_approval => 1,
             Some(true) => 0,
         };
-        if (priority(&other), other.ratio) > (priority(self), self.ratio) {
+        let current = priority(self);
+        let next = priority(&other);
+        if next > current || (next == current && other.basis == self.basis && other.ratio > self.ratio) {
             std::mem::swap(self, &mut other);
         }
         self.cases.append(&mut other.cases);
@@ -760,6 +780,52 @@ mod tests {
             approx_eq(result.centre.unwrap().fy, -445., 1e-8);
         }
         assert_eq!(pump_axes([0., 1e-12, 0.]), pump_axes([0., 1., 0.]));
+    }
+
+    #[test]
+    fn failed_cases_only_break_ratio_ties_within_one_basis() {
+        let failure = |basis, ratio| {
+            let mut check = check_api610("A", [0.; 3], [1., 0., 0.], &example_1a());
+            check.basis = basis;
+            check.passed = Some(false);
+            check.requires_purchaser_approval = false;
+            check.ratio = Some(ratio);
+            check
+        };
+        for (first, second) in [
+            (Api610Basis::AnnexF, Api610Basis::Table5),
+            (Api610Basis::Table5, Api610Basis::AnnexF),
+        ] {
+            let mut result = failure(first, 1.2);
+            result.include(failure(second, 3.0));
+            assert_eq!(result.basis, first);
+            assert_eq!(result.ratio, Some(1.2));
+            result.include(failure(first, 1.6));
+            assert_eq!(result.ratio, Some(1.6));
+            assert_eq!(result.passed, Some(false));
+        }
+    }
+
+    #[test]
+    fn friction_repeat_matches_equipment_before_ranking_decisions() {
+        let mut a = check_api610("A", [0.; 3], [1., 0., 0.], &example_1a());
+        a.edge_id = Some(4);
+        assert!(a.requires_purchaser_approval);
+        let mut b = a.clone();
+        b.edge_id = Some(6);
+        let mut failed = a.clone();
+        failed.passed = Some(false);
+        failed.requires_purchaser_approval = false;
+        failed.ratio = Some(0.);
+        let checks = paired_checks(vec![a.clone(), b.clone()], vec![b.clone(), failed.clone()]).unwrap();
+        assert_eq!(checks[0].passed, Some(false));
+        assert!(checks[1].requires_purchaser_approval);
+        let mut unknown = a.clone();
+        unknown.passed = None;
+        failed.include(unknown);
+        assert_eq!(failed.passed, None);
+        assert!(paired_checks(vec![a.clone()], vec![b]).is_err());
+        assert!(paired_checks(vec![a], vec![]).is_err());
     }
 
     #[test]

@@ -2883,6 +2883,34 @@ fn plain_support(node_id: usize, r: [bool; 6]) -> SolverSupport3D {
 }
 
 /// A history or rotation review must not silently lose a prescribed axis.
+/// Static solves and review paths must not silently drop a prescribed pipe
+/// degree of freedom. Even a zero is a constraint. Ground motion on a gap
+/// uses the separate node translation field and cannot satisfy this check.
+pub(crate) fn check_case_movements(
+    net: &PipingNetwork,
+    condition: &str,
+    model: &CompiledModel,
+) -> Result<(), String> {
+    let axes = ["X", "Y", "Z", "RX", "RY", "RZ"];
+    if let Some(case) = net.stress_data.cases.get(condition) {
+        for (&id, motion) in &case.movements {
+            for (axis, &value) in motion.iter().enumerate() {
+                let Some(value) = value else { continue };
+                let represented = model.ope_input.supports.values().any(|s| {
+                    s.node_id == id
+                        && s.is_inclined != Some(true)
+                        && [s.rx, s.ry, s.rz, s.rrx, s.rry, s.rrz][axis]
+                        && [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz][axis].unwrap_or(0.) == value
+                });
+                if !represented || !value.is_finite() {
+                    return Err(format!("{condition} N{id} {}: prescribed movements require a matching restrained pipe axis. Check the support and any trimmed bend corner.", axes[axis]));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Case movements prescribe the pipe DOF, including Some(0). The legacy
 /// translation vector instead moves an existing restraint or contact ground.
 pub(crate) fn check_review_movements(
@@ -2908,22 +2936,7 @@ pub(crate) fn check_review_movements(
             }
         }
     }
-    if let Some(case) = case {
-        for (&id, motion) in &case.movements {
-            for (axis, &value) in motion.iter().enumerate() {
-                let Some(value) = value else { continue };
-                let represented = model.ope_input.supports.values().any(|s| {
-                    s.node_id == id
-                        && s.is_inclined != Some(true)
-                        && [s.rx, s.ry, s.rz, s.rrx, s.rry, s.rrz][axis]
-                        && [s.dx, s.dy, s.dz, s.drx, s.dry, s.drz][axis].unwrap_or(0.) == value
-                });
-                if !represented || !value.is_finite() {
-                    return Err(format!("{condition} N{id} {}: prescribed movements require a matching restrained pipe axis. Check the support and any trimmed bend corner.", axes[axis]));
-                }
-            }
-        }
-    }
+    check_case_movements(net, condition, model)?;
     for node in &net.nodes {
         let Some(values) = node.imposed_displacement_m else {
             continue;

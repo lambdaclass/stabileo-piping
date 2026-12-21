@@ -8,9 +8,9 @@ import { DEFAULT_CONSTRAINTS, type Vec3 } from "./types.ts";
 
 // Check the destination, not the swept handling path. A bounding box may
 // report a near miss as a conflict, particularly on rotated equipment.
-export function relocationClearance(result:ReturnType<typeof relocate>,offset:Vec3,volumes:Pick<Envelope,"bounds"|"error"|"spec">[],rack?:RouteRack){
+export function relocationClearance(result:Pick<ReturnType<typeof relocate>,"network"|"affected"|"ports"|"contacts">,offset:Vec3,volumes:Pick<Envelope,"bounds"|"error"|"spec">[],rack?:RouteRack,addedOnly=false){
   const {network,affected,ports,contacts}=result;
-  const {warnings,conflicts}=moveClearance(network,contacts,rack);
+  const {warnings,conflicts}=moveClearance(network,contacts,rack,addedOnly?affected:undefined);
   const hits=new Set(conflicts.map(c=>c.message));
   const boxes=volumes.map(({bounds,error,spec})=>{
     const moved=spec.anchor==="edge"?affected.some(e=>e.kind.kind!=="pipe" && spec.id===e.id):ports.has(spec.id);
