@@ -1,0 +1,14 @@
+{
+  "spec": "Hot water transfer",
+  "source": "Illustrative geometry for the Pump-to-Vessel example",
+  "revision": "A",
+  "accessories": [
+    {"node": 1, "tag": "DA-101", "family": "vessel", "diameterM": 2.35, "heightM": 3.1},
+    {"node": 17, "tag": "V-201", "family": "vessel", "diameterM": 2.6, "heightM": 3.6},
+    {"node": 11, "tag": "PI-101", "family": "gauge", "diameterM": 0.16, "heightM": 0.45},
+    {"node": 12, "tag": "U-12", "family": "uBolt", "diameterM": 0.21, "heightM": 0.22}
+  ],
+  "valves": [
+    {"edge": 11, "dn": 150, "family": "control", "actuator": "pneumatic", "connection": "weldNeck", "faceM": 0.48, "pressureClass": "Demo"}
+  ]
+}

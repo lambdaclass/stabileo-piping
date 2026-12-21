@@ -1,0 +1,87 @@
+stabileo-model 1
+mode 3d
+section 1 shape="H" b=0.20 h=0.20 tw=0.009 tf=0.015
+section 2 shape="I" b=0.14 h=0.24 tw=0.008 tf=0.012
+section 3 shape="RHS" b=0.08 h=0.08 t=0.006
+node 1 7 -1 0
+node 2 7 1 0
+node 3 11.5 -1 0
+node 4 11.5 1 0
+node 5 16 -1 0
+node 6 16 1 0
+node 7 7 -1 2.96
+node 8 7 1 2.96
+node 9 11.5 -1 2.96
+node 10 11.5 1 2.96
+node 11 16 -1 2.96
+node 12 16 1 2.96
+node 13 -1 -1 0
+node 14 1 -1 0
+node 15 1 1 0
+node 16 -1 1 0
+node 17 -1 -1 3.85
+node 18 1 -1 3.85
+node 19 1 1 3.85
+node 20 -1 1 3.85
+node 21 19 4 0
+node 22 21 4 0
+node 23 21 6 0
+node 24 19 6 0
+node 25 19 4 3.4
+node 26 21 4 3.4
+node 27 21 6 3.4
+node 28 19 6 3.4
+node 29 19 4 6.84
+node 30 21 4 6.84
+node 31 21 6 6.84
+node 32 19 6 6.84
+member 1 frame 1 7 sectionId=1
+member 2 frame 2 8 sectionId=1
+member 3 frame 3 9 sectionId=1
+member 4 frame 4 10 sectionId=1
+member 5 frame 5 11 sectionId=1
+member 6 frame 6 12 sectionId=1
+member 7 frame 7 8 sectionId=2
+member 8 frame 9 10 sectionId=2
+member 9 frame 11 12 sectionId=2
+member 10 frame 7 9 sectionId=2
+member 11 frame 9 11 sectionId=2
+member 12 frame 8 10 sectionId=2
+member 13 frame 10 12 sectionId=2
+member 14 truss 3 11 sectionId=3
+member 15 truss 4 12 sectionId=3
+member 16 truss 5 9 sectionId=3
+member 17 truss 6 10 sectionId=3
+member 18 frame 13 17 sectionId=1
+member 19 frame 17 18 sectionId=2
+member 20 truss 13 18 sectionId=3
+member 21 frame 14 18 sectionId=1
+member 22 frame 18 19 sectionId=2
+member 23 truss 14 19 sectionId=3
+member 24 frame 15 19 sectionId=1
+member 25 frame 19 20 sectionId=2
+member 26 truss 15 20 sectionId=3
+member 27 frame 16 20 sectionId=1
+member 28 frame 20 17 sectionId=2
+member 29 frame 21 25 sectionId=1
+member 30 frame 25 26 sectionId=2
+member 31 truss 21 26 sectionId=3
+member 32 frame 22 26 sectionId=1
+member 33 frame 26 27 sectionId=2
+member 34 truss 22 27 sectionId=3
+member 35 frame 23 27 sectionId=1
+member 36 frame 27 28 sectionId=2
+member 37 truss 23 28 sectionId=3
+member 38 frame 24 28 sectionId=1
+member 39 frame 28 25 sectionId=2
+member 40 frame 25 29 sectionId=1
+member 41 frame 29 30 sectionId=2
+member 42 truss 25 30 sectionId=3
+member 43 frame 26 30 sectionId=1
+member 44 frame 30 31 sectionId=2
+member 45 truss 26 31 sectionId=3
+member 46 frame 27 31 sectionId=1
+member 47 frame 31 32 sectionId=2
+member 48 truss 27 32 sectionId=3
+member 49 frame 28 32 sectionId=1
+member 50 frame 32 29 sectionId=2

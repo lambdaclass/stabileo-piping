@@ -4,9 +4,9 @@ Model a piping installation in 3D, solve its hydraulics and pipe stresses, and s
 
 [Run locally](#run-locally) · [Try the example](#why-are-two-pipes-red) · [Exchange files](#exchange-files) · [Validation and limits](#validation-and-limits)
 
-![Two pumps feeding a hot water line. E3 and E5 are red at 109.8% of the allowable expansion stress.](docs/media/stress-overview.webp)
+[![Full hot water installation with two vessels, two parallel pumps, a control valve and a steel pipe rack](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
 
-*The built-in pump-to-separator model under expansion load case L4. The dashed box reserves space for a rack column and heat exchanger.*
+*Follow the yellow arrows from the deaerator on the left, through two pumps and a control valve, across the rack and up to the separator on the right. [Recreate this view](#recreate-the-installation).*
 
 > [!WARNING]
 > **Under development and uncertified.** Some checks can report a pass with incomplete or incorrect assumptions. Review the [known issues](docs/KNOWN_ISSUES.md) and verify models and results independently. Do not use this software for design decisions.
@@ -25,9 +25,23 @@ npm run dev
 
 Open the local URL printed by Vite. The two-pump example loads automatically. Press **Z** to focus the drawing and **Z** again to restore the workspace.
 
+## Recreate the installation
+
+Start with **Examples → Pump-to-Vessel**. Save the two example files below using **Download raw file** on GitHub.
+
+1. In **Views → Visual catalog → Load JSON**, open the [equipment catalog](docs/examples/hot-water.catalog.json). It places the deaerator at N1 and the separator at N17, plus the control valve, gauge and U-bolt.
+2. In **Structure → Open Stabileo…**, open the [steel frame](docs/examples/hot-water-frame.txt). Choose **Fit all**, then **Plant**.
+3. In **Display**, choose **CAD** and turn on **Flow direction on model**. Hide equipment names, node numbers, obstacles and schematic support posts. Orbit and zoom to frame both vessels.
+
+The vessel dimensions and 50 steel members are illustrative. Loading them changes the drawing only. Use [coupled analysis](docs/STRUCTURAL_COUPLING.md) with a separate structural study to calculate rack movement.
+
 ## Why are two pipes red?
 
-1. Select **B31.3** and **L4 EXP**. Runs **E3** and **E5** reach 109.8% of the allowable expansion stress. Switch to **L2 SUS** to see the effect of weight and pressure alone.
+![Two pumps feeding a hot water line. E3 and E5 are red at 109.8% of the allowable expansion stress.](docs/media/stress-overview.webp)
+
+*The built-in pump-to-separator model under expansion load case L4. The dashed box reserves space for a rack column and heat exchanger.*
+
+1. In the default **Pump-to-Vessel** view, select **B31.3** and **L4 EXP**. Runs **E3** and **E5** reach 109.8% of the allowable expansion stress. Switch to **L2 SUS** to see the effect of weight and pressure alone.
 2. Open [**Results → Code trace → Peak stress**](docs/CORE_12_TRACE.md). The trace shows which end of the member governs, the local forces and moments, the equation and the allowable stress. In this example, it also flags an undeclared tee type.
 3. Choose **Locate** to find the run in the drawing. Export **Trace JSON** to keep the checks and model fingerprint together. The API 610 pump nozzle check is separate and also fails in this example.
 
