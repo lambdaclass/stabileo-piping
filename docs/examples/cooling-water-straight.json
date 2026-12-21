@@ -1,0 +1,380 @@
+{
+  "network": {
+    "version": 1,
+    "name": "Cooling water · P-101 to HX-201",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water (IAPWS-IF97)",
+      "densityKgM3": 995.1645507473291,
+      "dynamicViscosityPaS": 0.0007644121552072526,
+      "vaporPressurePa": 4759.247119297184,
+      "specificHeatJKgK": 4178.707719898302,
+      "propertyModel": {
+        "kind": "water"
+      }
+    },
+    "materials": {
+      "a106GrB": {
+        "alphaPerC": 0.0000121,
+        "densityKgM3": 7850,
+        "eAmbientMpa": 202280,
+        "grade": "a106GrB",
+        "name": "ASTM A106 Gr. B",
+        "nu": 0.3,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "OPE1",
+        "name": "Operating",
+        "temperatureC": 32,
+        "pressurePa": 300000,
+        "cycles": 7000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "START",
+        "position": [
+          0,
+          0,
+          1.1
+        ],
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 31.84012872179265
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 2,
+        "name": "N2",
+        "position": [
+          7.5,
+          0,
+          1.1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 3,
+        "name": "N3",
+        "position": [
+          7.5,
+          0,
+          4.6
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 4,
+        "name": "N4",
+        "position": [
+          7.5,
+          4,
+          4.6
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 5,
+        "name": "N5",
+        "position": [
+          13.5,
+          4,
+          4.6
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 6,
+        "name": "N6",
+        "position": [
+          13.5,
+          4,
+          2.0999999999999996
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 7,
+        "name": "END",
+        "position": [
+          16.5,
+          4,
+          2.0999999999999996
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.02
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 8,
+        "name": "P-101 SUC",
+        "position": [
+          2.55,
+          0,
+          1.1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 9,
+        "name": "P-101 DIS",
+        "position": [
+          3.45,
+          0,
+          1.1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "name": "L-1",
+        "from": 1,
+        "to": 8,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB"
+      },
+      {
+        "id": 7,
+        "name": "P-101",
+        "from": 8,
+        "to": 9,
+        "kind": {
+          "kind": "pump",
+          "dn": 150,
+          "schedule": "40",
+          "curve": {
+            "shutoffHeadM": 34,
+            "designFlowM3S": 0.02,
+            "designHeadM": 28,
+            "npshRequiredM": 2.8
+          }
+        },
+        "material": "a106GrB"
+      },
+      {
+        "id": 8,
+        "name": "L-1.2",
+        "from": 9,
+        "to": 2,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        }
+      },
+      {
+        "id": 2,
+        "name": "L-2",
+        "from": 2,
+        "to": 3,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        }
+      },
+      {
+        "id": 3,
+        "name": "L-3",
+        "from": 3,
+        "to": 4,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        }
+      },
+      {
+        "id": 4,
+        "name": "L-4",
+        "from": 4,
+        "to": 5,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        }
+      },
+      {
+        "id": 5,
+        "name": "L-5",
+        "from": 5,
+        "to": 6,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        }
+      },
+      {
+        "id": 6,
+        "name": "L-6",
+        "from": 6,
+        "to": 7,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        },
+        "material": "a106GrB"
+      }
+    ],
+    "obstacles": [],
+    "stressData": {
+      "corrosionAllowanceM": 0.001,
+      "pumps": {
+        "7": {
+          "centerM": [
+            3,
+            0,
+            1.1
+          ],
+          "shaftAxis": [
+            0,
+            1,
+            0
+          ]
+        }
+      }
+    }
+  }
+}

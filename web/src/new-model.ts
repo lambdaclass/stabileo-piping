@@ -1,3 +1,4 @@
+import { sketchNewLine } from "./new-line-sketch.ts";
 import { engine } from "./engine.ts";
 import {
   STANDARD_DNS, STANDARD_SCHEDULES,
@@ -29,6 +30,8 @@ export interface NewLineSpec {
   endSupport: EndSupport;
   legs: Vec3[];
   elbows: boolean;
+  restLegs?: number[];
+  elbowLosses?: boolean;
   version: number;
 }
 
@@ -83,6 +86,12 @@ export function elbowRoomProblems(legs: Vec3[], radiusM: number): string[] {
   return problems;
 }
 
+function horizontalStation(current: Vec3, next?: Vec3): boolean {
+  if (!next || current[2] !== 0 || next[2] !== 0) return false;
+  const direction = unit(next);
+  return unit(current).reduce((sum, x, j) => sum + x * direction[j], 0) > 1 - 1e-10;
+}
+
 /** Number of direction changes, each of which gets an elbow. */
 export function countElbows(legs: Vec3[]): number {
   let n = 0;
@@ -100,6 +109,15 @@ export function countElbows(legs: Vec3[]): number {
  * is a reservoir at the design pressure and the end draws the design flow.
  */
 export function buildNewLine(spec: NewLineSpec): PipingNetwork {
+  for (const leg of spec.restLegs ?? []) {
+    if (
+      !Number.isInteger(leg) ||
+      leg < 1 ||
+      leg >= spec.legs.length ||
+      !horizontalStation(spec.legs[leg - 1], spec.legs[leg])
+    )
+      throw Error("A rest needs a horizontal straight on both sides of its station.");
+  }
   const pressurePa = spec.pressureBarG * 1e5;
   const nodes: PipingNode[] = [];
   const edges: PipingEdge[] = [];
@@ -121,11 +139,22 @@ export function buildNewLine(spec: NewLineSpec): PipingNetwork {
       name: last ? "END" : `N${id}`,
       position: point,
       hydraulic: { kind: "junction", demandM3S: last ? spec.flowM3H / 3600 : 0 },
-      support: last ? { kind: spec.endSupport } : { kind: "free" },
+      support: last
+        ? { kind: spec.endSupport }
+        : spec.restLegs?.includes(i + 1)
+          ? { kind: "rest", friction: 0.3 }
+          : { kind: "free" },
     });
     const next = spec.legs[i + 1];
     const turns = !!next && countElbows([leg, next]) > 0;
+    const loss =
+      spec.elbowLosses &&
+      spec.elbows &&
+      turns &&
+      radiusM > 0 &&
+      Math.abs(unit(leg).reduce((sum, v, j) => sum + v * unit(next)[j], 0)) < 1e-8;
     edges.push({
+      ...(loss ? { hydraulicData: { fittings: [{ kind: "elbow90" as const, radiusRatio: 1.5 }] } } : {}),
       id: i + 1,
       name: `L-${i + 1}`,
       from: id - 1,
@@ -139,7 +168,10 @@ export function buildNewLine(spec: NewLineSpec): PipingNetwork {
         minorLossK: 0,
         ...(spec.elbows && turns && radiusM > 0 ? { bendRadiusM: radiusM } : {}),
         ...(spec.insulationMm > 0
-          ? { insulationThicknessM: spec.insulationMm / 1000, insulationDensityKgM3: spec.insulationDensityKgM3 }
+          ? {
+              insulationThicknessM: spec.insulationMm / 1000,
+              insulationDensityKgM3: spec.insulationDensityKgM3,
+            }
           : {}),
       },
     });
@@ -161,7 +193,7 @@ export function buildNewLine(spec: NewLineSpec): PipingNetwork {
 const field = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 
 /** Isometric sketch of the legs, fitted to the box. */
-function drawPreview(svg: SVGSVGElement, legs: Vec3[], startSupport: string, endSupport: string): void {
+function drawPreview(svg: SVGSVGElement, legs: Vec3[], startSupport: string, endSupport: string, rests:number[]): void {
   const c = Math.cos(Math.PI / 6);
   const s = Math.sin(Math.PI / 6);
   // Same handedness as the viewer's Iso preset: +X toward the viewer (right-down), +Y away (right-up).
@@ -201,6 +233,7 @@ function drawPreview(svg: SVGSVGElement, legs: Vec3[], startSupport: string, end
   svg.innerHTML = axis([1, 0, 0], "X") + axis([0, 1, 0], "Y") + axis([0, 0, 1], "Z")
     + `<polyline class="leg" points="${flat.map(at).join(" ")}"/>`
     + flat.slice(1, -1).map((p) => `<circle class="pt" cx="${at(p).split(",")[0]}" cy="${at(p).split(",")[1]}" r="2.5"/>`).join("")
+    + rests.filter(i=>i<flat.length).map(i=>'<path fill="#007e76" transform="translate('+at(flat[i])+')" d="M0 0L-5 9H5Z"/>').join("")
     + marker(flat[0], startSupport) + (flat.length > 1 ? marker(flat[flat.length - 1], endSupport) : "");
 }
 const num = (id: string) => field<HTMLInputElement>(id).valueAsNumber;
@@ -231,13 +264,13 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
     const row = document.createElement("tr");
     row.innerHTML = `<td class="nm-leg-no"></td>${["x", "y", "z"].map((axis, k) =>
       `<td><input type="number" step="any" data-axis="${axis}" value="${leg[k]}" aria-label="Δ${axis.toUpperCase()} (m)" /></td>`).join("")}
-      <td><button type="button" class="icon-close" aria-label="Remove leg">×</button></td>`;
+      <td><input type="checkbox" data-rest /></td><td><button type="button" class="icon-close" aria-label="Remove leg">×</button></td>`;
     row.querySelector("button")!.onclick = () => {
       row.remove();
       renumber();
     };
     // Enter in the last row adds the next leg, as in a spreadsheet.
-    row.querySelectorAll("input").forEach((input) => input.addEventListener("keydown", (e) => {
+    row.querySelectorAll<HTMLInputElement>("input[data-axis]").forEach((input) => input.addEventListener("keydown", (e) => {
       if (e.key === "Enter" && row === legsBody.lastElementChild) {
         e.preventDefault();
         addLeg([0, 0, 0], true);
@@ -248,15 +281,45 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
     if (focus) row.querySelector("input")?.focus();
   };
   const readLegs = (): Vec3[] => [...legsBody.rows].map((row) =>
-    [...row.querySelectorAll("input")].map((input) => input.valueAsNumber) as Vec3);
+    [...row.querySelectorAll<HTMLInputElement>("input[data-axis]")].map((input) => input.valueAsNumber) as Vec3);
+  const restLegs = () =>
+    [...legsBody.rows].flatMap((row, i) =>
+      row.querySelector<HTMLInputElement>("[data-rest]")!.checked ? [i + 1] : [],
+    );
   const renumber = () => {
     [...legsBody.rows].forEach((row, i) => (row.cells[0].textContent = String(i + 1)));
     const legs = readLegs();
+    for (const [i, row] of [...legsBody.rows].entries()) {
+      const rest = row.querySelector<HTMLInputElement>("[data-rest]")!;
+      rest.setAttribute("aria-label", "Rest after leg " + (i + 1));
+      const current = legs[i],
+        next = legs[i + 1];
+      const straight = horizontalStation(current, next);
+      rest.disabled = !straight && !rest.checked;
+      rest.title = straight
+        ? "Rest at this station, friction 0.30"
+        : "Use an intermediate point on a horizontal straight.";
+      rest.setAttribute("aria-invalid", String(!straight && rest.checked));
+    }
+    const rests = restLegs();
+    const automatic = field<HTMLInputElement>("nm-place-supports");
+    automatic.disabled = rests.length > 0;
+    if (automatic.disabled) automatic.checked = false;
+    const losses = field<HTMLInputElement>("nm-losses");
+    losses.disabled = !field<HTMLInputElement>("nm-elbows").checked;
+    if (losses.disabled) losses.checked = false;
     const length = legs.reduce((sum, leg) => sum + (leg.every(Number.isFinite) ? Math.hypot(...leg) : 0), 0);
     const elbows = field<HTMLInputElement>("nm-elbows").checked ? countElbows(legs) : 0;
-    field("nm-summary").textContent = `${legs.length} leg${legs.length === 1 ? "" : "s"} · ${length.toFixed(2)} m · ${elbows} elbow${elbows === 1 ? "" : "s"}`;
-    drawPreview(field<SVGSVGElement & HTMLElement>("nm-preview"), legs,
-      field<HTMLSelectElement>("nm-start-support").value, field<HTMLSelectElement>("nm-end-support").value);
+    field("nm-summary").textContent =
+      `${legs.length} leg${legs.length === 1 ? "" : "s"} · ${length.toFixed(2)} m · ${elbows} elbow${elbows === 1 ? "" : "s"}` +
+      (rests.length ? " · " + rests.length + " rests" : "");
+    drawPreview(
+      field<SVGSVGElement & HTMLElement>("nm-preview"),
+      legs,
+      field<HTMLSelectElement>("nm-start-support").value,
+      field<HTMLSelectElement>("nm-end-support").value,
+      rests,
+    );
   };
   field<HTMLSelectElement>("nm-start-support").onchange = () => renumber();
   field<HTMLSelectElement>("nm-end-support").onchange = () => renumber();
@@ -265,6 +328,25 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
   legsBody.oninput = renumber;
   field<HTMLInputElement>("nm-elbows").onchange = renumber;
   field<HTMLButtonElement>("nm-add-leg").onclick = () => addLeg([0, 0, 0], true);
+  function problemsFor(legs: Vec3[]) {
+    const problems = validateLegs(legs);
+    if (!problems.length && field<HTMLInputElement>("nm-elbows").checked)
+      problems.push(...elbowRoomProblems(legs, longRadiusM(Number(field<HTMLSelectElement>("nm-dn").value))));
+    return problems;
+  }
+  field<HTMLButtonElement>("nm-sketch").onclick = () => {
+    const start: Vec3 = [num("nm-x0") || 0, num("nm-y0") || 0, num("nm-z0") || 0];
+    const label =
+      "DN " +
+      field<HTMLSelectElement>("nm-dn").value +
+      " · Sch " +
+      field<HTMLSelectElement>("nm-schedule").value;
+    sketchNewLine(start, label, problemsFor, (legs) => {
+      legsBody.replaceChildren();
+      for (const leg of legs) addLeg(leg);
+      error.textContent = "";
+    });
+  };
   field<HTMLButtonElement>("nm-cancel").onclick = () => dialog.close();
   field<HTMLSelectElement>("nm-fluid").onchange = () => {
     const entry = fluids.find((f) => f.id === field<HTMLSelectElement>("nm-fluid").value);
@@ -278,10 +360,8 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
       event.preventDefault();
       error.textContent = "";
       const legs = readLegs();
-      const problems = validateLegs(legs);
-      if (!problems.length && field<HTMLInputElement>("nm-elbows").checked) {
-        problems.push(...elbowRoomProblems(legs, longRadiusM(Number(field<HTMLSelectElement>("nm-dn").value))));
-      }
+      const problems = problemsFor(legs);
+      if(legsBody.querySelector('[data-rest][aria-invalid=true]')) problems.push("Clear the marked rest or restore a horizontal straight on both sides.");
       const temperatureC = num("nm-temp");
       const pressureBarG = num("nm-press");
       const installTemperatureC = num("nm-install");
@@ -329,6 +409,8 @@ export async function openNewModelDialog(version: number): Promise<NewModelResul
             endSupport: field<HTMLSelectElement>("nm-end-support").value as EndSupport,
             legs,
             elbows: field<HTMLInputElement>("nm-elbows").checked,
+            restLegs: restLegs(),
+            elbowLosses: field<HTMLInputElement>("nm-losses").checked,
             version,
           }),
           placeSupports: field<HTMLInputElement>("nm-place-supports").checked,

@@ -1,3 +1,4 @@
+import { segmentAxis } from "./pipe-sketch.ts";
 import { Vector3 } from "three";
 import type { PipingNetwork, PipingEdge, Vec3 } from "./types.ts";
 import { pipeSpans } from "./bypass-pipe-clearance.ts";
@@ -11,6 +12,8 @@ export type DrawRequest = {
   to: number | Vec3;
   viaZ?: number;
   demandLps?: number;
+  corners?: Vec3[];
+  customBendK?: number;
 };
 export type DrawTrial = {
   network: PipingNetwork;
@@ -82,6 +85,12 @@ export function drawOptions(net: PipingNetwork, req: DrawRequest, rack?: RouteRa
     )
       throw Error("Review recorded stress data before adding a connection (" + k + ").");
   }
+  if (req.corners && req.viaZ != null) throw Error("Manual corners cannot be combined with a routing elevation.");
+  if (
+    req.corners &&
+    (req.corners.length > 99 || req.corners.some((p) => p.length !== 3 || !p.every(Number.isFinite)))
+  )
+    throw Error("Use up to 100 runs with finite coordinates.");
   const a = endpoint(net, req.from);
   const b = typeof req.to === "number" ? endpoint(net, req.to) : undefined;
   const start = a.node.position,
@@ -101,7 +110,7 @@ export function drawOptions(net: PipingNetwork, req: DrawRequest, rack?: RouteRa
     trials: DrawTrial[] = [],
     errors = new Set<string>();
   const seen = new Set<string>();
-  for (const order of orders) {
+  for (const order of req.corners ? [""] : orders) {
     const points: Vec3[] = [start];
     const add = (axis: number, v: number) => {
       const p = points[points.length - 1];
@@ -113,11 +122,25 @@ export function drawOptions(net: PipingNetwork, req: DrawRequest, rack?: RouteRa
     if (req.viaZ != null) add(2, req.viaZ);
     for (const axis of order)
       if (axis !== "Z" || req.viaZ == null) add("XYZ".indexOf(axis), end["XYZ".indexOf(axis)]);
-    add(2, end[2]);
+    if (req.corners) points.push(...req.corners, end);
+    else add(2, end[2]);
     const key = JSON.stringify(points);
     if (seen.has(key)) continue;
     seen.add(key);
     try {
+      const directions = points.slice(1).map((p, i) => {
+        const axis = segmentAxis(points[i], p);
+        if (i > 0 && axis === segmentAxis(points[i - 1], points[i]))
+          throw Error("Choose a different axis at each corner.");
+        if (points.slice(0, i + 1).some((q) => vector(q).distanceTo(vector(p)) < tol))
+          throw Error("Do not return to an earlier corner.");
+        return vector(p).sub(vector(points[i])).normalize();
+      });
+      const angles = directions.slice(1).map((d, i) => Math.acos(Math.min(1, Math.max(-1, d.dot(directions[i])))));
+      const trims = angles.map((theta) => radius * Math.tan(theta / 2));
+      const custom = angles.map((theta) => Math.abs(theta - Math.PI / 2) > 1e-7);
+      if (custom.some(Boolean) && (!Number.isFinite(req.customBendK) || req.customBendK! < 0))
+        throw Error("Enter a loss K for each non-90° turn, or use a level run.");
       a.check(points[1]);
       b?.check(points[points.length - 2]);
       const network = { ...net, nodes: [...net.nodes], edges: [...net.edges] };
@@ -131,11 +154,10 @@ export function drawOptions(net: PipingNetwork, req: DrawRequest, rack?: RouteRa
         const p = points[i],
           prev = points[i - 1],
           last = i === points.length - 1;
-        const axis = "XYZ"[p.findIndex((x, j) => x !== prev[j])];
-        if (axes.at(-1) === axis) throw Error("A vertical return needs horizontal separation.");
+        const axis = segmentAxis(prev, p);
         axes.push(axis);
         const leg = vector(p).distanceTo(vector(prev));
-        if (leg - ((i > 1 ? 1 : 0) + (last ? 0 : 1)) * radius < 0.15 - 1e-9)
+        if (leg - (trims[i - 2] ?? 0) - (trims[i - 1] ?? 0) < 0.15 - 1e-9)
           throw Error("Leave at least 150 mm of straight pipe after elbow trims.");
         length += leg;
         const to = last && b ? b.node.id : ++nextNode;
@@ -164,8 +186,11 @@ export function drawOptions(net: PipingNetwork, req: DrawRequest, rack?: RouteRa
               ? { insulationThicknessM: k.insulationThicknessM, insulationDensityKgM3: k.insulationDensityKgM3 }
               : {}),
             ...(!last ? { bendRadiusM: radius } : {}),
+            ...(custom[i - 1] ? { minorLossK: req.customBendK } : {}),
           },
-          ...(!last ? { hydraulicData: { fittings: [{ kind: "elbow90" as const, radiusRatio: 1.5 }] } } : {}),
+          ...(!last && !custom[i - 1]
+            ? { hydraulicData: { fittings: [{ kind: "elbow90" as const, radiusRatio: 1.5 }] } }
+            : {}),
         };
         runs.push(run);
         network.edges.push(run);
@@ -194,11 +219,15 @@ export function drawOptions(net: PipingNetwork, req: DrawRequest, rack?: RouteRa
         throw Error(warnings.join(" "));
       if ([a, b].some((t) => t?.edge.kind.kind === "pump"))
         warnings.push("Verify nozzle direction and body clearance with the vendor.");
+      if (custom.some(Boolean))
+        warnings.push(
+          "User K = " + req.customBendK + " per non-90° bend. Verify fitting losses and available bend angles.",
+        );
       trials.push({
         network,
         runs,
         order: axes.join(" → "),
-        length: length - (runs.length - 1) * radius * (2 - Math.PI / 2),
+        length: length - angles.reduce((sum, theta, i) => sum + 2 * trims[i] - radius * theta, 0),
         radius,
         points,
         path: spans.map((s) => s.points.map((p) => p.toArray())),

@@ -1,3 +1,7 @@
+import { beamCases } from "./pump-seat-beam.ts";
+import { bearingSites, bearingLayouts, seatLoads, type Bearing } from "./pump-rack.ts";
+import type { RouteRack } from "./bypass-rack.ts";
+import { DEFAULT_CONSTRAINTS } from "./types.ts";
 import { pipeSpans } from "./bypass-pipe-clearance.ts";
 import { relocate, type Fabrication } from "./equipment-move.ts";
 import { summarizeSize } from "./pipe-study.ts";
@@ -10,10 +14,10 @@ export interface Search {
   minInletDn: number;
   minStraightM: number;
   elbowUsd: number;
-  rests?: { friction: number; extraUsd: number };
+  rests?: { friction: number; extraUsd: number; maxGapM?: number };
 }
-export type Pattern = Fabrication & { offset: Vec3; restFraction?: number };
-export type Objective = "balanced" | "expansion" | "nozzle" | "loss" | "cost";
+export type Pattern = Fabrication & { offset: Vec3; restFraction?: number; members?: number[] };
+export type Objective = "beam" | "balanced" | "expansion" | "nozzle" | "loss" | "cost";
 
 export function patterns(s: Search): Pattern[] {
   if (!s.pumps.length || s.pumps.length > 8 || new Set(s.pumps).size !== s.pumps.length)
@@ -27,6 +31,9 @@ export function patterns(s: Search): Pattern[] {
     throw Error("Enter travel of at least 1 mm and nonnegative limits and prices.");
   if (s.rests && ![s.rests.friction, s.rests.extraUsd].every((v) => Number.isFinite(v) && v >= 0))
     throw Error("Enter nonnegative rest friction and installation allowance.");
+  const gap = s.rests?.maxGapM;
+  if (gap !== undefined && (!Number.isFinite(gap) || gap < DEFAULT_CONSTRAINTS.minClearanceM))
+    throw Error("Maximum beam gap must allow the minimum pipe clearance.");
   const plans: Pattern[] = [];
   for (const scale of [0.5, 0.75, 1])
     for (const angle of [45, 90] as const)
@@ -39,7 +46,7 @@ export function patterns(s: Search): Pattern[] {
             outletFraction,
           };
           plans.push(plan);
-          if (s.rests)
+          if (s.rests && gap === undefined)
             for (const restFraction of [1 / 3, 1 / 2, 2 / 3]) plans.push({ ...plan, restFraction });
         }
   return plans;
@@ -96,6 +103,7 @@ export interface TrialRest {
   pump: number;
   node: number;
   position: Vec3;
+  bearing?: Bearing;
 }
 
 // Work on the new horizontal leg between the two inlet elbows. Its downstream
@@ -143,7 +151,35 @@ function splitSuction(
   return { pump, node, position };
 }
 
-export function route(net: PipingNetwork, s: Search, p: Pattern, catalog?: VisualCatalog) {
+// Discover real stations on the unsplit trial. A selected layout is always
+// checked against the current rack again in route(), including on preview.
+export function beamPatterns(
+  net: PipingNetwork,
+  s: Search,
+  p: Pattern,
+  catalog?: VisualCatalog,
+  rack?: RouteRack,
+): Pattern[] {
+  const gap = s.rests?.maxGapM;
+  if (gap === undefined) return [p];
+  const trial = route(net, { ...s, rests: undefined }, p, catalog);
+  const choices = s.pumps.map((id) => {
+    const inlet = trial.legs.find((l) => l.pump === id && l.side === "inlet");
+    const run = trial.routes.find((r) => inlet && r.ids.includes(inlet.edge));
+    if (!run) throw Error("Missing suction run on E" + id + ".");
+    return bearingSites(trial.network, id, run.ids, run.turn, s.minStraightM, rack, gap);
+  });
+  return bearingLayouts(choices).map((members) => ({ ...p, members }));
+}
+
+export function route(net: PipingNetwork, s: Search, p: Pattern, catalog?: VisualCatalog, rack?: RouteRack) {
+  const gap = s.rests?.maxGapM;
+  if (
+    gap !== undefined
+      ? !Number.isFinite(gap) || p.members?.length !== s.pumps.length || p.restFraction !== undefined
+      : p.members !== undefined
+  )
+    throw Error("Expected one beam per pump for a rack layout.");
   let network = net;
   const affected: PipingNetwork["edges"] = [];
   const ports = new Set<number>(),
@@ -199,14 +235,24 @@ export function route(net: PipingNetwork, s: Search, p: Pattern, catalog?: Visua
       (e) => s.pumps.includes(e.id) && [source.from, source.to].some((n) => e.from === n || e.to === n),
     )!;
     const inlet = [source.from, source.to].includes(pump.from);
-    if (inlet && p.restFraction !== undefined) {
+    if (inlet && (p.restFraction !== undefined || gap !== undefined)) {
       if (!s.rests) throw Error("Enable sliding rest search first.");
-      const rest = splitSuction(network, pump.id, run.ids, p.restFraction, s.rests.friction);
+      let bearing: Bearing | undefined;
+      if (gap !== undefined) {
+        const member = p.members![s.pumps.indexOf(pump.id)];
+        bearing = bearingSites(network, pump.id, run.ids, run.turn, s.minStraightM, rack, gap).find(
+          (b) => b.member === member,
+        );
+        if (!bearing) throw Error("M" + member + " does not bear the suction offset of E" + pump.id + ".");
+      }
+      const rest = splitSuction(network, pump.id, run.ids, bearing?.fraction ?? p.restFraction!, s.rests.friction);
+      if (bearing) rest.bearing = bearing;
       rests.push(rest);
       contacts.add(rest.node);
     }
     return { run, id: pump.id, inlet, port: inlet ? pump.from : pump.to };
   });
+  if (gap !== undefined && rests.length !== s.pumps.length) throw Error("Missing suction seats.");
   // relocate clones the entire network per pump. Resolve all references on
   // the final network before checking lengths, or earlier splits go stale.
   const byId = new Map(network.edges.map((e) => [e.id, e]));
@@ -248,7 +294,14 @@ export function connections(net: PipingNetwork, pumps: number[]) {
       .map((l) => l.id);
   });
 }
-export function readings(bundle: PipingBundle, pumps: number[], extraUsd: number, paths: number[][]) {
+export function readings(
+  bundle: PipingBundle,
+  pumps: number[],
+  extraUsd: number,
+  paths: number[][],
+  rests: TrialRest[] = [],
+  rack?: RouteRack,
+) {
   const { stress, hydraulics } = bundle.evaluation;
   const summary = summarizeSize(bundle);
   if (summary.status === "unavailable") throw Error("Network did not converge.");
@@ -284,7 +337,13 @@ export function readings(bundle: PipingBundle, pumps: number[], extraUsd: number
   if (![loss, peak, cost, expansion, nozzle].every(Number.isFinite)) reasons.push("Incomplete comparison.");
   const dutyNeedsReview = reasons.length > 0;
   if (summary.status !== "pass") reasons.push("Network verdict · " + summary.status);
+  const loads = rests.some((r) => r.bearing) ? seatLoads(bundle, rests) : undefined;
+  const spans = loads && rack ? beamCases(rack.beams, rests, loads) : undefined;
+  const primary = spans?.filter((c) => c.key !== "susHeldForceKn");
+  const beam =
+    primary?.length && primary.every((c) => c.span) ? Math.max(...primary.map((c) => c.span!.peakKnm)) : undefined;
   return {
+    ...(loads ? { seatLoads: loads, beamCases: spans, beam } : {}),
     cases,
     decision,
     nozzle,
@@ -315,8 +374,7 @@ export type Option = {
 export function zeroFriction(net: PipingNetwork) {
   const copy = structuredClone(net);
   for (const { support } of copy.nodes) {
-    if (support.kind === "guide" || support.kind === "lineStop" || support.kind === "rest")
-      support.friction = 0;
+    if (support.kind === "guide" || support.kind === "lineStop" || support.kind === "rest") support.friction = 0;
   }
   return copy;
 }
@@ -340,10 +398,15 @@ export function rank(rows: Option[], by: Objective) {
   const score = new Map<Option, number>();
   for (const t of new Set(rows.map(tier))) {
     const group = rows.filter((r) => tier(r) === t);
-    for (const key of keys) {
+    for (const key of by === "beam" ? (["beam"] as const) : keys) {
       if (by !== "balanced" && by !== key) continue;
       // A few ulps of hydraulic noise must never count as a full objective.
-      const value = (r: Option) => Number(r.metrics[key]?.toFixed(key === "cost" ? 2 : 8));
+      const value = (r: Option) => {
+        const base = r.metrics[key];
+        const both = r.frictionless && (key === "nozzle" || key === "expansion" || key === "beam");
+        const v = both ? Math.max(base ?? NaN, r.frictionless![key] ?? NaN) : base;
+        return Number(v?.toFixed(key === "cost" ? 2 : 8));
+      };
       const values = group.map(value).filter((x): x is number => x != null && Number.isFinite(x));
       const low = Math.min(...values),
         span = Math.max(...values) - low;

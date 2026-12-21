@@ -76,8 +76,8 @@ Adding a sliding rest under each suction line brings that figure down to **90.4%
   allowable. The workbench shows which pipe governs in each layout.
 - **Pump loads.** With support friction, the transverse force on the discharge nozzle
   governs for both pumps. It reaches 90.4% of its limit on PUMP_A and 79.2% on PUMP_B.
-  A separate [zero-friction run](docs/PUMP_ROUTING.md#a-station-within-table-5)
-  gives 90.4% and 89.6%. A suction moment governs on PUMP_B in that run.
+  The [envelope including the zero-friction repeat](docs/PUMP_ROUTING.md#a-station-within-table-5)
+  gives 90.4% and 89.6%. A suction moment governs on PUMP_B in the repeat.
 - **Hydraulics.** At 22 L/s per pump, the maximum head loss across a pump’s
   suction and discharge connections rises from 0.078 m to 0.187 m.
   The minimum NPSH margin drops from 34.39 m to 34.34 m.
