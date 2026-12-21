@@ -1,0 +1,179 @@
+#draw-pipe {
+  inset: 0;
+  position: fixed;
+  margin: 0;
+  border: 0;
+  max-width: none;
+  max-height: none;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  overflow: hidden;
+  background: transparent;
+  color: var(--text);
+  font: 12px/1.45 var(--font-sans);
+}
+#draw-pipe::backdrop {
+  background: transparent;
+}
+#draw-pipe .dp-surface {
+  position: absolute;
+  cursor: crosshair;
+}
+#draw-pipe .dp-nodes button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  padding: 2px 6px;
+  border: 1px solid #86bdce;
+  border-radius: 10px;
+  background: #132a3c;
+  color: #e0f9ff;
+  cursor: pointer;
+  font: 600 11px/1.4 var(--font-sans);
+}
+#draw-pipe .dp-nodes button:hover,
+#draw-pipe .dp-nodes button[data-selected="start"],
+#draw-pipe .dp-nodes button[data-selected="end"] {
+  background: #087b84;
+  border-color: #aafff4;
+  box-shadow: 0 0 0 3px #13d7bd66;
+  z-index: 1;
+}
+#draw-pipe section {
+  position: absolute;
+  z-index: 2;
+  right: 15px;
+  top: 100px;
+  width: min(332px, 94vw);
+  max-height: calc(100% - 115px);
+  overflow: auto;
+  background: var(--panel, #fff);
+  border-radius: 7px;
+  box-shadow: 0 8px 28px #0003;
+  border: 1px solid var(--border);
+}
+#draw-pipe header,
+#draw-pipe .dp-row,
+#draw-pipe footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#draw-pipe header {
+  font-size: 14px;
+  padding: 10px 15px;
+  background: #12354a;
+  color: white;
+}
+#draw-pipe header button {
+  color: white;
+}
+#draw-pipe .dp-body {
+  padding: 14px;
+  display: grid;
+  gap: 10px;
+}
+#draw-pipe .dp-row label {
+  display: grid;
+  gap: 3px;
+  min-width: 0;
+  flex: 1;
+  font-size: 11px;
+}
+#draw-pipe .dp-row input,
+#draw-pipe .dp-row select {
+  font-size: 12px;
+  min-width: 0;
+  width: 100%;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 5px;
+}
+#draw-pipe .dp-row > select {
+  width: auto;
+}
+#draw-pipe .dp-coords .dp-row + .dp-row {
+  margin-top: 8px;
+}
+#draw-pipe .dp-rule {
+  height: 1px;
+  background: var(--border);
+}
+#draw-pipe small {
+  color: var(--muted);
+  font-size: 11px;
+}
+#draw-pipe .dp-geometry,
+#draw-pipe .dp-check {
+  white-space: pre-line;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+#draw-pipe .dp-check {
+  background: #e5f6f3;
+  color: #095b55;
+  border-left: 3px solid #179489;
+  padding: 8px 10px;
+}
+#draw-pipe .dp-check[data-level="warn"] {
+  background: #fff2de;
+  color: #873908;
+  border-color: #dc812e;
+}
+#draw-pipe .dp-routes {
+  display: flex;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+#draw-pipe .dp-routes [aria-pressed="true"] {
+  background: #087b84;
+  color: #fff;
+}
+#draw-pipe .dp-results {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+#draw-pipe .dp-results div {
+  display: grid;
+  padding: 6px 10px;
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  font-size: 11px;
+}
+#draw-pipe .dp-results b {
+  font-size: 16px;
+}
+#draw-pipe details {
+  grid-column: 1/-1;
+  overflow-wrap: anywhere;
+}
+#draw-pipe summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+#draw-pipe .dp-body > :empty {
+  display: none;
+}
+#draw-pipe footer {
+  border-top: 1px solid var(--border);
+  padding: 10px 0;
+  position: sticky;
+  bottom: 0;
+  background: var(--panel, #fff);
+  margin-bottom: -10px;
+}
+#draw-pipe .dp-higher[hidden] {
+  display: none;
+}
+@media (max-width: 700px) {
+  #draw-pipe section {
+    top: auto;
+    bottom: 0;
+    right: 0;
+    max-height: 52%;
+    width: 100%;
+  }
+}

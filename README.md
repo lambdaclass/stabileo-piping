@@ -21,7 +21,7 @@
 [![A twin-pump hot water station before and after rerouting. Moving the pumps 3 m and adding two suction supports brings peak expansion stress from 116.8% to 25.3% of the allowable. Both pumps meet API 610 Table 5 in the revised model.](docs/media/twin-pump-routing.gif)](docs/media/twin-pump-routing.gif)
 
 <p align="center"><sub>
-  Peak expansion stress drops from <strong>116.8% to 25.3%</strong> of the allowable while each pump still delivers <strong>22 L/s</strong>.<br>
+  Peak expansion stress drops from <strong>116.8% to 25.3%</strong> of the allowable at a fixed demand of <strong>44 L/s</strong>.<br>
   Both pumps meet <strong>API 610 Table 5</strong> in the revised model. The highest nozzle load reaches <strong>90.4%</strong> of its limit.<br>
   <a href="#recreate-the-installation">Compare the two models</a> ·
   <a href="docs/PUMP_ROUTING.md#a-station-within-table-5">Check the numbers</a> ·
@@ -62,7 +62,8 @@ stress model and support load sheet are separate, each person reviewing the chan
 that all three still describe the same installation. Stabileo Piping keeps the geometry and
 operating conditions together so the team can review the consequences of one edit.
 
-The two pumps in the animation each deliver 22 L/s of water at 150 °C. In the original
+The station supplies water at 150 °C. The model fixes demand at 44 L/s and the two
+symmetric branches split the flow equally. In the original
 layout, the short suction branches leave little room for thermal expansion. Both exceed
 the allowable expansion stress where they meet the supply header.
 
@@ -73,15 +74,17 @@ Adding a sliding rest under each suction line brings that figure down to **90.4%
 
 - **Pipe stress.** Peak expansion stress falls from 116.8% to 25.3% of the ASME B31.3
   allowable. The workbench shows which pipe governs in each layout.
-- **Pump loads.** The transverse force on the discharge nozzle governs for both pumps.
-  It reaches 90.4% of its limit on PUMP_A and 79.2% on PUMP_B. Both pumps also
-  meet Table 5 when the solver repeats the check without support friction.
-- **Hydraulics.** Both pumps still deliver 22 L/s. The maximum head loss across a pump’s
+- **Pump loads.** With support friction, the transverse force on the discharge nozzle
+  governs for both pumps. It reaches 90.4% of its limit on PUMP_A and 79.2% on PUMP_B.
+  A separate [zero-friction run](docs/PUMP_ROUTING.md#a-station-within-table-5)
+  gives 90.4% and 89.6%. A suction moment governs on PUMP_B in that run.
+- **Hydraulics.** At 22 L/s per pump, the maximum head loss across a pump’s
   suction and discharge connections rises from 0.078 m to 0.187 m.
   The minimum NPSH margin drops from 34.39 m to 34.34 m.
 - **Supports and cost.** The new rests, N40 and N41, carry part of the pipe weight.
-  The example estimate rises from $11,548 to $15,954, excluding installation,
-  foundations and new steelwork.
+  The workbench estimate rises from $11,548 to $14,514. The route study adds
+  $180 per new elbow, bringing the revised estimate to $15,954. Installation,
+  foundations and new steelwork are excluded.
 
 The steelwork in this example is a clearance reference. The [study notes](docs/PUMP_ROUTING.md#a-station-within-table-5)
 list the remaining clearance and engineering checks. A separate [coupled study](docs/STRUCTURAL_COUPLING.md)
@@ -106,6 +109,10 @@ it also flags a tee whose type was never declared.
 [![Code trace for E3 with the expansion check, governing member end, signed actions and tee assumption](docs/media/stress-trace.webp)](docs/media/stress-trace.webp)
 
 ### Change the layout and see what follows
+
+[Draw a pipe](docs/DRAW_PIPE.md) between nodes or out to a new endpoint.
+Try different elbow orders, find a clear elevation and see the whole network's
+stress and velocity before applying the edit.
 
 | [Move a pump and reconnect it](docs/WORKBENCH_12.md) | [Keep room to pull the motor](docs/WORKBENCH_11.md) |
 | --- | --- |
@@ -204,9 +211,10 @@ Use **Download raw file** on GitHub for each model and the two reference files b
 5. Repeat with the revised station. Turn on **Display → Support tags** to locate N40 and N41.
 
 To explore other layouts, start from the original station and choose **Suggest routes…**
-on PUMP_A. The [route search](docs/PUMP_ROUTING.md#reproduce-the-two-pump-example) moves
-the pumps and reconnects the pipes. The revised example also includes two new supports
-that the search does not place automatically.
+on PUMP_A. The default search moves the pumps and reconnects the pipes.
+Enable [Search suction rests](docs/PUMP_ROUTING.md#search-pump-positions-and-suction-rests-together)
+to compare support locations as well. The sampled layout uses slightly different
+bend positions from the saved example in the animation.
 
 ### Recreate the smaller example
 

@@ -96,6 +96,8 @@ pub(crate) fn solve_solution(
     let compiled = compile_network(net, cond, opts)?;
     if backbone {
         crate::compiler::check_review_movements(net, &cond.id, &compiled)?;
+    } else {
+        crate::compiler::check_case_movements(net, &cond.id, &compiled)?;
     }
 
     let has_friction = compiled.use_nonlinear_contact
@@ -196,7 +198,7 @@ pub(crate) fn evaluate_solution(
             set.frictionless_repeat = k != 0;
         }
         out = Some(match out {
-            Some(prev) => envelope_stress_results(prev, res),
+            Some(prev) => envelope_stress_results(prev, res)?,
             None => res,
         });
     }
@@ -2517,7 +2519,7 @@ pub(crate) fn envelope_pipeline(
     Some(a)
 }
 
-fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
+fn envelope_stress_results(a: StressResult, b: StressResult) -> Result<StressResult, String> {
     let b_edges: HashMap<EdgeId, &EdgeStressResult> =
         b.edges.iter().map(|e| (e.edge_id, e)).collect();
     let mut edges = Vec::with_capacity(a.edges.len());
@@ -2625,16 +2627,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         }
     }
 
-    let mut pump_checks = Vec::with_capacity(a.pump_checks.len());
-    for (idx, pa) in a.pump_checks.iter().enumerate() {
-        if let Some(pb) = b.pump_checks.get(idx) {
-            let mut check = pa.clone();
-            check.include(pb.clone());
-            pump_checks.push(check);
-        } else {
-            pump_checks.push(pa.clone());
-        }
-    }
+    let pump_checks = crate::api610::paired_checks(a.pump_checks, b.pump_checks)?;
 
     let mut warnings = a.warnings;
     for w in b.warnings {
@@ -2659,7 +2652,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         row.frictionless_repeat = true;
         row
     }));
-    StressResult {
+    Ok(StressResult {
         converged,
         passed: passed && bilinear_screens.is_empty(),
         bilinear_screens,
@@ -2701,7 +2694,7 @@ fn envelope_stress_results(a: StressResult, b: StressResult) -> StressResult {
         condition_displacements: Vec::new(),
         condition_stresses: Vec::new(),
         condition_ranges: Vec::new(),
-    }
+    })
 }
 
 fn solve_linear_cases(

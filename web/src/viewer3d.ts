@@ -1650,7 +1650,30 @@ export class PipingViewer3D {
 
   private accessDraft?: THREE.Group;
 
-  public previewRelocation(id:number|number[], offset:Vec3, runs:Vec3[][], panelWidth:number, view:string) {
+  public drawPipeFrame(points:Vec3[], panelWidth:number, top:boolean) {
+    if (this.playback || this.splitLabels || this.projectionSheet || this.deformPoints || this.section || this.isIsolated ||
+        this.hiddenEdges.size || this.hiddenNodes.size)
+      throw Error("Restore the full undeformed model before drawing a pipe.");
+    const dir=top ? new THREE.Vector3(0,-.0001,1) : new THREE.Vector3(1,-1.65,1.05);
+    const bounds=new THREE.Box3().setFromPoints(points.map(vec3ToThree)).expandByScalar(.65);
+    this.framePoints(this.boxCorners(bounds),dir.normalize(),false,panelWidth);
+    this.camera.updateMatrixWorld();
+    const rect=this.renderer.domElement.getBoundingClientRect();
+    return {
+      rect,
+      project:(p:Vec3)=>{
+        const q=vec3ToThree(p).project(this.camera);
+        return [rect.left+(1+q.x)*rect.width/2,rect.top+(1-q.y)*rect.height/2];
+      },
+      intersect:(x:number,y:number,z:number)=>{
+        const ray=new THREE.Raycaster();
+        ray.setFromCamera(new THREE.Vector2(2*(x-rect.left)/rect.width-1,1-2*(y-rect.top)/rect.height),this.camera);
+        return ray.ray.intersectPlane(new THREE.Plane(WORLD_Z,-z),new THREE.Vector3())?.toArray();
+      }
+    };
+  }
+
+  public previewRelocation(id:number|number[], offset:Vec3, runs:Vec3[][], panelWidth:number, view:string, color=0x00c8cd) {
     this.previewAccess();
     const group=this.accessDraft=new THREE.Group();
     const bounds=new THREE.Box3();
@@ -1663,7 +1686,7 @@ export class PipingViewer3D {
       group.add(moved);
       bounds.expandByObject(moved);
     }
-    const material=new THREE.MeshBasicMaterial({color:0x00c8cd,transparent:true,depthTest:false,opacity:.88});
+    const material=new THREE.MeshBasicMaterial({color,transparent:true,depthTest:false,opacity:.88});
     const marker=new THREE.SphereGeometry(.046,16,10);
     for(const points of runs) {
       const path=points.map(vec3ToThree);
@@ -1689,6 +1712,7 @@ export class PipingViewer3D {
       }
     }
     this.scene.add(group);
+    if(view==="Keep") return;
     const dir=view==="Top"?new THREE.Vector3(0,-.0001,1):view==="Front"?new THREE.Vector3(0,-1,0):new THREE.Vector3(1,-1.65,1.05);
     this.framePoints(this.boxCorners(bounds.expandByScalar(.42)),dir.normalize(),false,panelWidth);
   }

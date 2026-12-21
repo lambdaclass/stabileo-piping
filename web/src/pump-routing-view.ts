@@ -14,6 +14,7 @@ import "./pump-routing.css";
 
 type Report = {
   base: Metrics;
+  baseFrictionless?: Metrics;
   rows: Option[];
   rejected: [string, number][];
   version: string;
@@ -39,9 +40,12 @@ export function suggestRoutes(
     const rack = readRack(),
       pose = viewer.capturePose(),
       snapshot = JSON.stringify([net, catalog, rack]);
-    const boxes = viewer
-      .rackEnvelopes()
-      .map(({ spec, bounds, error }) => ({ spec, error, min: bounds.min.toArray(), max: bounds.max.toArray() }));
+    const boxes = viewer.rackEnvelopes().map(({ spec, bounds, error }) => ({
+      spec,
+      error,
+      min: bounds.min.toArray(),
+      max: bounds.max.toArray(),
+    }));
     const dlg = document.createElement("dialog");
     dlg.className = "modal-card";
     dlg.id = "pump-routes";
@@ -57,6 +61,13 @@ export function suggestRoutes(
             <label>Spool ≥ mm<input name="spool" type="number" min="0" step="any" value="150" required></label>
             <label>USD / elbow<input name="price" type="number" min="0" step="any" value="180" required></label>
           </div>
+          <div class="pr-rest">
+            <label><input type="checkbox" name="rests"> Search suction rests</label>
+            <fieldset disabled hidden>
+              <label>Friction μ<input name="mu" type="number" value="0.30" min="0" step="any" required></label>
+              <label>Extra USD / rest<input name="restCost" type="number" value="0" min="0" step="any" required></label>
+            </fieldset>
+          </div>
           <section><small>45° / 90° · R = 1.5 × DN<br>Project targets and illustrative prices</small>
           <button class="btn btn-primary btn-sm" type="submit">Compare routes</button></section>
         </form>
@@ -67,13 +78,14 @@ export function suggestRoutes(
             <select name="camera" aria-label="Preview camera"><option>Iso</option><option>Top</option><option>Front</option></select>
           </section>
           <div class="pr-scroll"><table>
-          <thead><tr><th>Route</th><th>Move</th><th>EXP</th><th>Table 5</th><th>Loss m</th><th>Estimate</th></tr></thead>
+          <thead><tr><th>Route</th><th>Move</th><th class="pr-count" title="Suction rest position from header" hidden>Rest at</th><th>EXP</th><th>Table 5</th><th class="pr-mu" title="Table 5 with zero friction" hidden>μ = 0</th><th>Loss m</th><th>Estimate</th></tr></thead>
           <tbody></tbody></table></div>
           <div class="pr-info"></div>
           <details><summary>Pump arrangement, access and straight lengths</summary><div class="pr-legs"></div></details>
           <details><summary>Load cases and solver notes</summary><div class="pr-notes"></div></details>
           <details><summary>Ranking and exclusions</summary>
-            <p>Network verdict first, then pump checks and approval status. Balanced gives equal weight to EXP, Table 5, loss and estimate, scaled to the range within each group. EXP covers the network. Table 5 is the highest selected pump ratio across load cases. Loss is the worst sum on the two connecting lines of a selected pump. Estimate adds the new elbow allowance to the network cost.</p>
+            <p>Network verdict first, then pump checks and approval status. Balanced gives equal weight to EXP, Table 5, loss and estimate, scaled to the range within each group. EXP covers the network. Table 5 is the highest selected pump ratio across load cases. Loss is the worst sum on the two connecting lines of a selected pump. Estimate adds the elbow allowance to the network cost, which already includes the rests. Extra USD / rest adds installation cost.</p>
+            <p class="pr-scope" hidden>Search one sliding rest on each horizontal suction offset at the same share from the header, or none. A second solve sets friction to zero on all rests, guides and stops. Each trial takes the less favorable eligibility tier of the two solves. Scores use as-modelled values. Applying a trial keeps the entered friction. Verify all support seats and steel independently.</p>
             <div class="pr-excluded"></div>
           </details>
           <label class="pr-confirm"><input type="checkbox"> I reviewed the open checks and moved restraints.</label>
@@ -100,6 +112,11 @@ export function suggestRoutes(
       label.append(box, "E" + edge.id + " " + (edge.name ?? ""));
       pumps.append(label);
     }
+    const rests = get<HTMLInputElement>("[name=rests]");
+    const restInputs = get<HTMLFieldSetElement>(".pr-rest fieldset");
+    rests.onchange = () => {
+      restInputs.hidden = restInputs.disabled = !rests.checked;
+    };
     let worker: Worker | undefined, study: Report | undefined, chosen: Option | undefined, search: Search;
     let draft: ReturnType<typeof route> | undefined;
     const valid = () => dlg.open && current() && snapshot === JSON.stringify([net, catalog, readRack()]);
@@ -121,9 +138,19 @@ export function suggestRoutes(
     }
     function draw() {
       if (!draft || !chosen || !dlg.open) return;
-      const paths = pipeSpans(draft.network, draft.affected, 0, (e) => (e.kind.kind === "pipe" ? 0 : undefined))
+      const paths = pipeSpans(draft.network, draft.affected, 0, (e) =>
+        e.kind.kind === "pipe" ? 0 : undefined,
+      )
         .filter((s) => s.selected)
         .map((s) => s.points.map((p) => p.toArray()));
+      // The triangles mark analytical seats only. There is no assumption of
+      // a structural member or a particular shoe size below the pipe.
+      for (const { position } of draft.rests) {
+        const [x, y, z] = position;
+        const d = camera.value === "Top" ? 0.33 : 0;
+        const h = d ? 0 : 0.33;
+        paths.push([position, [x - 0.19, y - d, z - h], [x + 0.19, y - d, z - h], position]);
+      }
       const inset =
         document.getElementById("viewport-stage")!.getBoundingClientRect().right -
         dlg.getBoundingClientRect().left;
@@ -149,6 +176,25 @@ export function suggestRoutes(
           "  ·  " +
           (m.verdict === "pass" ? "Network checks passed" : "Network " + m.verdict.toUpperCase()),
       ).className = "pr-decision";
+      if (r.frictionless) {
+        const repeat = r.frictionless;
+        const f = line(
+          info,
+          "μ = 0 · " + repeat.decision + " " + pct(repeat.nozzle) + " · Network " + repeat.verdict,
+        );
+        if (repeat.dutyNeedsReview || repeat.verdict !== "pass" || repeat.decision !== "Table 5")
+          f.className = "pr-decision";
+        if (draft.rests.length)
+          line(
+            info,
+            "△  New suction rests · " +
+              draft.rests.map((s) => "N" + s.node).join(", ") +
+              " · " +
+              pct(r.pattern.restFraction) +
+              " from header · Check bearing and capacity",
+          ).className = "pr-new";
+        else line(info, "No new rests");
+      }
       line(
         info,
         "Peak stress " +
@@ -183,6 +229,11 @@ export function suggestRoutes(
             " / Outlet " +
             (outgoing.join(" → ") || "—"),
         );
+        for (const rest of draft.rests.filter((s) => s.pump === id))
+          line(
+            legs,
+            "New rest N" + rest.node + " · XYZ " + rest.position.map((x) => num(x, 3)).join(", ") + " m",
+          );
         const directions = r.removal.find((d) => d.pump === id)?.directions;
         line(
           legs,
@@ -198,7 +249,10 @@ export function suggestRoutes(
               " · " +
               draft.legs
                 .filter((l) => l.pump === id && l.side === side)
-                .map((l) => "E" + l.edge + " " + num(l.straightM * 1000, 0) + " mm" + (l.nozzle ? " (port)" : ""))
+                .map(
+                  (l) =>
+                    "E" + l.edge + " " + num(l.straightM * 1000, 0) + " mm" + (l.nozzle ? " (port)" : ""),
+                )
                 .join(" · "),
           );
       }
@@ -206,7 +260,10 @@ export function suggestRoutes(
         legs,
         "Tangent lengths only. Verify fit-up, slope, nozzle alignment, supports and maintenance access independently.",
       );
-      for (const c of m.cases)
+      for (const c of [
+        ...m.cases,
+        ...(r.frictionless?.cases.map((c) => ({ ...c, frictionlessRepeat: true })) ?? []),
+      ])
         line(
           notes,
           "E" +
@@ -231,13 +288,27 @@ export function suggestRoutes(
                   : "Table 5"),
         );
       for (const n of [...m.reasons, ...r.warnings, ...m.notes]) line(notes, n);
+      if (r.frictionless)
+        for (const n of [...r.frictionless.reasons, ...r.frictionless.notes]) line(notes, "μ = 0 · " + n);
       draw();
     }
     function render() {
       if (!study) return;
       body.replaceChildren();
       const base = body.insertRow();
-      for (const c of ["Current", "—", ...dataCells(study.base)]) base.insertCell().textContent = c;
+      get(".pr-count").hidden = get(".pr-mu").hidden = get(".pr-scope").hidden = !search.rests;
+      const metrics = (m: Metrics, repeat?: Metrics) => {
+        const cells = dataCells(m);
+        if (search.rests) cells.splice(2, 0, pct(repeat?.nozzle));
+        return cells;
+      };
+      for (const c of [
+        "Current",
+        "—",
+        ...(search.rests ? ["—"] : []),
+        ...metrics(study.base, study.baseFrictionless),
+      ])
+        base.insertCell().textContent = c;
       const sorted = rank(study.rows, order.value as Objective);
       for (const [i, r] of sorted.entries()) {
         const tr = body.insertRow(),
@@ -252,7 +323,14 @@ export function suggestRoutes(
           r.metrics.decision;
         btn.onclick = () => select(r, tr);
         tr.insertCell().append(btn);
-        for (const c of [travel(r) + " mm", ...dataCells(r.metrics)]) tr.insertCell().textContent = c;
+        const move = travel(r) + (search.rests ? "" : " mm");
+        get("thead th:nth-child(2)").textContent = search.rests ? "Move mm" : "Move";
+        for (const c of [
+          move,
+          ...(search.rests ? [pct(r.pattern.restFraction)] : []),
+          ...metrics(r.metrics, r.frictionless),
+        ])
+          tr.insertCell().textContent = c;
         tr.onclick = (e) => {
           if (e.target !== btn) select(r, tr);
         };
@@ -280,6 +358,7 @@ export function suggestRoutes(
         minInletDn: value("inlet"),
         minStraightM: value("spool") / 1000,
         elbowUsd: value("price"),
+        ...(rests.checked ? { rests: { friction: value("mu"), extraUsd: value("restCost") } } : {}),
       };
       try {
         patterns(search);
@@ -302,7 +381,8 @@ export function suggestRoutes(
                 data.rejected.map(([why, n]: [string, number]) => n + " × " + why).join(" "),
             );
           study = data;
-          status.textContent = data.rows.length + " of " + data.total + " patterns compared · Trial layouts only";
+          status.textContent =
+            data.rows.length + " of " + data.total + " patterns compared · Trial layouts only";
           out.hidden = false;
           render();
         };
@@ -328,6 +408,7 @@ export function suggestRoutes(
               selected: chosen.pattern,
               rack: rack?.name,
               legs: draft.legs,
+              addedRests: draft.rests,
               restraints: draft.restraints,
               review: search.pumps.map((id) => inspectPump(draft!.network, id, catalog)),
             },

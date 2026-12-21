@@ -42,9 +42,7 @@ pub fn render_markdown_report_with(
     let _ = writeln!(out, "**Network:** {}  ", net.name);
     let _ = writeln!(out, "**IR Schema Version:** {}  ", net.version);
     let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval));
-    if eval.stress.pump_checks.iter().any(|p| {
-        p.requires_purchaser_approval || p.cases.iter().any(|case| case.requires_purchaser_approval)
-    }) {
+    if eval.stress.pump_checks.iter().any(|p| p.passed == Some(true) && p.requires_purchaser_approval) {
         let _ = writeln!(out, "**Pump review:** API 610 Annex F requires purchaser approval. See the pump cases below.  ");
     }
     if !eval.stress.unverified_sif_nodes.is_empty() {

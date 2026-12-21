@@ -10,7 +10,16 @@ import {
 } from "../src/wasm/piping_wasm.js";
 import { normalizeBundle, DEFAULT_CONSTRAINTS } from "../src/types.ts";
 import { toWasmNetwork } from "../src/engine.ts";
-import { patterns, rank, route, readings, inspectPump, connections } from "../src/pump-routing.ts";
+import {
+  patterns,
+  rank,
+  route,
+  readings,
+  inspectPump,
+  connections,
+  installedAllowance,
+  zeroFriction,
+} from "../src/pump-routing.ts";
 import { parseCatalog } from "../src/catalog.ts";
 import { relocationClearance } from "../src/relocation-clearance.ts";
 import { Matrix4, Vector3 } from "three";
@@ -250,5 +259,74 @@ test("supported station adds no proximity flags and leaves both outward motor pa
     const ctx = accessContext(net, id, volumes, rack);
     const removal = ctx.inspect({ part: "motor", direction, start: 0, width: 0, height: 0, padding: 0.05, depth: 1.4 });
     assert.deepEqual(removal.hits, []);
+  }
+});
+
+test("rest stations are measured from the header even on reversed suction pipes", () => {
+  const joint = { ...search, travel: [-3, 0, 0], rests: { friction: 0.3, extraUsd: 35 } };
+  const trial = {
+    ...plan,
+    offset: joint.travel,
+    inletFraction: 0.7,
+    outletFraction: 0.2,
+    restFraction: 1 / 3,
+  };
+  assert.equal(patterns(joint).length, 288);
+  assert.throws(() => patterns({ ...joint, rests: { friction: -0.1, extraUsd: 0 } }), /nonnegative/);
+  const net = normalizeBundle(JSON.parse(raw("twin-pump-station.json"))).network;
+  const initial = structuredClone(net);
+  const r = route(net, joint, trial);
+  assert.deepEqual(net, initial);
+  assert.equal(r.rests.length, 2);
+  assert.equal(r.elbows, 8);
+  assert.equal(installedAllowance(joint, r.elbows, r.rests.length), 1510);
+  assert.equal(r.legs.length, 14);
+  const copy = zeroFriction(r.network);
+  for (const rest of r.rests) {
+    assert.equal(r.network.nodes.find((n) => n.id === rest.node).support.friction, 0.3);
+    assert.equal(copy.nodes.find((n) => n.id === rest.node).support.friction, 0);
+    assert.ok(Math.abs(rest.position[0] - 2.5) < 1e-9);
+    assert.ok(Math.abs(Math.abs(rest.position[1]) - 1.31) < 1e-9);
+  }
+  const inlet = net.edges.find((e) => e.id === 3);
+  [inlet.from, inlet.to] = [inlet.to, inlet.from];
+  const reversed = route(net, joint, trial);
+  assert.ok(Math.abs(reversed.rests[0].position[0] - r.rests[0].position[0]) < 1e-9);
+  for (const proposal of [r, reversed]) {
+    const chain = proposal.routes
+      .find((x) => x.source === 3)
+      .ids.map((id) => proposal.network.edges.find((e) => e.id === id));
+    assert.equal(chain.length, 4);
+    assert.equal(chain.flatMap((e) => e.hydraulicData?.fittings ?? []).length, 2);
+    assert.equal(chain.filter((e) => e.kind.bendRadiusM).length, 2);
+    assert.equal(
+      chain.reduce((k, e) => k + (e.kind.minorLossK ?? 0), 0),
+      inlet.kind.minorLossK ?? 0,
+    );
+  }
+  assert.throws(() => route(net, joint, { ...trial, restFraction: 0.01 }), /elbow|spool/);
+});
+
+test("a cheap layout needing purchaser approval without friction ranks behind Table 5", () => {
+  const metrics = { verdict: "pass", cost: 500, nozzle: 0.8, expansion: 0.2, loss: 0.2, decision: "Table 5" };
+  const safer = { pattern: plan, metrics, frictionless: metrics };
+  const cheap = {
+    pattern: plan,
+    metrics: { ...metrics, cost: 10 },
+    frictionless: { ...metrics, nozzle: 1.2, decision: "Purchaser approval required" },
+  };
+  assert.equal(rank([cheap, safer], "cost")[0], safer);
+});
+
+test("a failed pump keeps conditional checks in the detail without an approval banner", () => {
+  const reply = JSON.parse(execute_command_json(JSON.stringify({
+    command: "generateReport", network: toWasmNetwork(stationExample("")), constraints: DEFAULT_CONSTRAINTS,
+  })));
+  assert.ok(reply.data, reply.message);
+  const { evaluation, markdown, html } = reply.data;
+  assert.ok(evaluation.stress.pumpChecks.some(p => p.passed === false && p.cases.some(c => c.requiresPurchaserApproval)));
+  for (const text of [markdown, html]) {
+    assert.match(text, /Purchaser approval required/);
+    assert.doesNotMatch(text, /API 610 Annex F requires purchaser approval/);
   }
 });
