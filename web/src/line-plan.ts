@@ -1,15 +1,24 @@
 import type { PipingNetwork } from "./types.ts";
 import type { LineSchedule } from "./line-schedule.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
+import { readWelds, type LineWeld } from "./line-weld.ts";
 
 export type { SpoolAllowance as EndAllowance } from "./spool-lengths.ts";
 import type { SpoolAllowance as EndAllowance } from "./spool-lengths.ts";
-export type LinePlan = { line: string; basis: string; breaks: number[]; allowances: EndAllowance[] };
+/** `welds` is present only when the register has entries, so older plans keep their shape. */
+export type LinePlan = {
+  line: string;
+  basis: string;
+  breaks: number[];
+  allowances: EndAllowance[];
+  welds?: LineWeld[];
+};
 
 export function readPlans(value: unknown): LinePlan[] {
   if (value === undefined) return [];
   if (!Array.isArray(value)) throw Error("Invalid spool plans.");
   const ids = new Set<string>();
+  const marks = new Map<string, string>();
   return value.map((r) => {
     if (
       !r ||
@@ -44,7 +53,21 @@ export function readPlans(value: unknown): LinePlan[] {
       runs.add(a.run);
       return { run: a.run, fromMm: a.fromMm, toMm: a.toMm, source: a.source.trim() };
     });
-    return { line: r.line, basis: r.basis, breaks: [...r.breaks], allowances };
+    const welds = readWelds(r.welds, r.line);
+    for (const w of welds) {
+      // The same mark at the same node on two lines would count one weld twice.
+      const key = w.node + " " + w.id.toUpperCase();
+      if (marks.has(key))
+        throw Error("Weld " + w.id + " at N" + w.node + " is already recorded on " + marks.get(key) + ".");
+      marks.set(key, r.line);
+    }
+    return {
+      line: r.line,
+      basis: r.basis,
+      breaks: [...r.breaks],
+      allowances,
+      ...(welds.length ? { welds } : {}),
+    };
   });
 }
 
@@ -88,8 +111,9 @@ export function parseBreaks(text: string) {
     : [];
 }
 export function replacePlan(net: PipingNetwork, plan: LinePlan) {
-  const plans = readPlans(net.linePlans).filter((p) => p.line !== plan.line);
-  if (plan.allowances.length || plan.breaks.length) plans.push(...readPlans([plan]));
+  const others = readPlans(net.linePlans).filter((p) => p.line !== plan.line);
+  const used = plan.allowances.length || plan.breaks.length || plan.welds?.length;
+  const plans = used ? readPlans([...others, plan]) : others;
   const next = { ...net };
   if (plans.length) next.linePlans = plans;
   else delete next.linePlans;

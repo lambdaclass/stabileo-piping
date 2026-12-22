@@ -96,6 +96,12 @@
   width: 180px;
   max-width: 200px;
 }
+#line-drawings .ld-welds input[name="weld-id"] {
+  width: 74px;
+}
+#line-drawings .ld-welds input:is([name="weld-detail"], [name="weld-source"]) {
+  width: 160px;
+}
 #line-drawings .ld-sheet circle[data-node] {
   cursor: pointer;
 }

@@ -1,6 +1,7 @@
 import type { LineSchedule, ScheduleSource, EndPoint } from "./line-schedule.ts";
 import type { Vec3 } from "./types.ts";
 import { textCell } from "./revision-quantities.ts";
+import { weldPlace, type LineWeld } from "./line-weld.ts";
 
 export const rowsPerSheet = 14;
 export type SheetInfo = ScheduleSource & {
@@ -11,6 +12,7 @@ export type SheetInfo = ScheduleSource & {
   title: string;
   spool?: string;
   breaks?: number[];
+  welds?: LineWeld[];
   draft?: boolean;
 };
 export function registerCsv(rows: string[][], info: SheetInfo) {
@@ -63,7 +65,8 @@ const raw = ([x, y, z]: Vec3, flip: boolean): Point => [
 const ink = "#152e42",
   teal = "#007b81",
   grey = "#536c7a",
-  gold = "#bd6424";
+  gold = "#bd6424",
+  violet = "#6b3fa0";
 const path = (a: Point, b: Point, color: string, w: number, dash = "") =>
   `<line x1="${a[0]}" y1="${a[1]}" x2="${b[0]}" y2="${b[1]}" stroke="${color}" stroke-width="${w}" stroke-linecap="round" stroke-dasharray="${dash}"/>`;
 const rect = (x: number, y: number, w: number, h: number, fill: string, border = "none", r = 0) =>
@@ -158,19 +161,36 @@ export function lineDrawing(scope: LineSchedule, info: SheetInfo, page = 0, flip
       );
     return { a, b, r };
   });
-  const origin: Point = [87, 218];
+  // Pick the corner furthest from the projected pipe, including long spans.
+  const corners: Point[] = [
+    [87, 218],
+    [766, 218],
+    [87, 616],
+    [766, 616],
+  ];
+  const room = ([x, y]: Point) =>
+    Math.min(
+      ...segs.map(({ a, b }) => {
+        const dx = b[0] - a[0],
+          dy = b[1] - a[1];
+        const t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)));
+        return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy);
+      }),
+    );
+  const origin = corners.sort((a, b) => room(b) - room(a))[0];
   for (const [i, label] of ["X", "Y", "Z"].entries()) {
     const v: Vec3 = [0, 0, 0];
     v[i] = 1;
     const [dx, dy] = raw(v, flip);
     out.push(
-      path(origin, [87 + dx * 34, 218 + dy * 34], grey, 1.6),
-      txt(87 + dx * 47, 223 + dy * 47, label, 13, grey, 700, "middle"),
+      path(origin, [origin[0] + dx * 34, origin[1] + dy * 34], grey, 1.6),
+      txt(origin[0] + dx * 47, origin[1] + 5 + dy * 47, label, 13, grey, 700, "middle"),
     );
   }
   for (const { a, b, r } of segs)
     out.push(path(a, b, "white", 12), path(a, b, r.kind === "Pipe" || r.kind === "Bend chord" ? teal : gold, 7));
   const interactive: string[] = [];
+  const welds = info.welds?.filter((w) => nodes.has(w.node)) ?? [];
   for (const n of nodes.values()) {
     const [x, y] = project(n);
     interactive.push(
@@ -178,6 +198,10 @@ export function lineDrawing(scope: LineSchedule, info: SheetInfo, page = 0, flip
     );
     if (n.support) out.push(`<path d="M${x} ${y + 3} l-7 12 h14 z" fill="${ink}"/>`);
     out.push(`<circle cx="${x}" cy="${y}" r="4" fill="white" stroke="${ink}" stroke-width="2"/>`);
+    const here = welds.filter((w) => w.node === n.id);
+    if (here.some((w) => w.place === "field"))
+      out.push(`<path d="M${x} ${y - 9} l9 9 l-9 9 l-9 -9 z" fill="none" stroke="${violet}" stroke-width="2.5"/>`);
+    if (here.some((w) => w.place === "shop")) out.push(`<circle cx="${x}" cy="${y}" r="5" fill="${violet}"/>`);
     if (info.breaks?.includes(n.id)) {
       out.push(
         `<circle cx="${x}" cy="${y}" r="10" fill="none" stroke="${gold}" stroke-width="2.5"/>`,
@@ -186,13 +210,27 @@ export function lineDrawing(scope: LineSchedule, info: SheetInfo, page = 0, flip
     }
   }
   // Test possible callouts against earlier labels, the compass and the pipe geometry.
-  const occupied = [[84, 211, 53, 55]];
-  for (const { a, b, r } of segs) {
-    const x = (a[0] + b[0]) / 2,
-      y = (a[1] + b[1]) / 2;
-    const label = "E" + r.id + "  ·  " + mm(r.lengthM);
-    const w = Math.max(86, label.length * 7.4 + 14);
-    const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) + Math.PI / 2;
+  const occupied = [[origin[0], origin[1] - 7, 53, 55]];
+  for (const n of nodes.values())
+    if (info.breaks?.includes(n.id)) {
+      const [x, y] = project(n);
+      occupied.push([x, y - 20, 18, 8]);
+    }
+  // Segment vs axis-aligned box, by separating axes. Keep new labels off
+  // existing leaders and avoid routing a new leader through a previous label.
+  const crosses = (a: Point, b: Point, x: number, y: number, w: number, h: number) => {
+    const dx = (b[0] - a[0]) / 2,
+      dy = (b[1] - a[1]) / 2;
+    const u = a[0] + dx - x,
+      v = a[1] + dy - y;
+    return (
+      Math.abs(u) <= w + Math.abs(dx) &&
+      Math.abs(v) <= h + Math.abs(dy) &&
+      Math.abs(u * dy - v * dx) <= w * Math.abs(dy) + h * Math.abs(dx)
+    );
+  };
+  const links: [Point, Point][] = [];
+  const place = (x: number, y: number, w: number, angle: number): Point | undefined => {
     let best = Infinity,
       bx = x,
       by = y;
@@ -204,29 +242,77 @@ export function lineDrawing(scope: LineSchedule, info: SheetInfo, page = 0, flip
         if (u - w / 2 < 27 || u + w / 2 > 831 || v < 155 || v > 659) continue;
         if (occupied.some(([px, py, pw, ph]) => Math.abs(u - px) < w / 2 + pw + 4 && Math.abs(v - py) < ph + 16))
           continue;
-        const hits = segs.some((s) => {
-          const dx = s.b[0] - s.a[0],
-            dy = s.b[1] - s.a[1];
-          const t = Math.max(
-            0,
-            Math.min(1, ((u - s.a[0]) * dx + (v - s.a[1]) * dy * 6) / (dx * dx + dy * dy * 6 || 1)),
-          );
-          return Math.abs(u - s.a[0] - t * dx) < w / 2 + 7 && Math.abs(v - s.a[1] - t * dy) < 21;
-        });
-        const score = d + Math.abs(Math.sin(theta - angle)) * 15 + (hits ? 400 : 0);
+        if (d >= best) continue;
+        const hits = segs.some(({ a, b }) => crosses(a, b, u, v, w / 2 + 8, 22));
+        const obscures =
+          links.some(([a, b]) => crosses(a, b, u, v, w / 2 + 2, 15)) ||
+          occupied.some(([px, py, pw, ph]) => crosses([x, y], [u, v], px, py, pw + 2, ph + 2));
+        const score = d + Math.abs(Math.sin(theta - angle)) * 15 + (hits ? 500 : 0) + (obscures ? 180 : 0);
         if (score < best) {
           best = score;
           bx = u;
           by = v;
         }
       }
+    return best < Infinity ? [bx, by] : undefined;
+  };
+  const behindLabels = out.length;
+  const leaders: string[] = [];
+  for (const { a, b, r } of segs) {
+    const x = (a[0] + b[0]) / 2,
+      y = (a[1] + b[1]) / 2;
+    const label = "E" + r.id + "  ·  " + mm(r.lengthM);
+    const w = Math.max(86, label.length * 7.4 + 14);
+    const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) + Math.PI / 2;
+    const [bx, by] = place(x, y, w, angle) ?? [x, y];
     occupied.push([bx, by, w / 2, 13]);
+    links.push([
+      [x, y],
+      [bx, by],
+    ]);
+    leaders.push(path([x, y], [bx, by], "#7c939c", 1.2));
     out.push(
-      path([x, y], [bx, by], "#7c939c", 1.2),
       rect(bx - w / 2, by - 13, w, 26, "#f1f8f8", "#b4ced1", 4),
       txt(bx, by + 5, label, 14, ink, 700, "middle"),
     );
   }
+  let unplaced = 0;
+  for (const weld of welds) {
+    const [x, y] = project(nodes.get(weld.node)!);
+    const label = weld.id + "  ·  " + weldPlace[weld.place];
+    const w = label.length * 8.4 + 14;
+    const spot = place(x, y, w, -Math.PI / 2);
+    if (!spot) {
+      unplaced++;
+      continue;
+    }
+    const [bx, by] = spot;
+    occupied.push([bx, by, w / 2, 13]);
+    links.push([
+      [x, y],
+      [bx, by],
+    ]);
+    leaders.push(path([x, y], [bx, by], violet, 1.2));
+    out.push(
+      `<g data-weld="${escape(weld.id)}">`,
+      rect(bx - w / 2, by - 13, w, 26, "#f7f2fc", violet, 13),
+      txt(bx, by + 5, label, 14, violet, 700, "middle"),
+      "</g>",
+    );
+  }
+  out.splice(behindLabels, 0, ...leaders);
+  if (welds.length)
+    out.push(
+      txt(
+        39,
+        742,
+        "Welds from the entered register:  ●  Shop    ◇  Field" +
+          (unplaced ? "    ·    " + unplaced + " callouts do not fit, see register" : ""),
+        12,
+        violet,
+        700,
+      ),
+    );
   if (info.nozzles?.length) out.push(txt(855, 656, shorten(info.nozzles.join("    ·    "), 45), 14, teal, 700));
   if (info.check) out.push(txt(1204, 726, "Operating · " + info.check, 12, gold, 600, "end"));
   if (info.designCheck) out.push(txt(1204, 740, "Design · " + info.designCheck, 12, gold, 600, "end"));
