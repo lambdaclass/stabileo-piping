@@ -250,7 +250,32 @@ export function openLineDrawings(
       const breaks = parseBreaks(input.value);
       const planned = planSpools(net, schedule, breaks);
       const plan: LinePlan = { line: number, basis, breaks, allowances, ...(welds.length ? { welds } : {}) };
-      checkWelds(schedule, welds);
+      draft = !!(saved
+        ? JSON.stringify(plan) !== JSON.stringify(saved)
+        : breaks.length || allowances.length || welds.length);
+      const nodes = welds.length || tab === 5 ? weldNodes(schedule) : [];
+      const nodesOnLine = new Set(nodes.map((n) => n.id));
+      const bad = welds.find((w) => !nodesOnLine.has(w.node));
+      if (tab === 5 && named()) {
+        const id = entry.value;
+        entry.replaceChildren(
+          new Option("New weld", ""),
+          ...welds.map((w) =>
+            new Option(w.id + " · N" + w.node + (nodesOnLine.has(w.node) ? "" : " · off line"), w.id),
+          ),
+        );
+        entry.value = bad?.id ?? welds.find((w) => w.id === id)?.id ?? "";
+        weldNode.replaceChildren(
+          new Option("Choose", ""),
+          ...nodes.map((n) => new Option("N" + n.id + (n.tag ? " · " + n.tag : ""), String(n.id))),
+        );
+        weldForm.hidden = false;
+        setWeld();
+      }
+      if (bad)
+        throw Error(
+          "Weld " + bad.id + " is at N" + bad.node + ", off this line. In Welds, change its node or remove the entry.",
+        );
       const allRows = new Map(schedule.rows.map((r) => [r.id, r]));
       const invalid = allowances.find((a) => {
         const row = allRows.get(a.run);
@@ -258,9 +283,6 @@ export function openLineDrawings(
       });
       if (invalid)
         throw Error("Review end deductions on E" + invalid.run + ". Reset this plan to remove invalid values.");
-      draft = !!(saved
-        ? JSON.stringify(plan) !== JSON.stringify(saved)
-        : breaks.length || allowances.length || welds.length);
       const index = resetScope ? "" : spools.value;
       spools.replaceChildren(new Option("Full line", ""));
       for (const p of planned) spools.add(new Option(p.id + " · " + p.line.pipeLengthM.toFixed(2) + " m", p.id));
@@ -392,21 +414,6 @@ export function openLineDrawings(
           form.hidden = !candidates.length;
           setEnds();
         }
-        if (tab === 5 && named()) {
-          const id = entry.value;
-          const nodes = weldNodes(schedule);
-          entry.replaceChildren(
-            new Option("New weld", ""),
-            ...welds.map((w) => new Option(w.id + " · N" + w.node, w.id)),
-          );
-          if (welds.some((w) => w.id === id)) entry.value = id;
-          weldNode.replaceChildren(
-            new Option("Choose", ""),
-            ...nodes.map((n) => new Option("N" + n.id + (n.tag ? " · " + n.tag : ""), String(n.id))),
-          );
-          weldForm.hidden = false;
-          setWeld();
-        }
         table(tab === 4 ? compactLengths(data) : data);
         content = registerCsv(data, info);
         status.textContent = [
@@ -516,7 +523,16 @@ export function openLineDrawings(
       const { number, schedule } = scopes[lines.selectedIndex];
       const at = welds.findIndex((w) => w.id === entry.value);
       const next = readWelds(at < 0 ? [...welds, record] : welds.map((w, i) => (i === at ? record : w)), number);
-      checkWelds(schedule, next);
+      // Allow one bad imported location to be repaired at a time.
+      const changed = next[at < 0 ? next.length - 1 : at];
+      checkWelds(schedule, [changed]);
+      const other = net.linePlans?.find(
+        (p) =>
+          p.line !== number &&
+          p.welds?.some((w) => w.node === changed.node && w.id.toUpperCase() === changed.id.toUpperCase()),
+      );
+      if (other)
+        throw Error("Weld " + changed.id + " at N" + changed.node + " is already recorded on " + other.line + ".");
       welds = next;
     } catch (e) {
       return error(e);

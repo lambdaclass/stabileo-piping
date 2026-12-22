@@ -122,7 +122,7 @@ export function buildLineReview(
     { title: "Materials", rows: materials },
     { title: "Connection details to review", rows: joints },
     {
-      title: "Fittings · exclude blank quantities and count flanges only once across registers",
+      title: "Fittings · exclude blank quantities. Flanges also listed in Materials require manual reconciliation.",
       rows: fittingRegister(net, line),
     },
     ...(welds.length

@@ -172,17 +172,21 @@ test("Reconnecting an exchanger nozzle and replacing a valve record keep the hyd
   await capture(p, "07-replacement", d);
 });
 
-test("A renamed return exposes its unmatched weld register and blocks incomplete packages", async (t) => {
-  const p = await open(t);
-  const project = JSON.parse(readFileSync("../docs/examples/industrial-station.json", "utf8"));
-  for (const edge of project.network.edges) if (edge.lineSpec?.number === "HW-103") edge.lineSpec.number = "HW-203";
+async function importStation(p, project, name) {
   await p.setInputFiles("#file-upload", {
-    name: "renamed.json",
+    name,
     mimeType: "application/json",
     buffer: Buffer.from(JSON.stringify(project)),
   });
   await p.waitForFunction(() => document.querySelector("#network-title").textContent.includes("HX-201"));
   await ready(p);
+}
+
+test("A renamed return exposes its unmatched weld register and blocks incomplete packages", async (t) => {
+  const p = await open(t);
+  const project = JSON.parse(readFileSync("../docs/examples/industrial-station.json", "utf8"));
+  for (const edge of project.network.edges) if (edge.lineSpec?.number === "HW-103") edge.lineSpec.number = "HW-203";
+  await importStation(p, project, "renamed.json");
   const d = p.locator("#line-drawings");
   const show = async () => {
     await p.click('[data-workspace="deliverables"]');
@@ -212,13 +216,7 @@ test("Imported component gaps survive class checks, CSV and line-package export"
   records.find((s) => s.identity.run === 19).ratingClass = "";
   records.find((s) => s.identity.run === 27).identity.run = 999;
   project.network.stressData.corrosionAllowanceM = 0;
-  await p.setInputFiles("#file-upload", {
-    name: "changed.json",
-    mimeType: "application/json",
-    buffer: Buffer.from(JSON.stringify(project)),
-  });
-  await p.waitForFunction(() => document.querySelector("#network-title").textContent.includes("HX-201"));
-  await ready(p);
+  await importStation(p, project, "changed.json");
   const d = p.locator("#piping-classes");
   await p.click("#btn-piping-classes");
   await button(d, "Line check").click();
@@ -239,4 +237,57 @@ test("Imported component gaps survive class checks, CSV and line-package export"
   const html = await download(p, () => drawing.locator("[data-package]").click());
   for (const issue of ["E999", "Datasheet: rating class not recorded", "corrosion allowance 0 mm"])
     assert.ok(html.includes(issue), issue);
+});
+
+test("Repair misplaced return welds without losing the rest of the imported plan", async (t) => {
+  const p = await open(t);
+  const project = JSON.parse(readFileSync("../docs/examples/industrial-station.json", "utf8"));
+  const [plan] = project.network.linePlans;
+  const original = structuredClone(plan);
+  plan.welds[0].node = 9999;
+  plan.welds[1].node = 9998;
+  await importStation(p, project, "misplaced.json");
+  await p.click('[data-workspace="deliverables"]');
+  await p.click("#btn-line-drawings");
+  const d = p.locator("#line-drawings");
+  await d.getByLabel("Drawing line").selectOption({ label: "HW-103" });
+  assert.match(await d.innerText(), /W-01.*N9999/);
+  await button(d, "Welds").click();
+  for (const { id, node } of original.welds.slice(0, 2)) {
+    assert.ok(await d.locator("[data-package]").isDisabled());
+    assert.ok(await d.locator("[data-apply]").isDisabled());
+    assert.ok(await d.locator("[data-export]").isDisabled());
+    assert.equal(await d.getByLabel("Weld entry").inputValue(), id);
+    await d.getByLabel("Weld node").selectOption(String(node));
+    await button(d, "Set weld").click();
+  }
+  assert.ok(await d.locator("[data-package]").isDisabled());
+  assert.ok(await d.locator("[data-export]").isEnabled());
+  await d.locator("[data-apply]").click();
+  await ready(p);
+  assert.deepEqual((await save(p)).network.linePlans, [original]);
+});
+
+test("Shared weld nodes reject duplicate marks and name the other line before applying a new mark", async (t) => {
+  const p = await open(t);
+  const project = JSON.parse(readFileSync("../docs/examples/industrial-station.json", "utf8"));
+  project.network.linePlans[0].welds[2].node = 1;
+  await importStation(p, project, "shared.json");
+  await p.click('[data-workspace="deliverables"]');
+  await p.click("#btn-line-drawings");
+  const d = p.locator("#line-drawings");
+  await d.getByLabel("Drawing line").selectOption({ label: "HW-101" });
+  await button(d, "Welds").click();
+  await d.locator("[name=weld-id]").fill("w-03");
+  await d.getByLabel("Weld node").selectOption("1");
+  await d.getByLabel("Weld location").selectOption("shop");
+  await d.locator("[name=weld-detail]").fill("Inlet weld");
+  await d.locator("[name=weld-source]").fill("Demo");
+  await button(d, "Set weld").click();
+  assert.match(await d.innerText(), /already recorded on HW-103/);
+  assert.ok(await d.locator("[data-export]").isDisabled());
+  await d.locator("[name=weld-id]").fill("IN-01");
+  await button(d, "Set weld").click();
+  assert.match(await d.innerText(), /Check for duplicate welds.*HW-103 \/ W-03/);
+  assert.ok(await d.locator("[data-apply]").isEnabled());
 });

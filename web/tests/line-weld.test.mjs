@@ -108,3 +108,38 @@ test("the line package prints the register and callouts only when welds were ent
   assert.doesNotMatch(build(undefined), /Weld register/);
   assert.throws(() => build([{ ...shop, node: 9999 }]), /not on this line/);
 });
+
+test("Welds at shared nodes cross-reference the other line in both registers and exports", () => {
+  const station = normalizeBundle(
+    JSON.parse(readFileSync(new URL("../../docs/examples/industrial-station.json", import.meta.url), "utf8")),
+  ).network;
+  const lines = lineGroups(lineSchedule(station, () => undefined));
+  const classes = new Map(
+    checkPipingClasses(station, pipingClassRules(station.pipingClasses), undefined, () => undefined).map((c) => [c.id, c]),
+  );
+  station.linePlans = readPlans(["HW-101", "HW-103"].map((number, i) => ({
+    ...plan, line: number, welds: [{ ...shop, id: "W-" + i, node: 1 }],
+  })));
+  for (const [index, current] of station.linePlans.entries()) {
+    const other = station.linePlans[1 - index];
+    const schedule = lines.find((g) => g.number === current.line).schedule;
+    const spools = planSpools(station, schedule, []);
+    const rows = weldTable(station, schedule, current.welds, spools, []);
+    assert.equal(rows.length, 2);
+    const reference = other.line + " / " + other.welds[0].id;
+    assert.ok(rows[1][8].includes(reference));
+    assert.ok(!rows[1][8].includes(current.line + " / "));
+    assert.ok(registerCsv(rows, info).includes(reference));
+    const html = buildLineReview(station, schedule, spools, { ...info, title: current.line }, true,
+      classes, [], [], [], current.welds);
+    assert.ok(html.includes(reference));
+    assert.ok(html.includes("manual reconciliation"));
+  }
+});
+
+test("Weld CSV guards fullwidth formula prefixes in user text", () => {
+  for (const prefix of "＝＋－＠") {
+    const rows = weldTable(net, line, [{ ...shop, detail: " " + prefix + "1" }], [], []);
+    assert.ok(registerCsv(rows, info).includes("' " + prefix + "1"));
+  }
+});

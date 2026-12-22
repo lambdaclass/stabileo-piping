@@ -67,6 +67,15 @@ export function weldTable(
 ): string[][] {
   const nodes = new Map(weldNodes(scope).map((n) => [n.id, n]));
   const inLine = new Set(line.rows.map((r) => r.id));
+  const shared = new Map<number, string[]>();
+  for (const plan of net.linePlans ?? []) {
+    if (plan.line === line.rows[0]?.lineSpec?.number) continue;
+    for (const w of plan.welds ?? []) {
+      const entries = shared.get(w.node) ?? [];
+      entries.push(plan.line + " / " + w.id);
+      shared.set(w.node, entries);
+    }
+  }
   return [
     WELD_HEADER,
     ...welds
@@ -86,7 +95,10 @@ export function weldTable(
           .filter((s) => s.line.rows.some((r) => r.from.id === w.node || r.to.id === w.node))
           .map((s) => s.id)
           .join(", ") || "—",
-        w.place === "shop" && breaks.includes(w.node) ? "Shop weld at a manual split, confirm" : "Confirm detail",
+        [
+          w.place === "shop" && breaks.includes(w.node) ? "Shop weld at a manual split, confirm" : "Confirm detail",
+          ...(shared.has(w.node) ? ["Check for duplicate welds at this node on " + shared.get(w.node)!.join(", ")] : []),
+        ].join(". "),
       ]),
   ];
 }
