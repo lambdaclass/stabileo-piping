@@ -173,6 +173,7 @@ export function buildLineReview(
     tables.push(
       { title: "Support locations · plant coordinates", rows: supports.locations },
       { title: supportBasis, rows: supports.actions },
+      { title: "Support calculation notes", rows: supports.method },
       { title: "Load paths · " + supports.pathBasis, rows: supports.pathRows },
     );
     if (supports.warnings.length > 1)

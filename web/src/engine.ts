@@ -1,4 +1,4 @@
-import {verifyStopRates} from "./line-stop-input.ts";
+import { verifyStopRates, verifySheetRates } from "./line-stop-input.ts";
 import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { readWarning, warningText } from "./import-warnings.ts";
 import type { ReducerCandidate } from "./reducer-review.ts";
@@ -765,7 +765,9 @@ export class PipingEngine {
       conditionIndex,
       sheetOptions: { occasional },
     });
-    return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
+    const sheet = unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
+    verifySheetRates(network, sheet);
+    return sheet;
   }
 
   /** Stabileo model code of a computed sheet, placed and attached to a structural model. No solve. */

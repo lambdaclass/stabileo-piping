@@ -8,7 +8,7 @@ import { sha256Hex } from "./offline/snapshot.ts";
 // nodes to steel or changes the attachment tolerance used by the exporter.
 const maxDropM = 0.25;
 export const pathBasis =
-  "Horizontal beam axes directly below the node within 250 mm. Confirm shoes, connections and foundations. Negative gaps indicate overlap.";
+  "Raw pipe loads. Beam search up to 250 mm directly below each node. Stabileo export defaults to 5 mm. Candidates do not create attachments. Negative gaps indicate overlap.";
 export const pathColumns = [
   "Load path",
   "Candidate",

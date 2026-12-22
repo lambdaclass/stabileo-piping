@@ -217,6 +217,9 @@ pub struct SheetSupport {
     pub loads: Vec<[f64; 6]>,
     /// `(1 − 2C/3)·Em/Ea` of ASME B31.3 §319.5.1 at this support. Not applied to any column.
     pub operating_reaction_factor: f64,
+    /// User-specified stiffness applied to both axial faces of this line stop, in kN/m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_stop_stiffness_kn_m: Option<f64>,
     /// Largest component of `Do + So + Af + Ff − OPE` (kN or kN·m): zero where the support
     /// states of the installed and held frictionless sustained solves agree.
     /// Lift-off or seating can redistribute loads even to other supports.
@@ -967,6 +970,7 @@ pub fn support_load_sheet(
             position_m: node.position,
             // Reactions are on the pipe; the sheet gives the load on the support.
             loads: loads.into_iter().map(neg).collect(),
+            line_stop_stiffness_kn_m: net.stress_data.line_stop_stiffness_kn_m.get(&node_id).copied(),
             operating_reaction_factor: (1.0 - 2.0 / 3.0 * cold_spring) * ratio,
             closure_residual,
             vertical_seat,

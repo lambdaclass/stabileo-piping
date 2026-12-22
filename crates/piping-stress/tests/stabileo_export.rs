@@ -82,6 +82,7 @@ fn sheet(points: &[[f64; 3]], load: [f64; 6]) -> SupportLoadSheet {
                 position_m: p,
                 loads: vec![load, load, load],
                 operating_reaction_factor: 1.0,
+                line_stop_stiffness_kn_m: None,
                 closure_residual: 0.0,
                 vertical_seat: None,
                 gaps: vec![],

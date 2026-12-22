@@ -32,6 +32,7 @@ test("The discharge seat change is traceable from the line sheet to the 3D suppo
   assert.ok(!csv.includes("N48,"));
   assert.ok(csv.includes("other support equilibria"));
   await click("Load paths");
+  assert.match(await d.innerText(), /250 mm.*5 mm/);
   await shot("14-discharge-paths");
   await d.getByLabel("Drawing line").selectOption({ label: "All runs" });
   await click("Load paths");
@@ -46,11 +47,19 @@ test("The discharge seat change is traceable from the line sheet to the 3D suppo
   assert.match(await download(p, () => d.locator("[data-export]").click()), /Beam candidate/);
   await d.getByLabel("Drawing line").selectOption({ label: "HW-102" });
   await click("Forces and moments");
+  assert.match(await d.innerText(), /OPE factor \(unapplied\)/);
   await shot("09-forces");
+  await click("Calculation notes");
+  assert.match(await d.innerText(), /Raw reactions/);
   await click("Locations");
   assert.match(await d.innerText(), /RACK-SEAT-13/);
   const html = await download(p, () => d.locator("[data-package]").click());
   assert.match(html, /Pipe on support/);
+  for (const content of [html, csv]) {
+    assert.match(content, /Raw reactions/);
+    assert.match(content, /operatingReactionFactor/);
+    assert.match(content, /Stabileo export defaults to 5 mm/);
+  }
   assert.match(html, /other support equilibria/);
   assert.match(html, /1.1228/);
   await d.getByLabel("Drawing line").selectOption({ label: "HW-103" });

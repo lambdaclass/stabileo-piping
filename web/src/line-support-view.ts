@@ -26,6 +26,7 @@ export function supportView(
     ["Locations", locations],
     ["Load paths", pathRows],
     ["Warnings (" + (warnings.length - 1) + ")", warnings],
+    ["Calculation notes", review.method],
   ] as const;
   const select = (index: number, filter = "") => {
     pane.replaceChildren(controls);
@@ -61,7 +62,7 @@ export function supportView(
     pane.append(note);
     const visible = filter ? [data[0], ...data.slice(1).filter((row) => row[4] === filter)] : data;
     table(visible);
-    if (data === warnings) return;
+    if (data === warnings || data === review.method) return;
     for (const [i, tr] of pane.querySelectorAll<HTMLTableRowElement>("tbody tr").entries()) {
       const row = visible[i + 1];
       if (data === rows && ["Open both", "Lift-off", "Seats", "Unknown"].includes(row[6]))

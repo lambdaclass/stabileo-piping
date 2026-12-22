@@ -252,9 +252,12 @@ export function openLineDrawings(
     try {
       const results = [];
       for (let i = 0; i < Math.max(1, net.conditions.length); ++i) {
-        if (!d.open || !valid()) break;
+        if (!d.open) return;
+        if (!valid()) throw Error("Project changed. Reopen Line sheets.");
         results.push(await engine.supportLoadSheet(net, i));
       }
+      if (!d.open) return;
+      if (!valid()) throw Error("Project changed. Reopen Line sheets.");
       supportSheets = results;
     } catch (e) {
       supportError = e instanceof Error ? e.message : String(e);

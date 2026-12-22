@@ -1,4 +1,4 @@
-import type { PipingNetwork } from "./types.ts";
+import type { PipingNetwork, SupportLoadSheet } from "./types.ts";
 
 export function checkStopRates(net: PipingNetwork) {
   const entries = net.stressData?.lineStopStiffnessKnM;
@@ -50,4 +50,17 @@ export function verifyStopRates(input: unknown, solved: PipingNetwork) {
     throw Error(
       "The engine did not retain the specified line stop stiffness. Check the project and reload the workbench.",
     );
+}
+
+// A direct sheet request can bypass the live evaluation and its WASM version check.
+export function verifySheetRates(net: PipingNetwork, sheet: SupportLoadSheet) {
+  const expected = net.stressData?.lineStopStiffnessKnM;
+  const seen = new Set<number>();
+  for (const row of sheet.supports) {
+    if (row.lineStopStiffnessKnM !== expected?.[row.nodeId])
+      throw Error("Line stop stiffness mismatch at N" + row.nodeId + ". Reload the workbench and solve again.");
+    if (row.lineStopStiffnessKnM !== undefined) seen.add(row.nodeId);
+  }
+  if (seen.size !== Object.keys(expected ?? {}).length)
+    throw Error("Missing line stop stiffness in the support sheet. Reload the workbench and solve again.");
 }

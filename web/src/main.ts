@@ -6228,7 +6228,7 @@ class PipingWorkbenchApp {
     const row = stress.reactions.find(r => r.nodeId === sel.id);
     if (!row || !row.opeForceKn.every(Number.isFinite)) return;
     output.textContent = "Support on pipe · " + (stress.governingConditionId || stress.conditionId || "DEFAULT") +
-      " · OPE XYZ (kN)  " + row.opeForceKn.map(v=>v.toFixed(3)).join(" / ");
+      " · Adjusted OPE XYZ (kN)  " + row.opeForceKn.map(v=>v.toFixed(3)).join(" / ");
   }
 
   private renderNodeEditor(titleEl: HTMLElement, bodyEl: HTMLElement, node: PipingNode): void {

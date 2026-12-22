@@ -223,6 +223,8 @@ fn a_loaded_stop_is_held_for_review_and_names_its_stiffness_source() {
         assert_eq!(result.warnings.iter().any(entered), stiffness.is_some());
 
         let sheet = support_load_sheet(&net, &net.conditions[0], &options(), &Default::default()).unwrap();
+        let row = sheet.supports.iter().find(|s| s.node_id == 2).unwrap();
+        assert_eq!(row.line_stop_stiffness_kn_m, stiffness);
         assert!(sheet.warnings.iter().any(|w| w.contains("axial line-stop load")));
         assert_eq!(sheet.warnings.iter().any(entered), stiffness.is_some());
     }

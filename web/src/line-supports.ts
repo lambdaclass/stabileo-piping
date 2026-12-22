@@ -3,10 +3,12 @@ import type { RouteRack } from "./bypass-rack.ts";
 import type { PipingNetwork, SupportLoadSheet, SupportSheetRow } from "./types.ts";
 import type { LineSchedule } from "./line-schedule.ts";
 import { supportText } from "./line-schedule.ts";
+import { verifySheetRates } from "./line-stop-input.ts";
 import { seatChange } from "./support-seats.ts";
 
 export const supportBasis =
-  "Pipe on support · global Z up · SUS and OPE are separate totals. Count a shared node only once.";
+  "Pipe on support · global Z up · raw SUS and OPE totals. The editor shows adjusted support reactions on the pipe. It scales the change from held SUS and may use different coupled inputs. Count a shared node only once.";
+const factorTitle = "OPE factor (unapplied)";
 const cases = ["SUS", "OPE"] as const;
 const vectorLabels = ["FX kN", "FY kN", "FZ kN", "MX kN·m", "MY kN·m", "MZ kN·m"];
 const fmt = (v?: number) => (v == null ? "—" : String(Number(v.toPrecision(7))));
@@ -40,6 +42,7 @@ function referencePair(sheet: SupportLoadSheet, points: PipingNetwork["nodes"]) 
       row.supportType !== node.support.kind ||
       !good(row.positionM, 3) ||
       row.positionM.some((v, i) => Math.abs(v - node.position[i]) > 1e-9) ||
+      !Number.isFinite(row.operatingReactionFactor) ||
       row.loads.length !== sheet.cases.length ||
       indices.some((i) => !good(row.loads[i], 6))
     )
@@ -97,7 +100,7 @@ export function lineSupports(
       [...lines.get(n.id)!].join(", "),
     ]);
   }
-  const actions = [["Node", "Condition", "Case", "Seat", "Opening mm", ...vectorLabels]];
+  const actions = [["Node", "Condition", "Case", "Seat", "Opening mm", ...vectorLabels, factorTitle]];
   const rows = [
     [
       "Node",
@@ -115,18 +118,23 @@ export function lineSupports(
   const paths = pathReview(net, points, rack);
   const pathRows = [["Node", "Condition", "SUS FZ kN", "OPE FZ kN", ...pathColumns]];
   const warnings = [["Condition", "Support sheet warning"]];
+  const method = [["Condition", "Solver note"]];
   const csv: (number | string)[][] = [
     [
       ...locations[0],
-      ...actions[0].slice(1),
+      ...actions[0].slice(1, -1),
       "Vertical seat change",
       "Load basis",
       "Solver warnings",
       ...pathColumns,
       "Path basis",
+      "operatingReactionFactor",
+      "Solver notes",
     ],
   ];
   for (const sheet of sheets) {
+    verifySheetRates(net, sheet);
+    for (const note of sheet.notes) method.push([sheet.conditionId, note]);
     const notes = [...sheet.warnings, ...(sheet.transferIssue ? [sheet.transferIssue] : [])];
     for (const note of notes) warnings.push([sheet.conditionId, note]);
     for (const [i, { row, loads }] of referencePair(sheet, points).entries()) {
@@ -150,7 +158,7 @@ export function lineSupports(
       ]);
       cases.forEach((c, j) => {
         const action = [sheet.conditionId, c, states[j], openings[j], ...loads[j].map(fmt)];
-        actions.push([node, ...action]);
+        actions.push([node, ...action, fmt(row.operatingReactionFactor)]);
         const opening = c === "SUS" ? row.verticalSeat?.sustainedOpeningM : row.verticalSeat?.operatingOpeningM;
         csv.push([
           node,
@@ -168,11 +176,13 @@ export function lineSupports(
           notes.join(" | "),
           ...paths.rows[i],
           paths.basis,
+          row.operatingReactionFactor,
+          sheet.notes.join(" | "),
         ]);
       });
     }
   }
-  return { locations, rows, actions, warnings, csv, pathRows, pathBasis: paths.basis };
+  return { locations, rows, actions, warnings, method, csv, pathRows, pathBasis: paths.basis };
 }
 
 export type SupportReview = ReturnType<typeof lineSupports>;

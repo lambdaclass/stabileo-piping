@@ -175,6 +175,7 @@ test("Dimensions that cannot be shown honestly are omitted and named", () => {
     assert.equal(parse(bad).dims.length, 0);
     assert.match(bad, /1 not drawn, see run table: N1–N2\./);
     assert.doesNotMatch(bad, /Dimension lines:/);
+    assert.match(bad, /Run dimensions in mm, node to node/);
   }
   const chord = lineDrawing(scope([run(1, o, p, { kind: "Bend chord" })]), info);
   assert.equal(parse(chord).dims.length, 0);

@@ -69,7 +69,7 @@ const escape = (v: string) =>
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
     .replace(/"/g, "&quot;")
-    .replace(/[\x00-\x08\x0b\x0c\x0e-\x1f]/g, "");
+    .replace(/[\x00-\x1f\x7f-\x9f\u061c\u200e\u200f\u202a-\u202e\u2066-\u2069\ufffe\uffff\ud800-\udfff]/gu, "\ufffd");
 const shorten = (s: string, n: number) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 const number = (n: number) => String(+n.toFixed(2));
 const mm = (m?: number) => (m === undefined ? "—" : number(m * 1000));

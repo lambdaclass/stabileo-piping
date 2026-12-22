@@ -2169,6 +2169,7 @@ export interface SupportSheetRow {
   /** [Fx, Fy, Fz, Mx, My, Mz] per case (kN, kN·m), exerted by the pipe on the support. */
   loads: [number, number, number, number, number, number][];
   operatingReactionFactor: number;
+  lineStopStiffnessKnM?: number;
   closureResidual: number;
   gaps?: SupportSheetGap[];
 }

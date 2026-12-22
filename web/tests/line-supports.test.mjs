@@ -67,6 +67,7 @@ test("Inconsistent positions, loads, units, totals or convergence withhold suppo
     (s) => (s.converged = false),
     (s) => (s.initialStiffnessOnly = true),
     (s) => (s.units.force = "N"),
+    (s) => (s.supports[0].operatingReactionFactor = NaN),
     (s) => s.supports.push(s.supports[0]),
     (s) => s.supports.shift(),
     (s) => (s.supports[0].positionM[0] += 0.1),
@@ -139,11 +140,15 @@ test("Specified axial rate reaches both sides of the load transfer and the CSV",
     const id = net.nodes.at(-1).id;
     net.stressData = { lineStopStiffnessKnM: { [id]: 250000 } };
     const reaction = solve("solveCoupled", net).stress.reactions.find((r) => r.nodeId === id).opeForceKn;
-    const { csv } = lineSupports(
-      net,
-      lineSchedule(net, () => undefined),
-      [solve("supportLoadSheet", net)],
-    );
+    const scope = lineSchedule(net, () => undefined);
+    const result = solve("supportLoadSheet", net);
+    const { csv } = lineSupports(net, scope, [result]);
+    const stop = result.supports.find((r) => r.nodeId === id);
+    assert.equal(stop.lineStopStiffnessKnM, 250000);
+    delete stop.lineStopStiffnessKnM;
+    assert.throws(() => lineSupports(net, scope, [result]), /stiffness mismatch/);
+    stop.lineStopStiffnessKnM = 10;
+    assert.throws(() => lineSupports(net, scope, [result]), /stiffness mismatch/);
     const row = csv.find((r) => r[0] === "N" + id && r[8] === "OPE");
     assert.match(row[2], /axial 250000 kN\/m/);
     assert.match(row[csv[0].indexOf("Solver warnings")], /axial line-stop load/);
@@ -152,4 +157,26 @@ test("Specified axial rate reaches both sides of the load transfer and the CSV",
   });
   assert.ok(Math.abs(reactions[0] - reactions[1]) < 1e-8);
   assert.ok(Math.abs(reactions[0] - 31.30743) < 1e-5);
+});
+
+test("HX-201 N31 exports raw pipe loads and the unapplied factor for the held SUS increment", () => {
+  const { csv, actions, method, pathBasis } = lineSupports(network, all, [sheet]);
+  const load = csv.find((r) => r[0] === "N31" && r[8] === "OPE");
+  const factor = load[csv[0].indexOf("operatingReactionFactor")];
+  assert.equal(factor, sheet.supports.find((s) => s.nodeId === 31).operatingReactionFactor);
+  assert.ok(Math.abs(factor - 0.96401) < 1e-6);
+  assert.match(load[csv[0].indexOf("Load basis")], /raw SUS and OPE/);
+  assert.match(load[csv[0].indexOf("Solver notes")], /Raw reactions/);
+  assert.ok(method.some((r) => r[1].includes("Raw reactions")));
+  assert.match(pathBasis, /250 mm.*5 mm/);
+  assert.equal(actions.find((r) => r[0] === "N31" && r[2] === "OPE").at(-1), String(+factor.toPrecision(7)));
+  // Use the same stress inputs as the sheet, without the coupled profiles.
+  const result = JSON.parse(execute_command_json(JSON.stringify({
+    command: "solveStress", network: toWasmNetwork(network),
+  })));
+  const reaction = result.data.reactions.find((r) => r.nodeId === 31);
+  const held = reaction.susHeldForceKn[2];
+  assert.ok(Math.abs(held - reaction.susForceKn[2]) > 1);
+  assert.ok(Math.abs(load[13] + 2.556793) < 1e-6);
+  assert.ok(Math.abs(held + factor * (-load[13] - held) - reaction.opeForceKn[2]) < 1e-8);
 });
