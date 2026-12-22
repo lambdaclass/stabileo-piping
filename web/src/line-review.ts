@@ -3,12 +3,15 @@ import type { LineSchedule } from "./line-schedule.ts";
 import type { PlannedSpool } from "./line-spools.ts";
 import { lineDrawing, rowsPerSheet, type SheetInfo } from "./line-drawing.ts";
 import { linePackage } from "./line-package.ts";
-import { lineTakeoff } from "./line-takeoff.ts";
+import { fittingRegister, lineTakeoff } from "./line-takeoff.ts";
 import { spoolLengths } from "./spool-lengths.ts";
 import { loadAxes, type PlacedEquipment } from "./plant-equipment.ts";
 import type { EquipmentLoadRow } from "./plant-equipment-loads.ts";
+import { componentCells, componentColumns, unmatchedDatasheets } from "./class-component.ts";
+import { wallCells, wallColumns } from "./class-wall.ts";
 import { statusNames, type ClassRow } from "./piping-class.ts";
 import type { EndAllowance } from "./line-plan.ts";
+import { checkWelds, weldTable, type LineWeld } from "./line-weld.ts";
 
 export function reviewFor(
   scope: LineSchedule,
@@ -94,7 +97,10 @@ export function buildLineReview(
   equipment: PlacedEquipment[],
   loads: EquipmentLoadRow[],
   allowances: EndAllowance[],
+  welds: LineWeld[] = [],
 ) {
+  checkWelds(line, welds);
+  base = { ...base, welds };
   const { info, results, ids, ports } = reviewFor(line, classes, equipment, base);
   const { materials, joints } = takeoff(net, line, ports);
   const drawings: { title: string; svg: string }[] = [];
@@ -115,6 +121,18 @@ export function buildLineReview(
     },
     { title: "Materials", rows: materials },
     { title: "Connection details to review", rows: joints },
+    {
+      title: "Fittings · exclude blank quantities. Flanges also listed in Materials require manual reconciliation.",
+      rows: fittingRegister(net, line),
+    },
+    ...(welds.length
+      ? [
+          {
+            title: "Weld register · entered records only, no fabrication approval",
+            rows: weldTable(net, line, welds, plan, base.breaks ?? []),
+          },
+        ]
+      : []),
     {
       title: "Project rules · operating and design checks",
       rows: [
@@ -141,6 +159,34 @@ export function buildLineReview(
       ],
     },
   ];
+  const components = results.filter((c) => c.component);
+  if (components.length)
+    tables.push({
+      title: "Valve and flange records · changed records require confirmation",
+      rows: [
+        ["Run", ...componentColumns],
+        ...components.map((c) => ["E" + c.id, ...componentCells(c.component, statusNames)]),
+      ],
+    });
+  const rules = [...new Set(results.flatMap((c) => (c.rule ? [c.rule] : [])))];
+  const unmatched = unmatchedDatasheets(net, rules);
+  if (unmatched.length)
+    tables.push({
+      title: "Unmatched records across the classes used on this line",
+      rows: [
+        ["Class", "Run", "Tag", "Reason"],
+        ...unmatched.map((c) => [c.pipingClass, "E" + c.run, c.tag, c.reason]),
+      ],
+    });
+  const walls = results.filter((c) => c.wall);
+  if (walls.length)
+    tables.push({
+      title: "Wall and corrosion allowances · project rules",
+      rows: [
+        ["Run", ...wallColumns, "Rule source"],
+        ...walls.map((c) => ["E" + c.id, ...wallCells(c.wall), c.rule?.source || "Source missing"]),
+      ],
+    });
   const actions = loads.filter((r) => ids.has(r.port.edgeId));
   if (actions.length)
     tables.push({

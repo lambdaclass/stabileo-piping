@@ -3,13 +3,15 @@ import { sha256Hex } from "./offline/snapshot.ts";
 import { pipe_metal_area_m2 as area } from "./wasm/piping_wasm.js";
 import { lineGroups, lineSchedule, type LineSchedule } from "./line-schedule.ts";
 import { lineDrawing, registerCsv, rowsPerSheet, type SheetInfo } from "./line-drawing.ts";
+import { fittingRegister } from "./line-takeoff.ts";
 import { planSpools } from "./line-spools.ts";
 import { spoolLengths } from "./spool-lengths.ts";
-import { planBasis, parseBreaks, type EndAllowance, type LinePlan } from "./line-plan.ts";
+import { planBasis, renamedPlan, parseBreaks, type EndAllowance, type LinePlan } from "./line-plan.ts";
 import { buildLineReview, compactLengths, reviewFor, spoolTable, takeoff } from "./line-review.ts";
 import { equipmentLoads } from "./plant-equipment-loads.ts";
 import { inspectEquipment } from "./plant-equipment.ts";
 import { checkPipingClasses, pipingClassRules } from "./piping-class.ts";
+import { checkWelds, readWelds, weldNodes, weldTable, WELD_HEADER, type LineWeld } from "./line-weld.ts";
 import "./line-drawing.css";
 
 export function openLineDrawings(
@@ -19,11 +21,11 @@ export function openLineDrawings(
   valid: () => boolean,
   download: (filename: string, content: string, mime: string) => void,
   pressures?: ReadonlyMap<number, number>,
-  applyPlan?: (plan: LinePlan) => void,
+  applyPlan?: (plan: LinePlan, previousLine?: string) => void,
   bundle?: PipingBundle,
 ) {
   const classes = new Map(
-    checkPipingClasses(net, pipingClassRules(net.pipingClasses), pressures).map((c) => [c.id, c]),
+    checkPipingClasses(net, pipingClassRules(net.pipingClasses), pressures, area).map((c) => [c.id, c]),
   );
   const equipment = inspectEquipment(net, net.plantEquipment ?? []);
   if (equipment.errors.size)
@@ -33,6 +35,8 @@ export function openLineDrawings(
   const whole = lineSchedule(net, area);
   if (!whole.rows.length) throw Error("No runs to draw.");
   const groups = lineGroups(whole);
+  const numbers = new Set(groups.map((g) => g.number));
+  const unmatched = net.linePlans?.filter((p) => !numbers.has(p.line)) ?? [];
   const scopes = [{ number: "All runs", schedule: whole }, ...(groups.some((g) => g.number) ? groups : [])];
   const networkSha256 = sha256Hex(new TextEncoder().encode(JSON.stringify(net)));
   const d = document.createElement("dialog");
@@ -40,7 +44,8 @@ export function openLineDrawings(
   d.className = "modal-card";
   d.innerHTML = `<header class="modal-head"><h2>Line sheets</h2><div class="sub-pills">
     <button class="sub-pill active">Drawing</button><button class="sub-pill">Spool list</button>
-    <button class="sub-pill">Materials</button><button class="sub-pill">Joints</button><button class="sub-pill">Lengths</button></div>
+    <button class="sub-pill">Materials</button><button class="sub-pill">Joints</button><button class="sub-pill">Lengths</button>
+    <button class="sub-pill">Welds</button><button class="sub-pill">Fittings</button></div>
     <button class="btn btn-xs" data-package>Line package HTML</button>
     <button class="icon-close" aria-label="Close line sheets">×</button></header>
     <div class="ld-actions"><label>Line <select aria-label="Drawing line"></select></label>
@@ -57,6 +62,17 @@ export function openLineDrawings(
       <label>Source <input name="source" maxlength="160" placeholder="Drawing and revision" required></label>
       <button class="btn btn-xs" type="submit">Set deductions</button><button type="button" data-remove class="btn btn-xs">Remove</button>
       <button type="button" data-cancel class="btn btn-xs">Cancel edit</button>
+    </form>
+    <form class="ld-ends ld-welds" hidden>
+      <label>Entry <select aria-label="Weld entry"></select></label>
+      <label>Weld ID <input name="weld-id" maxlength="20" placeholder="W-01" required></label>
+      <label>Node <select aria-label="Weld node" name="weld-node" required></select></label>
+      <label>Made in <select aria-label="Weld location" name="weld-place" required>
+        <option value="">Choose</option><option value="shop">Shop</option><option value="field">Field</option></select></label>
+      <label>Detail <input name="weld-detail" maxlength="160" placeholder="Butt weld, pipe to elbow" required></label>
+      <label>Source <input name="weld-source" maxlength="160" placeholder="Drawing and revision" required></label>
+      <button class="btn btn-xs" type="submit">Set weld</button><button type="button" data-weld-remove class="btn btn-xs">Remove weld</button>
+      <button type="button" data-weld-cancel class="btn btn-xs">Cancel weld edit</button>
     </form>
     <div class="ld-sheet"></div>
     <footer><span role="status"></span><code></code></footer>`;
@@ -83,10 +99,16 @@ export function openLineDrawings(
   const [from, to, source] = form.querySelectorAll("input");
   const remove = btn("[data-remove]"),
     cancel = btn("[data-cancel]");
+  const weldForm = d.querySelector<HTMLFormElement>(".ld-welds")!;
+  const [entry, weldNode, weldPlace] = weldForm.querySelectorAll("select");
+  const [weldId, weldDetail, weldSource] = weldForm.querySelectorAll("input");
+  const weldRemove = btn("[data-weld-remove]"),
+    weldCancel = btn("[data-weld-cancel]");
   const named = () => lines.selectedIndex > 0 && !!scopes[lines.selectedIndex].number;
   let basis = "",
     saved: LinePlan | undefined,
     allowances: EndAllowance[] = [],
+    welds: LineWeld[] = [],
     draft = false,
     obsolete = false,
     editing = false;
@@ -100,12 +122,23 @@ export function openLineDrawings(
     cancel.hidden = true;
     editing = false;
   };
+  const setWeld = () => {
+    const rec = welds.find((w) => w.id === entry.value);
+    weldId.value = rec?.id ?? "";
+    weldNode.value = rec ? String(rec.node) : "";
+    weldPlace.value = rec?.place ?? "";
+    weldDetail.value = rec?.detail ?? "";
+    weldSource.value = rec?.source ?? "";
+    weldRemove.disabled = !rec;
+    weldCancel.hidden = true;
+  };
   const loadPlan = () => {
     const { number, schedule } = scopes[lines.selectedIndex];
     saved = named() ? net.linePlans?.find((p) => p.line === number) : undefined;
     basis = planBasis(net, schedule);
     obsolete = !!saved && saved.basis !== basis;
     allowances = obsolete ? [] : [...(saved?.allowances ?? [])];
+    welds = obsolete ? [] : [...(saved?.welds ?? [])];
     input.value = obsolete ? "" : (saved?.breaks.map((n) => "N" + n).join(", ") ?? "");
     lastLine = lines.value;
     setEnds();
@@ -130,13 +163,71 @@ export function openLineDrawings(
     status.textContent = e instanceof Error ? e.message : String(e);
     status.classList.add("error");
   };
+  const reviewUnmatched = (schedule: LineSchedule) => {
+    const panel = document.createElement("section");
+    panel.className = "ld-unmatched";
+    panel.append(
+      "Saved plans have no matching line. Select the renamed line to check for an exact match, restore the original number in the worksheet, or remove an obsolete plan.",
+    );
+    for (const plan of unmatched) {
+      const detail = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent =
+        plan.line +
+        " · " +
+        (plan.welds?.length ?? 0) +
+        " welds · " +
+        plan.breaks.length +
+        " splits · " +
+        plan.allowances.length +
+        " deductions";
+      detail.append(summary);
+      const entries = [
+        ...(plan.welds ?? []).map((w) => [w.id, "N" + w.node, w.place, w.detail, w.source].join(" · ")),
+        ...plan.breaks.map((n) => "Split at N" + n),
+        ...plan.allowances.map((a) => "E" + a.run + " · " + a.fromMm + " / " + a.toMm + " mm · " + a.source),
+      ];
+      for (const text of entries) {
+        const row = document.createElement("div");
+        row.textContent = text;
+        detail.append(row);
+      }
+      const action = (label: string, next: LinePlan, remove = false) => {
+        const b = document.createElement("button");
+        b.className = "btn btn-xs";
+        b.textContent = label;
+        b.disabled = !applyPlan;
+        b.onclick = () => {
+          if (!valid()) return error("Project changed. Reopen Line sheets.");
+          if (remove && !window.confirm("Remove the saved splits, deductions and welds for " + plan.line + "?"))
+            return;
+          try {
+            applyPlan?.(next, plan.line);
+            d.close();
+          } catch (e) {
+            error(e);
+          }
+        };
+        detail.append(b);
+      };
+      const recovered = named() && renamedPlan(net, schedule, plan);
+      if (recovered) action("Restore on " + recovered.line, recovered);
+      action(
+        "Remove plan for " + plan.line,
+        { line: plan.line, basis: plan.basis, breaks: [], allowances: [] },
+        true,
+      );
+      panel.append(detail);
+    }
+    pane.append(panel);
+  };
   const render = (resetScope = false) => {
     pane.replaceChildren();
     save.disabled = apply.disabled = pack.disabled = true;
     save.onclick = apply.onclick = pack.onclick = null;
     status.classList.remove("error");
     get(".ld-page").hidden = get("[data-flip]").hidden = tab !== 0;
-    form.hidden = true;
+    form.hidden = weldForm.hidden = true;
     spools.disabled = tab === 1;
     const { number, schedule } = scopes[lines.selectedIndex];
     const overview = lines.selectedIndex === 0 && !!net.linePlans?.length;
@@ -147,11 +238,44 @@ export function openLineDrawings(
     draft = named();
     try {
       if (!valid()) throw Error("Project changed. Reopen Line sheets.");
+      if (unmatched.length) {
+        draft = false;
+        input.disabled = reset.disabled = spools.disabled = prev.disabled = next.disabled = true;
+        get(".ld-plan b").textContent = "Review required";
+        reviewUnmatched(schedule);
+        return error("Resolve unmatched plans before exporting sheets or editing welds.");
+      }
       if (obsolete)
         throw Error("Line geometry or connections changed. Reset the saved plan and review it before reapplying.");
       const breaks = parseBreaks(input.value);
       const planned = planSpools(net, schedule, breaks);
-      const plan = { line: number, basis, breaks, allowances };
+      const plan: LinePlan = { line: number, basis, breaks, allowances, ...(welds.length ? { welds } : {}) };
+      draft = !!(saved
+        ? JSON.stringify(plan) !== JSON.stringify(saved)
+        : breaks.length || allowances.length || welds.length);
+      const nodes = welds.length || tab === 5 ? weldNodes(schedule) : [];
+      const nodesOnLine = new Set(nodes.map((n) => n.id));
+      const bad = welds.find((w) => !nodesOnLine.has(w.node));
+      if (tab === 5 && named()) {
+        const id = entry.value;
+        entry.replaceChildren(
+          new Option("New weld", ""),
+          ...welds.map((w) =>
+            new Option(w.id + " · N" + w.node + (nodesOnLine.has(w.node) ? "" : " · off line"), w.id),
+          ),
+        );
+        entry.value = bad?.id ?? welds.find((w) => w.id === id)?.id ?? "";
+        weldNode.replaceChildren(
+          new Option("Choose", ""),
+          ...nodes.map((n) => new Option("N" + n.id + (n.tag ? " · " + n.tag : ""), String(n.id))),
+        );
+        weldForm.hidden = false;
+        setWeld();
+      }
+      if (bad)
+        throw Error(
+          "Weld " + bad.id + " is at N" + bad.node + ", off this line. In Welds, change its node or remove the entry.",
+        );
       const allRows = new Map(schedule.rows.map((r) => [r.id, r]));
       const invalid = allowances.find((a) => {
         const row = allRows.get(a.run);
@@ -159,7 +283,6 @@ export function openLineDrawings(
       });
       if (invalid)
         throw Error("Review end deductions on E" + invalid.run + ". Reset this plan to remove invalid values.");
-      draft = !!(saved ? JSON.stringify(plan) !== JSON.stringify(saved) : breaks.length || allowances.length);
       const index = resetScope ? "" : spools.value;
       spools.replaceChildren(new Option("Full line", ""));
       for (const p of planned) spools.add(new Option(p.id + " · " + p.line.pipeLengthM.toFixed(2) + " m", p.id));
@@ -172,6 +295,7 @@ export function openLineDrawings(
         networkSha256,
         warningCount,
         breaks,
+        welds,
         revision,
         draft,
       };
@@ -185,7 +309,7 @@ export function openLineDrawings(
         "line",
         info.title,
         info.spool || "",
-        ["sheet-" + (page + 1), "spools", "materials", "joints", "lengths"][tab],
+        ["sheet-" + (page + 1), "spools", "materials", "joints", "lengths", "welds", "fittings"][tab],
         networkSha256.slice(0, 8),
       ]
         .filter(Boolean)
@@ -199,7 +323,9 @@ export function openLineDrawings(
         " manual splits · " +
         allowances.length +
         (allowances.length === 1 ? " run" : " runs") +
-        " with deductions" +
+        " with deductions · " +
+        welds.length +
+        (welds.length === 1 ? " weld recorded" : " welds recorded") +
         (overview
           ? " · Overview excludes saved plans. Select a numbered line for its package."
           : named()
@@ -225,7 +351,18 @@ export function openLineDrawings(
       pack.onclick = () => {
         try {
           if (!valid()) throw Error("Project changed. Reopen Line sheets.");
-          const html = buildLineReview(net, schedule, planned, base, flip, classes, placed, loads, allowances);
+          const html = buildLineReview(
+            net,
+            schedule,
+            planned,
+            base,
+            flip,
+            classes,
+            placed,
+            loads,
+            allowances,
+            welds,
+          );
           download(
             "review-" + base.title.replace(/[^a-zA-Z0-9_.-]+/g, "-") + "-" + networkSha256.slice(0, 8) + ".html",
             html,
@@ -260,7 +397,11 @@ export function openLineDrawings(
             ? spoolTable(planned)
             : tab === 4
               ? spoolLengths(net, scope, allowances)
-              : takeoff(net, scope, ports)[tab === 2 ? "materials" : "joints"];
+              : tab === 5
+                ? weldTable(net, scope, welds, planned, breaks, schedule)
+                : tab === 6
+                  ? fittingRegister(net, scope)
+                  : takeoff(net, scope, ports)[tab === 2 ? "materials" : "joints"];
         if (tab === 4 && named()) {
           const id = run.value;
           const candidates = scope.rows.filter(
@@ -281,6 +422,10 @@ export function openLineDrawings(
           "Review quantities before purchasing.",
           "Confirm joint types and welds against the detail design.",
           "Lengths in mm. Net requires two sourced deductions. Review only.",
+          named()
+            ? "Entered welds only. Nodes and splits add none. This is not fabrication approval."
+            : "Select a numbered line to record welds.",
+          "Blank quantities are excluded. Flanges can also appear in Materials. Count them once.",
         ][tab];
       }
       status.textContent += "   Operating · " + info.check + "   /   Design · " + info.designCheck;
@@ -301,17 +446,36 @@ export function openLineDrawings(
       pane.replaceChildren();
       save.disabled = pack.disabled = apply.disabled = true;
       prev.disabled = next.disabled = true;
+      // Keep an outdated register readable, so it can be checked before the plan is reset.
+      if (obsolete && tab === 5 && saved?.welds) {
+        pane.append("Previous register for reference. Its locations need review.");
+        table([
+          WELD_HEADER.slice(0, 6).filter((h) => h !== "Tag"),
+          ...saved.welds.map((w) => [
+            w.id,
+            "N" + w.node,
+            w.place === "shop" ? "Shop" : "Field",
+            w.detail,
+            w.source,
+          ]),
+        ]);
+      }
       error(e);
     }
   };
   const lock = (pending: boolean) => {
     editing = pending;
-    cancel.hidden = !pending;
+    cancel.hidden = weldCancel.hidden = !pending;
+    entry.disabled = pending;
     lines.disabled = spools.disabled = run.disabled = input.disabled = reset.disabled = pending;
     for (const b of tabs) b.disabled = pending;
     if (pending) {
-      remove.disabled = save.disabled = pack.disabled = apply.disabled = true;
-      status.textContent = "Set both deductions and record their source, or cancel this edit.";
+      remove.disabled = weldRemove.disabled = save.disabled = pack.disabled = apply.disabled = true;
+      status.classList.remove("error");
+      status.textContent =
+        tab === 5
+          ? "Set this weld with its node, location, detail and source, or cancel this edit."
+          : "Set both deductions and record their source, or cancel this edit.";
     }
   };
   form.oninput = (e) => {
@@ -343,9 +507,53 @@ export function openLineDrawings(
     render();
   };
   run.onchange = setEnds;
+  weldForm.oninput = (e) => {
+    if (e.target !== entry) lock(true);
+  };
+  weldForm.onsubmit = (e) => {
+    e.preventDefault();
+    const record = {
+      id: weldId.value,
+      node: weldNode.value ? Number(weldNode.value) : undefined,
+      place: weldPlace.value,
+      detail: weldDetail.value,
+      source: weldSource.value,
+    };
+    try {
+      const { number, schedule } = scopes[lines.selectedIndex];
+      const at = welds.findIndex((w) => w.id === entry.value);
+      const next = readWelds(at < 0 ? [...welds, record] : welds.map((w, i) => (i === at ? record : w)), number);
+      // Allow one bad imported location to be repaired at a time.
+      const changed = next[at < 0 ? next.length - 1 : at];
+      checkWelds(schedule, [changed]);
+      const other = net.linePlans?.find(
+        (p) =>
+          p.line !== number &&
+          p.welds?.some((w) => w.node === changed.node && w.id.toUpperCase() === changed.id.toUpperCase()),
+      );
+      if (other)
+        throw Error("Weld " + changed.id + " at N" + changed.node + " is already recorded on " + other.line + ".");
+      welds = next;
+    } catch (e) {
+      return error(e);
+    }
+    entry.value = "";
+    lock(false);
+    render();
+  };
+  weldCancel.onclick = () => {
+    lock(false);
+    render();
+  };
+  weldRemove.onclick = () => {
+    welds = welds.filter((w) => w.id !== entry.value);
+    render();
+  };
+  entry.onchange = setWeld;
   reset.onclick = () => {
     input.value = "";
     allowances = [];
+    welds = [];
     obsolete = false;
     render(true);
   };

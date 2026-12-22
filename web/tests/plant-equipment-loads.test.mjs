@@ -183,3 +183,35 @@ test("Limits require a source and at least one valid positive global component",
     assert.throws(() => equipmentSpec({ ...spec, limits }));
   assert.deepEqual(readLimits({ source: " Test ", mx: 5 }), { source: "Test", mx: 5 });
 });
+test("Two nozzles on one exchanger keep separate loads, limits and export rows by node", () => {
+  const b = structuredClone(original);
+  const before = equipmentLoads(b);
+  const node = (id) => b.network.nodes.find((n) => n.id === id);
+  const hx = b.network.plantEquipment.find((e) => e.nodeId === 18);
+  // Reposition N1 as the opposed terminal. The solved actions are reused as data only.
+  const [x, y, z] = node(18).position;
+  const span = 2 * hx.projectionM + hx.lengthM + hx.diameterM / 2;
+  node(1).position = [x + span, y, z];
+  node(2).position = [x + span + 2, y, z];
+  b.network.plantEquipment = [
+    { ...hx, nozzle: "N1", limits: { source: "Inlet", fx: 1 } },
+    { ...hx, nodeId: 1, nozzle: "N2", limits: { source: "Outlet", fz: 0.5 } },
+  ];
+  const rows = equipmentLoads(b);
+  assert.equal(rows.length, 4);
+  for (const row of rows) {
+    const ref = before.find((r) => r.port.nodeId === row.port.nodeId && r.label === row.label);
+    assert.deepEqual(row.load, ref.load);
+    assert.deepEqual(Object.keys(row.ratios), [row.port.nodeId === 18 ? "fx" : "fz"]);
+  }
+  assert.deepEqual(rows.map((r) => [r.port.tag, r.port.nozzle, r.port.nodeId]), [
+    ["HX-201", "N1", 18],
+    ["HX-201", "N1", 18],
+    ["HX-201", "N2", 1],
+    ["HX-201", "N2", 1],
+  ]);
+  const csv = equipmentLoadsCsv(b);
+  assert.equal(csv.match(/^HX-201,N1,N18,/gm).length, 2);
+  assert.equal(csv.match(/^HX-201,N2,N1,/gm).length, 2);
+  assert.equal(csv.match(/,Outlet,/g).length, 2);
+});

@@ -56,6 +56,8 @@ export type PlacedEquipment = EquipmentSpec &
     centre: Vec3;
     axis: Vec3;
     axial: boolean;
+    /** Terminal whose nozzle locates the shell. Nozzles on one shell share it. */
+    shellNodeId: number;
   };
 
 export function equipmentPorts(network: PipingNetwork) {
@@ -135,6 +137,17 @@ export function equipmentSpec(raw: unknown): EquipmentSpec {
   };
 }
 
+const isAxial = (kind: EquipmentSpec["kind"], p: EquipmentPort) =>
+  Math.abs(p.outward[2]) > 0.5 === (kind === "vessel");
+const headReach = (s: EquipmentSpec) => s.lengthM / 2 + s.diameterM / 4;
+const offset = (p: Vec3, d: Vec3, t: number) => p.map((x, i) => x + d[i] * t) as Vec3;
+const dot = (a: Vec3, b: Vec3) => a.reduce((sum, x, i) => sum + x * b[i], 0);
+const distance = (a: Vec3, b: Vec3) => Math.hypot(...a.map((x, i) => x - b[i]));
+const mm = (m: number) => Number((m * 1000).toFixed(1)) + " mm";
+
+/** Largest mismatch accepted between a nozzle and a shell located by another nozzle. */
+export const shellToleranceM = 0.001;
+
 function place(spec: EquipmentSpec, p?: EquipmentPort): PlacedEquipment {
   if (!p) throw Error("N" + spec.nodeId + " needs a horizontal or vertical pipe end. Review its connection.");
   if (p.dn !== spec.dn)
@@ -144,47 +157,150 @@ function place(spec: EquipmentSpec, p?: EquipmentPort): PlacedEquipment {
   if (spec.diameterM <= p.odM || spec.lengthM <= p.odM)
     throw Error("Shell diameter and length must exceed the nozzle OD.");
   const vertical = Math.abs(p.outward[2]) > 0.5;
-  const axial = vertical === (spec.kind === "vessel");
+  const axial = isAxial(spec.kind, p);
   const axis: Vec3 = spec.kind === "vessel" ? [0, 0, 1] : vertical ? [1, 0, 0] : [...p.outward];
-  const r = spec.diameterM / 2;
-  const reach = spec.projectionM + (axial ? spec.lengthM / 2 + r / 2 : r);
-  const centre = p.face.map((x, i) => x - p.outward[i] * reach) as Vec3;
-  return { ...spec, ...p, centre, axis, axial };
+  const reach = spec.projectionM + (axial ? headReach(spec) : spec.diameterM / 2);
+  return { ...spec, ...p, centre: offset(p.face, p.outward, -reach), axis, axial, shellNodeId: spec.nodeId };
+}
+
+/** Attach a further nozzle to a located shell. The pipe never moves to fit. */
+function attach(own: PlacedEquipment, shell: PlacedEquipment): PlacedEquipment {
+  const id = "N" + own.nodeId,
+    along = dot(own.outward, shell.axis);
+  const axial = Math.abs(along) > 1 - 1e-6;
+  if (!axial && Math.abs(along) > 1e-6)
+    throw Error(id + " is neither parallel nor perpendicular to the " + shell.tag + " shell axis.");
+  const station = axial ? 0 : dot(own.face.map((x, i) => x - shell.centre[i]) as Vec3, shell.axis);
+  if (!axial && Math.abs(station) + own.odM / 2 > shell.lengthM / 2)
+    throw Error(id + " misses the straight shell of " + shell.tag + ". Radial nozzles must fit between the heads.");
+  const reach = own.projectionM + (axial ? headReach(shell) : shell.diameterM / 2);
+  const expected = offset(offset(shell.centre, shell.axis, station), own.outward, reach);
+  const gap = distance(own.face, expected);
+  if (gap > shellToleranceM)
+    throw Error(
+      id +
+        " does not meet the " +
+        shell.tag +
+        " shell located by N" +
+        shell.nodeId +
+        ". Its face is " +
+        mm(gap) +
+        " from X / Y / Z " +
+        expected.map((x) => x.toFixed(3)).join(" / ") +
+        " m. Correct the shell size, projection or pipe.",
+    );
+  return { ...own, axial, centre: [...shell.centre], axis: [...shell.axis], shellNodeId: shell.nodeId };
+}
+
+/** Pick one drawable nozzle per shell, preferring the one that locates it. */
+export function equipmentShellOwners(
+  placed: Iterable<PlacedEquipment>,
+  drawable: (nodeId: number) => boolean = () => true,
+) {
+  const owners = new Map<number, number>();
+  for (const e of placed)
+    if (drawable(e.nodeId) && (!owners.has(e.shellNodeId) || e.nodeId === e.shellNodeId))
+      owners.set(e.shellNodeId, e.nodeId);
+  return new Set(owners.values());
 }
 
 // A stale nozzle must not prevent a model from opening or make the rest
 // of the register inaccessible. Apply and export require all entries to resolve.
+// Rows with the same tag are separate nozzles on one shell.
 export function inspectEquipment(network: PipingNetwork, rows: unknown[], ports = equipmentPorts(network)) {
-  const tags = new Map<string, number>(),
+  const groups = new Map<string, number[]>(),
     nodes = new Map<number, number>();
   const errors = new Map<number, string>();
+  const invalidTags = new Map<string, number>();
   const specs = rows.map((row, i) => {
     try {
-      const s = equipmentSpec(row);
-      const tag = s.tag.toUpperCase();
-      const dupe = (prev: number | undefined, msg: string) => {
-        if (prev !== undefined) {
-          errors.set(i, msg);
-          errors.set(prev, msg);
-        }
-      };
-      dupe(tags.get(tag), "Duplicate equipment tag " + s.tag + ".");
-      dupe(nodes.get(s.nodeId), "N" + s.nodeId + " already has a nozzle.");
-      tags.set(tag, i);
-      nodes.set(s.nodeId, i);
-      return s;
+      return equipmentSpec(row);
     } catch (e) {
+      // Even an unreadable row may be the one that locates this shell.
+      const tag = (row as Partial<EquipmentSpec> | null)?.tag;
+      if (typeof tag === "string") invalidTags.set(tag.trim().toUpperCase(), i);
       errors.set(i, (e as Error).message);
     }
   });
-  const placed = new Map<number, PlacedEquipment>();
+  const conflict = (a: number, b: number, msg: string) => {
+    errors.set(a, msg);
+    errors.set(b, msg);
+  };
   specs.forEach((s, i) => {
-    if (!s || errors.has(i)) return;
-    try {
-      placed.set(s.nodeId, place(s, ports.get(s.nodeId)));
-    } catch (e) {
-      errors.set(i, (e as Error).message);
+    if (!s) return;
+    const prev = nodes.get(s.nodeId);
+    if (prev !== undefined) conflict(prev, i, "N" + s.nodeId + " already has a nozzle.");
+    nodes.set(s.nodeId, i);
+    const tag = s.tag.toUpperCase();
+    const group = groups.get(tag) ?? [];
+    groups.set(tag, group);
+    for (const j of group) {
+      const other = specs[j]!;
+      if (
+        s.kind !== other.kind ||
+        Math.abs(s.diameterM - other.diameterM) > 1e-6 ||
+        Math.abs(s.lengthM - other.lengthM) > 1e-6
+      )
+        conflict(j, i, "Nozzles on " + s.tag + " must use the same equipment type, shell diameter and length.");
+      else if (s.nozzle.toUpperCase() === other.nozzle.toUpperCase())
+        conflict(j, i, "Duplicate nozzle " + s.nozzle + " on " + s.tag + ".");
     }
+    group.push(i);
+  });
+  const resolved = new Map<number, PlacedEquipment>();
+  for (const [tag, group] of groups) {
+    const invalid = invalidTags.get(tag);
+    if (invalid !== undefined) {
+      for (const i of group)
+        errors.set(i, tag + " shares its shell with invalid row " + (invalid + 1) + ". Repair that nozzle first.");
+      continue;
+    }
+    const good = new Map<number, PlacedEquipment>();
+    for (const i of group) {
+      if (errors.has(i)) continue;
+      try {
+        good.set(i, place(specs[i]!, ports.get(specs[i]!.nodeId)));
+      } catch (e) {
+        errors.set(i, (e as Error).message);
+      }
+    }
+    // An axial nozzle fixes the shell position. Radial nozzles alone leave its
+    // station free, so the first one sits at mid-length. Do not shift a shell
+    // while the nozzle that locates it is unresolved.
+    const failed = group.filter((i) => !good.has(i));
+    const unknown = failed.some((i) => {
+      const s = specs[i]!,
+        port = ports.get(s.nodeId);
+      return !port || isAxial(s.kind, port);
+    });
+    const shell = [...good.values()].find((e) => e.axial) ?? (unknown ? undefined : good.get(group[0]));
+    const attached: PlacedEquipment[] = shell ? [shell] : [];
+    for (const [i, own] of good) {
+      try {
+        if (!shell)
+          throw Error(
+            own.tag + " shares its shell with N" + specs[failed[0]]!.nodeId + ". Repair that nozzle first.",
+          );
+        if (own === shell) {
+          resolved.set(i, own);
+          continue;
+        }
+        const item = attach(own, shell);
+        const root = (e: PlacedEquipment) => offset(e.face, e.outward, -e.projectionM);
+        const clash = attached.find((e) => distance(root(e), root(item)) < (e.odM + item.odM) / 2);
+        if (clash)
+          throw Error("N" + item.nodeId + " overlaps nozzle " + clash.nozzle + " on the " + item.tag + " shell.");
+        attached.push(item);
+        resolved.set(i, item);
+      } catch (e) {
+        errors.set(i, (e as Error).message);
+      }
+    }
+  }
+  const placed = new Map<number, PlacedEquipment>();
+  specs.forEach((_, i) => {
+    const item = resolved.get(i);
+    if (item) placed.set(item.nodeId, item);
   });
   return { placed, errors, specs };
 }

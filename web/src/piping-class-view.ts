@@ -15,6 +15,14 @@ import {
   type ClassStatus,
   type PipingClassRule,
 } from "./piping-class.ts";
+import {
+  componentIdentity,
+  componentNames,
+  identityChanges,
+  unmatchedDatasheets,
+  type ComponentType,
+} from "./class-component.ts";
+import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
 import { sha256Hex } from "./offline/snapshot.ts";
 import type { PipingNetwork } from "./types.ts";
 import "./piping-class.css";
@@ -85,6 +93,7 @@ export function openPipingClasses(
     }),
     designHead = el("th", { scope: "col", textContent: "Design scenarios", hidden: true }),
     unmatchedNote = el("p", { className: "pc-note pc-unmatched", hidden: true }),
+    sheetNote = el("p", { className: "pc-note pc-unmatched pc-unmatched-sheets", hidden: true }),
     body = el("tbody"),
     more = el("p", { className: "pc-note" });
   const query = el("input", {
@@ -95,7 +104,11 @@ export function openPipingClasses(
   });
   const csv = button("Export results CSV", () => {
     if (!valid()) return say("Model changed. Reopen piping classes.", true);
-    save(slug + "-class-check.csv", pipingClassCsv(checked, network.name, sha), "text/csv;charset=utf-8");
+    save(
+      slug + "-class-check.csv",
+      pipingClassCsv(checked, network.name, sha, unmatchedDatasheets(network, draft)),
+      "text/csv;charset=utf-8",
+    );
   });
   csv.dataset.action = "csv";
   const checkPane = el(
@@ -104,6 +117,7 @@ export function openPipingClasses(
     tally,
     designTally,
     unmatchedNote,
+    sheetNote,
     el("div", { className: "pc-tools" }, query, csv),
     el(
       "div",
@@ -188,12 +202,17 @@ export function openPipingClasses(
     problem = "";
     try {
       const rules = pipingClassRules(draft),
-        unmatched = unmatchedScenarios(network, rules);
-      checked = checkPipingClasses(network, rules, nodePressuresPa);
+        unmatched = unmatchedScenarios(network, rules),
+        sheets = unmatchedDatasheets(network, rules);
+      checked = checkPipingClasses(network, rules, nodePressuresPa, pipe_metal_area_m2);
       unmatchedNote.hidden = !unmatched.length;
       unmatchedNote.textContent =
         "Design scenarios not checked because their line has no run in the class: " +
         unmatched.map((u) => u.scenario + " (" + u.line + ", class " + u.pipingClass + ")").join(", ");
+      sheetNote.hidden = !sheets.length;
+      sheetNote.textContent =
+        "Datasheets not checked: " +
+        sheets.map((u) => "E" + u.run + " (class " + u.pipingClass + "), " + u.reason).join("; ");
     } catch (e) {
       problem = message(e);
       checked = [];
@@ -290,7 +309,7 @@ export function openPipingClasses(
     body.replaceChildren(
       ...rows.slice(0, LIMIT).map((r) => {
         const notes = r.findings.filter((f) => f.status !== "within"),
-          rest = r.findings.filter((f) => f.status === "within");
+          rest = r.findings.filter((f) => f.status === "within" && f.text !== r.wall?.text);
         const cell = el(
           "td",
           { className: "pc-findings" },
@@ -300,6 +319,21 @@ export function openPipingClasses(
             return p;
           }),
         );
+        if (r.wall?.status === "within") cell.append(el("span", { textContent: r.wall.text }));
+        if (r.wall?.detail) cell.append(el("small", { textContent: r.wall.detail }));
+        if (r.component?.sheet) {
+          const { sheet, changes } = r.component;
+          cell.append(
+            el("small", {
+              className: "pc-sheet-source",
+              textContent:
+                (changes.length ? "Out-of-date datasheet: " : "Datasheet: ") +
+                [sheet.ratingClass, sheet.material, sheet.source || "source not recorded"]
+                  .filter(Boolean)
+                  .join(" · "),
+            }),
+          );
+        }
         if (rest.length)
           cell.append(
             el(
@@ -358,6 +392,8 @@ export function openPipingClasses(
         );
         tr.dataset.run = String(r.id);
         tr.dataset.status = r.status;
+        if (r.component) tr.dataset.componentStatus = r.component.status;
+        if (r.component?.designStatus) tr.dataset.componentDesignStatus = r.component.designStatus;
         if (r.design) tr.dataset.designStatus = r.design.status;
         return tr;
       }),
@@ -468,6 +504,145 @@ export function openPipingClasses(
       }),
     );
   }
+  function componentSection(r: PipingClassRule): HTMLElement[] {
+    const runs = network.edges
+      .filter((e) => e.lineSpec?.pipingClass === r.name)
+      .flatMap((e) => componentIdentity(network, e) ?? []);
+    const sheets = r.componentDatasheets ?? [];
+    const recorded = new Set(sheets.map((s) => s.identity.run)),
+      open = runs.filter((i) => !recorded.has(i.run));
+    const title = (i: { run: number; type: ComponentType; tag: string; dn: number; line: string }) =>
+      ["E" + i.run, i.tag, componentNames[i.type] + " DN" + i.dn, i.line].filter(Boolean).join(" · ");
+    const pick = choice(
+      open.length ? String(open[0].run) : "",
+      "Run for new datasheet",
+      open.map((i) => [String(i.run), title(i)]),
+      () => {},
+    );
+    const add = button("Add datasheet", () => {
+      const identity = open.find((i) => String(i.run) === pick.value);
+      if (!identity) return;
+      (r.componentDatasheets ??= []).push({ identity, source: "", ratingClass: "", material: "", limits: [] });
+      render();
+      form.querySelector<HTMLInputElement>("[aria-label='Datasheet E" + identity.run + " source']")?.focus();
+    });
+    add.dataset.action = "add-datasheet";
+    return [
+      el("h3", { textContent: "Valves and flanges (optional)" }),
+      el("p", {
+        className: "pc-note",
+        textContent:
+          "List the ratings and body materials that the class accepts, under the class source above. Then record each datasheet. Ratings are compared as text. No pressure limit is derived from a rating.",
+      }),
+      grid(
+        "Accepted component",
+        ["Type", "DN from", "DN to", "Rating class", "Body material"],
+        (r.componentRules ?? []).map((c, i) => {
+          const at = "Accepted component " + (i + 1) + " ";
+          return [
+            choice(c.type, at + "type", Object.entries(componentNames), (v) => {
+              c.type = v as ComponentType;
+              refresh();
+            }),
+            number(c.dnMin, at + "DN from", (v) => (c.dnMin = v!)),
+            number(c.dnMax, at + "DN to", (v) => (c.dnMax = v!)),
+            text(c.ratingClass, at + "rating class", (v) => (c.ratingClass = v), { maxLength: 64 }),
+            text(c.material, at + "body material", (v) => (c.material = v), { maxLength: 100 }),
+          ];
+        }),
+        (i) => {
+          r.componentRules!.splice(i, 1);
+          if (!r.componentRules!.length) delete r.componentRules;
+        },
+        () =>
+          (r.componentRules ??= []).push({
+            type: "valve",
+            dnMin: undefined!,
+            dnMax: undefined!,
+            ratingClass: "",
+            material: "",
+          }),
+      ),
+      ...sheets.map((s, index) => {
+        const id = s.identity.run,
+          at = "Datasheet E" + id + " ",
+          edge = network.edges.find((e) => e.id === id && e.lineSpec?.pipingClass === r.name),
+          now = edge && componentIdentity(network, edge),
+          changes = edge ? identityChanges(s.identity, now) : ["the run is not in this class"];
+        const box = el("fieldset", { className: "pc-sheet" }, el("legend", { textContent: title(s.identity) }));
+        box.dataset.run = String(id);
+        box.dataset.stale = String(!!changes.length);
+        if (changes.length) {
+          const note = el("p", {
+            className: "pc-note pc-unmatched",
+            textContent: "Out of date, not compared: " + changes.join(", ") + ". ",
+          });
+          if (now) {
+            const confirm = button("Datasheet still applies", () => {
+              s.identity = now;
+              render();
+            });
+            confirm.dataset.action = "confirm-datasheet";
+            confirm.title = "Check the datasheet against the current run first";
+            note.append(confirm);
+          }
+          box.append(note);
+        }
+        const remove = button("Remove datasheet", () => {
+          sheets.splice(index, 1);
+          if (!sheets.length) delete r.componentDatasheets;
+          render();
+        });
+        remove.ariaLabel = "Remove datasheet E" + id;
+        box.append(
+          field(
+            "Document, revision and page",
+            text(s.source, at + "source", (v) => (s.source = v), { placeholder: "Required to pass" }),
+          ),
+          el(
+            "div",
+            { className: "pc-row" },
+            field(
+              "Rating class",
+              text(s.ratingClass, at + "rating class", (v) => (s.ratingClass = v), { maxLength: 64 }),
+            ),
+            field(
+              "Body material",
+              text(s.material, at + "body material", (v) => (s.material = v), { maxLength: 100 }),
+            ),
+            field(
+              "DN on datasheet",
+              number(s.dn, at + "DN", (v) => (s.dn = v)),
+            ),
+            field(
+              "Lowest temperature (°C)",
+              number(s.minTemperatureC, at + "lowest temperature", (v) => (s.minTemperatureC = v), "Not defined"),
+            ),
+          ),
+          grid(
+            "E" + id + " datasheet limit",
+            ["Up to (°C)", "Maximum pressure (bar g)"],
+            s.limits.map((l, i) => [
+              number(l.maxTemperatureC, at + "row " + (i + 1) + " temperature", (v) => (l.maxTemperatureC = v!)),
+              number(l.maxPressureBarG, at + "row " + (i + 1) + " pressure", (v) => (l.maxPressureBarG = v!)),
+            ]),
+            (i) => s.limits.splice(i, 1),
+            () => s.limits.push({ maxTemperatureC: undefined!, maxPressureBarG: undefined! }),
+          ),
+          remove,
+        );
+        return box;
+      }),
+      open.length
+        ? el("div", { className: "pc-row" }, field("Run without a datasheet", pick), add)
+        : el("p", {
+            className: "pc-note",
+            textContent: runs.length
+              ? "Every valve and flange run in this class has a datasheet record."
+              : "No valve or flange run uses this class.",
+          }),
+    ];
+  }
   function addClass(name: string) {
     draft.push({ name, revision: "", source: "", sizes: [], limitSource: "", limits: [] });
     active = draft.length - 1;
@@ -566,9 +741,22 @@ export function openPipingClasses(
             { placeholder: "Required for a run to pass" },
           ),
         ),
+        el("p", {
+          className: "pc-note",
+          textContent:
+            "Separate schedules with commas. For a wall check, enter all three optional values. Remaining wall equals nominal wall less mill tolerance and the model’s corrosion allowance. This project rule does not change the solver.",
+        }),
         grid(
           "Size",
-          ["DN from", "DN to", "Schedules, comma separated", "Material"],
+          [
+            "DN from",
+            "DN to",
+            "Schedules",
+            "Material",
+            "Min. wall left (mm)",
+            "Mill tol. (%)",
+            "Min. corrosion (mm)",
+          ],
           r.sizes.map((s, i) => [
             number(s.dnMin, "Size " + (i + 1) + " DN from", (v) => {
               size(i).dnMin = v!;
@@ -590,6 +778,15 @@ export function openPipingClasses(
               },
               { maxLength: 100 },
             ),
+            number(s.minRemainingWallMm, "Size " + (i + 1) + " minimum remaining wall", (v) => {
+              size(i).minRemainingWallMm = v;
+            }),
+            number(s.millTolerancePct, "Size " + (i + 1) + " mill tolerance", (v) => {
+              size(i).millTolerancePct = v;
+            }),
+            number(s.minCorrosionMm, "Size " + (i + 1) + " minimum corrosion", (v) => {
+              size(i).minCorrosionMm = v;
+            }),
           ]),
           (i) => r.sizes.splice(i, 1),
           () => r.sizes.push({ dnMin: undefined!, dnMax: undefined!, schedules: [], material: "" }),
@@ -686,9 +883,7 @@ export function openPipingClasses(
           "datalist",
           { id: "pc-lines" },
           ...[
-            ...new Set(
-              network.edges.flatMap((e) => (e.lineSpec?.pipingClass === r.name ? e.lineSpec.number : [])),
-            ),
+            ...new Set(network.edges.flatMap((e) => (e.lineSpec?.pipingClass === r.name ? e.lineSpec.number : []))),
           ].map((n) => new Option(n, n)),
         ),
         grid(
@@ -724,6 +919,7 @@ export function openPipingClasses(
           textContent:
             "Enter the pressure and the temperature that occur together. They are compared with the limits above and are not calculated. A line without a scenario has no design check.",
         }),
+        ...componentSection(r),
       );
       form
         .querySelectorAll<HTMLInputElement>("input[aria-label$=' material']")

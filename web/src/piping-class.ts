@@ -1,5 +1,24 @@
 import type { BranchType, PipeJointType, PipingEdge, PipingNetwork } from "./types.ts";
-import { textCell } from "./revision-quantities.ts";
+import { checkWall, wallCells, wallColumns, type WallRule, type WallResult } from "./class-wall.ts";
+import {
+  checkRating,
+  componentCells,
+  componentColumns,
+  componentDatasheets,
+  componentIdentity,
+  componentRules,
+  componentType,
+  finiteNumber as finite,
+  identityChanges,
+  limitRows,
+  listRows as rows,
+  singleLine as line,
+  type ComponentDatasheet,
+  type ComponentResult,
+  type ComponentRule,
+  type UnmatchedDatasheet,
+} from "./class-component.ts";
+import { textCell, type MetalArea } from "./revision-quantities.ts";
 
 /**
  * Project piping classes and the check of numbered lines against them.
@@ -8,7 +27,7 @@ import { textCell } from "./revision-quantities.ts";
  * default, reads a code table or interpolates. An absent field means that the
  * class says nothing, and the check reports that instead of a pass.
  */
-export interface ClassSize {
+export interface ClassSize extends Partial<WallRule> {
   dnMin: number;
   dnMax: number;
   schedules: string[];
@@ -47,6 +66,10 @@ export interface PipingClassRule {
   limits: ClassLimit[];
   /** Absent when none is entered, so earlier files keep their exact form. */
   designScenarios?: DesignScenario[];
+  /** Valve and flange ratings the class accepts. Absent when none is entered. */
+  componentRules?: ComponentRule[];
+  /** One record per valve or flange run, tied to the run it was entered for. */
+  componentDatasheets?: ComponentDatasheet[];
 }
 
 export const branchNames: Record<BranchType, string> = {
@@ -65,21 +88,6 @@ export const jointNames: Record<PipeJointType, string> = {
 
 const FORMAT = "stabileo-piping-classes";
 
-function line(value: unknown, name: string, max: number) {
-  if (typeof value !== "string" || /[\u0000-\u001f\u007f]/.test(value) || value.trim().length > max)
-    throw Error(name + " must be a single line of up to " + max + " characters.");
-  return value.trim();
-}
-function finite(value: unknown, name: string, min: number, max: number) {
-  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max)
-    throw Error(name + " must be a number from " + min + " to " + max + ".");
-  return value;
-}
-function rows(value: unknown, name: string): unknown[] {
-  if (value === undefined) return [];
-  if (!Array.isArray(value) || value.length > 200) throw Error(name + " must be a list of up to 200 rows.");
-  return value;
-}
 function kinds<T extends string>(value: unknown, names: Record<T, string>, name: string): T[] | undefined {
   if (value === undefined) return;
   if (!Array.isArray(value) || value.some((k) => typeof k !== "string" || !Object.hasOwn(names, k)))
@@ -114,22 +122,43 @@ export function pipingClassRules(value: unknown): PipingClassRule[] {
         if (!schedules.length) throw Error(at + " needs a schedule.");
         const material = line(s.material ?? "", at + " material", 100);
         if (!material) throw Error(at + " needs a material.");
-        return { dnMin, dnMax, schedules, material };
+        const size: ClassSize = { dnMin, dnMax, schedules, material };
+        if (
+          s.minRemainingWallMm !== undefined ||
+          s.millTolerancePct !== undefined ||
+          s.minCorrosionMm !== undefined
+        ) {
+          size.minRemainingWallMm = finite(s.minRemainingWallMm, at + " minimum remaining wall (mm)", 0, 5000);
+          if (!size.minRemainingWallMm) throw Error(at + " needs a positive minimum remaining wall.");
+          size.millTolerancePct = finite(s.millTolerancePct, at + " mill tolerance (%)", 0, 100);
+          if (size.millTolerancePct === 100) throw Error(at + " needs a mill tolerance below 100%.");
+          size.minCorrosionMm = finite(s.minCorrosionMm, at + " minimum corrosion allowance (mm)", 0, 5000);
+        }
+        return size;
       }),
       limitSource: line(r.limitSource ?? "", name + " limit source", 200),
-      limits: rows(r.limits, name + " limits")
-        .map((raw, j) => {
-          const l = (raw ?? {}) as Partial<ClassLimit>,
-            at = name + " limit row " + (j + 1);
-          return {
-            maxTemperatureC: finite(l.maxTemperatureC, at + " temperature", -273.15, 2000),
-            maxPressureBarG: finite(l.maxPressureBarG, at + " pressure", 0, 100000),
-          };
-        })
-        .sort((a, b) => a.maxTemperatureC - b.maxTemperatureC),
+      limits: limitRows(r.limits, name),
     };
-    if (rule.limits.some((l, j) => j && l.maxTemperatureC === rule.limits[j - 1].maxTemperatureC))
-      throw Error(name + " repeats a limit temperature.");
+    // An overlapping schedule row must never bypass or silently replace a wall rule.
+    for (const [index, size] of rule.sizes.entries()) {
+      if (size.minRemainingWallMm === undefined) continue;
+      const matches = new Set(size.schedules.map((s) => s.toUpperCase()));
+      const conflict = rule.sizes.findIndex(
+        (other) =>
+          other !== size &&
+          other.material === size.material &&
+          other.dnMin <= size.dnMax &&
+          other.dnMax >= size.dnMin &&
+          other.schedules.some((s) => matches.has(s.toUpperCase())) &&
+          (other.minRemainingWallMm !== size.minRemainingWallMm ||
+            other.minCorrosionMm !== size.minCorrosionMm ||
+            other.millTolerancePct !== size.millTolerancePct),
+      );
+      if (conflict >= 0)
+        throw Error(
+          name + " has overlapping wall rules on size rows " + (index + 1) + " and " + (conflict + 1) + ".",
+        );
+    }
     if (r.minBendRadiusNps !== undefined)
       rule.minBendRadiusNps = finite(r.minBendRadiusNps, name + " minimum bend radius", 0.1, 100);
     if (r.miters !== undefined) {
@@ -162,17 +191,28 @@ export function pipingClassRules(value: unknown): PipingClassRule[] {
     if (new Set(scenarios.map((s) => JSON.stringify([s.line, s.name]))).size !== scenarios.length)
       throw Error(name + " repeats a design scenario name on one line.");
     if (scenarios.length) rule.designScenarios = scenarios;
+    const accepted = componentRules(r.componentRules, name),
+      sheets = componentDatasheets(r.componentDatasheets, name);
+    if (accepted.length) rule.componentRules = accepted;
+    if (sheets.length) rule.componentDatasheets = sheets;
     return rule;
   });
 }
 
 export function pipingClassesJson(rules: PipingClassRule[]) {
-  return JSON.stringify({ format: FORMAT, version: 1, classes: pipingClassRules(rules) }, null, 2) + "\n";
+  const classes = pipingClassRules(rules);
+  // Older importers would drop the component records, so they must reject the file.
+  const version = classes.some((c) => c.componentRules || c.componentDatasheets)
+    ? 3
+    : classes.some((c) => c.sizes.some((s) => s.minRemainingWallMm !== undefined))
+      ? 2
+      : 1;
+  return JSON.stringify({ format: FORMAT, version, classes }, null, 2) + "\n";
 }
 export function parsePipingClasses(text: string): PipingClassRule[] {
   const file = JSON.parse(text) as { format?: unknown; version?: unknown; classes?: unknown } | null;
-  if (file?.format !== FORMAT || file.version !== 1 || !Array.isArray(file.classes))
-    throw Error("Not a piping class file (format " + FORMAT + ", version 1).");
+  if (file?.format !== FORMAT || ![1, 2, 3].includes(file.version as number) || !Array.isArray(file.classes))
+    throw Error("Not a piping class file (format " + FORMAT + ", version 1, 2 or 3).");
   return pipingClassRules(file.classes);
 }
 
@@ -215,11 +255,17 @@ export interface ClassRow {
   dn: number;
   schedule: string;
   material: string;
+  wall?: WallResult;
   /** Class rules and operating conditions only. It never includes `design`. */
   status: ClassStatus;
   findings: ClassFinding[];
   /** Absent when the class has no design scenarios. Absence is not a pass. */
   design?: DesignResult;
+  /**
+   * Valve and flange runs whose class has accepted ratings or datasheets. Its
+   * findings are also in `findings` and `design`, so they already set both statuses.
+   */
+  component?: ComponentResult;
 }
 
 // NPS in millimetres. The designation, not DN: a DN80 1.5D elbow is 114.3 mm.
@@ -242,7 +288,7 @@ export function npsMm(dn: number): number | undefined {
 const RADIUS_ROUNDING_MM = 0.5;
 const short = (n: number) => String(+n.toFixed(3));
 
-export function limitAt(rule: PipingClassRule, temperatureC: number) {
+export function limitAt(rule: Pick<PipingClassRule, "limits">, temperatureC: number) {
   return rule.limits.find((l) => temperatureC <= l.maxTemperatureC);
 }
 
@@ -257,44 +303,78 @@ export function unmatchedScenarios(net: PipingNetwork, rules: PipingClassRule[])
   );
 }
 
+type LimitTable = Pick<PipingClassRule, "limits" | "minTemperatureC">;
+const SHEET = "Datasheet: ";
+const vacuumText = (prefix: string) => (prefix ? "Datasheet limits" : "Classes") + " do not define vacuum limits";
+const staleText = (changes: string[]) =>
+  "Datasheet record is out of date and was not compared: " + changes.join(", ");
+
 function designResult(
   rule: PipingClassRule,
   number: string,
   kind: ClassRow["kind"],
   unmatched: ReturnType<typeof unmatchedScenarios>,
+  component?: ComponentResult,
 ): DesignResult {
   const findings: DesignFinding[] = [];
   const own = rule.designScenarios!.filter((s) => s.line === number);
   if (!own.length)
     findings.push({ status: "missing", text: "No design scenario entered for line " + (number || "(blank)") });
   else {
-    if (kind !== "Pipe")
+    if (kind !== "Pipe" && !component?.sheet)
       findings.push({ status: "missing", text: kind + " rating is not in the model. Check its datasheet" });
+    if (component?.changes.length) findings.push({ status: "missing", text: staleText(component.changes) });
     if (rule.limits.length && !rule.limitSource)
       findings.push({ status: "missing", text: "Class " + rule.name + " limit source not recorded" });
     if (rule.limits.length && rule.minTemperatureC === undefined)
       findings.push({ status: "undefined", text: "Minimum temperature is not defined" });
   }
-  for (const s of own) {
+  const compare = (s: DesignScenario, table: LimitTable, name: string, prefix: string) => {
     const add = (status: ClassStatus, text: string) => {
-      findings.push({ scenario: s.name, status, text: s.name + ": " + text });
+      findings.push({ scenario: s.name, status, text: prefix + s.name + ": " + text });
+      return status;
     };
-    if (!s.source) add("missing", "scenario source not recorded");
     const entered = short(s.pressureBarG) + " bar(g) at " + short(s.temperatureC) + " °C",
-      top = rule.limits.at(-1)?.maxTemperatureC,
-      limit = limitAt(rule, s.temperatureC);
+      top = table.limits.at(-1)?.maxTemperatureC,
+      limit = limitAt(table, s.temperatureC);
+    if (top === undefined && prefix) return add("missing", "pressure and temperature limits not recorded");
     if (top === undefined)
-      add("undefined", entered + ". Class " + rule.name + " has no pressure and temperature limits");
-    else if (rule.minTemperatureC !== undefined && s.temperatureC < rule.minTemperatureC)
-      add("deviation", entered + " is below the minimum " + rule.minTemperatureC + " °C");
-    else if (!limit) add("deviation", entered + " is above the last limit temperature " + top + " °C");
-    else if (s.pressureBarG < 0)
-      add("undefined", entered + " is below atmospheric. Classes do not define vacuum limits");
-    else
-      add(
-        s.pressureBarG > limit.maxPressureBarG + 1e-9 ? "deviation" : "within",
-        entered + ", limit " + limit.maxPressureBarG + " bar(g) up to " + limit.maxTemperatureC + " °C",
-      );
+      return add("undefined", entered + ". " + name + " has no pressure and temperature limits");
+    if (table.minTemperatureC !== undefined && s.temperatureC < table.minTemperatureC)
+      return add("deviation", entered + " is below the minimum " + table.minTemperatureC + " °C");
+    if (!limit) return add("deviation", entered + " is above the last limit temperature " + top + " °C");
+    if (s.pressureBarG < 0) return add("undefined", entered + " is below atmospheric. " + vacuumText(prefix));
+    return add(
+      s.pressureBarG > limit.maxPressureBarG + 1e-9 ? "deviation" : "within",
+      entered + ", limit " + limit.maxPressureBarG + " bar(g) up to " + limit.maxTemperatureC + " °C",
+    );
+  };
+  for (const s of own) {
+    if (!s.source)
+      findings.push({ scenario: s.name, status: "missing", text: s.name + ": scenario source not recorded" });
+    compare(s, rule, "Class " + rule.name, "");
+  }
+  if (component) {
+    const sheet = component.changes.length ? undefined : component.sheet;
+    const results: ClassStatus[] = sheet ? own.map((s) => compare(s, sheet, "The datasheet", SHEET)) : ["missing"];
+    if (!own.length || own.some((s) => !s.source)) results.push("missing");
+    // The same identity and class acceptance criteria apply at design and operating conditions.
+    // Keep operating pressures out of the design comparison.
+    if (sheet) {
+      checkRating(rule, sheet, (status, text) => {
+        results.push(status);
+        if (status !== "within") findings.push({ status, text: SHEET + text });
+      });
+      if (!rule.source) {
+        results.push("missing");
+        findings.push({ status: "missing", text: "Class " + rule.name + " rule source not recorded" });
+      }
+    }
+    if (sheet?.limits.length && sheet.minTemperatureC === undefined) {
+      findings.push({ status: "undefined", text: SHEET + "lowest temperature is not defined" });
+      results.push("undefined");
+    }
+    component.designStatus = statuses.find((s) => results.includes(s));
   }
   for (const u of unmatched)
     if (u.pipingClass === rule.name)
@@ -318,6 +398,7 @@ export function checkPipingClasses(
   net: PipingNetwork,
   rules: PipingClassRule[],
   nodePressuresPa?: ReadonlyMap<number, number>,
+  area?: MetalArea,
 ): ClassRow[] {
   const byName = new Map(rules.map((r) => [r.name, r]));
   const nodes = new Map(net.nodes.map((n) => [n.id, n]));
@@ -369,6 +450,8 @@ export function checkPipingClasses(
     const material = known ? net.materials[e.material].name : e.material;
     const rule = spec ? byName.get(spec.pipingClass) : undefined;
     const findings: ClassFinding[] = [];
+    let wall: WallResult | undefined;
+    let component: ComponentResult | undefined;
     const add = (area: CheckArea, status: ClassStatus, text: string) => {
       findings.push({ area, status, text });
     };
@@ -379,7 +462,8 @@ export function checkPipingClasses(
       if (!rule.source) add("Class", "missing", "Class " + rule.name + " rule source not recorded");
       size(rule);
       fittings(rule);
-      limits(rule);
+      limits(rule, "Class " + rule.name, "");
+      datasheet(rule);
     }
     const status = statuses.find((s) => findings.some((f) => f.status === s))!;
     return {
@@ -395,13 +479,44 @@ export function checkPipingClasses(
       material,
       status,
       findings,
+      ...(wall ? { wall } : {}),
       ...(rule?.designScenarios?.length
-        ? { design: designResult(rule, spec!.number, kind, unmatched) }
+        ? { design: designResult(rule, spec!.number, kind, unmatched, component) }
         : {}),
+      ...(component ? { component } : {}),
     };
 
+    function datasheet(rule: PipingClassRule) {
+      const type = componentType(net, e),
+        sheet = rule.componentDatasheets?.find((s) => s.identity.run === e.id);
+      if (!type) {
+        if (sheet) add("Size", "missing", staleText(identityChanges(sheet.identity, undefined)));
+        return;
+      }
+      if (!rule.componentRules?.length && !rule.componentDatasheets?.length) return;
+      const changes = sheet ? identityChanges(sheet.identity, componentIdentity(net, e)) : [],
+        before = findings.length;
+      if (sheet && !changes.length) {
+        checkRating(rule, sheet, (status, text) => add("Size", status, SHEET + text));
+        limits(sheet, "The datasheet", SHEET);
+      } else if (sheet) add("Size", "missing", staleText(changes));
+      const own = sheet
+        ? findings.slice(before)
+        : findings.filter((f) => f.area === "Size" && f.status === "missing");
+      component = {
+        type,
+        status: statuses.find((s) => own.some((f) => f.status === s))!,
+        ...(sheet ? { sheet } : {}),
+        changes,
+        findings: own,
+      };
+    }
+
     function size(rule: PipingClassRule) {
-      if (kind !== "Pipe")
+      // A component sheet supplies the body rating. Its modelled run still needs
+      // an independent schedule, section and corrosion check.
+      const recorded = componentType(net, e) && rule.componentDatasheets?.some((s) => s.identity.run === e.id);
+      if (kind !== "Pipe" && !recorded)
         return add("Size", "missing", kind + " rating and body material are not in the model. Check its datasheet");
       if (!rule.sizes.length) return add("Size", "undefined", "Class " + rule.name + " lists no sizes");
       if (!known) return add("Size", "missing", "Material " + e.material + " is not defined");
@@ -433,6 +548,25 @@ export function checkPipingClasses(
             ". Class lists " +
             [...new Set(byWall.map((s) => s.material))].join(", "),
         );
+      const match = byWall.find((s) => s.material === material);
+      if (
+        match?.minRemainingWallMm !== undefined &&
+        match.millTolerancePct !== undefined &&
+        match.minCorrosionMm !== undefined
+      ) {
+        wall = checkWall(
+          net,
+          e,
+          {
+            minRemainingWallMm: match.minRemainingWallMm,
+            millTolerancePct: match.millTolerancePct,
+            minCorrosionMm: match.minCorrosionMm,
+          },
+          rule.source,
+          area,
+        );
+        add("Size", wall.status, wall.text);
+      }
       const section = data?.sections?.[e.id];
       if (section)
         add(
@@ -503,10 +637,14 @@ export function checkPipingClasses(
       );
     }
 
-    function limits(rule: PipingClassRule) {
-      if (!rule.limits.length)
-        return add("Limits", "undefined", "Class " + rule.name + " has no pressure and temperature limits");
-      if (!rule.limitSource) add("Limits", "missing", "Class " + rule.name + " limit source not recorded");
+    function limits(rule: LimitTable & { limitSource?: string }, name: string, prefix: string) {
+      const add = (area: CheckArea, status: ClassStatus, text: string) => {
+        findings.push({ area, status, text: prefix + text });
+      };
+      if (!rule.limits.length && prefix)
+        return add("Limits", "missing", "pressure and temperature limits not recorded");
+      if (!rule.limits.length) return add("Limits", "undefined", name + " has no pressure and temperature limits");
+      if (rule.limitSource === "") add("Limits", "missing", name + " limit source not recorded");
       if (rule.minTemperatureC === undefined) add("Limits", "undefined", "Minimum temperature is not defined");
       const top = rule.limits.at(-1)!.maxTemperatureC;
       const temperature = (t: number, name: string) => {
@@ -533,7 +671,7 @@ export function checkPipingClasses(
           return add(
             "Limits",
             "undefined",
-            name + " " + short(bar) + " bar(g) is below atmospheric. Classes do not define vacuum limits",
+            name + " " + short(bar) + " bar(g) is below atmospheric. " + vacuumText(prefix),
           );
         add("Limits", bar > limit.maxPressureBarG + 1e-9 ? "deviation" : "within", text);
       };
@@ -610,12 +748,19 @@ export const classColumns = [
 export const designColumns = ["Design scenarios entered", "Design result", "Design findings", "Design sources"];
 const text = (value: string) => textCell(/^\s*[＝＋－＠]/.test(value) ? "'" + value : value);
 
-/** One row per run. The file includes unassigned runs and equipment. */
-export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256: string) {
+/** One row per run, followed by clearly labelled records with no matching run. */
+export function pipingClassCsv(
+  rows: ClassRow[],
+  network: string,
+  networkSha256: string,
+  unmatched: UnmatchedDatasheet[] = [],
+) {
   const area = (r: ClassRow, a: CheckArea) => {
     const s = areaStatus(r, a);
     return s ? statusNames[s] : "Not checked";
   };
+  const withWall = rows.some((r) => r.wall);
+  const withComponent = rows.some((r) => r.component);
   const withDesign = rows.some((r) => r.design);
   const design = ({ design: d, rule, line: number }: ClassRow) =>
     !withDesign
@@ -633,9 +778,15 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
                 .join("; "),
             ),
           ];
+  const header = [
+    ...classColumns,
+    ...(withWall ? wallColumns : []),
+    ...(withDesign ? designColumns : []),
+    ...(withComponent ? componentColumns : []),
+  ];
   return (
     [
-      [...classColumns, ...(withDesign ? designColumns : [])].join(","),
+      header.join(","),
       ...rows.map((r) =>
         [
           text(r.line),
@@ -657,9 +808,24 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
           text(r.findings.map((f) => statusNames[f.status] + ": " + f.text).join("; ")),
           text(network),
           text(networkSha256),
+          ...(withWall ? wallCells(r.wall) : []),
           ...design(r),
+          ...(withComponent ? componentCells(r.component, statusNames).map(text) : []),
         ].join(","),
       ),
+      ...unmatched.map((u) => {
+        const cells: Record<string, string> = {
+          "Piping class": u.pipingClass,
+          Run: "E" + u.run,
+          Tag: u.tag,
+          Type: "Unmatched datasheet",
+          Result: "Missing data",
+          Findings: u.reason,
+          Network: network,
+          "Network SHA-256": networkSha256,
+        };
+        return header.map((column) => text(cells[column] ?? "")).join(",");
+      }),
     ].join("\r\n") + "\r\n"
   );
 }

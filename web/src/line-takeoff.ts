@@ -1,6 +1,8 @@
 import type { PipingEdge, PipingNetwork } from "./types.ts";
 import type { LineSchedule, ScheduleRow } from "./line-schedule.ts";
 
+export { fittingRegister, FITTINGS_HEADER } from "./line-fittings.ts";
+
 /**
  * Per-line material takeoff and candidate joint register, as plain display text.
  *

@@ -56,3 +56,32 @@ test("Hostile project, line and tag text stay inert in SVG and spreadsheet field
   assert.match(csv, /'=1\+1,'=formula/);
   assert.ok(csv.includes('"hello,""there"""'));
 });
+
+test("HX-201 reopens from a network file with the same saved return plan and component records", async () => {
+  const { planBasis } = await import("../src/line-plan.ts");
+  const engine = new PipingEngine();
+  await engine.init();
+  const raw = file("../../docs/examples/industrial-station.json").toString();
+  const { bundle } = await engine.importText(raw);
+  const { network, evaluation } = bundle;
+  const [plan] = network.linePlans;
+  const line = lineGroups(lineSchedule(network, area)).find((g) => g.number === "HW-103").schedule;
+  assert.equal(planBasis(network, line), plan.basis);
+  assert.equal(line.pipeLengthM.toFixed(3), "39.400");
+  assert.equal(network.plantEquipment.length, 2);
+  const pressures = new Map(evaluation.hydraulics.nodes.map((n) => [n.nodeId, n.pressurePa]));
+  const rows = checkPipingClasses(network, pipingClassRules(network.pipingClasses), pressures, area);
+  assert.equal(rows.filter((r) => r.component?.sheet && !r.component.changes.length).length, 9);
+  assert.deepEqual(
+    rows.filter((r) => r.design?.status === "deviation").map((r) => r.id),
+    [11],
+  );
+  assert.deepEqual(
+    rows.filter((r) => r.status === "unassigned").map((r) => r.id),
+    [4, 6],
+  );
+  for (const reverse of [false, true]) {
+    const svg = lineDrawing(line, { ...info, ...plan, title: plan.line }, 0, reverse);
+    for (const w of plan.welds) assert.ok(svg.includes('data-weld="' + w.id + '"'));
+  }
+});

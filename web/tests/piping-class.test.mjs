@@ -15,6 +15,7 @@ import {
   pipingClassRules,
   unmatchedScenarios,
 } from "../src/piping-class.ts";
+import { componentColumns, componentIdentity, unmatchedDatasheets } from "../src/class-component.ts";
 
 const load = () =>
   normalizeBundle(JSON.parse(readFileSync(new URL("../../docs/examples/cooling-water-p101.json", import.meta.url))))
@@ -300,4 +301,319 @@ test("The CSV appends design results and guards scenario text", () => {
   assert.match(row(8), /'=1\+1: =2\+2"?$/);
   assert.match(row(1), /,0,Missing data,/);
   assert.match(row(18), /,0,Not checked,No design scenarios entered for this class,$/);
+});
+
+const wallRule = (params = {}) =>
+  rule({
+    sizes: [
+      { ...rule().sizes[0], minRemainingWallMm: 5.22125, millTolerancePct: 12.5, minCorrosionMm: 1, ...params },
+    ],
+  });
+const area150 = () => Math.PI * 0.00711 * (0.1683 - 0.00711);
+const checkWallRow = (net, r = wallRule(), area = area150) =>
+  run(checkPipingClasses(net, pipingClassRules([r]), pressures(net, 3e5), area), 1);
+test("wall comparison uses unrounded values and preserves an explicit zero section allowance", () => {
+  const net = cooling();
+  net.stressData = { ...net.stressData, corrosionAllowanceM: 0.001 };
+  const r = checkWallRow(net);
+  assert.equal(r.wall.status, "within");
+  assert.equal(r.status, "within");
+  assert.equal(r.wall.allowanceBasis, "Network");
+  assert.ok(Math.abs(r.wall.remainingMm - 5.22125) < 1e-10);
+  assert.equal(checkWallRow(net, wallRule({ minRemainingWallMm: 5.221251 })).status, "deviation");
+  net.stressData.sections = { 1: { odM: 0.1683, wallM: 0.008, corrosionAllowanceM: 0 } };
+  const local = checkWallRow(net);
+  assert.equal(local.wall.basis, "Recorded section");
+  assert.equal(local.wall.remainingMm, 7);
+  assert.equal(local.wall.corrosionMm, 0);
+  assert.equal(local.wall.status, "deviation");
+  assert.equal(local.status, "deviation");
+  assert.equal(checkWallRow(net, wallRule({ minCorrosionMm: 0 })).status, "missing");
+});
+test("missing catalogue sizes, invalid overrides and missing sources stay unresolved", () => {
+  const net = cooling();
+  net.stressData = { corrosionAllowanceM: 0.001 };
+  assert.equal(checkWallRow(net, wallRule(), () => undefined).wall.status, "missing");
+  assert.equal(checkWallRow(net, { ...wallRule(), source: "" }).wall.status, "missing");
+  net.stressData.sections = { 1: { odM: 0.1683, wallM: 0.1 } };
+  assert.equal(checkWallRow(net).wall.status, "missing");
+  net.stressData = {};
+  assert.equal(checkWallRow(net).wall.status, "deviation");
+  assert.equal(checkWallRow(net).wall.allowanceBasis, "Model default");
+});
+test("incomplete, invalid or conflicting size limits reject the file before comparison", () => {
+  for (const v of [
+    { millTolerancePct: undefined },
+    { millTolerancePct: 100 },
+    { minCorrosionMm: -1 },
+    { minRemainingWallMm: 0 },
+    { minRemainingWallMm: NaN },
+  ]) {
+    assert.throws(() => pipingClassRules([wallRule(v)]));
+  }
+  const r = wallRule();
+  r.sizes.push({ ...rule().sizes[0], dnMin: 200 });
+  assert.throws(() => pipingClassRules([r]), /overlapping wall/);
+  r.sizes[1].dnMin = 201;
+  r.sizes[1].dnMax = 300;
+  assert.doesNotThrow(() => pipingClassRules([r]));
+});
+test("sourced wall records round-trip, optional CSV columns identify unchecked components", () => {
+  const net = cooling();
+  net.stressData = { corrosionAllowanceM: 0.001 };
+  const raw = pipingClassesJson([wallRule()]);
+  assert.equal(JSON.parse(raw).version, 2);
+  assert.equal(JSON.parse(pipingClassesJson([rule()])).version, 1);
+  const rules = parsePipingClasses(raw);
+  assert.deepEqual(rules, pipingClassRules([wallRule()]));
+  const rows = checkPipingClasses(net, rules, pressures(net, 3e5), area150);
+  const csv = pipingClassCsv(rows, "n", "s");
+  assert.match(csv, /Catalogue,7.11,12.5,Network,1,1,5.22125,5.22125,Within rules/);
+  assert.match(csv, /Not checked\r\n/);
+  assert.equal(run(rows, 18).wall, undefined);
+});
+
+// Datasheet values below are invented, like the class values above.
+const VALVE = 10,
+  FLANGE = 12;
+function fitted() {
+  const net = cooling(),
+    valve = run(net.edges, VALVE);
+  valve.name = "HV-101";
+  valve.kind = { kind: "valve", dn: 150, schedule: "40", minorLossK: 0.2 };
+  net.stressData = { ...net.stressData, inlineComponents: { [FLANGE]: { kind: "flange", massKg: 20 } } };
+  return net;
+}
+const sheet = (net, id, extra = {}) => ({
+  identity: componentIdentity(net, run(net.edges, id)),
+  source: "DS-1 rev A p. 2",
+  ratingClass: "Test 10",
+  material: "Body X",
+  dn: 150,
+  minTemperatureC: 0,
+  limits: [
+    { maxTemperatureC: 50, maxPressureBarG: 10 },
+    { maxTemperatureC: 100, maxPressureBarG: 6 },
+  ],
+  ...extra,
+});
+const accepted = ["valve", "flange"].map((type) => ({
+  type,
+  dnMin: 50,
+  dnMax: 200,
+  ratingClass: "test 10",
+  material: "Body X",
+}));
+const withSheets = (net, extra = {}, ruleExtra = {}) =>
+  rule({
+    componentRules: accepted,
+    componentDatasheets: [sheet(net, VALVE, extra), sheet(net, FLANGE, extra)],
+    ...ruleExtra,
+  });
+
+test("Sourced datasheets resolve valves and flanges, and only them", () => {
+  const net = fitted(),
+    legacy = check(net),
+    rows = check(net, withSheets(net));
+  for (const id of [VALVE, FLANGE]) {
+    assert.equal(run(legacy, id).status, "missing");
+    assert.ok(!("component" in run(legacy, id)));
+    assert.equal(run(rows, id).status, "within");
+    assert.equal(run(rows, id).component.status, "within");
+  }
+  assert.deepEqual(run(rows, 8), { ...run(legacy, 8), rule: run(rows, 8).rule });
+  const none = run(check(net, rule({ componentRules: accepted })), VALVE);
+  assert.equal(none.component.status, "missing");
+  assert.equal(none.component.sheet, undefined);
+  net.stressData.inlineComponents[FLANGE].kind = "inline";
+  assert.equal(run(check(net, withSheets(fitted())), FLANGE).status, "missing");
+});
+
+test("Incomplete or incompatible datasheets never pass", () => {
+  const net = fitted(),
+    at = (extra, ruleExtra) => run(check(net, withSheets(net, extra, ruleExtra)), VALVE).component.status;
+  for (const extra of [{ source: "" }, { ratingClass: "" }, { material: "" }, { dn: undefined }, { limits: [] }])
+    assert.equal(at(extra), "missing", JSON.stringify(extra));
+  assert.equal(at({ minTemperatureC: undefined }), "undefined");
+  assert.equal(at({}, { componentRules: [] }), "undefined");
+  assert.equal(at({}, { componentRules: [accepted[1]] }), "undefined");
+  for (const extra of [{ dn: 100 }, { ratingClass: "Test 20" }, { material: "Body Y" }, { minTemperatureC: 40 }])
+    assert.equal(at(extra), "deviation", JSON.stringify(extra));
+  assert.equal(at({}, { componentRules: [{ ...accepted[0], dnMax: 100 }] }), "deviation");
+});
+
+test("Datasheet limits cover operating, solved and run fluid values", () => {
+  const net = fitted(),
+    own = (pa) => run(check(net, withSheets(net), pa), VALVE);
+  assert.equal(
+    run(checkPipingClasses(net, pipingClassRules([withSheets(net)])), VALVE).component.status,
+    "missing",
+  );
+  assert.equal(own(10.5e5).component.status, "deviation");
+  net.conditions[0].temperatureC = 80;
+  const row = own(7e5);
+  assert.equal(row.component.status, "deviation");
+  assert.equal(row.status, "deviation");
+  assert.match(texts(row, "deviation"), /^Datasheet: Solved N.*7 bar\(g\), limit 6/);
+  net.conditions[0].temperatureC = 32;
+  run(net.edges, VALVE).hydraulicData = { temperatureC: 80 };
+  assert.equal(own(7e5).component.status, "deviation");
+});
+
+test("Datasheets are compared with design scenarios separately", () => {
+  const net = fitted(),
+    at = (scenario, extra) =>
+      run(check(net, withSheets(net, extra, { designScenarios: scenario ? [blocked(scenario)] : [] })), VALVE);
+  assert.equal(at({}).component.designStatus, "within");
+  assert.equal(at({}).design.status, "within");
+  const hot = at({ pressureBarG: 7, temperatureC: 90 });
+  assert.equal(hot.component.status, "within");
+  assert.equal(hot.component.designStatus, "deviation");
+  assert.match(designTexts(hot, "deviation"), /^Datasheet: Blocked outlet: 7 bar\(g\) at 90 °C, limit 6/);
+  assert.match(designTexts(hot, "within"), /^Blocked outlet: .*limit 8/);
+  assert.equal(at({ line: "CW-101" }).component.designStatus, "missing");
+  assert.equal(at({ source: "" }).component.designStatus, "missing");
+  assert.equal(at({}, { source: "" }).component.designStatus, "missing");
+  assert.equal(at({}, { limits: [] }).component.designStatus, "missing");
+  assert.equal(at().component.designStatus, undefined);
+});
+
+test("A changed run makes its datasheet out of date until confirmed", () => {
+  const changes = {
+    tag: (e) => (e.name = "HV-102"),
+    DN: (e) => (e.kind.dn = 100),
+    schedule: (e) => (e.kind.schedule = "80"),
+    line: (e) => (e.lineSpec.number = "CW-103"),
+    "valve control": (e) => (e.kind.control = { type: "check" }),
+    "end node": (e) => (e.to = 1),
+  };
+  for (const [name, change] of Object.entries(changes)) {
+    const net = fitted(),
+      r = withSheets(net, {}, { designScenarios: [blocked()] });
+    change(run(net.edges, VALVE));
+    const row = run(check(net, r), VALVE);
+    assert.equal(row.component.status, "missing", name);
+    assert.equal(row.component.designStatus, "missing", name);
+    assert.ok(row.component.changes[0].startsWith(name), row.component.changes[0]);
+    assert.ok(!row.findings.some((f) => f.text.startsWith("Datasheet: ")));
+    r.componentDatasheets[0].identity = componentIdentity(net, run(net.edges, VALVE));
+    assert.deepEqual(run(check(net, r), VALVE).component.changes, []);
+  }
+  const net = fitted(),
+    r = withSheets(net);
+  run(net.edges, VALVE).kind = structuredClone(run(net.edges, 8).kind);
+  net.edges = net.edges.filter((e) => e.id !== FLANGE);
+  assert.match(texts(run(check(net, r), VALVE), "missing"), /no longer a valve or flange/);
+  assert.deepEqual(
+    unmatchedDatasheets(net, [r]).map((u) => [u.run, u.reason]),
+    [
+      [VALVE, "the run is no longer a valve or flange"],
+      [FLANGE, "the run no longer exists"],
+    ],
+  );
+});
+
+test("Datasheets survive project and rule files and reject bad input", () => {
+  const net = fitted(),
+    rules = pipingClassRules([withSheets(net)]),
+    json = pipingClassesJson(rules);
+  assert.equal(JSON.parse(json).version, 3);
+  assert.deepEqual(parsePipingClasses(json), rules);
+  net.pipingClasses = rules;
+  const saved = normalizeBundle(JSON.parse(JSON.stringify({ network: net }))).network;
+  assert.deepEqual(pipingClassRules(saved.pipingClasses), rules);
+  assert.equal(run(check(saved, saved.pipingClasses[0]), VALVE).component.status, "within");
+  const one = sheet(net, VALVE);
+  for (const [extra, error] of [
+    [{ componentDatasheets: [one, one] }, /two datasheets for E10/],
+    [{ componentDatasheets: [{ ...one, identity: undefined }] }, /run must be a whole number/],
+    [{ componentDatasheets: [{ ...one, identity: { ...one.identity, type: "pump" } }] }, /valve or a flange/],
+    [{ componentDatasheets: [{ ...one, dn: NaN }] }, /DN must be a number/],
+    [{ componentDatasheets: [{ ...one, minTemperatureC: 101 }] }, /exceeds its last limit/],
+    [{ componentDatasheets: [{ ...one, limits: [one.limits[0], one.limits[0]] }] }, /repeats a limit/],
+    [{ componentRules: [{ ...accepted[0], ratingClass: "" }] }, /needs a rating class/],
+    [{ componentRules: [{ ...accepted[0], dnMin: 300 }] }, /exceeds/],
+  ])
+    assert.throws(() => pipingClassRules([rule(extra)]), error);
+});
+
+test("The CSV appends datasheet evidence and guards its text", () => {
+  const net = fitted(),
+    r = withSheets(net, { source: "=1+1" }),
+    lines = pipingClassCsv(check(net, r), "n", "s").trimEnd().split("\r\n"),
+    row = (id) => lines.find((l) => l.includes(",E" + id + ","));
+  assert.equal(lines[0], [...classColumns, ...componentColumns].join(","));
+  assert.match(
+    row(VALVE),
+    /,Valve,Within rules,Not checked,'=1\+1,150,Test 10,Body X,0,10 bar\(g\) up to 50 °C; 6/,
+  );
+  assert.match(row(VALVE), /E10 \/ HV-101 \/ CW-102 \/ DN150 Sch 40/);
+  assert.match(row(8), /,n,s,,Not checked,Not checked,,,,,,,,$/);
+});
+
+test("Valve and flange records cannot suppress run section, schedule or corrosion checks", () => {
+  for (const id of [VALVE, FLANGE]) {
+    const net = fitted();
+    const current = () =>
+      run(
+        checkPipingClasses(
+          net,
+          pipingClassRules([withSheets(net, {}, { sizes: wallRule().sizes })]),
+          pressures(net, 3e5),
+          area150,
+        ),
+        id,
+      );
+    net.stressData.corrosionAllowanceM = 0.001;
+    assert.equal(current().status, "within");
+    net.stressData.corrosionAllowanceM = 0;
+    assert.equal(current().status, "deviation");
+    assert.equal(current().wall.status, "deviation");
+    net.stressData.corrosionAllowanceM = 0.001;
+    net.stressData.sections = { [id]: { odM: 0.1683, wallM: 0.002 } };
+    assert.equal(current().status, "deviation");
+    assert.equal(current().wall.basis, "Recorded section");
+    net.stressData.sections[id].wallM = 0.008;
+    assert.equal(current().status, "missing");
+    delete net.stressData.sections;
+    run(net.edges, id).kind.schedule = "10";
+    assert.equal(current().status, "deviation");
+  }
+});
+
+test("Design scenarios require an accepted component with complete rating, material and DN", () => {
+  const net = fitted();
+  for (const [extra, expected] of [
+    [{ dn: undefined }, "missing"],
+    [{ material: "" }, "missing"],
+    [{ ratingClass: "" }, "missing"],
+    [{ dn: 100 }, "deviation"],
+    [{ material: "Other" }, "deviation"],
+    [{ ratingClass: "Class 300" }, "deviation"],
+  ]) {
+    const rules = withSheets(net, extra, { designScenarios: [blocked()] });
+    for (const id of [VALVE, FLANGE]) {
+      const row = run(check(net, rules), id);
+      assert.equal(row.design.status, expected);
+      assert.equal(row.component.designStatus, expected);
+    }
+  }
+});
+
+test("Deleted component records stay visible in results CSV even if the class has no matching components", () => {
+  const net = fitted(),
+    r = withSheets(net, {}, { designScenarios: [blocked()] });
+  r.componentDatasheets[0].identity.tag = "=example";
+  net.edges = net.edges.filter((e) => ![VALVE, FLANGE].includes(e.id));
+  const rows = check(net, r);
+  const lines = pipingClassCsv(rows, "Test", "sha", unmatchedDatasheets(net, [r]))
+    .trimEnd()
+    .split("\r\n");
+  assert.equal(lines.length, rows.length + 3);
+  const missing = lines.slice(-2);
+  assert.match(missing[0], /E10,'=example,Unmatched datasheet/);
+  for (const record of missing) {
+    assert.equal(record.split(",").length, lines[0].split(",").length);
+    assert.match(record, /Missing data.*the run no longer exists,Test,sha/);
+  }
 });

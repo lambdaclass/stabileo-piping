@@ -22,7 +22,7 @@ export function openPlantEquipment(
   dialog.setAttribute("aria-labelledby", "pe-title");
   dialog.innerHTML = `<header><h2 id="pe-title">Equipment &amp; nozzles</h2><div class="sub-pills"><button data-register type="button" class="sub-pill active" aria-pressed="true">Register</button>
   <button data-loads type="button" class="sub-pill" aria-pressed="false">Nozzle loads</button></div><button class="btn btn-xs" data-close type="button">Close</button></header>
-  <div data-register-pane><p>Connect a radial or axial nozzle to a pipe terminal. The pipe sets its size, face and outward direction.</p>
+  <div data-register-pane><p>Connect a radial or axial nozzle to a pipe terminal. The pipe sets its size, face and outward direction. Use <b>Add nozzle</b> on a row to connect another terminal to the same shell.</p>
   <form>
     <div class="pe-inputs">
     <label>Pipe terminal<select name="terminal"></select></label>
@@ -119,6 +119,38 @@ export function openPlantEquipment(
       projectionM: field("projection").valueAsNumber / 1000,
     };
   }
+  const sameTag = (a: string, b: string) => a.trim().toUpperCase() === b.trim().toUpperCase();
+  // Type, tag and shell size belong to the equipment. Editing them on one
+  // nozzle updates its siblings, unless the nozzle moves to another tag.
+  function proposal() {
+    const next = [...rows],
+      item = spec();
+    const before = edit < 0 ? undefined : inspectEquipment(network, rows, ports).specs[edit];
+    let shared = 0;
+    if (before) {
+      const renamed = !sameTag(before.tag, item.tag);
+      const moves = renamed && rows.some((r) => sameTag(String((r as EquipmentSpec | null)?.tag ?? ""), item.tag));
+      if (!moves)
+        rows.forEach((raw, i) => {
+          const row = raw as EquipmentSpec | null;
+          if (i === edit || !sameTag(String(row?.tag ?? ""), before.tag)) return;
+          const { limits, ...rest } = row!;
+          const keep = !renamed && rest.kind === item.kind && limits !== undefined;
+          next[i] = {
+            ...rest,
+            ...(keep ? { limits } : {}),
+            tag: item.tag,
+            kind: item.kind,
+            diameterM: item.diameterM,
+            lengthM: item.lengthM,
+          };
+          shared++;
+        });
+    }
+    const index = edit < 0 ? rows.length : edit;
+    next[index] = item;
+    return { next, index, shared };
+  }
   const fmt = (pos: number[]) => pos.map((x) => x.toFixed(3)).join(" / ");
   const preview = () => {
     buttons();
@@ -131,10 +163,11 @@ export function openPlantEquipment(
         : "No eligible terminal. Use a horizontal or vertical pipe end with a known OD and no tank or rigid section.";
       return;
     }
-    const { errors, placed } = inspectEquipment(network, [...rows.filter((_, i) => i !== edit), spec()], ports);
+    const { next, index, shared } = proposal();
+    const { errors, placed } = inspectEquipment(network, next, ports);
     const item = placed.get(p.nodeId);
     if (!item) {
-      info.textContent = errors.get(edit < 0 ? rows.length : rows.length - 1) ?? "Review input.";
+      info.textContent = errors.get(index) ?? "Review input.";
       return;
     }
     submit.disabled = stale;
@@ -148,12 +181,21 @@ export function openPlantEquipment(
       fmt(item.outward) +
       " · shell centre " +
       fmt(item.centre) +
-      " m";
+      " m" +
+      (item.shellNodeId !== item.nodeId ? "\nShares the " + item.tag + " shell located by N" + item.shellNodeId : "") +
+      (shared
+        ? "\nTag, type and shell size also apply to " +
+          shared +
+          " other nozzle" +
+          (shared > 1 ? "s" : "") +
+          ". A new tag or type clears their limits."
+        : "");
   };
-  function reset(index = -1) {
+  function reset(index = -1, sibling?: EquipmentSpec) {
     edit = index;
     const { placed, errors, specs } = inspectEquipment(network, rows, ports);
     const row = specs[index];
+    const base = row ?? sibling;
     const taken = new Set(specs.filter((_, i) => i !== edit).map((s) => s?.nodeId));
     terminal.replaceChildren();
     for (const p of ports.values())
@@ -167,17 +209,29 @@ export function openPlantEquipment(
       }
     if (row) terminal.value = String(row.nodeId);
     if (terminal.selectedIndex < 0 && terminal.options.length) terminal.selectedIndex = 0;
-    const hx = row ? row.kind === "exchanger" : rows.length > 0;
+    const hx = base ? base.kind === "exchanger" : rows.length > 0;
     field("kind").value = hx ? "exchanger" : "vessel";
     const prefix = hx ? "HX-" : "V-";
     let number = hx ? 201 : 101;
     const used = new Set(specs.map((s) => s?.tag.toUpperCase()));
     while (used.has(prefix + number)) number++;
-    field("tag").value = row?.tag ?? prefix + number;
-    field("nozzle").value = row?.nozzle ?? "N1";
-    field("diameter").value = String(row ? row.diameterM * 1000 : hx ? 900 : 1400);
-    field("length").value = String(row ? row.lengthM * 1000 : hx ? 3200 : 1400);
-    field("projection").value = String(row ? row.projectionM * 1000 : 350);
+    field("tag").value = base?.tag ?? prefix + number;
+    const nozzles = new Set<string>();
+    for (const s of specs) if (sibling && s && sameTag(s.tag, sibling.tag)) nozzles.add(s.nozzle.toUpperCase());
+    let nozzle = 1;
+    while (nozzles.has("N" + nozzle)) nozzle++;
+    field("nozzle").value = row?.nozzle ?? "N" + nozzle;
+    field("diameter").value = String(base ? base.diameterM * 1000 : hx ? 900 : 1400);
+    field("length").value = String(base ? base.lengthM * 1000 : hx ? 3200 : 1400);
+    field("projection").value = String(base ? base.projectionM * 1000 : 350);
+    if (sibling && !row) {
+      // Offer a terminal that already meets the shell, if one exists.
+      const fit = [...terminal.options].find((option) => {
+        terminal.value = option.value;
+        return inspectEquipment(network, [...rows, spec()], ports).placed.has(Number(option.value));
+      });
+      terminal.value = (fit ?? terminal.options[0])?.value ?? "";
+    }
     const retain = row?.dn === ports.get(Number(terminal.value))?.dn && row?.nodeId === Number(terminal.value);
     field("limit-source").value = retain ? (row?.limits?.source ?? "") : "";
     for (const k of loadAxes) field("limit-" + k).value = String(retain ? (row?.limits?.[k] ?? "") : "");
@@ -185,7 +239,7 @@ export function openPlantEquipment(
     get<HTMLElement>("[data-limit-note]").textContent =
       row?.limits && !retain ? "Terminal or DN changed. Re-enter the limits for this nozzle." : "";
     submit.textContent = index < 0 ? "Add to register" : "Update row";
-    pending = index >= 0;
+    pending = index >= 0 || !!sibling;
     const body = get<HTMLTableSectionElement>("tbody");
     body.replaceChildren();
     for (const c of form.querySelectorAll<HTMLInputElement>("input,select")) c.disabled = !terminal.options.length;
@@ -209,14 +263,19 @@ export function openPlantEquipment(
         cell.textContent = errors.get(i) ?? "Unresolved nozzle";
       }
       const actions = tr.insertCell();
-      for (const action of ["Edit", "Remove"]) {
+      for (const action of ["Edit", "Remove", "Add nozzle"]) {
         const b = document.createElement("button");
         b.textContent = action;
         b.className = "btn btn-xs";
         b.type = "button";
+        if (action === "Add nozzle") {
+          if (!item) continue;
+          b.dataset.addNozzle = "";
+        }
         b.onclick = () => {
           if (!fresh() || pending) return;
           if (action === "Edit") reset(i);
+          else if (action === "Add nozzle") reset(-1, s);
           else {
             rows.splice(i, 1);
             reset();
@@ -248,14 +307,13 @@ export function openPlantEquipment(
   form.onsubmit = (ev) => {
     ev.preventDefault();
     if (!fresh() || submit.disabled) return;
-    const proposed = [...rows];
-    const index = edit < 0 ? rows.length : edit;
-    proposed[index] = spec();
-    const { specs, errors } = inspectEquipment(network, proposed, ports);
+    const { next, index } = proposal();
+    const { specs, errors } = inspectEquipment(network, next, ports);
     if (errors.has(index)) {
       info.textContent = errors.get(index)!;
       return;
     }
+    rows = next;
     rows[index] = specs[index];
     reset();
   };
