@@ -1,4 +1,4 @@
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { join } from "node:path";
@@ -170,4 +170,73 @@ test("Reconnecting an exchanger nozzle and replacing a valve record keep the hyd
   const csv = await download(p, () => button(d, "Export results CSV").click());
   assert.match(csv, /Demo alternate valve · Rev 2/);
   await capture(p, "07-replacement", d);
+});
+
+test("A renamed return exposes its unmatched weld register and blocks incomplete packages", async (t) => {
+  const p = await open(t);
+  const project = JSON.parse(readFileSync("../docs/examples/industrial-station.json", "utf8"));
+  for (const edge of project.network.edges) if (edge.lineSpec?.number === "HW-103") edge.lineSpec.number = "HW-203";
+  await p.setInputFiles("#file-upload", {
+    name: "renamed.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.includes("HX-201"));
+  await ready(p);
+  const d = p.locator("#line-drawings");
+  const show = async () => {
+    await p.click('[data-workspace="deliverables"]');
+    await p.click("#btn-line-drawings");
+    await d.getByLabel("Drawing line").selectOption({ label: "HW-203" });
+  };
+  await show();
+  assert.ok(await d.locator("[data-package]").isDisabled());
+  assert.ok(await d.locator("[data-export]").isDisabled());
+  assert.match(await d.innerText(), /HW-103/);
+  await d.locator(".ld-unmatched summary").click();
+  assert.match(await d.innerText(), /W-01.*N61/);
+  await button(d, "Restore on HW-203").click();
+  await ready(p);
+  const [plan] = (await save(p)).network.linePlans;
+  assert.equal(plan.line, "HW-203");
+  assert.deepEqual(plan.welds, project.network.linePlans[0].welds);
+  await show();
+  assert.equal(await d.getByLabel("Spool break nodes").inputValue(), "N61, N62");
+  assert.ok(await d.locator("[data-package]").isEnabled());
+});
+
+test("Imported component gaps survive class checks, CSV and line-package export", async (t) => {
+  const p = await open(t);
+  const project = JSON.parse(readFileSync("../docs/examples/industrial-station.json", "utf8"));
+  const records = project.network.pipingClasses[0].componentDatasheets;
+  records.find((s) => s.identity.run === 19).ratingClass = "";
+  records.find((s) => s.identity.run === 27).identity.run = 999;
+  project.network.stressData.corrosionAllowanceM = 0;
+  await p.setInputFiles("#file-upload", {
+    name: "changed.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify(project)),
+  });
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.includes("HX-201"));
+  await ready(p);
+  const d = p.locator("#piping-classes");
+  await p.click("#btn-piping-classes");
+  await button(d, "Line check").click();
+  const valve = d.locator('tr[data-run="19"]');
+  assert.equal(await valve.getAttribute("data-design-status"), "missing");
+  assert.equal(await valve.getAttribute("data-component-design-status"), "missing");
+  const flange = d.locator('tr[data-run="21"]');
+  assert.equal(await flange.getAttribute("data-status"), "deviation");
+  assert.match(await flange.innerText(), /corrosion allowance 0 mm/);
+  const csv = await download(p, () => button(d, "Export results CSV").click());
+  assert.match(csv, /E999,LINK-B,Unmatched datasheet/);
+  assert.match(csv, /Datasheet: rating class not recorded/);
+  await button(d, "Cancel").click();
+  await p.click('[data-workspace="deliverables"]');
+  await p.click("#btn-line-drawings");
+  const drawing = p.locator("#line-drawings");
+  await drawing.getByLabel("Drawing line").selectOption({ label: "HW-101" });
+  const html = await download(p, () => drawing.locator("[data-package]").click());
+  for (const issue of ["E999", "Datasheet: rating class not recorded", "corrosion allowance 0 mm"])
+    assert.ok(html.includes(issue), issue);
 });

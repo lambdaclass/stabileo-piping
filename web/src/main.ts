@@ -1229,10 +1229,10 @@ class PipingWorkbenchApp {
         openLineDrawings(net, this.reportInfo?.revision ?? "", this.bundle.importWarnings?.length ?? 0,
           () => net === this.bundle.network && this.solveState === "solved" && snapshotNetwork(net) === snapshot, downloadText,
           this.bundle.evaluation.hydraulics.converged ? new Map(this.bundle.evaluation.hydraulics.nodes.map(n => [n.nodeId,n.pressurePa])) : undefined,
-          plan => {
+          (plan, previousLine) => {
             if (net !== this.bundle.network || this.solveState !== "solved" || snapshotNetwork(net)!==snapshot)
               throw Error("Model changed. Reopen Line sheets.");
-            this.bundle.network=replacePlan(net,plan);
+            this.bundle.network=replacePlan(net,plan,previousLine);
             void this.resolveCurrentNetwork(true);
           }, this.bundle);
       } catch (error) { this.toast("warn", "Line sheets", String(error)); }

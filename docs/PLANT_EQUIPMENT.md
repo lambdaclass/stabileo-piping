@@ -24,7 +24,7 @@ The first axial nozzle in the register locates the shell. Without one, the first
 - **Radial nozzles:** the pipe is perpendicular to the shell axis and points at it. The distance from the axis to the face is shell diameter / 2 + projection. The whole nozzle OD must lie on the straight shell between the heads.
 - Nozzles may not overlap on the shell. Each head takes one axial nozzle on its centreline. Offset head nozzles, tangential nozzles and nozzles on the curved heads are not supported.
 
-A nozzle that misses the shell reports the required face position. If the nozzle that locates the shell is unresolved, repair it before the others. Editing the tag, type or shell size of one nozzle updates every nozzle on that tag. A new tag or type clears their limits. Changing one row to a tag already in the register moves only that nozzle.
+A nozzle that misses the shell reports the required face position. If the nozzle that locates the shell is unresolved, repair it before the others. An unreadable record with a known tag hides that shell until the record is repaired or removed. This prevents a different nozzle from relocating the shell. Editing the tag, type or shell size of one nozzle updates every nozzle on that tag. A new tag or type clears their limits. Changing one row to a tag already in the register moves only that nozzle.
 
 A shared shell is a drawing relationship. It adds no flow path, pressure drop, heat transfer or stiffness between terminals. Each terminal keeps its own boundary conditions, and its loads are reviewed separately without a resultant for the equipment.
 

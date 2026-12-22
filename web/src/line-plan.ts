@@ -110,8 +110,41 @@ export function parseBreaks(text: string) {
         })
     : [];
 }
-export function replacePlan(net: PipingNetwork, plan: LinePlan) {
-  const others = readPlans(net.linePlans).filter((p) => p.line !== plan.line);
+// Restore only a pure renumbering. Recompute the old fingerprint with the
+// original number in both the schedule and the incident edge references.
+export function renamedPlan(net: PipingNetwork, line: LineSchedule, saved: LinePlan): LinePlan | undefined {
+  const number = line.rows[0]?.lineSpec?.number;
+  if (
+    !number ||
+    net.linePlans?.some((p) => p.line === number) ||
+    net.edges.some((e) => e.lineSpec?.number === saved.line) ||
+    line.rows.some((r) => r.lineSpec?.number !== number)
+  )
+    return;
+  const before = {
+    ...net,
+    edges: net.edges.map((e) =>
+      e.lineSpec?.number === number ? { ...e, lineSpec: { ...e.lineSpec, number: saved.line } } : e,
+    ),
+  };
+  const previous = {
+    ...line,
+    rows: line.rows.map((r) => ({ ...r, lineSpec: { ...r.lineSpec!, number: saved.line } })),
+  };
+  if (planBasis(before, previous) !== saved.basis) return;
+  return { ...saved, line: number, basis: planBasis(net, line) };
+}
+
+export function replacePlan(net: PipingNetwork, plan: LinePlan, previousLine = plan.line) {
+  const plansBefore = readPlans(net.linePlans);
+  if (
+    previousLine !== plan.line &&
+    (plansBefore.some((p) => p.line === plan.line) ||
+      !plansBefore.some((p) => p.line === previousLine) ||
+      net.edges.some((e) => e.lineSpec?.number === previousLine))
+  )
+    throw Error("Line plans changed. Reopen Line sheets.");
+  const others = plansBefore.filter((p) => p.line !== previousLine);
   const used = plan.allowances.length || plan.breaks.length || plan.welds?.length;
   const plans = used ? readPlans([...others, plan]) : others;
   const next = { ...net };

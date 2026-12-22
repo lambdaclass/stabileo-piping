@@ -137,7 +137,8 @@ export function equipmentSpec(raw: unknown): EquipmentSpec {
   };
 }
 
-const isAxial = (kind: EquipmentSpec["kind"], p: EquipmentPort) => Math.abs(p.outward[2]) > 0.5 === (kind === "vessel");
+const isAxial = (kind: EquipmentSpec["kind"], p: EquipmentPort) =>
+  Math.abs(p.outward[2]) > 0.5 === (kind === "vessel");
 const headReach = (s: EquipmentSpec) => s.lengthM / 2 + s.diameterM / 4;
 const offset = (p: Vec3, d: Vec3, t: number) => p.map((x, i) => x + d[i] * t) as Vec3;
 const dot = (a: Vec3, b: Vec3) => a.reduce((sum, x, i) => sum + x * b[i], 0);
@@ -169,12 +170,7 @@ function attach(own: PlacedEquipment, shell: PlacedEquipment): PlacedEquipment {
   const axial = Math.abs(along) > 1 - 1e-6;
   if (!axial && Math.abs(along) > 1e-6)
     throw Error(id + " is neither parallel nor perpendicular to the " + shell.tag + " shell axis.");
-  const station = axial
-    ? 0
-    : dot(
-        own.face.map((x, i) => x - shell.centre[i]) as Vec3,
-        shell.axis,
-      );
+  const station = axial ? 0 : dot(own.face.map((x, i) => x - shell.centre[i]) as Vec3, shell.axis);
   if (!axial && Math.abs(station) + own.odM / 2 > shell.lengthM / 2)
     throw Error(id + " misses the straight shell of " + shell.tag + ". Radial nozzles must fit between the heads.");
   const reach = own.projectionM + (axial ? headReach(shell) : shell.diameterM / 2);
@@ -215,10 +211,14 @@ export function inspectEquipment(network: PipingNetwork, rows: unknown[], ports 
   const groups = new Map<string, number[]>(),
     nodes = new Map<number, number>();
   const errors = new Map<number, string>();
+  const invalidTags = new Map<string, number>();
   const specs = rows.map((row, i) => {
     try {
       return equipmentSpec(row);
     } catch (e) {
+      // Even an unreadable row may be the one that locates this shell.
+      const tag = (row as Partial<EquipmentSpec> | null)?.tag;
+      if (typeof tag === "string") invalidTags.set(tag.trim().toUpperCase(), i);
       errors.set(i, (e as Error).message);
     }
   });
@@ -248,7 +248,13 @@ export function inspectEquipment(network: PipingNetwork, rows: unknown[], ports 
     group.push(i);
   });
   const resolved = new Map<number, PlacedEquipment>();
-  for (const group of groups.values()) {
+  for (const [tag, group] of groups) {
+    const invalid = invalidTags.get(tag);
+    if (invalid !== undefined) {
+      for (const i of group)
+        errors.set(i, tag + " shares its shell with invalid row " + (invalid + 1) + ". Repair that nozzle first.");
+      continue;
+    }
     const good = new Map<number, PlacedEquipment>();
     for (const i of group) {
       if (errors.has(i)) continue;
@@ -272,7 +278,9 @@ export function inspectEquipment(network: PipingNetwork, rows: unknown[], ports 
     for (const [i, own] of good) {
       try {
         if (!shell)
-          throw Error(own.tag + " shares its shell with N" + specs[failed[0]]!.nodeId + ". Repair that nozzle first.");
+          throw Error(
+            own.tag + " shares its shell with N" + specs[failed[0]]!.nodeId + ". Repair that nozzle first.",
+          );
         if (own === shell) {
           resolved.set(i, own);
           continue;

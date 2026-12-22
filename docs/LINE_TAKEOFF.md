@@ -20,6 +20,10 @@ Choose **Apply plan** on a numbered line to save its manual boundaries, [end ded
 
 If a saved plan no longer matches its line geometry or connections, inspect the new layout, choose **Reset plan**, then re-enter the reviewed values and apply. A change to pressure scenarios or nozzle limits alone leaves the plan intact.
 
+If a line number disappears, **Line sheets** lists the unmatched plan under its original number. Expand it to inspect the welds, splits and deductions. Editing and sheet exports pause until you resolve the unmatched plans.
+
+For a simple rename, select the new line number. **Restore on …** is available only when substituting the old number reproduces the saved fingerprint and the destination has no plan. This moves the records in one undoable edit. If the route also changed, restore the original line in the worksheet or review the records and explicitly remove the obsolete plan before replanning. Check design scenarios and component records separately after renumbering.
+
 Spool numbers follow the first run ID in each group and can change after an edit. Keep the exported list with its project revision. A manual split does not add a weld, cut the model, change a support or determine a fabrication face.
 
 ## Record welds

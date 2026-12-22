@@ -188,7 +188,10 @@ test("Opposed axial and radial nozzles share one located shell in any register o
   ]) {
     const { placed, errors } = inspectEquipment(net, rows);
     assert.deepEqual([...errors.values()], []);
-    assert.deepEqual([...placed.keys()], rows.map((r) => r.nodeId));
+    assert.deepEqual(
+      [...placed.keys()],
+      rows.map((r) => r.nodeId),
+    );
     const all = [...placed.values()];
     for (const e of all) {
       assert.deepEqual(e.centre, all[0].centre);
@@ -197,7 +200,10 @@ test("Opposed axial and radial nozzles share one located shell in any register o
     }
     assert.deepEqual(placed.get(18).outward, [-1, 0, 0]);
     assert.deepEqual(placed.get(1).outward, [1, 0, 0]);
-    assert.deepEqual([18, 1, 101].map((id) => placed.get(id).axial), [true, true, false]);
+    assert.deepEqual(
+      [18, 1, 101].map((id) => placed.get(id).axial),
+      [true, true, false],
+    );
   }
   assert.deepEqual(net, before);
   const csv = equipmentCsv(net, [channel, outlet, shellSide]);
@@ -212,7 +218,10 @@ test("A shared shell is drawn once and every nozzle keeps its neck", () => {
   const drawn = all.map((e) => draw(e));
   const neck = draw(all[0], false).parts;
   assert.ok(drawn[0].parts > neck);
-  assert.deepEqual(drawn.slice(1).map((d) => d.parts), [neck, neck]);
+  assert.deepEqual(
+    drawn.slice(1).map((d) => d.parts),
+    [neck, neck],
+  );
   all.forEach((e, i) => assert.ok(drawn[i].bounds.containsPoint(new Vector3(...e.face))));
   assert.deepEqual([...equipmentShellOwners(all)], [18]);
   assert.deepEqual([...equipmentShellOwners(all, (id) => id !== 18)], [1]);
@@ -248,9 +257,16 @@ test("Shared shells reject conflicting data, repeated nozzle IDs and nozzles tha
   fails([channel, shellSide], /between the heads/, wide.net);
 
   const twin = station();
-  for (const id of [101, 102])
-    twin.net.nodes.push({ ...structuredClone(twin.node(id)), id: id + 100 });
+  for (const id of [101, 102]) twin.net.nodes.push({ ...structuredClone(twin.node(id)), id: id + 100 });
   twin.net.nodes.slice(-2).forEach((n) => (n.position[0] += 0.1));
   twin.net.edges.push({ ...structuredClone(twin.net.edges.at(-1)), id: 201, from: 201, to: 202 });
   fails([channel, shellSide, { ...shellSide, nodeId: 201, nozzle: "N4" }], /overlaps nozzle N3/, twin.net);
+});
+
+test("A malformed locating nozzle cannot shift its shared shell to a radial sibling", () => {
+  const { net } = station();
+  const invalid = { ...channel, limits: { fx: 1, source: "" } };
+  const { placed, errors } = inspectEquipment(net, [invalid, shellSide, outlet]);
+  assert.equal(placed.size, 0);
+  assert.equal(errors.size, 3);
 });

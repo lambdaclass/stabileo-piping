@@ -104,7 +104,11 @@ export function openPipingClasses(
   });
   const csv = button("Export results CSV", () => {
     if (!valid()) return say("Model changed. Reopen piping classes.", true);
-    save(slug + "-class-check.csv", pipingClassCsv(checked, network.name, sha), "text/csv;charset=utf-8");
+    save(
+      slug + "-class-check.csv",
+      pipingClassCsv(checked, network.name, sha, unmatchedDatasheets(network, draft)),
+      "text/csv;charset=utf-8",
+    );
   });
   csv.dataset.action = "csv";
   const checkPane = el(
@@ -324,7 +328,9 @@ export function openPipingClasses(
               className: "pc-sheet-source",
               textContent:
                 (changes.length ? "Out-of-date datasheet: " : "Datasheet: ") +
-                [sheet.ratingClass, sheet.material, sheet.source || "source not recorded"].filter(Boolean).join(" · "),
+                [sheet.ratingClass, sheet.material, sheet.source || "source not recorded"]
+                  .filter(Boolean)
+                  .join(" · "),
             }),
           );
         }

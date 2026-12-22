@@ -92,9 +92,9 @@ Record the rating of each in-line valve or flange and compare it with the class 
 
 The review makes these comparisons:
 
-- **Size** compares the datasheet DN with the model, and the rating and material with the accepted rows. Rating classes ignore letter case. `150` and `Class 150` are different entries. Materials must match exactly.
+- **Size** compares the datasheet DN with the model, and the rating and material with the accepted rows. Rating classes ignore letter case. `150` and `Class 150` are different entries. Materials must match exactly. A valve or flange datasheet leaves the modelled run’s schedule, section, wall and corrosion checks in force. Those checks concern the run section and do not establish component body thickness.
 - **Limits** compares every operating condition, solved end pressure and run fluid temperature with the datasheet limits. The class limits still apply separately.
-- **Design scenarios** compares each scenario on the line with the datasheet limits as well as the class limits.
+- **Design scenarios** compares each scenario on the line with the datasheet limits as well as the class limits. This result also requires a sourced component record with matching DN and an accepted rating and body material.
 
 A missing source, size, rating, material or limit prevents a result of **Within rules**. That result means only that the entered values agree. It is not an approval of the component.
 
@@ -107,7 +107,7 @@ A record whose run was deleted, moved to another class or changed to another typ
 ## Files
 
 - **Export rules JSON** and **Import rules JSON** move classes between projects. An imported class replaces one with the same name. Others stay. Nothing changes in the project until you apply.
-- **Export results CSV** has one row per run, including unassigned runs and equipment. It records the class revision, both sources, all findings and the SHA-256 of the network. It ignores the filter on screen.
+- **Export results CSV** has one row per run, including unassigned runs and equipment. Extra rows labelled **Unmatched datasheet** identify records without a matching component and explain why they were excluded. It records the class revision, both sources, all findings and the SHA-256 of the network. It ignores the filter on screen.
 - When any run has a wall check, the CSV adds the thickness and allowance sources, input values, minima, remaining wall and result. The printable line package includes the corresponding register. Standalone class files with wall rules use version 2 so older importers reject them. Other class files keep version 1.
 - Class files with accepted ratings or datasheets use version 3. When a class in use has either, the results CSV adds the datasheet result, design result, source, values, recorded run and changes at the end.
 - Review imported datasheets in another project. A record matches a run by its recorded identity, so a copied model with the same runs accepts it.

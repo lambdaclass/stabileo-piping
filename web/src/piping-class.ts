@@ -16,6 +16,7 @@ import {
   type ComponentDatasheet,
   type ComponentResult,
   type ComponentRule,
+  type UnmatchedDatasheet,
 } from "./class-component.ts";
 import { textCell, type MetalArea } from "./revision-quantities.ts";
 
@@ -304,8 +305,7 @@ export function unmatchedScenarios(net: PipingNetwork, rules: PipingClassRule[])
 
 type LimitTable = Pick<PipingClassRule, "limits" | "minTemperatureC">;
 const SHEET = "Datasheet: ";
-const vacuumText = (prefix: string) =>
-  (prefix ? "Datasheet limits" : "Classes") + " do not define vacuum limits";
+const vacuumText = (prefix: string) => (prefix ? "Datasheet limits" : "Classes") + " do not define vacuum limits";
 const staleText = (changes: string[]) =>
   "Datasheet record is out of date and was not compared: " + changes.join(", ");
 
@@ -338,12 +338,12 @@ function designResult(
       top = table.limits.at(-1)?.maxTemperatureC,
       limit = limitAt(table, s.temperatureC);
     if (top === undefined && prefix) return add("missing", "pressure and temperature limits not recorded");
-    if (top === undefined) return add("undefined", entered + ". " + name + " has no pressure and temperature limits");
+    if (top === undefined)
+      return add("undefined", entered + ". " + name + " has no pressure and temperature limits");
     if (table.minTemperatureC !== undefined && s.temperatureC < table.minTemperatureC)
       return add("deviation", entered + " is below the minimum " + table.minTemperatureC + " °C");
     if (!limit) return add("deviation", entered + " is above the last limit temperature " + top + " °C");
-    if (s.pressureBarG < 0)
-      return add("undefined", entered + " is below atmospheric. " + vacuumText(prefix));
+    if (s.pressureBarG < 0) return add("undefined", entered + " is below atmospheric. " + vacuumText(prefix));
     return add(
       s.pressureBarG > limit.maxPressureBarG + 1e-9 ? "deviation" : "within",
       entered + ", limit " + limit.maxPressureBarG + " bar(g) up to " + limit.maxTemperatureC + " °C",
@@ -356,13 +356,19 @@ function designResult(
   }
   if (component) {
     const sheet = component.changes.length ? undefined : component.sheet;
-    const results: ClassStatus[] = sheet
-      ? own.map((s) => compare(s, sheet, "The datasheet", SHEET))
-      : ["missing"];
+    const results: ClassStatus[] = sheet ? own.map((s) => compare(s, sheet, "The datasheet", SHEET)) : ["missing"];
     if (!own.length || own.some((s) => !s.source)) results.push("missing");
-    if (sheet && !sheet.source) {
-      findings.push({ status: "missing", text: SHEET + "source document not recorded" });
-      results.push("missing");
+    // The same identity and class acceptance criteria apply at design and operating conditions.
+    // Keep operating pressures out of the design comparison.
+    if (sheet) {
+      checkRating(rule, sheet, (status, text) => {
+        results.push(status);
+        if (status !== "within") findings.push({ status, text: SHEET + text });
+      });
+      if (!rule.source) {
+        results.push("missing");
+        findings.push({ status: "missing", text: "Class " + rule.name + " rule source not recorded" });
+      }
     }
     if (sheet?.limits.length && sheet.minTemperatureC === undefined) {
       findings.push({ status: "undefined", text: SHEET + "lowest temperature is not defined" });
@@ -507,9 +513,10 @@ export function checkPipingClasses(
     }
 
     function size(rule: PipingClassRule) {
-      // A recorded datasheet is compared, or reported as out of date, in `datasheet`.
-      if (componentType(net, e) && rule.componentDatasheets?.some((s) => s.identity.run === e.id)) return;
-      if (kind !== "Pipe")
+      // A component sheet supplies the body rating. Its modelled run still needs
+      // an independent schedule, section and corrosion check.
+      const recorded = componentType(net, e) && rule.componentDatasheets?.some((s) => s.identity.run === e.id);
+      if (kind !== "Pipe" && !recorded)
         return add("Size", "missing", kind + " rating and body material are not in the model. Check its datasheet");
       if (!rule.sizes.length) return add("Size", "undefined", "Class " + rule.name + " lists no sizes");
       if (!known) return add("Size", "missing", "Material " + e.material + " is not defined");
@@ -634,9 +641,9 @@ export function checkPipingClasses(
       const add = (area: CheckArea, status: ClassStatus, text: string) => {
         findings.push({ area, status, text: prefix + text });
       };
-      if (!rule.limits.length && prefix) return add("Limits", "missing", "pressure and temperature limits not recorded");
-      if (!rule.limits.length)
-        return add("Limits", "undefined", name + " has no pressure and temperature limits");
+      if (!rule.limits.length && prefix)
+        return add("Limits", "missing", "pressure and temperature limits not recorded");
+      if (!rule.limits.length) return add("Limits", "undefined", name + " has no pressure and temperature limits");
       if (rule.limitSource === "") add("Limits", "missing", name + " limit source not recorded");
       if (rule.minTemperatureC === undefined) add("Limits", "undefined", "Minimum temperature is not defined");
       const top = rule.limits.at(-1)!.maxTemperatureC;
@@ -741,8 +748,13 @@ export const classColumns = [
 export const designColumns = ["Design scenarios entered", "Design result", "Design findings", "Design sources"];
 const text = (value: string) => textCell(/^\s*[＝＋－＠]/.test(value) ? "'" + value : value);
 
-/** One row per run. The file includes unassigned runs and equipment. */
-export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256: string) {
+/** One row per run, followed by clearly labelled records with no matching run. */
+export function pipingClassCsv(
+  rows: ClassRow[],
+  network: string,
+  networkSha256: string,
+  unmatched: UnmatchedDatasheet[] = [],
+) {
   const area = (r: ClassRow, a: CheckArea) => {
     const s = areaStatus(r, a);
     return s ? statusNames[s] : "Not checked";
@@ -766,14 +778,15 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
                 .join("; "),
             ),
           ];
+  const header = [
+    ...classColumns,
+    ...(withWall ? wallColumns : []),
+    ...(withDesign ? designColumns : []),
+    ...(withComponent ? componentColumns : []),
+  ];
   return (
     [
-      [
-        ...classColumns,
-        ...(withWall ? wallColumns : []),
-        ...(withDesign ? designColumns : []),
-        ...(withComponent ? componentColumns : []),
-      ].join(","),
+      header.join(","),
       ...rows.map((r) =>
         [
           text(r.line),
@@ -800,6 +813,19 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
           ...(withComponent ? componentCells(r.component, statusNames).map(text) : []),
         ].join(","),
       ),
+      ...unmatched.map((u) => {
+        const cells: Record<string, string> = {
+          "Piping class": u.pipingClass,
+          Run: "E" + u.run,
+          Tag: u.tag,
+          Type: "Unmatched datasheet",
+          Result: "Missing data",
+          Findings: u.reason,
+          Network: network,
+          "Network SHA-256": networkSha256,
+        };
+        return header.map((column) => text(cells[column] ?? "")).join(",");
+      }),
     ].join("\r\n") + "\r\n"
   );
 }

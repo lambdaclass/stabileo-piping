@@ -6,7 +6,7 @@ import { lineDrawing, registerCsv, rowsPerSheet, type SheetInfo } from "./line-d
 import { fittingRegister } from "./line-takeoff.ts";
 import { planSpools } from "./line-spools.ts";
 import { spoolLengths } from "./spool-lengths.ts";
-import { planBasis, parseBreaks, type EndAllowance, type LinePlan } from "./line-plan.ts";
+import { planBasis, renamedPlan, parseBreaks, type EndAllowance, type LinePlan } from "./line-plan.ts";
 import { buildLineReview, compactLengths, reviewFor, spoolTable, takeoff } from "./line-review.ts";
 import { equipmentLoads } from "./plant-equipment-loads.ts";
 import { inspectEquipment } from "./plant-equipment.ts";
@@ -21,7 +21,7 @@ export function openLineDrawings(
   valid: () => boolean,
   download: (filename: string, content: string, mime: string) => void,
   pressures?: ReadonlyMap<number, number>,
-  applyPlan?: (plan: LinePlan) => void,
+  applyPlan?: (plan: LinePlan, previousLine?: string) => void,
   bundle?: PipingBundle,
 ) {
   const classes = new Map(
@@ -35,6 +35,8 @@ export function openLineDrawings(
   const whole = lineSchedule(net, area);
   if (!whole.rows.length) throw Error("No runs to draw.");
   const groups = lineGroups(whole);
+  const numbers = new Set(groups.map((g) => g.number));
+  const unmatched = net.linePlans?.filter((p) => !numbers.has(p.line)) ?? [];
   const scopes = [{ number: "All runs", schedule: whole }, ...(groups.some((g) => g.number) ? groups : [])];
   const networkSha256 = sha256Hex(new TextEncoder().encode(JSON.stringify(net)));
   const d = document.createElement("dialog");
@@ -161,6 +163,64 @@ export function openLineDrawings(
     status.textContent = e instanceof Error ? e.message : String(e);
     status.classList.add("error");
   };
+  const reviewUnmatched = (schedule: LineSchedule) => {
+    const panel = document.createElement("section");
+    panel.className = "ld-unmatched";
+    panel.append(
+      "Saved plans have no matching line. Select the renamed line to check for an exact match, restore the original number in the worksheet, or remove an obsolete plan.",
+    );
+    for (const plan of unmatched) {
+      const detail = document.createElement("details");
+      const summary = document.createElement("summary");
+      summary.textContent =
+        plan.line +
+        " · " +
+        (plan.welds?.length ?? 0) +
+        " welds · " +
+        plan.breaks.length +
+        " splits · " +
+        plan.allowances.length +
+        " deductions";
+      detail.append(summary);
+      const entries = [
+        ...(plan.welds ?? []).map((w) => [w.id, "N" + w.node, w.place, w.detail, w.source].join(" · ")),
+        ...plan.breaks.map((n) => "Split at N" + n),
+        ...plan.allowances.map((a) => "E" + a.run + " · " + a.fromMm + " / " + a.toMm + " mm · " + a.source),
+      ];
+      for (const text of entries) {
+        const row = document.createElement("div");
+        row.textContent = text;
+        detail.append(row);
+      }
+      const action = (label: string, next: LinePlan, remove = false) => {
+        const b = document.createElement("button");
+        b.className = "btn btn-xs";
+        b.textContent = label;
+        b.disabled = !applyPlan;
+        b.onclick = () => {
+          if (!valid()) return error("Project changed. Reopen Line sheets.");
+          if (remove && !window.confirm("Remove the saved splits, deductions and welds for " + plan.line + "?"))
+            return;
+          try {
+            applyPlan?.(next, plan.line);
+            d.close();
+          } catch (e) {
+            error(e);
+          }
+        };
+        detail.append(b);
+      };
+      const recovered = named() && renamedPlan(net, schedule, plan);
+      if (recovered) action("Restore on " + recovered.line, recovered);
+      action(
+        "Remove plan for " + plan.line,
+        { line: plan.line, basis: plan.basis, breaks: [], allowances: [] },
+        true,
+      );
+      panel.append(detail);
+    }
+    pane.append(panel);
+  };
   const render = (resetScope = false) => {
     pane.replaceChildren();
     save.disabled = apply.disabled = pack.disabled = true;
@@ -178,6 +238,13 @@ export function openLineDrawings(
     draft = named();
     try {
       if (!valid()) throw Error("Project changed. Reopen Line sheets.");
+      if (unmatched.length) {
+        draft = false;
+        input.disabled = reset.disabled = spools.disabled = prev.disabled = next.disabled = true;
+        get(".ld-plan b").textContent = "Review required";
+        reviewUnmatched(schedule);
+        return error("Resolve unmatched plans before exporting sheets or editing welds.");
+      }
       if (obsolete)
         throw Error("Line geometry or connections changed. Reset the saved plan and review it before reapplying.");
       const breaks = parseBreaks(input.value);

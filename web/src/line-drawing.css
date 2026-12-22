@@ -137,3 +137,20 @@
     min-width: 820px;
   }
 }
+#line-drawings .ld-unmatched {
+  padding: 14px;
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+#line-drawings .ld-unmatched details {
+  margin-top: 12px;
+  background: var(--bg);
+  padding: 10px;
+}
+#line-drawings .ld-unmatched summary {
+  font-weight: 600;
+  cursor: pointer;
+}
+#line-drawings .ld-unmatched button {
+  margin: 10px 8px 0 0;
+}

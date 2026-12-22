@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { normalizeBundle } from "../src/types.ts";
-import { parseBreaks, planBasis, readPlans, replacePlan } from "../src/line-plan.ts";
+import { assignLine, withLineChanges } from "../src/line-spec.ts";
+import { parseBreaks, planBasis, readPlans, renamedPlan, replacePlan } from "../src/line-plan.ts";
 import { lineSchedule, lineGroups } from "../src/line-schedule.ts";
 import { planSpools } from "../src/line-spools.ts";
 import { spoolLengths } from "../src/spool-lengths.ts";
@@ -64,4 +65,33 @@ test("a planning split at a bend retains the same end deductions on both sides",
         whole.find((r) => r[0] === row[0]),
       );
   assert.equal(whole.find((r) => r[0] === "E8")[15], "656");
+});
+
+test("Moving all runs to a new number can restore the plan only for an unchanged line", () => {
+  const source = replacePlan(net, {
+    ...plan,
+    welds: [{ id: "W-1", node: 13, place: "field", detail: "Joint", source: "Demo" }],
+  });
+  const original = source.linePlans[0];
+  const ids = new Set(schedule(source).rows.map((row) => row.id));
+  const changes = assignLine(source, new Map(), ids, { ...schedule(source).rows[0].lineSpec, number: "CW-202" });
+  const renamed = withLineChanges(source, changes);
+  const recover = (network) =>
+    renamedPlan(
+      network,
+      lineGroups(lineSchedule(network, () => undefined)).find((g) => g.number === "CW-202").schedule,
+      original,
+    );
+  const target = recover(renamed);
+  assert.equal(target.line, "CW-202");
+  assert.deepEqual(replacePlan(renamed, target, original.line).linePlans, [
+    { ...original, line: "CW-202", basis: target.basis },
+  ]);
+  assert.deepEqual(source.linePlans, [original]);
+  const moved = structuredClone(renamed);
+  moved.nodes.find((n) => n.id === 13).position[0] += 0.01;
+  assert.equal(recover(moved), undefined);
+  const clash = { ...renamed, linePlans: [original, { ...target, welds: [] }] };
+  assert.equal(recover(clash), undefined);
+  assert.throws(() => replacePlan(clash, target, original.line), /changed/);
 });
