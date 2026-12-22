@@ -1,3 +1,5 @@
+import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
+import { readWarning, warningText } from "./import-warnings.ts";
 import type { ReducerCandidate } from "./reducer-review.ts";
 import { parseOccasional } from "./load-cases.ts";
 import initWasm, * as wasmApi from "./wasm/piping_wasm.js";
@@ -209,15 +211,6 @@ export function toWasmNetwork(network: PipingNetwork) {
 }
 
 /** Older browser exports kept the viewer's camelCase fields inside tagged node kinds. */
-function importWarning(value: unknown): { code: string; message: string } {
-  if (typeof value === "string") return { code: "", message: value };
-  const rec = value && typeof value === "object" ? (value as Record<string, unknown>) : {};
-  const code = typeof rec.code === "string" ? rec.code : "";
-  const text = typeof rec.message === "string" ? rec.message : String(value);
-  const line = typeof rec.line === "number" ? ` (line ${rec.line})` : "";
-  return { code, message: `${text}${line}` };
-}
-
 function toImportWireText(content: string): string {
   if (!content.trimStart().startsWith("{")) return content;
   let bundle: Partial<PipingBundle> | null;
@@ -445,6 +438,7 @@ export class PipingEngine {
     const consJson = JSON.stringify(mergeConstraints(constraints));
     const data = unwrapEnvelope(wasmApi.evaluate_network_json(netJson, consJson));
     const bundle = normalizeBundle(data);
+    restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return { bundle, solveMs: this.lastSolveMs };
   }
@@ -478,10 +472,11 @@ export class PipingEngine {
     const validated = response.status === "error" && details?.validatedGeometry === true;
     const input = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
     const draftFormat = validated && details.format === "json" ? input?.importFormat : details?.format;
-    const review = validated && (draftFormat === "stress" || draftFormat === "cii");
+    const review = validated && (draftFormat === "stress" || draftFormat === "cii" || draftFormat === "pcf");
     const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
+    restoreLineSpecs(input?.network ?? input, initial.network);
     const bundle = !review && initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
     if (input?.command === "compareWeldingTees" && input.conditionId !== undefined) {
       if (bundle.network.conditions.filter(c => c.id === input.conditionId).length !== 1) {
@@ -491,9 +486,9 @@ export class PipingEngine {
     }
     // Import warnings arrive as `{ code, message, line? }` records.
     const rawWarnings = Array.isArray(rec.warnings) ? rec.warnings : [];
-    const records = rawWarnings.map(importWarning);
+    const records = rawWarnings.map(readWarning);
     const reducerCandidates = rawWarnings.find(w => w?.code === "ciiXmlReducerCandidates")?.reducerCandidates;
-    const warnings = records.map((w) => w.message);
+    const warnings = records.map(warningText);
     const warningCodes = records.map((w) => w.code);
     const format = review ? draftFormat : typeof rec.format === "string" ? rec.format : "unknown";
     const summary =
@@ -502,6 +497,7 @@ export class PipingEngine {
         : {};
     bundle.importFormat = format;
     bundle.importWarnings = warnings;
+    if (records.length) bundle.importWarningRecords = records;
     this.lastSolveMs = performance.now() - t0;
     return { bundle, format, warnings, warningCodes, summary, solveMs: this.lastSolveMs,
       reducerCandidates, solveError: review ? response.message || "Coupled solve failed" : undefined };
@@ -527,6 +523,7 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(toWasmNetwork(optBundle.network)), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
       bundle,
@@ -556,6 +553,7 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(updatedNetwork), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return { bundle, addedSupports, solveMs: this.lastSolveMs };
   }
@@ -581,6 +579,7 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(rec.network), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
       bundle,
@@ -608,6 +607,7 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(rec.network), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    restoreSupportLines(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
       bundle,
@@ -645,6 +645,8 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(toWasmNetwork(loopBundle.network)), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    restoreLineSpecs(network, bundle.network);
+    restoreLoopLine(network, bundle.network, edgeId);
     this.lastSolveMs = performance.now() - t0;
     return {
       bundle,

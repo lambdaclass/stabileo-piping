@@ -1,3 +1,8 @@
+import type { TrialReport } from "./restraint-trials.ts";
+import { boundaryInventory, type BoundaryChecks } from "./import-boundaries.ts";
+import { renderBoundaries } from "./import-boundaries-view.ts";
+import { showImportWarnings } from "./import-warning-view.ts";
+import { readWarning } from "./import-warnings.ts";
 import type { Segment } from "./import-audit-roundtrip-segments.ts";
 import type { Change, TiePoint, Transfer, roundTrip, compareReceived } from "./import-audit-roundtrip.ts";
 import { auditImport, auditLabels, type AuditKind, type AuditSource } from "./import-audit.ts";
@@ -10,7 +15,7 @@ const section = (s?: {odMm?:number; wallMm?:number}) => s ? value(s.odMm) + " ×
 const format = (src?: string) => src === "cii" ? "CAESAR II" : src?.toUpperCase() || "Current network";
 
 export function openImportAudit(source: AuditSource, current: () => AuditSource, locate: (id: number) => void,
-  download: (name: string, content: string, mime: string) => void, live: boolean, locateNode?: (id:number) => void) {
+  download: (name: string, content: string, mime: string) => void, live: boolean, locateNode?: (id:number) => void, startAtBoundaries = false) {
   const dialog = document.createElement("dialog");
   dialog.id = "import-audit";
   dialog.className = "modal-card";
@@ -21,13 +26,14 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     <div class="modal-body">
       <div id="ia-toolbar"><span id="ia-name"></span>
         <button class="btn" aria-pressed="true">Sections</button>
+        <button class="btn" aria-pressed="false">Restraints</button>
         <button class="btn" aria-pressed="false">PCF round trip</button>
         <button class="btn" aria-pressed="false">CII round trip</button>
         <button class="btn" aria-pressed="false" title="Compare a PCF, CII neutral or CAESAR II input XML against this network">Compare file…</button>
       </div>
       <div id="ia-sections">
       <div id="ia-metrics"></div>
-      <details id="ia-notes"><summary></summary><ul></ul></details>
+      <details id="ia-notes"></details>
       <div id="ia-controls"><input type="search" aria-label="Find imported run" placeholder="Edge, node, tag or material">
         <select aria-label="Section status"><option value="">All sections</option></select>
         <select aria-label="Sort imported runs" id="ia-order"><option value="model">Model order</option><option value="area">Largest |Δ area|</option></select>
@@ -38,6 +44,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       <div id="ia-help">OD × wall before corrosion. Δ area compares gross metal area to the catalogue.
         Differences include rounding. Matching dimensions do not establish source equivalence.</div>
       </div>
+      <div id="ia-boundaries" hidden></div>
       <input type="file" id="ia-received" accept=".pcf,.cii,.xml" aria-label="Return model file" hidden>
       <div id="ia-trip" hidden>
         <p aria-live="polite"></p>
@@ -81,11 +88,14 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
   let worker: Worker | undefined;
   type Comparison = ReturnType<typeof roundTrip>["audit"] | Awaited<ReturnType<typeof compareReceived>>;
   let comparison: Comparison | undefined;
-  dialog.onclose = () => { worker?.terminate(); dialog.remove(); };
+  let stopCheck: (() => void) | undefined;
+  let checks: BoundaryChecks | undefined;
+  let trials: TrialReport | undefined;
+  dialog.onclose = () => { stopCheck?.(); worker?.terminate(); dialog.remove(); };
   document.body.append(dialog);
   dialog.showModal();
   const net = source.network;
-  const key = (s: AuditSource) => JSON.stringify([s.network,s.importFormat,s.importWarnings]);
+  const key = (s: AuditSource) => JSON.stringify([s.network,s.importFormat,s.importWarnings,s.importWarningRecords]);
   const snapshot = key(source);
   function valid() {
     const active = current();
@@ -104,7 +114,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     return;
   }
   const {rows, importWarnings, orphanSectionIds, missingHead} = report;
-  function metric(label: string, count: number) {
+  function metric(label: string, count: number | string) {
     const block = document.createElement("div");
     const num = document.createElement("strong");
     num.textContent = String(count);
@@ -112,25 +122,17 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     get("#ia-metrics").append(block);
   }
   metric("All edges",rows.length);
-  metric("Dimensions differ",rows.filter(r => r.status === "difference").length);
+  const differing = rows.filter(r => r.status === "difference").length;
+  const compared = differing + rows.filter(r => r.status === "recorded").length;
+  if (compared) metric("Recorded sections that differ", differing + " / " + compared);
+  else metric("No recorded sections compared", "—");
   metric("Catalogue only",rows.filter(r => r.status === "catalogue").length);
   metric("Rigid",rows.filter(r => r.status === "rigid").length);
-  const notes = get<HTMLDetailsElement>("details");
-  const warnings = [
+  showImportWarnings(get<HTMLDetailsElement>("#ia-notes"), [
     ...(!live ? ["Catalogue lookup unavailable in static preview."] : []),
     ...orphanSectionIds.map(id => "No current edge for section " + id),
     ...missingHead.map(issue => issue.message),
-    ...importWarnings.map(item => "Original import · " + item),
-  ];
-  notes.hidden = !warnings.length;
-  notes.open = !!warnings.length;
-  get("summary").textContent = "Assumptions and warnings (" + warnings.length + ")";
-  const list = get("ul");
-  for (const item of warnings) {
-    const li = document.createElement("li");
-    li.textContent = item;
-    list.append(li);
-  }
+  ], report.importWarningRecords ?? importWarnings.map(readWarning));
   for (const kind of Object.keys(auditLabels) as AuditKind[]) {
     const count = rows.filter(row => row.status === kind).length;
     if (count) filter.add(new Option(auditLabels[kind] + " (" + count + ")",kind));
@@ -157,7 +159,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
       tr.insertCell().append(pick);
       tr.insertCell().textContent = nodes;
       tr.insertCell().textContent = spec;
-      tr.insertCell().textContent = row.status === "rigid" ? value(row.recorded?.rigidMassKg) + " kg" : section(row.recorded);
+      tr.insertCell().textContent = row.component ? value(row.component.massKg) + " kg" : row.status === "rigid" ? value(row.recorded?.rigidMassKg) + " kg" : section(row.recorded);
       tr.insertCell().textContent = section(row.catalogue);
       const delta = row.grossAreaDeltaPct;
       tr.insertCell().textContent = delta === undefined ? "—" : (Math.abs(delta) < 1e-10 ? "0" :
@@ -175,7 +177,9 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
   }
   order.onchange = filter.onchange = search.oninput = draw;
   draw();
-  const [sections,pcf,cii,received] = dialog.querySelectorAll<HTMLButtonElement>("#ia-toolbar button");
+  const inventory = boundaryInventory(net,report.importWarningRecords ?? importWarnings.map(readWarning));
+  const boundaries = get("#ia-boundaries");
+  const [sections,restraints,pcf,cii,received] = dialog.querySelectorAll<HTMLButtonElement>("#ia-toolbar button");
   const trip = get("#ia-trip"), ready = get("#ia-ready"), progress = get("#ia-trip p");
   const file = get<HTMLButtonElement>("#ia-file");
   const group = get<HTMLSelectElement>("#ia-options select"), term = get<HTMLInputElement>("#ia-options input");
@@ -185,6 +189,11 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
   pcf.disabled = cii.disabled = received.disabled = !live;
   function switchView(format?: Transfer | "received", input?: File,tie?:TiePoint) {
     if (!valid()) return;
+    stopCheck?.();
+    stopCheck = undefined;
+    boundaries.hidden = true;
+    boundaries.replaceChildren();
+    restraints.setAttribute("aria-pressed","false");
     worker?.terminate();
     worker = undefined;
     file.onclick = null;
@@ -459,6 +468,21 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     job.postMessage({net,format,file:input,tie});
   }
   sections.onclick = () => switchView();
+  restraints.onclick = () => {
+    if (!valid()) return;
+    switchView();
+    sections.setAttribute("aria-pressed","false");
+    restraints.setAttribute("aria-pressed","true");
+    get("#ia-sections").hidden = true;
+    boundaries.hidden = false;
+    checks = undefined;
+    trials = undefined;
+    stopCheck = renderBoundaries(boundaries,net,inventory,live,valid,id=>{
+      dialog.close();
+      locateNode?.(id);
+    },result=>{ checks = result; },result=>{ trials = result; });
+  };
+  if (startAtBoundaries) restraints.click();
   pcf.onclick = () => switchView("pcf");
   cii.onclick = () => switchView("cii");
   received.onclick = () => upload.click();
@@ -475,7 +499,7 @@ export function openImportAudit(source: AuditSource, current: () => AuditSource,
     save.onclick = () => {
       if (!valid() || (!trip.hidden && !comparison)) return;
       const detail = comparison && "fileName" in comparison ? {receivedFile:comparison} : {roundTrip:comparison};
-      download("import-review.json",JSON.stringify({...report,networkSha256,...detail},null,2),"application/json");
+      download("import-review.json",JSON.stringify({...report,networkSha256,boundaries:{...inventory,checks,trials},...detail},null,2),"application/json");
     };
   }).catch(() => {status.textContent = "Could not identify the model. Export disabled.";});
 }

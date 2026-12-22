@@ -149,3 +149,125 @@ if (process.env.CAESAR_XML_CII_PAIR) test("same-job XML and neutral transfer ali
     t.diagnostic(JSON.stringify({command,before:report.alignment.originalPairedRuns,paired:report.edgePairs.length,changes:report.changes.length}));
   }
 });
+
+test('PCF wall changes survive hydraulic assembly at a fixed 10 L/s demand', () => {
+  const runs = ['ITEM-DESCRIPTION PIPE, SCH 160','WALL-THICKNESS 8.56','SCHEDULE 40'];
+  const content = 'UNITS-BORE MM\nUNITS-CO-ORDS MM\nPIPELINE-REFERENCE CW-206\n' +
+    runs.map((spec, i) => `PIPE
+    END-POINT ${2000*i} 0 0 100
+    END-POINT ${2000*(i+1)} 0 0 100
+    ${spec}
+`).join('');
+  const call = command => {
+    const result = JSON.parse(execute_command_json(JSON.stringify(command)));
+    assert.equal(result.status, 'ok', result.message);
+    return result.data;
+  };
+  const {network} = call({command:'importPcf',content});
+  assert.deepEqual(network.edges.map(e=>e.kind.schedule), ['160','80','40']);
+  network.nodes.find(n=>n.position[0]===6).hydraulic.demand_m3_s = 0.01;
+  const solution = call({command:'solveHydraulics', network});
+  assert.equal(solution.converged, true);
+  const walls = [13.49,8.56,6.02];
+  for (const [i, pipe] of network.edges.entries()) {
+    const edge = solution.edges.find(e=>e.edgeId===pipe.id);
+    const diameterM = (114.3 - 2*walls[i]) / 1000;
+    const velocity = 4*0.01 / (Math.PI*diameterM**2);
+    assert.ok(Math.abs(edge.flowM3S - 0.01) < 1e-10);
+    assert.ok(Math.abs(edge.velocityMS - velocity) < 1e-8);
+  }
+});
+
+test('PCF weight units propagate to the anchor force and moment exactly once', () => {
+  const call = request => {
+    const result = JSON.parse(execute_command_json(JSON.stringify(request)));
+    assert.equal(result.status, 'ok', result.message);
+    return result.data;
+  };
+  const anchorLoad = (value, units, kind = 'VALVE') => {
+    const content = `UNITS-BORE MM
+UNITS-CO-ORDS MM
+UNITS-WEIGHT ${units}
+PIPELINE-REFERENCE CW-207
+PIPE
+    END-POINT 0 0 0 100
+    END-POINT 2100 0 0 100
+${kind}
+    END-POINT 2100 0 0 100
+    END-POINT 2400 0 0 100
+    SKEY VGFL
+    WEIGHT ${value}
+SUPPORT
+    CO-ORDS 0 0 0
+    NAME ANCHOR
+`;
+    const {network} = call({command:'importPcf',content});
+    const sheet = call({command:'supportLoadSheet',network});
+    assert.equal(sheet.converged,true);
+    assert.equal(sheet.supports.length,1);
+    return sheet.supports[0].loads[sheet.cases.findIndex(c=>c.id==='Do')];
+  };
+  const baseline = anchorLoad(0,'KG');
+  const weightKn = 45.359237 * 9.80665 / 1000;
+  const expected = [0,0,-weightKn,0,2.25*weightKn,0];
+  for (const load of [anchorLoad(100,'LBS'),anchorLoad(45.359237,'KG')]) {
+    expected.forEach((v,i)=>assert.ok(Math.abs(load[i]-baseline[i]-v)<1e-8, 'anchor component '+i));
+  }
+  // On a flange or instrument the dry weight replaces the entire 300 mm
+  // of steel. The unchanged bore water cancels in the difference.
+  const shellKg = Math.PI * (0.1143 - 0.00602) * 0.00602 * 0.3 * 7850;
+  for (const kind of ['FLANGE', 'INSTRUMENT']) {
+    const load = anchorLoad(100, 'LBS', kind);
+    expected.forEach((v,i) => assert.ok(Math.abs(load[i]-baseline[i]-v*(1-shellKg/45.359237))<1e-8,
+      kind+' anchor component '+i+' delta '+(load[i]-baseline[i])));
+  }
+});
+
+// Check each weighted span independently of the imported plant's boundaries.
+// Report aggregate counts only. The source files stay outside the repository.
+if (process.env.PCF_AUDIT_DIR) test('PCF dry masses reach isolated anchors with their original span and orientation', async t => {
+  const {readdirSync} = await import('node:fs');
+  const {join} = await import('node:path');
+  const root = process.env.PCF_AUDIT_DIR;
+  const counts = {loaded:0, rejected:0, weighted:0, spans:0, maxForceKn:0, maxMomentKnm:0};
+  const run = request => JSON.parse(execute_command_json(JSON.stringify(request)));
+  function anchor(network) {
+    const sheet = run({command:'supportLoadSheet',network}).data;
+    assert.ok(sheet?.converged && sheet.supports.length === 1);
+    return sheet.supports[0].loads[sheet.cases.findIndex(c=>c.id==='Do')];
+  }
+  for (const file of readdirSync(root,{recursive:true}).filter(f=>/\.pcf$/i.test(f))) {
+    const content=readFileSync(join(root,file),'utf8');
+    const source=run({command:'importPcf',content}).data?.network;
+    if (!source) { counts.rejected++; continue; }
+    counts.loaded++;
+    const spans=source.stressData?.inlineComponents ?? {};
+    if (Object.keys(spans).length) counts.weighted++;
+    for (const [id,span] of Object.entries(spans)) {
+      const edge=source.edges.find(e=>String(e.id)===id);
+      const [a,b]=[edge.from,edge.to].map(i=>source.nodes.find(n=>n.id===i).position);
+      const delta=b.map((x,i)=>x-a[i]);
+      const nodes=[
+        {id:edge.from,position:[0,0,0],support:{kind:'anchor'},hydraulic:{kind:'reservoir',total_head_m:10}},
+        {id:edge.to,position:delta,support:{kind:'free'},hydraulic:{kind:'junction',demand_m3_s:0}},
+      ];
+      const bare={...source,nodes,edges:[edge],stressData:{}};
+      const base=anchor(bare);
+      const actual=anchor({...bare,stressData:{inlineComponents:{[id]:span}}});
+      const area=pipe_metal_area_m2(edge.kind.dn,edge.kind.schedule);
+      const shell=area*source.materials[edge.material].densityKgM3*Math.hypot(...delta);
+      const w=(span.massKg-shell)*9.80665/1000;
+      // Gravity on the structure and its moment about the fixed end.
+      const expected=[0,0,-w,-delta[1]*w/2,delta[0]*w/2,0];
+      expected.forEach((v,i)=>{
+        const error=Math.abs(actual[i]-base[i]-v);
+        const key=i<3?'maxForceKn':'maxMomentKnm';
+        counts[key]=Math.max(counts[key],error);
+        assert.ok(error<1e-8,'anchor component '+i+' absolute error '+error);
+      });
+      counts.spans++;
+    }
+  }
+  t.diagnostic(JSON.stringify(counts));
+  assert.ok(counts.spans>0);
+});

@@ -1,3 +1,8 @@
+import { replacePlan } from "./line-plan.ts";
+import { openPlantEquipment } from "./plant-equipment-view.ts";
+import { openPipingClasses } from "./piping-class-view.ts";
+import { openLineDrawings } from "./line-drawing-view.ts";
+import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
 import { pumpInsertion } from "./pump-insert-view.ts";
@@ -668,7 +673,7 @@ class PipingWorkbenchApp {
       try {
         const saved = parseAutosave(raw);
         if (!saved) throw new Error("Invalid autosave");
-        const res = saved.importFormat === "cii" || saved.importFormat === "stress"
+        const res = saved.importFormat === "pcf" || saved.importFormat === "cii" || saved.importFormat === "stress"
           ? await engine.importText(JSON.stringify({network: toWasmNetwork(saved.network), importFormat: saved.importFormat}))
           : await engine.evaluate(saved.network);
         const problem = "solveError" in res && typeof res.solveError === "string" ? res.solveError : undefined;
@@ -676,7 +681,7 @@ class PipingWorkbenchApp {
         this.reportInfo = saved.reportInfo;
         this.historyResetPending = true;
         this.loadBundle(res.bundle, false, problem ? 0 : res.solveMs, false, problem);
-        if (this.stressDraft) this.switchTab("issues");
+        if (this.stressDraft || (problem && saved.importFormat === "pcf")) this.switchTab("issues");
         this.updateExampleSelection();
         const at = saved.savedAt ? new Date(saved.savedAt) : null;
         const when = at && !Number.isNaN(at.getTime())
@@ -904,8 +909,10 @@ class PipingWorkbenchApp {
       else this.viewer.focusNode(id);
     };
     const locateRun = (id: number) => locateItem("edge", id);
-    byId("btn-import-audit").onclick = () => openImportAudit(this.bundle, () => this.bundle, locateRun,
-      downloadText, engine.mode === "wasm", (id:number) => locateItem("node", id));
+    const reviewImport = (boundaries: boolean) => openImportAudit(this.bundle, () => this.bundle, locateRun,
+      downloadText, engine.mode === "wasm", (id:number) => locateItem("node", id), boundaries);
+    byId("btn-import-audit").onclick = () => reviewImport(false);
+    byId("btn-import-boundaries").onclick = () => reviewImport(true);
     byId("btn-code-trace").onclick = () => this.openReviewPanel("Code trace",
       codeTracePanel(this.bundle, this.selection?.kind === "edge" ? this.selection.id : undefined, {
         download: downloadText,
@@ -1186,6 +1193,47 @@ class PipingWorkbenchApp {
     document.querySelectorAll<HTMLButtonElement>("[data-result-grid]").forEach((button) => {
       button.addEventListener("click", () => this.switchResultGrid(button.dataset.resultGrid as ResultGrid));
     });
+    const editRegister = (key: "pipingClasses" | "plantEquipment") => {
+      const net = this.bundle.network;
+      if (this.solveState !== "solved") return this.toast("warn", "Project", "Solve the model first.");
+      const snapshot = snapshotNetwork(net);
+      const valid = () => net === this.bundle.network && this.solveState === "solved" && snapshotNetwork(net) === snapshot;
+      const hydraulic = this.bundle.evaluation.hydraulics;
+      const open = (network: typeof net, apply: (rows: unknown[]) => void, current: () => boolean) =>
+        key === "plantEquipment"
+          ? openPlantEquipment(network, apply, current, this.bundle)
+          : openPipingClasses(network, apply, current, hydraulic.converged ? new Map(hydraulic.nodes.map(n=>[n.nodeId,n.pressurePa])) : undefined);
+      try {
+        open(net, items => {
+          if (!valid()) return this.toast("warn", "Model changed", "Reopen the register.");
+          const next = { ...net };
+          if (items.length) next[key] = structuredClone(items);
+          else delete next[key];
+          if (snapshotNetwork(next) === snapshot) return;
+          this.bundle.network = next;
+          this.renderedEditorKey = "";
+          void this.resolveCurrentNetwork(key !== "plantEquipment");
+        }, valid);
+      } catch (error) { this.toast("warn", "Project", String(error)); }
+    };
+    byId("btn-piping-classes").onclick = () => editRegister("pipingClasses");
+    byId("btn-plant-equipment").onclick = () => editRegister("plantEquipment");
+    byId("btn-line-drawings").onclick = () => {
+      const net = this.bundle.network;
+      if (engine.mode !== "wasm" || this.solveState !== "solved") return this.toast("warn", "Line sheets", "Solve the network first.");
+      const snapshot = snapshotNetwork(net);
+      try {
+        openLineDrawings(net, this.reportInfo?.revision ?? "", this.bundle.importWarnings?.length ?? 0,
+          () => net === this.bundle.network && this.solveState === "solved" && snapshotNetwork(net) === snapshot, downloadText,
+          this.bundle.evaluation.hydraulics.converged ? new Map(this.bundle.evaluation.hydraulics.nodes.map(n => [n.nodeId,n.pressurePa])) : undefined,
+          plan => {
+            if (net !== this.bundle.network || this.solveState !== "solved" || snapshotNetwork(net)!==snapshot)
+              throw Error("Model changed. Reopen Line sheets.");
+            this.bundle.network=replacePlan(net,plan);
+            void this.resolveCurrentNetwork(true);
+          }, this.bundle);
+      } catch (error) { this.toast("warn", "Line sheets", String(error)); }
+    };
     byId("btn-sheet").onclick=()=>{
       const network=this.bundle.network;
       if (engine.mode!=="wasm" || this.solveState!=="solved") return this.toast("warn","Worksheet","Solve the network first.");
@@ -1194,6 +1242,17 @@ class PipingWorkbenchApp {
           this.bundle.network=next;
           this.renderedEditorKey="";
           void this.resolveCurrentNetwork(true);
+        }, {
+          revision: this.reportInfo?.revision, warnings: this.bundle.importWarnings,
+          selected: this.runs.selectedIds,
+          isolate: (ids, name) => {
+            this.goToWorkspace("model");
+            this.handleSelect(null);
+            this.setLayout("drawing");
+            this.viewer.resize();
+            this.toggleIsolation(ids, "Line " + name);
+          },
+          historyLabel: this.history.current?.snapshot === snapshotNetwork(network) ? this.history.current.label : "Unrecorded state",
         });
       }catch(e){ this.toast("warn","Worksheet",String(e)); }
     };
@@ -2163,7 +2222,11 @@ class PipingWorkbenchApp {
         }
         if (notes.importWarnings) {
           res.bundle.importFormat = notes.importFormat;
-          res.bundle.importWarnings = [...new Set([...notes.importWarnings, ...res.warnings])];
+          const previous = new Set(notes.importWarnings);
+          res.bundle.importWarnings = [...notes.importWarnings, ...res.warnings.filter(w => !previous.has(w))];
+          if (notes.importWarningRecords) {
+            res.bundle.importWarningRecords = [...notes.importWarningRecords, ...(res.bundle.importWarningRecords ?? [])];
+          }
         }
       }
     } catch {
@@ -2179,6 +2242,7 @@ class PipingWorkbenchApp {
       return;
     }
     if (res.solveError) {
+      if (res.format === "pcf") this.switchTab("issues");
       this.toast("warn", "Geometry only · no coupled results", "Open Issues to review the solve error and import assumptions.");
       return;
     }
@@ -2258,14 +2322,15 @@ class PipingWorkbenchApp {
     try {
       // Only a structural draft accepted by WASM can advance draft history.
       // Invalid edits and failed edits of solved models keep the last good save.
-      if (this.stressDraft || (restoringHistory && this.history.current?.notes.importFormat === "stress")) {
+      const restoringPcf = restoringHistory && this.history.current?.notes.importFormat === "pcf";
+      if (this.stressDraft || restoringPcf || (restoringHistory && this.history.current?.notes.importFormat === "stress")) {
         const draft = await engine.importText(JSON.stringify({
-          importFormat: "stress", network: toWasmNetwork(this.bundle.network),
+          importFormat: restoringPcf ? "pcf" : "stress", network: toWasmNetwork(this.bundle.network),
         }));
         if (stale()) return;
-        if (draft.solveError) {
+        if (draft.solveError || restoringPcf) {
           applying = true;
-          this.loadBundle(draft.bundle, preserveCamera, 0, true, draft.solveError, restoringHistory);
+          this.loadBundle(draft.bundle, preserveCamera, draft.solveError ? 0 : draft.solveMs, true, draft.solveError, restoringHistory);
           return;
         }
       }
@@ -2662,6 +2727,7 @@ class PipingWorkbenchApp {
 
   private openCommandTool(command: NetworkCommand, cut?: FlangeCut): void {
     const network = this.bundle.network;
+    const commandSnapshot = snapshotNetwork(network);
     const out = byId<HTMLElement>("command-result");
     const actions = byId<HTMLElement>("command-actions");
     const downloadButton = byId<HTMLButtonElement>("command-download");
@@ -2718,7 +2784,7 @@ class PipingWorkbenchApp {
         const data = await engine.runNetworkCommand(network, request);
         if (results.parentElement !== out) return;
         this.recordOccasional(command, data);
-        const { download, updatedNetwork } = renderCommandResult(command, data, results, omittedBoxes);
+        const { download, updatedNetwork } = renderCommandResult(command, data, results, omittedBoxes, network.edges.some(e => !!e.lineSpec) || !!network.plantEquipment?.length || !!network.pipingClasses?.length || !!network.linePlans?.length);
         if (command === "solveModal") modalControls(results, data, this.viewer);
         if (download) {
           downloadButton.textContent = download.label;
@@ -2733,6 +2799,12 @@ class PipingWorkbenchApp {
             try {
               const result = await engine.evaluateWireNetwork(updatedNetwork);
               if (results.parentElement !== out) return;
+              if (this.bundle.network !== network || snapshotNetwork(network) !== commandSnapshot)
+                throw Error("Model changed. Reopen the tool.");
+              if (request.command === "sizeExpansionLoop") {
+                restoreLineSpecs(network, result.bundle.network);
+                restoreLoopLine(network, result.bundle.network, request.edgeId);
+              } else restoreSupportLines(network, result.bundle.network);
               this.selection = null;
               this.renderedEditorKey = "";
               if (this.dockTool === "command") this.closeDockTool();
@@ -3460,7 +3532,7 @@ class PipingWorkbenchApp {
     chip.disabled = state === "loading" || state === "solving" || state === "preview" || (state === "solved" && !hasIssues);
     chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
       : state === "solved" && hasIssues ? "Open issues" : "";
-    const geometryOnly = state === "failed" && (this.bundle.importFormat === "cii" || this.bundle.importFormat === "stress");
+    const geometryOnly = state === "failed" && (this.bundle.importFormat === "pcf" || this.bundle.importFormat === "cii" || this.bundle.importFormat === "stress");
     const canReview = geometryOnly && engine.mode === "wasm" && (this.bundle.importFormat === "stress"
       ? this.stressDraft === "validated"
       : issues.some(i => i.source === "Hydraulics"));
@@ -3506,6 +3578,14 @@ class PipingWorkbenchApp {
     } else if (this.caseSet.cases.length) {
       this.applyCase();
     }
+    const imported = this.bundle.importFormat === "pcf" || this.bundle.importFormat === "cii";
+    byId("btn-import-boundaries").hidden = !imported;
+    const boundaryNote = byId("boundary-note");
+    const assumed = this.bundle.importWarnings?.some(w=>/assigned default anchor\b/i.test(w));
+    const advice = assumed ? "The importer supplied an anchor. Confirm the current restraints against the source drawing."
+      : "No anchor in the current model. Check the support directions and free ends.";
+    boundaryNote.hidden = !imported || (!assumed && this.bundle.network.nodes.some(n => n.support.kind === "anchor"));
+    boundaryNote.textContent = boundaryNote.hidden ? "" : advice + " Use Review restraints to check the support load sheet.";
     this.renderIssues(issues);
     if (!hasResults) this.refreshProject();
     this.setMode(this.mode, false);
@@ -5615,7 +5695,7 @@ class PipingWorkbenchApp {
       <label class="field"><span>Material</span><select id="ed-e-mat">${materialOpts}</select></label>
       ${specificHtml}
       <div class="row-actions">
-        ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
+        ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] && !net.stressData?.inlineComponents?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
         ${edge.kind.kind==="pump" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-pump-routes">Suggest routes…</button>' : ""}
         ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-relocate">Move equipment…</button><button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
@@ -5634,10 +5714,19 @@ class PipingWorkbenchApp {
 
     const edgeId = edge.id;
     showSection(bodyEl, net, edgeId, engine.mode === "wasm");
-    if (net.edges.some(e => e.kind.kind !== "pump" && net.stressData?.sections?.[e.id])) {
+    const component = net.stressData?.inlineComponents?.[edgeId];
+    if (component) {
+      const note = document.createElement("p");
+      note.textContent = (component.kind === "flange" ? "Flange" : "Inline component") +
+        " · " + component.massKg.toFixed(3) + " kg dry mass replaces pipe steel. Size and split controls locked.";
+      bodyEl.prepend(note);
+      for (const id of ["ed-e-dn","ed-e-sched","ed-e-mat","btn-ed-split","btn-ed-pump","btn-ed-valve","ed-e-at"])
+        byId<HTMLInputElement>(id).disabled = true;
+    }
+    if (net.edges.some(e => e.kind.kind !== "pump" && (net.stressData?.sections?.[e.id] || net.stressData?.inlineComponents?.[e.id]))) {
       const applyLine = byId<HTMLButtonElement>("btn-ed-apply-line");
       applyLine.disabled = true;
-      applyLine.title = "This action affects every pipe and valve in the model. Recorded sections prevent a model-wide size change.";
+      applyLine.title = "This action affects every pipe and valve in the model. Recorded sections or weighted components prevent a model-wide size change.";
     }
     const commitEdge = () => {
       const edge = this.bundle.network.edges.find((item) => item.id === edgeId);
@@ -6036,6 +6125,7 @@ class PipingWorkbenchApp {
     const a = net.nodes.find((n) => n.id === edge.from)!;
     const b = net.nodes.find((n) => n.id === edge.to)!;
     const length = Math.hypot(...b.position.map((v, k) => v - a.position[k]));
+    if (net.stressData?.inlineComponents?.[edge.id]) return `E${edge.id} is a weighted component and cannot be split.`;
     if (isArcPiece(net, edge.id)) return `E${edge.id} is part of an elbow arc and cannot be split.`;
     if (!Number.isFinite(atM)) return "Enter the distance from the start of the run, in metres.";
     const [startElbow, endElbow] = [this.elbowSetback(a.id, edge), this.elbowSetback(b.id, edge)];

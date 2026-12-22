@@ -91,7 +91,7 @@ function inspector(net: Wire, clear: (n:Node)=>boolean, tolerance: number) {
       const e = edges[i-1], section = stress?.sections?.[e.id];
       if (station - stations[i-1] <= tolerance || e.kind.kind !== "pipe" || e.kind.bend_radius_m != null ||
           stress?.miterBends?.[e.id] || stress?.pumps?.[e.id] || bends.has(e.id) ||
-          section?.rigidMassKg != null || section?.bendArc || section?.bendFlangedEnds ||
+          stress?.inlineComponents?.[e.id] || section?.rigidMassKg != null || section?.bendArc || section?.bendFlangedEnds ||
           section?.bendFlexibilityFactor != null) return;
       if (e.to !== n.id) reversedEdgeIds.push(e.id);
       lengthM += Math.hypot(...subtract(n.position,nodes[i-1].position));

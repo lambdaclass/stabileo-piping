@@ -83,3 +83,12 @@ test("Corrupt or incomplete material lists never imply zero quantities", () => {
   assert.throws(() => compare({fittings: [{...elbow, count: -1}]}, {}), /Invalid quantity/);
   assert.throws(() => compare({supports: [{category: "unknown", count: 1}]}, {}), /Unknown support/);
 });
+
+test("Dry flange and instrument weights compare separately from pipe stock", () => {
+  const flange={kind:"flangeSpan",dn:100,schedule:"80",count:1,totalMassKg:9};
+  const instrument={...flange,kind:"inlineSpan",totalMassKg:12};
+  const rows=compare({valvesAndPumps:[flange,instrument]}, {valvesAndPumps:[{...flange,totalMassKg:11},instrument]});
+  assert.deepEqual(rows.find(r=>r.group.section==="flangeSpan").massKg,[9,11,2]);
+  assert.equal(rows.find(r=>r.group.section==="inlineSpan").state,"unchanged");
+  assert.ok(rows.every(r=>r.group.basis==="entered"));
+});

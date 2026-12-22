@@ -7,7 +7,7 @@ import type { StressModelData, Vec3 } from "./types.ts";
 type Node = { id: number; position: Vec3; support: unknown; hydraulic: unknown; externalLoadKn?: unknown; imposedDisplacementM?: unknown; name?: string };
 type Edge = { id: number; from: number; to: number; name?: string; kind: Record<string, unknown>; material: string; hydraulicData?: unknown };
 export type Wire = { nodes: Node[]; edges: Edge[]; conditions: {id:string}[]; installTemperatureC: number;
-  stressData?: Pick<StressModelData, "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "bilinearStops"> & {
+  stressData?: Pick<StressModelData, "inlineComponents" | "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "bilinearStops"> & {
     ciiBends?: {chords:number[]}[];
     nodeLinks?: {a:number;b:number;dofs?:boolean[]}[];
     guideStops?: Record<string,number>;
@@ -140,6 +140,7 @@ export function compareWire(a:Wire, b:Wire) {
       check("Components", k==="kind" ? "Component type" : k, e.kind[k],mate.kind[k],...ids);
     }
     check("Components","Material ID",e.material,mate.material,...ids);
+    check("Components","Inline dry mass",a.stressData?.inlineComponents?.[e.id],b.stressData?.inlineComponents?.[mate.id],...ids);
     check("Components","Recorded section",a.stressData?.sections?.[e.id],b.stressData?.sections?.[mate.id],...ids);
     const pump = left?.pumps?.[e.id], other = right?.pumps?.[mate.id];
     check("Fittings","Pump centre · m",pump?.centerM,other?.centerM,...ids);

@@ -1,0 +1,43 @@
+#pipe-sheet .modal-head .sub-pills { margin: 0 auto 0 14px; }
+#pipe-sheet .sub-pill:disabled { opacity: .5; cursor: not-allowed; }
+#pipe-sheet [hidden] { display: none; }
+#pipe-sheet.ls-open { width: min(1320px, 96vw); }
+.ls-summary { display: flex; flex-wrap: wrap; gap: 6px 26px; margin: 0 16px 10px; }
+.ls-summary b { display: block; font: 600 13px var(--font-mono); color: var(--text); overflow-wrap: anywhere; }
+.ls-summary span { font-size: 11px; color: var(--text-muted); }
+.ls-summary button { margin-top: -4px; padding: 3px 9px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); background: none; text-align: left; cursor: pointer; }
+.ls-summary button:disabled { border-color: transparent; cursor: default; }
+.ls-summary button[aria-pressed=true] { background: var(--warn-bg); }
+.ls-summary button:enabled b { color: var(--warn); }
+#pipe-sheet.ls-open td { padding: 5px 8px; vertical-align: top; white-space: pre; }
+#pipe-sheet.ls-open td small { display: block; max-width: 136px; overflow: hidden; text-overflow: ellipsis; font: 11px var(--font-sans); color: var(--text-muted); }
+#pipe-sheet.ls-open td.num { text-align: right; }
+#pipe-sheet.ls-open td button { border: 0; padding: 0; background: none; color: var(--active); font: 600 12px var(--font-mono); text-decoration: underline; cursor: pointer; }
+#pipe-sheet.ls-open tr[data-draft=true] td { background: #c8f3ee; color: #075657; }
+#pipe-sheet.ls-open .ls-notes { white-space: normal; min-width: 170px; font: 11px/1.45 var(--font-sans); }
+#pipe-sheet.ls-open tr[data-draft=true] :is(small, button) { color: inherit; }
+#pipe-sheet.ls-open tr[data-draft=true] .ls-gap { color: #84430a; }
+.ls-notes span { display: block; }
+#pipe-sheet .ls-gap { color: var(--warn); font-weight: 600; }
+/* Route bands scroll with their rows. Only the column headings stay fixed. */
+#pipe-sheet .ls-route th { position: static; padding: 5px 8px; background: var(--accent-soft); color: var(--accent); }
+#pipe-sheet .ls-source { margin:0 16px 10px; padding:6px 10px; background:var(--warn-bg); border-left:3px solid var(--warn); }
+#pipe-sheet .ls-source summary { font-weight:600; cursor:pointer; }
+#pipe-sheet .ls-source ul { margin:6px 0 0; padding-left:18px; max-height:16vh; overflow:auto; overflow-wrap:anywhere; }
+.ls-revision { display:flex; align-items:baseline; gap:14px; margin:0 16px 10px; font-size:11px; color:var(--text-muted); }
+.ls-revision span { overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.ls-revision code { flex:none; color:var(--text); font:11px var(--font-mono); user-select:all; }
+#pipe-sheet .ls-lines { margin:0 16px 10px; border:var(--rule); border-radius:6px; background:var(--bg-subtle); }
+.ls-tools,.ls-assignment { display:flex; gap:8px 12px; flex-wrap:wrap; align-items:center; padding:7px 10px; }
+.ls-tools label,.ls-assignment label { display:flex; gap:6px; align-items:center; font-weight:600; font-size:11px; }
+.ls-tools select,.ls-assignment input:not([type=checkbox]) { font:12px var(--font-sans); color:var(--text); padding:4px 6px; background:var(--bg-surface); border:1px solid var(--border-strong); border-radius:4px; }
+.ls-tools select { max-width:min(45vw,260px); }
+.ls-tools .ls-detail { flex:1; min-width:90px; text-overflow:ellipsis; overflow:hidden; white-space:nowrap; color:var(--text-muted); }
+.ls-assignment { border-top:var(--rule); }
+.ls-assignment small { flex-basis:100%; color:var(--text-muted); }
+.ls-assignment input:not([type=checkbox]) { width:126px; }
+#pipe-sheet .ls-number { color:var(--active); font-weight:600; }
+#pipe-sheet.ls-open td input[type=checkbox] { width:14px; min-width:14px; height:14px; padding:0; margin:0 6px 0 0; accent-color:var(--active); vertical-align:middle; }
+#pipe-sheet.ls-open tr[data-picked=true] td { background:var(--accent-soft); }
+
+.ls-assignment input[name=service] { width:min(212px,55vw); }

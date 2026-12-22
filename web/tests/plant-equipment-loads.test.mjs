@@ -1,0 +1,185 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { initSync } from "../src/wasm/piping_wasm.js";
+import { PipingEngine } from "../src/engine.ts";
+import { nozzleSchedule } from "../src/nozzle-schedule.ts";
+import { Units } from "../src/units.ts";
+import { equipmentSpec, loadAxes, readLimits } from "../src/plant-equipment.ts";
+import { equipmentLoads, equipmentLoadsCsv } from "../src/plant-equipment-loads.ts";
+const read = (name) => readFileSync(new URL(name, import.meta.url));
+initSync({ module: read("../src/wasm/piping_wasm_bg.wasm") });
+const engine = new PipingEngine();
+await engine.init();
+const json = read("../../docs/examples/cooling-water-review.json").toString();
+const { bundle: original } = await engine.importText(json);
+const edited = () => {
+  const copy = structuredClone(original);
+  copy.network.plantEquipment[1].limits = { source: '=example,"demo"', fx: 1, my: 0.8 };
+  return copy;
+};
+
+test("P-101 vessel and exchanger preserve all signed actions and the existing schedule", () => {
+  const rows = equipmentLoads(original);
+  const si = new Units("SI");
+  const report = nozzleSchedule(
+    original,
+    si,
+    new Map([
+      [1, "V-101"],
+      [18, "HX-201"],
+    ]),
+  );
+  assert.equal(rows.length, 4);
+  for (const row of rows) {
+    const ref = report.rows.find((r) => r[0].text === row.port.tag && r[4].text === row.label);
+    assert.ok(ref);
+    assert.equal(row.note, "");
+    assert.deepEqual(row.ratios, {});
+    assert.deepEqual(
+      ref.slice(6, 12).map((c) => c.text),
+      loadAxes.map((k) => si.fmt(k[0] === "f" ? "force" : "moment", row.load[k], 4)),
+    );
+    const reaction = original.evaluation.stress.reactions.find((r) => r.nodeId === row.port.nodeId);
+    assert.ok(reaction);
+    const components =
+      row.label === "OPE"
+        ? [...reaction.opeForceKn, ...reaction.opeMomentKnm]
+        : [...reaction.susForceKn, ...reaction.susMomentKnm];
+    for (const [i, k] of loadAxes.entries()) assert.equal(row.load[k] + components[i], 0);
+  }
+  assert.ok(Math.abs(rows[0].load.fz + 0.68175626) < 1e-6);
+  assert.ok(Math.abs(rows[2].load.fx - 1.38536823) < 1e-6);
+});
+
+test("Only entered components are compared, independently for every simultaneous case", async () => {
+  const { network } = JSON.parse(json);
+  network.plantEquipment[1].limits = edited().network.plantEquipment[1].limits;
+  const { bundle } = await engine.importText(JSON.stringify({ network }));
+  const before = structuredClone(bundle);
+  const rows = equipmentLoads(bundle);
+  assert.deepEqual(bundle.network.plantEquipment[1].limits, network.plantEquipment[1].limits);
+  assert.deepEqual(rows[2].exceeded, ["fx"]);
+  assert.deepEqual(rows[3].exceeded, []);
+  assert.equal(rows[2].ratios.my, Math.abs(rows[2].load.my) / 0.8);
+  assert.equal(rows[2].ratios.fz, undefined);
+  assert.equal(rows[3].ratios.fx, -rows[3].load.fx);
+  const csv = equipmentLoadsCsv(bundle);
+  assert.ok(csv.includes(createHash("sha256").update(JSON.stringify(bundle.network)).digest("hex")));
+  assert.ok(csv.includes('"\'=example,""demo"""'));
+  assert.match(csv, /Over FX · 2\/6/);
+  assert.match(csv, /Within entered limits · 2\/6/);
+  assert.match(csv, /No limits/);
+  assert.equal(csv.trim().split("\r\n").length, 5);
+  assert.deepEqual(before, bundle);
+  bundle.network.plantEquipment[0].limits = { source: "Test", fz: Math.abs(rows[0].load.fz) };
+  assert.deepEqual(equipmentLoads(bundle)[0].exceeded, []);
+  bundle.network.plantEquipment[0].limits.fz -= 1e-9;
+  assert.deepEqual(equipmentLoads(bundle)[0].exceeded, ["fz"]);
+});
+
+test("Unconverged, ambiguous, unsupported, incomplete or invalid results never compare", () => {
+  for (const [alter, note] of [
+    [
+      (b) => {
+        b.evaluation.stress.converged = false;
+      },
+      "Unconverged",
+    ],
+    [
+      (_, s) => {
+        s.converged = false;
+      },
+      "Unconverged",
+    ],
+    [
+      (_, s) => {
+        s.initialStiffnessOnly = true;
+      },
+      "Initial stiffness",
+    ],
+    [
+      (b) => {
+        delete b.evaluation.stress.nozzleLoadSets;
+      },
+      "Unavailable",
+    ],
+    [
+      (b, s) => {
+        b.evaluation.stress.nozzleLoadSets.push(s);
+      },
+      "Unavailable",
+    ],
+    [
+      (_, s) => {
+        s.loads.push(...s.loads);
+      },
+      "Unavailable",
+    ],
+    [
+      (_, s) => {
+        s.loads.forEach((l) => (l.load.fx = Infinity));
+      },
+      "Unavailable",
+    ],
+    [
+      (_, s) => {
+        s.loads.forEach((l) => (l.pumpEdgeId = 18));
+      },
+      "Unavailable",
+    ],
+    [
+      (b) => {
+        b.network.conditions.push(b.network.conditions[0]);
+      },
+      "Unavailable",
+    ],
+    [
+      (b) => {
+        b.network.nodes.find((n) => n.id === 18).support = { kind: "free" };
+      },
+      "Needs anchor or flexible support",
+    ],
+  ]) {
+    const b = edited();
+    alter(b, b.evaluation.stress.nozzleLoadSets[0]);
+    const row = equipmentLoads(b).find((r) => r.port.nodeId === 18);
+    assert.equal(row.note, note);
+    assert.deepEqual(row.ratios, {});
+    assert.deepEqual(row.exceeded, []);
+    assert.doesNotMatch(equipmentLoadsCsv(b), /Within entered limits|Over FX/);
+  }
+});
+test("Held and installed vectors stay separate in two conditions and friction repeats", () => {
+  const b = edited(),
+    s = b.evaluation.stress.nozzleLoadSets[0];
+  b.network.conditions.push({ ...b.network.conditions[0], id: "OPE2" });
+  s.splitSupportState = true;
+  s.loads = s.loads.flatMap((l) =>
+    ["held", "installed"].map((basis) => ({ ...l, basis, load: { ...l.load, fx: basis === "held" ? -2 : 0.75 } })),
+  );
+  b.evaluation.stress.nozzleLoadSets.push({ ...s, conditionId: "OPE2" }, { ...s, frictionlessRepeat: true });
+  const rows = equipmentLoads(b).filter((r) => r.port.nodeId === 18);
+  assert.equal(rows.length, 12);
+  assert.equal(rows.filter((r) => r.exceeded.length).length, 6);
+  assert.equal(rows.filter((r) => r.friction === "μ = 0").length, 4);
+  assert.equal(rows.filter((r) => r.condition === "OPE2").length, 4);
+  for (const row of rows) assert.equal(row.ratios.fx, row.label.endsWith("held") ? 2 : 0.75);
+});
+test("Limits require a source and at least one valid positive global component", () => {
+  const spec = original.network.plantEquipment[1];
+  for (const limits of [
+    null,
+    {},
+    { source: "s" },
+    { source: "", fx: 1 },
+    { source: "s", axial: 1 },
+    { source: "s", fx: 1, fz: -1 },
+    { source: "s", fx: NaN },
+    { source: "s", my: 0 },
+    { source: "s", mz: Infinity },
+  ])
+    assert.throws(() => equipmentSpec({ ...spec, limits }));
+  assert.deepEqual(readLimits({ source: " Test ", mx: 5 }), { source: "Test", mx: 5 });
+});

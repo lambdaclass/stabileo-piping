@@ -1,3 +1,4 @@
+import { lineSpec, drawingRegisters, type LineSpec } from "./line-spec.ts";
 import { pruneStressData } from "./stress-data.ts";
 
 export type Vec3 = [number, number, number];
@@ -166,6 +167,7 @@ export interface ValveEdgeResult {
 }
 
 export interface PipingEdge {
+  lineSpec?: LineSpec;
   id: number;
   name?: string;
   from: number;
@@ -232,6 +234,7 @@ export type PipeJointType = "doubleWeldedSlipOnFlange" | "lapJointFlange" | "thr
  * reads it for drawing only; the keys are edge or node ids as strings.
  */
 export interface StressModelData {
+  inlineComponents?: Record<string, {kind: "flange" | "inline"; massKg: number}>;
   ciiReducerMidpoints?: number[];
   sections?: Record<string, StressSectionData>;
   branches?: Record<string, BranchType>;
@@ -242,6 +245,7 @@ export interface StressModelData {
   snubbers?: Record<string, { direction: Vec3; stiffnessKnM?: number }[]>;
   bilinearStops?: Record<string, { dof: number; yieldLoad: number | null; secondStiffness: number }[]>;
   cases?: Record<string, {
+    edges?: Record<string, { pressurePa: number; temperatureC: number; thermalStrain?: number }>;
     loads?: Record<string, number[]>;
     movements?: Record<string, (number | null)[]>;
     frictionMultiplier?: number;
@@ -252,6 +256,10 @@ export interface StressModelData {
 }
 
 export interface PipingNetwork {
+  /** Project drawing data carried by the workbench alongside the calculation model. */
+  linePlans?: import("./line-plan.ts").LinePlan[];
+  plantEquipment?: unknown[];
+  pipingClasses?: unknown[];
   version: number;
   name: string;
   installTemperatureC: number;
@@ -704,6 +712,7 @@ export interface PipingBundle {
   report?: string;
   importFormat?: string;
   importWarnings?: string[];
+  importWarningRecords?: import("./import-warnings.ts").ImportWarning[];
   teeConditionId?: string;
 }
 
@@ -1294,6 +1303,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         material: asStr(er.material, "a106"),
         hydraulicData: er.hydraulicData && typeof er.hydraulicData === "object"
           ? er.hydraulicData as EdgeHydraulicData : undefined,
+        ...(er.lineSpec != null ? { lineSpec: lineSpec(er.lineSpec) } : {}),
       };
     }),
     obstacles: obstaclesRaw.map((o, idx) => {
@@ -1312,8 +1322,22 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     // Files saved before runs were pruned on deletion can carry data of runs and points that
     // are gone, which the next run or point given the same id would take.
     network.stressData = structuredClone(stressDataRaw) as StressModelData;
+    // Inline masses only exist in new files. Never silently discard a stale load.
+    const spans = network.stressData.inlineComponents;
+    if (spans !== undefined) {
+      if (!spans || typeof spans !== "object" || Array.isArray(spans)) throw Error("Invalid inline component map.");
+      const runs = new Map(network.edges.map(e => [String(e.id), e]));
+      for (const [id, span] of Object.entries(spans)) {
+        const edge = runs.get(id);
+        if (!edge || edge.kind.kind !== "pipe" || edge.kind.bendRadiusM != null || network.stressData.sections?.[id]
+            || !span || !["flange", "inline"].includes(span.kind) || !Number.isFinite(span.massKg) || span.massKg <= 0)
+          throw Error("Invalid inline component or missing straight run E" + id + ". Check the dry mass and section.");
+      }
+    }
     pruneStressData(network);
   }
+  // Keep the same JSON field order as live solver results for revision fingerprints.
+  Object.assign(network, drawingRegisters(netRaw));
 
   if (network.nodes.length === 0) {
     throw new Error("Invalid bundle: network.nodes is empty or missing.");

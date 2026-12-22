@@ -1,40 +1,101 @@
-import { applySheet, columns, editPipe, editablePipes, pasteBlock, pipeCells, type EditMap } from "./pipe-sheet.ts";
+import { lineAssignments } from "./line-assignment-view.ts";
+import { assignLine, withLineChanges, type LineChanges } from "./line-spec.ts";
+import { columns, draftNetwork, editPipe, editablePipes, pasteBlock, pipeCells, type EditMap } from "./pipe-sheet.ts";
 import { pipe_metal_area_m2 as area } from "./wasm/piping_wasm.js";
+import { lineSchedule, scheduleMatches, type LineSchedule, type ScheduleRow } from "./line-schedule.ts";
+import { exportSchedule, scheduleHead, scheduleRows, scheduleSummary } from "./line-schedule-view.ts";
+import { sha256Hex } from "./offline/snapshot.ts";
 import type { PipingNetwork } from "./types.ts";
 
-export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:PipingNetwork)=>void) {
+export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:PipingNetwork)=>void,
+  { revision, historyLabel, warnings = [], selected, isolate }: { revision?: string; historyLabel?: string; warnings?: string[];
+    selected?: Set<number>; isolate?: (ids:number[], name:string)=>void } = {}) {
   const all=editablePipes(net);
-  if(!all.length) throw Error("No editable pipes. Equipment and recorded sections stay locked.");
+  if(!net.edges.length) throw Error("No runs in this line.");
   const snapshot=JSON.stringify(net), byId=new Map(all.map(e=>[e.id,e]));
   const dialog=document.createElement("dialog");
   dialog.id="pipe-sheet";
   dialog.className="modal-card";
-  dialog.innerHTML=`<header class="modal-head"><h2>Pipe worksheet</h2><button aria-label="Close worksheet" class="icon-close">×</button></header>
+  dialog.innerHTML=`<header class="modal-head"><h2>Pipe worksheet</h2><div class="sub-pills" role="group" aria-label="Worksheet view">
+      <button type="button" class="sub-pill active" data-view="edit" aria-pressed="true">Edit pipes</button>
+      <button type="button" class="sub-pill" data-view="schedule" aria-pressed="false">Line schedule</button></div><button aria-label="Close worksheet" class="icon-close">×</button></header>
     <section><input type="search" aria-label="Filter pipes" placeholder="Filter by tag, E# or material">
     <button class="btn btn-xs" data-action="fill">Fill column down</button>
     <button class="btn btn-xs" data-action="undo">Undo edit</button>
-    <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button></section>
-    <p>Paste a rectangular range from a spreadsheet. Fill runs from the active cell through the last filtered pipe, across pages.</p>
+    <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button>
+    <button class="btn btn-xs" data-action="export" hidden>Export CSV</button></section>
+    <p class="sheet-help">Paste a rectangular range from a spreadsheet. Fill runs from the active cell through the last filtered pipe, across pages.</p>
+    <div class="ls-lines" hidden></div>
+    <div class="ls-summary" hidden></div>
+    <div class="ls-revision" hidden><span></span><code></code></div>
+    <details class="ls-source" hidden><summary></summary><ul></ul></details>
     <div class="sheet-scroll"><table><thead><tr><th>Run</th>${columns.map(c=>'<th>'+c+'</th>').join("")}</tr></thead><tbody></tbody></table></div>
     <p class="sheet-material"></p>
-    <p>All edited rows apply together, including hidden rows. Review size transitions, bend radii, nozzle sizes and catalogue assignments after resizing.</p>
+    <p class="sheet-review">All edited rows apply together, including hidden rows. Review size transitions, bend radii, nozzle sizes and catalogue assignments after resizing.</p>
     <footer><strong role="status"></strong><button class="btn btn-sm">Cancel</button><button class="btn btn-sm btn-primary" disabled>Apply &amp; solve</button></footer>`;
   const get=(s:string)=>dialog.querySelector<HTMLElement>(s)!;
-  const [fill,undo,prev,next,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
+  const [fill,undo,prev,next,save,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
   const filter=dialog.querySelector<HTMLInputElement>("input")!;
-  const body=get("tbody"), status=get("strong");
+  const body=get("tbody"), head=get("thead"), summary=get(".ls-summary"), scroll=get(".sheet-scroll"), status=get("strong");
+  const help=get(".sheet-help"), editHead=head.innerHTML, editHelp=help.textContent;
   get(".sheet-material").textContent="Material IDs · "+Object.entries(net.materials).map(([id,m])=>id+" ("+m.name+")").join("  ·  ");
+  const source=get(".ls-source");
+  const identity=get(".ls-revision"), hash=get(".ls-revision code");
+  const networkSha256 = sha256Hex(new TextEncoder().encode(snapshot));
+  get(".ls-revision span").textContent = "Report revision " + (revision || "unassigned") + "  ·  " + (historyLabel || "Unrecorded state");
+  hash.title = networkSha256;
+  if (warnings.length) {
+    get(".ls-source summary").textContent = warnings.length + " original import warning" + (warnings.length === 1 ? "" : "s") +
+      " · Check source assumptions separately from run data gaps.";
+    source.addEventListener("toggle", () => {
+      const list=get(".ls-source ul");
+      if (!source.hasAttribute("open") || list.childElementCount) return;
+      for (const message of warnings) {
+        const item=document.createElement("li");
+        item.textContent=message;
+        list.append(item);
+      }
+    });
+  }
   let rows=all,page=0,draft:EditMap=new Map(),active:[number,number]|undefined;
-  const limit=60, history:EditMap[]=[];
+  let lines:LineChanges=new Map();
+  const limit=60, history:{draft:EditMap;lines:LineChanges}[]=[];
+  const editCount=()=>new Set([...draft.keys(),...lines.keys()]).size;
   const failures=new Map<number,string>();
+  // Each view keeps its own filter, page and scroll position.
+  let listing=false, other={query:"",page:0,top:0};
+  let schedule:LineSchedule|undefined, listed:ScheduleRow[]=[], changed=new Set<number>(), gapsOnly=false;
+  const stale=()=>!current() || snapshot!==JSON.stringify(net);
+  const assignments=lineAssignments(get(".ls-lines"),()=>navigate(0),(selected,spec)=>{
+    try{
+      if(stale()) throw Error("Model changed. Reopen the worksheet.");
+      const updated=assignLine(net,lines,selected,spec);
+      remember();
+      lines=updated;
+      assignments.reset();
+      navigate(0);
+    }catch(e){show(e instanceof Error?e.message:String(e));}
+  },()=>download(true),line=>{
+    if(stale()) return show("Model changed. Reopen the worksheet.");
+    if(editCount() || !isolate) return;
+    dialog.close();
+    isolate(line.rows.map(r=>r.id),line.name);
+  },line=>download(false,line));
   const show=(message?:string)=>{
+    const count=editCount();
     const issue=failures.entries().next().value;
     const error=message || (issue?"E"+issue[0]+" · "+issue[1]:"");
-    status.textContent=error || draft.size+" edited  ·  "+(net.edges.length-all.length)+" locked or equipment";
+    status.textContent=error || count+" edited  ·  "+(net.edges.length-all.length)+" locked or equipment";
     status.dataset.error=String(!!error);
-    commit.disabled=!!error || !draft.size;
+    commit.disabled=!!error || !count;
     undo.disabled=!history.length;
     fill.disabled=!active;
+    hash.textContent = (count ? "Draft based on " : "Network ") + networkSha256.slice(0,12);
+    save.disabled=!!error || !schedule || count>0;
+    assignments.lock(save.disabled);
+    if(listing && !error) status.textContent=count
+      ? count+" unapplied edit"+(count===1?"":"s")+". Apply or undo to export."
+      : "Export CSV includes all "+schedule!.rows.length+" runs." + (get("[data-one]").hidden ? "" : " Export line CSV includes the selected line.");
   };
   function check(id:number){
     failures.delete(id);
@@ -44,7 +105,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   }
   const remember=()=>{
     if(history.length>=40) history.shift();
-    history.push(draft);
+    history.push({draft,lines});
   };
   function block(start:number,j:number,data:string){
     try{
@@ -56,10 +117,37 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
       render();
     }catch(e){show(e instanceof Error?e.message:String(e));}
   }
+  function range(count:number){
+    get("section span").textContent=(count?page*limit+1:0)+"–"+Math.min(count,(page+1)*limit)+" / "+count;
+    prev.disabled=!page;next.disabled=(page+1)*limit>=count;
+  }
+  function renderSchedule(){
+    schedule=undefined;listed=[];
+    summary.replaceChildren();
+    let error:string|undefined;
+    if(!failures.size) try{
+      if(stale()) throw Error("Model changed. Reopen the worksheet.");
+      const result=draftNetwork(net,draft,area);
+      changed=new Set([...result.changed,...lines.keys()]);
+      schedule=lineSchedule(withLineChanges(result.network,lines),area);
+      const scope=assignments.scope(schedule);
+      if(!scope.gaps) gapsOnly=false;
+      listed=scope.rows.filter(r=>(!gapsOnly || r.gaps.length) && scheduleMatches(r,filter.value));
+      page=Math.min(page,Math.max(0,Math.ceil(listed.length/limit)-1));
+      scheduleSummary(summary,scope,gapsOnly,()=>{
+        gapsOnly=!gapsOnly;assignments.clear();navigate(0);
+        summary.querySelector("button")?.focus();
+      });
+      scheduleRows(body,scope,listed.slice(page*limit,(page+1)*limit),changed,id=>byId.has(id)?()=>locate(id):undefined);
+      assignments.mark(body,listed);
+    }catch(e){error=e instanceof Error?e.message:String(e);}
+    range(listed.length);
+    show(error);
+  }
   function render(){
     body.replaceChildren();
-    get("section span").textContent=(rows.length?page*limit+1:0)+"–"+Math.min(rows.length,(page+1)*limit)+" / "+rows.length;
-    prev.disabled=!page;next.disabled=(page+1)*limit>=rows.length;
+    if(listing) return renderSchedule();
+    range(rows.length);
     rows.slice(page*limit,(page+1)*limit).forEach((edge,index)=>{
       const i=page*limit+index, id=edge.id, base=pipeCells(edge);
       const tr=document.createElement("tr");
@@ -103,9 +191,51 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   }
   function navigate(p:number){
     page=p; active=undefined;
-    get(".sheet-scroll").scrollTop=0;render();
+    scroll.scrollTop=0;render();
+  }
+  function view(on:boolean){
+    if(listing===on) return;
+    const saved={query:filter.value,page,top:scroll.scrollTop};
+    listing=on;active=undefined;
+    filter.value=other.query;page=other.page;
+    const top=other.top;
+    other=saved;
+    filter.placeholder=on?"Tag, E#, N#, material, service or class":"Filter by tag, E# or material";
+    head.innerHTML=on?scheduleHead:editHead;
+    help.textContent=on?"Lengths run node to node on the centreline. Straight deducts the bend tangents only, not tees, reducers, flanges or weld gaps. Elevations are centreline Z.":editHelp;
+    dialog.classList.toggle("ls-open",on);
+    fill.hidden=get(".sheet-material").hidden=get(".sheet-review").hidden=on;
+    get(".ls-lines").hidden=identity.hidden=save.hidden=summary.hidden=!on;
+    assignments.clear();
+    source.hidden=!on || !warnings.length;
+    for(const b of dialog.querySelectorAll<HTMLButtonElement>("[data-view]")){
+      const pressed=(b.dataset.view==="schedule")===on;
+      b.classList.toggle("active",pressed);
+      b.setAttribute("aria-pressed",String(pressed));
+    }
+    render();
+    scroll.scrollTop=top;
+  }
+  // Return from a schedule row to the pipe's editable cells.
+  function locate(id:number){
+    view(false);
+    filter.value="";rows=all;
+    const i=all.findIndex(e=>e.id===id);
+    navigate(Math.floor(i/limit));
+    const cell=body.querySelectorAll("tr")[i%limit].querySelector("input")!;
+    cell.scrollIntoView({block:"center"});
+    cell.focus();
+  }
+  dialog.querySelectorAll<HTMLButtonElement>("[data-view]").forEach(b=>b.onclick=()=>view(b.dataset.view==="schedule"));
+  save.onclick=()=>download(false);
+  function download(list:boolean,line?:LineSchedule){
+    if(stale()) return show("Model changed. Reopen the worksheet.");
+    if(schedule && !editCount() && !save.disabled) exportSchedule(line??schedule, {
+      revision, historyLabel, warningCount: warnings.length, networkSha256,
+    },list);
   }
   filter.oninput=()=>{
+    if(listing) {assignments.clear();return navigate(0);}
     const q=filter.value.trim().toLowerCase();
     rows=all.filter(e=>/^e\d+$/.test(q)?q==="e"+e.id:[e.name,e.material].some(s=>s?.toLowerCase().includes(q)));
     navigate(0);
@@ -119,7 +249,8 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     block(i,j,Array(rows.length-i).fill(source).join("\n")+"\n");
   };
   undo.onclick=()=>{
-    draft=history.pop()!;
+    ({draft,lines}=history.pop()!);
+    assignments.reset();
     failures.clear();for(const id of draft.keys())check(id);
     render();
   };
@@ -127,13 +258,23 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   dialog.onclose=()=>dialog.remove();
   commit.onclick=()=>{
     try{
-      if(!current() || snapshot!==JSON.stringify(net)) throw Error("Model changed. Reopen the worksheet.");
-      const network=applySheet(net,draft,area);
+      if(stale()) throw Error("Model changed. Reopen the worksheet.");
+      const result=draftNetwork(net,draft,area);
+      if(!result.changed.size && !lines.size) throw Error("No changes.");
+      const network=structuredClone(withLineChanges(result.network,lines));
       dialog.close();
       apply(network);
     }catch(e){show(String(e));}
   };
   document.body.append(dialog);
-  render();
+  if(all.length) render();
+  else {
+    // Imported sections can lock every run. Their schedule remains useful.
+    const edit=dialog.querySelector<HTMLButtonElement>("[data-view=edit]")!;
+    edit.disabled=true;
+    edit.title="No editable pipes. Equipment and recorded sections stay locked.";
+    view(true);
+  }
+  if(selected?.size){ view(true);assignments.selectGroup(selected); }
   dialog.showModal();
 }

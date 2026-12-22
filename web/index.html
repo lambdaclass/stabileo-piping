@@ -151,6 +151,10 @@
           <div class="ribbon-actions">
             <button type="button" id="btn-draw-pipe" class="ribbon-btn" title="Snap to nodes and draw a pipe with 90° elbows">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe" /></svg><span>Draw pipe</span></button>
+            <div class="ribbon-stack">
+              <button type="button" id="btn-plant-equipment" class="ribbon-mini"><svg class="ui-icon" aria-hidden="true"><use href="#icon-cube"/></svg>Equipment</button>
+              <button type="button" id="btn-piping-classes" class="ribbon-mini"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg>Pipe classes</button>
+            </div>
             <button type="button" id="btn-add-pipe" class="ribbon-btn">
               <svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe" /></svg><span>Pipe</span></button
             ><button type="button" id="btn-place-supports" class="ribbon-btn">
@@ -199,6 +203,7 @@
             <button type="button" class="ribbon-btn" data-invoke="btn-title-block"><svg class="ui-icon" aria-hidden="true"><use href="#icon-grid"/></svg><span>Title block</span></button>
             <button type="button" class="ribbon-btn" data-invoke="btn-export-html"><svg class="ui-icon" aria-hidden="true"><use href="#icon-examples"/></svg><span>Report HTML</span></button>
             <button type="button" class="ribbon-btn" data-invoke="btn-export-png"><svg class="ui-icon" aria-hidden="true"><use href="#icon-cube"/></svg><span>View PNG</span></button>
+            <button type="button" class="ribbon-btn" id="btn-line-drawings"><svg class="ui-icon" aria-hidden="true"><use href="#icon-pipe"/></svg><span>Line sheets</span></button>
             <button type="button" class="ribbon-btn" data-tool-command="renderIsometricSvg"><svg class="ui-icon" aria-hidden="true"><use href="#icon-route"/></svg><span>Isometric</span></button>
             <button type="button" class="ribbon-btn" data-tool-command="generateBom"><svg class="ui-icon" aria-hidden="true"><use href="#icon-layers"/></svg><span>Materials</span></button>
             <button type="button" class="ribbon-btn" data-invoke="btn-report-csv-all"><svg class="ui-icon" aria-hidden="true"><use href="#icon-export"/></svg><span>All tables CSV</span></button>
@@ -1121,9 +1126,11 @@
             <div class="tab-pane" id="tab-issues" role="tabpanel" aria-labelledby="tab-button-issues" hidden>
               <section class="card" id="issues-card">
                 <div class="card-head"><h2>Model &amp; solver issues</h2>
+                  <button type="button" class="btn btn-xs" id="btn-import-boundaries" hidden>Review restraints</button>
                   <button type="button" class="btn btn-xs" id="btn-import-audit">Import review</button>
                   <button type="button" class="btn btn-xs" id="toggle-structural-review" aria-controls="structural-review" hidden>Structural review</button>
                 </div>
+                <div id="boundary-note" hidden></div>
                 <div id="structural-review" hidden></div>
                 <div id="model-check-results" hidden></div>
                 <div class="issues-list" id="issues-list"></div>

@@ -10,7 +10,7 @@ export function pipeCells(e:PipingEdge){
 }
 export function editablePipes(net:PipingNetwork) {
   if(new Set(net.edges.map(e=>e.id)).size!==net.edges.length) throw Error("Resolve duplicate run IDs before editing.");
-  return net.edges.filter(e=>e.kind.kind==="pipe" && !net.stressData?.sections?.[e.id]);
+  return net.edges.filter(e=>e.kind.kind==="pipe" && !net.stressData?.sections?.[e.id] && !net.stressData?.inlineComponents?.[e.id]);
 }
 
 // The order is frozen at paste time. Validate the entire rectangle before
@@ -36,7 +36,7 @@ function numeric(raw:string,field:string){
 }
 
 export function editPipe(e:PipingEdge,row:string[],net:PipingNetwork,area:(dn:number,sch:string)=>number|undefined) {
-  if(row.length!==columns.length || e.kind.kind!=="pipe" || net.stressData?.sections?.[e.id])
+  if(row.length!==columns.length || e.kind.kind!=="pipe" || net.stressData?.sections?.[e.id] || net.stressData?.inlineComponents?.[e.id])
     throw Error("Not an editable pipe.");
   const original=pipeCells(e);
   const [tag,d,schedule,material,r,k,t,rho]=row.map((x,i)=>
@@ -62,7 +62,9 @@ export function editPipe(e:PipingEdge,row:string[],net:PipingNetwork,area:(dn:nu
   }
   return updated;
 }
-export function applySheet(net:PipingNetwork,draft:EditMap,area:(dn:number,sch:string)=>number|undefined){
+// Resolve the draft without requiring a change, so a preview shows the same
+// network that Apply would create.
+export function draftNetwork(net:PipingNetwork,draft:EditMap,area:(dn:number,sch:string)=>number|undefined){
   const pipes=new Map(editablePipes(net).map(e=>[e.id,e]));
   const changes=new Map<number,PipingEdge>();
   for(const [id,row] of draft){
@@ -71,6 +73,10 @@ export function applySheet(net:PipingNetwork,draft:EditMap,area:(dn:number,sch:s
     const next=editPipe(edge,row,net,area);
     if(JSON.stringify(next)!==JSON.stringify(edge)) changes.set(id,next);
   }
-  if(!changes.size) throw Error("No changes.");
-  return structuredClone({...net,edges:net.edges.map(e=>changes.get(e.id)??e)});
+  return {changed:new Set(changes.keys()),network:{...net,edges:net.edges.map(e=>changes.get(e.id)??e)}};
+}
+export function applySheet(net:PipingNetwork,draft:EditMap,area:(dn:number,sch:string)=>number|undefined){
+  const {changed,network}=draftNetwork(net,draft,area);
+  if(!changed.size) throw Error("No changes.");
+  return structuredClone(network);
 }

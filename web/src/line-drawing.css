@@ -1,0 +1,133 @@
+#line-drawings {
+  width: min(1200px, 96vw);
+  max-width: 96vw;
+  max-height: 96vh;
+  padding: 0;
+}
+#line-drawings[open] {
+  display: flex;
+  flex-direction: column;
+}
+#line-drawings [hidden] {
+  display: none;
+}
+#line-drawings .sub-pills {
+  margin: 0 auto 0 18px;
+}
+#line-drawings :is(.ld-actions, footer) {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+  padding: 10px 16px;
+  font-size: 12px;
+}
+#line-drawings :is(label, .ld-page) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+#line-drawings :is(select, input) {
+  width: auto;
+  max-width: 170px;
+  padding: 4px 6px;
+}
+#line-drawings input {
+  width: 108px;
+}
+#line-drawings .ld-page {
+  margin-left: auto;
+}
+#line-drawings .ld-sheet {
+  background: var(--bg-subtle);
+  border-block: var(--rule);
+  overflow: auto;
+  min-height: 160px;
+  padding: 10px;
+  max-height: 72vh;
+}
+#line-drawings .ld-sheet svg {
+  width: 100%;
+  height: auto;
+  max-height: calc(72vh - 28px);
+  display: block;
+}
+#line-drawings th {
+  position: sticky;
+  top: 0;
+  white-space: nowrap;
+}
+#line-drawings td {
+  white-space: normal;
+  min-width: 60px;
+  padding: 8px;
+  overflow-wrap: anywhere;
+}
+#line-drawings footer {
+  justify-content: space-between;
+  color: var(--text-muted);
+}
+#line-drawings .error {
+  color: var(--fail, #bb4411);
+  font-weight: 600;
+}
+#line-drawings .ld-plan,
+#line-drawings .ld-ends {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding: 8px 16px;
+  font-size: 12px;
+}
+#line-drawings .ld-plan {
+  background: var(--accent-soft);
+  color: var(--text);
+  border-block: var(--rule);
+}
+#line-drawings .ld-plan span {
+  margin-right: auto;
+}
+#line-drawings .ld-ends input[type="number"] {
+  width: 74px;
+}
+#line-drawings .ld-ends input[name="source"] {
+  width: 180px;
+  max-width: 200px;
+}
+#line-drawings .ld-sheet circle[data-node] {
+  cursor: pointer;
+}
+#line-drawings .ld-sheet circle[data-node]:hover {
+  fill: #f6a24d99;
+  stroke: #aa5110;
+}
+#line-drawings .ld-sheet {
+  min-height: 110px;
+}
+#line-drawings .ld-sheet .data-table {
+  width: 100%;
+}
+#line-drawings .ld-sheet .data-table th {
+  white-space: normal;
+}
+#line-drawings .ld-sheet .data-table td {
+  font-size: 12px;
+}
+#line-drawings [data-package] {
+  margin-right: 14px;
+}
+@media (max-width: 850px) {
+  #line-drawings .modal-head {
+    flex-wrap: wrap;
+    gap: 8px;
+    height: auto;
+  }
+  #line-drawings .sub-pills {
+    flex-wrap: wrap;
+  }
+  #line-drawings .ld-sheet svg {
+    min-width: 820px;
+  }
+}

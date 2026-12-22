@@ -111,3 +111,12 @@ test('edits leave untouched tag, schedule and material IDs verbatim',()=>{
   const updated=applySheet(net,draft,()=>.02);
   assert.deepEqual(updated.edges[0],{...net.edges[0],kind:{...net.edges[0].kind,minorLossK:3}});
 });
+
+test('Moving a pump carries the two line numbers through their own new elbows',()=>{
+  const net=plant();
+  net.edges[0].lineSpec={number:'CW-101',service:'Suction',pipingClass:'CS'};
+  net.edges[2].lineSpec={number:'CW-102',service:'Discharge',pipingClass:'CS'};
+  const {network,routes}=relocate(net,2,[.2,1,1],.15);
+  for(const {source,ids} of routes)for(const id of ids)
+    assert.deepEqual(network.edges.find(e=>e.id===id).lineSpec,net.edges.find(e=>e.id===source).lineSpec);
+});

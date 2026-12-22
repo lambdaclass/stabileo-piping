@@ -251,3 +251,20 @@ test('a component bore supplies both plain endpoints, but an impossible elbow ca
   const elbow='ELBOW\n    END-POINT 1000 0 0\n    END-POINT 1000 1000 0\n    NOMINAL-BORE 25\n    RADIUS 38\n';
   await assert.rejects(compareReceived(pump,new File([pipe+elbow],'bad-elbow.pcf'),execute),/CENTRE-POINT.*exceeds twice/);
 });
+
+test("A weighted component survives PCF and its CII loss is explicit",()=>{
+  const content = `UNITS-BORE MM
+UNITS-CO-ORDS MM
+PIPELINE-REFERENCE CW-105
+FLANGE
+    END-POINT 0 0 0 100
+    END-POINT 250 0 0 100
+    WEIGHT 20 lb
+`;
+  const {network}=JSON.parse(execute(JSON.stringify({command:"importPcf",content}))).data;
+  const field=c=>c.field==="Inline dry mass";
+  assert.equal(roundTrip(network,"pcf",execute).audit.changes.some(field),false);
+  const {audit}=roundTrip(network,"cii",execute);
+  assert.ok(audit.exportWarnings.some(w=>w.includes("dry masses are lost")));
+  assert.equal(audit.changes.filter(field).length,1);
+});

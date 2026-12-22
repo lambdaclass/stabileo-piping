@@ -59,7 +59,7 @@ export function insertPump(source: PipingNetwork, id: number, spec: PumpSpec, ca
   if (
     !site ||
     edge?.kind.kind !== "pipe" ||
-    source.stressData?.sections?.[id] ||
+    source.stressData?.inlineComponents?.[id] || source.stressData?.sections?.[id] ||
     site.position(0)[2] !== site.position(site.length)[2]
   )
     throw Error(

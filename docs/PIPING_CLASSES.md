@@ -1,0 +1,94 @@
+# Piping classes
+
+Define the project's piping classes and compare numbered lines with them. The check reads model data and the rules you enter. It does not certify a line, select components or verify that a rule matches its source document.
+
+The workbench supplies no limits. Enter every size, fitting rule and pressure limit from your project specification.
+
+## Check a line
+
+1. Give the runs a line number and a piping class in the [line schedule](LINE_SCHEDULE.md#assign-line-numbers). Class names are case-sensitive.
+2. Open **Model → Pipe classes**. On **Class rules**, choose **Define …** for a class that the line list uses, or **Add class**.
+3. Enter the revision and the source document. The size and fitting rules have one source. The pressure and temperature limits have another.
+4. Add the allowed sizes. Each row allows its schedules with one material over a DN range. Add another row for another combination.
+5. Set the fitting rules and the limits. Leave a rule as **Not defined** if the specification does not cover it.
+6. Open **Line check**. It previews the draft. Select a status to filter the runs.
+7. Choose **Apply rules**. Reopen the dialog to export the results.
+
+## Results
+
+A run takes its worst status.
+
+| Status | Meaning |
+|---|---|
+| Deviation | A recorded value conflicts with an entered rule |
+| Missing data | The model or the class source lacks something the check needs |
+| Rule not defined | The class has no rules, or none for something on the run |
+| No line number | The run is not assigned to a line |
+| Within rules | Every check found data, a rule and a source, with no conflict |
+
+## What is compared
+
+- **Size** compares DN, schedule label and material name, as one combination. Schedule labels must match. STD and 40 are different entries. A recorded section replaces the schedule in the analysis, so its run is flagged for review.
+- **Bends** compare centreline radius divided by nominal pipe size (NPS). A 1.5 minimum on DN150 is 228.6 mm. Radii may be up to 0.5 mm below the minimum to allow for rounding.
+- **Miters, branches and joints** use the recorded types at the run or its end nodes. An untyped branch and a corner without a bend are missing data. Hydraulic loss entries do not count as fittings.
+- **Temperature and pressure** cover every operating condition, in °C and bar(g). A limit row applies up to its temperature. Between rows the hotter row applies. There is no interpolation. A recorded run fluid temperature is checked too.
+- **Solved pressures** at both end nodes are checked against the limit at each condition temperature. Without them, a network with a pump shows missing data because the recorded condition may exclude the pump head.
+
+## Try a pressure deviation
+
+Open the [cooling water review](examples/cooling-water-review.json). The DEMO class uses an invented 5 bar(g) limit through 60 °C. The recorded operating pressure is 3 bar(g). The solved discharge reaches about 5.72 bar(g) at the pump. The check identifies all 11 discharge runs as deviations. Seven suction runs are within the example rules. The pump has no line number and needs separate equipment review.
+
+A run-specific pressure and temperature pair in the matching structural case takes precedence over that condition’s general values. Solved end pressures are also checked at the run fluid temperature if one is recorded. The workbench compares its available hydraulic solution against the entered limits. It does not solve a separate hydraulic scenario for each temperature.
+
+## Design scenarios
+
+A design scenario is an optional pressure and temperature that occur together on one line, such as a blocked outlet. Add it under **Class rules → Design scenarios**.
+
+1. Enter a scenario name and the exact line number.
+2. Enter the gauge pressure in bar(g) and the simultaneous temperature in °C.
+3. Enter the source document. A scenario without a source cannot pass.
+4. Open **Line check**. The **Design scenarios** column and filters appear once a class in use has a scenario.
+
+The entered pressure is compared with the class limit at the entered temperature, for every run on the line. The worst scenario sets the design result. It does not change the run status, which covers class rules and operating conditions only. Read both.
+
+A missing scenario is never a design approval:
+
+- A line without a scenario shows **Missing data** if its class has scenarios for other lines.
+- If the class has no scenarios, the design check does not run. The run status then says nothing about design conditions.
+- A scenario whose line has no run in the class is listed above the table. It also gives every run in that class a **Missing data** design finding.
+- Pumps, valves and other components need a datasheet review even if the pressure is within the class limit.
+
+### Try a blocked outlet on P-101
+
+1. Open the [cooling water review](examples/cooling-water-review.json) and choose **Model → Pipe classes → Class rules**.
+2. Under **Design scenarios**, choose **Add design scenario row**.
+3. Enter `Blocked outlet`, line `CW-102`, 6.5 bar(g), 40 °C and source `Invented example`.
+4. Open **Line check**. The 11 discharge runs show a design deviation against the invented 5 bar(g) limit. The seven suction runs show missing data because CW-101 has no scenario.
+5. Add a second scenario for `CW-101` at 4 bar(g) and 40 °C with a source. The suction runs are now within the example limit.
+
+These pressures are invented. Take real values from the pump curve, relief settings and design basis.
+
+## Files
+
+- **Export rules JSON** and **Import rules JSON** move classes between projects. An imported class replaces one with the same name. Others stay. Nothing changes in the project until you apply.
+- **Export results CSV** has one row per run, including unassigned runs and equipment. It records the class revision, both sources, all findings and the SHA-256 of the network. It ignores the filter on screen.
+- If a class in use has design scenarios, the CSV adds four columns at the end: scenarios entered, design result, design findings and design sources. Otherwise its columns are unchanged.
+
+## Limitations
+
+- Operating conditions are not design conditions. Pump shutoff, surge, relief settings, hydrotest and occasional allowances are not calculated. Enter a design scenario to compare a known value with the class limits.
+- A scenario applies one pressure to the whole line. It adds no static head or pump head, so enter the highest pressure on the line. It is not compared with the operating or solved pressures.
+- The [line sheets](LINE_TAKEOFF.md) report operating and design findings separately. The printable package lists the scenario findings and sources for each run.
+- Pump, valve, flange and rigid components always need review. Their ratings and body materials are not in the model.
+- Gaskets, bolting, weld requirements, corrosion allowance, wall thickness and fluid service are not checked.
+- Vacuum is reported as not defined. A run pressure recorded as absolute is flagged, not converted.
+
+## Tests
+
+Run the tests from the web directory.
+
+```sh
+node --test tests/piping-class.test.mjs
+```
+
+The tests assign the [P-101 example](examples/cooling-water-p101.json) to two lines. Their class values are invented to exercise the comparison and are not a piping specification.

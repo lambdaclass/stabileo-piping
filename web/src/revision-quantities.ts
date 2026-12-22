@@ -91,7 +91,7 @@ function accumulate(bundle: PipingBundle, catalog?: MetalArea): Map<string, Grou
   for (const edge of network.edges ?? []) {
     if (seen.has(edge.id)) throw new Error("Duplicate edge ID in a revision: " + edge.id + ".");
     seen.add(edge.id);
-    if (edge.kind?.kind !== "pipe" || network.stressData?.sections?.[edge.id]?.rigidMassKg != null) continue;
+    if (edge.kind?.kind !== "pipe" || network.stressData?.inlineComponents?.[edge.id] || network.stressData?.sections?.[edge.id]?.rigidMassKg != null) continue;
     const start = positions.get(edge.from);
     const end = positions.get(edge.to);
     if (!start || !end) continue;

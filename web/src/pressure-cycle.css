@@ -216,3 +216,15 @@
 #example-menu svg { width: 56px; border-radius: 4px; background: #eff5f9; }
 #example-menu small { display: block; margin-top: 3px; color: var(--text-muted); font-size: 11px; }
 #example-menu button span:last-child { color: var(--accent); font-size: 11px; font-weight: 600; }
+
+.pressure-ambiguity {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  align-items: baseline;
+  border-left: 3px solid var(--warn);
+  background: var(--bg-subtle);
+  padding: 10px 12px;
+}
+.pressure-ambiguity b { font-variant-numeric: tabular-nums; margin-left: 4px; }
+.pressure-ambiguity div { flex-basis: 100%; }

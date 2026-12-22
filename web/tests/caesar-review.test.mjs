@@ -326,3 +326,21 @@ test('a prescribed 100 mm on a yielding spring axis cannot appear as zero travel
     assert.doesNotMatch(await panel.innerText(),/Below Fy|0\.000 mm → 0\.000 mm/);
   }
 });
+
+test('CAESAR XML review identifies friction omitted from a directional restraint', async t => {
+  const page = await open(t);
+  const source = xml([[10,20,2500,0,114.3,6.02],[20,30,2500,0,114.3,6.02]])
+    .replace('</PIPINGELEMENT>', '<RESTRAINT NUM="2" NODE="20" TYPE="2" STIFFNESS="-1.0101" GAP="-1.0101" FRIC_COEF="0.3"/></PIPINGELEMENT>');
+  await load(page,'Steam-101.xml',source);
+  await title(page,'Steam-101');
+  await page.click('#tab-button-issues');
+  await page.click('#btn-import-audit');
+  assert.match(await page.locator('#ia-metrics').innerText(), /0 \/ 2\s+Recorded sections that differ/);
+  const notes = page.locator('#ia-notes');
+  await notes.getByRole('button',{name:/Supports/}).click();
+  await notes.getByLabel('Find warning').fill('ciiFrictionLoss');
+  const loss = await notes.locator('li').innerText();
+  assert.match(loss,/20 Y \(0\.3\)/);
+  assert.match(loss,/ciiFrictionLoss/);
+  if (process.env.IMPORT_AUDIT_SHOTS) await page.locator('#import-audit').screenshot({path:process.env.IMPORT_AUDIT_SHOTS+'/xml-friction.png'});
+});

@@ -1,0 +1,97 @@
+import type { PipingNetwork } from "./types.ts";
+import type { LineSchedule } from "./line-schedule.ts";
+import { sha256Hex } from "./offline/snapshot.ts";
+
+export type { SpoolAllowance as EndAllowance } from "./spool-lengths.ts";
+import type { SpoolAllowance as EndAllowance } from "./spool-lengths.ts";
+export type LinePlan = { line: string; basis: string; breaks: number[]; allowances: EndAllowance[] };
+
+export function readPlans(value: unknown): LinePlan[] {
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) throw Error("Invalid spool plans.");
+  const ids = new Set<string>();
+  return value.map((r) => {
+    if (
+      !r ||
+      typeof r.line !== "string" ||
+      !r.line.trim() ||
+      r.line !== r.line.trim() ||
+      r.line.length > 64 ||
+      /[\x00-\x1f\x7f]/.test(r.line) ||
+      ids.has(r.line) ||
+      typeof r.basis !== "string" ||
+      !/^[a-f0-9]{64}$/.test(r.basis) ||
+      !Array.isArray(r.breaks) ||
+      r.breaks.some((n: unknown) => !Number.isSafeInteger(n)) ||
+      new Set(r.breaks).size !== r.breaks.length ||
+      !Array.isArray(r.allowances)
+    )
+      throw Error("Invalid or duplicate line plan.");
+    ids.add(r.line);
+    const runs = new Set<number>();
+    const allowances = r.allowances.map((a: EndAllowance) => {
+      if (
+        !a ||
+        !Number.isSafeInteger(a.run) ||
+        runs.has(a.run) ||
+        ![a.fromMm, a.toMm].every((v) => Number.isFinite(v) && v >= 0) ||
+        typeof a.source !== "string" ||
+        !a.source.trim() ||
+        a.source.length > 160 ||
+        /[\x00-\x1f]/.test(a.source)
+      )
+        throw Error("Check run ID, both end deductions and source for " + r.line + ".");
+      runs.add(a.run);
+      return { run: a.run, fromMm: a.fromMm, toMm: a.toMm, source: a.source.trim() };
+    });
+    return { line: r.line, basis: r.basis, breaks: [...r.breaks], allowances };
+  });
+}
+
+// Bind the plan to the directed runs and both sides of each connection.
+// Unrelated line edits and new operating scenarios need not invalidate a cut review.
+export function planBasis(net: PipingNetwork, line: LineSchedule) {
+  const nodes = new Set(line.rows.flatMap((r) => [r.from.id, r.to.id]));
+  const adjoining = net.edges
+    .filter((e) => nodes.has(e.from) || nodes.has(e.to))
+    .map((e) => [
+      e.id,
+      e.from,
+      e.to,
+      e.kind,
+      e.material,
+      e.lineSpec?.number,
+      net.stressData?.sections?.[e.id],
+      net.stressData?.inlineComponents?.[e.id],
+    ]);
+  const equipment =
+    net.plantEquipment
+      ?.filter((p) => nodes.has((p as { nodeId: number }).nodeId))
+      .map((p) => {
+        const { limits, ...geometry } = p as Record<string, unknown>;
+        return geometry;
+      }) ?? [];
+  return sha256Hex(new TextEncoder().encode(JSON.stringify([line.rows, adjoining, equipment])));
+}
+
+export function parseBreaks(text: string) {
+  return text.trim()
+    ? text
+        .trim()
+        .split(/[,\s]+/)
+        .map((t) => {
+          if (!/^N?\d+$/i.test(t)) throw Error("Enter node numbers such as N13, N16.");
+          const id = Number(t.replace(/^n/i, ""));
+          if (!Number.isSafeInteger(id)) throw Error("Invalid split node number.");
+          return id;
+        })
+    : [];
+}
+export function replacePlan(net: PipingNetwork, plan: LinePlan) {
+  const plans = readPlans(net.linePlans).filter((p) => p.line !== plan.line);
+  if (plan.allowances.length || plan.breaks.length) plans.push(...readPlans([plan]));
+  const next = { ...net };
+  if (plans.length) next.linePlans = plans;
+  else delete next.linePlans;
+  return next;
+}

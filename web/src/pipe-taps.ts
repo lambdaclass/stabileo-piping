@@ -29,7 +29,7 @@ export function tapSites(net: PipingNetwork, catalog?: VisualCatalog) {
     if (
       bendNode != null ||
       k.kind !== "pipe" ||
-      locked.has(edge.id) ||
+      locked.has(edge.id) || net.stressData?.inlineComponents?.[edge.id] ||
       edge.hydraulicData?.fittings?.length ||
       edge.hydraulicData?.pumpCurve
     )
