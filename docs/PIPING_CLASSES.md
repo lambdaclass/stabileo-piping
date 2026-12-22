@@ -34,6 +34,18 @@ A run takes its worst status.
 - **Temperature and pressure** cover every operating condition, in °C and bar(g). A limit row applies up to its temperature. Between rows the hotter row applies. There is no interpolation. A recorded run fluid temperature is checked too.
 - **Solved pressures** at both end nodes are checked against the limit at each condition temperature. Without them, a network with a pump shows missing data because the recorded condition may exclude the pump head.
 
+## Check the remaining wall against a project rule
+
+Under **Class rules → Sizes and fittings**, use the three optional fields on a size row together. Leave all three blank to omit this check. Use the project specification as the source for the minimum remaining wall, mill tolerance and minimum corrosion allowance. For a different requirement on one size, split the DN range into distinct rows. The editor rejects overlapping rules that disagree for the same DN, material and schedule.
+
+The workbench uses the recorded section when present. Otherwise it looks up the nominal wall for the exact catalogue size. An invalid recorded section cannot fall back to a catalogue wall. A recorded section still requires confirmation of its schedule. The section corrosion allowance takes priority over the network allowance, including an explicit zero. If neither is present, the comparison labels the model default of zero.
+
+The check subtracts the specified manufacturing tolerance from the nominal wall, then deducts the model corrosion allowance. It compares this remaining thickness and the corrosion allowance against their respective minima. A shortfall in either gives a size deviation. A missing source or unavailable thickness prevents a result of **Within rules**.
+
+To reproduce a small deviation, open the [cooling water review](examples/cooling-water-review.json). In the DN150 row enter 5.25 mm minimum remaining wall, 12.5% mill tolerance and 1 mm minimum corrosion allowance. Filter **Line check** to E1. The catalogue wall is 7.11 mm and the network has a 1 mm allowance. The remaining thickness is 7.11 × 0.875 − 1 = 5.22125 mm, a shortfall of 0.02875 mm against this illustrative requirement. The corrosion allowance itself meets its minimum.
+
+These fields only affect the class review. They leave the solver settings, loads and pressure checks unchanged. The comparison does not calculate a code-required wall or estimate in-service metal loss.
+
 ## Try a pressure deviation
 
 Open the [cooling water review](examples/cooling-water-review.json). The DEMO class uses an invented 5 bar(g) limit through 60 °C. The recorded operating pressure is 3 bar(g). The solved discharge reaches about 5.72 bar(g) at the pump. The check identifies all 11 discharge runs as deviations. Seven suction runs are within the example rules. The pump has no line number and needs separate equipment review.
@@ -72,7 +84,8 @@ These pressures are invented. Take real values from the pump curve, relief setti
 
 - **Export rules JSON** and **Import rules JSON** move classes between projects. An imported class replaces one with the same name. Others stay. Nothing changes in the project until you apply.
 - **Export results CSV** has one row per run, including unassigned runs and equipment. It records the class revision, both sources, all findings and the SHA-256 of the network. It ignores the filter on screen.
-- If a class in use has design scenarios, the CSV adds four columns at the end: scenarios entered, design result, design findings and design sources. Otherwise its columns are unchanged.
+- When any run has a wall check, the CSV adds the thickness and allowance sources, input values, minima, remaining wall and result. The printable line package includes the corresponding register. Standalone class files with wall rules use version 2 so older importers reject them. Other class files keep version 1.
+- When a class in use has design scenarios, the CSV also includes scenario counts, results, findings and sources at the end.
 
 ## Limitations
 
@@ -80,7 +93,7 @@ These pressures are invented. Take real values from the pump curve, relief setti
 - A scenario applies one pressure to the whole line. It adds no static head or pump head, so enter the highest pressure on the line. It is not compared with the operating or solved pressures.
 - The [line sheets](LINE_TAKEOFF.md) report operating and design findings separately. The printable package lists the scenario findings and sources for each run.
 - Pump, valve, flange and rigid components always need review. Their ratings and body materials are not in the model.
-- Gaskets, bolting, weld requirements, corrosion allowance, wall thickness and fluid service are not checked.
+- Gaskets, bolting, weld requirements and fluid service remain outside this check.
 - Vacuum is reported as not defined. A run pressure recorded as absolute is flagged, not converted.
 
 ## Tests
@@ -88,7 +101,8 @@ These pressures are invented. Take real values from the pump curve, relief setti
 Run the tests from the web directory.
 
 ```sh
-node --test tests/piping-class.test.mjs
+npm run build
+node --test tests/piping-class.test.mjs tests/detail-review-ui.test.mjs
 ```
 
 The tests assign the [P-101 example](examples/cooling-water-p101.json) to two lines. Their class values are invented to exercise the comparison and are not a piping specification.

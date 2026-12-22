@@ -301,3 +301,73 @@ test("The CSV appends design results and guards scenario text", () => {
   assert.match(row(1), /,0,Missing data,/);
   assert.match(row(18), /,0,Not checked,No design scenarios entered for this class,$/);
 });
+
+const wallRule = (params = {}) =>
+  rule({
+    sizes: [
+      { ...rule().sizes[0], minRemainingWallMm: 5.22125, millTolerancePct: 12.5, minCorrosionMm: 1, ...params },
+    ],
+  });
+const area150 = () => Math.PI * 0.00711 * (0.1683 - 0.00711);
+const checkWallRow = (net, r = wallRule(), area = area150) =>
+  run(checkPipingClasses(net, pipingClassRules([r]), pressures(net, 3e5), area), 1);
+test("wall comparison uses unrounded values and preserves an explicit zero section allowance", () => {
+  const net = cooling();
+  net.stressData = { ...net.stressData, corrosionAllowanceM: 0.001 };
+  const r = checkWallRow(net);
+  assert.equal(r.wall.status, "within");
+  assert.equal(r.status, "within");
+  assert.equal(r.wall.allowanceBasis, "Network");
+  assert.ok(Math.abs(r.wall.remainingMm - 5.22125) < 1e-10);
+  assert.equal(checkWallRow(net, wallRule({ minRemainingWallMm: 5.221251 })).status, "deviation");
+  net.stressData.sections = { 1: { odM: 0.1683, wallM: 0.008, corrosionAllowanceM: 0 } };
+  const local = checkWallRow(net);
+  assert.equal(local.wall.basis, "Recorded section");
+  assert.equal(local.wall.remainingMm, 7);
+  assert.equal(local.wall.corrosionMm, 0);
+  assert.equal(local.wall.status, "deviation");
+  assert.equal(local.status, "deviation");
+  assert.equal(checkWallRow(net, wallRule({ minCorrosionMm: 0 })).status, "missing");
+});
+test("missing catalogue sizes, invalid overrides and missing sources stay unresolved", () => {
+  const net = cooling();
+  net.stressData = { corrosionAllowanceM: 0.001 };
+  assert.equal(checkWallRow(net, wallRule(), () => undefined).wall.status, "missing");
+  assert.equal(checkWallRow(net, { ...wallRule(), source: "" }).wall.status, "missing");
+  net.stressData.sections = { 1: { odM: 0.1683, wallM: 0.1 } };
+  assert.equal(checkWallRow(net).wall.status, "missing");
+  net.stressData = {};
+  assert.equal(checkWallRow(net).wall.status, "deviation");
+  assert.equal(checkWallRow(net).wall.allowanceBasis, "Model default");
+});
+test("incomplete, invalid or conflicting size limits reject the file before comparison", () => {
+  for (const v of [
+    { millTolerancePct: undefined },
+    { millTolerancePct: 100 },
+    { minCorrosionMm: -1 },
+    { minRemainingWallMm: 0 },
+    { minRemainingWallMm: NaN },
+  ]) {
+    assert.throws(() => pipingClassRules([wallRule(v)]));
+  }
+  const r = wallRule();
+  r.sizes.push({ ...rule().sizes[0], dnMin: 200 });
+  assert.throws(() => pipingClassRules([r]), /overlapping wall/);
+  r.sizes[1].dnMin = 201;
+  r.sizes[1].dnMax = 300;
+  assert.doesNotThrow(() => pipingClassRules([r]));
+});
+test("sourced wall records round-trip, optional CSV columns identify unchecked components", () => {
+  const net = cooling();
+  net.stressData = { corrosionAllowanceM: 0.001 };
+  const raw = pipingClassesJson([wallRule()]);
+  assert.equal(JSON.parse(raw).version, 2);
+  assert.equal(JSON.parse(pipingClassesJson([rule()])).version, 1);
+  const rules = parsePipingClasses(raw);
+  assert.deepEqual(rules, pipingClassRules([wallRule()]));
+  const rows = checkPipingClasses(net, rules, pressures(net, 3e5), area150);
+  const csv = pipingClassCsv(rows, "n", "s");
+  assert.match(csv, /Catalogue,7.11,12.5,Network,1,1,5.22125,5.22125,Within rules/);
+  assert.match(csv, /Not checked\r\n/);
+  assert.equal(run(rows, 18).wall, undefined);
+});

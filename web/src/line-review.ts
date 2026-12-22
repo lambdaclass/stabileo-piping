@@ -7,6 +7,7 @@ import { lineTakeoff } from "./line-takeoff.ts";
 import { spoolLengths } from "./spool-lengths.ts";
 import { loadAxes, type PlacedEquipment } from "./plant-equipment.ts";
 import type { EquipmentLoadRow } from "./plant-equipment-loads.ts";
+import { wallCells, wallColumns } from "./class-wall.ts";
 import { statusNames, type ClassRow } from "./piping-class.ts";
 import type { EndAllowance } from "./line-plan.ts";
 
@@ -141,6 +142,15 @@ export function buildLineReview(
       ],
     },
   ];
+  const walls = results.filter((c) => c.wall);
+  if (walls.length)
+    tables.push({
+      title: "Wall and corrosion allowances · project rules",
+      rows: [
+        ["Run", ...wallColumns, "Rule source"],
+        ...walls.map((c) => ["E" + c.id, ...wallCells(c.wall), c.rule?.source || "Source missing"]),
+      ],
+    });
   const actions = loads.filter((r) => ids.has(r.port.edgeId));
   if (actions.length)
     tables.push({

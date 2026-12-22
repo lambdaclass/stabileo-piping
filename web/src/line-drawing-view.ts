@@ -23,7 +23,7 @@ export function openLineDrawings(
   bundle?: PipingBundle,
 ) {
   const classes = new Map(
-    checkPipingClasses(net, pipingClassRules(net.pipingClasses), pressures).map((c) => [c.id, c]),
+    checkPipingClasses(net, pipingClassRules(net.pipingClasses), pressures, area).map((c) => [c.id, c]),
   );
   const equipment = inspectEquipment(net, net.plantEquipment ?? []);
   if (equipment.errors.size)

@@ -15,6 +15,7 @@ import {
   type ClassStatus,
   type PipingClassRule,
 } from "./piping-class.ts";
+import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
 import { sha256Hex } from "./offline/snapshot.ts";
 import type { PipingNetwork } from "./types.ts";
 import "./piping-class.css";
@@ -189,7 +190,7 @@ export function openPipingClasses(
     try {
       const rules = pipingClassRules(draft),
         unmatched = unmatchedScenarios(network, rules);
-      checked = checkPipingClasses(network, rules, nodePressuresPa);
+      checked = checkPipingClasses(network, rules, nodePressuresPa, pipe_metal_area_m2);
       unmatchedNote.hidden = !unmatched.length;
       unmatchedNote.textContent =
         "Design scenarios not checked because their line has no run in the class: " +
@@ -290,7 +291,7 @@ export function openPipingClasses(
     body.replaceChildren(
       ...rows.slice(0, LIMIT).map((r) => {
         const notes = r.findings.filter((f) => f.status !== "within"),
-          rest = r.findings.filter((f) => f.status === "within");
+          rest = r.findings.filter((f) => f.status === "within" && f.text !== r.wall?.text);
         const cell = el(
           "td",
           { className: "pc-findings" },
@@ -300,6 +301,8 @@ export function openPipingClasses(
             return p;
           }),
         );
+        if (r.wall?.status === "within") cell.append(el("span", { textContent: r.wall.text }));
+        if (r.wall?.detail) cell.append(el("small", { textContent: r.wall.detail }));
         if (rest.length)
           cell.append(
             el(
@@ -566,9 +569,22 @@ export function openPipingClasses(
             { placeholder: "Required for a run to pass" },
           ),
         ),
+        el("p", {
+          className: "pc-note",
+          textContent:
+            "Separate schedules with commas. For a wall check, enter all three optional values. Remaining wall equals nominal wall less mill tolerance and the model’s corrosion allowance. This project rule does not change the solver.",
+        }),
         grid(
           "Size",
-          ["DN from", "DN to", "Schedules, comma separated", "Material"],
+          [
+            "DN from",
+            "DN to",
+            "Schedules",
+            "Material",
+            "Min. wall left (mm)",
+            "Mill tol. (%)",
+            "Min. corrosion (mm)",
+          ],
           r.sizes.map((s, i) => [
             number(s.dnMin, "Size " + (i + 1) + " DN from", (v) => {
               size(i).dnMin = v!;
@@ -590,6 +606,15 @@ export function openPipingClasses(
               },
               { maxLength: 100 },
             ),
+            number(s.minRemainingWallMm, "Size " + (i + 1) + " minimum remaining wall", (v) => {
+              size(i).minRemainingWallMm = v;
+            }),
+            number(s.millTolerancePct, "Size " + (i + 1) + " mill tolerance", (v) => {
+              size(i).millTolerancePct = v;
+            }),
+            number(s.minCorrosionMm, "Size " + (i + 1) + " minimum corrosion", (v) => {
+              size(i).minCorrosionMm = v;
+            }),
           ]),
           (i) => r.sizes.splice(i, 1),
           () => r.sizes.push({ dnMin: undefined!, dnMax: undefined!, schedules: [], material: "" }),
@@ -686,9 +711,7 @@ export function openPipingClasses(
           "datalist",
           { id: "pc-lines" },
           ...[
-            ...new Set(
-              network.edges.flatMap((e) => (e.lineSpec?.pipingClass === r.name ? e.lineSpec.number : [])),
-            ),
+            ...new Set(network.edges.flatMap((e) => (e.lineSpec?.pipingClass === r.name ? e.lineSpec.number : []))),
           ].map((n) => new Option(n, n)),
         ),
         grid(

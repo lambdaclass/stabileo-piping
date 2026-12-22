@@ -1,5 +1,6 @@
 import type { BranchType, PipeJointType, PipingEdge, PipingNetwork } from "./types.ts";
-import { textCell } from "./revision-quantities.ts";
+import { checkWall, wallCells, wallColumns, type WallRule, type WallResult } from "./class-wall.ts";
+import { textCell, type MetalArea } from "./revision-quantities.ts";
 
 /**
  * Project piping classes and the check of numbered lines against them.
@@ -8,7 +9,7 @@ import { textCell } from "./revision-quantities.ts";
  * default, reads a code table or interpolates. An absent field means that the
  * class says nothing, and the check reports that instead of a pass.
  */
-export interface ClassSize {
+export interface ClassSize extends Partial<WallRule> {
   dnMin: number;
   dnMax: number;
   schedules: string[];
@@ -114,7 +115,19 @@ export function pipingClassRules(value: unknown): PipingClassRule[] {
         if (!schedules.length) throw Error(at + " needs a schedule.");
         const material = line(s.material ?? "", at + " material", 100);
         if (!material) throw Error(at + " needs a material.");
-        return { dnMin, dnMax, schedules, material };
+        const size: ClassSize = { dnMin, dnMax, schedules, material };
+        if (
+          s.minRemainingWallMm !== undefined ||
+          s.millTolerancePct !== undefined ||
+          s.minCorrosionMm !== undefined
+        ) {
+          size.minRemainingWallMm = finite(s.minRemainingWallMm, at + " minimum remaining wall (mm)", 0, 5000);
+          if (!size.minRemainingWallMm) throw Error(at + " needs a positive minimum remaining wall.");
+          size.millTolerancePct = finite(s.millTolerancePct, at + " mill tolerance (%)", 0, 100);
+          if (size.millTolerancePct === 100) throw Error(at + " needs a mill tolerance below 100%.");
+          size.minCorrosionMm = finite(s.minCorrosionMm, at + " minimum corrosion allowance (mm)", 0, 5000);
+        }
+        return size;
       }),
       limitSource: line(r.limitSource ?? "", name + " limit source", 200),
       limits: rows(r.limits, name + " limits")
@@ -128,6 +141,26 @@ export function pipingClassRules(value: unknown): PipingClassRule[] {
         })
         .sort((a, b) => a.maxTemperatureC - b.maxTemperatureC),
     };
+    // An overlapping schedule row must never bypass or silently replace a wall rule.
+    for (const [index, size] of rule.sizes.entries()) {
+      if (size.minRemainingWallMm === undefined) continue;
+      const matches = new Set(size.schedules.map((s) => s.toUpperCase()));
+      const conflict = rule.sizes.findIndex(
+        (other) =>
+          other !== size &&
+          other.material === size.material &&
+          other.dnMin <= size.dnMax &&
+          other.dnMax >= size.dnMin &&
+          other.schedules.some((s) => matches.has(s.toUpperCase())) &&
+          (other.minRemainingWallMm !== size.minRemainingWallMm ||
+            other.minCorrosionMm !== size.minCorrosionMm ||
+            other.millTolerancePct !== size.millTolerancePct),
+      );
+      if (conflict >= 0)
+        throw Error(
+          name + " has overlapping wall rules on size rows " + (index + 1) + " and " + (conflict + 1) + ".",
+        );
+    }
     if (rule.limits.some((l, j) => j && l.maxTemperatureC === rule.limits[j - 1].maxTemperatureC))
       throw Error(name + " repeats a limit temperature.");
     if (r.minBendRadiusNps !== undefined)
@@ -167,12 +200,14 @@ export function pipingClassRules(value: unknown): PipingClassRule[] {
 }
 
 export function pipingClassesJson(rules: PipingClassRule[]) {
-  return JSON.stringify({ format: FORMAT, version: 1, classes: pipingClassRules(rules) }, null, 2) + "\n";
+  const classes = pipingClassRules(rules);
+  const version = classes.some((c) => c.sizes.some((s) => s.minRemainingWallMm !== undefined)) ? 2 : 1;
+  return JSON.stringify({ format: FORMAT, version, classes }, null, 2) + "\n";
 }
 export function parsePipingClasses(text: string): PipingClassRule[] {
   const file = JSON.parse(text) as { format?: unknown; version?: unknown; classes?: unknown } | null;
-  if (file?.format !== FORMAT || file.version !== 1 || !Array.isArray(file.classes))
-    throw Error("Not a piping class file (format " + FORMAT + ", version 1).");
+  if (file?.format !== FORMAT || (file.version !== 1 && file.version !== 2) || !Array.isArray(file.classes))
+    throw Error("Not a piping class file (format " + FORMAT + ", version 1 or 2).");
   return pipingClassRules(file.classes);
 }
 
@@ -215,6 +250,7 @@ export interface ClassRow {
   dn: number;
   schedule: string;
   material: string;
+  wall?: WallResult;
   /** Class rules and operating conditions only. It never includes `design`. */
   status: ClassStatus;
   findings: ClassFinding[];
@@ -318,6 +354,7 @@ export function checkPipingClasses(
   net: PipingNetwork,
   rules: PipingClassRule[],
   nodePressuresPa?: ReadonlyMap<number, number>,
+  area?: MetalArea,
 ): ClassRow[] {
   const byName = new Map(rules.map((r) => [r.name, r]));
   const nodes = new Map(net.nodes.map((n) => [n.id, n]));
@@ -369,6 +406,7 @@ export function checkPipingClasses(
     const material = known ? net.materials[e.material].name : e.material;
     const rule = spec ? byName.get(spec.pipingClass) : undefined;
     const findings: ClassFinding[] = [];
+    let wall: WallResult | undefined;
     const add = (area: CheckArea, status: ClassStatus, text: string) => {
       findings.push({ area, status, text });
     };
@@ -395,9 +433,8 @@ export function checkPipingClasses(
       material,
       status,
       findings,
-      ...(rule?.designScenarios?.length
-        ? { design: designResult(rule, spec!.number, kind, unmatched) }
-        : {}),
+      ...(wall ? { wall } : {}),
+      ...(rule?.designScenarios?.length ? { design: designResult(rule, spec!.number, kind, unmatched) } : {}),
     };
 
     function size(rule: PipingClassRule) {
@@ -433,6 +470,25 @@ export function checkPipingClasses(
             ". Class lists " +
             [...new Set(byWall.map((s) => s.material))].join(", "),
         );
+      const match = byWall.find((s) => s.material === material);
+      if (
+        match?.minRemainingWallMm !== undefined &&
+        match.millTolerancePct !== undefined &&
+        match.minCorrosionMm !== undefined
+      ) {
+        wall = checkWall(
+          net,
+          e,
+          {
+            minRemainingWallMm: match.minRemainingWallMm,
+            millTolerancePct: match.millTolerancePct,
+            minCorrosionMm: match.minCorrosionMm,
+          },
+          rule.source,
+          area,
+        );
+        add("Size", wall.status, wall.text);
+      }
       const section = data?.sections?.[e.id];
       if (section)
         add(
@@ -616,6 +672,7 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
     const s = areaStatus(r, a);
     return s ? statusNames[s] : "Not checked";
   };
+  const withWall = rows.some((r) => r.wall);
   const withDesign = rows.some((r) => r.design);
   const design = ({ design: d, rule, line: number }: ClassRow) =>
     !withDesign
@@ -635,7 +692,7 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
           ];
   return (
     [
-      [...classColumns, ...(withDesign ? designColumns : [])].join(","),
+      [...classColumns, ...(withWall ? wallColumns : []), ...(withDesign ? designColumns : [])].join(","),
       ...rows.map((r) =>
         [
           text(r.line),
@@ -657,6 +714,7 @@ export function pipingClassCsv(rows: ClassRow[], network: string, networkSha256:
           text(r.findings.map((f) => statusNames[f.status] + ": " + f.text).join("; ")),
           text(network),
           text(networkSha256),
+          ...(withWall ? wallCells(r.wall) : []),
           ...design(r),
         ].join(","),
       ),
