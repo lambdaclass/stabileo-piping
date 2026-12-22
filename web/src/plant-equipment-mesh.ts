@@ -3,8 +3,17 @@ import { box, cylX, cylZ, headZ, makeFrame, ringZ, weldBead } from "./viewer-par
 import { fixed, HEX, type PartSink } from "./viewer-components.ts";
 import type { PlacedEquipment } from "./plant-equipment.ts";
 
-/** Local +Z is the shell axis, local +Y the vertical on horizontal exchangers. */
-export function equipmentMesh(sink: PartSink, e: PlacedEquipment, key: string) {
+/**
+ * Local +Z is the shell axis, local +Y the vertical on horizontal exchangers.
+ * Every call draws the nozzle. Only one nozzle per shell draws the body, so the
+ * returned bounds cover just the neck on the others.
+ */
+export function equipmentMesh(
+  sink: PartSink,
+  e: PlacedEquipment,
+  key: string,
+  drawShell = e.shellNodeId === e.nodeId,
+) {
   const centre = new THREE.Vector3(...e.centre);
   const z = new THREE.Vector3(...e.axis);
   const y = e.kind === "vessel" ? new THREE.Vector3(0, 1, 0) : new THREE.Vector3(0, 0, 1);
@@ -20,35 +29,37 @@ export function equipmentMesh(sink: PartSink, e: PlacedEquipment, key: string) {
     bounds.union(g.boundingBox!.clone().applyMatrix4(f));
     sink.add("metal", g, f, fixed(c), key);
   }
-  add(cylZ(r, r, -half, half, 48), hx ? 0x96b6c8 : HEX.vessel);
-  for (const sign of [-1, 1]) {
-    const end = half * sign;
-    add(headZ(r, r / 2, end, sign === 1, 48), hx ? 0x42627d : HEX.vessel);
-    if (hx) {
-      const h = Math.min(0.04, r * 0.085, half * 0.1);
-      add(cylZ(r * 1.1, r * 1.1, end - h, end + h, 48), HEX.flange);
-      add(ringZ(r * 1.1, h * 0.12, end, 48), HEX.gasket);
-      for (let i = 0; i < 16; i++) {
-        const angle = (i * Math.PI) / 8,
-          bolt = r * 0.025;
-        add(
-          cylZ(
-            bolt,
-            bolt,
-            end - 1.35 * h,
-            end + 1.35 * h,
-            6,
-            1.05 * r * Math.cos(angle),
-            1.05 * r * Math.sin(angle),
-          ),
-          HEX.bolt,
-        );
+  if (drawShell) {
+    add(cylZ(r, r, -half, half, 48), hx ? 0x96b6c8 : HEX.vessel);
+    for (const sign of [-1, 1]) {
+      const end = half * sign;
+      add(headZ(r, r / 2, end, sign === 1, 48), hx ? 0x42627d : HEX.vessel);
+      if (hx) {
+        const h = Math.min(0.04, r * 0.085, half * 0.1);
+        add(cylZ(r * 1.1, r * 1.1, end - h, end + h, 48), HEX.flange);
+        add(ringZ(r * 1.1, h * 0.12, end, 48), HEX.gasket);
+        for (let i = 0; i < 16; i++) {
+          const angle = (i * Math.PI) / 8,
+            bolt = r * 0.025;
+          add(
+            cylZ(
+              bolt,
+              bolt,
+              end - 1.35 * h,
+              end + 1.35 * h,
+              6,
+              1.05 * r * Math.cos(angle),
+              1.05 * r * Math.sin(angle),
+            ),
+            HEX.bolt,
+          );
+        }
+        const a = sign * half * 0.62;
+        add(box(r * 1.22, r * 0.42, half * 0.13, 0, -r, a), HEX.baseplate);
+        add(box(r * 1.55, r * 0.06, half * 0.21, 0, -r * 1.22, a), HEX.supportPlate);
+      } else {
+        add(ringZ(r, 0.009 * r, end, 48), HEX.weld);
       }
-      const a = sign * half * 0.62;
-      add(box(r * 1.22, r * 0.42, half * 0.13, 0, -r, a), HEX.baseplate);
-      add(box(r * 1.55, r * 0.06, half * 0.21, 0, -r * 1.22, a), HEX.supportPlate);
-    } else {
-      add(ringZ(r, 0.009 * r, end, 48), HEX.weld);
     }
   }
   // Extend the neck just inside the curved shell. The projection is to

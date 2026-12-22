@@ -3,7 +3,13 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { normalizeBundle } from "../src/types.ts";
 import { restoreLineSpecs } from "../src/line-spec.ts";
-import { equipmentPorts, inspectEquipment, equipmentCsv, layoutEquipment } from "../src/plant-equipment.ts";
+import {
+  equipmentPorts,
+  equipmentShellOwners,
+  inspectEquipment,
+  equipmentCsv,
+  layoutEquipment,
+} from "../src/plant-equipment.ts";
 import { equipmentMesh } from "../src/plant-equipment-mesh.ts";
 import { Vector3 } from "three";
 
@@ -139,4 +145,112 @@ test("Equipment references survive project roundtrip and CSV uses current geomet
   assert.match(csv, /"CW-101",150,166,1400,1400,350,-2,0,1.1/);
   assert.match(csv, /"'=hello,""x"""/);
   assert.equal(csv.trim().split("\r\n").length, 3);
+});
+
+// N18 ends the line on the left head. Move N1 to the right head and add a
+// vertical branch end N101 for a radial nozzle 1 m from mid-length.
+const channel = { ...hx, nozzle: "N1" };
+const outlet = { ...hx, nodeId: 1, nozzle: "N2" };
+const shellSide = { ...hx, nodeId: 101, nozzle: "N3" };
+function station() {
+  const net = fixture();
+  const node = (id) => net.nodes.find((n) => n.id === id);
+  const [x, y, z] = node(18).position;
+  // Two projections, the straight shell and two D/4 heads.
+  const span = 2 * 0.35 + 3.2 + 2 * (0.9 / 4);
+  node(1).position = [x + span, y, z];
+  node(2).position = [x + span + 2, y, z];
+  const top = [x + span / 2 + 1, y, z + 0.45 + 0.35];
+  net.nodes.push({ ...structuredClone(node(1)), id: 101, position: top });
+  net.nodes.push({ ...structuredClone(node(2)), id: 102, position: [top[0], top[1], top[2] + 2] });
+  const run = structuredClone(net.edges.find((e) => e.id === 1));
+  net.edges.push({ ...run, id: 101, from: 101, to: 102 });
+  return { net, node };
+}
+function draw(e, drawShell) {
+  let parts = 0;
+  const sink = {
+    add: (_finish, g) => {
+      parts++;
+      g.dispose();
+    },
+  };
+  const bounds = equipmentMesh(sink, e, "node:" + e.nodeId, drawShell);
+  return { parts, bounds };
+}
+
+test("Opposed axial and radial nozzles share one located shell in any register order", () => {
+  const { net } = station();
+  const before = structuredClone(net);
+  for (const rows of [
+    [channel, outlet, shellSide],
+    [shellSide, outlet, channel],
+  ]) {
+    const { placed, errors } = inspectEquipment(net, rows);
+    assert.deepEqual([...errors.values()], []);
+    assert.deepEqual([...placed.keys()], rows.map((r) => r.nodeId));
+    const all = [...placed.values()];
+    for (const e of all) {
+      assert.deepEqual(e.centre, all[0].centre);
+      assert.deepEqual(e.axis, all[0].axis);
+      assert.equal(e.shellNodeId, all[0].shellNodeId);
+    }
+    assert.deepEqual(placed.get(18).outward, [-1, 0, 0]);
+    assert.deepEqual(placed.get(1).outward, [1, 0, 0]);
+    assert.deepEqual([18, 1, 101].map((id) => placed.get(id).axial), [true, true, false]);
+  }
+  assert.deepEqual(net, before);
+  const csv = equipmentCsv(net, [channel, outlet, shellSide]);
+  assert.equal(csv.trim().split("\r\n").length, 4);
+  assert.match(csv, /"HX-201","exchanger","N2",1,1,/);
+});
+
+test("A shared shell is drawn once and every nozzle keeps its neck", () => {
+  const { net } = station();
+  const { placed } = inspectEquipment(net, [channel, outlet, shellSide]);
+  const all = [...placed.values()];
+  const drawn = all.map((e) => draw(e));
+  const neck = draw(all[0], false).parts;
+  assert.ok(drawn[0].parts > neck);
+  assert.deepEqual(drawn.slice(1).map((d) => d.parts), [neck, neck]);
+  all.forEach((e, i) => assert.ok(drawn[i].bounds.containsPoint(new Vector3(...e.face))));
+  assert.deepEqual([...equipmentShellOwners(all)], [18]);
+  assert.deepEqual([...equipmentShellOwners(all, (id) => id !== 18)], [1]);
+  assert.deepEqual([...equipmentShellOwners(inspectEquipment(fixture(), specs).placed.values())], [1, 18]);
+});
+
+test("Shared shells reject conflicting data, repeated nozzle IDs and nozzles that do not meet the shell", () => {
+  const { net, node } = station();
+  const fails = (rows, message, network = net) => {
+    assert.throws(() => equipmentCsv(network, rows), message);
+    return inspectEquipment(network, rows);
+  };
+  for (const change of [{ diameterM: 1 }, { lengthM: 3.3 }, { kind: "vessel" }])
+    assert.equal(fails([channel, { ...outlet, ...change }], /same equipment type/).placed.size, 0);
+  assert.equal(fails([channel, { ...outlet, tag: "hx-201", nozzle: "n1" }], /Duplicate nozzle/).placed.size, 0);
+  fails([channel, { ...outlet, nodeId: 18 }], /already has a nozzle/);
+  // The locating nozzle stays drawn when only the second one is misplaced.
+  assert.deepEqual([...fails([channel, { ...outlet, projectionM: 0.4 }], /50 mm from/).placed.keys()], [18]);
+  // Both nozzles stay unresolved until the one that locates the shell is repaired.
+  const stale = fails([shellSide, { ...channel, dn: 100 }], /Repair that nozzle first|Confirm/);
+  assert.equal(stale.placed.size, 0);
+
+  const [x, y, z] = node(1).position;
+  node(1).position = [x, y + 0.0005, z];
+  node(2).position[1] += 0.0005;
+  assert.equal(inspectEquipment(net, [channel, outlet]).errors.size, 0);
+  node(1).position = [x, y + 0.01, z];
+  node(2).position[1] = y + 0.01;
+  fails([channel, outlet], /10 mm from/);
+
+  const wide = station();
+  for (const id of [101, 102]) wide.node(id).position[0] += 0.6;
+  fails([channel, shellSide], /between the heads/, wide.net);
+
+  const twin = station();
+  for (const id of [101, 102])
+    twin.net.nodes.push({ ...structuredClone(twin.node(id)), id: id + 100 });
+  twin.net.nodes.slice(-2).forEach((n) => (n.position[0] += 0.1));
+  twin.net.edges.push({ ...structuredClone(twin.net.edges.at(-1)), id: 201, from: 201, to: 202 });
+  fails([channel, shellSide, { ...shellSide, nodeId: 201, nozzle: "N4" }], /overlaps nozzle N3/, twin.net);
 });

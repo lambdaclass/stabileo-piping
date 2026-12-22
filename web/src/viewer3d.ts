@@ -1,4 +1,4 @@
-import { layoutEquipment } from "./plant-equipment.ts";
+import { equipmentShellOwners, layoutEquipment } from "./plant-equipment.ts";
 import { equipmentMesh } from "./plant-equipment-mesh.ts";
 import type { RackSeat } from "./bypass-rack.ts";
 import { jointProfile, type JointProfile } from "./flange-profile.ts";
@@ -3233,6 +3233,9 @@ export class PipingViewer3D {
     const loads = new Map<number, { text: string; anchor: THREE.Vector3 }>();
     const equipment = layoutEquipment(network);
     const nozzlesByNode = new Map(this.vesselNozzles.map((n) => [n.nodeId, n]));
+    const shellOwners = equipmentShellOwners(equipment.values(), id =>
+      !this.hiddenNodes.has(id) && !accessories.has(id) && !nozzlesByNode.has(id));
+    const sharedShells = new Set([...equipment.values()].filter(e => e.nodeId !== e.shellNodeId).map(e => e.shellNodeId));
     const maxPost = (r: number) => Math.max(r * 20, Math.min(9.0, this.boundsDiag * 0.45));
     for (const node of network.nodes) {
       const inc = incident.get(node.id) ?? [];
@@ -3266,9 +3269,9 @@ export class PipingViewer3D {
       const nozzle = nozzlesByNode.get(node.id);
       const plant = equipment.get(node.id);
       if (plant && !nozzle && !item) {
-        const box = equipmentMesh(sink, plant, key);
+        const box = equipmentMesh(sink, plant, key, shellOwners.has(node.id));
         this.pickPrims.push({ kind: "obb", inv: new THREE.Matrix4(), box, target });
-        const anchor = new THREE.Vector3(...plant.centre);
+        const anchor = vec3ToThree(sharedShells.has(plant.shellNodeId) ? plant.face : plant.centre);
         anchor.z = box.max.z;
         this.plantTags.set(node.id, { label: plant.tag + " · " + plant.nozzle, anchor });
       } else if (nozzle && inc.length) {
