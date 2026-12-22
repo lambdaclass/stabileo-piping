@@ -84,7 +84,7 @@ test('PCF review separates omissions from assumed supports and exports all sourc
   assert.deepEqual(await sheet.locator('.ls-source li').allTextContents(),model.importWarnings);
   if (process.env.IMPORT_AUDIT_SHOTS)
     await sheet.screenshot({path:join(process.env.IMPORT_AUDIT_SHOTS,'schedule-import.png')});
-  const csv = await download(page,()=>sheet.getByText('Export CSV').click());
+  const csv = await download(page,()=>sheet.getByRole('button',{name:'Export CSV',exact:true}).click());
   const [, ...runs] = csv.trimEnd().split('\r\n');
   assert.equal(runs.length,model.network.edges.length);
   for (const line of runs) assert.ok(line.endsWith(','+report.networkSha256+','+records.length));
@@ -137,7 +137,7 @@ SUPPORT
   await page.click('#btn-sheet');
   const sheet = page.locator('#pipe-sheet');
   await sheet.getByRole('button',{name:'Line schedule'}).click();
-  const csv = await download(page,()=>sheet.getByText('Export CSV').click());
+  const csv = await download(page,()=>sheet.getByRole('button',{name:'Export CSV',exact:true}).click());
   for (const [schedule, wall] of [['160','13.49'],['80','8.56'],['40','6.02']])
     assert.ok(csv.includes(',100,'+schedule+',114.3,'+wall+',catalogue,'));
 });
@@ -196,7 +196,7 @@ SUPPORT
   assert.match(await sheet.innerText(), /45\.359 kg/);
   assert.equal(await sheet.locator('tr[data-run="2"] button').count(),0);
   assert.match(await sheet.innerText(), /valve mass missing or zero/);
-  const csv = await download(page,()=>sheet.getByText('Export CSV').click());
+  const csv = await download(page,()=>sheet.getByRole('button',{name:'Export CSV',exact:true}).click());
   assert.match(csv, /,45\.359237,valve,/);
   assert.match(csv, /,9\.071847,dry replacement,/);
   assert.match(await sheet.innerText(), /9\.072 kg/);
