@@ -68,7 +68,7 @@ A missing scenario is never a design approval:
 - A line without a scenario shows **Missing data** if its class has scenarios for other lines.
 - If the class has no scenarios, the design check does not run. The run status then says nothing about design conditions.
 - A scenario whose line has no run in the class is listed above the table. It also gives every run in that class a **Missing data** design finding.
-- Pumps, valves and other components need a datasheet review even if the pressure is within the class limit.
+- Pumps and other components, and valves or flanges without a datasheet record, need a datasheet review even if the pressure is within the class limit.
 
 ### Try a blocked outlet on P-101
 
@@ -80,11 +80,37 @@ A missing scenario is never a design approval:
 
 These pressures are invented. Take real values from the pump curve, relief settings and design basis.
 
+## Review valve and flange datasheets
+
+Record the rating of each in-line valve or flange and compare it with the class and the project conditions. Find the section under **Class rules → Valves and flanges**. Enter every value from your documents. The workbench does not derive a pressure limit from a rating class.
+
+1. Under **Accepted component**, list each rating class and body material that the project class accepts, with its DN range. These rows use the source of the size and fitting rules.
+2. Choose a run and select **Add datasheet**. Only valve and flange runs assigned to this class appear.
+3. Enter the document, revision and page, then the rating class, body material and DN from the datasheet.
+4. Enter the lowest temperature and the pressure limits. Each row applies up to its temperature, with no interpolation.
+5. Open **Line check**. The datasheet findings start with **Datasheet:**.
+
+The review makes these comparisons:
+
+- **Size** compares the datasheet DN with the model, and the rating and material with the accepted rows. Rating classes ignore letter case. `150` and `Class 150` are different entries. Materials must match exactly.
+- **Limits** compares every operating condition, solved end pressure and run fluid temperature with the datasheet limits. The class limits still apply separately.
+- **Design scenarios** compares each scenario on the line with the datasheet limits as well as the class limits.
+
+A missing source, size, rating, material or limit prevents a result of **Within rules**. That result means only that the entered values agree. It is not an approval of the component.
+
+### When the run changes
+
+A record keeps the run number, type, tag, line, DN, schedule, model material, valve control type and end nodes. If any of them changes, the record is out of date. The run then shows **Missing data**, and the old values are not compared. Check the datasheet against the run, then choose **Datasheet still applies** or correct the record. Moving a node or changing a pressure does not make the record out of date, because the comparison uses the current values.
+
+A record whose run was deleted, moved to another class or changed to another type is listed above the **Line check** table.
+
 ## Files
 
 - **Export rules JSON** and **Import rules JSON** move classes between projects. An imported class replaces one with the same name. Others stay. Nothing changes in the project until you apply.
 - **Export results CSV** has one row per run, including unassigned runs and equipment. It records the class revision, both sources, all findings and the SHA-256 of the network. It ignores the filter on screen.
 - When any run has a wall check, the CSV adds the thickness and allowance sources, input values, minima, remaining wall and result. The printable line package includes the corresponding register. Standalone class files with wall rules use version 2 so older importers reject them. Other class files keep version 1.
+- Class files with accepted ratings or datasheets use version 3. When a class in use has either, the results CSV adds the datasheet result, design result, source, values, recorded run and changes at the end.
+- Review imported datasheets in another project. A record matches a run by its recorded identity, so a copied model with the same runs accepts it.
 - When a class in use has design scenarios, the CSV also includes scenario counts, results, findings and sources at the end.
 
 ## Limitations
@@ -92,7 +118,9 @@ These pressures are invented. Take real values from the pump curve, relief setti
 - Operating conditions are not design conditions. Pump shutoff, surge, relief settings, hydrotest and occasional allowances are not calculated. Enter a design scenario to compare a known value with the class limits.
 - A scenario applies one pressure to the whole line. It adds no static head or pump head, so enter the highest pressure on the line. It is not compared with the operating or solved pressures.
 - The [line sheets](LINE_TAKEOFF.md) report operating and design findings separately. The printable package lists the scenario findings and sources for each run.
-- Pump, valve, flange and rigid components always need review. Their ratings and body materials are not in the model.
+- Pumps, rigid links and other in-line components always need review. Valves and flange runs need a [datasheet record](#review-valve-and-flange-datasheets).
+- The flange review covers runs recorded as flanges. A flange that is only a joint type on a pipe run has no datasheet record.
+- A datasheet record is one comparison per run. It does not cover end connections, valve trim, seats, actuators, a mating flange with a different rating, or external loads on the flange.
 - Gaskets, bolting, weld requirements and fluid service remain outside this check.
 - Vacuum is reported as not defined. A run pressure recorded as absolute is flagged, not converted.
 

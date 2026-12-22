@@ -140,6 +140,24 @@
   font-size: 11px;
   color: var(--text-muted);
 }
+.pc-sheet {
+  min-width: 0;
+  margin: 10px 0;
+  padding: 8px 10px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+.pc-sheet[data-stale="true"] {
+  border-color: var(--warn);
+}
+.pc-sheet > legend {
+  font-size: 12px;
+  font-weight: 600;
+}
+.pc-sheet > label {
+  display: grid;
+  gap: 3px;
+}
 .pc-check {
   display: flex;
   flex-direction: column;
