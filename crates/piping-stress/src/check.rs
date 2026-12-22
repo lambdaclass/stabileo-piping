@@ -119,7 +119,7 @@ pub(crate) fn solve_solution(
                 opts.certify_linear,
             )?
         } else {
-            solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
+            solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear, &mut warnings)?
         };
         let (mut sus, mut ope, mut sus_installed) = (sus, ope, sus_installed);
         // The engine's own forces, before the rigid lengths are carried across.
@@ -2710,10 +2710,18 @@ fn solve_linear_cases(
     sus_input: &dedaliano_engine::types::SolverInput3D,
     ope_input: &dedaliano_engine::types::SolverInput3D,
     certify_linear: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<LinearCases, String> {
+    let mut recover = |model, error| {
+        let result = crate::relative_tee::retry(model, error)?;
+        if !warnings.iter().any(|w| w == crate::relative_tee::NOTE) {
+            warnings.push(crate::relative_tee::NOTE.into());
+        }
+        Ok::<_, String>(result)
+    };
     if !certify_linear {
-        let sus_results = solve_3d(sus_input)?;
-        let ope_results = solve_3d(ope_input)?;
+        let sus_results = solve_3d(sus_input).or_else(|e| recover(sus_input, e))?;
+        let ope_results = solve_3d(ope_input).or_else(|e| recover(ope_input, e))?;
         let certificate = StressCertificate {
             linear_certified: false,
             abs_disp_bound_m: None,
@@ -2723,8 +2731,11 @@ fn solve_linear_cases(
         };
         return Ok((sus_results, ope_results, true, certificate, None, None, None));
     }
-    let (sus_results, sus_cert) = certify_linear_3d(sus_input)?;
-    let (ope_results, ope_cert) = certify_linear_3d(ope_input)?;
+    let mut certified = |model| certify_linear_3d(model).or_else(|e| {
+        Ok::<_, String>((recover(model, e)?, Certificate::Uncertified { reason: crate::relative_tee::NOTE.into() }))
+    });
+    let (sus_results, sus_cert) = certified(sus_input)?;
+    let (ope_results, ope_cert) = certified(ope_input)?;
     let (certificate, bounds) = match ope_cert {
         Certificate::Certified {
             abs_bound,

@@ -48,6 +48,21 @@ pub fn validate_operating_cases(net: &PipingNetwork) -> Result<(), String> {
             return Err(format!("Duplicate operating condition id '{}'", condition.id));
         }
     }
+    if !net.stress_data.inline_components.is_empty() {
+        let mut seen = HashSet::new();
+        for edge in &net.edges {
+            let Some(component) = net.stress_data.inline_components.get(&edge.id) else { continue };
+            if !seen.insert(edge.id) || !matches!(edge.kind, EdgeKind::Pipe { bend_radius_m: None, .. })
+                || net.stress_data.sections.contains_key(&edge.id)
+                || !component.mass_kg.is_finite() || component.mass_kg <= 0.0
+            {
+                return Err(format!("E{}: inline mass requires a unique straight pipe, positive kg and no section override", edge.id));
+            }
+        }
+        if let Some(id) = net.stress_data.inline_components.keys().find(|id| !seen.contains(*id)) {
+            return Err(format!("Inline mass references unknown edge E{id}"));
+        }
+    }
     if net.stress_data.cases.is_empty() {
         return Ok(());
     }

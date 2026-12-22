@@ -79,6 +79,8 @@ pub struct BomFittingItem {
 pub enum ValvePumpKind {
     Valve,
     Pump,
+    FlangeSpan,
+    InlineSpan,
 }
 
 impl ValvePumpKind {
@@ -86,6 +88,8 @@ impl ValvePumpKind {
         match self {
             Self::Valve => "Valve",
             Self::Pump => "Centrifugal Pump",
+            Self::FlangeSpan => "Flange span",
+            Self::InlineSpan => "Inline component span",
         }
     }
 }
@@ -253,15 +257,25 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
             } => {
                 let (mat_name, density) = resolve_material(net, &edge.material);
                 let (od_m, wall_m, unit_mass) = resolve_pipe_geom(*dn, schedule, density);
-                let entry = pipe_groups
-                    .entry((*dn, schedule.clone(), mat_name))
-                    .or_insert(PipeAccum {
-                        od_mm: od_m * 1000.0,
-                        wall_mm: wall_m * 1000.0,
-                        unit_mass_kg_m: unit_mass,
-                        total_length_m: 0.0,
-                    });
-                entry.total_length_m += len_m;
+                if let Some(component) = net.stress_data.inline_components.get(&edge.id) {
+                    let kind = match component.kind {
+                        piping_ir::model::InlineKind::Flange => ValvePumpKind::FlangeSpan,
+                        piping_ir::model::InlineKind::Inline => ValvePumpKind::InlineSpan,
+                    };
+                    let group = equip_groups.entry((kind, *dn, schedule.clone())).or_default();
+                    group.0 += 1;
+                    group.1 += component.mass_kg;
+                } else {
+                    let entry = pipe_groups
+                        .entry((*dn, schedule.clone(), mat_name))
+                        .or_insert(PipeAccum {
+                            od_mm: od_m * 1000.0,
+                            wall_mm: wall_m * 1000.0,
+                            unit_mass_kg_m: unit_mass,
+                            total_length_m: 0.0,
+                        });
+                    entry.total_length_m += len_m;
+                }
 
                 if *insulation_thickness_m > 0.0 && *insulation_density_kg_m3 > 0.0 {
                     let thk_mm = *insulation_thickness_m * 1000.0;
@@ -330,6 +344,11 @@ pub fn generate_bom(net: &PipingNetwork) -> BomReport {
             continue;
         };
 
+        // The centre of a multi-port instrument is already accounted for
+        // by its weighted arms. Do not invent a tee or reducer there.
+        if inc.iter().all(|&i| net.stress_data.inline_components.contains_key(&net.edges[i].id)) {
+            continue;
+        }
         if inc.len() == 2 {
             let e1 = &net.edges[inc[0]];
             let e2 = &net.edges[inc[1]];
@@ -623,7 +642,11 @@ pub fn render_bom_csv(report: &BomReport) -> String {
         };
         writeln!(
             out,
-            "VALVE_PUMP,{},{},,Sch {},,{},ea,{:.3},{:.3}",
+            "{},{},{},,Sch {},,{},ea,{:.3},{:.3}",
+            match vp.kind {
+                ValvePumpKind::FlangeSpan | ValvePumpKind::InlineSpan => "COMPONENT_SPAN",
+                _ => "VALVE_PUMP",
+            },
             csv_cell(vp.kind.label()),
             vp.dn,
             csv_cell(&vp.schedule),
@@ -755,7 +778,7 @@ pub fn render_bom_markdown(report: &BomReport) -> String {
     }
     writeln!(md).unwrap();
 
-    writeln!(md, "## 3. Valves & Rotating Equipment").unwrap();
+    writeln!(md, "## 3. Valves & Rotating Equipment and Inline Components").unwrap();
     writeln!(
         md,
         "| Equipment | DN | Schedule | Qty | Total Mass (kg) |"

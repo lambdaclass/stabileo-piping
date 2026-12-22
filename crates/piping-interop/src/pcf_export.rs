@@ -170,6 +170,9 @@ fn register_material(
 ///   (`CO-ORDS` + `SKEY ANCH`/`REST`/`GUID`/`STOP`/`SPRG`)
 /// - `MATERIALS` catalog section at the bottom of the file
 pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
+    if !net.stress_data.inline_components.is_empty() {
+        piping_ir::validate::validate_operating_cases(net)?;
+    }
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Cannot export empty piping network to PCF".to_string());
     }
@@ -234,6 +237,10 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
             continue;
         };
         let center = node.position;
+        // Fittings inferred from the centreline must never shorten a weighted span.
+        if inc.iter().any(|&i| net.stress_data.inline_components.contains_key(&net.edges[i].id)) {
+            continue;
+        }
 
         if inc.len() == 2 {
             let i1 = inc[0];
@@ -510,7 +517,18 @@ pub fn export_pcf(net: &PipingNetwork) -> Result<String, String> {
             EdgeKind::Pipe { dn, schedule, .. } => {
                 let p_start = add3(pa, mul3(dir, trim_from[idx]));
                 let p_end = sub3(pb, mul3(dir, trim_to[idx]));
-                if norm3(sub3(p_end, p_start)) >= MIN_FITTING_TRIM_M {
+                if let Some(component) = net.stress_data.inline_components.get(&edge.id) {
+                    let kind = match component.kind {
+                        piping_ir::model::InlineKind::Flange => "FLANGE",
+                        piping_ir::model::InlineKind::Inline => "MISC-COMPONENT",
+                    };
+                    writeln!(out, "{kind}").unwrap();
+                    for p in [pa, pb] {
+                        writeln!(out, "    END-POINT {} {} {} {}", fmt_mm(p[0]), fmt_mm(p[1]), fmt_mm(p[2]), dn).unwrap();
+                    }
+                    writeln!(out, "    SCHEDULE {}", sanitize_token(schedule, "40")).unwrap();
+                    writeln!(out, "    WEIGHT {}", component.mass_kg).unwrap();
+                } else if norm3(sub3(p_end, p_start)) >= MIN_FITTING_TRIM_M {
                     let mat_slug = sanitize_token(&edge.material, "CS");
                     let mat_desc = resolve_material_desc(net, &edge.material);
                     let code = register_material(

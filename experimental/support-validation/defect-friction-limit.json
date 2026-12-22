@@ -1,0 +1,175 @@
+{
+ "command": "reviewLoadPath",
+ "conditionId": "HOT",
+ "stepsPerLeg": 8,
+ "cycles": 1,
+ "network": {
+  "version": 1,
+  "name": "Defect: friction below its limit reported as sliding",
+  "installTemperatureC": 21,
+  "fluid": {
+   "name": "Water",
+   "densityKgM3": 998.2,
+   "dynamicViscosityPaS": 0.001,
+   "vaporPressurePa": 2300
+  },
+  "materials": {
+   "steel": {
+    "name": "Reference steel",
+    "grade": "custom",
+    "eAmbientMpa": 200000,
+    "nu": 0.3,
+    "densityKgM3": 7850,
+    "alphaPerC": 1.2e-05,
+    "scMpa": 138,
+    "shMpa": 138,
+    "syMpa": 241
+   }
+  },
+  "conditions": [
+   {
+    "id": "HOT",
+    "name": "HOT",
+    "temperatureC": 101,
+    "pressurePa": 0,
+    "cycles": 7000
+   }
+  ],
+  "nodes": [
+   {
+    "id": 1,
+    "name": "Anchor",
+    "position": [0, 0, 0],
+    "support": {
+     "kind": "anchor"
+    },
+    "hydraulic": {
+     "kind": "reservoir",
+     "total_head_m": 80
+    }
+   },
+   {
+    "id": 2,
+    "name": "Rest",
+    "position": [5, 0, 0],
+    "support": {
+     "kind": "rest",
+     "friction": 0.3
+    },
+    "hydraulic": {
+     "kind": "junction",
+     "demand_m3_s": 0
+    }
+   },
+   {
+    "id": 3,
+    "name": "Corner",
+    "position": [7, 0, 0],
+    "support": {
+     "kind": "free"
+    },
+    "hydraulic": {
+     "kind": "junction",
+     "demand_m3_s": 0
+    }
+   },
+   {
+    "id": 4,
+    "name": "Lower guide",
+    "position": [7, 0, 3],
+    "support": {
+     "kind": "guide",
+     "clearance_m": 0.002,
+     "friction": 0.5
+    },
+    "hydraulic": {
+     "kind": "junction",
+     "demand_m3_s": 0
+    },
+    "imposedDisplacementM": [-0.002, 0, 0.008]
+   },
+   {
+    "id": 5,
+    "name": "Upper guide",
+    "position": [7, 0, 4.5],
+    "support": {
+     "kind": "guide",
+     "clearance_m": 0.002,
+     "friction": 0.4
+    },
+    "hydraulic": {
+     "kind": "junction",
+     "demand_m3_s": 0.001
+    },
+    "imposedDisplacementM": [0.002, 0, 0.001]
+   }
+  ],
+  "edges": [
+   {
+    "id": 1,
+    "from": 1,
+    "to": 2,
+    "material": "steel",
+    "kind": {
+     "kind": "pipe",
+     "dn": 150,
+     "schedule": "40",
+     "roughness_m": 4.5e-05,
+     "minor_loss_k": 0,
+     "bend_radius_m": null,
+     "insulation_thickness_m": 0,
+     "insulation_density_kg_m3": 0
+    }
+   },
+   {
+    "id": 2,
+    "from": 2,
+    "to": 3,
+    "material": "steel",
+    "kind": {
+     "kind": "pipe",
+     "dn": 150,
+     "schedule": "40",
+     "roughness_m": 4.5e-05,
+     "minor_loss_k": 0,
+     "bend_radius_m": null,
+     "insulation_thickness_m": 0,
+     "insulation_density_kg_m3": 0
+    }
+   },
+   {
+    "id": 3,
+    "from": 3,
+    "to": 4,
+    "material": "steel",
+    "kind": {
+     "kind": "pipe",
+     "dn": 150,
+     "schedule": "40",
+     "roughness_m": 4.5e-05,
+     "minor_loss_k": 0,
+     "bend_radius_m": null,
+     "insulation_thickness_m": 0,
+     "insulation_density_kg_m3": 0
+    }
+   },
+   {
+    "id": 4,
+    "from": 4,
+    "to": 5,
+    "material": "steel",
+    "kind": {
+     "kind": "pipe",
+     "dn": 150,
+     "schedule": "40",
+     "roughness_m": 4.5e-05,
+     "minor_loss_k": 0,
+     "bend_radius_m": null,
+     "insulation_thickness_m": 0,
+     "insulation_density_kg_m3": 0
+    }
+   }
+  ],
+  "obstacles": []
+ }
+}

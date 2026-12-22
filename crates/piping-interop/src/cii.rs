@@ -21,7 +21,7 @@ use piping_ir::model::CiiBendGeometry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    add3, axis_of, build_summary, dot3, finalize_network, mul3, nearest_dn_and_schedule, norm3,
+    add3, axis_of, build_summary, dot3, finalize_network, mul3, nearest_catalog_pipe, norm3,
     sub3, ImportFormat, ImportResult, ImportWarning,
 };
 
@@ -2049,21 +2049,29 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
      -> (u32, String) {
         let od = diameter_mm(od_raw);
         let wall = wall_mm(wall_raw);
-        let key = format!("{:.1}x{:.2}", od, wall);
+        let key = format!("{:.2}x{:.3}", od, wall);
         if let Some(hit) = pipe_cache.get(&key) {
             return hit.clone();
         }
-        let (dn, sched, exact) = nearest_dn_and_schedule(od, wall);
-        if !exact {
+        let pipe = nearest_catalog_pipe(od, wall);
+        if !pipe.exact {
+            let bore = od - 2.0 * wall;
+            let area = if bore > 0.0 && wall > 0.0 {
+                let ratio = ((pipe.od_mm - 2.0 * pipe.wall_mm) / bore).powi(2);
+                format!(" ({:+.1} % bore area)", (ratio - 1.0) * 100.0)
+            } else {
+                String::new()
+            };
             warnings.push(ImportWarning::new(
                 "ciiPipeNotExact",
                 format!(
-                    "Pipe {:.1}x{:.2} mm shown as DN {} Sch {} in the catalog; stress uses the source dimensions",
-                    od, wall, dn, sched
+                    "Pipe {:.1}x{:.2} mm shown as DN {} Sch {}, {:.1}x{:.2} mm{area}; stress uses the source dimensions, while flow, heat loss and material lists use the catalog size",
+                    od, wall, pipe.dn, pipe.schedule, pipe.od_mm, pipe.wall_mm
                 ),
                 Some(line),
             ));
         }
+        let (dn, sched) = (pipe.dn, pipe.schedule);
         if wall / od < 1e-4 && wall > 0.0 && od > 0.0 {
             warnings.push(ImportWarning::new("ciiThinWall",
                 format!("Wall/OD ratio {:.2e} comes from the declared UNITS; verify the unusually thin wall before using the results", wall / od), Some(line)));

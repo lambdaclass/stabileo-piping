@@ -10,6 +10,8 @@ mod check;
 pub mod formal_bundle;
 pub mod recovery_bound;
 mod compiler;
+mod relative_tee;
+mod seat_balance;
 pub mod diagnostics;
 pub mod diagrams;
 pub mod dynamics;

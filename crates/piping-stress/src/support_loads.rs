@@ -378,18 +378,24 @@ fn solve(
             freeze_state: freeze,
             settle_gaps: settle,
             certify: false,
-        })?;
+        })
+        .map_err(|err| format!("{label}: {err}"))?;
         for d in &r.diagnostics {
             if d != "No contact oscillations detected." {
                 warnings.push(format!("{label}: {d}"));
             }
         }
         if !r.converged {
-            warnings.push(format!("{label}: the contact solve did not converge"));
+            warnings.push(format!("{label}: the contact solve {}", r.refusal()));
         }
         (r.results, r.gap_status, Some(r.state), r.converged)
     } else {
-        (solve_3d(input)?, Vec::new(), None, true)
+        let result = solve_3d(input).or_else(|err| {
+            let result = crate::relative_tee::retry(input, err)?;
+            warnings.push(format!("{label}: {}", crate::relative_tee::NOTE));
+            Ok(result)
+        }).map_err(|err: String| format!("{label}: {err}"))?;
+        (result, Vec::new(), None, true)
     };
     let mut rxn = aggregate_reactions(&results.reactions, &c.ground_to_pipe);
     match preset {
@@ -595,7 +601,7 @@ pub fn support_load_sheet(
         Preset::Sustained,
         "SUS (installed)",
         &mut warnings,
-    )?;
+    ).map_err(|err| crate::seat_balance::explain(&c, err))?;
     // Ff already includes the entire operating friction contribution. Using
     // SUSi here would add sustained friction a second time and could even
     // freeze a pressure-induced slip direction into the weight-only solve.
@@ -608,7 +614,7 @@ pub fn support_load_sheet(
             Preset::Sustained,
             "SUS (installed, mu = 0)",
             &mut warnings,
-        )?)
+        ).map_err(|err| crate::seat_balance::explain(&c, err))?)
     } else {
         None
     };

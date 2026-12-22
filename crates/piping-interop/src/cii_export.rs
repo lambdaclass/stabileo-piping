@@ -712,6 +712,9 @@ fn available_owner<T>(
 }
 
 fn report_unmapped(net: &PipingNetwork, warnings: &mut BTreeSet<String>) {
+    if !net.stress_data.inline_components.is_empty() {
+        warnings.insert(format!("CII exports {} weighted flange or inline spans as pipe. Their dry masses are lost. Restore component weights before using reactions.", net.stress_data.inline_components.len()));
+    }
     if net.nodes.iter().any(|n| {
         n.name.as_ref().is_some_and(|name| {
             let generated = format!("N{}", n.id);

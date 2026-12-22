@@ -801,8 +801,17 @@ fn build_modal_solver_input(
         } else {
             1.0
         };
-        if (area_ratio - 1.0).abs() > 1e-9 && area_ratio.is_finite() && area_ratio > 0.0 {
-            let key = (solver_elem.material_id, area_ratio.to_bits());
+        let component = net.stress_data.inline_components.get(&edge.id);
+        if component.is_some() || ((area_ratio - 1.0).abs() > 1e-9 && area_ratio.is_finite() && area_ratio > 0.0) {
+            // Use the full span length, even when the modal mesh subdivides it.
+            // Isolate density from ordinary pipe sharing the same material.
+            let density = if let Some(component) = component {
+                let length = net.edge_length(edge).ok_or_else(|| format!("No length for E{}", edge.id))?;
+                component.mass_kg / (length * section_area)
+            } else {
+                rho / area_ratio
+            };
+            let key = (solver_elem.material_id, density.to_bits());
             let scaled_id = match scaled_materials.get(&key) {
                 Some(&id) => id,
                 None => {
@@ -816,7 +825,7 @@ fn build_modal_solver_input(
                     solver_input
                         .materials
                         .insert(id.to_string(), SolverMaterial { id, ..base });
-                    densities.insert(id.to_string(), rho / area_ratio);
+                    densities.insert(id.to_string(), density);
                     scaled_materials.insert(key, id);
                     id
                 }
@@ -1294,6 +1303,23 @@ mod tests {
             res.total_mass_kg,
             expected_kg
         );
+    }
+
+    #[test]
+    fn inline_dry_mass_replaces_only_its_own_modal_steel() {
+        use piping_ir::model::{InlineComponent, InlineKind};
+        let mut net = cantilever_network(6., 6, 998.);
+        for (id, mass_kg) in [(2, 90.), (4, 8.)] {
+            net.stress_data.inline_components.insert(id, InlineComponent { kind: InlineKind::Flange, mass_kg });
+        }
+        let dims = lookup_pipe(150, "40").unwrap();
+        let dry = dims.area_metal_m2 * MaterialSpec::a106_gr_b().density_kg_m3 * 4. + 98.;
+        for filled in [false, true] {
+            let opts = ModalOptions { num_modes: 4, include_fluid_mass: filled, ..Default::default() };
+            let actual = solve_modal_piping(&net, &opts).unwrap().total_mass_kg;
+            let expected = dry + if filled { dims.area_bore_m2 * 6. * 998. } else { 0. };
+            assert!((actual - expected).abs() < expected * 1e-6, "{actual} vs {expected}");
+        }
     }
 
     #[test]

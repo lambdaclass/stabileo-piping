@@ -38,7 +38,7 @@ const RIGID_LINK_STIFFNESS: f64 = 1.0e12;
 /// B31J tee translations only. Several coincident legs compound the penalty at the
 /// junction. 2.5e11 kN/m limits slip to 4 nm per 1000 kN while avoiding excessive
 /// stiffness contrast with long flexible runs. Rotations use the fitting properties.
-const TEE_TRANSLATION_KN_M: f64 = 2.5e11;
+pub(crate) const TEE_TRANSLATION_KN_M: f64 = 2.5e11;
 
 /// Closed-end internal pressure (Bourdon) axial strain of a pipe, from the elastic (Lamé)
 /// solution of a closed thick-walled cylinder: the axial stress `σ_z = P·d²/(D² − d²)` (end
@@ -548,6 +548,9 @@ pub(crate) fn compile_frame(
                     insulation_factor = 0.0;
                 }
             }
+        } else if let Some(component) = net.stress_data.inline_components.get(&edge.id) {
+            // PCF dry mass replaces the metal over the full face-to-face span.
+            mass_per_m = component.mass_kg / len;
         } else {
             mass_per_m += valve_mass_kg.max(0.0) / len;
         }
@@ -764,6 +767,12 @@ pub(crate) fn compile_frame(
         }
 
         // Build 8-chord circular arc from T1 (on incoming leg) to T2 (on outgoing leg).
+        for idx in [in_idx, out_idx] {
+            let id = resolved_edges[idx].edge.id;
+            if net.stress_data.inline_components.contains_key(&id) {
+                return Err(format!("E{id}: bend at N{corner_id} would trim a weighted inline component. Insert a straight tangent run."));
+            }
+        }
         let t1 = add3(p_v, scale3(u1, tangent));
         let t2 = add3(p_v, scale3(u2, tangent));
         let bisector = normalize3(add3(u1, u2));
@@ -1944,6 +1953,13 @@ pub(crate) fn compile_frame(
             let Some(&(ni, _)) = leg_nodes.get(&f.element_id) else {
                 continue;
             };
+            if !net.stress_data.inline_components.is_empty() {
+                if let Some(em) = compiled_elements.iter().find(|m| m.solver_element_id == f.element_id
+                    && net.stress_data.inline_components.contains_key(&m.edge_id))
+                {
+                    return Err(format!("E{}: branch offset at N{} would shorten a weighted component. Model the branch stub separately.", em.edge_id, f.node_id));
+                }
+            }
             branch_rigid_lengths.push(BranchRigidLength {
                 rigid_id,
                 branch_id: f.element_id,
