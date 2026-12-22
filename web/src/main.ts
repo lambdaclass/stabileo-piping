@@ -1,3 +1,4 @@
+import { setStopRate } from "./line-stop-input.ts";
 import { replacePlan } from "./line-plan.ts";
 import { openPlantEquipment } from "./plant-equipment-view.ts";
 import { openPipingClasses } from "./piping-class-view.ts";
@@ -1226,15 +1227,28 @@ class PipingWorkbenchApp {
       if (engine.mode !== "wasm" || this.solveState !== "solved") return this.toast("warn", "Line sheets", "Solve the network first.");
       const snapshot = snapshotNetwork(net);
       try {
+        const rack = this.visibleRack();
+        const reference = this.reference;
+        const placement = reference?.layer.matrixWorld.clone();
+        const sameReference = () => this.reference === reference && this.pendingReference !== this.referenceRead &&
+          (!reference || (reference.layer.matrixWorld.equals(placement!) &&
+          !!rack === (reference.layer.visible && reference.source !== "demo")));
         openLineDrawings(net, this.reportInfo?.revision ?? "", this.bundle.importWarnings?.length ?? 0,
-          () => net === this.bundle.network && this.solveState === "solved" && snapshotNetwork(net) === snapshot, downloadText,
+          () => sameReference() && net === this.bundle.network && this.solveState === "solved" && snapshotNetwork(net) === snapshot, downloadText,
           this.bundle.evaluation.hydraulics.converged ? new Map(this.bundle.evaluation.hydraulics.nodes.map(n => [n.nodeId,n.pressurePa])) : undefined,
           (plan, previousLine) => {
             if (net !== this.bundle.network || this.solveState !== "solved" || snapshotNetwork(net)!==snapshot)
               throw Error("Model changed. Reopen Line sheets.");
             this.bundle.network=replacePlan(net,plan,previousLine);
             void this.resolveCurrentNetwork(true);
-          }, this.bundle);
+          }, this.bundle, id => {
+            if (this.viewer.isIsolated) {
+              this.viewer.setIsolation(null);
+              this.syncIsolation();
+            }
+            this.handleSelect({kind:"node", id}, true);
+            this.focusSupport(id);
+          }, rack);
       } catch (error) { this.toast("warn", "Line sheets", String(error)); }
     };
     byId("btn-sheet").onclick=()=>{
@@ -3518,6 +3532,7 @@ class PipingWorkbenchApp {
     this.viewer.move.close();
     byId<HTMLButtonElement>("btn-move-node").disabled = ["loading","solving","ready","preview"].includes(state);
     this.solveState = state;
+    this.refreshStopReaction();
     const updating=state==="ready" || state==="solving" || state==="loading";
     if(updating) this.clearance.clear();
     byId<HTMLButtonElement>("rack-check").disabled=updating;
@@ -3694,7 +3709,7 @@ class PipingWorkbenchApp {
     // Tag, type, gap, friction and rate are edited in place, like the Line tables.
     const supInput = (node: PipingNode, field: string, value: number | string, label: string, numeric = true) =>
       `<input class="cell-input${numeric ? " num" : ""}" type="text" ${numeric ? 'inputmode="decimal"' : ""} spellcheck="false"
-        data-sup-node="${node.id}" data-sup="${field}" value="${escapeHtml(String(value))}" aria-label="${escapeHtml(label)} of N${node.id}" />`;
+        data-sup-node="${node.id}" data-sup="${field}" ${field === "axial" ? 'placeholder="Auto"' : ""} value="${escapeHtml(String(value))}" aria-label="${escapeHtml(label)} of N${node.id}" />`;
     const kinds: [string, string][] = [["free", "Free"], ["anchor", "Anchor"], ["rest", "Rest"], ["guide", "Guide"], ["lineStop", "Line Stop"], ["spring", "Spring"]];
     this.setGridRows("supports-table", restraints.map((node) => {
       const s = node.support;
@@ -3704,7 +3719,9 @@ class PipingWorkbenchApp {
         : escapeHtml(supportLabel(s));
       const gap = s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "gap", ((s.clearanceM ?? 0) * 1000).toFixed(1), "Gap (mm)") : "—";
       const friction = s.kind === "rest" || s.kind === "guide" || s.kind === "lineStop" ? supInput(node, "friction", (s.friction ?? 0.3).toFixed(2), "Friction") : "—";
-      const rate = s.kind === "spring" ? supInput(node, "rate", +s.rateKnM.toFixed(1), "Rate (kN/m)") : "—";
+      const rate = s.kind === "spring" ? supInput(node, "rate", +s.rateKnM.toFixed(1), "Rate (kN/m)")
+        : s.kind === "lineStop" ? supInput(node, "axial", network.stressData?.lineStopStiffnessKnM?.[node.id] ?? "", "Axial stiffness (kN/m)")
+        : "—";
       return `<tr class="clickable" data-select-node="${node.id}"><td>${this.rowButton(`N${node.id}`)}</td>
         <td>${supInput(node, "name", node.name ?? "", "Tag", false)}</td><td>${kindCell}</td>
         <td class="num">${gap}</td><td class="num">${friction}</td><td class="num">${rate}</td></tr>`;
@@ -3721,8 +3738,12 @@ class PipingWorkbenchApp {
       node.name = el.value.trim() || undefined;
     } else if (field === "kind") {
       const friction = "friction" in s && s.friction !== undefined ? s.friction : 0.3;
+      if (s.kind === "lineStop" && el.value !== s.kind) setStopRate(this.bundle.network,node.id,"");
       node.support = buildSupport(el.value, el.value === "spring" ? 100 : friction);
       if (el.value === "free") this.toast("ok", "Support removed", `N${node.id} is now a free point.`);
+    } else if (field === "axial") {
+      try { setStopRate(this.bundle.network,node.id,el.value); }
+      catch (error) { this.toast("warn","Line stop",String(error)); this.renderInputGrids(); return; }
     } else {
       const value = Number(el.value.trim().replace(",", "."));
       if (!el.value.trim() || !Number.isFinite(value) || value < 0 || (field === "rate" && value <= 0)) {
@@ -4227,6 +4248,8 @@ class PipingWorkbenchApp {
         if(load && sheet?.converged && (target.kind==="member" || target.kind==="node"))
           transfer+='<p>Pipe on support · rack XYZ · Rz '+angle+'° · '+lc.type+' raw sheet</p><table aria-label="Rack loads"><tbody>'+
             components(rot(load[0],load[1],load[2]),"force")+components(rot(load[3],load[4],load[5]),"moment")+'</tbody></table>';
+        if (load && sheet?.converged && "distanceM" in target && target.distanceM > 1e-9)
+          transfer += "<p>Moments above are at the pipe node. The structural file adds the offset moment at the target.</p>";
         const pipe=lc.displacements?.find(d=>d.nodeId===node.id && !d.bendPoint)?.disp.translationM;
         if(pipe && target.kind==="node" && sheet?.converged) {
           const model=this.stabileoModel;
@@ -6028,6 +6051,7 @@ class PipingWorkbenchApp {
     if (field === "sup") {
       const node = net.nodes.find((n) => n.id === edge.to);
       if (!node) return;
+      if (node.support.kind === "lineStop" && value !== node.support.kind) setStopRate(net,node.id,"");
       node.support = buildSupport(value, 0.3);
     } else if (field === "dn") {
       edge.kind.dn = Number(value);
@@ -6194,6 +6218,19 @@ class PipingWorkbenchApp {
     this.toast("ok", "Run split", `E${edgeId} now ends at the new point N${nodeId}; E${newEdgeId} continues to N${b.id}.`);
   }
 
+  private refreshStopReaction(): void {
+    const output = document.getElementById("ed-n-stop-force");
+    if (!output) return;
+    output.textContent = "";
+    const stress = this.bundle.evaluation.stress;
+    const sel = this.selection;
+    if (sel?.kind !== "node" || this.solveState !== "solved" || !stress.converged) return;
+    const row = stress.reactions.find(r => r.nodeId === sel.id);
+    if (!row || !row.opeForceKn.every(Number.isFinite)) return;
+    output.textContent = "Support on pipe · " + (stress.governingConditionId || stress.conditionId || "DEFAULT") +
+      " · OPE XYZ (kN)  " + row.opeForceKn.map(v=>v.toFixed(3)).join(" / ");
+  }
+
   private renderNodeEditor(titleEl: HTMLElement, bodyEl: HTMLElement, node: PipingNode): void {
     titleEl.textContent = `Edit N${node.id}`;
     // Where three or more pipes meet, the B31J branch connection type sets the tee's SIFs.
@@ -6290,6 +6327,13 @@ class PipingWorkbenchApp {
         <label class="field"><span>${supKind === "spring" ? "Rate (kN/m)" : "Friction μ"}</span><input type="number" id="ed-n-sup-param" step="0.05" min="0" value="${supParam}" ${supKind === "free" || supKind === "anchor" ? "disabled" : ""} /></label>
         <label class="field" title="Clearance on each side of the guide (lateral) or line stop (axial)"><span>Gap (mm)</span><input type="number" id="ed-n-sup-gap" step="any" min="0" value="${gapMm}" ${hasGap(supKind) ? "" : "disabled"} /></label>
       </div>
+      <div id="ed-n-stop-panel" ${supKind === "lineStop" ? "" : "hidden"}>
+        <label class="field"><span>Axial stiffness (kN/m)</span>
+          <input id="ed-n-stop-k" type="text" inputmode="decimal" placeholder="Auto · support spacing" value="${this.bundle.network.stressData?.lineStopStiffnessKnM?.[node.id] ?? ""}" />
+        </label>
+        <output id="ed-n-stop-force"></output>
+        <small>Both axial faces. Leave blank for the spacing-based estimate. Verify the stop and anchor loads independently.</small>
+      </div>
       <div class="form-grid-2">
         <label class="field">
           <span>Hydraulic BC</span>
@@ -6313,6 +6357,7 @@ class PipingWorkbenchApp {
       </div>
     `;
 
+    this.refreshStopReaction();
     const nodeId = node.id;
     byId<HTMLButtonElement>("btn-ed-continue").addEventListener("click", () => {
       this.openDockTool("add-pipe", "Append pipe");
@@ -6342,7 +6387,11 @@ class PipingWorkbenchApp {
       const param = Math.max(0, Number(byId<HTMLInputElement>("ed-n-sup-param").value) || 0);
       const support = node.support;
       const gapField = byId<HTMLInputElement>("ed-n-sup-gap");
+      const axial = byId<HTMLInputElement>("ed-n-stop-k");
       if (support.kind !== sk) {
+        if (support.kind === "lineStop") setStopRate(this.bundle.network,node.id,"");
+        axial.value = "";
+        byId("ed-n-stop-panel").hidden = sk !== "lineStop";
         node.support = buildSupport(sk, param);
         const field = byId<HTMLInputElement>("ed-n-sup-param");
         field.disabled = sk === "free" || sk === "anchor";
@@ -6399,7 +6448,18 @@ class PipingWorkbenchApp {
     };
 
     bodyEl.querySelectorAll("input, select").forEach((ctrl) => {
-      ctrl.addEventListener("change", commitNode);
+      if (ctrl.id === "ed-n-stop-k") {
+        ctrl.addEventListener("change", () => {
+          const field=ctrl as HTMLInputElement;
+          try {
+            setStopRate(this.bundle.network,nodeId,field.value);
+            this.scheduleLiveResolve();
+          } catch (e) {
+            this.toast("warn","Line stop",String(e));
+          }
+          field.value=String(this.bundle.network.stressData?.lineStopStiffnessKnM?.[nodeId] ?? "");
+        });
+      } else ctrl.addEventListener("change", commitNode);
     });
   }
 

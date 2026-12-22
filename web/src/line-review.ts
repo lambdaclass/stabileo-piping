@@ -1,3 +1,5 @@
+import { spoolDetailSheets } from "./spool-detail.ts";
+import { supportBasis, type SupportReview } from "./line-supports.ts";
 import type { PipingNetwork } from "./types.ts";
 import type { LineSchedule } from "./line-schedule.ts";
 import type { PlannedSpool } from "./line-spools.ts";
@@ -98,6 +100,7 @@ export function buildLineReview(
   loads: EquipmentLoadRow[],
   allowances: EndAllowance[],
   welds: LineWeld[] = [],
+  supports?: SupportReview | string,
 ) {
   checkWelds(line, welds);
   base = { ...base, welds };
@@ -111,8 +114,13 @@ export function buildLineReview(
     }
   };
   draw(line, info);
-  if (plan.length !== 1 || plan[0].line.rows.length !== line.rows.length)
-    for (const p of plan) draw(p.line, reviewFor(p.line, classes, equipment, { ...base, spool: p.id }).info);
+  for (const p of plan) {
+    const header = reviewFor(p.line, classes, equipment, { ...base, spool: p.id }).info;
+    if (plan.length !== 1 || p.line.rows.length !== line.rows.length) draw(p.line, header);
+    for (const [i, svg] of spoolDetailSheets(net, p.line, header, allowances).entries()) {
+      drawings.push({ title: header.title + " · " + p.id + " · Spool detail " + (i + 1), svg });
+    }
+  }
   const tables = [
     { title: "Spool plan · centreline lengths", rows: spoolTable(plan) },
     {
@@ -159,6 +167,17 @@ export function buildLineReview(
       ],
     },
   ];
+  if (typeof supports === "string") {
+    tables.push({ title: "Support loads withheld", rows: [["Reason"], [supports]] });
+  } else if (supports && supports.locations.length > 1) {
+    tables.push(
+      { title: "Support locations · plant coordinates", rows: supports.locations },
+      { title: supportBasis, rows: supports.actions },
+      { title: "Load paths · " + supports.pathBasis, rows: supports.pathRows },
+    );
+    if (supports.warnings.length > 1)
+      tables.push({ title: "Support warnings · full network", rows: supports.warnings });
+  }
   const components = results.filter((c) => c.component);
   if (components.length)
     tables.push({

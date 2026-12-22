@@ -7,7 +7,7 @@ import type { StressModelData, Vec3 } from "./types.ts";
 type Node = { id: number; position: Vec3; support: unknown; hydraulic: unknown; externalLoadKn?: unknown; imposedDisplacementM?: unknown; name?: string };
 type Edge = { id: number; from: number; to: number; name?: string; kind: Record<string, unknown>; material: string; hydraulicData?: unknown };
 export type Wire = { nodes: Node[]; edges: Edge[]; conditions: {id:string}[]; installTemperatureC: number;
-  stressData?: Pick<StressModelData, "inlineComponents" | "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "bilinearStops"> & {
+  stressData?: Pick<StressModelData, "inlineComponents" | "branches" | "joints" | "sections" | "miterBends" | "ciiReducerMidpoints" | "snubbers" | "lineStopStiffnessKnM" | "bilinearStops"> & {
     ciiBends?: {chords:number[]}[];
     nodeLinks?: {a:number;b:number;dofs?:boolean[]}[];
     guideStops?: Record<string,number>;
@@ -103,7 +103,7 @@ export function compareWire(a:Wire, b:Wire) {
     check("Loads","Hydraulic boundary",n.hydraulic,mate.hydraulic,...ids);
     check("Loads","External load · kN, kN·m",n.externalLoadKn,mate.externalLoadKn,...ids);
     check("Loads","Imposed motion · m",n.imposedDisplacementM,mate.imposedDisplacementM,...ids);
-    for(const [key,label] of [["snubbers","Snubbers"],["bilinearStops","Bilinear stops"],
+    for(const [key,label] of [["snubbers","Snubbers"],["bilinearStops","Bilinear stops"],["lineStopStiffnessKnM","Axial stop stiffness · kN/m"],
       ["oneWayDofs","One-way DOFs"],["fixedDofs","Fixed DOFs"],["guideStops","Guide stop · m"]] as const)
       check("Supports",label,left?.[key]?.[n.id],right?.[key]?.[mate.id],...ids);
     for(const name of names){

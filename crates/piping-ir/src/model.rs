@@ -603,6 +603,12 @@ pub struct StressModelData {
     /// Axial stop clearance (m) at a supported guide.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub guide_stops: BTreeMap<NodeId, f64>,
+    /// Entered axial stiffness (kN/m) of a `LineStop`, applied to both axial faces in place of
+    /// the contact stiffness the stress solver derives from pipe bending and support spacing.
+    /// The vertical bearing keeps the derived value. Finite and above zero. Only analyses with
+    /// contact supports can apply it; the others reject the model.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub line_stop_stiffness_kn_m: BTreeMap<NodeId, f64>,
     /// Exactly fixed components of a directional support, in global DOF order.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub fixed_dofs: BTreeMap<NodeId, [bool; 6]>,
@@ -914,6 +920,37 @@ fn default_version() -> u32 {
 }
 
 impl PipingNetwork {
+    /// Every entered line-stop stiffness belongs to a line stop and is finite and positive.
+    pub fn validate_line_stop_stiffness(&self) -> Result<(), String> {
+        for (&id, &k) in &self.stress_data.line_stop_stiffness_kn_m {
+            let node = self
+                .node(id)
+                .ok_or_else(|| format!("lineStopStiffnessKnM references unknown node N{id}"))?;
+            if !matches!(node.support, SupportKind::LineStop { .. }) {
+                return Err(format!("lineStopStiffnessKnM at N{id}: the node is not a line stop"));
+            }
+            if !(k.is_finite() && k > 0.0) {
+                return Err(format!("lineStopStiffnessKnM at N{id}: {k} kN/m must be finite and greater than 0"));
+            }
+        }
+        Ok(())
+    }
+
+    /// For an analysis that cannot apply an entered line-stop stiffness: refuse the model
+    /// rather than leave the value out unseen.
+    pub fn reject_line_stop_stiffness(&self, analysis: &str) -> Result<(), String> {
+        self.validate_line_stop_stiffness()?;
+        let nodes: Vec<String> =
+            self.stress_data.line_stop_stiffness_kn_m.keys().map(|id| format!("N{id}")).collect();
+        if nodes.is_empty() {
+            return Ok(());
+        }
+        Err(format!(
+            "{analysis} cannot apply the entered line-stop stiffness (lineStopStiffnessKnM) at {}. No result was computed.",
+            nodes.join(", ")
+        ))
+    }
+
     pub fn node(&self, id: NodeId) -> Option<&PipingNode> {
         self.nodes.iter().find(|n| n.id == id)
     }

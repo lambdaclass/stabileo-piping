@@ -20,6 +20,16 @@ The model imposes a 44 L/s withdrawal at N17 and an equal injection at N46. Each
 2. **Model → Pipe classes → Line check**. Filter for E11. The example control valve is within its entered operating limits. Its datasheet permits 15.5 bar(g) up to 180 °C. The design case calls for 16 bar(g) at 160 °C and the piping class permits 18 bar(g). The valve determines the deviation. To try an alternate record, edit both the source and limit in **Class rules** and apply the change. The missing branch detail at N10 remains a separate finding. All nine valve and flange records use invented values for this exercise. No pressure limit is inferred from a class number. See [project rules](PIPING_CLASSES.md).
 3. **Deliverables → Line sheets → HW-103**. The saved plan splits at N61 and N62. W-01 and W-02 are field welds at these boundaries. W-03 is a shop weld at N63 inside the third spool. Only the three explicit entries count. The **Fittings** tab counts five modelled elbows and leaves the five corresponding hydraulic loss entries blank. Choose **Line package HTML** for all sheets and registers for this line. Export HW-102 separately to see the valve deviation. See [line sheets](LINE_TAKEOFF.md) and [fitting quantities](LINE_FITTINGS.md).
 
+## Locate a change in support contact
+
+In **Deliverables → Line sheets**, select **HW-102 → Supports**. At N30 the sustained case has a closed seat. The operating case opens it by about 1.123 mm. Click N30 to locate it in 3D. Reopen the sheet on **HW-103** to inspect the smaller opening at N48 (about 0.049 mm). The [dimensioned return drawing](LINE_DIMENSIONS.md) shows the 24 m header in three 8 m sections.
+
+The [station assessment](STATION_STRUCTURE.md) accounts for all 27 support points. A search within 250 mm of steel matches 15 seats, each 240 mm above the member axis. Six points belong to equipment and six still need a load path. The export includes the moment from the offset. A geometric match alone cannot establish a connection.
+
+Choose **All runs → Supports → Load paths → Unassigned** to locate the six points. N14 carries about 5.16 kN downwards in OPE. Under **Beam candidate**, check the 14.15 mm insulation overlap at the seats.
+
+A [separate synthetic steel scenario](STATION_STEEL_SCENARIO.md) assumes fixed bases and weightless seat arms. It leaves equipment and unmatched loads outside the steel analysis. Its results never replace the source project.
+
 The structural overlay has 118 members for visual coordination. It has no capacity or stability result. Project checks can remain open even when the hydraulic and stress calculations converge. Drawings, welds and quantities are for planning review only.
 
 ## Reopen the files
@@ -30,5 +40,5 @@ From the web directory, run the integration checks with a built WASM module and 
 
 ```sh
 npm run build
-node --test tests/industrial-station-ui.test.mjs
+node --test tests/industrial-station-ui.test.mjs tests/line-supports*.test.mjs
 ```

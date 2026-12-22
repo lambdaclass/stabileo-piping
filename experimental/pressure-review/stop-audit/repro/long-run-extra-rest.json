@@ -1,0 +1,127 @@
+{
+  "command": "auditStress",
+  "network": {
+    "version": 1,
+    "name": "Pressure and gapped line stop",
+    "installTemperatureC": 20,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 1000,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 0
+    },
+    "materials": {
+      "steel": {
+        "name": "Constant-property steel",
+        "grade": "custom",
+        "eAmbientMpa": 200000,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 0.000012,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "COOL",
+        "name": "COOL",
+        "pressurePa": 1000000,
+        "temperatureC": 12,
+        "cycles": 1000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 80
+        }
+      },
+      {
+        "id": 2,
+        "position": [
+          9,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 3,
+        "position": [
+          10,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "lineStop",
+          "clearance_m": 0.0004,
+          "friction": 0
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      },
+      {
+        "id": 2,
+        "from": 2,
+        "to": 3,
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      }
+    ],
+    "obstacles": [],
+    "stressData": {
+      "cases": {}
+    }
+  },
+  "options": {
+    "enableBourdon": true
+  }
+}

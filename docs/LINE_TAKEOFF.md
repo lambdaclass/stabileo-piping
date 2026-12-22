@@ -12,6 +12,32 @@ Open the [cooling water review project](examples/cooling-water-review.json) in t
 
 The [line schedule](LINE_SCHEDULE.md) holds the line numbers and service names. The [equipment register](PLANT_EQUIPMENT.md) supplies the terminal nozzle IDs and coordinates. Repair unresolved nozzle assignments before exporting.
 
+## Read the dimensions and support loads
+
+Choose a spool and open [Spool detail](SPOOL_DETAIL.md) to see the basis for each review length and any missing inputs. The [dimension lines](LINE_DIMENSIONS.md) show centreline distances in mm. When geometry overlaps, check the footer for omitted dimensions and read the run table or switch views. A dimension across a manual split measures the model geometry before end deductions.
+
+Open **Supports** to calculate a support sheet for each operating condition. The selected line or spool filters the displayed nodes. The calculations use the whole network. Select a node number to leave the sheet and locate that support in 3D.
+
+- **Seat changes** compares sustained (SUS) and operating (OPE) vertical contact, with openings in mm. Lift-off means a seat closed in SUS opens in OPE. A dash means there is no reported vertical seat for that row.
+- **Forces and moments** gives the actions of the pipe on the support, in global axes with Z up. Values are in kN and kN·m at the pipe node. SUS and OPE are separate reference totals. Never add them together or count a shared support once per line.
+- **Locations** lists node coordinates in metres and adjoining line numbers. **Warnings** retains the solver messages for the whole network.
+
+**Load paths** looks for horizontal beam axes directly below the pipe node, up to 250 mm from the centreline. It uses the placed, visible steel reference and excludes the demo rack. This is a geometry check only. It does not create a connection or change the structural export tolerance. It considers straight beams with supported horizontal profiles, no imposed roll and no custom local axis. It excludes other members. A missing match requires review. An equipment connection and a beam at the same point, or several beam candidates, are marked ambiguous.
+
+The gaps are measured from the top of the beam to the bottom of the largest adjoining bare and insulated pipe envelopes at the node. Negative values indicate overlap. Check actual insulation cutbacks and shoe details separately. Choose a category to filter the table. Exports retain all categories in the selected scope, including the placed geometry fingerprint when available.
+
+**Export CSV** on this tab includes both totals and the warnings. **Line package HTML** includes the support register for the full numbered line. If the sheet is incomplete or the records do not match the model, the workbench withholds the support CSV and gives a reason in the package. A reported load does not establish support capacity. See [axial stop stiffness](PRESSURE_STOP_VALIDATION.md) and the [HX-201 structural assessment](STATION_STRUCTURE.md).
+
+### Axial stiffness of a line stop
+
+Select a line stop in the model and enter a positive **Axial stiffness (kN/m)**, or use the **Rate** column in the Supports grid. The value applies to both axial faces after the gap closes. On a horizontal pipe the vertical bearing keeps its automatic stiffness. Clearing the field restores the spacing-based estimate. Changing the support type removes the entry.
+
+The node editor shows the operating force of the support on the pipe in global XYZ. The support load sheet uses the opposite direction, the action on the support. Its location register and CSV record the stiffness choice. A change in stiffness requires fresh loads but does not change a spool's dimensional basis.
+
+Save the project JSON to retain the setting. Check it again after exchanging neutral files. The PCF and CII export commands warn that the axial stiffness is omitted. CII represents the stop as rigid. A loaded stop still requires independent review of the stop and anchor reactions.
+
+To reproduce the editor check, load the [10 m line](../experimental/pressure-review/stop-audit/repro/long-run.json) as a project using its `network` field. Select N2 and enter an illustrative 250000 kN/m. The default workbench calculation gives +31.307 kN along X on the pipe and −31.307 kN on the support. Repeat with the [extra vertical rest](../experimental/pressure-review/stop-audit/repro/long-run-extra-rest.json) and set the same stiffness at N3. The axial result stays the same. Running these files as audit commands enables Bourdon pressure elongation and gives a different result. Keep the calculation options with each comparison.
+
 ## What a spool means here
 
 The planner groups connected pipe runs and bend chords. Branches, equipment, line changes, recorded joints, inline components and recorded reducer centres interrupt a group. Use additional internal node numbers separated by commas or spaces. The planner rejects duplicate nodes, points off the selected route and existing boundaries. A single break can leave a closed loop connected around the other side.

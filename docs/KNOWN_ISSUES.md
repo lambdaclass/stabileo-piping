@@ -4,6 +4,10 @@ Updated 2026-12-17 for [held support friction](CORE_2_PRESSURE_CONTACT.md). Upda
 
 This file records reproduced defects and limits identified by the audits. Treat pass and certification results as valid only within the checks and assumptions used to produce them.
 
+## Axial line-stop loads
+
+By default, nonlinear line stops use a contact spring based on bending stiffness and support spacing. The [line stop editor](LINE_TAKEOFF.md#axial-stiffness-of-a-line-stop) also accepts an explicit axial stiffness. The [pressure and stop audit](PRESSURE_STOP_VALIDATION.md) found 16.24 kN versus 32.87 kN for a rigid reference at 10 m. The solver still reports its spring-model result. An axial force in a stop face triggers `LineStopStiffness` for the automatic estimate or `LineStopStiffnessInput` for an entered value. Both prevent strict audit sign-off. The support sheet warns for loaded OPE and installed SUS faces. A gravity bearing alone does not trigger this check. Verify stiffness independently before sizing stops or anchors.
+
 ## Stress sign-off and numerical certificates
 
 `auditStress` is stricter than the point estimate in `solveStress`. A material temperature outside the modelled range at installation or in any operating condition fails the audit (`temperatureOutOfRange`), even when the stress ratio is small. A failed check takes precedence over missing evidence. Sign-off requires a passing stress result, no open issues, and a valid certified upper bound on the maximum stress ratio no greater than 1.0. A missing bound (including disabled certification or sliding friction without a stress bound) or a bound above 1.0 with a passing estimate makes the audit **INCOMPLETE**, not proof of overload. A displacement certificate alone does not establish stress compliance. This is a software sign-off policy, not a code requirement for interval arithmetic. The separate coupled design check uses its configured limit and is not a substitute for this audit.

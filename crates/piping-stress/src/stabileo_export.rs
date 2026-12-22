@@ -771,6 +771,9 @@ pub fn stabileo_export(
                 _ => {}
             }
         }
+        if supports.iter().any(|p| p.position_m != p.application_point(model.as_ref())) {
+            notes.push("Attached loads include the moment of each force about its target (offset × force). Verify the physical seat and its ability to transmit that moment.".into());
+        }
         notes.push(
             "Merged model: the structural model's code with the support load cases and loads \
              appended; apply it in Stabileo's code panel (it replaces what the code covers, so \
@@ -822,6 +825,30 @@ fn header_lines(sheet: &SupportLoadSheet, placement: &StabileoPlacement) -> Vec<
     out
 }
 
+impl StabileoSupportPlacement {
+    fn application_point(&self, model: Option<&StabileoModel>) -> Vec3 {
+        match (&self.target, model) {
+            (StabileoTarget::Node { model_node_id, .. }, Some(m)) => m.nodes[model_node_id],
+            (StabileoTarget::Member { node_i, node_j, fraction, .. }, Some(m)) => {
+                let (a, b) = (m.nodes[node_i], m.nodes[node_j]);
+                std::array::from_fn(|i| a[i] + (b[i] - a[i]) * fraction)
+            }
+            _ => self.position_m,
+        }
+    }
+
+    // Keep the resultant about any origin when moving a wrench from the pipe
+    // centreline to a structural node or member axis. Both vectors are now in rack axes.
+    fn at_target(&self, model: Option<&StabileoModel>, mut load: [f64; 6]) -> [f64; 6] {
+        let [x, y, z] = sub(self.position_m, self.application_point(model));
+        let [fx, fy, fz, ..] = load;
+        load[3] += y * fz - z * fy;
+        load[4] += z * fx - x * fz;
+        load[5] += x * fy - y * fx;
+        load
+    }
+}
+
 fn write_fragment(
     sheet: &SupportLoadSheet,
     placement: &StabileoPlacement,
@@ -838,29 +865,7 @@ fn write_fragment(
     out.push(String::new());
     out.push("# Nodes: id x y z".into());
     for (i, (s, p)) in sheet.supports.iter().zip(supports).enumerate() {
-        // Where the node is written: on the model node or the member axis when attached.
-        let at = match (&p.target, model) {
-            (StabileoTarget::Node { model_node_id, .. }, Some(m)) => m.nodes[model_node_id],
-            (
-                StabileoTarget::Member {
-                    node_i,
-                    node_j,
-                    a_m,
-                    length_m,
-                    ..
-                },
-                Some(m),
-            ) => {
-                let (pi, pj) = (m.nodes[node_i], m.nodes[node_j]);
-                let s = a_m / length_m;
-                [
-                    pi[0] + (pj[0] - pi[0]) * s,
-                    pi[1] + (pj[1] - pi[1]) * s,
-                    pi[2] + (pj[2] - pi[2]) * s,
-                ]
-            }
-            _ => p.position_m,
-        };
+        let at = p.application_point(model);
         // Model node coordinates are written as read, so that the weld distance is 0.
         let xyz = if matches!(p.target, StabileoTarget::Node { .. }) {
             format!("{} {} {}", at[0], at[1], at[2])
@@ -891,7 +896,7 @@ fn write_fragment(
     let mut load_id = 0;
     for (col, case_id, _) in &cases {
         for (i, s) in sheet.supports.iter().enumerate() {
-            let l = placement.load(s.loads[*col]);
+            let l = supports[i].at_target(model, placement.load(s.loads[*col]));
             if l.iter().all(|v| v.abs() < STABILEO_ZERO) {
                 continue;
             }
@@ -962,7 +967,7 @@ fn write_merged(
     let mut load_id = model.max_load_id;
     for (col, case_id, _) in &cases {
         for (i, (s, p)) in sheet.supports.iter().zip(supports).enumerate() {
-            let l = placement.load(s.loads[*col]);
+            let l = p.at_target(Some(model), placement.load(s.loads[*col]));
             if l.iter().all(|v| v.abs() < STABILEO_ZERO) {
                 continue;
             }

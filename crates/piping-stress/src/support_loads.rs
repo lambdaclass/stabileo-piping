@@ -879,6 +879,11 @@ pub fn support_load_sheet(
         None,
     ));
 
+    for (label, state) in [("OPE", &ope), ("SUS installed", &sus_i)] {
+        for (node, entered) in c.loaded_line_stops(&state.gaps) {
+            warnings.push(crate::SolverDiagnostic::line_stop(node, entered, format!("{} {label}", cond.id)).summary());
+        }
+    }
     let ope_gap: HashMap<usize, &GapContactInfo> = ope.gaps.iter().map(|g| (g.id, g)).collect();
     let sus_gap: HashMap<usize, &GapContactInfo> = sus_i.gaps.iter().map(|g| (g.id, g)).collect();
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);

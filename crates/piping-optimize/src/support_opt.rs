@@ -392,6 +392,8 @@ pub fn optimize_supports(
     constraints: &CoupledConstraints,
     opts: &SupportOptimizationOptions,
 ) -> Result<SupportOptimization, String> {
+    // Trials move and replace supports, which would leave an entered stiffness on another kind.
+    net.reject_line_stop_stiffness("optimizeSupports")?;
     let mut search = Search {
         locks: SupportLocks::new(net, &opts.protected_nodes),
         constraints,
@@ -499,6 +501,22 @@ mod tests {
                 insulation_density_kg_m3: 0.0,
             },
             material: "a106".into(),
+        }
+    }
+
+    #[test]
+    fn support_searches_refuse_an_entered_line_stop_stiffness() {
+        let free = || SupportKind::Free;
+        let stop = SupportKind::LineStop { clearance_m: 0.0, friction: 0.0 };
+        let mut net = line([SupportKind::Anchor, free(), stop, free(), free(), SupportKind::Anchor]);
+        let id = net.nodes[3].id;
+        net.stress_data.line_stop_stiffness_kn_m.insert(id, 5e4);
+        let constraints = CoupledConstraints::default();
+        for error in [
+            optimize_supports(&net, &constraints, &Default::default()).unwrap_err(),
+            crate::support_milp::optimize_supports_exact(&net, &constraints, &Default::default()).unwrap_err(),
+        ] {
+            assert!(error.contains("cannot apply the entered line-stop stiffness"), "{error}");
         }
     }
 

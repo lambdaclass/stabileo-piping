@@ -194,6 +194,8 @@ fn ports(
             _ => return Err("Rack coupling accepts only frame loads".into()),
         }
     }
+    // Rack restraints hold a closed stop exactly at its gap.
+    net.reject_line_stop_stiffness("Rack review")?;
     if !net.stress_data.bilinear_stops.is_empty()
         || !net.stress_data.one_way_dofs.is_empty()
         || !net.stress_data.fixed_dofs.is_empty()

@@ -239,11 +239,11 @@ fn a_support_on_a_structural_node_loads_that_node() {
         "\ncase 2 D \"Do: Do\" category=\"permanent\" alternatives=\"piping-dead-load\"\n"
     ));
     assert!(appended.contains("\ncase 3 T \"Af: Af\" category=\"thermal\"\n"));
-    assert!(
-        appended
-            .contains("\nload nodal3d 8 nodeId=10 fx=0 fy=0 fz=-12.5 mx=0 my=0 mz=0 caseId=2\n"),
-        "{appended}"
-    );
+    let at_node = appended.lines().find(|l| l.starts_with("load nodal3d 8 nodeId=10 ")).unwrap();
+    close("Fz", field(at_node, "fz"), -12.5);
+    close("My from 3 mm offset", field(at_node, "my"), 0.0375);
+    close("Mx", field(at_node, "mx"), 0.0);
+    close("Mz", field(at_node, "mz"), 0.0);
     assert!(
         appended.contains("\nload nodal3d 9 nodeId=10 "),
         "{appended}"
@@ -295,7 +295,7 @@ fn a_support_inside_a_beam_becomes_a_point_load_on_it() {
     assert_eq!(point.len(), 2, "{merged}");
     assert_eq!(
         point[0],
-        "load pointOnElement3d 8 elementId=20 a=1.5 frame=\"global\" px=1 py=-2 pz=-30 mx=0.5 my=0 mz=0.25 caseId=2"
+        "load pointOnElement3d 8 elementId=20 a=1.5 frame=\"global\" px=1 py=-2 pz=-30 mx=0.44 my=0 mz=0.248 caseId=2"
     );
     // The fragment cannot load the existing member: its node is on the axis but loose, and the
     // warning says to use the merged model.
@@ -443,5 +443,25 @@ fn diagnostic_sheets_cannot_be_reexported_or_enveloped() {
         assert!(stabileo_export(&reopened, &with_model()).is_err());
         assert!(piping_stress::support_loads::stabileo_fragment(&reopened, None).is_empty());
         assert!(piping_stress::support_loads::support_load_envelope(&[good.clone(), reopened]).is_err());
+    }
+}
+
+#[test]
+fn transfer_rotates_before_taking_the_seat_moment_in_both_files() {
+    // Rotate the point to (3, 0, 5.24) and its force to (-3, 2, -4).
+    let e = export(
+        &[[0., -3., 5.24]],
+        [2., 3., -4., 1., 2., 3.],
+        StabileoExportOptions {
+            placement: StabileoPlacement { rotation_z_deg: 90., ..Default::default() },
+            tolerance_m: Some(0.25),
+            ..with_model()
+        },
+    );
+    for text in [e.fragment.as_str(), e.merged_model.as_deref().unwrap()] {
+        let l = text.lines().find(|l| l.starts_with("load ") && !l.starts_with("load nodal3d 7 ")).unwrap();
+        close("Mx", field(l, "mx"), -2.48);
+        close("My", field(l, "my"), 0.28);
+        close("Mz", field(l, "mz"), 3.);
     }
 }

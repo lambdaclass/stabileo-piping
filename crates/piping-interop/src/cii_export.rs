@@ -712,6 +712,9 @@ fn available_owner<T>(
 }
 
 fn report_unmapped(net: &PipingNetwork, warnings: &mut BTreeSet<String>) {
+    for (id, k) in &net.stress_data.line_stop_stiffness_kn_m {
+        warnings.insert(format!("Node {id} exports its line stop as rigid. Its entered axial stiffness {k} kN/m was omitted. Enter it in CAESAR before comparing reactions."));
+    }
     if !net.stress_data.inline_components.is_empty() {
         warnings.insert(format!("CII exports {} weighted flange or inline spans as pipe. Their dry masses are lost. Restore component weights before using reactions.", net.stress_data.inline_components.len()));
     }

@@ -154,3 +154,60 @@
 #line-drawings .ld-unmatched button {
   margin: 10px 8px 0 0;
 }
+#line-drawings .ld-support {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 4px;
+}
+#line-drawings .ld-support strong {
+  margin-right: auto;
+  font-size: 13px;
+}
+#line-drawings .ld-support [aria-pressed="true"] {
+  color: var(--text);
+  background: var(--accent-soft);
+  border-color: var(--accent);
+}
+#line-drawings .ld-basis {
+  margin: 6px 4px 12px;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+#line-drawings .ld-basis + table td {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  min-width: auto;
+}
+#line-drawings .ld-basis + table td:last-child {
+  white-space: normal;
+}
+#line-drawings .ld-change {
+  color: var(--warn, #a35712);
+  font-weight: 700;
+  background: color-mix(in srgb, currentColor 9%, transparent);
+}
+@media (max-width: 1160px) {
+  #line-drawings .modal-head { flex-wrap: wrap; gap: 8px; height: auto; }
+  #line-drawings .sub-pills { flex-wrap: wrap; }
+}
+#line-drawings .ld-tally {
+  display:flex;
+  flex-wrap:wrap;
+  gap:8px;
+  margin:10px 4px;
+}
+#line-drawings .ld-tally button {
+  padding:5px 10px;
+  border:var(--rule);
+  border-radius:4px;
+  font-size:12px;
+  font-weight:600;
+}
+#line-drawings .ld-basis {overflow-wrap:anywhere}
+
+#line-drawings .ld-tally [aria-pressed="true"] {
+  border-color:var(--accent);
+  box-shadow: inset 0 -2px var(--accent);
+}

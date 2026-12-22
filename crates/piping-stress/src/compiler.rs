@@ -196,6 +196,10 @@ pub(crate) struct CompiledModel {
     /// sustained loads are external nodal forces and, with Bourdon, the pressure elongation.
     pub dead_loads: Vec<SolverLoad3D>,
     pub gap_elements: Vec<GapElement>,
+    /// Axial faces only. The gravity bearing at a horizontal stop is independent.
+    pub axial_stop_faces: BTreeMap<usize, NodeId>,
+    /// Entered axial stiffness (kN/m) behind those faces. Other stops use the derived value.
+    line_stop_stiffness: BTreeMap<NodeId, f64>,
     pub use_nonlinear_contact: bool,
     /// Maps synthetic fixed ground node IDs back to the pipe `NodeId` they support.
     pub ground_to_pipe: HashMap<usize, NodeId>,
@@ -324,6 +328,11 @@ fn plan_offset(net: &PipingNetwork) -> Option<[f64; 2]> {
 /// Catch stale pressure and temperature inputs before merging case values with defaults.
 fn validate_overrides(net: &PipingNetwork, opts: &StressOptions) -> Result<(), String> {
     piping_ir::validate::validate_operating_cases(net)?;
+    if opts.use_nonlinear_contact {
+        net.validate_line_stop_stiffness()?;
+    } else {
+        net.reject_line_stop_stiffness("An analysis with linear supports")?;
+    }
     let edge_ids = std::cell::OnceCell::new();
     let check = |source: &str, values: &BTreeMap<EdgeId, f64>| -> Result<(), String> {
         if !values.is_empty() {
@@ -1478,6 +1487,7 @@ pub(crate) fn compile_frame(
     let mut sus_supports: HashMap<String, SolverSupport3D> = HashMap::new();
     let mut ope_supports: HashMap<String, SolverSupport3D> = HashMap::new();
     let mut gap_elements: Vec<GapElement> = Vec::new();
+    let mut axial_stop_faces = BTreeMap::new();
     let mut ground_to_pipe: HashMap<usize, NodeId> = HashMap::new();
     let mut next_support_id: usize = 1;
     let mut next_gap_id: usize = 1;
@@ -1816,18 +1826,26 @@ pub(crate) fn compile_frame(
                     ground_to_pipe.insert(ground_id, nid);
 
                     let penalty = penalties.get(&nid).copied().unwrap_or(1e6);
+                    let entered = net.stress_data.line_stop_stiffness_kn_m.get(&nid).copied();
+                    if let Some(k) = entered {
+                        warnings.push(format!(
+                            "N{nid}: both axial faces of the line stop use the entered stiffness {k} kN/m (lineStopStiffnessKnM). It is a user input that the program has not verified."
+                        ));
+                    }
+                    let axial_stiffness = entered.unwrap_or(penalty);
                     let clearance = clearance_m.max(0.0);
                     let mu = (friction > 0.0).then_some(friction);
 
                     if is_riser {
                         for normal in [[0.0, 0.0, 1.0], [0.0, 0.0, -1.0]] {
+                            axial_stop_faces.insert(next_gap_id, nid);
                             gap_elements.push(GapElement {
                                 id: next_gap_id,
                                 node_i: ground_id,
                                 node_j: nid,
                                 direction: 2,
                                 initial_gap: clearance,
-                                stiffness: penalty,
+                                stiffness: axial_stiffness,
                                 friction: None,
                                 friction_direction: None,
                                 friction_direction_2: None,
@@ -1857,13 +1875,14 @@ pub(crate) fn compile_frame(
                         next_gap_id += 1;
                         // Two opposing axial stops along the pipe run.
                         for along in [h_run, neg3(h_run)] {
+                            axial_stop_faces.insert(next_gap_id, nid);
                             gap_elements.push(GapElement {
                                 id: next_gap_id,
                                 node_i: ground_id,
                                 node_j: nid,
                                 direction: run_dir,
                                 initial_gap: clearance,
-                                stiffness: penalty,
+                                stiffness: axial_stiffness,
                                 friction: None,
                                 friction_direction: None,
                                 friction_direction_2: None,
@@ -1882,6 +1901,18 @@ pub(crate) fn compile_frame(
                 }
             }
         }
+    }
+
+    // Supported corners keep their node. Guard any stop that still does not reach the frame.
+    if let Some(id) = net
+        .stress_data
+        .line_stop_stiffness_kn_m
+        .keys()
+        .find(|&id| !axial_stop_faces.values().any(|node| node == id))
+    {
+        return Err(format!(
+            "lineStopStiffnessKnM at N{id}: the frame model has no axial stop faces there, so the value cannot be applied."
+        ));
     }
 
     // B31J bend flexibility: divide the bending stiffness of each bend chord by its factor.
@@ -2155,6 +2186,8 @@ pub(crate) fn compile_frame(
         ope_input,
         dead_loads,
         gap_elements,
+        axial_stop_faces,
+        line_stop_stiffness: net.stress_data.line_stop_stiffness_kn_m.clone(),
         use_nonlinear_contact,
         ground_to_pipe,
         elements: compiled_elements,
@@ -2401,6 +2434,20 @@ fn compile_snubbers(
 }
 
 impl CompiledModel {
+    /// Report actual forces, including a held face, rather than inferring contact
+    /// from the pipe reaction (which can also include bearing friction). The value is the
+    /// entered axial stiffness, if any.
+    pub(crate) fn loaded_line_stops(
+        &self,
+        gaps: &[crate::support_contact::GapContactInfo],
+    ) -> BTreeMap<NodeId, Option<f64>> {
+        gaps.iter()
+            .filter(|g| g.force != 0.0)
+            .filter_map(|g| self.axial_stop_faces.get(&g.id))
+            .map(|&node| (node, self.line_stop_stiffness.get(&node).copied()))
+            .collect()
+    }
+
     /// Whether a solver element is a B31J rigid length (`branch_rigid_lengths`). It lies inside
     /// the run pipe and carries no weight (Figure C-2-3, "Rigid element zero weight"), so the
     /// occasional cases give it no inertia and no wind.

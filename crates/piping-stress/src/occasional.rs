@@ -1381,6 +1381,8 @@ pub fn solve_slug_occasional(
         ));
     }
 
+    // Before the early return below, so a line without bends does not pass unseen.
+    net.reject_line_stop_stiffness("Slug analysis")?;
     let bend_forces = slug_bend_forces(net, spec)?;
     if bend_forces.is_empty() {
         return Ok(SlugEnvelopeResult {

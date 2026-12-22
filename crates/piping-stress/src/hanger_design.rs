@@ -124,6 +124,8 @@ pub fn design_spring_hangers(
         ..opts.clone()
     };
 
+    net.reject_line_stop_stiffness("Spring hanger sizing with linear supports")?;
+
     // Pass 1: Restrained weight run (rigid vertical restraint at every hanger node under SUS).
     let mut restrained_net = net.clone();
     for n in &mut restrained_net.nodes {
