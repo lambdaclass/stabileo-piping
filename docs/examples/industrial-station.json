@@ -1,0 +1,2883 @@
+{
+  "network": {
+    "version": 1,
+    "name": "Hot water circulation · HX-201",
+    "installTemperatureC": 21,
+    "fluid": {
+      "name": "Water 150C",
+      "densityKgM3": 917,
+      "dynamicViscosityPaS": 0.0001825,
+      "vaporPressurePa": 475800
+    },
+    "materials": {
+      "a106": {
+        "alphaPerC": 0.0000121,
+        "densityKgM3": 7850,
+        "eAmbientMpa": 202280,
+        "grade": "a106GrB",
+        "name": "ASTM A106 Gr. B",
+        "nu": 0.3,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "OPE1",
+        "name": "Normal Hot Water Transfer (150 C, 1.5 MPa)",
+        "temperatureC": 150,
+        "pressurePa": 1500000,
+        "cycles": 7000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "name": "HEADER_REF",
+        "position": [
+          0,
+          0,
+          4
+        ],
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 82
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 2,
+        "name": "SUCT_DROP",
+        "position": [
+          0,
+          0,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 3,
+        "name": "SUCT_HDR",
+        "position": [
+          3.5,
+          0,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 4,
+        "name": "PUMP_A_SUC",
+        "position": [
+          0.5,
+          -2.5,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 5,
+        "name": "PUMP_A_DIS",
+        "position": [
+          2,
+          -2.5,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 6,
+        "name": "PUMP_B_SUC",
+        "position": [
+          0.5,
+          2.5,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 7,
+        "name": "PUMP_B_DIS",
+        "position": [
+          2,
+          2.5,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 8,
+        "name": "DIS_A_ELBOW",
+        "position": [
+          5,
+          -2.5,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 9,
+        "name": "DIS_B_ELBOW",
+        "position": [
+          5,
+          2.5,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 10,
+        "name": "DIS_HDR",
+        "position": [
+          5,
+          0,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 11,
+        "name": "VALVE_OUT",
+        "position": [
+          7,
+          0,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 12,
+        "name": "RACK_MID",
+        "position": [
+          11.5,
+          0,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "guide",
+          "clearance_m": 0.005,
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 13,
+        "name": "RACK_TURN",
+        "position": [
+          16,
+          0,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 14,
+        "name": "EXP_MID",
+        "position": [
+          16,
+          2.5,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 15,
+        "name": "RISER_BOT",
+        "position": [
+          16,
+          5,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 16,
+        "name": "RISER_TOP",
+        "position": [
+          16,
+          5,
+          7
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 17,
+        "name": "HX-201 IN",
+        "position": [
+          18,
+          5,
+          7
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0.044
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 18,
+        "name": "SUC-IN-A",
+        "position": [
+          3.5,
+          -0.45,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 19,
+        "name": "SUC-OUT-A",
+        "position": [
+          3.5,
+          -0.8,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 20,
+        "name": "NR-IN-A",
+        "position": [
+          5,
+          -1.95,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 21,
+        "name": "NR-OUT-A",
+        "position": [
+          5,
+          -1.58,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 22,
+        "name": "DIS-IN-A",
+        "position": [
+          5,
+          -1.2,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 23,
+        "name": "DIS-OUT-A",
+        "position": [
+          5,
+          -0.85,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 24,
+        "name": "SUC-IN-B",
+        "position": [
+          3.5,
+          0.45,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 25,
+        "name": "SUC-OUT-B",
+        "position": [
+          3.5,
+          0.8,
+          1
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 26,
+        "name": "NR-IN-B",
+        "position": [
+          5,
+          1.95,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 27,
+        "name": "NR-OUT-B",
+        "position": [
+          5,
+          1.58,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 28,
+        "name": "DIS-IN-B",
+        "position": [
+          5,
+          1.2,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 29,
+        "name": "DIS-OUT-B",
+        "position": [
+          5,
+          0.85,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 30,
+        "name": "RACK-SEAT-13",
+        "position": [
+          15.25,
+          0,
+          3.2
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 31,
+        "name": "RACK-SEAT-17",
+        "position": [
+          17.3,
+          5,
+          7
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 32,
+        "position": [
+          3.5,
+          -1.3,
+          1
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 33,
+        "position": [
+          0.5,
+          -1.3,
+          1
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 34,
+        "position": [
+          2,
+          -2.5,
+          1.4
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 35,
+        "position": [
+          5,
+          -2.5,
+          1.4
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 36,
+        "position": [
+          3.5,
+          1.3,
+          1
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 37,
+        "position": [
+          0.5,
+          1.3,
+          1
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 38,
+        "position": [
+          2,
+          2.5,
+          1.4
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 39,
+        "position": [
+          5,
+          2.5,
+          1.4
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 40,
+        "position": [
+          2.5,
+          -1.3,
+          1
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 41,
+        "position": [
+          2.5,
+          1.3,
+          1
+        ],
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 42,
+        "position": [
+          8.95,
+          0,
+          3.2
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 43,
+        "position": [
+          9.55,
+          0,
+          3.2
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 44,
+        "position": [
+          16,
+          5,
+          4.9
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 45,
+        "position": [
+          16,
+          5,
+          5.300000000000001
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 46,
+        "position": [
+          22.6,
+          5,
+          7
+        ],
+        "name": "HX-201 OUT",
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": -0.044
+        },
+        "support": {
+          "kind": "anchor"
+        }
+      },
+      {
+        "id": 47,
+        "position": [
+          24,
+          5,
+          7
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 48,
+        "position": [
+          24,
+          6.6,
+          7
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 49,
+        "position": [
+          24,
+          8,
+          7
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 50,
+        "position": [
+          24,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 51,
+        "position": [
+          22,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 52,
+        "position": [
+          18,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 53,
+        "position": [
+          14,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 54,
+        "position": [
+          10,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 55,
+        "position": [
+          6,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 56,
+        "position": [
+          2,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 57,
+        "position": [
+          0,
+          8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 58,
+        "position": [
+          0,
+          6.8,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 59,
+        "position": [
+          0,
+          4,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "rest",
+          "friction": 0.3
+        }
+      },
+      {
+        "id": 60,
+        "position": [
+          0,
+          0,
+          5.5
+        ],
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        },
+        "support": {
+          "kind": "free"
+        }
+      },
+      {
+        "id": 61,
+        "position": [
+          16,
+          8,
+          5.5
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 62,
+        "position": [
+          8,
+          8,
+          5.5
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      },
+      {
+        "id": 63,
+        "position": [
+          4,
+          8,
+          5.5
+        ],
+        "support": {
+          "kind": "free"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "name": "SUCT_VERTICAL",
+        "from": 1,
+        "to": 2,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.5,
+          "bend_radius_m": 0.2525,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 2,
+        "name": "SUCT_MAIN",
+        "from": 2,
+        "to": 3,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.3,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 3,
+        "name": "SUCT_BRANCH_A",
+        "from": 19,
+        "to": 32,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.4,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 4,
+        "name": "PUMP_A",
+        "from": 4,
+        "to": 5,
+        "kind": {
+          "kind": "pump",
+          "dn": 150,
+          "schedule": "40",
+          "curve": {
+            "shutoffHeadM": 110,
+            "designFlowM3S": 0.025,
+            "designHeadM": 85,
+            "npshRequiredM": 4.5
+          }
+        },
+        "material": "a106"
+      },
+      {
+        "id": 5,
+        "name": "SUCT_BRANCH_B",
+        "from": 25,
+        "to": 36,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.4,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 6,
+        "name": "PUMP_B",
+        "from": 6,
+        "to": 7,
+        "kind": {
+          "kind": "pump",
+          "dn": 150,
+          "schedule": "40",
+          "curve": {
+            "shutoffHeadM": 110,
+            "designFlowM3S": 0.025,
+            "designHeadM": 85,
+            "npshRequiredM": 4.5
+          }
+        },
+        "material": "a106"
+      },
+      {
+        "id": 7,
+        "name": "DIS_RISER_A",
+        "from": 5,
+        "to": 34,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.3,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 8,
+        "name": "DIS_HDR_A",
+        "from": 8,
+        "to": 20,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.4,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 9,
+        "name": "DIS_RISER_B",
+        "from": 7,
+        "to": 38,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.3,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 10,
+        "name": "DIS_HDR_B",
+        "from": 9,
+        "to": 26,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.4,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 11,
+        "name": "CONTROL_VALVE",
+        "from": 10,
+        "to": 11,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "minor_loss_k": 3.5,
+          "mass_kg": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 12,
+        "name": "RACK_RUN_1",
+        "from": 11,
+        "to": 42,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 13,
+        "name": "RACK_RUN_2",
+        "from": 30,
+        "to": 13,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.3,
+          "bend_radius_m": 0.2525,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 14,
+        "name": "EXPANSION_LEG_1",
+        "from": 13,
+        "to": 14,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 15,
+        "name": "EXPANSION_LEG_2",
+        "from": 14,
+        "to": 15,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.3,
+          "bend_radius_m": 0.2525,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 16,
+        "name": "HX_RISER",
+        "from": 15,
+        "to": 44,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 17,
+        "name": "HX_APPROACH",
+        "from": 31,
+        "to": 17,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.5,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 18,
+        "name": "BRANCH-A",
+        "from": 3,
+        "to": 18,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 19,
+        "name": "HV-10A",
+        "from": 18,
+        "to": 19,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "minor_loss_k": 0.15,
+          "mass_kg": 53
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 20,
+        "name": "NRV-10A",
+        "from": 20,
+        "to": 21,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "control": {
+            "type": "check"
+          },
+          "minor_loss_k": 2,
+          "mass_kg": 46
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 21,
+        "name": "LINK-A",
+        "from": 21,
+        "to": 22,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 22,
+        "name": "HV-20A",
+        "from": 22,
+        "to": 23,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "minor_loss_k": 0.15,
+          "mass_kg": 53
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 23,
+        "name": "COLLECT-A",
+        "from": 23,
+        "to": 10,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 24,
+        "name": "BRANCH-B",
+        "from": 3,
+        "to": 24,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 25,
+        "name": "HV-10B",
+        "from": 24,
+        "to": 25,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "minor_loss_k": 0.15,
+          "mass_kg": 53
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 26,
+        "name": "NRV-10B",
+        "from": 26,
+        "to": 27,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "control": {
+            "type": "check"
+          },
+          "minor_loss_k": 2,
+          "mass_kg": 46
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 27,
+        "name": "LINK-B",
+        "from": 27,
+        "to": 28,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 28,
+        "name": "HV-20B",
+        "from": 28,
+        "to": 29,
+        "kind": {
+          "kind": "valve",
+          "dn": 150,
+          "schedule": "40",
+          "open": true,
+          "minor_loss_k": 0.15,
+          "mass_kg": 53
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 29,
+        "name": "COLLECT-B",
+        "from": 29,
+        "to": 10,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 30,
+        "name": "APPROACH-13",
+        "from": 12,
+        "to": 30,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 31,
+        "name": "APPROACH-17",
+        "from": 16,
+        "to": 31,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 32,
+        "from": 32,
+        "to": 40,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 33,
+        "from": 33,
+        "to": 4,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 34,
+        "from": 34,
+        "to": 35,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 35,
+        "from": 35,
+        "to": 8,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "bend_radius_m": 0.2525,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 36,
+        "from": 36,
+        "to": 41,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 37,
+        "from": 37,
+        "to": 6,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 38,
+        "from": 38,
+        "to": 39,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 39,
+        "from": 39,
+        "to": 9,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "bend_radius_m": 0.2525,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 40,
+        "from": 40,
+        "to": 33,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 41,
+        "from": 41,
+        "to": 37,
+        "material": "a106",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "bend_radius_m": 0.229,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-101",
+          "service": "Pump suction",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 42,
+        "name": "FT-101",
+        "from": 42,
+        "to": 43,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 43,
+        "name": "RACK_RUN_1_OUT",
+        "from": 43,
+        "to": 12,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 44,
+        "name": "FE-102",
+        "from": 44,
+        "to": 45,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 45,
+        "name": "HX_RISER_OUT",
+        "from": 45,
+        "to": 16,
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0.3,
+          "bend_radius_m": 0.2525,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-102",
+          "service": "Pump discharge",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 46,
+        "from": 46,
+        "to": 47,
+        "name": "RETURN_1",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120,
+          "bend_radius_m": 0.229
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 47,
+        "from": 47,
+        "to": 48,
+        "name": "RETURN_2",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 48,
+        "from": 48,
+        "to": 49,
+        "name": "RETURN_3",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120,
+          "bend_radius_m": 0.229
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 49,
+        "from": 49,
+        "to": 50,
+        "name": "RETURN_4",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120,
+          "bend_radius_m": 0.229
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 50,
+        "from": 50,
+        "to": 51,
+        "name": "RETURN_5",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 51,
+        "from": 51,
+        "to": 52,
+        "name": "RETURN_6",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 52,
+        "from": 52,
+        "to": 61,
+        "name": "RETURN_7",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 53,
+        "from": 53,
+        "to": 54,
+        "name": "RETURN_8",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 54,
+        "from": 54,
+        "to": 62,
+        "name": "RETURN_9",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 55,
+        "from": 55,
+        "to": 63,
+        "name": "RETURN_10",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 56,
+        "from": 56,
+        "to": 57,
+        "name": "RETURN_11",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120,
+          "bend_radius_m": 0.229
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 57,
+        "from": 57,
+        "to": 58,
+        "name": "RETURN_12",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 58,
+        "from": 58,
+        "to": 59,
+        "name": "RETURN_13",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 59,
+        "from": 59,
+        "to": 60,
+        "name": "RETURN_14",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120,
+          "bend_radius_m": 0.229
+        },
+        "material": "a106",
+        "hydraulicData": {
+          "fittings": [
+            {
+              "kind": "elbow90",
+              "radiusRatio": 1.5
+            }
+          ]
+        },
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 60,
+        "from": 60,
+        "to": 1,
+        "name": "RETURN_15",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 61,
+        "from": 61,
+        "to": 53,
+        "name": "RETURN_7_B",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 62,
+        "from": 62,
+        "to": 55,
+        "name": "RETURN_9_B",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      },
+      {
+        "id": 63,
+        "from": 63,
+        "to": 56,
+        "name": "RETURN_10_B",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 0.000045,
+          "minor_loss_k": 0,
+          "insulation_thickness_m": 0.05,
+          "insulation_density_kg_m3": 120
+        },
+        "material": "a106",
+        "lineSpec": {
+          "number": "HW-103",
+          "service": "Exchanger return",
+          "pipingClass": "CS-150"
+        }
+      }
+    ],
+    "obstacles": [
+      {
+        "id": "OBS-BAY-1",
+        "name": "Pipe Rack Column & Exchanger Bay",
+        "min": [
+          9,
+          1.5,
+          0
+        ],
+        "max": [
+          13,
+          4,
+          5.5
+        ],
+        "marginM": 0.25
+      }
+    ],
+    "stressData": {
+      "pumps": {
+        "4": {
+          "centerM": [
+            0.5,
+            -2.5,
+            1
+          ],
+          "shaftAxis": [
+            0,
+            -1,
+            0
+          ]
+        },
+        "6": {
+          "centerM": [
+            0.5,
+            2.5,
+            1
+          ],
+          "shaftAxis": [
+            0,
+            1,
+            0
+          ]
+        }
+      },
+      "inlineComponents": {
+        "21": {
+          "kind": "flange",
+          "massKg": 25
+        },
+        "27": {
+          "kind": "flange",
+          "massKg": 38
+        },
+        "42": {
+          "kind": "inline",
+          "massKg": 84
+        },
+        "44": {
+          "kind": "inline",
+          "massKg": 47
+        }
+      },
+      "corrosionAllowanceM": 0.001
+    },
+    "plantEquipment": [
+      {
+        "nodeId": 17,
+        "tag": "HX-201",
+        "nozzle": "IN",
+        "kind": "exchanger",
+        "dn": 150,
+        "diameterM": 1.2,
+        "lengthM": 3.2,
+        "projectionM": 0.4,
+        "limits": {
+          "source": "Illustrative loads only · DEMO 1",
+          "fx": 10,
+          "my": 5
+        }
+      },
+      {
+        "nodeId": 46,
+        "tag": "HX-201",
+        "nozzle": "OUT",
+        "kind": "exchanger",
+        "dn": 150,
+        "diameterM": 1.2,
+        "lengthM": 3.2,
+        "projectionM": 0.4,
+        "limits": {
+          "source": "Illustrative loads only · DEMO 1",
+          "fx": 10,
+          "my": 5
+        }
+      }
+    ],
+    "pipingClasses": [
+      {
+        "name": "CS-150",
+        "revision": "DEMO",
+        "source": "Example piping specification · DEMO 1",
+        "sizes": [
+          {
+            "dnMin": 150,
+            "dnMax": 150,
+            "schedules": [
+              "40"
+            ],
+            "material": "ASTM A106 Gr. B",
+            "minRemainingWallMm": 5,
+            "millTolerancePct": 12.5,
+            "minCorrosionMm": 1
+          }
+        ],
+        "limitSource": "Illustrative project limits only",
+        "limits": [
+          {
+            "maxTemperatureC": 180,
+            "maxPressureBarG": 18
+          }
+        ],
+        "minBendRadiusNps": 1.5,
+        "minTemperatureC": 0,
+        "designScenarios": [
+          {
+            "name": "Design envelope",
+            "line": "HW-101",
+            "pressureBarG": 16,
+            "temperatureC": 160,
+            "source": "Illustrative design inputs · DEMO 1"
+          },
+          {
+            "name": "Design envelope",
+            "line": "HW-102",
+            "pressureBarG": 16,
+            "temperatureC": 160,
+            "source": "Illustrative design inputs · DEMO 1"
+          },
+          {
+            "name": "Design envelope",
+            "line": "HW-103",
+            "pressureBarG": 16,
+            "temperatureC": 160,
+            "source": "Illustrative design inputs · DEMO 1"
+          }
+        ],
+        "componentRules": [
+          {
+            "type": "valve",
+            "dnMin": 150,
+            "dnMax": 150,
+            "ratingClass": "Class 150",
+            "material": "WCB"
+          },
+          {
+            "type": "flange",
+            "dnMin": 150,
+            "dnMax": 150,
+            "ratingClass": "Class 150",
+            "material": "A105"
+          }
+        ],
+        "componentDatasheets": [
+          {
+            "identity": {
+              "run": 11,
+              "type": "valve",
+              "tag": "CONTROL_VALVE",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 10,
+              "to": 11
+            },
+            "source": "Synthetic sheet · CONTROL_VALVE · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 15.5
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 19,
+              "type": "valve",
+              "tag": "HV-10A",
+              "line": "HW-101",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 18,
+              "to": 19
+            },
+            "source": "Synthetic sheet · HV-10A · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 20,
+              "type": "valve",
+              "tag": "NRV-10A",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "check",
+              "from": 20,
+              "to": 21
+            },
+            "source": "Synthetic sheet · NRV-10A · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 21,
+              "type": "flange",
+              "tag": "LINK-A",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 21,
+              "to": 22
+            },
+            "source": "Synthetic sheet · LINK-A · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "A105",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 22,
+              "type": "valve",
+              "tag": "HV-20A",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 22,
+              "to": 23
+            },
+            "source": "Synthetic sheet · HV-20A · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 25,
+              "type": "valve",
+              "tag": "HV-10B",
+              "line": "HW-101",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 24,
+              "to": 25
+            },
+            "source": "Synthetic sheet · HV-10B · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 26,
+              "type": "valve",
+              "tag": "NRV-10B",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "check",
+              "from": 26,
+              "to": 27
+            },
+            "source": "Synthetic sheet · NRV-10B · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 27,
+              "type": "flange",
+              "tag": "LINK-B",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 27,
+              "to": 28
+            },
+            "source": "Synthetic sheet · LINK-B · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "A105",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          },
+          {
+            "identity": {
+              "run": 28,
+              "type": "valve",
+              "tag": "HV-20B",
+              "line": "HW-102",
+              "dn": 150,
+              "schedule": "40",
+              "modelMaterial": "ASTM A106 Gr. B",
+              "control": "",
+              "from": 28,
+              "to": 29
+            },
+            "source": "Synthetic sheet · HV-20B · DEMO 1",
+            "ratingClass": "Class 150",
+            "material": "WCB",
+            "dn": 150,
+            "minTemperatureC": 0,
+            "limits": [
+              {
+                "maxTemperatureC": 180,
+                "maxPressureBarG": 18
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    "linePlans": [
+      {
+        "line": "HW-103",
+        "basis": "c4ea8181e24e40cd304bcbccc5a19920388eb71f43d15c6e6ded3783311acab8",
+        "breaks": [
+          61,
+          62
+        ],
+        "allowances": [],
+        "welds": [
+          {
+            "id": "W-01",
+            "node": 61,
+            "place": "field",
+            "detail": "Pipe to pipe · butt weld",
+            "source": "Illustrative return layout · DEMO 1"
+          },
+          {
+            "id": "W-02",
+            "node": 62,
+            "place": "field",
+            "detail": "Pipe to pipe · butt weld",
+            "source": "Illustrative return layout · DEMO 1"
+          },
+          {
+            "id": "W-03",
+            "node": 63,
+            "place": "shop",
+            "detail": "Pipe to pipe · butt weld",
+            "source": "Illustrative return layout · DEMO 1"
+          }
+        ]
+      }
+    ]
+  }
+}

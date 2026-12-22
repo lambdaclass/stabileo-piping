@@ -21,6 +21,9 @@ import { memberPanel } from "./member-diagram.ts";
 import { waveControls } from "./wave-playback.ts";
 import { modalControls } from "./modal-playback.ts";
 import { revisionPanel } from "./revisions.ts";
+import station from "../../docs/examples/industrial-station.json";
+import stationCatalog from "../../docs/examples/industrial-station.catalog.json";
+import stationFrame from "../../docs/examples/industrial-station.frame.txt?raw";
 import { addPressureExamples, pressureExamples } from "./pressure-examples.ts";
 import { StructuralReview } from "./structural-review.ts";
 import { reviewReducers } from "./reducer-review.ts";
@@ -2132,7 +2135,9 @@ class PipingWorkbenchApp {
     const revision = ++this.importRevision;
     try {
       const example = pressureExamples.find(sample=>sample.id===name);
-      const res = example ? await engine.evaluateWireNetwork(example.network)
+      const res = name === "industrial-station"
+        ? await engine.evaluateWireNetwork(station.network, { hydraulicOptions: { includeLossDetails: true } })
+        : example ? await engine.evaluateWireNetwork(example.network)
         : name==="pump-to-vessel" || name==="loop-network" ? await engine.loadExample(name) : undefined;
       if (!res || revision !== this.importRevision) return;
       this.reportInfo = undefined;
@@ -2140,6 +2145,11 @@ class PipingWorkbenchApp {
       this.renderedEditorKey = "";
       this.historyResetPending = true;
       this.loadBundle(res.bundle, false, res.solveMs);
+      if (name === "industrial-station") {
+        this.applyCatalog(parseCatalog(JSON.stringify(stationCatalog), res.bundle.network));
+        this.showStructure(stationFrame, "HX-201 · reference steel", "file");
+        this.viewer.setViewPreset("fit");
+      }
       this.updateExampleSelection(name);
       if (example) {
         this.switchTab("issues");

@@ -1,0 +1,178 @@
+{
+  "spec": "HX-201 circulation",
+  "source": "Illustrative placement and equipment, WIKA 213.53 instrument dimensions",
+  "revision": "1",
+  "accessories": [
+    {
+      "node": 11,
+      "tag": "PI-101",
+      "family": "gauge",
+      "template": {
+        "name": "WIKA · radial gauge NS 100",
+        "family": "gauge",
+        "maker": "WIKA",
+        "model": "213.53 NS 100 G ½ B",
+        "revision": "PM 02.12 · 11/2026 p. 9",
+        "url": "https://www.wika.com/media/Data-sheets/Pressure/Pressure-gauges/ds_pm0212_en_co.pdf#page=9",
+        "mm": {
+          "diameter": 107,
+          "depth": 48,
+          "back": 15.5,
+          "height": 87,
+          "square": 22
+        }
+      },
+      "rotationDeg": 0,
+      "extensionMm": 175,
+      "diameterM": 0.107,
+      "heightM": 0.262
+    }
+  ],
+  "valves": [
+    {
+      "edge": 11,
+      "dn": 150,
+      "family": "control",
+      "actuator": "pneumatic",
+      "connection": "weldNeck",
+      "faceM": 0.48,
+      "pressureClass": "Demo"
+    },
+    {
+      "edge": 19,
+      "dn": 150,
+      "family": "gate",
+      "actuator": "manual",
+      "connection": "weldNeck",
+      "faceM": 0.31,
+      "pressureClass": "Demo"
+    },
+    {
+      "edge": 20,
+      "dn": 150,
+      "family": "check",
+      "actuator": "none",
+      "connection": "weldNeck",
+      "faceM": 0.31,
+      "pressureClass": "Demo"
+    },
+    {
+      "edge": 22,
+      "dn": 150,
+      "family": "gate",
+      "actuator": "manual",
+      "connection": "weldNeck",
+      "faceM": 0.31,
+      "pressureClass": "Demo"
+    },
+    {
+      "edge": 25,
+      "dn": 150,
+      "family": "gate",
+      "actuator": "manual",
+      "connection": "weldNeck",
+      "faceM": 0.31,
+      "pressureClass": "Demo"
+    },
+    {
+      "edge": 26,
+      "dn": 150,
+      "family": "check",
+      "actuator": "none",
+      "connection": "weldNeck",
+      "faceM": 0.31,
+      "pressureClass": "Demo"
+    },
+    {
+      "edge": 28,
+      "dn": 150,
+      "family": "gate",
+      "actuator": "manual",
+      "connection": "weldNeck",
+      "faceM": 0.31,
+      "pressureClass": "Demo"
+    }
+  ],
+  "envelopes": [
+    {
+      "anchor": "edge",
+      "id": 4,
+      "edgeKind": "pump",
+      "dn": 150,
+      "part": "motor",
+      "shape": "cylinderY",
+      "diameterM": 0.45,
+      "lengthM": 0.65,
+      "offsetM": [
+        -0.75,
+        -1,
+        0
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "anchor": "edge",
+      "id": 4,
+      "edgeKind": "pump",
+      "dn": 150,
+      "part": "coupling",
+      "shape": "cylinderY",
+      "diameterM": 0.24,
+      "lengthM": 0.36,
+      "offsetM": [
+        -0.75,
+        -0.46,
+        0
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "anchor": "edge",
+      "id": 6,
+      "edgeKind": "pump",
+      "dn": 150,
+      "part": "motor",
+      "shape": "cylinderY",
+      "diameterM": 0.45,
+      "lengthM": 0.65,
+      "offsetM": [
+        -0.75,
+        1,
+        0
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    },
+    {
+      "anchor": "edge",
+      "id": 6,
+      "edgeKind": "pump",
+      "dn": 150,
+      "part": "coupling",
+      "shape": "cylinderY",
+      "diameterM": 0.24,
+      "lengthM": 0.36,
+      "offsetM": [
+        -0.75,
+        0.46,
+        0
+      ],
+      "rotationDeg": [
+        0,
+        0,
+        0
+      ]
+    }
+  ]
+}

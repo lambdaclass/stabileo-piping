@@ -1,0 +1,34 @@
+# Twin pumps and exchanger HX-201
+
+Open **Model → Examples → Twin pumps & exchanger**. The workbench solves the model locally and loads the visual catalog and the steel reference. This exercise uses synthetic equipment records and deliberately leaves one design deviation visible.
+
+## Trace the flow
+
+The hot water model has three numbered DN150 lines and two pump bodies. Follow the runs from the fixed-head header at N1, through both operating pumps and into the exchanger at N17. Follow the return from N46 back to N1.
+
+| Line | Service | Runs | Pipe centreline |
+| --- | --- | ---: | ---: |
+| HW-101 | Pump suction | 14 | 16.8 m |
+| HW-102 | Pump discharge | 29 | 32.0 m |
+| HW-103 | Exchanger return | 18 | 39.4 m |
+
+The model imposes a 44 L/s withdrawal at N17 and an equal injection at N46. Each pump carries 22 L/s in this symmetric hydraulic layout. The fixed-head node sets the pressure reference. The model assumes water at 150 °C on both sides. It does not predict exchanger pressure drop, heat transfer or the operating flow of an unrestricted circuit.
+
+## Review three decisions
+
+1. **Model → Equipment → Nozzle loads**. HX-201 has one 3.2 m shell, 1.2 m in diameter, with opposing nozzles 4.6 m apart. Select the register to see the two pipe terminals. The loads table keeps operating and sustained cases separate at each nozzle. Only global FX and MY have example limits. The other four components remain unchecked. Each pipe ends at its own anchor, so the shell transfers no stiffness between ends. See [equipment and nozzles](PLANT_EQUIPMENT.md).
+2. **Model → Pipe classes → Line check**. Filter for E11. The example control valve is within its entered operating limits. Its datasheet permits 15.5 bar(g) up to 180 °C. The design case calls for 16 bar(g) at 160 °C and the piping class permits 18 bar(g). The valve determines the deviation. To try an alternate record, edit both the source and limit in **Class rules** and apply the change. The missing branch detail at N10 remains a separate finding. All nine valve and flange records use invented values for this exercise. No pressure limit is inferred from a class number. See [project rules](PIPING_CLASSES.md).
+3. **Deliverables → Line sheets → HW-103**. The saved plan splits at N61 and N62. W-01 and W-02 are field welds at these boundaries. W-03 is a shop weld at N63 inside the third spool. Only the three explicit entries count. The **Fittings** tab counts five modelled elbows and leaves the five corresponding hydraulic loss entries blank. Choose **Line package HTML** for all sheets and registers for this line. Export HW-102 separately to see the valve deviation. See [line sheets](LINE_TAKEOFF.md) and [fitting quantities](LINE_FITTINGS.md).
+
+The structural overlay has 118 members for visual coordination. It has no capacity or stability result. Project checks can remain open even when the hydraulic and stress calculations converge. Drawings, welds and quantities are for planning review only.
+
+## Reopen the files
+
+The built-in example loads the [network](examples/industrial-station.json), [visual catalog](examples/industrial-station.catalog.json) and [steel reference](examples/industrial-station.frame.txt) together. When opening the network file directly, load the other two files separately from **Visual catalog** and **Structure**. The saved network includes nozzle records, line assignments, project rules and the return weld plan.
+
+From the web directory, run the integration checks with a built WASM module and Playwright Chromium installed.
+
+```sh
+npm run build
+node --test tests/industrial-station-ui.test.mjs
+```

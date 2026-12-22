@@ -216,6 +216,13 @@ Enable [Search suction rests](docs/PUMP_ROUTING.md#search-pump-positions-and-suc
 to compare support locations as well. The sampled layout uses slightly different
 bend positions from the saved example in the animation.
 
+### Follow a line through the station
+
+Choose **Examples → Twin pumps & exchanger** to load the [HX-201 circulation example](docs/INDUSTRIAL_STATION.md)
+with its steelwork and valve catalog. Check why a valve meets the operating pressure
+but falls short at design pressure, then open **Deliverables → Line sheets** to
+inspect the return line’s three spools and weld locations.
+
 ### Recreate the smaller example
 
 [![The built-in example with both vessels, the pumps and the steel rack](docs/media/hot-water-installation.webp)](docs/media/hot-water-installation.webp)
