@@ -15,8 +15,12 @@ import { splitSeats } from "../../web/src/structure-exchange-seats.ts";
 
 const file = (p) => new URL(p, import.meta.url);
 wasm.initSync({ module: readFileSync(file("../../web/src/wasm/piping_wasm_bg.wasm")) });
-export const stationNetwork = () => JSON.parse(readFileSync(file("../../docs/examples/industrial-station.json"), "utf8"));
-export const stationFrame = () => readFileSync(file("../../docs/examples/industrial-station.frame.txt"), "utf8");
+export const stationSources = Object.freeze({
+  network: "docs/examples/industrial-station.json",
+  frame: "docs/examples/industrial-station.frame.txt",
+});
+export const stationNetwork = () => JSON.parse(readFileSync(file("../../" + stationSources.network), "utf8"));
+export const stationFrame = () => readFileSync(file("../../" + stationSources.frame), "utf8");
 
 // Seat search radius. The matched seats are 240 mm above the beam axes, so the
 // exporter's 5 mm default finds none. Matching is geometric, not a connection.

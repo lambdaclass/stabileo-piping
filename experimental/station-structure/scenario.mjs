@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import * as wasm from "../../web/src/wasm/piping_wasm.js";
 import { rackGravity } from "../../web/src/structure-exchange-frame.ts";
-import { assess, readFrame, stationFrame } from "./assess.mjs"; // also starts the engine
+import { assess, readFrame, stationFrame, stationSources } from "./assess.mjs"; // also starts the engine
 
 const file = (p) => new URL(p, import.meta.url);
 export const steelScenario = () => JSON.parse(readFileSync(file("./hx201-steel.scenario.json"), "utf8"));
@@ -31,15 +31,40 @@ function checkInput(s) {
   const bad = (what) => { throw Error("Invalid steel scenario: " + what + "."); };
   if (s.format !== "station-steel-scenario-input/1" || s.synthetic !== true) bad("format");
   const { model, eMPa, nu, densityKgM3, yieldMPa } = s.material;
-  if (model !== "linear elastic" || !(Number.isFinite(eMPa) && eMPa > 0) || !(nu > -1 && nu < 0.5) || !(Number.isFinite(densityKgM3) && densityKgM3 > 0)) bad("material");
+  if (model !== "linear elastic" || !(Number.isFinite(eMPa) && eMPa > 0) || !(Number.isFinite(nu) && nu > -1 && nu < 0.5) || !(Number.isFinite(densityKgM3) && densityKgM3 > 0)) bad("material");
   if (yieldMPa !== null) bad("this solve makes no strength check, so leave the yield strength null");
   if (s.bases.restraint !== "fixed3d" || new Set(s.bases.nodes).size !== s.bases.nodes.length) bad("bases");
   const { segmentsPerFrameMember: n, checkSegments: c } = s.mesh;
   if (![n, c].every((v) => Number.isInteger(v) && v >= 1 && v <= 32) || c <= n) bad("mesh");
-  if (!(s.seat.armStiffnessFactor >= 1 && s.seat.armStiffnessFactor <= 1e4) || s.seat.offsetM?.length !== 3) bad("seat");
-  for (const { path, sha256 } of Object.values(s.sources))
-    if (createHash("sha256").update(readFileSync(file("../../" + path))).digest("hex") !== sha256)
+  const vector = (v) => Array.isArray(v) && v.length === 3 && v.every(Number.isFinite);
+  const y = s.verticalMembersLocalY;
+  if (!vector(y) || y[2] !== 0 || Math.abs(Math.hypot(...y) - 1) > 1e-9) bad("vertical member local Y");
+  const { armStiffnessFactor: k, offsetM } = s.seat;
+  if (s.seat.model !== "weightless stiff arm" || !Number.isFinite(k) || k < 1 || k > 1e4 || !vector(offsetM)) bad("seat");
+  const { maxIterations, tolerance } = s.secondOrder;
+  if (!Number.isInteger(maxIterations) || maxIterations < 1 || maxIterations > 1000 ||
+      !Number.isFinite(tolerance) || tolerance <= 0 || tolerance > 1e-8) bad("second-order settings");
+  if (Object.keys(s.sources ?? {}).length !== Object.keys(stationSources).length) bad("sources");
+  for (const [name, path] of Object.entries(stationSources)) {
+    if (s.sources[name]?.path !== path) bad("source " + name);
+    if (createHash("sha256").update(readFileSync(file("../../" + path))).digest("hex") !== s.sources[name].sha256)
       throw Error(path + " changed since this scenario was written. Review the scenario before updating its hash.");
+  }
+}
+
+function describeAssumptions(s, seatCount) {
+  const { eMPa, nu, densityKgM3 } = s.material;
+  const offset = s.seat.offsetM.map((v) => v * 1000).join(", ");
+  return [
+    { id: "material", text: `All members use linear elastic steel with E ${eMPa} MPa, Poisson's ratio ${nu} and density ${densityKgM3} kg/m³. No grade or yield strength is declared, so no strength check is possible.` },
+    { id: "bases", text: `The ${s.bases.nodes.length} lowest steel nodes are fully fixed in translation and rotation on rigid ground. No base plate, anchor or foundation is modelled.` },
+    { id: "joints", text: "Frame members are rigidly joined at shared nodes. Truss members carry axial force only. X braces do not connect where they cross." },
+    { id: "orientation", text: `Vertical members use local Y [${s.verticalMembersLocalY.join(", ")}] in plant coordinates. Beam depth is vertical.` },
+    { id: "seats", text: `The ${seatCount} matched pipe actions act at the pipe centre, offset [${offset}] mm from the beam axes. Weightless arms rigidly joined to the beams use the H column section properties multiplied by ${s.seat.armStiffnessFactor}. No shoe exists in the source.` },
+    { id: "section-theory", text: "Gross sections omit shear deformation, restrained warping, local buckling, imperfections and residual stress." },
+    { id: "actions", text: "Steel self-weight and frozen OPE or SUS pipe totals are applied unfactored, one case at a time. Steel movement does not change the pipe actions." },
+    { id: "solver", text: `Frame members use ${s.mesh.segmentsPerFrameMember} divisions and ${s.mesh.checkSegments} for the mesh check, with additional splits at seats. P-Delta uses tolerance ${s.secondOrder.tolerance} and up to ${s.secondOrder.maxIterations} iterations.` },
+  ];
 }
 
 /**
@@ -238,8 +263,8 @@ export async function runScenario(scenario = steelScenario()) {
   const share = (role) => ({
     loads: held.filter((s) => s.role === role).map((s) => ({ node: s.node, tag: s.tag, basis: s.basis, loads: s.loads })),
     totals: Object.fromEntries(CASES.map((id) => [id, baseline.balance[id][role].slice(0, 3)])) });
-  return { format: "station-steel-scenario/1", engine: wasm.version(), scenario: { id: scenario.id, synthetic: true, statement: scenario.statement, sources: scenario.sources, material, bases, seat, mesh, secondOrder },
-    assumptions: scenario.assumptions, status: "hold", verdict: null,
+  return { format: "station-steel-scenario/1", engine: wasm.version(), scenario: { id: scenario.id, synthetic: true, statement: scenario.statement, sources: scenario.sources, material, bases, verticalMembersLocalY: scenario.verticalMembersLocalY, seat, mesh, secondOrder },
+    assumptions: describeAssumptions(scenario, seats.length), pipeWarnings: baseline.pipeWarnings, status: "hold", verdict: null,
     // Copied unchanged. An assumption lets the solve run; it does not close a hold.
     holds: baseline.holds, assumedForSolve: ["material", "restraints", "seat-hardware"],
     units: { force: "kN", moment: "kN·m", displacement: "mm", axes: "plant" },
@@ -272,6 +297,7 @@ function print(r) {
     [c.component, c.seats.map((n) => "N" + n).join(" ") || "none", ...r.cases.flatMap((k) => [f(k.components[i].peakMm), f(k.components[i].elasticBucklingFactor, 1)])])), "");
   out.push("Pipe actions not applied to this steel:", "", table(["Role", "Node", "Basis", "OPE Fx Fy Fz kN", "SUS Fx Fy Fz kN"], Object.entries(r.notApplied).flatMap(([role, s]) =>
     s.loads.map((l) => [role, "N" + l.node, l.basis, ...CASES.map((c) => l.loads[c].slice(0, 3).map((v) => f(v)).join(" "))]))), "");
+  out.push("Pipe solver warnings", "", ...r.pipeWarnings.map((w) => "- " + w), "");
   out.push("Holds, all still open:", ...r.holds.map((h) => "- " + h.id + ": " + h.detail));
   return out.join("\n");
 }

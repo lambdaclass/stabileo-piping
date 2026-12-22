@@ -15,14 +15,5 @@
   "verticalMembersLocalY": [0, -1, 0],
   "seat": { "model": "weightless stiff arm", "offsetM": [0, 0, 0.24], "armStiffnessFactor": 100 },
   "mesh": { "segmentsPerFrameMember": 4, "checkSegments": 8 },
-  "secondOrder": { "maxIterations": 50, "tolerance": 1e-8 },
-  "assumptions": [
-    { "id": "material", "text": "All 118 members use one linear elastic steel: E 200,000 MPa, Poisson's ratio 0.3, 7,850 kg/m3. No grade or yield strength is declared, so no strength check is possible." },
-    { "id": "bases", "text": "The 40 lowest steel nodes are fully fixed in translation and rotation, on rigid ground. No base plate, anchor or foundation is modelled." },
-    { "id": "joints", "text": "Frame members are rigidly joined at shared nodes. Truss members carry axial force only. X braces do not connect where they cross." },
-    { "id": "orientation", "text": "The H columns have their depth along plant X, as the viewer draws them. Beam depth is vertical." },
-    { "id": "seats", "text": "Each of the 15 matched pipe actions acts at the pipe centre, 240 mm above its beam, through a weightless arm 100 times as stiff as the H column. The arm is rigidly joined to the beam. No shoe exists in the source." },
-    { "id": "section-theory", "text": "Gross sections, without shear deformation, restrained warping, local buckling, imperfections or residual stress." },
-    { "id": "actions", "text": "Steel self-weight and the frozen OPE or SUS pipe totals, unfactored and one case at a time. Steel movement does not change the pipe actions." }
-  ]
+  "secondOrder": { "maxIterations": 50, "tolerance": 1e-8 }
 }

@@ -8,6 +8,8 @@ test("The standalone steel report lists both cases, all excluded nodes and the o
   const html = execFileSync(process.execPath, [report], { encoding: "utf8" });
   assert.match(html, /ON HOLD · SYNTHETIC SCENARIO/);
   assert.match(html, /No structural approval/);
+  assert.match(html, /Node 3: the branch connection is not declared/);
+  assert.match(html, /gap 12 is held open but the result says closed/);
   assert.match(html, /40 assumed fixed bases/);
   assert.match(html, /Excluded pipe loads · 12 points/);
   assert.match(html, /Frame results · 16 frames/);

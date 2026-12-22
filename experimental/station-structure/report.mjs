@@ -47,7 +47,7 @@ ${chart(
   Math.ceil(Math.max(...cases.map((c) => c.buckling.factor)) / 10) * 10,
   (n) => n.toFixed(1) + " ×",
 )}
-<p>Factors scale pipe actions and steel weight together. The model uses 240 mm seat arms. Applying equivalent moments at beam level changes these factors to ${cases.map((c) => c.checks.transferFactor.toFixed(1) + " (" + c.id + ")").join(" and ")}.</p>
+<p>Factors scale pipe actions and steel weight together. Seat arms span ${Math.hypot(...result.scenario.seat.offsetM) * 1000} mm. Applying equivalent moments at beam level changes these factors to ${cases.map((c) => c.checks.transferFactor.toFixed(1) + " (" + c.id + ")").join(" and ")}.</p>
 <div class="warn"><strong>No structural approval.</strong> Only the ${model.seats} matched seats load the steel. The model excludes ${notApplied.equipment.loads.length} equipment connections and ${notApplied.ambiguous.loads.length} unresolved supports. Strength, foundations, wind, seismic actions and load combinations remain unchecked.</div>
 <details><summary>Excluded pipe loads · ${excluded.length} points</summary>${table(["Pipe node", "Path", ...cases.map((c) => c.id + " Fz (kN)")], excluded)}</details>
 <details><summary>Frame results · ${model.components} frames</summary>${table(
@@ -62,6 +62,7 @@ ${chart(
     ]),
   ),
 )}</details>
+<details open><summary>Pipe solver warnings · ${result.pipeWarnings.length}</summary><ul>${result.pipeWarnings.map((w) => "<li>" + t(w) + "</li>").join("")}</ul></details>
 <details><summary>Assumptions and open checks</summary><ul>${assumptions.map((a) => "<li>" + t(a.text) + "</li>").join("")}</ul><h2>Original station</h2><ul>${holds.map((h) => "<li>" + t(h.detail) + "</li>").join("")}</ul>
 ${Object.values(result.scenario.sources)
   .map((s) => "<p>" + t(s.path) + "<br><code>" + t(s.sha256) + "</code></p>")

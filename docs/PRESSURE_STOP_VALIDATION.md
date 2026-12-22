@@ -85,7 +85,9 @@ This table uses COOL alone, a gap of 0.04 mm per metre and no overhang.
 
 The last column adds a frictionless vertical rest, which carries no axial force. The axial reaction still doubles on the 10 m run, because the nearest support is now 1 m away and the stop spring becomes 1,000 times stiffer.
 
-Two saved requests reproduce this at 10 m, [without the rest](../experimental/pressure-review/stop-audit/repro/long-run.json) and [with it](../experimental/pressure-review/stop-audit/repro/long-run-extra-rest.json). Both originally returned `pass` and `signable: true`. The new `LineStopStiffness` diagnostic identifies the node and affected cases. Both strict audits now return `incomplete` and `signable: false`. Support sheets flag the affected reference totals. The force calculation itself is unchanged.
+Two saved requests reproduce this at 10 m, [without the rest](../experimental/pressure-review/stop-audit/repro/long-run.json) and [with it](../experimental/pressure-review/stop-audit/repro/long-run-extra-rest.json). Both originally returned `pass` and `signable: true`. The new `LineStopStiffness` diagnostic identifies the node and affected cases. Both strict audits now return `incomplete` and `signable: false`. The same hold applies to loaded axial faces of a guide with `guideStops` and loaded `oneWayDofs` with an axial component on any adjoining run. An orthogonal bearing alone does not trigger the hold. The force calculation itself is unchanged.
+
+Support sheets check the individual contact solutions, including empty weight (`De`), test weight (`Dt`), operating weight (`Do`) and frictionless variants when solved. A stop can engage under test weight alone. Stabileo exports carry the sheet warnings in the response and in both file headers. Pressure cycles flag loaded faces once per node.
 
 [Known limitations](KNOWN_ISSUES.md) already gives the formula and says that supports held by friction share load when EA/L is comparable. The audit distinguishes axial contact from the vertical bearing at the same node.
 
@@ -101,8 +103,8 @@ A real stop is not rigid either, so the rigid value is a comparison and not a me
 "stressData": { "lineStopStiffnessKnM": { "3": 50000 } }
 ```
 
-- **Use.** The value replaces the derived stiffness on both axial faces. The vertical bearing of a horizontal stop keeps the derived value. On a riser both faces are vertical, so the entered value also carries the pipe weight.
-- **Checks.** Each node must exist and be a `lineStop`. Each value must be finite and greater than 0. Anything else is an error.
+- **Use.** The value replaces the derived stiffness on both axial faces. The vertical bearing of a horizontal stop keeps the derived value. For an absolute vertical component of the unit run direction above 0.95, the solver treats the run as a riser, with both faces vertical. Otherwise the stop acts along the horizontal projection, including on sloped runs.
+- **Checks.** Each node must exist and be a `lineStop`. Guide stops and one-way restraints still use the automatic estimate. Each value must be finite and greater than 0. Anything else is an error.
 - **Provenance.** The stress results, support sheets, load paths and pressure cycles carry a warning with the node, the value and the statement that the program has not verified it.
 - **Review.** A loaded face raises `LineStopStiffnessInput` in place of `LineStopStiffness`. Both keep the strict audit at `incomplete` and `signable: false`. Entering a stiffness does not approve the stop.
 

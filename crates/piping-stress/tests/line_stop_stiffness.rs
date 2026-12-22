@@ -308,3 +308,80 @@ fn analyses_that_cannot_apply_the_entry_refuse_the_model() {
         assert!(error.contains("cannot apply the entered line-stop stiffness") && error.contains("N3"), "{name}: {error}");
     }
 }
+
+#[test]
+fn axial_guide_faces_block_signoff_like_the_equivalent_standalone_stop() {
+    for rest in [None, Some(9.0)] {
+        let mut net = network(&line(rest, None), &[COOL]);
+        let expected = stop(&net, &solve(&net)).0[0];
+        let node = net.nodes.last_mut().unwrap();
+        node.support = piping_ir::SupportKind::Guide { clearance_m: 0.0, friction: 0.0 };
+        net.stress_data.guide_stops.insert(node.id, 4e-4);
+        let result = solve(&net);
+        near(stop(&net, &result).0[0], expected, KN);
+        assert!(expected > 16.0);
+        let audit = audit_stress_result(&net, &result, &options());
+        assert!(!audit.signable && audit.verdict == PipingVerdict::Incomplete);
+        let sheet = support_load_sheet(&net, &net.conditions[0], &options(), &Default::default()).unwrap();
+        assert!(sheet.warnings.iter().any(|w| w.contains("axial line-stop load") && w.contains("COOL OPE")));
+        net.stress_data.guide_stops.clear();
+        assert!(!solve(&net).solver_diagnostics.iter().any(|d| d.code == "LineStopStiffness"));
+    }
+}
+
+#[test]
+fn a_one_way_bearing_is_reviewed_only_if_loaded_along_a_pipe() {
+    let mut net = network(&line(None, None), &[COOL]);
+    net.nodes[1].support = piping_ir::SupportKind::Flexible {
+        k_trans_kn_m: [0.0; 3], k_rot_knm_rad: [0.0; 3],
+    };
+    // With pressure, SUS seats the opposite face to cold OPE. Set pressure
+    // to zero for the open-face control so both cases leave it unloaded.
+    for (dofs, pressure, review) in [
+        ([1, 0, 0], COOL.1, true),
+        ([-1, 0, 0], COOL.1, true),
+        ([-1, 0, 0], 0., false),
+        ([0, 0, 1], COOL.1, false),
+    ] {
+        net.conditions[0].pressure_pa = pressure;
+        net.stress_data.one_way_dofs.insert(2, dofs);
+        let result = solve(&net);
+        assert_eq!(result.solver_diagnostics.iter().any(|d| d.message.contains("one-way restraint load")), review);
+        if review {
+            assert!(!audit_stress_result(&net, &result, &options()).signable);
+        }
+    }
+}
+
+#[test]
+fn a_riser_loaded_only_by_test_water_warns_for_dt() {
+    for stiffness in [None, Some(50000.0)] {
+        let mut net = network(
+            &Line { direction: [0., 0., 1.], length: 30., gap: 0.00023, rest_at: None, stiffness },
+            &[("GAS", 0., INSTALL_C)],
+        );
+        net.fluid.density_kg_m3 = 1.0;
+        let sheet = support_load_sheet(&net, &net.conditions[0], &options(), &Default::default()).unwrap();
+        let row = sheet.supports.iter().find(|s| s.node_id == 2).unwrap();
+        let fz = |id| row.loads[sheet.cases.iter().position(|c| c.id == id).unwrap()][2];
+        near(fz("SUS"), 0.0, KN);
+        near(fz("OPE"), 0.0, KN);
+        assert!(fz("Dt").abs() > 0.3);
+        let warnings: Vec<_> = sheet.warnings.iter().filter(|s| s.contains("axial line-stop load")).collect();
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!(warnings[0].contains("GAS Dt"));
+    }
+}
+
+#[test]
+fn pressure_history_reports_loaded_automatic_faces_once() {
+    let mut net = network(&line(None, None), &[("LOW", 1e6, 20.), ("HIGH", 12e6, 20.)]);
+    for guide in [false, true] {
+        if guide {
+            net.nodes[1].support = piping_ir::SupportKind::Guide { clearance_m: 0., friction: 0. };
+            net.stress_data.guide_stops.insert(2, 4e-4);
+        }
+        let cycle = review_pressure_cycle(&net, "LOW", "HIGH", 4, 2).unwrap();
+        assert_eq!(cycle.warnings.iter().filter(|w| w.contains("N2 carries axial line-stop load")).count(), 1);
+    }
+}

@@ -93,11 +93,31 @@ test("every baseline hold survives and nothing is approved", () => {
   assert.equal(result.status, "hold");
   assert.equal(result.verdict, null);
   assert.deepEqual(result.holds, baseline.holds);
+  assert.deepEqual(result.pipeWarnings, baseline.pipeWarnings);
   assert.ok(result.assumedForSolve.every((id) => result.holds.some((h) => h.id === id)));
   assert.doesNotMatch(compact(result), /"(pass|passed|approved|utili[sz]ation|safe)"/i);
 });
 
+test("the report follows edited material, orientation and arm properties", async () => {
+  const edited = await changed((s) => {
+    s.material.eMPa = 100000;
+    s.verticalMembersLocalY = [1, 0, 0];
+    s.seat.armStiffnessFactor = 1;
+  });
+  const text = edited.assumptions.map((a) => a.text).join(" ");
+  assert.match(text, /E 100000 MPa/);
+  assert.match(text, /local Y \[1, 0, 0\]/);
+  assert.match(text, /multiplied by 1\./);
+  assert.deepEqual(edited.scenario.verticalMembersLocalY, [1, 0, 0]);
+  assert.notEqual(edited.cases[0].peak.mm, result.cases[0].peak.mm);
+});
+
 test("a changed or incomplete scenario is refused", async () => {
+  await assert.rejects(changed((s) => { s.sources = {}; }), /sources/);
+  await assert.rejects(changed((s) => { s.sources.frame = s.sources.network; }), /source frame/);
+  await assert.rejects(changed((s) => { s.verticalMembersLocalY = [0, 0, 1]; }), /local Y/);
+  await assert.rejects(changed((s) => { s.secondOrder.tolerance = 1; }), /second-order/);
+  await assert.rejects(changed((s) => { s.secondOrder.maxIterations = 0; }), /second-order/);
   await assert.rejects(changed((s) => s.bases.nodes.pop()), /exactly the 40 candidate/);
   await assert.rejects(changed((s) => { s.bases.restraint = "pinned"; }), /bases/);
   await assert.rejects(changed((s) => { s.material.eMPa = 0; }), /material/);

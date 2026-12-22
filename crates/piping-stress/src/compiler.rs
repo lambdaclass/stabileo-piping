@@ -1604,6 +1604,15 @@ pub(crate) fn compile_frame(
                     for (j, &sign) in one_way.iter().enumerate().filter(|(_, &d)| d != 0) {
                         let axis = |k: usize| -> [f64; 3] { std::array::from_fn(|i| f64::from(u8::from(i == k))) };
                         let normal = axis(j).map(|v| v * f64::from(sign));
+                        // At a branch the averaged run can hide an axial component.
+                        // A pure transverse bearing on every adjoining run is exempt.
+                        if node_edges.get(&nid).into_iter().flatten().any(|&i| {
+                            let edge = resolved_edges[i].edge;
+                            let dir = normalize3(sub3(node_map[&edge.to].position, node_map[&edge.from].position));
+                            dir[j].abs() > 1e-9
+                        }) {
+                            axial_stop_faces.insert(next_gap_id, nid);
+                        }
                         gap_elements.push(GapElement {
                             id: next_gap_id,
                             node_i: ground_id,
@@ -1772,6 +1781,7 @@ pub(crate) fn compile_frame(
                             (along, lat, [0.0, 0.0, 1.0], nearest_horizontal_axis(along))
                         };
                         for side in [normal, neg3(normal)] {
+                            axial_stop_faces.insert(next_gap_id, nid);
                             gap_elements.push(GapElement {
                                 id: next_gap_id,
                                 node_i: ground_id,

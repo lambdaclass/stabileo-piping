@@ -722,7 +722,7 @@ pub fn stabileo_export(
         _ => None,
     };
 
-    let mut warnings = Vec::new();
+    let mut warnings = sheet.warnings.clone();
     let mut notes = Vec::new();
     let supports: Vec<StabileoSupportPlacement> = sheet
         .supports
@@ -816,6 +816,9 @@ fn header_lines(sheet: &SupportLoadSheet, placement: &StabileoPlacement) -> Vec<
         "# Global axes, Z up (Stabileo's default frame). Forces kN, moments kN*m.".into(),
         "# Loads the pipe exerts on each support.".into(),
     ];
+    out.push("# Attached moments include offset x force from the pipe node to the target (pipe position minus target position). Do not add it twice.".into());
+    // Quote the whole warning so a newline in an imported name cannot emit model code.
+    out.extend(sheet.warnings.iter().map(|w| format!("# Pipe warning: {}", quoted(w))));
     out.extend(placement_comment(placement));
     if !sheet.superposable {
         out.push(

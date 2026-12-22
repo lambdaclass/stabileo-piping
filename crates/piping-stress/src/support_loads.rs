@@ -882,9 +882,22 @@ pub fn support_load_sheet(
         None,
     ));
 
-    for (label, state) in [("OPE", &ope), ("SUS installed", &sus_i)] {
+    // Weight and friction variants can seat an axial restraint that is open
+    // in both reference totals. Use the face forces of each actual solve.
+    for (label, state) in [
+        ("OPE", Some(&ope)),
+        ("SUS installed", Some(&sus_i)),
+        ("De", Some(&d_e)),
+        ("Dt", Some(&d_t)),
+        ("Do", d_o.as_ref()),
+        ("SUS installed, mu = 0", installed_zero.as_ref()),
+        ("OPE, mu = 0", ope0.as_ref()),
+        ("SUS held, mu = 0", sus_h0.as_ref()),
+    ] {
+        let Some(state) = state else { continue };
         for (node, entered) in c.loaded_line_stops(&state.gaps) {
-            warnings.push(crate::SolverDiagnostic::line_stop(node, entered, format!("{} {label}", cond.id)).summary());
+            let case = format!("{} {label}", cond.id);
+            warnings.push(crate::SolverDiagnostic::line_stop(net, node, entered, case).summary());
         }
     }
     let ope_gap: HashMap<usize, &GapContactInfo> = ope.gaps.iter().map(|g| (g.id, g)).collect();

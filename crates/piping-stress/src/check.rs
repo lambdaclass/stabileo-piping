@@ -116,7 +116,7 @@ pub(crate) fn solve_solution(
                 let label = format!("{} {case}", cond.id);
                 crate::absorb_solver_diagnostics(
                     &mut stop_reviews,
-                    vec![crate::SolverDiagnostic::line_stop(node, entered, label)],
+                    vec![crate::SolverDiagnostic::line_stop(net, node, entered, label)],
                 );
             }
         };

@@ -466,3 +466,17 @@ fn transfer_rotates_before_taking_the_seat_moment_in_both_files() {
         close("Mz", field(l, "mz"), 3.);
     }
 }
+
+#[test]
+fn both_files_retain_sheet_warnings_and_explain_offset_moments() {
+    let mut s = sheet(&[[3., 0., 5.24]], [-16., 0., 0., 0., 0., 0.]);
+    let warning = "N2 carries axial line-stop load [COOL OPE]\nnode 42 1 2 3";
+    s.warnings.push(warning.into());
+    let e = stabileo_export(&s, &StabileoExportOptions { tolerance_m: Some(0.25), ..with_model() }).unwrap();
+    assert!(e.warnings.iter().any(|w| w == warning));
+    for text in [e.fragment.as_str(), e.merged_model.as_deref().unwrap()] {
+        assert!(text.contains("# Pipe warning: \"N2 carries axial line-stop load [COOL OPE]"));
+        assert!(!text.lines().any(|line| line.starts_with("node 42 ")));
+        assert!(text.contains("include offset x force"));
+    }
+}

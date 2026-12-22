@@ -13,7 +13,9 @@ node experimental/station-structure/report.mjs > hx201-steel.html
 node --test experimental/station-structure/scenario.test.mjs
 ```
 
-The commands write to standard output. The redirection above saves a standalone report with frame results, excluded loads and assumptions. The scenario stores the SHA-256 of both source files and refuses to run if either one changes.
+The commands write to standard output. The redirection above saves a standalone report with frame results, excluded loads and assumptions. The scenario requires both named source paths and checks their SHA-256 hashes. The runner generates the assumptions from the actual material, orientation, seat, mesh and solver settings. It accepts a positive P-Δ tolerance up to 10⁻⁸ and an iteration limit from 1 to 1,000.
+
+The HTML, text and JSON results retain the support sheet warnings, including undeclared branch connections, incomplete searches for alternative equilibria and a conflicting held contact state. These warnings remain separate from the nine original holds.
 
 ## What is assumed
 
@@ -72,7 +74,8 @@ The format is `station-steel-scenario/1`. `status` is always `hold` and `verdict
 
 | Field | Content |
 | --- | --- |
-| `scenario`, `assumptions` | Invented inputs and their wording |
+| `scenario`, `assumptions` | Synthetic inputs and descriptions generated from them |
+| `pipeWarnings` | All warnings from the pipe support sheet |
 | `holds`, `assumedForSolve` | The nine baseline holds, unchanged, and the three that the scenario fills in only to run |
 | `notApplied` | Equipment and ambiguous loads, each with its own totals |
 | `cases[].peak`, `buckling`, `secondOrder` | Headline values |

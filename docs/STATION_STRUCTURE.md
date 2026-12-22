@@ -54,7 +54,7 @@ The horizontal forces and the moment about Z sum to zero. The vertical force and
 
 ## Seat eccentricity
 
-The 240 mm offset contributes up to 0.29 kN·m at N51 in OPE. For each load category, the export now transfers the moment about the matched node or member axis as M + (pipe position − target position) × F in structural axes. The assessment checks every exported member load against that independent calculation. Neither the geometric match nor the moment transfer establishes the presence or capacity of a physical shoe. Rerun older exports that moved forces off their original line of action.
+The 240 mm offset contributes up to 0.29 kN·m at N51 in OPE. For each load category, the export now transfers the moment about the matched node or member axis as M + (pipe position − target position) × F in structural axes. Both export headers identify the included moment and reproduce the pipe support sheet warnings. The assessment checks every exported member load against that independent calculation. Neither the geometric match nor the moment transfer establishes the presence or capacity of a physical shoe. Rerun older exports that moved forces off their original line of action.
 
 ## Base demand from statics
 

@@ -677,7 +677,7 @@ pub struct SolverDiagnostic {
 impl SolverDiagnostic {
     /// `entered` is the user's axial stiffness (kN/m). Entering one changes the provenance,
     /// not the need for review.
-    pub(crate) fn line_stop(node: usize, entered: Option<f64>, case: String) -> Self {
+    pub(crate) fn line_stop(net: &PipingNetwork, node: usize, entered: Option<f64>, case: String) -> Self {
         if let Some(k) = entered {
             return Self {
                 cases: vec![case],
@@ -688,12 +688,17 @@ impl SolverDiagnostic {
                 ),
             };
         }
+        let action = if net.stress_data.one_way_dofs.contains_key(&node) {
+            "a one-way restraint load with an axial component"
+        } else {
+            "axial line-stop load"
+        };
         Self {
             cases: vec![case],
             code: "LineStopStiffness".into(),
             severity: "warning".into(),
             message: format!(
-                "N{node} carries axial line-stop load. The contact stiffness depends on support spacing and may understate the load compared with a rigid stop. Verify stop stiffness and anchor reactions independently."
+                "N{node} carries {action}. The contact stiffness depends on support spacing and may understate the load compared with a rigid stop. Verify stop stiffness and anchor reactions independently."
             ),
         }
     }
