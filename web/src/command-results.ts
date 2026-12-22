@@ -1311,6 +1311,7 @@ export function renderCommandResult(command: NetworkCommand, payload: unknown, o
       renderBom(out, data);
       return { download: { label: "Download CSV", extension: "csv", mime: "text/csv;charset=utf-8", text: contentText(payload, "csv") } };
     case "exportPcf":
+      renderWarnings(out, data.warnings);
       renderWarnings(out,["Geometry exchange only. Keep the project JSON for nodal and case loads, movements, snubbers, linked restraints and nonlinear stops."]);
       if (/COMPONENT-ATTRIBUTE1 STABILEO-PUMP-V[12] /.test(contentText(payload,"pcf")))
         renderWarnings(out, ["This PCF includes readable pump tags, curves and flow direction, plus any centre and shaft, in private Stabileo attributes. Check before sharing. Other readers may skip MISC-COMPONENT pumps."]);

@@ -185,7 +185,9 @@ test("CW-102 spool plan persists, undoes and prints with both checks and the mat
   const report = await p.context().browser().newPage();
   await report.setViewportSize({ width: 1540, height: 990 });
   await report.setContent(html, { waitUntil: "load" });
-  assert.equal(await report.locator("figure img").count(), 3);
+  assert.equal(await report.locator('figure img[alt*=" · Sheet "]').count(), 3);
+  for(const id of ["SP-01","SP-02"])
+    assert.ok(await report.locator('figure img[alt*="'+id+' · Spool detail "]').count() >= 1);
   assert.ok(await report.locator("figure img").evaluateAll((images) => images.every((i) => i.naturalWidth > 0)));
   if (output) await report.screenshot({ path: join(output, "05-package.png") });
   await report.close();

@@ -632,6 +632,12 @@ fn solve_history(
                     gap.id
                 ));
             };
+            if status.force != 0.0 {
+                if let Some(&node) = model.axial_stop_faces.get(&gap.id) {
+                    let entered = net.stress_data.line_stop_stiffness_kn_m.get(&node).copied();
+                    warnings.insert(crate::SolverDiagnostic::line_stop(net, node, entered, "pressure cycle".into()).summary());
+                }
+            }
             contacts.push(sample(index, gap, status, entry, &previous)?);
             // Keep the converged offsets. Retest sticking on every reversal.
             entry.slip = 0.;

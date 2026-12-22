@@ -2037,6 +2037,23 @@ SUPPORT
     }
 
     #[test]
+    fn pcf_reports_each_omitted_stop_rate_without_changing_the_file() {
+        let mut req = json!({ "command": "exportPcf", "network": pump_to_vessel_example() });
+        let id = req["network"]["nodes"][0]["id"].as_u64().unwrap();
+        req["network"]["nodes"][0]["support"] = json!({
+            "kind": "lineStop", "clearance_m": 0.0004, "friction": 0.0
+        });
+        let plain = parse_ok_response(&execute_json(&req.to_string()));
+        assert!(plain.get("warnings").is_none());
+        req["network"]["stressData"]["lineStopStiffnessKnM"] = json!({(id.to_string()): 250000});
+        let rated = parse_ok_response(&execute_json(&req.to_string()));
+        assert_eq!(rated["pcf"], plain["pcf"]);
+        let warnings = rated["warnings"].as_array().unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].as_str().unwrap().contains(&format!("N{id} (250000 kN/m)")));
+    }
+
+    #[test]
     fn thermal_pcf_isometric_bom_modal_audit_and_manifold_commands_execute_cleanly() {
         let net = pump_to_vessel_example();
 

@@ -1,3 +1,8 @@
+import { spoolDetailSheets } from "./spool-detail.ts";
+import { engine } from "./engine.ts";
+import { lineSupports, type SupportReview } from "./line-supports.ts";
+import { supportView } from "./line-support-view.ts";
+import type { SupportLoadSheet } from "./types.ts";
 import type { PipingNetwork, PipingBundle } from "./types.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
 import { pipe_metal_area_m2 as area } from "./wasm/piping_wasm.js";
@@ -23,6 +28,8 @@ export function openLineDrawings(
   pressures?: ReadonlyMap<number, number>,
   applyPlan?: (plan: LinePlan, previousLine?: string) => void,
   bundle?: PipingBundle,
+  locateSupport?: (id: number) => void,
+  rack?: import("./bypass-rack.ts").RouteRack,
 ) {
   const classes = new Map(
     checkPipingClasses(net, pipingClassRules(net.pipingClasses), pressures, area).map((c) => [c.id, c]),
@@ -45,12 +52,13 @@ export function openLineDrawings(
   d.innerHTML = `<header class="modal-head"><h2>Line sheets</h2><div class="sub-pills">
     <button class="sub-pill active">Drawing</button><button class="sub-pill">Spool list</button>
     <button class="sub-pill">Materials</button><button class="sub-pill">Joints</button><button class="sub-pill">Lengths</button>
-    <button class="sub-pill">Welds</button><button class="sub-pill">Fittings</button></div>
+    <button class="sub-pill">Welds</button><button class="sub-pill">Fittings</button><button class="sub-pill">Supports</button></div>
     <button class="btn btn-xs" data-package>Line package HTML</button>
     <button class="icon-close" aria-label="Close line sheets">×</button></header>
     <div class="ld-actions"><label>Line <select aria-label="Drawing line"></select></label>
     <label>Split at <input aria-label="Spool break nodes" placeholder="N13, N16"></label>
     <label>Scope <select aria-label="Spool scope"></select></label>
+    <button class="btn btn-xs" data-detail hidden>Spool detail</button>
     <button class="btn btn-xs" data-flip>Reverse view</button>
     <span class="ld-page"><button class="btn btn-xs" aria-label="Previous sheet">‹</button> <b></b> <button class="btn btn-xs" aria-label="Next sheet">›</button></span>
     <button class="btn btn-sm btn-primary" data-export>Save SVG</button></div>
@@ -87,6 +95,8 @@ export function openLineDrawings(
   get("code").textContent = networkSha256.slice(0, 12);
   for (const [i, g] of scopes.entries()) lines.add(new Option(g.number || "Unassigned", String(i)));
   if (scopes.length > 1) lines.value = String(scopes.findIndex((s, i) => i > 0 && !!s.number));
+  const detail = get("[data-detail]");
+  let detailed = false;
   let tab = 0,
     page = 0,
     flip = true;
@@ -221,11 +231,49 @@ export function openLineDrawings(
     }
     pane.append(panel);
   };
+  // Resolve on demand. A line package and its support preview share the same raw totals.
+  let supportSheets: SupportLoadSheet[] | undefined;
+  let supportError = "";
+  let pending = false;
+  const supportRegister = (scope: LineSchedule): SupportReview | string => {
+    if (!supportSheets) return supportError || "No support results";
+    try {
+      return lineSupports(net, scope, supportSheets, rack);
+    } catch (e) {
+      return e instanceof Error ? e.message : String(e);
+    }
+  };
+  const requestSheets = async (packageRequested: boolean) => {
+    if (pending) return;
+    pending = true;
+    const original = lines.value;
+    pack.disabled = true;
+    status.textContent = "Computing support loads for all conditions…";
+    try {
+      const results = [];
+      for (let i = 0; i < Math.max(1, net.conditions.length); ++i) {
+        if (!d.open) return;
+        if (!valid()) throw Error("Project changed. Reopen Line sheets.");
+        results.push(await engine.supportLoadSheet(net, i));
+      }
+      if (!d.open) return;
+      if (!valid()) throw Error("Project changed. Reopen Line sheets.");
+      supportSheets = results;
+    } catch (e) {
+      supportError = e instanceof Error ? e.message : String(e);
+    } finally {
+      pending = false;
+    }
+    if (!d.open || editing) return;
+    render();
+    if (packageRequested && original === lines.value && !pack.disabled) pack.click();
+  };
   const render = (resetScope = false) => {
     pane.replaceChildren();
     save.disabled = apply.disabled = pack.disabled = true;
     save.onclick = apply.onclick = pack.onclick = null;
     status.classList.remove("error");
+    detail.hidden = true;
     get(".ld-page").hidden = get("[data-flip]").hidden = tab !== 0;
     form.hidden = weldForm.hidden = true;
     spools.disabled = tab === 1;
@@ -300,7 +348,12 @@ export function openLineDrawings(
         draft,
       };
       const { info, ports } = reviewFor(scope, classes, placed, { ...base, spool: selected?.id });
-      const count = Math.ceil(scope.rows.length / rowsPerSheet);
+      detail.hidden = tab !== 0 || !selected;
+      if (detail.hidden) detailed = false;
+      detail.textContent = detailed ? "Isometric" : "Spool detail";
+      get("[data-flip]").hidden = tab !== 0 || detailed;
+      const detailPages = detailed ? spoolDetailSheets(net, scope, info, allowances) : undefined;
+      const count = detailPages?.length ?? Math.ceil(scope.rows.length / rowsPerSheet);
       page = Math.max(0, Math.min(page, count - 1));
       prev.disabled = page === 0;
       next.disabled = page >= count - 1;
@@ -309,7 +362,7 @@ export function openLineDrawings(
         "line",
         info.title,
         info.spool || "",
-        ["sheet-" + (page + 1), "spools", "materials", "joints", "lengths", "welds", "fittings"][tab],
+        [(detailed ? "detail-" : "sheet-") + (page + 1), "spools", "materials", "joints", "lengths", "welds", "fittings", "supports"][tab],
         networkSha256.slice(0, 8),
       ]
         .filter(Boolean)
@@ -342,7 +395,7 @@ export function openLineDrawings(
           error(e);
         }
       };
-      pack.disabled = draft || overview;
+      pack.disabled = draft || overview || pending;
       pack.title = overview
         ? "Select a numbered line for its saved plan"
         : draft
@@ -351,6 +404,7 @@ export function openLineDrawings(
       pack.onclick = () => {
         try {
           if (!valid()) throw Error("Project changed. Reopen Line sheets.");
+          if (!supportSheets && !supportError) return void requestSheets(true);
           const html = buildLineReview(
             net,
             schedule,
@@ -362,6 +416,7 @@ export function openLineDrawings(
             loads,
             allowances,
             welds,
+            supportRegister(schedule),
           );
           download(
             "review-" + base.title.replace(/[^a-zA-Z0-9_.-]+/g, "-") + "-" + networkSha256.slice(0, 8) + ".html",
@@ -373,7 +428,11 @@ export function openLineDrawings(
         }
       };
       let content: string;
-      if (tab === 0) {
+      if (detailPages) {
+        content = detailPages[page];
+        pane.innerHTML = content;
+        status.textContent = "Review each end deduction in Lengths. HOLD marks an unresolved net length.";
+      } else if (tab === 0) {
         content = lineDrawing(scope, info, page, flip);
         pane.innerHTML = content;
         status.textContent = "Select a node on the drawing to add or remove a planning split.";
@@ -391,6 +450,18 @@ export function openLineDrawings(
             render(true);
           };
         }
+      } else if (tab === 7) {
+        if (!supportSheets && !supportError) return void requestSheets(false);
+        const review = supportRegister(scope);
+        if (typeof review === "string") return error("Support loads withheld. " + review);
+        supportView(pane, review, table, (id) => {
+          if (!valid()) return error("Project changed. Reopen Line sheets.");
+          if (!canClose()) return;
+          d.close();
+          locateSupport?.(id);
+        });
+        content = registerCsv(review.csv, info);
+        status.textContent = "CSV includes both cases, all six components and network warnings.";
       } else {
         const data =
           tab === 1
@@ -589,6 +660,11 @@ export function openLineDrawings(
     render(true);
   };
   spools.onchange = () => {
+    page = 0;
+    render();
+  };
+  detail.onclick = () => {
+    detailed = !detailed;
     page = 0;
     render();
   };

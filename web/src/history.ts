@@ -127,6 +127,7 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
   if (obstacles.edited.length) return `Edit obstacle ${list(obstacles.edited)}`;
   if (JSON.stringify(before.conditions) !== JSON.stringify(after.conditions)) return "Edit operating conditions";
   if (JSON.stringify(before.fluid) !== JSON.stringify(after.fluid)) return "Edit fluid";
+  if (JSON.stringify(before.stressData?.lineStopStiffnessKnM ?? {}) !== JSON.stringify(after.stressData?.lineStopStiffnessKnM ?? {})) return "Edit axial stop stiffness";
   if (JSON.stringify(before.stressData?.branches ?? {}) !== JSON.stringify(after.stressData?.branches ?? {})) return "Edit branch connection";
   if ((before.stressData?.corrosionAllowanceM ?? 0) !== (after.stressData?.corrosionAllowanceM ?? 0)) return "Edit corrosion allowance";
   if (JSON.stringify(before.pipingClasses) !== JSON.stringify(after.pipingClasses)) return "Edit piping classes";

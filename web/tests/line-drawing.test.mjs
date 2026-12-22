@@ -48,10 +48,11 @@ test("Sheets page by run and retain the true lengths on reverse projection", () 
 
 test("Hostile project, line and tag text stay inert in SVG and spreadsheet fields", () => {
   const all = lineSchedule(net, area),
-    bad = { ...info, title: "<script>alert(1)</script>", project: "=formula()" };
+    bad = { ...info, title: "<script>\u202eA\x7fB</script>", project: "=formula()" };
   const svg = lineDrawing(all, bad);
   assert.doesNotMatch(svg, /<script>/);
   assert.match(svg, /&lt;script&gt;/);
+  assert.doesNotMatch(svg, /[\u202e\x7f]/);
   const csv = registerCsv([["Tag"], ["=1+1"], ['hello,"there"']], bad);
   assert.match(csv, /'=1\+1,'=formula/);
   assert.ok(csv.includes('"hello,""there"""'));

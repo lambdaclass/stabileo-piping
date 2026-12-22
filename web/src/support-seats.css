@@ -34,3 +34,21 @@
   background: var(--accent-soft);
   color: var(--accent);
 }
+
+#ed-n-stop-panel:not([hidden]) {
+  display: grid;
+  gap: 6px;
+  padding: 8px;
+  border-left: 3px solid var(--active);
+  background: var(--bg-subtle);
+}
+#ed-n-stop-panel small {
+  color: var(--text-muted);
+  line-height: 1.4;
+}
+#ed-n-stop-force {
+  font-size: 12px;
+  line-height: 1.5;
+  font-variant-numeric: tabular-nums;
+}
+#ed-n-stop-force:empty { display:none }

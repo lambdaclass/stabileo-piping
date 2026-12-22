@@ -1,3 +1,4 @@
+import { verifyStopRates, verifySheetRates } from "./line-stop-input.ts";
 import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { readWarning, warningText } from "./import-warnings.ts";
 import type { ReducerCandidate } from "./reducer-review.ts";
@@ -438,6 +439,7 @@ export class PipingEngine {
     const consJson = JSON.stringify(mergeConstraints(constraints));
     const data = unwrapEnvelope(wasmApi.evaluate_network_json(netJson, consJson));
     const bundle = normalizeBundle(data);
+    verifyStopRates(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return { bundle, solveMs: this.lastSolveMs };
@@ -476,6 +478,7 @@ export class PipingEngine {
     const raw = review ? details : unwrapResponse(response);
     const rec = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
     const initial = normalizeBundle(raw);
+    verifyStopRates(input?.network ?? input,initial.network);
     restoreLineSpecs(input?.network ?? input, initial.network);
     const bundle = !review && initial.network.fluid.propertyModel ? (await this.evaluate(initial.network)).bundle : initial;
     if (input?.command === "compareWeldingTees" && input.conditionId !== undefined) {
@@ -523,6 +526,7 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(toWasmNetwork(optBundle.network)), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    verifyStopRates(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     this.lastSolveMs = performance.now() - t0;
     return {
@@ -645,6 +649,7 @@ export class PipingEngine {
       wasmApi.evaluate_network_json(JSON.stringify(toWasmNetwork(loopBundle.network)), JSON.stringify(cons)),
     );
     const bundle = normalizeBundle(evalRaw);
+    verifyStopRates(network,bundle.network);
     restoreLineSpecs(network, bundle.network);
     restoreLoopLine(network, bundle.network, edgeId);
     this.lastSolveMs = performance.now() - t0;
@@ -760,7 +765,9 @@ export class PipingEngine {
       conditionIndex,
       sheetOptions: { occasional },
     });
-    return unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
+    const sheet = unwrapEnvelope(wasmApi.execute_command_json(cmd)) as SupportLoadSheet;
+    verifySheetRates(network, sheet);
+    return sheet;
   }
 
   /** Stabileo model code of a computed sheet, placed and attached to a structural model. No solve. */

@@ -675,6 +675,34 @@ pub struct SolverDiagnostic {
 }
 
 impl SolverDiagnostic {
+    /// `entered` is the user's axial stiffness (kN/m). Entering one changes the provenance,
+    /// not the need for review.
+    pub(crate) fn line_stop(net: &PipingNetwork, node: usize, entered: Option<f64>, case: String) -> Self {
+        if let Some(k) = entered {
+            return Self {
+                cases: vec![case],
+                code: "LineStopStiffnessInput".into(),
+                severity: "warning".into(),
+                message: format!(
+                    "N{node} carries axial line-stop load calculated with the entered stiffness {k} kN/m (lineStopStiffnessKnM). The program has not verified this input. Check it against the stop, its attachment and the supporting structure, and review the stop and anchor reactions."
+                ),
+            };
+        }
+        let action = if net.stress_data.one_way_dofs.contains_key(&node) {
+            "a one-way restraint load with an axial component"
+        } else {
+            "axial line-stop load"
+        };
+        Self {
+            cases: vec![case],
+            code: "LineStopStiffness".into(),
+            severity: "warning".into(),
+            message: format!(
+                "N{node} carries {action}. The contact stiffness depends on support spacing and may understate the load compared with a rigid stop. Verify stop stiffness and anchor reactions independently."
+            ),
+        }
+    }
+
     /// The engine's known-issue id, from the end of its message: `… (known issue #1446,
     /// LIN-SMALL-DISPLACEMENT)`.
     pub fn known_issue_id(&self) -> Option<&str> {
@@ -696,7 +724,9 @@ impl SolverDiagnostic {
     /// Second-order amplification is a [`caution`](Self::is_caution), not a block: a hot
     /// straight run between anchors reaches it, and the program has no P-Delta solve to clear it.
     pub fn needs_review(&self) -> bool {
-        if self.is_unverified_range() {
+        if self.is_unverified_range()
+            || matches!(self.code.as_str(), "LineStopStiffness" | "LineStopStiffnessInput")
+        {
             return true;
         }
         self.severity == "error"

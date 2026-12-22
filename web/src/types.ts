@@ -1,4 +1,5 @@
 import { lineSpec, drawingRegisters, type LineSpec } from "./line-spec.ts";
+import { checkStopRates } from "./line-stop-input.ts";
 import { pruneStressData } from "./stress-data.ts";
 
 export type Vec3 = [number, number, number];
@@ -243,6 +244,7 @@ export interface StressModelData {
   miterBends?: Record<string, { joints: number }>;
   /** Snubbers by node: held along `direction` in the occasional and dynamic solves only. */
   snubbers?: Record<string, { direction: Vec3; stiffnessKnM?: number }[]>;
+  lineStopStiffnessKnM?: Record<string, number>;
   bilinearStops?: Record<string, { dof: number; yieldLoad: number | null; secondStiffness: number }[]>;
   cases?: Record<string, {
     edges?: Record<string, { pressurePa: number; temperatureC: number; thermalStrain?: number }>;
@@ -1334,6 +1336,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
           throw Error("Invalid inline component or missing straight run E" + id + ". Check the dry mass and section.");
       }
     }
+    checkStopRates(network);
     pruneStressData(network);
   }
   // Keep the same JSON field order as live solver results for revision fingerprints.
@@ -2166,6 +2169,7 @@ export interface SupportSheetRow {
   /** [Fx, Fy, Fz, Mx, My, Mz] per case (kN, kN·m), exerted by the pipe on the support. */
   loads: [number, number, number, number, number, number][];
   operatingReactionFactor: number;
+  lineStopStiffnessKnM?: number;
   closureResidual: number;
   gaps?: SupportSheetGap[];
 }

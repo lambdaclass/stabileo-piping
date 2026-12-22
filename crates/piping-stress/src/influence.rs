@@ -125,6 +125,7 @@ pub fn sustained_influence(
     opts: &StressOptions,
     candidates: &[NodeId],
 ) -> Result<SustainedInfluence, InfluenceError> {
+    net.reject_line_stop_stiffness("The linear support influence study")?;
     let mut freed = net.clone();
     for &id in candidates {
         let node = freed.nodes.iter_mut().find(|n| n.id == id).ok_or(InfluenceError::UnknownCandidate(id))?;

@@ -115,6 +115,7 @@ function interior(net:Wire, nodes:Node[], source:boolean, evidence:Change[]) {
     record("Supports","Guide stop · m",s?.guideStops?.[id]);
     record("Supports","Fixed DOFs",s?.fixedDofs?.[id]);
     record("Supports","One-way DOFs",s?.oneWayDofs?.[id]);
+    record("Supports","Axial stop stiffness · kN/m",s?.lineStopStiffnessKnM?.[id]);
     record("Supports","Bilinear stops",s?.bilinearStops?.[id]);
     record("Supports","Snubbers",s?.snubbers?.[id]);
     for (const link of s?.nodeLinks ?? []) if (link.a===id || link.b===id) record("Supports","Node link",link);

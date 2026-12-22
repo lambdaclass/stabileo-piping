@@ -1,0 +1,101 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { join } from "node:path";
+import { open, download } from "./workbench.mjs";
+
+test("The discharge seat change is traceable from the line sheet to the 3D support, CSV and package", async (t) => {
+  const p = await open(t);
+  await p.setViewportSize({ width: 1450, height: 920 });
+  await p.click("#example-summary");
+  await p.click("[data-example=industrial-station]");
+  await p.waitForFunction(() => document.querySelector("#network-title").textContent.includes("HX-201"));
+  await p.waitForSelector("#btn-export-md:enabled", { state: "attached" });
+  await p.click('[data-workspace="deliverables"]');
+  await p.click("#btn-line-drawings");
+  const d = p.locator("#line-drawings");
+  const click = (name) => d.getByRole("button", { name, exact: true }).click();
+  const shot = async (name) => {
+    if (!process.env.STATION_SHOTS) return;
+    await p.mouse.move(1, 1);
+    await d.screenshot({ path: join(process.env.STATION_SHOTS, name + ".png"), timeout: 30000 });
+  };
+  await d.getByLabel("Drawing line").selectOption({ label: "HW-102" });
+  await click("Supports");
+  await d.locator(".ld-support").waitFor();
+  assert.match(await d.innerText(), /Lift-off/);
+  assert.match(await d.innerText(), /Open both/);
+  await shot("08-seats");
+  const csv = await download(p, () => d.locator("[data-export]").click());
+  assert.match(csv, /N30,RACK-SEAT-13/);
+  assert.match(csv, /SUS,closed,0,/);
+  assert.match(csv, /OPE,open,1.1228/);
+  assert.ok(!csv.includes("N48,"));
+  assert.ok(csv.includes("other support equilibria"));
+  await click("Load paths");
+  assert.match(await d.innerText(), /250 mm.*5 mm/);
+  await shot("14-discharge-paths");
+  await d.getByLabel("Drawing line").selectOption({ label: "All runs" });
+  await click("Load paths");
+  await shot("15-all-paths");
+  const tally = await d.locator(".ld-tally").innerText();
+  assert.match(tally, /Unassigned · 6/);
+  assert.match(tally, /Equipment · 6/);
+  assert.match(tally, /Beam candidate · 15/);
+  await click("Unassigned · 6");
+  assert.equal(await d.locator("tbody tr").count(), 6);
+  await shot("16-missing");
+  assert.match(await download(p, () => d.locator("[data-export]").click()), /Beam candidate/);
+  await d.getByLabel("Drawing line").selectOption({ label: "HW-102" });
+  await click("Forces and moments");
+  assert.match(await d.innerText(), /OPE factor \(unapplied\)/);
+  await shot("09-forces");
+  await click("Calculation notes");
+  assert.match(await d.innerText(), /Raw reactions/);
+  await click("Locations");
+  assert.match(await d.innerText(), /RACK-SEAT-13/);
+  const html = await download(p, () => d.locator("[data-package]").click());
+  assert.match(html, /Pipe on support/);
+  for (const content of [html, csv]) {
+    assert.match(content, /Raw reactions/);
+    assert.match(content, /operatingReactionFactor/);
+    assert.match(content, /Stabileo export defaults to 5 mm/);
+  }
+  assert.match(html, /other support equilibria/);
+  assert.match(html, /1.1228/);
+  await d.getByLabel("Drawing line").selectOption({ label: "HW-103" });
+  await shot("10-return");
+  assert.match(await d.innerText(), /0.04883/);
+  await click("Drawing");
+  await shot("11-return-dimensions");
+  await d.getByLabel("Spool scope").selectOption("SP-03");
+  await shot("12-spool");
+  await click("Spool detail");
+  await shot("17-spool-detail");
+  const detail = await download(p, () => d.locator("[data-export]").click());
+  assert.match(detail, /SP-03/);
+  assert.match(detail, /HOLD/);
+  const pages = [detail];
+  const total = Number((await d.locator(".ld-page b").innerText()).split("/")[1]);
+  assert.ok(total > 1);
+  for (let i = 1; i < total; i++) {
+    await click("Next sheet");
+    const svg = await download(p, () => d.locator("[data-export]").click());
+    if (svg.includes("W-03") && !pages.some((page) => page.includes("W-03"))) await shot("18-weld-detail");
+    pages.push(svg);
+  }
+  assert.ok(pages.some((svg) => svg.includes("W-03")));
+  const pack = await download(p, () => d.locator("[data-package]").click());
+  for (const svg of pages) assert.ok(pack.includes(encodeURIComponent(svg)));
+  assert.match(pack, /Load paths/);
+  await click("Isometric");
+  await d.getByLabel("Spool scope").selectOption("");
+  await click("Supports");
+  await click("N48");
+  assert.equal(await d.count(), 0);
+  assert.equal(await p.locator("#quick-select").inputValue(), "node:48");
+  if (process.env.STATION_SHOTS) {
+    await p.mouse.move(1, 1);
+    await p.waitForTimeout(600);
+    await p.screenshot({ path: join(process.env.STATION_SHOTS, "13-support-3d.png") });
+  }
+});

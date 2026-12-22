@@ -1,0 +1,19 @@
+{
+  "format": "station-steel-scenario-input/1",
+  "id": "hx201-synthetic-steel-1",
+  "synthetic": true,
+  "statement": "Invented inputs for a demonstration solve. No drawing, purchase record, survey or foundation design supports them.",
+  "sources": {
+    "network": { "path": "docs/examples/industrial-station.json", "sha256": "162bf8b5e30cdb19a1ef7cc06efe8ae1886d2a958066764e203ed050a059c592" },
+    "frame": { "path": "docs/examples/industrial-station.frame.txt", "sha256": "6f0546a860433cd6544f47152d4f45b240f6d8000385221fa658aea92354dd8b" }
+  },
+  "material": { "model": "linear elastic", "eMPa": 200000, "nu": 0.3, "densityKgM3": 7850, "yieldMPa": null },
+  "bases": {
+    "restraint": "fixed3d",
+    "nodes": [1, 2, 3, 4, 5, 6, 13, 14, 15, 16, 21, 22, 23, 24, 52, 53, 56, 57, 60, 61, 64, 65, 66, 67, 70, 71, 74, 75, 78, 79, 82, 83, 86, 87, 90, 91, 94, 95, 98, 99]
+  },
+  "verticalMembersLocalY": [0, -1, 0],
+  "seat": { "model": "weightless stiff arm", "offsetM": [0, 0, 0.24], "armStiffnessFactor": 100 },
+  "mesh": { "segmentsPerFrameMember": 4, "checkSegments": 8 },
+  "secondOrder": { "maxIterations": 50, "tolerance": 1e-8 }
+}

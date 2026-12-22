@@ -217,6 +217,9 @@ pub struct SheetSupport {
     pub loads: Vec<[f64; 6]>,
     /// `(1 − 2C/3)·Em/Ea` of ASME B31.3 §319.5.1 at this support. Not applied to any column.
     pub operating_reaction_factor: f64,
+    /// User-specified stiffness applied to both axial faces of this line stop, in kN/m.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub line_stop_stiffness_kn_m: Option<f64>,
     /// Largest component of `Do + So + Af + Ff − OPE` (kN or kN·m): zero where the support
     /// states of the installed and held frictionless sustained solves agree.
     /// Lift-off or seating can redistribute loads even to other supports.
@@ -879,6 +882,24 @@ pub fn support_load_sheet(
         None,
     ));
 
+    // Weight and friction variants can seat an axial restraint that is open
+    // in both reference totals. Use the face forces of each actual solve.
+    for (label, state) in [
+        ("OPE", Some(&ope)),
+        ("SUS installed", Some(&sus_i)),
+        ("De", Some(&d_e)),
+        ("Dt", Some(&d_t)),
+        ("Do", d_o.as_ref()),
+        ("SUS installed, mu = 0", installed_zero.as_ref()),
+        ("OPE, mu = 0", ope0.as_ref()),
+        ("SUS held, mu = 0", sus_h0.as_ref()),
+    ] {
+        let Some(state) = state else { continue };
+        for (node, entered) in c.loaded_line_stops(&state.gaps) {
+            let case = format!("{} {label}", cond.id);
+            warnings.push(crate::SolverDiagnostic::line_stop(net, node, entered, case).summary());
+        }
+    }
     let ope_gap: HashMap<usize, &GapContactInfo> = ope.gaps.iter().map(|g| (g.id, g)).collect();
     let sus_gap: HashMap<usize, &GapContactInfo> = sus_i.gaps.iter().map(|g| (g.id, g)).collect();
     let cold_spring = opts.cold_spring_fraction.clamp(0.0, 1.0);
@@ -962,6 +983,7 @@ pub fn support_load_sheet(
             position_m: node.position,
             // Reactions are on the pipe; the sheet gives the load on the support.
             loads: loads.into_iter().map(neg).collect(),
+            line_stop_stiffness_kn_m: net.stress_data.line_stop_stiffness_kn_m.get(&node_id).copied(),
             operating_reaction_factor: (1.0 - 2.0 / 3.0 * cold_spring) * ratio,
             closure_residual,
             vertical_seat,

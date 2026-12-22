@@ -517,6 +517,7 @@ pub fn optimize_supports_exact(
     constraints: &CoupledConstraints,
     opts: &ExactSupportOptions,
 ) -> Result<ExactSupportResult, String> {
+    net.reject_line_stop_stiffness("optimizeSupportsExact")?;
     let stress_opts: StressOptions = constraints.stress_options.clone().unwrap_or_default();
     let locks = SupportLocks::new(net, &opts.protected_nodes);
     for &id in &opts.candidates {

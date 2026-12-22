@@ -57,6 +57,7 @@ pub(crate) struct SolvedCases {
     pub sus_installed: Option<AnalysisResults3D>,
     /// Contact patterns behind the retained OPE and installed SUS actions.
     pub contacts: Option<(ContactState, ContactState)>,
+    stop_reviews: Vec<crate::SolverDiagnostic>,
     /// Whether the contact iteration converged, the certificate and the warnings of the solve,
     /// kept so the check can be evaluated again (`evaluate_solution`).
     pub converged: bool,
@@ -109,6 +110,16 @@ pub(crate) fn solve_solution(
     #[cfg(feature = "formal-bundle")]
     let envelope_case = std::cell::Cell::new(0usize);
     let solve = |gaps: &[GapElement], mut warnings: Vec<String>| -> Result<SolvedCases, String> {
+        let mut stop_reviews = Vec::new();
+        let mut record_stops = |case: &str, gaps: &[crate::support_contact::GapContactInfo]| {
+            for (node, entered) in compiled.loaded_line_stops(gaps) {
+                let label = format!("{} {case}", cond.id);
+                crate::absorb_solver_diagnostics(
+                    &mut stop_reviews,
+                    vec![crate::SolverDiagnostic::line_stop(net, node, entered, label)],
+                );
+            }
+        };
         let (sus, ope, converged, certificate, bounds, sus_installed, contacts) = if compiled.use_nonlinear_contact || backbone {
             solve_nonlinear_cases(
                 backbone.then_some(net),
@@ -117,6 +128,7 @@ pub(crate) fn solve_solution(
                 gaps,
                 &mut warnings,
                 opts.certify_linear,
+                &mut record_stops,
             )?
         } else {
             solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear, &mut warnings)?
@@ -139,7 +151,7 @@ pub(crate) fn solve_solution(
         });
         #[cfg(feature = "formal-bundle")]
         envelope_case.set(envelope_case.get() + 1);
-        Ok(SolvedCases { sus, ope, bounds, sus_installed, contacts, converged, certificate, warnings })
+        Ok(SolvedCases { sus, ope, bounds, sus_installed, contacts, stop_reviews, converged, certificate, warnings })
     };
 
     let cases = if opts.friction_envelope && has_friction {
@@ -194,6 +206,13 @@ pub(crate) fn evaluate_solution(
             case.bounds.as_ref(),
             floors.map(|f| f.case(k)),
         )?;
+        let mut reviews = case.stop_reviews.clone();
+        if k != 0 {
+            for label in reviews.iter_mut().flat_map(|d| &mut d.cases) {
+                label.push_str(" (frictionless repeat)");
+            }
+        }
+        crate::absorb_solver_diagnostics(&mut res.solver_diagnostics, reviews);
         for set in &mut res.nozzle_load_sets {
             set.frictionless_repeat = k != 0;
         }
@@ -3100,6 +3119,7 @@ fn solve_nonlinear_cases(
     gap_elements: &[GapElement],
     warnings: &mut Vec<String>,
     certify: bool,
+    record_stops: &mut impl FnMut(&str, &[crate::support_contact::GapContactInfo]),
 ) -> Result<LinearCases, String> {
     // Seed vertical bearing gaps closed initially so rest-supported lines are stable at iter 0;
     // freeze_state is false so lift-off gaps still open freely during OPE iteration.
@@ -3123,6 +3143,7 @@ fn solve_nonlinear_cases(
     let ope_contact = solve(ope_in)?;
     push_contact_diagnostics("OPE", &ope_contact.diagnostics, warnings);
 
+    record_stops("OPE", &ope_contact.gap_status);
     let ope_has_frozen = ope_contact.gap_status.iter().any(|g| g.frozen);
     let can_hold_from_ope = ope_contact.converged && !ope_has_frozen;
     if !can_hold_from_ope {
@@ -3160,6 +3181,7 @@ fn solve_nonlinear_cases(
         certify,
     };
     let sus_contact = solve(sus_in)?;
+    record_stops("SUS", &sus_contact.gap_status);
     push_contact_diagnostics("SUS", &sus_contact.diagnostics, warnings);
 
     // ASME B31.3 §302.3.5(d): S_L is "the maximum value of sustained stress, considering all
@@ -3181,6 +3203,7 @@ fn solve_nonlinear_cases(
             certify,
         };
         let inst = solve(inst_in)?;
+        record_stops("SUS installed", &inst.gap_status);
         let vertical = |st: &ContactState| -> Vec<(usize, bool)> {
             st.gaps
                 .iter()

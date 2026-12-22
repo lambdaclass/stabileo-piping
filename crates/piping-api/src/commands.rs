@@ -3736,11 +3736,20 @@ pub fn execute(cmd: Command) -> CommandResponse {
             }
         }
         Command::ExportPcf { network } => match export_pcf(&network) {
-            Ok(pcf) => ok_json(&json!({
-                "pcf": pcf,
-                "lineCount": pcf.lines().count(),
-                "byteLength": pcf.len(),
-            })),
+            Ok(pcf) => {
+                let mut output = json!({
+                    "pcf": pcf,
+                    "lineCount": pcf.lines().count(),
+                    "byteLength": pcf.len(),
+                });
+                let rates = &network.stress_data.line_stop_stiffness_kn_m;
+                if !rates.is_empty() {
+                    output["warnings"] = json!(rates.iter().map(|(id, k)| format!(
+                        "PCF omits the entered axial stiffness of line stop N{id} ({k} kN/m). Keep the project JSON and restore this value before comparing reactions."
+                    )).collect::<Vec<_>>());
+                }
+                ok_json(&output)
+            }
             Err(message) => CommandResponse::Error {
                 message,
                 details: None,

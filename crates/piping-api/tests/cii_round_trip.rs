@@ -783,6 +783,20 @@ fn miter_bends_are_exported_as_smooth_bends_with_a_warning() {
 }
 
 #[test]
+fn an_entered_line_stop_stiffness_is_omitted_from_cii_with_a_warning() {
+    let mut net = load_example("loop-network").unwrap();
+    let id = net.nodes[1].id;
+    net.nodes[1].support = SupportKind::LineStop { clearance_m: 0.001, friction: 0.0 };
+    let plain = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    net.stress_data.line_stop_stiffness_kn_m.insert(id, 5e4);
+    let entered = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    assert_eq!(entered.cii, plain.cii);
+    let warning = format!("Node {id} exports its line stop as rigid. Its entered axial stiffness 50000 kN/m was omitted.");
+    assert!(!plain.warnings.iter().any(|w| w.contains("line stop as rigid")));
+    assert!(entered.warnings.iter().any(|w| w.starts_with(&warning)));
+}
+
+#[test]
 fn empty_motion_row_keeps_the_anchor_default_in_cii() {
     let mut net = load_example("loop-network").unwrap();
     net.nodes[0].support = SupportKind::Anchor;
