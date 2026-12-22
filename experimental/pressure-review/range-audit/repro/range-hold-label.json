@@ -1,0 +1,95 @@
+{
+  "command": "generateReport",
+  "network": {
+    "version": 1,
+    "name": "Range hold labelled as SIF",
+    "installTemperatureC": 20,
+    "fluid": {
+      "name": "Water",
+      "densityKgM3": 1000,
+      "dynamicViscosityPaS": 0.001,
+      "vaporPressurePa": 2300
+    },
+    "materials": {
+      "steel": {
+        "name": "Reference steel",
+        "grade": "custom",
+        "eAmbientMpa": 200000,
+        "nu": 0.3,
+        "densityKgM3": 7850,
+        "alphaPerC": 1.2e-05,
+        "scMpa": 138,
+        "shMpa": 138,
+        "syMpa": 241
+      }
+    },
+    "conditions": [
+      {
+        "id": "LOW",
+        "name": "Low",
+        "temperatureC": 60,
+        "pressurePa": 1000000.0,
+        "cycles": 1000
+      },
+      {
+        "id": "HIGH",
+        "name": "High",
+        "temperatureC": 60,
+        "pressurePa": 3000000.0,
+        "cycles": 1000
+      }
+    ],
+    "nodes": [
+      {
+        "id": 1,
+        "position": [
+          0,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "reservoir",
+          "total_head_m": 80
+        }
+      },
+      {
+        "id": 2,
+        "position": [
+          3,
+          0,
+          0
+        ],
+        "support": {
+          "kind": "anchor"
+        },
+        "hydraulic": {
+          "kind": "junction",
+          "demand_m3_s": 0
+        }
+      }
+    ],
+    "edges": [
+      {
+        "id": 1,
+        "from": 1,
+        "to": 2,
+        "material": "steel",
+        "kind": {
+          "kind": "pipe",
+          "dn": 150,
+          "schedule": "40",
+          "roughness_m": 4.5e-05,
+          "minor_loss_k": 0,
+          "bend_radius_m": null,
+          "insulation_thickness_m": 0,
+          "insulation_density_kg_m3": 0
+        }
+      }
+    ],
+    "obstacles": [],
+    "stressData": {}
+  }
+}

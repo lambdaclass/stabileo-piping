@@ -1,10 +1,11 @@
+import { sourceWarnings } from "./import-warnings.ts";
 import { missingHeadIssues } from "./issues.ts";
 import { exactPipeOdM } from "./pipe-od.ts";
 import { sectionReview } from "./pipe-study.ts";
 import type { PipingBundle } from "./types.ts";
 
 type Lookup = (dn: number, schedule: string) => number | undefined;
-export type AuditSource = Pick<PipingBundle, "network" | "importFormat" | "importWarnings">;
+export type AuditSource = Pick<PipingBundle, "network" | "importFormat" | "importWarnings" | "importWarningRecords">;
 export const auditLabels = {
   difference: "Dimensions differ",
   unavailable: "No comparison",
@@ -13,6 +14,7 @@ export const auditLabels = {
   catalogue: "Catalogue only",
   rigid: "Rigid",
   equipment: "Equipment",
+  weighted: "Weighted span",
 };
 export type AuditKind = keyof typeof auditLabels;
 
@@ -33,7 +35,7 @@ const toleranceMm = 1e-7; // only absorb inverse-formula and unit-conversion rou
 
 /** Compare the current network with its catalogue labels. Original warnings are
  * separate because the project may have changed after import. No solve needed. */
-export function auditImport({network, importFormat, importWarnings}: AuditSource, lookup: Lookup) {
+export function auditImport({network, importFormat, importWarnings, importWarningRecords}: AuditSource, lookup: Lookup) {
   const edges = new Set<number>();
   const nodes = new Set(network.nodes.map(n => n.id));
   if (nodes.size !== network.nodes.length) throw Error("Duplicate node IDs prevent a reliable review.");
@@ -52,6 +54,7 @@ export function auditImport({network, importFormat, importWarnings}: AuditSource
     } : undefined;
     let status: AuditKind;
     if (rigid) status = Number.isFinite(actual.rigidMassKg) && actual.rigidMassKg! >= 0 ? "rigid" : "invalid";
+    else if (network.stressData?.inlineComponents?.[e.id]) status = "weighted";
     else if (kind !== "pipe") status = "equipment";
     else if (!recorded) status = Object.hasOwn(sections, e.id) ? "invalid" : catalogue ? "catalogue" : "unavailable";
     else if (!(recorded.wallMm && recorded.wallMm > 0 && recorded.odMm && recorded.odMm > 2 * recorded.wallMm))
@@ -61,7 +64,7 @@ export function auditImport({network, importFormat, importWarnings}: AuditSource
       Math.abs(recorded.wallMm - catalogue.wallMm) > toleranceMm ? "difference" : "recorded";
     return {
       edgeId:e.id, name:e.name, from:e.from, to:e.to, kind, dn, schedule, material:e.material,
-      recorded, catalogue, status, grossAreaDeltaPct: (status === "difference" || status === "recorded") ? actual?.delta : undefined,
+      component:network.stressData?.inlineComponents?.[e.id], recorded, catalogue, status, grossAreaDeltaPct: (status === "difference" || status === "recorded") ? actual?.delta : undefined,
       arc: !!sections[e.id]?.bendArc,
     };
   });
@@ -70,6 +73,7 @@ export function auditImport({network, importFormat, importWarnings}: AuditSource
     format: "piping-import-audit/1", model: network.name, importFormat: importFormat ?? null,
     scope: "Current model in SI. Compare recorded and catalogue dimensions in mm before corrosion. No source equivalence or design verdict.",
     catalogueComparisonToleranceMm: toleranceMm,
+    ...(importWarningRecords ? {importWarningRecords: sourceWarnings(importWarnings ?? [], importWarningRecords)} : {}),
     importWarnings: importWarnings ?? [], missingHead: missingHeadIssues(network), orphanSectionIds,
     conditions: network.conditions, rows,
   };

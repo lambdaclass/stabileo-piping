@@ -91,7 +91,8 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number,p
       link.to=first;
       link.kind.bendRadiusM=radius;
       for(const [start,end,r] of [[first,last,radius],[last,to,bendRadiusM]] as const){
-        const leg={id:++nextEdge,from:start,to:end,material:link.material,kind:{...kind,bendRadiusM:r},
+        const leg={id:++nextEdge,from:start,to:end,material:link.material,
+          ...(link.lineSpec ? {lineSpec:{...link.lineSpec}} : {}),kind:{...kind,bendRadiusM:r},
           ...(Object.keys(fluid).length?{hydraulicData:fluid}:{})};
         network.edges.push(leg);
         affected.push(leg);

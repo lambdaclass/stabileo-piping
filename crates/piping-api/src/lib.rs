@@ -843,14 +843,13 @@ mod tests {
     }
 
     #[test]
-    fn dynamic_history_reports_contact_fallback_separately_from_linear_by_choice() {
+    fn dynamic_history_recovers_the_high_friction_examples() {
         let mut net = parse_ok_response(&execute_json(
             &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
         ));
-        // Synthetic stress cases. The frictionless restart now recovers
-        // the original mu=10 case. At mu=50 the contact solve still fails,
-        // which must be distinguished from explicitly choosing linear supports.
-        for (mu, nonlinear, fallback) in [(10., true, false), (50., true, true), (50., false, false)] {
+        // Both synthetic cases used to trigger contact fallback. Modal sensitivity
+        // is a separate check and may still keep a two-mode history unverified.
+        for mu in [10., 50.] {
             for node in net["nodes"].as_array_mut().unwrap() {
                 if let Some(friction) = node["support"].get_mut("friction") {
                     *friction = json!(mu);
@@ -861,16 +860,49 @@ mod tests {
                 "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
                 "options": { "durationS": 0.1, "minReaches": 4 },
                 "stress": { "timeHistory": true, "modes": 2, "dynamicLoadFactor": 0,
-                            "options": { "useNonlinearContact": nonlinear } }
+                            "options": { "useNonlinearContact": true } }
+            }).to_string()));
+            let issues = data["structuralHistory"]["verificationIssues"].as_array().unwrap();
+            assert!(!issues.contains(&json!("sustainedContactFallback")), "mu={mu}: {issues:?}");
+        }
+    }
+
+    #[test]
+    fn dynamic_history_reports_contact_fallback_separately_from_linear_by_choice() {
+        // Seed 283 in contact_ambiguity.rs has multiple equilibria at the first load.
+        // Add the closing valve upstream of the anchor so it cannot stiffen the riser.
+        let mut input: Value = serde_json::from_str(include_str!(
+            "../../../docs/examples/guide-friction-ambiguity.json"
+        )).unwrap();
+        let net = &mut input["network"];
+        net["conditions"].as_array_mut().unwrap().truncate(1);
+        let nodes = net["nodes"].as_array_mut().unwrap();
+        nodes[0]["hydraulic"] = json!({"kind":"junction","demand_m3_s":0});
+        nodes.push(json!({
+            "id":6, "name":"Inlet", "position":[-0.4,0,0], "support":{"kind":"free"},
+            "hydraulic":{"kind":"reservoir","total_head_m":80}
+        }));
+        net["edges"].as_array_mut().unwrap().push(json!({
+            "id":11, "name":"Valve", "from":6, "to":1, "material":"steel",
+            "kind":{"kind":"valve","dn":150,"schedule":"40","open":true,"mass_kg":1,"minor_loss_k":3.5}
+        }));
+        for (mu, nonlinear, fallback) in [(0.4, true, false), (0.5, true, true), (0.5, false, false)] {
+            net["nodes"][3]["support"]["friction"] = json!(mu);
+            let data = parse_ok_response(&execute_json(&json!({
+                "command": "analyzeSurge", "network": net,
+                "event": { "kind": "valveClosure", "edgeId": 11, "closureTimeS": 0.05 },
+                "options": { "durationS": 0.1, "minReaches": 4 },
+                "stress": { "timeHistory": true, "modes": 8, "dynamicLoadFactor": 0,
+                            "options": { "enableBourdon": true, "useNonlinearContact": nonlinear } }
             }).to_string()));
             let history = &data["structuralHistory"];
-            let issues = history["verificationIssues"].as_array().unwrap();
-            assert_eq!(issues.contains(&json!("sustainedContactFallback")), fallback, "mu={mu}, nonlinear={nonlinear}: {issues:?}");
-            if fallback {
-                assert_eq!(history["verified"], false);
-                let edges = history["edgePeaks"].as_array().unwrap();
-                assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() < 1.0));
-                assert!(edges.iter().all(|e| e["passed"] == false));
+            let expected = if fallback { json!(["sustainedContactFallback"]) } else { json!([]) };
+            assert_eq!(history["verificationIssues"], expected, "mu={mu}, nonlinear={nonlinear}");
+            assert_eq!(history["verified"], !fallback);
+            let edges = history["edgePeaks"].as_array().unwrap();
+            assert!(edges.iter().any(|e| e["ratio"].as_f64().unwrap() < 1.0));
+            for e in edges {
+                assert_eq!(e["passed"], !fallback && e["ratio"].as_f64().unwrap() <= 1.0);
             }
         }
     }

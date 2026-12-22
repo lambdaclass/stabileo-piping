@@ -30,6 +30,30 @@ function screenRows(screens: StructuralSummary["screens"]): Issue[] {
   }).sort((a,b) => Number(a.severity === "info") - Number(b.severity === "info"));
 }
 
+// Formatting only. An unfamiliar diagnostic is always shown verbatim.
+function pressureFailure(message: string, output: HTMLElement): string {
+  const pair = /^(Pressure step \d+ at [^:]+): (More than one support equilibrium [^.]+\.) At (N\d+) the support force on the pipe can be (\([-\d., ]+\)) or (\([-\d., ]+\)) kN \(X, Y, Z\)\. (.+)$/.exec(message);
+  if (!pair) return message;
+  const [, step, reason, node, first, second, guidance] = pair;
+  const panel = document.createElement("div");
+  panel.className = "pressure-ambiguity";
+  const heading = document.createElement("strong");
+  heading.textContent = 'At ' + node + ' · Support force on the pipe (X, Y, Z)';
+  panel.append(heading);
+  for (const [i, force] of [first, second].entries()) {
+    const label = document.createElement("span");
+    const value = document.createElement("b");
+    value.textContent = force + " kN";
+    label.append("State " + (i + 1) + "  ", value);
+    panel.append(label);
+  }
+  const note = document.createElement("div");
+  note.textContent = guidance;
+  panel.append(note);
+  output.append(panel);
+  return "History withheld · " + step + " · " + reason;
+}
+
 /** This panel owns only diagnostic data. Nothing is assigned to the coupled evaluation. */
 export class StructuralReview {
   private worker?: Worker;
@@ -348,7 +372,10 @@ export class StructuralReview {
           if (data.rotation) showRotation(this.output,data.rotation,this.row);
           return;
         }
-        if (!data.summary) return finish(data.error || "No structural results available.");
+        if (!data.summary) {
+          const message = data.error || "No structural results available.";
+          return finish(this.stiffness.value === "pressure" ? pressureFailure(message, this.output) : message);
+        }
         finish("Structural review only · Prescribed temperatures and pressures · No hydraulics or sign-off");
         this.active(true);
         this.show(data.summary);

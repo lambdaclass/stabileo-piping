@@ -1,8 +1,9 @@
+import { sourceWarnings } from "./import-warnings.ts";
 import type { PipingNetwork, PipingBundle } from "./types";
 import { parseReportInfo, type ReportInfo } from "./report-info.ts";
 
 /** Source assumptions belong to the model, not to any particular solve. */
-export type ImportNotes = Pick<PipingBundle, "importFormat" | "importWarnings" | "teeConditionId">;
+export type ImportNotes = Pick<PipingBundle, "importFormat" | "importWarnings" | "importWarningRecords" | "teeConditionId">;
 
 export function importNotes(source: ImportNotes): ImportNotes {
   const importFormat = typeof source.importFormat === "string" ? source.importFormat : undefined;
@@ -10,10 +11,13 @@ export function importNotes(source: ImportNotes): ImportNotes {
     ? source.importWarnings.filter((w): w is string => typeof w === "string" && w.trim() !== "") : [];
   const notes: ImportNotes = {};
   if (typeof source.teeConditionId === "string") notes.teeConditionId = source.teeConditionId;
+  if (importWarnings.length && Array.isArray(source.importWarningRecords)) {
+    notes.importWarningRecords = sourceWarnings(importWarnings, source.importWarningRecords);
+  }
   if (importWarnings.length) return { ...notes, importFormat, importWarnings };
   // A validated structural draft needs its format to reopen even when
   // the importer had no source warnings to preserve.
-  if (importFormat === "stress" || importFormat === "cii") notes.importFormat = importFormat;
+  if (importFormat === "stress" || importFormat === "cii" || importFormat === "pcf") notes.importFormat = importFormat;
   return notes;
 }
 
@@ -125,6 +129,9 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
   if (JSON.stringify(before.fluid) !== JSON.stringify(after.fluid)) return "Edit fluid";
   if (JSON.stringify(before.stressData?.branches ?? {}) !== JSON.stringify(after.stressData?.branches ?? {})) return "Edit branch connection";
   if ((before.stressData?.corrosionAllowanceM ?? 0) !== (after.stressData?.corrosionAllowanceM ?? 0)) return "Edit corrosion allowance";
+  if (JSON.stringify(before.pipingClasses) !== JSON.stringify(after.pipingClasses)) return "Edit piping classes";
+  if (JSON.stringify(before.plantEquipment) !== JSON.stringify(after.plantEquipment)) return "Edit equipment register";
+  if (JSON.stringify(before.linePlans) !== JSON.stringify(after.linePlans)) return "Edit spool planning";
   return "Edit model";
 }
 

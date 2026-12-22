@@ -1935,7 +1935,7 @@ impl ContactOccasional {
         for (label, input) in [("SUS", &compiled.sus_input), ("OPE", &compiled.ope_input)] {
             let base = contact_solve(&compiled, input, seated.clone())?;
             if !base.converged {
-                linear_fallback(warnings, &format!("the {label} contact solve did not converge"));
+                linear_fallback(warnings, &format!("the {label} contact solve {}", base.refusal()));
                 return Ok(None);
             }
             bases.push((label, base));
@@ -1972,7 +1972,7 @@ impl ContactOccasional {
                 let mut r = contact_solve(&self.compiled, &with_occ, base.state.clone())?;
                 self.compiled.drop_snubber_nodes(&mut r.results);
                 if !r.converged {
-                    linear_fallback(warnings, &format!("the {label} {sign} OCC contact solve did not converge"));
+                    linear_fallback(warnings, &format!("the {label} {sign} OCC contact solve {}", r.refusal()));
                     return Ok(None);
                 }
                 for g in self.compiled.gap_elements.iter().filter(|g| g.direction == 2) {
@@ -2468,7 +2468,8 @@ fn edge_weight_kn_m(
         EdgeKind::Valve { mass_kg, .. } => (0.0, 0.0, *mass_kg),
     };
 
-    let mass_metal = dims.area_metal_m2 * mat.density_kg_m3;
+    let mass_metal = net.stress_data.inline_components.get(&edge.id)
+        .map_or(dims.area_metal_m2 * mat.density_kg_m3, |span| span.mass_kg / len);
     let mass_fluid = dims.area_bore_m2 * net.fluid.density_kg_m3.max(0.0);
     let mass_ins = if ins_thick > 0.0 && ins_dens > 0.0 {
         let od_ins = dims.od_m + 2.0 * ins_thick;
@@ -2710,6 +2711,21 @@ mod tests {
         let fallback = eval(warnings);
         assert!(fallback.edges.iter().all(|e| e.ratio <= 1.0 && !e.passed));
         assert!(!fallback.verified && !fallback.passed);
+    }
+
+    #[test]
+    fn inline_dry_mass_and_contents_follow_the_same_seismic_acceleration() {
+        use piping_ir::model::{InlineComponent, InlineKind};
+        let mut net = cantilever_network(2., 100, Fluid::water_20c());
+        net.stress_data.inline_components.insert(1, InlineComponent { kind: InlineKind::Inline, mass_kg: 50. });
+        let load = OccasionalLoadCase::seismic("Seismic", [0., 0.5, 0.]);
+        let result = solve_occasional(&net, &net.conditions[0], &load, &StressOptions::default()).unwrap();
+        let mass = 50. + 2. * lookup_pipe(100, "40").unwrap().area_bore_m2 * net.fluid.density_kg_m3;
+        let weight = mass * GRAVITY / 1000.;
+        let r = &result.reactions[0];
+        assert!((r.sus_force_kn[2] - weight).abs() < 1e-8);
+        assert!((r.occ_force_kn[1] + 0.5 * weight).abs() < 1e-8);
+        assert!((r.occ_moment_knm[2].abs() - 0.5 * weight).abs() < 1e-8);
     }
 
     #[test]

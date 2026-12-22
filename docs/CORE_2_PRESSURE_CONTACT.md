@@ -74,6 +74,18 @@ Run the same example with `command` set to `supportLoadSheet` and `conditionInde
 
 The reference totals `SUS` and `OPE` retain actual friction. Consequently `Do + So` can differ from `SUS`. For HIGH, N2 has zero horizontal dead load and +0.258553 kN horizontal friction on the support. The category sum matches OPE for LOW and HIGH. LIFT retains a closure residual because the installed and held support patterns differ.
 
+## Moving guides and the friction limit
+
+A guide can have a high contact stiffness and carry only a small force. Multiplying the displacement tolerance by that stiffness allowed a static solve to report convergence at 1.03401 kN of friction with a limit of 1.00499 kN. The corrected solve gives 1.02377 kN for both the force and the limit. The normal reaction changes too.
+
+The solver now limits the condensed Newton residual to at most 10⁻¹² m. After an independent linear solve at the selected contact state, the normal and friction force errors must each be within the smaller of the original displacement tolerance times stiffness and 10⁻⁶ times the larger of 1 kN and the compressive contact force. Held normal states still allow tension by prescription. Their available sliding resistance drops to zero in tension.
+
+If a direct solve stalls, a history step first retries from the previous equilibrium. A further retry starts with a frictionless estimate and restores full friction in one, four or sixteen increments at the target load. If both attempts stall, the solver tries other initial contact states for that same history step. These are numerical trials. The physical slip origins and imposed ground motions stay fixed. At the stick/slide boundary, where both laws give the same traction, the linear replay uses the sticking tangent within a roundoff band capped at one billionth of the penetration. On a history step, a sliding face that fails replay and falls inside the sticking region gets one full replay with a sticking tangent. The final force check still uses the exact Coulomb projection at every face.
+
+The [return-leg example](examples/guide-friction-boundary.json) reaches this boundary at N4 in step 12. The [browser engine tests](../web/tests/pressure-contact.test.mjs) check its reaction and travel against independent planar contact enumeration, and reproduce the static case above.
+
+In 1,200 synthetic layouts, all 639 moving-guide histories and all 556 pressure histories with a unique planar reference matched within 10⁻⁸ kN for reported pressure-cycle forces and 10⁻¹⁰ m for travel. The five other pressure layouts admitted three planar solutions each. All five histories were withheld. The [second-equilibrium search](CONTACT_AMBIGUITY.md) found alternatives at the first ambiguous step of each layout. A converged contact state alone cannot establish uniqueness or authorize design loads.
+
 ## Scope and next checks
 
 This is a small-displacement equilibrium check with the documented penalty springs. It verifies the implementation of the current range formula. A zero displacement stress range does not establish that a pressure cycle is acceptable. Pairs with different effective pressures still require independent review and cannot grant approval. The equal-pressure HIGH to LIFT pair checks that a change of support state alone is handled separately.

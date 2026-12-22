@@ -12,7 +12,7 @@ export function studyPipes(net: PipingNetwork, ids: number[]) {
   if (!ids.length || ids.length !== selected.size || pipes.length !== ids.length ||
       new Set(pipes.map(e => e.id)).size !== ids.length || pipes.some(e => e.kind.kind !== "pipe"))
     throw Error("Select existing pipes only, once each.");
-  const locked = pipes.filter(e => Object.hasOwn(net.stressData?.sections ?? {}, e.id));
+  const locked = pipes.filter(e => net.stressData?.inlineComponents?.[e.id] || Object.hasOwn(net.stressData?.sections ?? {}, e.id));
   if (locked.length) throw Error("Imported sections are locked. Remove " + locked.map(e => "E" + e.id).join(", ") + " from the selection.");
   return pipes;
 }

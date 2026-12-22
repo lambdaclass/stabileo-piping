@@ -7,7 +7,7 @@ const supportNames = {
 };
 
 export const bomSections = {
-  fitting: "Fittings", valve: "Valves", pump: "Pumps", support: "Supports", insulation: "Insulation",
+  flangeSpan: "Flange spans", inlineSpan: "Inline component spans", fitting: "Fittings", valve: "Valves", pump: "Pumps", support: "Supports", insulation: "Insulation",
 };
 
 type Section = keyof typeof bomSections;
@@ -35,7 +35,7 @@ export interface BomChange {
 }
 
 interface Equipment {
-  kind: "valve" | "pump";
+  kind: "valve" | "pump" | "flangeSpan" | "inlineSpan";
   dn: number;
   schedule: string;
   count: number;
@@ -104,11 +104,12 @@ function index(data: unknown, network: PipingNetwork) {
     entered.set(key, (entered.get(key) ?? 0) + 1);
   }
   for (const e of b.valvesAndPumps) {
-    if ((e.kind !== "valve" && e.kind !== "pump") || !Number.isSafeInteger(e.dn) || typeof e.schedule !== "string")
+    const span = e.kind === "flangeSpan" || e.kind === "inlineSpan";
+    if ((!span && e.kind !== "valve" && e.kind !== "pump") || !Number.isSafeInteger(e.dn) || typeof e.schedule !== "string")
       throw new Error("Unknown equipment in material list.");
-    const count = e.kind === "valve" ? entered.get(valveKey(e.dn, e.schedule)) ?? 0 : 0;
+    const count = span ? e.count : e.kind === "valve" ? entered.get(valveKey(e.dn, e.schedule)) ?? 0 : 0;
     add([e.dn, e.schedule], {
-      section: e.kind, item: e.kind === "pump" ? "Pump" : "Valve", specification: "DN " + e.dn + " · Sch " + e.schedule,
+      section: e.kind, item: {pump:"Pump", valve:"Valve", flangeSpan:"Flange span", inlineSpan:"Inline component span"}[e.kind], specification: "DN " + e.dn + " · Sch " + e.schedule,
       unit: "ea", quantity: e.count, massKg: e.totalMassKg, basis: count === 0 ? "estimated" : count === e.count ? "entered" : "mixed",
     });
   }

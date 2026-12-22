@@ -1,0 +1,51 @@
+# Equipment and nozzle register
+
+Use **Model → Equipment** to attach a vertical vessel or a horizontal heat exchanger to an existing pipe end. The register records one connection per piece of equipment for layout review.
+
+## Reproduce the cooling water layout
+
+1. Open [P-101](examples/cooling-water-p101.json) and wait for the solve.
+2. Choose **Equipment**. Select N1, the horizontal DN150 pipe end on E1. Add a vertical vessel tagged V-101 with nozzle N1, a 1,400 mm diameter, a 1,400 mm shell length and a 350 mm projection.
+3. Choose **Add to register**. On N18, add a horizontal heat exchanger tagged HX-201 with nozzle N1, a 900 mm diameter, a 3,200 mm shell length and a 350 mm projection. The dimensions and tags in this example are illustrative.
+4. Choose **Apply**. The equipment bodies and nozzle tags appear in the 3D view. Selecting a body selects the pipe terminal. One undo restores the previous register.
+5. Reopen **Equipment** to edit or remove a connection or choose **Export nozzle CSV**. Apply changes before exporting. Save the workbench JSON to keep the register with the model.
+
+## Review the loads at a nozzle
+
+Open the [cooling water review](examples/cooling-water-review.json), then **Model → Equipment → Nozzle loads**. The register must be applied and the model solved. **Export loads CSV** includes all rows, entered limits, source, ratios and the network SHA-256. **Export nozzle CSV** on the register tab still exports geometry.
+
+The [nozzle schedule](NOZZLE_SCHEDULE.md) and this panel read the same simultaneous static actions. Each row is the pipe load on the equipment at the pipe terminal in global axes, Z up. Forces are in kN and moments in kN·m. Signs match the opposite of the support reaction. Applied nodal loads are included. Moments stay at the face. They are not transported to the vessel centre.
+
+- OPE uses the reported operating load with the solver's modulus and cold spring scaling. SUS is the sustained state.
+- When supports change state, held and installed rows stay separate for both OPE and SUS. A frictionless repeat appears only when included in the solution.
+- Only anchors and flexible restraints outside pump flanges supply vessel or exchanger vectors. Other terminal types, missing or ambiguous cases and non-finite vectors show no comparison. Unconverged and initial-stiffness results are diagnostic only.
+- The panel does not derive loads from the drawn body. A supported pipe end alone does not establish a realistic equipment boundary condition.
+
+### Compare supplied component limits
+
+Choose **Register → Edit → Component limits**. Enter the source and revision and one or more positive absolute limits in the same global frame. Leave unknown limits blank. Choose **Update row → Apply**, reopen **Equipment**, and select **Nozzle loads**.
+
+The comparison divides the absolute value of each signed component by its own limit using full precision. A value above the limit is flagged separately for each case. The fraction shown alongside the comparison counts the components compared out of six. Unspecified components have no ratio. Changing a terminal, type, tag or nozzle ID in the editor clears previously entered limits. Reconfirm limits after a change of DN. Use limits only when the source permits this reference point, these axes and independent absolute comparisons.
+
+For a reproducible UI test, use invented limits of 1 kN for FX and 0.8 kN·m for MY at HX-201 with source “Test data only”. The operating FX is about +1.385 kN and exceeds that test limit. The operating MY is about +0.599 kN·m. Both sustained components are within those two example limits. The remaining four components are unchecked. Do not use these demonstration values as vendor data.
+
+The comparison does not evaluate combined load interaction, local shell stresses, nozzle capacity or manufacturer acceptance. It excludes occasional, test and dynamic cases.
+
+## Geometry
+
+The nozzle face is the terminal node. Its outward unit vector points from the face along the pipe, independent of flow and run order. The adjoining run supplies the DN and either the recorded OD or the exact catalog OD. Projection is the distance along the nozzle axis from the face to the shell surface. Shell length is the distance between head tangent planes. Each head has a depth of one quarter of the shell diameter.
+
+A vertical vessel takes a radial connection at shell mid-height on a horizontal pipe and an axial connection on a vertical pipe. A horizontal exchanger aligns its shell with a horizontal pipe for an axial connection. On a vertical pipe its shell axis is global X with a radial nozzle at mid-length. Each CSV row includes the terminal and run IDs, line number when assigned, face and shell centre in metres, dimensions in millimetres, nozzle direction and shell axis in global coordinates.
+
+The viewer draws schematic shells, heads and nozzle necks. Visual catalog accessories and a temporary vessel nozzle review take visual precedence at the same node. Avoid duplicate representations at a terminal.
+
+## Checks and limits
+
+- Use an existing horizontal or vertical terminal with one pipe, an available OD and no modeled hydraulic tank. Slopes, imported arcs, recorded rigid spans and weighted inline components are excluded.
+- Equipment tags must be unique within the register, ignoring case. Each terminal can host one connection. Enter dimensions that fit the terminal OD.
+- The equipment follows its node when the pipe moves. Reopen the register to confirm a changed DN or repair an invalid connection. Unresolved items are omitted from the drawing and prevent applying or exporting the register until resolved or removed.
+- The register adds drawing data only. It leaves supports, pressures, temperatures, flows and loads unchanged. Check nozzle capacity, equipment weight, foundations, clearances, maintenance access and actual manufacturer geometry separately. The register does not define a flow path through the exchanger or a second nozzle.
+
+## Tests
+
+From the web directory, run `node --test tests/plant-equipment*.test.mjs`. The tests check both shell orientations, face positions, mesh bounds, invalid entries, project reload, the signs of all six actions, support-state and friction variants, missing cases, component limits and CSV values.

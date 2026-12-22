@@ -565,6 +565,22 @@ pub struct BilinearStop {
     pub second_stiffness: f64,
 }
 
+/// A component represented by a pipe beam with a known dry mass instead of pipe steel.
+/// Its bore, contents, insulation and stiffness still follow the pipe specification.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineComponent {
+    pub kind: InlineKind,
+    pub mass_kg: f64,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum InlineKind {
+    Flange,
+    Inline,
+}
+
 /// Optional structural inputs for exact sections, load cases, and directional restraints.
 ///
 /// Omitted maps are empty, so networks written before these overrides use catalog sections
@@ -575,6 +591,9 @@ pub struct StressModelData {
     /// As-entered dimensions, weights and bend geometry keyed by edge ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
     pub sections: BTreeMap<EdgeId, StressSection>,
+    /// Dry component masses keyed by straight pipe edge ID.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty", deserialize_with = "deserialize_id_map")]
+    pub inline_components: BTreeMap<EdgeId, InlineComponent>,
     /// Overrides keyed by operating condition ID.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub cases: BTreeMap<String, StressCase>,
@@ -709,10 +728,19 @@ impl StressModelData {
         let Some(&(last, _)) = pieces.last() else { return };
         // A new id may still have data left by an edge that is gone.
         for &(id, _) in pieces.iter().filter(|&&(id, _)| id != edge) {
+            self.inline_components.remove(&id);
             self.sections.remove(&id);
             self.miter_bends.remove(&id);
             for case in self.cases.values_mut() {
                 case.edges.remove(&id);
+            }
+        }
+        if let Some(component) = self.inline_components.remove(&edge) {
+            for &(id, share) in pieces {
+                self.inline_components.insert(id, InlineComponent {
+                    mass_kg: component.mass_kg * share,
+                    ..component
+                });
             }
         }
         if let Some(section) = self.sections.remove(&edge) {

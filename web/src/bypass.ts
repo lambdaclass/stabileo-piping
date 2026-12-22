@@ -64,6 +64,7 @@ export function corridor(net: PipingNetwork, ids: number[], options?: Pick<Bypas
     if (index && (a.support.kind !== "free" || a.hydraulic.kind !== "junction" || a.hydraulic.demandM3S ||
         a.externalLoadKn || a.imposedDisplacementM || net.edges.filter(other => other.from === a.id || other.to === a.id).length !== 2))
       throw Error("N" + a.id + " is fixed by a support, branch or load. End the selection there.");
+    if (e.lineSpec?.number !== chain[0].lineSpec?.number) throw Error("End the reroute selection at the line number change.");
     if (e.kind.dn !== chain[0].kind.dn) throw Error("End the selection at the change in diameter.");
     if (e.hydraulicData?.fittings?.length || e.hydraulicData?.pumpCurve)
       throw Error("E" + e.id + " has assigned fittings or a pump curve. Their positions must be preserved.");

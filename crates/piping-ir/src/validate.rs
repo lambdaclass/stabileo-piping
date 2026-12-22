@@ -7,6 +7,7 @@ use crate::model::{EdgeId, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork, S
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum ValidationError {
+    InvalidOperatingCase { message: String },
     DuplicateNodeId { node_id: NodeId },
     DuplicateEdgeId { edge_id: EdgeId },
     NonFiniteNodePosition { node_id: NodeId },
@@ -35,6 +36,48 @@ pub struct TopologySummary {
     pub connected: bool,
 }
 
+/// Condition IDs are exact, case-sensitive lookup keys. Structural solves may
+/// omit hydraulic boundaries, so this check is also usable without full validation.
+pub fn validate_operating_cases(net: &PipingNetwork) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    if net.conditions.is_empty() {
+        ids.insert("DEFAULT");
+    }
+    for condition in &net.conditions {
+        if !ids.insert(condition.id.as_str()) {
+            return Err(format!("Duplicate operating condition id '{}'", condition.id));
+        }
+    }
+    if !net.stress_data.inline_components.is_empty() {
+        let mut seen = HashSet::new();
+        for edge in &net.edges {
+            let Some(component) = net.stress_data.inline_components.get(&edge.id) else { continue };
+            if !seen.insert(edge.id) || !matches!(edge.kind, EdgeKind::Pipe { bend_radius_m: None, .. })
+                || net.stress_data.sections.contains_key(&edge.id)
+                || !component.mass_kg.is_finite() || component.mass_kg <= 0.0
+            {
+                return Err(format!("E{}: inline mass requires a unique straight pipe, positive kg and no section override", edge.id));
+            }
+        }
+        if let Some(id) = net.stress_data.inline_components.keys().find(|id| !seen.contains(*id)) {
+            return Err(format!("Inline mass references unknown edge E{id}"));
+        }
+    }
+    if net.stress_data.cases.is_empty() {
+        return Ok(());
+    }
+    let edges: HashSet<_> = net.edges.iter().map(|e| e.id).collect();
+    for (id, case) in &net.stress_data.cases {
+        if !ids.contains(id.as_str()) {
+            return Err(format!("stressData.cases references unknown operating condition '{id}'"));
+        }
+        if let Some(edge) = case.edges.keys().find(|edge| !edges.contains(*edge)) {
+            return Err(format!("stressData.cases '{id}' references unknown edge E{edge}"));
+        }
+    }
+    Ok(())
+}
+
 pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<ValidationError>> {
     let mut errors = Vec::new();
 
@@ -57,6 +100,10 @@ pub fn validate_network(net: &PipingNetwork) -> Result<TopologySummary, Vec<Vali
         model.evaluate(net.install_temperature_c, crate::units::ATM_PA).is_err())
     {
         errors.push(ValidationError::InvalidFluidProperty { field: "propertyModel".into() });
+    }
+
+    if let Err(message) = validate_operating_cases(net) {
+        errors.push(ValidationError::InvalidOperatingCase { message });
     }
 
     let mut node_map = HashMap::new();

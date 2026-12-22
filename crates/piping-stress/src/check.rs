@@ -119,7 +119,7 @@ pub(crate) fn solve_solution(
                 opts.certify_linear,
             )?
         } else {
-            solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear)?
+            solve_linear_cases(&compiled.sus_input, &compiled.ope_input, opts.certify_linear, &mut warnings)?
         };
         let (mut sus, mut ope, mut sus_installed) = (sus, ope, sus_installed);
         // The engine's own forces, before the rigid lengths are carried across.
@@ -1878,6 +1878,7 @@ fn weld_factor(
 /// Displacement stress range of one edge between two operating conditions.
 #[derive(Clone)]
 struct OperatingRangeEdge {
+    pressure_change: Option<crate::RangePressure>,
     se_end: Option<Box<StressEnd>>,
     se_mpa: f64,
     sa_mpa: f64,
@@ -1967,6 +1968,11 @@ fn operating_range(
         let sec_b = edge_section(net, opts, meta_b)?;
 
         let mut best = OperatingRangeEdge {
+            pressure_change: (meta_a.pressure_pa != meta_b.pressure_pa).then_some(crate::RangePressure {
+                from_pa: meta_a.pressure_pa,
+                to_pa: meta_b.pressure_pa,
+                shared_hydraulic_pa: None,
+            }),
             se_end: None,
             se_mpa: 0.0,
             sa_mpa: opts.allowable_range(f_cycle, sc, sh, 0.0),
@@ -2235,6 +2241,7 @@ pub(crate) fn envelope_conditions(
             per_edge.insert(
                 e.edge_id,
                 OperatingRangeEdge {
+                    pressure_change: None,
                     se_end: e.se_end.clone(),
                     se_mpa: e.se_mpa,
                     sa_mpa: e.sa_mpa,
@@ -2256,17 +2263,15 @@ pub(crate) fn envelope_conditions(
             let (a, b) = (&runs[i].1, &runs[j].1);
             let review = match operating_range(net, opts, a, b, floors)? {
                 Some(per_edge) => {
-                    ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge));
-                    // Compare effective member pressures after all overrides. A local
-                    // pressure change can redistribute reactions throughout the frame.
-                    let pressures: HashMap<_, _> = b.compiled.edges.iter()
-                        .map(|e| (e.edge_id, e.pressure_pa)).collect();
                     let mut changed = a.compiled.edges.iter()
-                        .filter(|e| pressures.get(&e.edge_id) != Some(&e.pressure_pa));
-                    let Some(first) = changed.next() else { continue };
+                        .filter_map(|e| Some((e.edge_id, per_edge.get(&e.edge_id)?.pressure_change?)));
+                    let first = changed.next();
+                    let others = changed.count();
+                    ranges.push((Some(a.cond.id.as_str()), b.cond.id.as_str(), per_edge));
+                    let Some((id, pressure)) = first else { continue };
                     format!(
                         "Pressure differs on E{} ({} to {} Pa) and {} other edges. The displacement range subtracts each sustained state. Verify the pressure cycle and support states before sign-off.",
-                        first.edge_id, first.pressure_pa, pressures[&first.edge_id], changed.count()
+                        id, pressure.from_pa, pressure.to_pa, others
                     )
                 }
                 None => "The structural models differ. The displacement stress range could not be evaluated.".into(),
@@ -2443,6 +2448,7 @@ pub(crate) fn envelope_conditions(
                 .iter()
                 .map(|(&edge_id, r)| RangeEdgeStress {
                     edge_id,
+                    pressure_change: r.pressure_change,
                     se_mpa: r.se_mpa,
                     sa_mpa: r.sa_mpa,
                     se_ratio: r.se_ratio,
@@ -2704,10 +2710,18 @@ fn solve_linear_cases(
     sus_input: &dedaliano_engine::types::SolverInput3D,
     ope_input: &dedaliano_engine::types::SolverInput3D,
     certify_linear: bool,
+    warnings: &mut Vec<String>,
 ) -> Result<LinearCases, String> {
+    let mut recover = |model, error| {
+        let result = crate::relative_tee::retry(model, error)?;
+        if !warnings.iter().any(|w| w == crate::relative_tee::NOTE) {
+            warnings.push(crate::relative_tee::NOTE.into());
+        }
+        Ok::<_, String>(result)
+    };
     if !certify_linear {
-        let sus_results = solve_3d(sus_input)?;
-        let ope_results = solve_3d(ope_input)?;
+        let sus_results = solve_3d(sus_input).or_else(|e| recover(sus_input, e))?;
+        let ope_results = solve_3d(ope_input).or_else(|e| recover(ope_input, e))?;
         let certificate = StressCertificate {
             linear_certified: false,
             abs_disp_bound_m: None,
@@ -2717,8 +2731,11 @@ fn solve_linear_cases(
         };
         return Ok((sus_results, ope_results, true, certificate, None, None, None));
     }
-    let (sus_results, sus_cert) = certify_linear_3d(sus_input)?;
-    let (ope_results, ope_cert) = certify_linear_3d(ope_input)?;
+    let mut certified = |model| certify_linear_3d(model).or_else(|e| {
+        Ok::<_, String>((recover(model, e)?, Certificate::Uncertified { reason: crate::relative_tee::NOTE.into() }))
+    });
+    let (sus_results, sus_cert) = certified(sus_input)?;
+    let (ope_results, ope_cert) = certified(ope_input)?;
     let (certificate, bounds) = match ope_cert {
         Certificate::Certified {
             abs_bound,

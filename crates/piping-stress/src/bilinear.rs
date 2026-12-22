@@ -2,7 +2,7 @@
 //! a slider reference between fully equilibrated steps.
 pub mod history;
 
-use crate::support_contact::{solve_contact_step, ContactInput3D, ContactResult3D};
+use crate::support_contact::{solve_contact_step_where, ContactInput3D, ContactResult3D};
 use dedaliano_engine::types::{
     AnalysisResults3D, Reaction3D, SolverLoad3D, SolverNodalLoad3D, SolverSupport3D,
 };
@@ -269,8 +269,15 @@ fn solve_step(
         for ((stop, &branch), &p) in stops.iter().zip(&branches).zip(prior) {
             stop.assemble(&mut trial, branch, p);
         }
-        let mut out = solve_contact_step(&trial, previous)?;
-        if !out.converged || out.gap_status.iter().any(|g| g.frozen) {
+        // A second contact solution must agree with the stops in this branch too.
+        let holds = |mut other: AnalysisResults3D| {
+            let mut states = stops.iter().zip(&branches).zip(prior);
+            states.all(|((stop, &branch), &p)| stop.check(&mut other, branch, p) == Ok(branch))
+        };
+        let mut out = solve_contact_step_where(&trial, previous, &holds)?;
+        // It only matters once the branches settle.
+        let ambiguity = out.ambiguity.take();
+        if (!out.converged && ambiguity.is_none()) || out.gap_status.iter().any(|g| g.frozen) {
             return Err(format!("Bilinear review: contact failed to settle at gaps {:?}, results withheld. Try finer load steps.", out.residual.violating_gaps));
         }
         let next = stops
@@ -280,6 +287,9 @@ fn solve_step(
             .map(|((stop, &branch), &p)| stop.check(&mut out.results, branch, p))
             .collect::<Result<Vec<_>, _>>()?;
         if next == branches {
+            if let Some(found) = ambiguity {
+                return Err(format!("Bilinear review: {} Results withheld.", found.message()));
+            }
             return Ok((out, branches));
         }
         if !visited.contains(&next) {

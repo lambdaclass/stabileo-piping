@@ -590,6 +590,13 @@ fn solve_history(
         // manufacturing an earlier physical loading history.
         let mut out = solve_contact_step(&input, Some(&previous))
             .map_err(|e| format!("Pressure step {index}: {e}"))?;
+        if let Some(found) = &out.ambiguity {
+            return Err(format!(
+                "Pressure step {index} at {} Pa: {}",
+                current.pressure_pa,
+                found.message()
+            ));
+        }
         if !out.converged || out.gap_status.iter().any(|g| g.frozen) {
             return Err(format!(
                 "Pressure step {index} at {} Pa: contact did not converge. Gaps {:?}",

@@ -799,3 +799,20 @@ fn pressure_friction_enters_the_operating_sum_once_and_never_as_weight() {
         }
     }
 }
+
+#[test]
+fn missing_restraints_identify_the_failed_sheet_solve() {
+    // A single rest cannot restrain the rigid-body modes of this span.
+    let net = network(
+        &[[0., 0., 0.], [2., 0., 0.], [4., 0., 0.]],
+        vec![SupportKind::Free, SupportKind::Rest { friction: 0.3 }, SupportKind::Free],
+        INSTALL_C,
+        998.,
+    );
+    for use_nonlinear_contact in [true, false] {
+        let opts = StressOptions { use_nonlinear_contact, ..Default::default() };
+        let err = support_load_sheet(&net, &net.conditions[0], &opts, &Default::default()).unwrap_err();
+        assert!(err.starts_with("SUS (installed):"), "{err}");
+        assert!(err.contains("mechanism"), "{err}");
+    }
+}

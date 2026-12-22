@@ -83,3 +83,30 @@ test('a vertical pipe below an anchor remains pickable in the drawing', async t 
   await page.keyboard.press('Escape');
   assert.ok(await page.isHidden('#run-selection'));
 });
+
+test('Send the selected run group to the line schedule and reject a partial class change', async t => {
+  const p=await open(t);
+  await toggle(p,1);
+  await p.click('#run-extend');
+  await p.click('#run-line');
+  const d=p.locator('#pipe-sheet');
+  assert.deepEqual(await d.locator('tr[data-picked=true]').evaluateAll(rows=>rows.map(r=>r.dataset.run)),['1','2']);
+  await d.getByLabel('Line number').fill('CW-204');
+  await d.getByLabel('Piping class').fill('CS-150');
+  await d.getByRole('button',{name:'Assign 2'}).click();
+  await d.getByRole('button',{name:'Apply & solve'}).click();
+  await p.waitForSelector('#btn-export-md:enabled',{state:'attached'});
+  await toggle(p,1);
+  assert.match(await p.innerText('#run-selection dl'),/CW-204/);
+  await p.click('#run-line');
+  assert.equal(await d.getByLabel('Piping class').inputValue(),'CS-150');
+  await d.getByLabel('Piping class').fill('CS-300');
+  await d.getByRole('button',{name:'Assign 1'}).click();
+  assert.match(await d.innerText('[role=status]'),/every run/);
+  await d.getByRole('button',{name:'Unassign'}).click();
+  await d.getByRole('button',{name:'Apply & solve'}).click();
+  await p.waitForSelector('#btn-export-md:enabled',{state:'attached'});
+  const {network}=await save(p);
+  assert.equal(network.edges.find(e=>e.id===1).lineSpec,undefined);
+  assert.equal(network.edges.find(e=>e.id===2).lineSpec.number,'CW-204');
+});

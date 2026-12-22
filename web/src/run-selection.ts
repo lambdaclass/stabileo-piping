@@ -110,6 +110,7 @@ export class RunSelection {
       <p>Ctrl or ⌘ + click a pipe to add or remove it.</p>
       <div class="run-list"></div>
       <button type="button" class="btn full-width" id="run-extend">Extend to tee or equipment${added ? ` (+${added})` : ""}</button>
+      <button type="button" class="btn full-width" id="run-line" aria-haspopup="dialog">Assign line number…</button>
       <button type="button" class="btn full-width" id="run-move">Move group in 3D</button>
       <button type="button" class="btn full-width" id="run-transform" aria-haspopup="dialog">Transform or copy…</button>
       <button type="button" class="btn full-width" id="run-bypass" aria-haspopup="dialog">Reroute around obstacles…</button>
@@ -122,6 +123,7 @@ export class RunSelection {
     button("clear").onclick = () => this.clear();
     button("extend").disabled = !added;
     button("extend").onclick = () => { this.ids = extended; this.update(); };
+    button("line").onclick = () => document.getElementById("btn-sheet")!.click();
     button("move").onclick = () => document.getElementById("btn-move-node")!.click();
     button("bypass").onclick = () => this.compareSizes(true);
     button("study").onclick = () => this.compareSizes();
@@ -148,6 +150,7 @@ export class RunSelection {
       dd.title = unique.map(display).join(", ");
       summary.append(dt, dd);
     };
+    property("Line number", selected.map(e => e.lineSpec?.number ?? "Unassigned"));
     property("Diameter", selected.map(e => `DN${e.kind.dn}`));
     property("Schedule", selected.map(e => e.kind.schedule));
     property("Material", selected.map(e => e.material), key => net.materials[key]?.name ?? key);

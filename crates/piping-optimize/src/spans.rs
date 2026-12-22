@@ -426,7 +426,9 @@ fn insert_rest_near(
         return false;
     };
     let edge = net.edges[ei].clone();
-    if !matches!(edge.kind, EdgeKind::Pipe { .. }) || net.stress_data.is_arc_piece(edge.id) {
+    if !matches!(edge.kind, EdgeKind::Pipe { .. }) || net.stress_data.is_arc_piece(edge.id)
+        || net.stress_data.inline_components.contains_key(&edge.id)
+    {
         return false;
     }
     let (Some(a), Some(b)) = (net.node(edge.from).cloned(), net.node(edge.to).cloned()) else { return false };
@@ -527,7 +529,9 @@ pub fn place_supports_for_spans(net: &PipingNetwork) -> (PipingNetwork, usize) {
         let horiz_len = (b[0] - a[0]).hypot(b[1] - a[1]);
         let max_span = suggested_max_span_m(*dn, liquid_service);
 
-        if horiz_len <= max_span + 1e-6 || net.stress_data.is_arc_piece(edge.id) {
+        if horiz_len <= max_span + 1e-6 || net.stress_data.is_arc_piece(edge.id)
+            || net.stress_data.inline_components.contains_key(&edge.id)
+        {
             new_edges.push(edge.clone());
             continue;
         }

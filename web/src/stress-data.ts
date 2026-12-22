@@ -34,6 +34,11 @@ export function splitStressData(
   if (!data) return;
   const key = String(edgeId);
   const last = pieces[pieces.length - 1][0];
+  const component = data.inlineComponents?.[key];
+  if (component && data.inlineComponents) {
+    for (const [id, share] of pieces)
+      data.inlineComponents[id] = { ...component, massKg: component.massKg * share };
+  }
   const section = data.sections?.[key];
   if (section && data.sections) {
     for (const [id, share] of pieces) {
@@ -62,6 +67,8 @@ const canonical = (v: unknown): string =>
 
 /** Whether two runs carry the same section and case data, so they can become one. */
 export function sameStressData(net: PipingNetwork, a: number, b: number): boolean {
+  // A join would move a component's mass centroid or merge distinct items.
+  if (net.stressData?.inlineComponents?.[a] || net.stressData?.inlineComponents?.[b]) return false;
   const sections = net.stressData?.sections ?? {};
   const shape = (id: number) => {
     const s = sections[String(id)];
@@ -102,7 +109,7 @@ export function pruneStressData(net: PipingNetwork): void {
   const prune = (map: unknown, keep: Set<string>) => {
     if (map && typeof map === "object") for (const key of Object.keys(map)) if (!keep.has(key)) delete (map as Keyed)[key];
   };
-  for (const name of ["sections", "miterBends", "pumps"]) prune(data[name], runs);
+  for (const name of ["sections", "miterBends", "pumps", "inlineComponents"]) prune(data[name], runs);
   for (const name of ["branches", "joints", "snubbers", "guideStops", "bilinearStops", "fixedDofs", "oneWayDofs"]) prune(data[name], points);
   for (const c of Object.values(data.cases ?? {}) as Keyed[]) {
     prune(c.edges, runs);

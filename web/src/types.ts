@@ -1,3 +1,4 @@
+import { lineSpec, drawingRegisters, type LineSpec } from "./line-spec.ts";
 import { pruneStressData } from "./stress-data.ts";
 
 export type Vec3 = [number, number, number];
@@ -166,6 +167,7 @@ export interface ValveEdgeResult {
 }
 
 export interface PipingEdge {
+  lineSpec?: LineSpec;
   id: number;
   name?: string;
   from: number;
@@ -232,6 +234,7 @@ export type PipeJointType = "doubleWeldedSlipOnFlange" | "lapJointFlange" | "thr
  * reads it for drawing only; the keys are edge or node ids as strings.
  */
 export interface StressModelData {
+  inlineComponents?: Record<string, {kind: "flange" | "inline"; massKg: number}>;
   ciiReducerMidpoints?: number[];
   sections?: Record<string, StressSectionData>;
   branches?: Record<string, BranchType>;
@@ -242,6 +245,7 @@ export interface StressModelData {
   snubbers?: Record<string, { direction: Vec3; stiffnessKnM?: number }[]>;
   bilinearStops?: Record<string, { dof: number; yieldLoad: number | null; secondStiffness: number }[]>;
   cases?: Record<string, {
+    edges?: Record<string, { pressurePa: number; temperatureC: number; thermalStrain?: number }>;
     loads?: Record<string, number[]>;
     movements?: Record<string, (number | null)[]>;
     frictionMultiplier?: number;
@@ -252,6 +256,10 @@ export interface StressModelData {
 }
 
 export interface PipingNetwork {
+  /** Project drawing data carried by the workbench alongside the calculation model. */
+  linePlans?: import("./line-plan.ts").LinePlan[];
+  plantEquipment?: unknown[];
+  pipingClasses?: unknown[];
   version: number;
   name: string;
   installTemperatureC: number;
@@ -455,6 +463,7 @@ export interface ConditionStresses {
 }
 
 export interface RangeEdgeStress {
+  pressureChange?: { fromPa: number; toPa: number; sharedHydraulicPa?: number };
   edgeId: number;
   seMpa: number;
   saMpa: number;
@@ -703,6 +712,7 @@ export interface PipingBundle {
   report?: string;
   importFormat?: string;
   importWarnings?: string[];
+  importWarningRecords?: import("./import-warnings.ts").ImportWarning[];
   teeConditionId?: string;
 }
 
@@ -1293,6 +1303,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         material: asStr(er.material, "a106"),
         hydraulicData: er.hydraulicData && typeof er.hydraulicData === "object"
           ? er.hydraulicData as EdgeHydraulicData : undefined,
+        ...(er.lineSpec != null ? { lineSpec: lineSpec(er.lineSpec) } : {}),
       };
     }),
     obstacles: obstaclesRaw.map((o, idx) => {
@@ -1311,8 +1322,22 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     // Files saved before runs were pruned on deletion can carry data of runs and points that
     // are gone, which the next run or point given the same id would take.
     network.stressData = structuredClone(stressDataRaw) as StressModelData;
+    // Inline masses only exist in new files. Never silently discard a stale load.
+    const spans = network.stressData.inlineComponents;
+    if (spans !== undefined) {
+      if (!spans || typeof spans !== "object" || Array.isArray(spans)) throw Error("Invalid inline component map.");
+      const runs = new Map(network.edges.map(e => [String(e.id), e]));
+      for (const [id, span] of Object.entries(spans)) {
+        const edge = runs.get(id);
+        if (!edge || edge.kind.kind !== "pipe" || edge.kind.bendRadiusM != null || network.stressData.sections?.[id]
+            || !span || !["flange", "inline"].includes(span.kind) || !Number.isFinite(span.massKg) || span.massKg <= 0)
+          throw Error("Invalid inline component or missing straight run E" + id + ". Check the dry mass and section.");
+      }
+    }
     pruneStressData(network);
   }
+  // Keep the same JSON field order as live solver results for revision fingerprints.
+  Object.assign(network, drawingRegisters(netRaw));
 
   if (network.nodes.length === 0) {
     throw new Error("Invalid bundle: network.nodes is empty or missing.");
@@ -1618,12 +1643,22 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     conditionRanges: asArray(stressRaw.conditionRanges ?? stressRaw.condition_ranges).map((entry) => {
       const c = asRec(entry);
       return {
-        verified: c.verified !== false,
+        verified: c.verified === true && !asArray(c.edges).some(el => {
+          const edge = asRec(el);
+          return (edge.pressureChange ?? edge.pressure_change) != null;
+        }),
         fromCondition: asStr(c.fromCondition ?? c.from_condition, ""),
         toCondition: asStr(c.toCondition ?? c.to_condition, ""),
         edges: asArray(c.edges).map((el) => {
           const e = asRec(el);
+          const p = asRec(e.pressureChange ?? e.pressure_change);
+          const fromPa = asOptNum(p.fromPa ?? p.from_pa);
+          const toPa = asOptNum(p.toPa ?? p.to_pa);
+          const shared = p.sharedHydraulicPa ?? p.shared_hydraulic_pa;
+          const sharedHydraulicPa = asOptNum(shared);
           return {
+            pressureChange: fromPa !== undefined && toPa !== undefined && fromPa !== toPa &&
+              (shared == null || sharedHydraulicPa !== undefined) ? { fromPa, toPa, sharedHydraulicPa } : undefined,
             edgeId: pickNum(e, ["edgeId", "edge_id"]),
             seMpa: pickNum(e, ["seMpa", "se_mpa"]),
             saMpa: pickNum(e, ["saMpa", "sa_mpa"]),
@@ -1670,7 +1705,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   );
   const estimatedCostUsd = pickNum(evalRaw, ["estimatedCostUsd", "estimated_cost_usd"], 0);
   const violations = asStrArray(evalRaw.violations);
-  const issues = Array.isArray(evalRaw.issues)
+  let issues = Array.isArray(evalRaw.issues)
     ? evalRaw.issues.flatMap((entry): Issue[] => {
         const { severity, source, message, nodeId, edgeId } = asRec(entry);
         if ((severity !== "fail" && severity !== "warn" && severity !== "info") ||
@@ -1694,7 +1729,27 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     violations.length === 0 &&
     hydraulics.pumps.every((p) => !p.cavitating);
 
-  const feasible = pickBool(evalRaw, ["feasible", "overallPass", "overall_pass"], defaultFeasible);
+  const reportedFeasible = pickBool(evalRaw, ["feasible", "overallPass", "overall_pass"], defaultFeasible);
+  // Older saves may have a PASS without any evidence for one or more condition pairs.
+  const ranges = stress.conditionRanges ?? [];
+  const order = new Map(network.conditions.map((condition, i) => [condition.id, i]));
+  const seen = new Set<string>();
+  const needsReview = ranges.length !== network.conditions.length * (network.conditions.length - 1) / 2 ||
+    ranges.some(r => {
+      const a = order.get(r.fromCondition), b = order.get(r.toCondition);
+      const key = a + ":" + b;
+      if (!r.verified || !r.edges.length || a === undefined || b === undefined || a >= b || seen.has(key)) return true;
+      seen.add(key);
+      return false;
+    });
+  const legacyHold = reportedFeasible && needsReview;
+  const feasible = reportedFeasible && !legacyHold;
+  if (legacyHold) {
+    stress.pass = false;
+    const message = "Operating range verification is missing or inconsistent. Recalculate this model before review.";
+    violations.push(message);
+    (issues ??= []).push({ severity: "fail", source: "range", message });
+  }
 
   // Review holds block optimization. Only label the overall result incomplete
   // when every blocking issue is a range hold and no numerical check failed.
@@ -1704,7 +1759,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     (stress.pumpChecks ?? []).every(p => p.passed === true) &&
     blockers.length > 0 && blockers.length === violations.length &&
     blockers.every((i, k) => i.source === "range" && i.message === violations[k]);
-  const report = typeof root.report === "string" ? root.report : undefined;
+  const report = !legacyHold && typeof root.report === "string" ? root.report : undefined;
   const importFormat = typeof root.format === "string" ? root.format : undefined;
   const importWarnings = Array.isArray(root.warnings) ? asStrArray(root.warnings) : undefined;
 

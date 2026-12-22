@@ -87,7 +87,7 @@ pub struct Reaction {
     pub directional: SupportReactionResult,
 }
 
-fn check_balance(out: &AnalysisResults3D) -> Result<(), String> {
+pub(crate) fn check_balance(out: &AnalysisResults3D) -> Result<(), String> {
     let eq = out
         .equilibrium
         .as_ref()

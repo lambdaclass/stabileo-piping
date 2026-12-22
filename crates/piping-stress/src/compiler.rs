@@ -38,7 +38,7 @@ const RIGID_LINK_STIFFNESS: f64 = 1.0e12;
 /// B31J tee translations only. Several coincident legs compound the penalty at the
 /// junction. 2.5e11 kN/m limits slip to 4 nm per 1000 kN while avoiding excessive
 /// stiffness contrast with long flexible runs. Rotations use the fitting properties.
-const TEE_TRANSLATION_KN_M: f64 = 2.5e11;
+pub(crate) const TEE_TRANSLATION_KN_M: f64 = 2.5e11;
 
 /// Closed-end internal pressure (Bourdon) axial strain of a pipe, from the elastic (Lamé)
 /// solution of a closed thick-walled cylinder: the axial stress `σ_z = P·d²/(D² − d²)` (end
@@ -321,6 +321,37 @@ fn plan_offset(net: &PipingNetwork) -> Option<[f64; 2]> {
     (c.iter().all(|v| v.is_finite()) && c[0].hypot(c[1]) > PLAN_OFFSET_THRESHOLD_M).then_some(c)
 }
 
+/// Catch stale pressure and temperature inputs before merging case values with defaults.
+fn validate_overrides(net: &PipingNetwork, opts: &StressOptions) -> Result<(), String> {
+    piping_ir::validate::validate_operating_cases(net)?;
+    let edge_ids = std::cell::OnceCell::new();
+    let check = |source: &str, values: &BTreeMap<EdgeId, f64>| -> Result<(), String> {
+        if !values.is_empty() {
+            let ids = edge_ids.get_or_init(|| net.edges.iter().map(|e| e.id).collect::<BTreeSet<_>>());
+            if let Some(edge) = values.keys().find(|edge| !ids.contains(*edge)) {
+                return Err(format!("{source} references unknown edge E{edge}"));
+            }
+        }
+        Ok(())
+    };
+    check("edgePressuresPa", &opts.edge_pressures_pa)?;
+    check("edgeTemperaturesC", &opts.edge_temperatures_c)?;
+    for (field, cases) in [
+        ("edgePressuresPaByCondition", &opts.edge_pressures_pa_by_condition),
+        ("edgeTemperaturesCByCondition", &opts.edge_temperatures_c_by_condition),
+    ] {
+        for (id, values) in cases {
+            if !(net.conditions.is_empty() && id == "DEFAULT")
+                && !net.conditions.iter().any(|c| c.id == *id)
+            {
+                return Err(format!("{field} references unknown operating condition '{id}'"));
+            }
+            check(&format!("{field} '{id}'"), values)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn compile_network(
     net: &PipingNetwork,
     cond: &OperatingCondition,
@@ -356,6 +387,7 @@ pub(crate) fn compile_frame(
     if net.nodes.is_empty() || net.edges.is_empty() {
         return Err("Piping network must contain at least one node and one edge".into());
     }
+    validate_overrides(net, opts)?;
     // Plant coordinates (e.g. UTM, 10⁵–10⁷ m) cost digits in every element length and in the
     // contact spring arms. The frame model is translation invariant, so far from the origin
     // it is built about the plan centre. z stays absolute: wind and seismic use it as height.
@@ -516,6 +548,9 @@ pub(crate) fn compile_frame(
                     insulation_factor = 0.0;
                 }
             }
+        } else if let Some(component) = net.stress_data.inline_components.get(&edge.id) {
+            // PCF dry mass replaces the metal over the full face-to-face span.
+            mass_per_m = component.mass_kg / len;
         } else {
             mass_per_m += valve_mass_kg.max(0.0) / len;
         }
@@ -732,6 +767,12 @@ pub(crate) fn compile_frame(
         }
 
         // Build 8-chord circular arc from T1 (on incoming leg) to T2 (on outgoing leg).
+        for idx in [in_idx, out_idx] {
+            let id = resolved_edges[idx].edge.id;
+            if net.stress_data.inline_components.contains_key(&id) {
+                return Err(format!("E{id}: bend at N{corner_id} would trim a weighted inline component. Insert a straight tangent run."));
+            }
+        }
         let t1 = add3(p_v, scale3(u1, tangent));
         let t2 = add3(p_v, scale3(u2, tangent));
         let bisector = normalize3(add3(u1, u2));
@@ -1912,6 +1953,13 @@ pub(crate) fn compile_frame(
             let Some(&(ni, _)) = leg_nodes.get(&f.element_id) else {
                 continue;
             };
+            if !net.stress_data.inline_components.is_empty() {
+                if let Some(em) = compiled_elements.iter().find(|m| m.solver_element_id == f.element_id
+                    && net.stress_data.inline_components.contains_key(&m.edge_id))
+                {
+                    return Err(format!("E{}: branch offset at N{} would shorten a weighted component. Model the branch stub separately.", em.edge_id, f.node_id));
+                }
+            }
             branch_rigid_lengths.push(BranchRigidLength {
                 rigid_id,
                 branch_id: f.element_id,

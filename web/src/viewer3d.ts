@@ -1,3 +1,5 @@
+import { layoutEquipment } from "./plant-equipment.ts";
+import { equipmentMesh } from "./plant-equipment-mesh.ts";
 import type { RackSeat } from "./bypass-rack.ts";
 import { jointProfile, type JointProfile } from "./flange-profile.ts";
 import type { Site } from "./flange-data.ts";
@@ -653,6 +655,7 @@ export class PipingViewer3D {
   private headRange: [number, number] = [0, 100];
   private renderedBends = 0;
   private vesselNozzles: VesselNozzleInput[] = [];
+  private plantTags = new Map<number,{label:string, anchor:THREE.Vector3}>();
 
   // Load-case driven views
   private caseRatios: Map<number, number> | null = null;
@@ -2740,6 +2743,7 @@ export class PipingViewer3D {
     this.centerlineRanges = [];
     this.centerlineColors = null;
     this.valveStyles.clear();
+    this.plantTags.clear();
     this.clearLabels();
     this.renderedBends = 0;
 
@@ -3227,6 +3231,7 @@ export class PipingViewer3D {
 
     // 6. Nodes: supports, vessels and boundaries, loads, pick spheres.
     const loads = new Map<number, { text: string; anchor: THREE.Vector3 }>();
+    const equipment = layoutEquipment(network);
     const nozzlesByNode = new Map(this.vesselNozzles.map((n) => [n.nodeId, n]));
     const maxPost = (r: number) => Math.max(r * 20, Math.min(9.0, this.boundsDiag * 0.45));
     for (const node of network.nodes) {
@@ -3259,7 +3264,14 @@ export class PipingViewer3D {
 
       const outward = inc.length ? outDir(inc[0], node.id) : new THREE.Vector3(1, 0, 0);
       const nozzle = nozzlesByNode.get(node.id);
-      if (nozzle && inc.length) {
+      const plant = equipment.get(node.id);
+      if (plant && !nozzle && !item) {
+        const box = equipmentMesh(sink, plant, key);
+        this.pickPrims.push({ kind: "obb", inv: new THREE.Matrix4(), box, target });
+        const anchor = new THREE.Vector3(...plant.centre);
+        anchor.z = box.max.z;
+        this.plantTags.set(node.id, { label: plant.tag + " · " + plant.nozzle, anchor });
+      } else if (nozzle && inc.length) {
         const vb = buildVessel(sink, p, outward, {
           radius: nozzle.vesselOdM / 2,
           height: Math.max(nozzle.vesselOdM * 2.2, nozzle.nozzleOdM * 8),
@@ -3813,6 +3825,8 @@ export class PipingViewer3D {
         entry.el.insertAdjacentHTML("afterbegin", supportGlyph(symbol.kind, symbol.color));
         entry.el.style.setProperty("--tag-color", symbol.color);
       }
+      const equipment = this.plantTags.get(node.id);
+      if (equipment) this.addLabel(equipment.label, target, equipment.anchor.clone(), "equipment", 4, true);
       const item=accessoryLabels.get(node.id);
       if(item) this.addLabel(item.tag+" · "+item.family,target,anchor.clone().addScaledVector(WORLD_Z,item.family==="exchanger"?item.diameterM/2:item.heightM),"equipment",3,true);
       const load = loads.get(node.id);

@@ -76,6 +76,7 @@ test('unverified pressure ranges keep null verdict even well below the allowable
   for(const edge of trace().edges) {
     const row = edge.checks.find(r=>r.check==='expansion');
     assert.equal(row.pass,null);
+    assert.equal(row.incompleteReason,"range");
     assert.ok(row.ratio < 1);
     assert.equal(traceState(row),'Incomplete');
     assert.deepEqual(edge.cases.map(c=>c.pressurePa),[100000,8000000]);

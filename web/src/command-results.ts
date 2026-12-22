@@ -1280,8 +1280,11 @@ function renderProvenance(out: HTMLElement, provenance: unknown): void {
   out.append(details);
 }
 
-export function renderCommandResult(command: NetworkCommand, payload: unknown, out: HTMLElement, omittedBoxes:string[]=[]): ResultActions {
+export function renderCommandResult(command: NetworkCommand, payload: unknown, out: HTMLElement, omittedBoxes:string[]=[], hasLineSpecs=false): ResultActions {
   out.replaceChildren();
+  if (hasLineSpecs && (command === "exportPcf" || command === "exportCii")) {
+    renderWarnings(out, ["Line numbers, services and piping classes, project rules, equipment register entries and spool plans are omitted. Keep the project JSON and line list CSV."]);
+  }
   if (omittedBoxes.length && (command==="exportPcf" || command==="exportCii")) {
     const ids=omittedBoxes.slice(0,5).join(", ")+(omittedBoxes.length>5?" …":"");
     renderWarnings(out,["Obstacle boxes omitted ("+omittedBoxes.length+") · "+ids+

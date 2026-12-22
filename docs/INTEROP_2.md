@@ -1,6 +1,6 @@
 # Interop 2 · Import review
 
-Open **Issues → Import review** after loading a PCF, CAESAR II neutral file or CAESAR II XML. The review reads the current network directly, including validated geometry for which the coupled solve failed. A saved project may already contain changes since import. Keep the original source file separately.
+Open **Issues → Import review** after loading a PCF, CAESAR II neutral file or CAESAR II XML. The review reads the current network directly, including validated geometry for which the coupled solve failed. A saved project may already contain changes since import. Keep the original source file separately. See [pipe sizes on import](IMPORT_DIMENSION_CHECKS.md) for the catalogue matching rules and limits.
 
 ## Review a model
 
@@ -9,7 +9,17 @@ Open **Issues → Import review** after loading a PCF, CAESAR II neutral file or
 3. Select **Dimensions differ** and sort by **Largest |Δ area|**. Inspect both dimensions even when the area change is zero. Search by edge, node, tag or material. Click an edge number to close the dialog and locate it in the workbench.
 4. Use **Export all JSON** for all rows, independent of filtering and sorting. The report includes current conditions, endpoints, materials, dimensions, warnings, the comparison tolerance and a SHA-256 fingerprint of the current network in the same representation as the workbench. The fingerprint identifies the model being reviewed. It cannot identify or authenticate the original source file. Review the exported contents before sharing.
 
+## Find an omitted record
+
+In **Assumptions and warnings**, choose **Omissions** to see records such as a PCF pipe with a missing endpoint. Search for a source line (for example, `Line 17`), warning code or message. **Supports** includes a hanger converted to a rest, assumed friction and lost CAESAR II restraint properties. **Dimensions** includes assumed schedules and bore approximations. **Mass** lists missing weights, assumed units, applied dry masses and losses during topology cleanup. The original notices keep their source line numbers. Check the [line schedule](LINE_SCHEDULE.md) for the mass used on each run. **Current** identifies issues found in the open network. Filters appear when there are different groups to compare.
+
+The source line points into the original file. It does not track a new edge after an edit. A warning can describe more than one component, so the counts refer to warnings. **Other** includes unclassified codes and older projects with text alone. A missing warning cannot establish a complete import. Check the original drawing and source file.
+
+Saved projects and **Export all JSON** retain the full list in `importWarnings`. When available, `importWarningRecords` also preserves each code, message and optional source line. These fields come from the project and are outside the network fingerprint. Filtering only changes the display.
+
 ## Reading the table
+
+The summary counts differences only among recorded sections with a valid catalogue comparison. A dash means no comparison was possible. Check source warnings even when all compared walls agree. A conflicting PCF declaration may have been replaced by a catalogue default before this comparison.
 
 | Row | Interpretation |
 |---|---|
@@ -18,6 +28,7 @@ Open **Issues → Import review** after loading a PCF, CAESAR II neutral file or
 | Catalogue only | No separate section dimensions are recorded. The schedule may originate from a PCF import default. |
 | Rigid | The model contains a rigid mass, including a possible zero-mass construction element. The row shows kg and omits the annulus comparison. |
 | Equipment | A pump or valve without a recorded rigid mass. |
+| Weighted span | The declared dry mass replaces the steel shell on a flange or inline component. The catalogue bore still determines the contained fluid. |
 | No comparison | The exact catalogue dimensions are unavailable, including when the live engine is disabled. |
 | Invalid section | Recorded dimensions or mass are missing or invalid for the section type. |
 

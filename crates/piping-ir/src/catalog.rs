@@ -343,7 +343,7 @@ const PIPE_SCHEDULE_TABLE: &[PipeSizeRow] = &[
         od_mm: 323.9,
         walls_mm: &[
             ("5S", 3.96),
-            ("5", 4.19),
+            ("5", 3.96),
             ("10S", 4.57),
             ("10", 4.57),
             ("20", 6.35),
@@ -2205,6 +2205,10 @@ mod tests {
         assert!((dn32_5s.wall_m - 0.00165).abs() < 1e-9);
 
         // DN 300+ distinguishes STD/40S (9.53 mm) from Sch 40 and XS/80S (12.70 mm) from Sch 80
+        // ASME B36.10-2022 Table 2-1, NPS 12 Schedule 5.
+        let sch5 = lookup_pipe(300, "5").unwrap();
+        assert!((sch5.wall_m - 0.00396).abs() < 1e-9);
+        assert!((sch5.id_m - (sch5.od_m - 2.0 * 0.00396)).abs() < 1e-9);
         let dn300_std = lookup_pipe(300, "STD").expect("DN 300 STD");
         let dn300_40s = lookup_pipe(300, "40S").expect("DN 300 40S");
         let dn300_40 = lookup_pipe(300, "40").expect("DN 300 40");

@@ -22,6 +22,7 @@ pub use pcf::import_pcf;
 pub use pcf_export::export_pcf;
 
 use piping_ir::{
+    catalog::{available_schedules, nps_from_dn},
     lookup_pipe, units::pa_to_head_m, EdgeKind, HydraulicNodeKind, NodeId, PipingNetwork,
     SupportKind, Vec3, STANDARD_DNS,
 };
@@ -200,105 +201,131 @@ pub(crate) fn axis_of(v: Vec3) -> Option<usize> {
     (0..3).find(|&k| v[k].abs() >= n * (1.0 - 1e-6))
 }
 
-/// Standard ASME B36.10M NPS (inches) to DN (mm) pairs supported by `piping_ir::STANDARD_DNS`.
-const NPS_TO_DN: &[(f64, u32)] = &[
-    (1.0, 25),
-    (1.5, 40),
-    (2.0, 50),
-    (2.5, 65),
-    (3.0, 80),
-    (4.0, 100),
-    (5.0, 125),
-    (6.0, 150),
-    (8.0, 200),
-    (10.0, 250),
-    (12.0, 300),
-    (14.0, 350),
-    (16.0, 400),
-    (18.0, 450),
-    (20.0, 500),
-    (24.0, 600),
+/// How a file's nominal bore was matched to a catalog size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BoreMatch {
+    /// The value is the DN or NPS of a catalog size.
+    Nominal,
+    /// The value is no nominal size, but it is the outside diameter of this one.
+    OutsideDiameter,
+    /// Read as nominal. The same value matches the outside diameter of another DN.
+    Ambiguous(u32),
+    /// No catalog size has this value. The closest DN was taken.
+    Nearest,
+}
+
+/// Outside diameter (mm) of a catalog size. Not every size has a Schedule 40.
+fn catalog_od_mm(dn: u32) -> Option<f64> {
+    let schedule = *available_schedules(dn).first()?;
+    Some(lookup_pipe(dn, schedule)?.od_m * 1000.0)
+}
+
+fn closest_dn(target: f64, size_of: impl Fn(u32) -> Option<f64>) -> u32 {
+    let mut best = (STANDARD_DNS[0], f64::INFINITY);
+    for &dn in STANDARD_DNS {
+        if let Some(size) = size_of(dn) {
+            let err = (size - target).abs();
+            if err < best.1 {
+                best = (dn, err);
+            }
+        }
+    }
+    best.0
+}
+
+fn dn_from_od_mm(od_mm: f64) -> Option<u32> {
+    STANDARD_DNS
+        .iter()
+        .copied()
+        .find(|&dn| catalog_od_mm(dn).is_some_and(|od| (od - od_mm).abs() < 0.35))
+}
+
+/// `dn_scale` is the bore on the DN scale, where one inch counts as 25.
+fn match_bore(bore_mm: f64, dn_scale: f64, nominal: Option<u32>) -> (u32, BoreMatch) {
+    let as_od = dn_from_od_mm(bore_mm);
+    match (nominal, as_od) {
+        (Some(dn), Some(other)) if dn != other => (dn, BoreMatch::Ambiguous(other)),
+        (Some(dn), _) => (dn, BoreMatch::Nominal),
+        (None, Some(dn)) => (dn, BoreMatch::OutsideDiameter),
+        (None, None) => (closest_dn(dn_scale, |dn| Some(f64::from(dn))), BoreMatch::Nearest),
+    }
+}
+
+/// Map a nominal bore in inches (NPS) to a catalog DN.
+pub(crate) fn dn_from_bore_inches(nps: f64) -> (u32, BoreMatch) {
+    let nominal = STANDARD_DNS
+        .iter()
+        .copied()
+        .find(|&dn| nps_from_dn(dn).is_some_and(|n| (n - nps).abs() < 0.01));
+    match_bore(nps * 25.4, nps * 25.0, nominal)
+}
+
+/// Map a nominal bore in millimetres to a catalog DN. Files write either the DN or the
+/// NPS converted at 25.4 mm/in, the latter sometimes rounded to a whole millimetre.
+pub(crate) fn dn_from_bore_mm(bore_mm: f64) -> (u32, BoreMatch) {
+    let tol = if bore_mm.fract() == 0.0 { 0.5 } else { 0.06 };
+    let nominal = STANDARD_DNS
+        .iter()
+        .copied()
+        .find(|&dn| (f64::from(dn) - bore_mm).abs() < 0.06)
+        .or_else(|| {
+            STANDARD_DNS
+                .iter()
+                .copied()
+                .find(|&dn| nps_from_dn(dn).is_some_and(|n| (n * 25.4 - bore_mm).abs() < tol))
+        });
+    match_bore(bore_mm, bore_mm, nominal)
+}
+
+/// Catalog schedules in order of preference when several have the same wall.
+const SCHEDULES: &[&str] = &[
+    "40", "80", "STD", "XS", "10", "20", "30", "60", "100", "120", "140", "160", "XXS", "10S",
+    "5S", "5",
 ];
 
-/// Map a nominal bore in inches (NPS) to the nearest standard DN in `piping_ir::STANDARD_DNS`.
-/// Returns `(dn, exact_match)`.
-pub(crate) fn nearest_dn_from_nps(nps: f64) -> (u32, bool) {
-    if let Some(&(_, dn)) = NPS_TO_DN.iter().find(|&&(n, _)| (n - nps).abs() < 0.05) {
-        return (dn, true);
-    }
-    let approx_mm = nps * 25.0;
-    let best = *STANDARD_DNS
-        .iter()
-        .min_by(|&&a, &&b| {
-            (a as f64 - approx_mm)
-                .abs()
-                .partial_cmp(&(b as f64 - approx_mm).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .unwrap_or(&100);
-    (best, false)
-}
-
-/// Map a nominal bore in millimetres to the nearest standard DN in `piping_ir::STANDARD_DNS`.
-/// Returns `(dn, exact_match)`.
-pub(crate) fn nearest_dn_from_mm(bore_mm: f64) -> (u32, bool) {
-    let best = *STANDARD_DNS
-        .iter()
-        .min_by(|&&a, &&b| {
-            (a as f64 - bore_mm)
-                .abs()
-                .partial_cmp(&(b as f64 - bore_mm).abs())
-                .unwrap_or(std::cmp::Ordering::Equal)
-        })
-        .unwrap_or(&100);
-    let tol = 2.0_f64.max(0.05 * best as f64);
-    let exact = (best as f64 - bore_mm).abs() <= tol;
-    (best, exact)
-}
-
-/// Supported schedules in `piping_ir::lookup_pipe`, ordered with `"40"` preferred on ties.
-const SCHEDULES: &[&str] = &["40", "80", "30", "10"];
-
-/// Map outside diameter (mm) and wall thickness (mm) to the closest `(dn, schedule)` in `piping-ir`.
-/// Returns `(dn, schedule, exact_within_tolerance)`.
-pub(crate) fn nearest_dn_and_schedule(od_mm: f64, wall_mm: f64) -> (u32, String, bool) {
-    let mut best_dn = STANDARD_DNS[0];
-    let mut best_od_mm = lookup_pipe(best_dn, "40").unwrap().od_m * 1000.0;
-    let mut best_od_err = (best_od_mm - od_mm).abs();
-
-    for &dn in STANDARD_DNS.iter().skip(1) {
-        if let Some(dim) = lookup_pipe(dn, "40") {
-            let cand_od_mm = dim.od_m * 1000.0;
-            let err = (cand_od_mm - od_mm).abs();
-            if err < best_od_err {
-                best_dn = dn;
-                best_od_mm = cand_od_mm;
-                best_od_err = err;
-            }
+/// Closest catalog wall of a size, as `(schedule, wall_mm)`.
+pub(crate) fn closest_schedule(dn: u32, wall_mm: f64) -> Option<(&'static str, f64)> {
+    let mut best: Option<(&'static str, f64)> = None;
+    for &schedule in SCHEDULES {
+        let Some(dim) = lookup_pipe(dn, schedule) else {
+            continue;
+        };
+        let wall = dim.wall_m * 1000.0;
+        if best.is_none_or(|(_, b)| (wall - wall_mm).abs() < (b - wall_mm).abs() - 1e-9) {
+            best = Some((schedule, wall));
         }
     }
+    best
+}
 
-    let mut best_sched = "40";
-    let mut best_wall_mm = lookup_pipe(best_dn, "40").unwrap().wall_m * 1000.0;
-    let mut best_wall_err = (best_wall_mm - wall_mm).abs();
+/// Files round walls to 0.1 mm, and editions of B36.10M differ by up to 0.03 mm.
+pub(crate) const WALL_ROUNDING_MM: f64 = 0.08;
 
-    if wall_mm > 0.0 {
-        for &sched in SCHEDULES.iter().skip(1) {
-            if let Some(dim) = lookup_pipe(best_dn, sched) {
-                let cand_wall_mm = dim.wall_m * 1000.0;
-                let err = (cand_wall_mm - wall_mm).abs();
-                if err < best_wall_err - 1e-9 {
-                    best_sched = sched;
-                    best_wall_mm = cand_wall_mm;
-                    best_wall_err = err;
-                }
-            }
-        }
+/// Catalog pipe that stands in for a source section.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct CatalogMatch {
+    pub dn: u32,
+    pub schedule: String,
+    pub od_mm: f64,
+    pub wall_mm: f64,
+    /// OD and wall agree with the source within rounding.
+    pub exact: bool,
+}
+
+/// Map a source outside diameter and wall (mm) to the closest catalog pipe: OD first, then wall.
+pub(crate) fn nearest_catalog_pipe(od_mm: f64, wall_mm: f64) -> CatalogMatch {
+    let dn = closest_dn(od_mm, catalog_od_mm);
+    let cat_od = catalog_od_mm(dn).unwrap_or(0.0);
+    let (schedule, cat_wall) = closest_schedule(dn, wall_mm).unwrap_or(("STD", 0.0));
+    // The catalog rounds large sizes to 0.1 mm where the standard rounds to 1 mm.
+    let od_ok = (cat_od - od_mm).abs() <= (0.0015 * od_mm).max(0.06);
+    CatalogMatch {
+        dn,
+        schedule: schedule.to_string(),
+        od_mm: cat_od,
+        wall_mm: cat_wall,
+        exact: od_ok && wall_mm > 0.0 && (cat_wall - wall_mm).abs() <= WALL_ROUNDING_MM,
     }
-
-    let od_ok = od_mm > 0.0 && (best_od_mm - od_mm).abs() <= 0.01 * od_mm;
-    let wall_ok = wall_mm <= 0.0 || (best_wall_mm - wall_mm).abs() <= 0.05 * wall_mm;
-    (best_dn, best_sched.to_string(), od_ok && wall_ok)
 }
 
 /// Ensure the network is connected (retaining the largest component if multiple exist),

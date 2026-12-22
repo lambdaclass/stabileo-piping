@@ -1,0 +1,141 @@
+#plant-equipment {
+  width: min(890px, 96vw);
+  max-height: 94vh;
+  overflow: auto;
+  padding: 18px;
+  color: var(--text);
+  font: 13px/1.45 var(--font-sans);
+}
+#plant-equipment :is(header, footer) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+#plant-equipment h2 {
+  font-size: 18px;
+  margin: 0;
+}
+#plant-equipment form {
+  padding: 14px;
+  background: var(--bg-subtle);
+  border: var(--rule);
+  border-radius: var(--radius-sm);
+}
+#plant-equipment .pe-inputs {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(175px, 100%), 1fr));
+  gap: 12px;
+  align-items: end;
+}
+#plant-equipment label {
+  display: grid;
+  gap: 5px;
+  font-size: 12px;
+  color: var(--text-muted);
+}
+#plant-equipment :is(select, input) {
+  color: var(--text);
+  background: var(--bg-surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  padding: 6px;
+  min-width: 0;
+  width: 100%;
+  font-size: 12px;
+}
+#plant-equipment output {
+  display: block;
+  color: var(--active);
+  white-space: pre-line;
+  font: 12px/1.6 var(--font-mono);
+  margin-top: 12px;
+}
+#plant-equipment section {
+  margin-block: 14px;
+  overflow: auto;
+  max-height: 32vh;
+}
+#plant-equipment table {
+  white-space: nowrap;
+  text-align: left;
+  border-collapse: collapse;
+  width: 100%;
+  font: 12px var(--font-mono);
+}
+#plant-equipment :is(th, td) {
+  border-bottom: var(--rule);
+  padding: 8px;
+}
+#plant-equipment th {
+  background: var(--bg-hover);
+  color: var(--text-muted);
+  font: 600 11px var(--font-sans);
+}
+#plant-equipment .pe-note {
+  color: var(--text-muted);
+  font-size: 12px;
+}
+#plant-equipment [role="status"] {
+  color: var(--active);
+  font-weight: 600;
+}
+#plant-equipment .pe-error {
+  color: #c7551d;
+  white-space: normal;
+}
+#plant-equipment td button + button {
+  margin-left: 4px;
+}
+#plant-equipment [hidden] {
+  display: none;
+}
+#plant-equipment .sub-pills {
+  margin-right: auto;
+  margin-left: 10px;
+}
+#plant-equipment details {
+  margin-top: 12px;
+}
+#plant-equipment summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+#plant-equipment .pe-limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(95px, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+#plant-equipment [data-limit-note] {
+  color: var(--warn);
+}
+#plant-equipment.pe-loads {
+  width: min(1210px, 96vw);
+}
+#plant-equipment [data-load-table] {
+  max-height: 53vh;
+}
+#plant-equipment .pe-load-table :is(td, th):nth-child(n + 5):nth-child(-n + 10) {
+  text-align: right;
+}
+#plant-equipment .pe-load-table small {
+  display: block;
+  color: var(--active);
+  font-weight: 600;
+}
+#plant-equipment .pe-exceeded {
+  color: var(--warn);
+  background: var(--warn-bg);
+  font-weight: 600;
+}
+#plant-equipment .pe-exceeded small {
+  color: inherit;
+}
+#plant-equipment [data-load-table] p {
+  overflow-wrap: anywhere;
+}
+#plant-equipment .pe-load-table th {
+  position: sticky;
+  top: 0;
+}

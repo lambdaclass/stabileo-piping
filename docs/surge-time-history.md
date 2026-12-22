@@ -31,12 +31,15 @@ The snubbers of the model (`stressData.snubbers`) are another thing: rigid, or w
 | Issue | When it occurs | Follow-up |
 |---|---|---|
 | `bilinearInitialStiffness` | The model includes bilinear stops. The dynamic response uses only the initial stiffness. | Check yielding and post-yield travel separately. The same limitation blocks occasional and spectrum stress approval even with a fixed load factor. |
-| `sustainedContactFallback` | Requested sustained contact failed or could not be mapped to the modal mesh. | Check restraints and resolve the sustained case. Deliberately linear supports do not trigger this issue. |
+| `sustainedContactFallback` | Requested sustained contact failed, gave competing support equilibria or could not be mapped to the modal mesh. | Check restraints and resolve the sustained case. Deliberately linear supports do not trigger this issue. |
 | `spanMeshLimit` | A straight pipe needed more than 64 elements or a solved mode exceeded the 10 kHz refinement target. | Subdivide long spans and compare frequencies. |
 | `modeSensitive` | The reduced basis changes the peak ratio by more than 5% of the full peak, or changes the limit verdict. | Repeat with more modes and compare peak forces and stresses. |
 | `coarseTimeStep` | The largest integration interval exceeds 1/20 of the shortest retained period. | Refine the hydraulic time grid. |
 
 A true flag means that none of these diagnostics fired. It cannot establish convergence, particularly when no reduced basis is available. Check the time grid and modal truncation independently.
+
+The [API regression](../crates/piping-api/src/lib.rs) adds an upstream valve to the [riser with competing equilibria](CONTACT_AMBIGUITY.md). With eight modes and the lower guide at friction 0.5, the fallback alone blocks every edge pass. At 0.4 the contact solve completes. Explicitly choosing linear supports at 0.5 also avoids the fallback flag. That choice changes the model and cannot resolve the original ambiguity.
+
 - `damperSummaries` follows the device input order. Each entry includes `device` with the original node, axis, coefficient and deadband. The `full` and `reduced` results retain the signed force on the pipe at its first absolute peak (`peakForceN`), the interval midpoint (`peakTimeS`) and the event total `dissipatedEnergyJ`. The solver sums −FvΔt with the final midpoint velocity along the unit device axis. The total excludes modal damping. Reversing the axis changes the signed force and preserves the energy.
 - `forceSensitive` compares peak magnitudes. `forceDifference` compares signed damper forces at each common midpoint and stores the first largest difference. Each check flags changes greater than both 5% of the full peak and 0.001 N. Without a reduced basis `reduced`, `forceDifference` and `forceSensitive` are null. Use **Export damper loads CSV** to compare both bases, peaks and simultaneous samples. See the [independent two-device check](CORE_3_BRANCHED_TRANSIENT.md#two-viscous-dampers-with-velocity-deadbands).
 - `supportModeCheck` and `damperModeCheck` summarize the independent load comparisons. Check them alongside stress verification. Both CSV exports carry the [verification fields](CORE_5_REACTION_HISTORY.md#read-the-verification-fields-before-transferring-loads) on every row.

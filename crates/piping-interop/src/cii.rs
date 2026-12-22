@@ -6,6 +6,7 @@
 //! and converts them into a validated [`piping_ir::PipingNetwork`].
 
 mod auxiliary;
+mod support_loss;
 pub(crate) mod titles;
 pub use auxiliary::{Assignment, CiiExpansionJoint, CiiUniformLoad, SourceRecords};
 
@@ -20,7 +21,7 @@ use piping_ir::model::CiiBendGeometry;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    add3, axis_of, build_summary, dot3, finalize_network, mul3, nearest_dn_and_schedule, norm3,
+    add3, axis_of, build_summary, dot3, finalize_network, mul3, nearest_catalog_pipe, norm3,
     sub3, ImportFormat, ImportResult, ImportWarning,
 };
 
@@ -1441,6 +1442,13 @@ fn combine_parts(
                         None,
                     ));
                 }
+                if *rate_kn_m <= 0.0 {
+                    warnings.push(ImportWarning::new(
+                        "ciiSupportApproximation",
+                        format!("Unsized hanger {} combined with other restraints acts as a rigid vertical restraint. Enter the spring rate before analysis.", p.at),
+                        None,
+                    ));
+                }
                 k_trans[2] = k_trans[2].max(if *rate_kn_m > 0.0 {
                     *rate_kn_m
                 } else {
@@ -1454,7 +1462,8 @@ fn combine_parts(
             }
             CiiPartKind::Guide => {
                 if let Some(al) = along {
-                    for (j, rate) in k_trans.iter_mut().enumerate() {
+                    // Across the pipe in the horizontal plane: a guide never holds the vertical.
+                    for (j, rate) in k_trans.iter_mut().enumerate().take(2) {
                         if j != al {
                             *rate = rate.max(k_val);
                         }
@@ -2040,21 +2049,29 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
      -> (u32, String) {
         let od = diameter_mm(od_raw);
         let wall = wall_mm(wall_raw);
-        let key = format!("{:.1}x{:.2}", od, wall);
+        let key = format!("{:.2}x{:.3}", od, wall);
         if let Some(hit) = pipe_cache.get(&key) {
             return hit.clone();
         }
-        let (dn, sched, exact) = nearest_dn_and_schedule(od, wall);
-        if !exact {
+        let pipe = nearest_catalog_pipe(od, wall);
+        if !pipe.exact {
+            let bore = od - 2.0 * wall;
+            let area = if bore > 0.0 && wall > 0.0 {
+                let ratio = ((pipe.od_mm - 2.0 * pipe.wall_mm) / bore).powi(2);
+                format!(" ({:+.1} % bore area)", (ratio - 1.0) * 100.0)
+            } else {
+                String::new()
+            };
             warnings.push(ImportWarning::new(
                 "ciiPipeNotExact",
                 format!(
-                    "Pipe {:.1}x{:.2} mm shown as DN {} Sch {} in the catalog; stress uses the source dimensions",
-                    od, wall, dn, sched
+                    "Pipe {:.1}x{:.2} mm shown as DN {} Sch {}, {:.1}x{:.2} mm{area}; stress uses the source dimensions, while flow, heat loss and material lists use the catalog size",
+                    od, wall, pipe.dn, pipe.schedule, pipe.od_mm, pipe.wall_mm
                 ),
                 Some(line),
             ));
         }
+        let (dn, sched) = (pipe.dn, pipe.schedule);
         if wall / od < 1e-4 && wall > 0.0 && od > 0.0 {
             warnings.push(ImportWarning::new("ciiThinWall",
                 format!("Wall/OD ratio {:.2e} comes from the declared UNITS; verify the unusually thin wall before using the results", wall / od), Some(line)));
@@ -2670,6 +2687,8 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
     let mut link_labels: BTreeMap<(NodeId, NodeId), Vec<String>> = BTreeMap::new();
     let mut bilinear: Vec<String> = Vec::new();
     let mut snubbers: Vec<String> = Vec::new();
+    let mut losses = support_loss::SupportLosses::default();
+    let mut finite_stiffness: Vec<(String, f64, usize)> = Vec::new();
     for e in &raw.elements {
         if e.aux.restraint == 0 || !seen_restraint_blocks.insert(e.aux.restraint) {
             continue;
@@ -2741,6 +2760,9 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 let dof = if r.restraint_type >= 5 { 3 } else { 0 } + axis_map[k];
                 let key = (node_id.min(other), node_id.max(other));
                 links.entry(key).or_insert([false; 6])[dof] = true;
+                if r.friction > 0.0 {
+                    losses.link_friction(&at, r.friction);
+                }
                 link_labels
                     .entry(key)
                     .or_default()
@@ -2760,11 +2782,6 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             let flex_stiffness = if r.stiffness > 0.0
                 && english_stiffness(r.stiffness, rotational) < RIGID_ENGLISH
             {
-                warnings.push(ImportWarning::new(
-                    "ciiStiffness",
-                    format!("Flexible restraint stiffness preserved on {}", at),
-                    Some(e.line),
-                ));
                 Some(if rotational {
                     rot_stiffness_knm_rad(r.stiffness)
                 } else {
@@ -2786,6 +2803,7 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             };
 
             let axis = axis_at(node_id, &segments);
+            let finite_at = flex_stiffness.map(|k| (at.clone(), k));
             let part_opt: Option<CiiRestraintPart> = match r.restraint_type {
                 1 => Some(CiiRestraintPart {
                     kind: CiiPartKind::Anchor,
@@ -3007,6 +3025,12 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 }
             };
 
+            // A skipped restraint has its own warning and keeps no stiffness.
+            if let Some((at, k)) = finite_at
+                .filter(|_| part_opt.is_some() || matches!(r.restraint_type, 10..=12))
+            {
+                finite_stiffness.push((at, k, e.line));
+            }
             if let Some(part) = part_opt {
                 parts_by_node.entry(node_id).or_default().push(part);
             }
@@ -3491,6 +3515,7 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
                 Some(list) if !list.is_empty() => {
                     let axis = axis_at(id, &segments);
                     let s = combine_parts(list, axis, &mut warnings);
+                    losses.check(list, &s, axis);
                     if matches!(s, SupportKind::Flexible { .. }) {
                         let one_way = one_way_translations(list, axis);
                         if one_way.iter().any(|&d| d != 0) {
@@ -3558,6 +3583,8 @@ fn import_records(raw: CiiRaw, input: Option<&str>) -> Result<ImportResult, Stri
             }
         })
         .collect();
+
+    losses.report(finite_stiffness, &mut warnings);
 
     let mut extensions = input
         .map(|text| titles::Extensions::read(text, &segments, &mut warnings))

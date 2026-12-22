@@ -11,9 +11,11 @@
 //! - Collinear pipe run simplification and duplicate pipeline deduplication
 
 pub(crate) mod pump;
+mod schedule;
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
+use piping_ir::model::{InlineComponent, InlineKind};
 use piping_ir::{
     Fluid, HydraulicNodeKind, MaterialSpec, OperatingCondition, PipingEdge, PipingNetwork,
     PipingNode, SupportKind, Vec3, EdgeKind,
@@ -21,9 +23,10 @@ use piping_ir::{
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    add3, axis_of, build_summary, cross3, dot3, finalize_network, mul3, nearest_dn_from_mm,
-    nearest_dn_from_nps, norm3, sub3, ImportFormat, ImportResult, ImportWarning,
+    add3, axis_of, build_summary, cross3, dot3, finalize_network, mul3,
+    dn_from_bore_inches, dn_from_bore_mm, norm3, sub3, BoreMatch, ImportFormat, ImportResult, ImportWarning,
 };
+use schedule::{Declared, PipeSize, Schedules, WallReader};
 
 /// Two keypoints closer than this (m) merge into one node (closes 1/16" = 1.6 mm weld gaps).
 const SAME_POINT_M: f64 = 0.002;
@@ -210,31 +213,108 @@ pub fn parse_pcf_raw(input: &str) -> PcfRaw {
 // Unit & keyword helpers
 // ---------------------------------------------------------------------------
 
-fn coord_scale_to_m(unit: &str) -> f64 {
-    match unit {
+fn coord_scale_to_m(unit: &str) -> Option<f64> {
+    Some(match unit {
         "MM" => 1.0e-3,
-        "INCH" | "IN" => 0.0254,
+        "INCH" | "INCHES" | "IN" => 0.0254,
         "MM-HUNDREDTHS" => 1.0e-5,
         "M" | "METRE" | "METRES" | "METER" | "METERS" => 1.0,
-        _ => 1.0e-3,
-    }
+        _ => return None,
+    })
 }
 
-fn bore_scale_to_mm(unit: &str) -> f64 {
-    match unit {
+fn bore_scale_to_mm(unit: &str) -> Option<f64> {
+    Some(match unit {
         "MM" => 1.0,
-        "INCH" | "IN" => 25.4,
+        "INCH" | "INCHES" | "IN" => 25.4,
         "INCH-SIXTEENTH" => 25.4 / 16.0,
-        _ => 1.0,
+        _ => return None,
+    })
+}
+
+/// Bore as written, without the noise of the unit conversion.
+fn round_bore(v: f64) -> f64 {
+    (v * 1e4).round() / 1e4
+}
+
+fn weight_scale_to_kg(unit: &str) -> Option<f64> {
+    match unit {
+        "KGS" | "KG" | "KILOGRAM" | "KILOGRAMS" => Some(1.0),
+        "LBS" | "LB" | "POUND" | "POUNDS" => Some(0.45359237),
+        _ => None,
     }
 }
 
-fn weight_scale_to_kg(unit: &str) -> f64 {
-    match unit {
-        "KGS" | "KG" => 1.0,
-        "LBS" | "LB" => 0.45359237,
-        _ => 1.0,
+// All pipelines in a PCF share the coordinate system and unit conversions. Reject
+// conflicting declarations instead of silently applying the first to every line.
+fn unit_header(
+    pcf: &PcfRaw,
+    key: &str,
+    scale: fn(&str) -> Option<f64>,
+) -> Result<Option<(String, f64)>, String> {
+    let mut first = None;
+    for header in pcf.header.iter().filter(|r| r.record_type == key) {
+        let unit = header.values.join(" ").to_ascii_uppercase();
+        let factor = scale(&unit).ok_or_else(|| format!("Unsupported {key} '{unit}' at line {}", header.line))?;
+        if let Some((ref previous, old_factor)) = first {
+            if old_factor != factor {
+                return Err(format!("Conflicting {key} '{previous}' and '{unit}' at line {}", header.line));
+            }
+        } else {
+            first = Some((unit, factor));
+        }
     }
+    Ok(first)
+}
+
+fn component_kg(
+    r: &PcfRecord,
+    weight_scale: Option<f64>,
+    warnings: &mut Vec<ImportWarning>,
+) -> Result<f64, String> {
+    let kind = &r.record_type;
+    let skey = r.skey().unwrap_or(kind);
+    let mut weights = r.attributes.iter().filter(|a| a.key == "WEIGHT");
+    let mut kg = 0.;
+    if let Some(w) = weights.next() {
+        let line = w.line;
+        if weights.next().is_some() {
+            return Err(format!("Multiple WEIGHT values for {kind} at line {}", r.line));
+        }
+        let invalid = || format!("Invalid WEIGHT for {kind} at line {line}");
+        let value = w.values.first().ok_or_else(invalid)?.parse::<f64>().map_err(|_| invalid())?;
+        if !value.is_finite() || value < 0. || w.values.len() > 2 {
+            return Err(invalid());
+        }
+        let factor = if let Some(unit) = w.values.get(1) {
+            let factor = weight_scale_to_kg(&unit.to_ascii_uppercase())
+                .ok_or_else(|| format!("Unsupported WEIGHT unit '{unit}' at line {line}"))?;
+            if weight_scale.is_some_and(|declared| declared != factor) {
+                return Err(format!("WEIGHT unit '{unit}' conflicts with UNITS-WEIGHT at line {line}"));
+            }
+            factor
+        } else if let Some(factor) = weight_scale {
+            factor
+        } else {
+            if value > 0. {
+                warnings.push(ImportWarning::new(
+                    "pcfAssumedWeightUnit",
+                    format!("UNITS-WEIGHT missing. Read {kind} {skey} WEIGHT as {value} kg."),
+                    Some(line),
+                ));
+            }
+            1.
+        };
+        kg = value * factor;
+    }
+    if kg == 0. {
+        warnings.push(ImportWarning::new(
+            "componentNoWeight",
+            format!("{kind} {skey} has no positive WEIGHT. No component mass added."),
+            Some(r.line),
+        ));
+    }
+    Ok(kg)
 }
 
 fn convert_temperature_to_c(val: f64, unit: &str) -> Option<f64> {
@@ -541,6 +621,8 @@ fn contains_word(haystack: &str, needle: &str) -> bool {
         .any(|w| w == needle)
 }
 
+const SPRING_AS_REST: &str = "spring-as-rest";
+
 fn classify_support(
     text: &str,
     direction: Option<Vec3>,
@@ -566,7 +648,7 @@ fn classify_support(
             ),
             None => (
                 InternalRestraint::Rest { friction: 0.3 },
-                "spring-as-rest".to_string(),
+                SPRING_AS_REST.to_string(),
             ),
         };
     }
@@ -708,19 +790,39 @@ enum EdgeComponent {
     },
     Flange {
         name: String,
+        mass_kg: f64,
+        line: usize,
     },
     Inline {
         name: String,
+        mass_kg: f64,
+        line: usize,
         minor_loss_k: f64,
     },
 }
 
 impl EdgeComponent {
+    fn source_line(&self) -> Option<usize> {
+        match self {
+            Self::Flange { line, .. } | Self::Inline { line, .. } => Some(*line),
+            _ => None,
+        }
+    }
+
+    fn component(&self) -> Option<InlineComponent> {
+        let (kind, mass_kg) = match self {
+            Self::Flange { mass_kg, .. } => (InlineKind::Flange, *mass_kg),
+            Self::Inline { mass_kg, .. } => (InlineKind::Inline, *mass_kg),
+            _ => return None,
+        };
+        (mass_kg > 0.).then_some(InlineComponent { kind, mass_kg })
+    }
+
     fn name(&self) -> &str {
         match self {
             EdgeComponent::Pump(p) => p.name.as_deref().unwrap_or("PUMP"),
             EdgeComponent::Valve { name, .. }
-            | EdgeComponent::Flange { name }
+            | EdgeComponent::Flange { name, .. }
             | EdgeComponent::Inline { name, .. } => name,
         }
     }
@@ -730,7 +832,7 @@ impl EdgeComponent {
 struct GraphEdge {
     a: usize,
     b: usize,
-    dn: u32,
+    size: PipeSize,
     component: Option<EdgeComponent>,
 }
 
@@ -759,6 +861,7 @@ struct OletRead {
     centre: Vec3,
     branch: Option<KeyPoint>,
     record_type: String,
+    declared: Declared,
     line: usize,
 }
 
@@ -838,6 +941,7 @@ fn apply_component_bore(
     end: &mut KeyPoint,
     has_centre: bool,
     bore_unit: &str,
+    to_mm: f64,
     to_m: f64,
 ) -> Result<bool, String> {
     let t = r.record_type.as_str();
@@ -848,7 +952,6 @@ fn apply_component_bore(
         return Ok(false);
     }
     let size = r.attributes("NOMINAL-BORE");
-    let to_mm = bore_scale_to_mm(bore_unit);
     let bore = match size.as_slice() {
         [attr] => match attr.values.as_slice() {
             [value] => {
@@ -951,24 +1054,29 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     let pcf = parse_pcf_raw(input);
     let mut warnings: Vec<ImportWarning> = Vec::new();
 
-    let co_unit = pcf
-        .header_value("UNITS-CO-ORDS")
-        .unwrap_or_else(|| "MM".to_string())
-        .to_ascii_uppercase();
-    let bore_unit = pcf
-        .header_value("UNITS-BORE")
-        .unwrap_or_else(|| "MM".to_string())
-        .to_ascii_uppercase();
-    let weight_unit = pcf
-        .header_value("UNITS-WEIGHT")
-        .unwrap_or_else(|| "KGS".to_string())
-        .to_ascii_uppercase();
-
-    let to_m = coord_scale_to_m(&co_unit);
-    let to_mm = bore_scale_to_mm(&bore_unit);
-    let to_kg = weight_scale_to_kg(&weight_unit);
-    let imperial = co_unit == "INCH" || co_unit == "IN" || bore_unit.starts_with("INCH");
-    let bore_is_inches = bore_unit != "MM";
+    let (co_unit, to_m) = unit_header(&pcf, "UNITS-CO-ORDS", coord_scale_to_m)?
+        .unwrap_or_else(|| ("MM".into(), 1e-3));
+    let (bore_unit, to_mm) = unit_header(&pcf, "UNITS-BORE", bore_scale_to_mm)?
+        .unwrap_or_else(|| ("MM".into(), 1.));
+    let weight = unit_header(&pcf, "UNITS-WEIGHT", weight_scale_to_kg)?;
+    let to_kg = weight.as_ref().map(|(_, factor)| *factor);
+    let weight_unit = weight.as_ref().map_or("unspecified", |(unit, _)| unit.as_str());
+    let missing_units: Vec<&str> = ["UNITS-CO-ORDS", "UNITS-BORE"]
+        .into_iter()
+        .filter(|key| pcf.header_value(key).is_none())
+        .collect();
+    if !missing_units.is_empty() {
+        warnings.push(ImportWarning::new(
+            "pcfAssumedUnits",
+            format!(
+                "{} missing. Read as millimetres. Check pipe sizes and lengths against the drawing.",
+                missing_units.join(" and ")
+            ),
+            None,
+        ));
+    }
+    let bore_is_inches = to_mm != 1.0;
+    let imperial = to_m == 0.0254 || bore_is_inches;
 
     let source_units = format!("{} / {} / {}", co_unit, bore_unit, weight_unit);
 
@@ -1144,30 +1252,59 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         nodes.len() - 1
     };
 
-    let resolve_dn =
-        |bore_mm: Option<f64>, line: usize, warnings: &mut Vec<ImportWarning>| -> Option<u32> {
-            let mm = bore_mm?;
-            let (dn, exact) = if bore_is_inches {
-                nearest_dn_from_nps(mm / 25.4)
-            } else {
-                nearest_dn_from_mm(mm)
-            };
-            if !exact {
+    let walls = WallReader::new(&pcf, bore_is_inches);
+    let mut schedules = Schedules::default();
+    let mut bores_reported: HashSet<(usize, u32)> = HashSet::new();
+    let mut resolve_size = |bore_mm: Option<f64>,
+                            declared: &Declared,
+                            line: usize,
+                            warnings: &mut Vec<ImportWarning>|
+     -> Option<PipeSize> {
+        let Some(mm) = bore_mm else {
+            // Several legs of one fitting may share the missing bore.
+            if !warnings.last().is_some_and(|w| w.code == "pcfMissingBore" && w.line == Some(line)) {
                 warnings.push(ImportWarning::new(
-                    "approximatedBore",
-                    format!(
-                        "Nominal bore {:.1} mm mapped to nearest standard DN {}",
-                        mm, dn
-                    ),
+                    "pcfMissingBore",
+                    "Missing or invalid nominal bore. Segments without a usable bore were omitted.",
                     Some(line),
                 ));
             }
-            Some(dn)
+            return None;
         };
+        let (dn, found) = if bore_is_inches {
+            dn_from_bore_inches(mm / 25.4)
+        } else {
+            dn_from_bore_mm(mm)
+        };
+        let source = if bore_is_inches {
+            format!("Nominal bore {} in", round_bore(mm / 25.4))
+        } else {
+            format!("Nominal bore {} mm", round_bore(mm))
+        };
+        let message = match found {
+            BoreMatch::Nominal => None,
+            BoreMatch::OutsideDiameter => Some(format!(
+                "{source} is not a nominal size. It is the outside diameter of DN {dn}, which was used"
+            )),
+            BoreMatch::Ambiguous(other) => Some(format!(
+                "{source} read as DN {dn}. It also matches the outside diameter of DN {other}. Check the line specification."
+            )),
+            BoreMatch::Nearest => {
+                Some(format!("{source} mapped to nearest standard DN {dn}"))
+            }
+        };
+        if let Some(message) = message {
+            // The legs of one fitting repeat its bore.
+            if bores_reported.insert((line, dn)) {
+                warnings.push(ImportWarning::new("approximatedBore", message, Some(line)));
+            }
+        }
+        Some(schedules.assign(declared, dn, line, warnings))
+    };
 
     let add_edge = |a: Vec3,
                         b: Vec3,
-                        dn: Option<u32>,
+                        size: Option<PipeSize>,
                         component: Option<EdgeComponent>,
                         nodes: &mut Vec<GraphNode>,
                         edges: &mut Vec<GraphEdge>,
@@ -1175,11 +1312,11 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         let ia = point(a, nodes, alias);
         let ib = point(b, nodes, alias);
         if ia != ib {
-            if let Some(d) = dn {
+            if let Some(size) = size {
                 edges.push(GraphEdge {
                     a: ia,
                     b: ib,
-                    dn: d,
+                    size,
                     component,
                 });
             }
@@ -1196,25 +1333,17 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     let mut reducer_count = 0usize;
     let mut recognized_components = 0usize;
     let mut pump_records = 0usize;
-
-    let kg_of = |r: &PcfRecord| -> Option<f64> {
-        let w = r.attribute("WEIGHT")?;
-        let v = w.values.first()?.parse::<f64>().ok()?;
-        if v.is_finite() && v > 0.0 {
-            Some(v * to_kg)
-        } else {
-            None
-        }
-    };
+    let mut weighted_arms = 0usize;
 
     for r in &pcf.components {
         let t = r.record_type.as_str();
         let mut e1 = parse_keypoint(r, "END-POINT", 0, to_m, to_mm);
         let mut e2 = parse_keypoint(r, "END-POINT", 1, to_m, to_mm);
         let cp = parse_keypoint(r, "CENTRE-POINT", 0, to_m, to_mm);
+        let declared = walls.declared(r);
 
         if let (Some(start), Some(end)) = (&mut e1, &mut e2) {
-            if apply_component_bore(r, start, end, cp.is_some(), &bore_unit, to_m)? {
+            if apply_component_bore(r, start, end, cp.is_some(), &bore_unit, to_mm, to_m)? {
                 warnings.push(ImportWarning::new(
                     "pcfComponentBore",
                     format!("Used component NOMINAL-BORE for both {t} endpoints"),
@@ -1228,9 +1357,11 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                 r.attributes("END-POINT").len() == 2 && norm3(sub3(a.at, b.at)) >= SAME_POINT_M
             });
             let representation = if let Some((a, b)) = ends {
-                let dn = resolve_dn(a.bore_mm.or(b.bore_mm), r.line, &mut warnings);
+                let dn = resolve_size(a.bore_mm.or(b.bore_mm), &declared, r.line, &mut warnings);
                 let component = EdgeComponent::Inline {
+                    line: r.line,
                     name: t.into(),
+                    mass_kg: 0.,
                     minor_loss_k: 0.0,
                 };
                 add_edge(
@@ -1263,7 +1394,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     recognized_components += 1;
                     pump_records += 1;
                     let component = Some(EdgeComponent::Pump(Box::new(pump)));
-                    add_edge(a.at, b.at, Some(dn), component, &mut nodes, &mut edges, &alias);
+                    add_edge(a.at, b.at, Some(PipeSize::assumed(dn)), component, &mut nodes, &mut edges, &alias);
                     continue;
                 }
             }
@@ -1306,6 +1437,12 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     direction: dir,
                     rate,
                 });
+            } else {
+                warnings.push(ImportWarning::new(
+                    "pcfComponentOmitted",
+                    "SUPPORT omitted because CO-ORDS is missing or invalid.",
+                    Some(r.line),
+                ));
             }
             continue;
         }
@@ -1356,8 +1493,14 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         if matches!(t, "PIPE" | "PIPE-FIXED" | "COUPLING" | "UNION" | "ELBOLET") {
             recognized_components += 1;
             if let (Some(p1), Some(p2)) = (&e1, &e2) {
-                let d = resolve_dn(p1.bore_mm.or(p2.bore_mm), r.line, &mut warnings);
+                let d = resolve_size(p1.bore_mm.or(p2.bore_mm), &declared, r.line, &mut warnings);
                 add_edge(p1.at, p2.at, d, None, &mut nodes, &mut edges, &alias);
+            } else {
+                warnings.push(ImportWarning::new(
+                    "pcfComponentOmitted",
+                    format!("{t} omitted because two valid END-POINT records are required."),
+                    Some(r.line),
+                ));
             }
             continue;
         }
@@ -1391,8 +1534,8 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                         nodes[c].bend_radius = Some(norm3(u1) / (deflection / 2.0).tan());
                     }
                 }
-                let d1 = resolve_dn(p1.bore_mm, r.line, &mut warnings);
-                let d2 = resolve_dn(p2.bore_mm.or(p1.bore_mm), r.line, &mut warnings);
+                let d1 = resolve_size(p1.bore_mm, &declared, r.line, &mut warnings);
+                let d2 = resolve_size(p2.bore_mm.or(p1.bore_mm), &declared, r.line, &mut warnings);
                 add_edge(p1.at, corner, d1, None, &mut nodes, &mut edges, &alias);
                 add_edge(corner, p2.at, d2, None, &mut nodes, &mut edges, &alias);
                 let end1 = point(p1.at, &mut nodes, &alias);
@@ -1423,6 +1566,13 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                         line: r.line,
                     });
                 }
+            } else {
+                let missing = if cp.is_none() { "CENTRE-POINT" } else { "END-POINT" };
+                warnings.push(ImportWarning::new(
+                    "pcfComponentOmitted",
+                    format!("{t} omitted because a required {missing} is missing or invalid."),
+                    Some(r.line),
+                ));
             }
             continue;
         }
@@ -1430,13 +1580,13 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         let is_tee = t == "TEE" || t == "CROSS" || t.starts_with("TEE-");
         if let (true, Some(p1), Some(p2), Some(pc)) = (is_tee, &e1, &e2, &cp) {
             recognized_components += 1;
-            let d1 = resolve_dn(p1.bore_mm, r.line, &mut warnings);
-            let d2 = resolve_dn(p2.bore_mm.or(p1.bore_mm), r.line, &mut warnings);
+            let d1 = resolve_size(p1.bore_mm, &declared, r.line, &mut warnings);
+            let d2 = resolve_size(p2.bore_mm.or(p1.bore_mm), &declared, r.line, &mut warnings);
             add_edge(p1.at, pc.at, d1, None, &mut nodes, &mut edges, &alias);
             add_edge(pc.at, p2.at, d2, None, &mut nodes, &mut edges, &alias);
             for key in ["BRANCH1-POINT", "BRANCH2-POINT"] {
                 if let Some(bp) = parse_keypoint(r, key, 0, to_m, to_mm) {
-                    let db = resolve_dn(bp.bore_mm.or(p1.bore_mm), r.line, &mut warnings);
+                    let db = resolve_size(bp.bore_mm.or(p1.bore_mm), &declared, r.line, &mut warnings);
                     add_edge(pc.at, bp.at, db, None, &mut nodes, &mut edges, &alias);
                 }
             }
@@ -1454,6 +1604,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                 centre: pc.at,
                 branch: parse_keypoint(r, "BRANCH1-POINT", 0, to_m, to_mm),
                 record_type: t.to_string(),
+                declared,
                 line: r.line,
             });
             continue;
@@ -1464,8 +1615,8 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             if let (Some(p1), Some(p2)) = (&e1, &e2) {
                 reducer_count += 1;
                 let mid = mul3(add3(p1.at, p2.at), 0.5);
-                let d1 = resolve_dn(p1.bore_mm, r.line, &mut warnings);
-                let d2 = resolve_dn(p2.bore_mm.or(p1.bore_mm), r.line, &mut warnings);
+                let d1 = resolve_size(p1.bore_mm, &declared, r.line, &mut warnings);
+                let d2 = resolve_size(p2.bore_mm.or(p1.bore_mm), &declared, r.line, &mut warnings);
                 add_edge(p1.at, mid, d1, None, &mut nodes, &mut edges, &alias);
                 add_edge(mid, p2.at, d2, None, &mut nodes, &mut edges, &alias);
             }
@@ -1477,18 +1628,12 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         if let (true, Some(p1), Some(p2), Some(p3), Some(pc)) = (is_component, &e1, &e2, &e3, &cp) {
             recognized_components += 1;
             let skey = r.skey().unwrap_or(t).to_string();
-            let kg = kg_of(r);
-            if kg.is_none() {
-                warnings.push(ImportWarning::new(
-                    "componentNoWeight",
-                    format!("{} {} has no WEIGHT; assumed 0 kg", t, skey),
-                    Some(r.line),
-                ));
-            }
-            let arm_kg = kg.unwrap_or(0.0) / 3.0;
+            let kg = component_kg(r, to_kg, &mut warnings)?;
+            let arm_kg = kg / 3.0;
+            if !is_valve_type(t) && kg > 0. { weighted_arms += 3; }
             for end in [p1, p2, p3] {
-                let d = resolve_dn(end.bore_mm, r.line, &mut warnings);
-                let name = format!("{} DN {}", skey, d.unwrap_or(0));
+                let d = resolve_size(end.bore_mm, &declared, r.line, &mut warnings);
+                let name = format!("{} DN {}", skey, d.as_ref().map_or(0, |s| s.dn));
                 let comp = if is_valve_type(t) {
                     EdgeComponent::Valve {
                         name,
@@ -1497,8 +1642,10 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     }
                 } else {
                     EdgeComponent::Inline {
+                        line: r.line,
                         name,
-                        minor_loss_k: 1.0,
+                        mass_kg: arm_kg,
+                        minor_loss_k: 1.,
                     }
                 };
                 add_edge(pc.at, end.at, d, Some(comp), &mut nodes, &mut edges, &alias);
@@ -1509,16 +1656,10 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         if let (true, Some(p1), Some(p2)) = (is_component || is_flange_type(t), &e1, &e2) {
             recognized_components += 1;
             let skey = r.skey().unwrap_or(t).to_string();
-            let kg = kg_of(r);
-            if kg.is_none() {
-                warnings.push(ImportWarning::new(
-                    "componentNoWeight",
-                    format!("{} {} has no WEIGHT; assumed 0 kg", t, skey),
-                    Some(r.line),
-                ));
-            }
+            let kg = component_kg(r, to_kg, &mut warnings)?;
             let span = norm3(sub3(p1.at, p2.at));
             if span < SAME_POINT_M {
+                if !is_valve_type(t) && kg > 0. { weighted_arms += 1; }
                 *skipped.entry(t.to_string()).or_insert(0) += 1;
                 continue;
             }
@@ -1535,10 +1676,11 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     format!("Angle component {} {} split through CENTRE-POINT", t, skey),
                     Some(r.line),
                 ));
-                let leg_kg = kg.unwrap_or(0.0) / 2.0;
+                let leg_kg = kg / 2.0;
+                if !is_valve_type(t) && kg > 0. { weighted_arms += 2; }
                 for end in [&p1, &p2] {
-                    let d = resolve_dn(end.bore_mm.or(p1.bore_mm), r.line, &mut warnings);
-                    let name = format!("{} DN {}", skey, d.unwrap_or(0));
+                    let d = resolve_size(end.bore_mm.or(p1.bore_mm), &declared, r.line, &mut warnings);
+                    let name = format!("{} DN {}", skey, d.as_ref().map_or(0, |s| s.dn));
                     let comp = if is_valve_type(t) {
                         EdgeComponent::Valve {
                             name,
@@ -1546,11 +1688,13 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                             mass_kg: leg_kg,
                         }
                     } else if is_flange_type(t) {
-                        EdgeComponent::Flange { name }
+                        EdgeComponent::Flange { name, line: r.line, mass_kg: leg_kg }
                     } else {
                         EdgeComponent::Inline {
+                            line: r.line,
                             name,
-                            minor_loss_k: 1.0,
+                            mass_kg: leg_kg,
+                            minor_loss_k: 1.,
                         }
                     };
                     add_edge(pc.at, end.at, d, Some(comp), &mut nodes, &mut edges, &alias);
@@ -1558,20 +1702,23 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                 continue;
             }
 
-            let d = resolve_dn(p1.bore_mm.or(p2.bore_mm), r.line, &mut warnings);
-            let name = format!("{} DN {}", skey, d.unwrap_or(0));
+            let d = resolve_size(p1.bore_mm.or(p2.bore_mm), &declared, r.line, &mut warnings);
+            let name = format!("{} DN {}", skey, d.as_ref().map_or(0, |s| s.dn));
+            if !is_valve_type(t) && kg > 0. { weighted_arms += 1; }
             let comp = if is_valve_type(t) {
                 EdgeComponent::Valve {
                     name,
                     skey,
-                    mass_kg: kg.unwrap_or(0.0),
+                    mass_kg: kg,
                 }
             } else if is_flange_type(t) {
-                EdgeComponent::Flange { name }
+                EdgeComponent::Flange { name, line: r.line, mass_kg: kg }
             } else {
                 EdgeComponent::Inline {
+                    line: r.line,
                     name,
-                    minor_loss_k: 1.0,
+                    mass_kg: kg,
+                    minor_loss_k: 1.,
                 }
             };
             add_edge(p1.at, p2.at, d, Some(comp), &mut nodes, &mut edges, &alias);
@@ -1606,29 +1753,54 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     }
 
     // 2. Deduplicate repeated edges (e.g. pipeline exported twice).
-    let mut seen_edges: HashSet<(usize, usize, u32, Option<String>)> = HashSet::new();
+    let mut seen_edges: HashMap<(usize, usize, u32, Option<String>), usize> = HashMap::new();
+    let mut kept: Vec<GraphEdge> = Vec::with_capacity(edges.len());
     let mut repeated = 0usize;
-    edges.retain(|e| {
+    let mut other_walls: BTreeSet<String> = BTreeSet::new();
+    for e in edges {
         if e.a == e.b {
-            return false;
+            continue;
         }
         // Two explicitly defined pumps may operate in parallel on the same nodes.
         if matches!(e.component, Some(EdgeComponent::Pump(_))) {
-            return true;
+            kept.push(e);
+            continue;
         }
         let key = (
             e.a.min(e.b),
             e.a.max(e.b),
-            e.dn,
+            e.size.dn,
             e.component.as_ref().map(|c| c.name().to_string()),
         );
-        if seen_edges.insert(key) {
-            true
-        } else {
-            repeated += 1;
-            false
+        let Some(&first) = seen_edges.get(&key) else {
+            seen_edges.insert(key, kept.len());
+            kept.push(e);
+            continue;
+        };
+        if e.component.as_ref().and_then(EdgeComponent::component)
+            != kept[first].component.as_ref().and_then(EdgeComponent::component)
+        {
+            return Err("Duplicate PCF components disagree on dry mass or component type".into());
         }
-    });
+        repeated += 1;
+        let size = &mut kept[first].size;
+        if e.size.declared && !size.declared {
+            *size = e.size;
+        } else if e.size.declared && size.schedule != e.size.schedule {
+            other_walls.insert(format!(
+                "DN {} Sch {} kept over Sch {}",
+                size.dn, size.schedule, e.size.schedule
+            ));
+        }
+    }
+    let mut edges = kept;
+    if !other_walls.is_empty() {
+        warnings.push(ImportWarning::new(
+            "pcfScheduleUnresolved",
+            format!("Duplicate components declare different walls: {}", other_walls.into_iter().collect::<Vec<_>>().join("; ")),
+            None,
+        ));
+    }
     if repeated > 0 {
         warnings.push(ImportWarning::new(
             "duplicate",
@@ -1762,7 +1934,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                     GraphEdge {
                         a: id,
                         b: e.b,
-                        dn: e.dn,
+                        size: e.size,
                         component: e.component,
                     },
                 );
@@ -1787,8 +1959,14 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             o.centre
         };
         if let Some(ref br) = o.branch {
-            let d = resolve_dn(br.bore_mm, o.line, &mut warnings);
+            let d = resolve_size(br.bore_mm, &o.declared, o.line, &mut warnings);
             add_edge(at, br.at, d, None, &mut nodes, &mut edges, &alias);
+        } else {
+            warnings.push(ImportWarning::new(
+                "pcfBranchOmitted",
+                format!("{} has no valid BRANCH1-POINT. No branch pipe was added for this record.", o.record_type),
+                Some(o.line),
+            ));
         }
         let id = point(at, &mut nodes, &alias);
         nodes[id].branch = branch_type_of(&o.record_type);
@@ -1819,7 +1997,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             add_edge(
                 foot,
                 tap.at,
-                Some(stub.dn),
+                Some(stub.size),
                 None,
                 &mut nodes,
                 &mut edges,
@@ -1853,6 +2031,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     }
 
     // 7. Place supports (cutting runs, shifting bend-corner supports, merging duplicates).
+    let mut friction_sources = BTreeMap::new();
     for s in supports {
         let mut id = cut_at(s.at, &mut nodes, &mut edges, &alias);
         if !edges.iter().any(|e| e.a == id || e.b == id) {
@@ -1888,6 +2067,16 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             .find(|e| e.a == id || e.b == id)
             .map(|e| sub3(nodes[e.b].at, nodes[e.a].at));
         let (restraint, kind) = classify_support(&s.text, s.direction, s.rate, touching_axis);
+        if kind == SPRING_AS_REST {
+            warnings.push(ImportWarning::new(
+                "pcfHangerAsRest",
+                "Hanger has no usable spring rate. Treated as a rest when combining supports. Check the support type and rate before analysis.",
+                Some(s.line),
+            ));
+        }
+        if matches!(restraint, InternalRestraint::Rest { .. } | InternalRestraint::Guide { .. }) {
+            friction_sources.entry(id).or_insert(s.line);
+        }
         let before = nodes[id].restraint.clone();
         let merged = match before.clone() {
             Some(prev) => combine_restraints(prev, restraint, touching_axis),
@@ -1919,7 +2108,21 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
         nodes[id].restraint_kind = Some(next_kind);
     }
 
-    // 8. Merge collinear bare straight pipe runs of identical DN.
+    // A merged anchor or directional restraint no longer carries the assumed friction.
+    for (id, line) in friction_sources {
+        if let Some(InternalRestraint::Rest { friction }
+            | InternalRestraint::Guide { friction, .. }
+            | InternalRestraint::LineStop { friction, .. }) = &nodes[id].restraint
+        {
+            warnings.push(ImportWarning::new(
+                "pcfAssumedFriction",
+                format!("Assumed friction coefficient {friction} at this support. Verify before analysis."),
+                Some(line),
+            ));
+        }
+    }
+
+    // 8. Merge collinear bare straight pipe runs of identical DN and schedule.
     loop {
         let mut merged_any = false;
         for k in 0..nodes.len() {
@@ -1939,7 +2142,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             let i2 = incident[1];
             let e1 = &edges[i1];
             let e2 = &edges[i2];
-            if e1.component.is_some() || e2.component.is_some() || e1.dn != e2.dn {
+            if e1.component.is_some() || e2.component.is_some() || !e1.size.same_pipe(&e2.size) {
                 continue;
             }
             let p = if e1.a == k { e1.b } else { e1.a };
@@ -1953,14 +2156,14 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
             if denom < 1e-12 || dot3(u, v) / denom < 1.0 - 1e-9 {
                 continue;
             }
-            let dn = e1.dn;
+            let size = e1.size.clone();
             // Remove higher index first so lower index stays valid.
             let (hi, lo) = if i1 > i2 { (i1, i2) } else { (i2, i1) };
             edges.remove(hi);
             edges[lo] = GraphEdge {
                 a: p,
                 b: q,
-                dn,
+                size,
                 component: None,
             };
             merged_any = true;
@@ -2144,19 +2347,19 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                 }) => (
                     Some(name.clone()),
                     EdgeKind::Valve {
-                        dn: e.dn,
-                        schedule: DEFAULT_SCHEDULE.to_string(),
+                        dn: e.size.dn,
+                        schedule: e.size.schedule.clone(),
                         minor_loss_k: valve_minor_loss_k(skey),
                         open: true,
                         mass_kg: *mass_kg,
                         control: None,
                     },
                 ),
-                Some(EdgeComponent::Flange { name }) => (
+                Some(EdgeComponent::Flange { name, .. }) => (
                     Some(name.clone()),
                     EdgeKind::Pipe {
-                        dn: e.dn,
-                        schedule: DEFAULT_SCHEDULE.to_string(),
+                        dn: e.size.dn,
+                        schedule: e.size.schedule.clone(),
                         roughness_m: DEFAULT_ROUGHNESS_M,
                         minor_loss_k: 0.0,
                         bend_radius_m: None,
@@ -2164,11 +2367,11 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                         insulation_density_kg_m3: insulation_density,
                     },
                 ),
-                Some(EdgeComponent::Inline { name, minor_loss_k }) => (
+                Some(EdgeComponent::Inline { name, minor_loss_k, .. }) => (
                     Some(name.clone()),
                     EdgeKind::Pipe {
-                        dn: e.dn,
-                        schedule: DEFAULT_SCHEDULE.to_string(),
+                        dn: e.size.dn,
+                        schedule: e.size.schedule.clone(),
                         roughness_m: DEFAULT_ROUGHNESS_M,
                         minor_loss_k: *minor_loss_k,
                         bend_radius_m: None,
@@ -2179,8 +2382,8 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
                 None => (
                     None,
                     EdgeKind::Pipe {
-                        dn: e.dn,
-                        schedule: DEFAULT_SCHEDULE.to_string(),
+                        dn: e.size.dn,
+                        schedule: e.size.schedule.clone(),
                         roughness_m: DEFAULT_ROUGHNESS_M,
                         minor_loss_k: 0.0,
                         bend_radius_m,
@@ -2208,13 +2411,7 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     let op_temp = design_temp_c.unwrap_or(DEFAULT_INSTALL_TEMP_C);
     let op_pressure = design_pressure_pa.unwrap_or(0.0);
 
-    if ir_edges.iter().any(|e| !matches!(e.kind, EdgeKind::Pump { .. })) {
-        warnings.push(ImportWarning::new(
-            "assumedSchedule",
-            format!("Assumed Schedule {} for components without a Stabileo pump definition", DEFAULT_SCHEDULE),
-            None,
-        ));
-    }
+    schedules.report(&mut warnings);
     warnings.push(ImportWarning::new(
         "assumedMaterial",
         "Assumed ASTM A106 Gr. B (PCF does not carry stress properties)",
@@ -2263,6 +2460,28 @@ pub fn import_pcf(input: &str) -> Result<ImportResult, String> {
     };
 
     finalize_network(&mut network, &mut warnings, op_pressure, false);
+
+    // Attach after cleanup so a disconnected or degenerate run cannot leave
+    // an orphaned mass. Edge IDs still index the original traversal.
+    for edge in &network.edges {
+        let Some(source) = &edges[ordered_edges[edge.id - 1].2].component else { continue };
+        if let Some(component) = source.component() {
+            network.stress_data.inline_components.insert(edge.id, component);
+            warnings.push(ImportWarning::new(
+                "pcfComponentMass",
+                format!("E{} {} · {:.4} kg dry mass replaces pipe steel. Check the mass and its uniform distribution.", edge.id, source.name(), component.mass_kg),
+                source.source_line(),
+            ));
+        }
+    }
+    let assigned = network.stress_data.inline_components.len();
+    if assigned < weighted_arms {
+        warnings.push(ImportWarning::new(
+            "pcfComponentMassOmitted",
+            format!("Only {assigned} of {weighted_arms} weighted flange or inline spans retained. Check duplicates, missing bores and disconnected or coincident ends."),
+            None,
+        ));
+    }
 
     if pump_records > 0 {
         let kept = network.edges.iter().filter(|e| matches!(e.kind, EdgeKind::Pump { .. })).count();

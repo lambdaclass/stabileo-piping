@@ -303,9 +303,21 @@ fn pressure_cycle_retains_the_numbers_but_requires_review() {
     opts.edge_pressures_pa = [(1, 1e6), (2, 1e6)].into_iter().collect();
     let matched = solve_stress(&net, &opts).unwrap();
     assert!(matched.passed && matched.ranges_verified());
+    assert!(matched.condition_ranges[0].edges.iter().all(|e| e.pressure_change.is_none()));
+    let mut saved = serde_json::to_value(&matched.condition_ranges[0]).unwrap();
+    saved.as_object_mut().unwrap().remove("verified");
+    let old: piping_stress::ConditionRangeStresses = serde_json::from_value(saved).unwrap();
+    assert!(!old.verified);
+    let mut incomplete = matched.clone();
+    incomplete.condition_ranges.clear();
+    assert!(!incomplete.ranges_verified());
     opts.edge_pressures_pa_by_condition.insert("LOW".into(), [(2, 0.)].into_iter().collect());
     let changed = solve_stress(&net, &opts).unwrap();
     assert!(!changed.passed && changed.warnings.iter().any(|w| w.contains("Pressure differs on E2")));
+    let rows = &changed.condition_ranges[0].edges;
+    assert!(rows[0].pressure_change.is_none());
+    let p = rows[1].pressure_change.unwrap();
+    assert_eq!((p.from_pa, p.to_pa, p.shared_hydraulic_pa), (0., 1e6, None));
 }
 
 #[test]
@@ -364,4 +376,23 @@ fn modal_display_keeps_interior_stations_and_normalizes_translations() {
             }
         }
     }
+}
+
+#[test]
+fn stale_pressure_keys_cannot_silently_fall_back_to_nominal_pressure() {
+    let mut net = anchored_line(vec![condition("HOT", HOT_C), condition("HOT", COLD_C)]);
+    let mut opts = StressOptions::default();
+    assert!(solve_stress(&net, &opts).unwrap_err().contains("Duplicate operating condition"));
+    net.conditions[1].id = "COLD".into();
+    opts.edge_pressures_pa_by_condition.insert("Cold".into(), [(1, 0.)].into());
+    assert!(solve_stress(&net, &opts).unwrap_err().contains("unknown operating condition 'Cold'"));
+    opts.edge_pressures_pa_by_condition.clear();
+    opts.edge_pressures_pa.insert(99, 1e6);
+    assert!(solve_stress(&net, &opts).unwrap_err().contains("unknown edge E99"));
+    // The ambient condition is synthesized only for a model without explicit conditions.
+    opts.edge_pressures_pa.clear();
+    opts.edge_pressures_pa_by_condition.insert("DEFAULT".into(), [(1, 0.)].into());
+    assert!(solve_stress(&net, &opts).is_err());
+    net.conditions.clear();
+    solve_stress(&net, &opts).unwrap();
 }

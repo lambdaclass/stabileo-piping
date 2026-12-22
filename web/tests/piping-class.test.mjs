@@ -1,0 +1,303 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { normalizeBundle } from "../src/types.ts";
+import { assignLine, withLineChanges } from "../src/line-spec.ts";
+import {
+  areaStatus,
+  checkPipingClasses,
+  classColumns,
+  designColumns,
+  npsMm,
+  parsePipingClasses,
+  pipingClassCsv,
+  pipingClassesJson,
+  pipingClassRules,
+  unmatchedScenarios,
+} from "../src/piping-class.ts";
+
+const load = () =>
+  normalizeBundle(JSON.parse(readFileSync(new URL("../../docs/examples/cooling-water-p101.json", import.meta.url))))
+    .network;
+const suction = [1, 2, 3, 4, 5, 6, 7],
+  discharge = [19, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17];
+function cooling() {
+  const net = load();
+  let draft = assignLine(net, new Map(), new Set(suction), {
+    number: "CW-101",
+    service: "Suction",
+    pipingClass: "T1",
+  });
+  draft = assignLine(net, draft, new Set(discharge), { number: "CW-102", service: "Discharge", pipingClass: "T1" });
+  return withLineChanges(net, draft);
+}
+// Invented values that exercise the comparison. They are not a piping specification.
+const rule = (extra = {}) => ({
+  name: "T1",
+  revision: "A",
+  source: "Test data",
+  limitSource: "Test data",
+  minTemperatureC: 0,
+  sizes: [{ dnMin: 50, dnMax: 200, schedules: ["40"], material: "ASTM A106 Gr. B" }],
+  minBendRadiusNps: 1.5,
+  limits: [
+    { maxTemperatureC: 50, maxPressureBarG: 10 },
+    { maxTemperatureC: 100, maxPressureBarG: 8 },
+  ],
+  ...extra,
+});
+const pressures = (net, pa) => new Map(net.nodes.map((n) => [n.id, pa]));
+const check = (net, r = rule(), pa = 3e5) => checkPipingClasses(net, pipingClassRules([r]), pressures(net, pa));
+const run = (rows, id) => rows.find((r) => r.id === id);
+const texts = (row, status) =>
+  row.findings
+    .filter((f) => f.status === status)
+    .map((f) => f.text)
+    .join("; ");
+
+test("P-101 lines pass only what the class covers and the pump stays unassigned", () => {
+  const net = cooling(),
+    before = structuredClone(net),
+    rows = check(net);
+  assert.deepEqual(net, before);
+  assert.equal(rows.length, 19);
+  assert.equal(rows.filter((r) => r.status === "within").length, 18);
+  assert.equal(run(rows, 18).status, "unassigned");
+  assert.match(texts(run(rows, 1), "within"), /Bend R 229 mm, minimum 228\.6 mm/);
+});
+
+test("Absent rules, classes and sources never pass", () => {
+  const net = cooling();
+  assert.equal(run(checkPipingClasses(net, []), 1).status, "undefined");
+  const bare = check(net, { name: "T1" });
+  assert.ok(suction.every((id) => run(bare, id).status !== "within"));
+  assert.equal(areaStatus(run(bare, 1), "Size"), "undefined");
+  assert.equal(areaStatus(run(bare, 1), "Limits"), "undefined");
+  assert.equal(run(check(net, rule({ source: "" })), 1).status, "missing");
+  assert.equal(run(check(net, rule({ limitSource: "" })), 1).status, "missing");
+  assert.equal(run(check(net, rule({ minTemperatureC: undefined })), 3).status, "undefined");
+  for (const id of suction) net.edges.find((e) => e.id === id).lineSpec.pipingClass = "";
+  assert.match(texts(run(check(net), 1), "missing"), /CW-101 has no piping class/);
+});
+
+test("Size, schedule and material are matched as one combination", () => {
+  const net = cooling(),
+    size = (s) => rule({ sizes: [{ ...rule().sizes[0], ...s }] });
+  assert.match(texts(run(check(net, size({ dnMax: 100 })), 1), "deviation"), /DN150 is outside/);
+  assert.match(texts(run(check(net, size({ schedules: ["80"] })), 1), "deviation"), /Sch 40 is not listed/);
+  assert.match(texts(run(check(net, size({ material: "Other" })), 1), "deviation"), /A106 Gr\. B is not listed/);
+  const split = rule({
+    sizes: [
+      { ...rule().sizes[0], schedules: ["80"] },
+      { ...rule().sizes[0], material: "Other" },
+    ],
+  });
+  assert.equal(areaStatus(run(check(net, split), 1), "Size"), "deviation");
+  net.edges[0].material = "gone";
+  assert.equal(areaStatus(run(check(net), 1), "Size"), "missing");
+  net.edges[1].kind.schedule = "80";
+  assert.equal(run(check(net), 2).status, "deviation");
+});
+
+test("Pressure uses the hotter row and solved pump pressures", () => {
+  const net = cooling();
+  assert.match(texts(run(checkPipingClasses(net, pipingClassRules([rule()])), 8), "missing"), /network has a pump/);
+  assert.equal(run(check(net, rule(), 10e5), 8).status, "within");
+  assert.match(texts(run(check(net, rule(), 10.1e5), 8), "deviation"), /10\.1 bar\(g\), limit 10/);
+  net.conditions[0].temperatureC = 50.1;
+  assert.match(texts(run(check(net, rule(), 9e5), 8), "deviation"), /limit 8/);
+  net.conditions[0].temperatureC = 101;
+  assert.match(texts(run(check(net), 8), "deviation"), /above 100/);
+  net.conditions[0].temperatureC = -1;
+  assert.match(texts(run(check(net), 8), "deviation"), /below 0/);
+  net.conditions = [];
+  assert.equal(areaStatus(run(check(net), 8), "Limits"), "missing");
+});
+
+test("Run temperatures count and absolute pressures are flagged", () => {
+  const net = cooling();
+  net.edges[0].hydraulicData.temperatureC = 120;
+  net.edges[1].hydraulicData.pressureAbsPa = 4e5;
+  assert.equal(run(check(net), 1).status, "deviation");
+  assert.match(texts(run(check(net), 2), "missing"), /bar\(a\)/);
+});
+
+test("Bends, miters, branches and joints follow their own rules", () => {
+  const net = cooling();
+  assert.ok(Math.abs(npsMm(80) - 76.2) < 1e-9);
+  assert.equal(npsMm(77), undefined);
+  assert.match(texts(run(check(net, rule({ minBendRadiusNps: 3 })), 1), "deviation"), /minimum 457\.2/);
+  net.stressData.miterBends = { 1: { joints: 2 } };
+  assert.equal(run(check(net), 1).status, "undefined");
+  assert.equal(run(check(net, rule({ miters: "prohibited" })), 1).status, "deviation");
+  net.stressData.joints = { 4: "threaded" };
+  assert.equal(run(check(net, rule({ joints: [] })), 3).status, "deviation");
+  assert.equal(run(check(net, rule({ joints: ["threaded"] })), 3).status, "within");
+  net.nodes.push({ ...structuredClone(net.nodes[3]), id: 90, position: [1.1, 1.5, 3] });
+  net.edges.push({ ...structuredClone(net.edges[2]), id: 90, from: 4, to: 90 });
+  assert.match(
+    texts(run(check(net, rule({ joints: ["threaded"], branches: [] })), 90), "missing"),
+    /Branch type at N4/,
+  );
+  net.stressData.branches = { 4: "weldingTee" };
+  assert.equal(run(check(net, rule({ joints: ["threaded"], branches: [] })), 90).status, "deviation");
+  assert.equal(run(check(net, rule({ joints: ["threaded"], branches: ["weldingTee"] })), 90).status, "within");
+});
+
+test("Unrecorded corners, recorded sections and equipment need review", () => {
+  const net = cooling();
+  net.edges[0].kind.bendRadiusM = 0;
+  assert.match(texts(run(check(net), 1), "missing"), /Corner at N2/);
+  net.stressData.sections = { 3: { odM: 0.1683, wallM: 0.00711 } };
+  assert.match(texts(run(check(net), 3), "missing"), /Recorded section 168\.3 × 7\.11/);
+  net.edges.find((e) => e.id === 18).lineSpec = { ...net.edges[0].lineSpec };
+  assert.match(texts(run(check(net), 18), "missing"), /Pump rating/);
+});
+
+test("Rules survive JSON and reject bad input", () => {
+  const rules = pipingClassRules([rule({ branches: ["weldingTee"], joints: [], miters: "prohibited" })]);
+  assert.deepEqual(parsePipingClasses(pipingClassesJson(rules)), rules);
+  assert.deepEqual(pipingClassRules(JSON.parse(JSON.stringify(rules))), rules);
+  assert.deepEqual(pipingClassRules(undefined), []);
+  assert.throws(() => parsePipingClasses('{"classes":[]}'), /Not a piping class file/);
+  assert.throws(() => pipingClassRules([rule(), rule()]), /defined twice/);
+  assert.throws(
+    () => pipingClassRules([rule({ limits: [{ maxTemperatureC: NaN, maxPressureBarG: 1 }] })]),
+    /limit row 1 temperature/,
+  );
+  assert.throws(
+    () => pipingClassRules([rule({ sizes: [{ dnMin: 200, dnMax: 50, schedules: ["40"], material: "x" }] })]),
+    /exceeds/,
+  );
+  assert.throws(() => pipingClassRules([rule({ branches: ["toString"] })]), /unknown type/);
+  assert.throws(() => pipingClassRules("x"), /must be a list/);
+});
+
+test("The CSV lists every run with its source and guards formulas", () => {
+  const net = cooling();
+  net.edges[0].name = "=1+1";
+  const lines = pipingClassCsv(check(net), "Plant, A", "abc").trimEnd().split("\r\n");
+  assert.equal(lines.length, 20);
+  assert.equal(lines[0], classColumns.join(","));
+  assert.match(
+    lines[1],
+    /^CW-101,Suction,T1,A,Test data,Test data,E1,'=1\+1,Pipe,150,40,ASTM A106 Gr\. B,Within rules,/,
+  );
+  assert.match(lines[1], /"Plant, A",abc$/);
+  assert.match(
+    lines.find((l) => l.includes(",E18,")),
+    /No line number,Not checked/,
+  );
+});
+
+test("Imported edge cases and hot run fluid use the matching pressure limit", () => {
+  const net = cooling();
+  net.stressData = { cases: { OPE1: { edges: { 1: { pressurePa: 9e5, temperatureC: 80 } } } } };
+  const rows = check(net);
+  assert.match(texts(run(rows, 1), "deviation"), /OPE1 E1 9 bar\(g\), limit 8/);
+  assert.equal(run(rows, 2).status, "within");
+  net.edges[1].hydraulicData.temperatureC = 80;
+  assert.match(texts(run(check(net, rule(), 9e5), 2), "deviation"), /Solved N.*at 80 °C/);
+});
+
+const blocked = (extra = {}) => ({
+  name: "Blocked outlet",
+  line: "CW-102",
+  source: "Test datasheet",
+  pressureBarG: 9,
+  temperatureC: 40,
+  ...extra,
+});
+const designed = (...scenarios) => rule({ designScenarios: scenarios });
+const designTexts = (row, status) =>
+  row.design.findings
+    .filter((f) => f.status === status)
+    .map((f) => f.text)
+    .join("; ");
+
+test("Classes without scenarios keep their results, file and CSV", () => {
+  const net = cooling(),
+    rows = check(net);
+  assert.ok(rows.every((r) => !("design" in r)));
+  assert.equal(pipingClassesJson([rule({ designScenarios: [] })]), pipingClassesJson([rule()]));
+  assert.ok(!pipingClassesJson([rule()]).includes("designScenarios"));
+  assert.equal(pipingClassCsv(rows, "n", "s").split("\r\n")[0], classColumns.join(","));
+});
+
+test("P-101 blocked outlet deviates without changing the operating result", () => {
+  const net = cooling(),
+    before = check(net),
+    rows = check(net, designed(blocked({ pressureBarG: 12 })));
+  assert.deepEqual(
+    rows.map(({ status, findings }) => ({ status, findings })),
+    before.map(({ status, findings }) => ({ status, findings })),
+  );
+  for (const id of discharge) {
+    assert.equal(run(rows, id).status, "within");
+    assert.equal(run(rows, id).design.status, "deviation");
+  }
+  assert.match(designTexts(run(rows, 8), "deviation"), /Blocked outlet: 12 bar\(g\) at 40 °C, limit 10/);
+  for (const id of suction) assert.equal(run(rows, id).design.status, "missing");
+  assert.match(designTexts(run(rows, 1), "missing"), /No design scenario entered for line CW-101/);
+  assert.equal(run(rows, 18).design, undefined);
+});
+
+test("The entered temperature selects the limit, with no interpolation", () => {
+  const net = cooling(),
+    at = (extra, r = {}) => run(check(net, { ...designed(blocked(extra)), ...r }), 8).design;
+  assert.equal(at({}).status, "within");
+  assert.equal(at({ pressureBarG: 10, temperatureC: 50 }).status, "within");
+  assert.equal(at({ temperatureC: 50.1 }).status, "deviation");
+  assert.equal(at({ temperatureC: 101 }).status, "deviation");
+  assert.equal(at({ temperatureC: -1 }).status, "deviation");
+  assert.equal(at({ pressureBarG: -0.5 }).status, "undefined");
+  assert.equal(at({ source: "" }).status, "missing");
+  assert.equal(at({}, { limitSource: "" }).status, "missing");
+  assert.equal(at({}, { minTemperatureC: undefined }).status, "undefined");
+  assert.equal(at({}, { limits: [], minTemperatureC: undefined }).status, "undefined");
+});
+
+test("The worst scenario governs, and equipment and mistyped lines never pass", () => {
+  const net = cooling();
+  const two = run(check(net, designed(blocked(), blocked({ name: "Hot", temperatureC: 90 }))), 8).design;
+  assert.equal(two.scenarios, 2);
+  assert.equal(two.status, "deviation");
+  assert.match(designTexts(two && { design: two }, "within"), /^Blocked outlet/);
+  const typo = designed(blocked(), blocked({ name: "Surge", line: "CW-12" }));
+  assert.deepEqual(unmatchedScenarios(net, [typo]), [{ pipingClass: "T1", line: "CW-12", scenario: "Surge" }]);
+  assert.match(designTexts(run(check(net, typo), 8), "missing"), /CW-12 has no run/);
+  net.edges.find((e) => e.id === 18).lineSpec = { ...net.edges.find((e) => e.id === 8).lineSpec };
+  assert.match(designTexts(run(check(net, designed(blocked())), 18), "missing"), /Pump rating/);
+});
+
+test("Scenarios survive project and rule files and reject bad input", () => {
+  const net = cooling(),
+    rules = pipingClassRules([designed(blocked())]);
+  assert.deepEqual(parsePipingClasses(pipingClassesJson(rules)), rules);
+  net.pipingClasses = rules;
+  const saved = normalizeBundle(JSON.parse(JSON.stringify({ network: net }))).network;
+  assert.deepEqual(pipingClassRules(saved.pipingClasses), rules);
+  for (const [extra, error] of [
+    [{ name: " " }, /needs a name/],
+    [{ line: "" }, /needs a line number/],
+    [{ pressureBarG: undefined }, /pressure must be a number/],
+    [{ pressureBarG: -2 }, /pressure must be a number/],
+    [{ temperatureC: NaN }, /temperature must be a number/],
+    [{ temperatureC: "40" }, /temperature must be a number/],
+  ])
+    assert.throws(() => pipingClassRules([designed(blocked(extra))]), error);
+  assert.throws(() => pipingClassRules([designed(blocked(), blocked())]), /repeats a design scenario/);
+  assert.throws(() => pipingClassRules([rule({ designScenarios: {} })]), /must be a list/);
+});
+
+test("The CSV appends design results and guards scenario text", () => {
+  const net = cooling(),
+    csv = pipingClassCsv(check(net, designed(blocked({ name: "=1+1", source: "=2+2" }))), "n", "s"),
+    lines = csv.trimEnd().split("\r\n");
+  assert.equal(lines[0], [...classColumns, ...designColumns].join(","));
+  const row = (id) => lines.find((l) => l.includes(",E" + id + ","));
+  assert.match(row(8), /,n,s,1,Within rules,"?Within rules: =1\+1: 9 bar/);
+  assert.match(row(8), /'=1\+1: =2\+2"?$/);
+  assert.match(row(1), /,0,Missing data,/);
+  assert.match(row(18), /,0,Not checked,No design scenarios entered for this class,$/);
+});

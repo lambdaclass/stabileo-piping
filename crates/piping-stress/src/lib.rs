@@ -10,6 +10,8 @@ mod check;
 pub mod formal_bundle;
 pub mod recovery_bound;
 mod compiler;
+mod relative_tee;
+mod seat_balance;
 pub mod diagnostics;
 pub mod diagrams;
 pub mod dynamics;
@@ -452,11 +454,25 @@ pub struct ConditionStresses {
     pub edges: Vec<EdgeStressResult>,
 }
 
+/// A pressure difference requiring review. Normally the pair is the effective
+/// pressure used in each stress solve. If a common hydraulic value masked
+/// the change, the pair is the underlying input and the common value is explicit.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct RangePressure {
+    pub from_pa: f64,
+    pub to_pa: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared_hydraulic_pa: Option<f64>,
+}
+
 /// Displacement stress range S_E of one edge between two operating conditions.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct RangeEdgeStress {
     pub edge_id: EdgeId,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pressure_change: Option<RangePressure>,
     pub se_mpa: f64,
     pub sa_mpa: f64,
     pub se_ratio: f64,
@@ -472,8 +488,8 @@ pub struct RangeEdgeStress {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct ConditionRangeStresses {
-    /// A numerical range can still require a separate pressure-cycle review.
-    #[serde(default = "default_true")]
+    /// Older numerical ranges without explicit verification always need review.
+    #[serde(default)]
     pub verified: bool,
     pub from_condition: String,
     pub to_condition: String,
@@ -859,8 +875,13 @@ pub struct StressResult {
 impl StressResult {
     /// The numerical envelope is retained even when a pair cannot be signed off.
     pub fn ranges_verified(&self) -> bool {
-        !self.solver_diagnostics.iter().any(SolverDiagnostic::is_unverified_range)
-            && self.condition_ranges.iter().all(|r| r.verified)
+        let n = self.condition_stresses.len();
+        let expected = n.saturating_mul(n.saturating_sub(1)) / 2;
+        self.condition_ranges.len() == expected
+            && !self.solver_diagnostics.iter().any(SolverDiagnostic::is_unverified_range)
+            && self.condition_ranges.iter().all(|r| {
+                r.verified && !r.edges.is_empty() && r.edges.iter().all(|e| e.pressure_change.is_none())
+            })
     }
 
     /// A failed ratio remains a failure; a passing ratio cannot validate a missing junction SIF.
