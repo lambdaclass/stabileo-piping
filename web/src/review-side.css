@@ -85,6 +85,11 @@
 .move-draft>label {margin:6px 0}
 .move-coords {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px}
 .move-coords label {font-weight:600}
+.move-support {display:flex;align-items:center;gap:8px;border-top:var(--rule);padding-top:6px;margin-top:8px}
+.move-support strong {color:var(--active);min-width:52px}
+.move-support label {flex:1;min-width:0;font-weight:600}
+.move-support input {display:block;font-variant-numeric:tabular-nums}
+.move-support input:invalid {border-color:var(--warn)}
 .move-draft small {display:block;font-size:11px;color:var(--text-muted);margin:8px 0}
 .move-draft .move-connections, .move-draft .move-clearance {max-height:96px;overflow:auto;overflow-wrap:anywhere}
 .move-draft .move-connections {margin-top:8px;font:11px/1.5 var(--font-mono)}
@@ -93,3 +98,34 @@
 .move-draft .move-clearance.has-issue strong {color:var(--warn)}
 .move-draft>.move-consent {justify-content:flex-start;cursor:pointer;font-size:11px}
 .move-draft>.move-consent input {appearance:auto;width:auto;margin:0;flex:none}
+
+.move-draft .plant-snap {border-block:var(--rule);margin:10px 0;padding:8px 0;line-height:1.4}
+.move-draft .plant-snap summary {font-size:12px}
+.move-draft .plant-snap input,.move-draft .plant-snap select {height:27px}
+.move-draft .plant-snap .btn {height:27px}
+.move-draft .plant-snap .snap-tools {grid-template-columns:1fr 1.15fr;margin-top:8px}
+.move-draft .snap-pick {width:100%;background:var(--accent-soft);color:var(--active);border-color:var(--accent-border);font-weight:600;gap:6px}
+.move-draft .snap-pick:before {content:"";width:12px;height:12px;background:radial-gradient(currentColor 1.5px,transparent 2px);border-radius:50%;border:1.5px solid}
+.move-draft .snap-pick:hover,.move-draft .snap-pick[aria-pressed=true] {background:var(--active);color:var(--bg-surface);border-color:var(--active)}
+.move-draft .snap-pick[aria-pressed=true]:before {border-radius:1px;background:currentColor;width:8px;height:8px}
+.move-draft .plant-snap output:empty {display:none}
+.move-draft .plant-snap output {white-space:pre-line;overflow-wrap:anywhere;font:11px/1.5 var(--font-mono);padding:5px 8px;margin:7px 0 0;background:var(--accent-soft);color:var(--active);border-left:3px solid}
+.move-draft .plant-snap output::first-line {font-weight:700}
+.move-draft .plant-snap output.snap-error {color:var(--warn);background:var(--warn-bg)}
+#viewport-stage:has(.snap-pick[aria-pressed=true]) ~ #hover-tooltip {display:none}
+.move-overlay:has(.snap-pick[aria-pressed=true]) .move-handle {visibility:hidden}
+.move-snap-outline {stroke-width:2;stroke-linecap:round}
+.move-snap-mark {
+  position:absolute;top:-37px;left:13px;padding:4px 7px;
+  border:1px solid currentColor;border-radius:3px;box-shadow:0 2px 6px #041b2e80;
+  color:#75f4ff;background:#0a2938;white-space:nowrap;font:600 11px/14px var(--font-mono);
+}
+.move-snap-mark:before,.move-snap-mark:after {
+  content:"";position:absolute;left:-14px;top:36px;transform:translate(-50%,-50%);border-radius:50%;
+}
+.move-snap-mark:before {width:18px;height:18px;box-shadow:0 0 0 2px #0a2938,inset 0 0 0 2px #0a2938;border:2px solid}
+.move-snap-mark:after {width:5px;height:5px;background:currentColor;box-shadow:0 0 0 1px #0a2938}
+.move-snap-mark.flip-x {left:auto;right:calc(100% + 13px)}
+.move-snap-mark.flip-x:before,.move-snap-mark.flip-x:after {left:calc(100% + 14px)}
+.move-snap-mark.flip-y {top:13px}
+.move-snap-mark.flip-y:before,.move-snap-mark.flip-y:after {top:-14px}

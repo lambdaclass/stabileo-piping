@@ -2,7 +2,7 @@
 
 **Engineering snapshot · 22 December 2026 · targeted follow-up on 26 December 2026**
 
-The personal integration branch includes [PR #27](https://github.com/jotabulacios/stabileo-piping-dev/pull/27) at `e4f5f4f`. This update revisits items 101, 102, 113 and 114. Other status labels retain their previous scope. The original [127-item list](#full-feature-roadmap) and its IDs are preserved.
+The personal integration branch `wip/support-transfer-review` includes [PR #32](https://github.com/jotabulacios/stabileo-piping-dev/pull/32) at `386873b`. The [127-item list](#full-feature-roadmap) keeps the original IDs. Since 20 December, 113 and 114 moved from open to partial. Items 023, 024, 052 and 069 are ready within the scopes below. This update extends local edit history, grid checks and plant navigation. Independent validation of 103 and hardware trials for 108 remain open.
 
 The workbench can solve and review a piping network locally in the browser. It is ready for demonstrations, model review and reproducible engineering comparisons. Project acceptance still requires independent checks of inputs, assumptions and results. A passing test suite does not establish code compliance.
 
@@ -134,15 +134,23 @@ The current modeling and exchange checks cover editing, catalog geometry, segmen
 
 ## Return to the original list
 
-Continue the result-integrity work while waiting for field records. These five P0 items remain partial.
+Three areas are advancing together. Each has an independent acceptance check.
+
+| Area | What to try | What remains open |
+|---|---|---|
+| Core · 103, 104, 126 | In Water Hammer, [compare three time grids](CORE_SURGE_GRID.md#workbench) and [repeat with more modes](CORE_FAST_REFINEMENT.md#compare-retained-modes-in-water-hammer) separately. The original [run record](CORE_5_REACTION_HISTORY.md#check-the-intended-solve) stays unchanged. | Check support peaks between samples and obtain measured force histories. |
+| 3D viewer · 23, 25, 108 | Enable [Navigation timing](VIEWER_NAVIGATION.md) under Display. Compare symbols while moving and solid detail on [three imported plants](VIEWER_PLANT_TRIAL.md). | Measure the full solver and GPU memory footprint. Repeat the trial on target hardware. |
+| Workbench · 52, 65, 66, 69 | Edit a [pipe worksheet block](PIPE_BLOCK_EDITING.md). Use [Model → History](EDIT_HISTORY.md) to recover revisions across reloads, undo and export the local log. | Extend block editing to other tables and test exchange between separate machines. |
+
+These five P0 items remain partial.
 
 | ID | Current evidence | Next verification |
 |---|---|---|
 | #101 | [Directed end comparison](COMMERCIAL_BENCHMARK.md) and [sustained stress components](CAESAR_SUSTAINED_EVIDENCE.md) locate all nine E observations over the review screen. The [miscellaneous-data report for D](CAESAR_FITTING_SOURCES.md) supplies four modeled reducer records. | Verify the actual end walls and fitting records. Obtain controlled E and F runs using the capture procedure (historical study) or the offline kit (historical study). |
 | #102 | The saved evaluation, report and CSV withhold a pass at equal reducer walls and at the 60° default angle limit. A separate in-range fixture passes. | Check the remaining pressure-cycle assumptions against independent measurements. Keep numerical results and verification status together. |
-| #103 | The [independent transient checks](CORE_11_DYNAMICS.md) exercise branches and fast loads. | Repeat the convergence study with measured force histories and industrial networks. |
-| #104 | The current tests exercise both mesh limits. | Exercise the refinement warnings on an industrial transient and verify the status on export. |
-| #126 | The [external reader](CORE_5_REACTION_HISTORY.md) checks reaction and damper signals. | Confirm downstream consumers reject missing verification, stale revisions and mixed load histories. |
+| #103 | [Three time grids](CORE_SURGE_GRID.md) expose changes in sampled peaks. [Fast-load refinement](CORE_FAST_REFINEMENT.md) shows peaks missed on a single grid. | Verify device peaks with independent, time-stamped [field data](CORE_FIELD_HISTORY.md). |
+| #104 | A stretched HX-201 test copy reaches the span cap. The [reader](CORE_5_REACTION_HISTORY.md#hx-201-station-integration-test) detects a stripped warning even when all three CSVs agree. | Verify industrial frequency refinement against independent measurements. |
+| #126 | A separately retained record detects complete stale sets and missing load families. The HX-201 run carries hydraulic and structural warnings through the [reader](CORE_5_REACTION_HISTORY.md). | Exercise the same handoff in the receiving application. |
 
 The 26 December follow-up also ran the line drawing, package, plan, weld, spool, takeoff, reducer and verdict suites. Their synthetic checks support partial status for 113 and 114. They cannot establish fabrication readiness.
 
@@ -177,7 +185,7 @@ See the [workbench tracker](WORKBENCH_TRACKER.md), [Viewer 6 scope](INDUSTRIAL_V
 
 ## Full feature roadmap
 
-The current branch has 60 ready, 55 partial and 12 open items. The 127 entries follow the original list, including repeated review items. Ready means available within the stated scope. Partial marks a narrower workflow. Open marks proposed work. Priorities describe result integrity (P0), validation and integration (P1), productivity and deliverables (P2), and visual detail or dependent work (P3).
+The current branch has 64 ready, 51 partial and 12 open items. The 127 entries follow the original list, including repeated review items. Ready means available within the stated scope. Partial marks a narrower workflow. Open marks proposed work. Priorities describe result integrity (P0), validation and integration (P1), productivity and deliverables (P2), and visual detail or dependent work (P3).
 
 
 ### 01 · Workspace and model review
@@ -213,10 +221,10 @@ Keep dimensions and provenance separate from appearance. A detailed model may st
 
 | ID | Feature | Status | Priority | Scope or next step |
 |---|---|---|---|---|
-| 021 | Metallic materials | Partial | P3 | Calibrate Studio roughness and reflectivity against reference materials. |
-| 022 | Steel and painted finishes | Partial | P3 | Separate stainless, carbon, galvanized and painted surfaces. |
-| 023 | Shadows and occlusion | Partial | P3 | Add ambient occlusion to the existing contact shadows. |
-| 024 | Studio lighting | Partial | P3 | Studio inspection lighting adjusts fill, contrast and material response. Independent light controls remain open. |
+| 021 | Metallic materials | Partial | P3 | Studio varies roughness and reflectivity by material family and component role. Calibrate against physical references. |
+| 022 | Steel and painted finishes | Partial | P3 | Studio distinguishes recognized stainless, carbon, Cr-Mo and galvanized pipe surfaces and painted equipment. Unknown pipe materials stay neutral. Line-specific paint remains open. |
+| 023 | Shadows and occlusion | Ready | P3 | Optional screen-space ambient occlusion shades nearby opaque parts in one solid or edged Studio model view. Linked views, deformation and result colours retain the original shading. |
+| 024 | Studio lighting | Ready | P3 | Adjust key and fill intensities independently and turn the light pair. Reset to defaults or restore a saved view. Technical modes keep their original lighting. |
 | 025 | Antialiasing | Partial | P3 | Compare edge quality and GPU cost at different display scales. |
 | 026 | Technical outlines | Ready | P3 | Use edge and line modes for a clearer technical view. |
 | 027 | Insulation and cladding | Ready | P2 | Display the declared thickness and outer jacket. |
@@ -251,7 +259,7 @@ Start with support geometry that affects clearance and movement. Editing tools n
 | 049 | Relative support movement | Partial | P1 | Load cycles show relative pipe-to-seat motion on the solver normal. The [pressure cycle](INDUSTRIAL_VIEWER_11.md) shows signed seat-relative motion and a 3D marker. Joint animation of pipe and flexible rack remains open. |
 | 050 | Parametric support library | Partial | P2 | Save and reuse complete assemblies with dimensions and revisions. |
 | 051 | Support IDs and drawings | Partial | P2 | Generate individual fabrication sheets from tagged supports. |
-| 052 | Snapping | Partial | P2 | Extend node snaps to centers, faces and intersections. |
+| 052 | Snapping | Ready | P2 | In Move, pick nodes, midpoints, centres and signed faces of model boxes or intersecting 3D pipe axes. Apply to selected coordinates without changing connectivity. Skew, parallel and disjoint runs have no unique crossing. |
 | 053 | XYZ manipulator | Partial | P2 | Move a pipe station along global axes with a draft preview. Equipment transforms remain open. |
 | 054 | Direct length editing | Ready | P2 | Edit the straight chord length with one endpoint fixed. Review the other runs connected to the moved point. |
 | 055 | Multiple selection | Ready | P2 | Use window selection, groups and selection-based actions. |
@@ -271,14 +279,14 @@ Prioritize changes that speed up repeated engineering work. Existing shortcuts, 
 | 062 | Resizable and detachable panels | Partial | P2 | Allow independent panel windows beyond the current resizing and compact overlays. |
 | 063 | Custom workspace layouts | Ready | P2 | Save panel arrangements and restore them for different tasks. |
 | 064 | Component context menus | Ready | P2 | Use actions specific to the selected pipe, device or support. |
-| 065 | Floating property bar | Partial | P2 | Edit node coordinates, run length and guide or stop gap on the model. More component fields remain open. |
-| 066 | Spreadsheet-style editing | Partial | P2 | Add rectangular paste, fill and range validation to editable tables and grouped material changes. |
+| 065 | Floating property bar | Partial | P2 | Edit node coordinates, run length, guide or stop gap, guide/stop/rest friction and spring rate on the model. Other components remain open. |
+| 066 | Spreadsheet-style editing | Partial | P2 | The [pipe worksheet](PIPE_BLOCK_EDITING.md) supports rectangular paste and fill, draft comparisons and validation across filtered pages. Extend the same controls to other editable tables. |
 | 067 | Keyboard commands | Ready | P2 | Find actions in the command palette and use the assigned shortcuts. |
 | 068 | Hierarchical model tree | Ready | P2 | Navigate equipment, systems, lines, supports and cases. |
-| 069 | Model change history | Partial | P2 | Retain an auditable change log across sessions in addition to undo, redo and autosave. |
+| 069 | Model change history | Ready | P2 | [Local change log](EDIT_HISTORY.md) across sessions on the same browser origin. It records up to 100 actions, retains up to 21 revisions in autosave and exports a JSON summary. Opening a different project replaces the local history. |
 | 070 | Revision comparison | Ready | P2 | [Compare network inputs, recalculated results, signed vector changes and material quantities](REVISION_RESULTS.md) with history and saved JSON. |
 | 071 | Dark theme | Ready | P3 | Use the dark workbench while keeping printed reports independent of the screen theme. |
-| 072 | Toolbar customization | Partial | P3 | Let users choose and reorder pinned commands. |
+| 072 | Toolbar customization | Partial | P3 | The command strip adapts to narrow and tall windows. Let users choose and reorder pinned commands. |
 | 073 | Multiple monitors | Open | P3 | Allow coordinated windows for the model, editor and results. |
 
 ### 05 · Results and post-processing
@@ -330,12 +338,12 @@ Treat a failed or inconclusive solve as a review condition. Retain the numerical
 |---|---|---|---|---|
 | 101 | CAESAR II and EPIPE differences | Partial | P0 | [Physical end review](COMMERCIAL_BENCHMARK.md) distinguishes stress recovery, joint assumptions and unavailable sections. Tutorial A and six paired XML comparisons reproduced. NRG4 node 6 resolved. Historical tee comparison reproduced. The [tee endpoint review](CAESAR_COMPARISON.md) isolates unit factors at all six ends in model C. Use the [rerun checklist](CAESAR_RERUN.md) to confirm stiffness, B31J and reducer definitions in fresh exports. |
 | 102 | Incorrect passing results | Partial | P0 | The [reducer bounds](CAESAR_REDUCER_AUDIT.md) keep unverified factors visible through save and export. Checks block unverified pressure cycles and missing ranges. [Pressure review](PRESSURE_RANGE_REVIEW.md) lists applied and masked changes by run. The [friction-guide benchmark](SUPPORT_CONTACT_VALIDATION.md) checks reversal and contact forces against independent planar solutions. In 5,500 synthetic guide histories the [second-equilibrium search](CONTACT_AMBIGUITY.md) withheld all 83 cases with competing planar solutions at the first ambiguous step. Its finite search cannot prove uniqueness. The [moving-guide reference](CORE_3_VALIDATION.md#moving-guide-on-the-pressure-elbow) checks both contact faces, free travel and the elbow displacement component. The [two-rest example](CORE_3_VALIDATION.md#pressure-elbow-on-two-frictional-rests) checks 30 displacement stress ranges, including lift-off. The [pressure-cycle review](CORE_6_PRESSURE.md) now tracks friction through unloading. Independent two-seat references cover a planar elbow and a [spatial riser with lift-off](CORE_6_PRESSURE.md#spatial-riser-with-lift-off-and-reseating). The [nominal wall check](CORE_7_PRESSURE.md) independently checks 784 pipe peaks and 16 ranges. The [curved riser](CORE_8_PRESSURE.md) exercises lift-off and reseating with bend refinement. The [solid comparison](CORE_9_PRESSURE.md) finds earlier lift-off at N5 for three radii. Two independent solid implementations share a contact law. An [optional rotation study](VIEWER_12_BENDS.md) matches the sampled transitions for this case, with up to 0.225 kN difference in normal reaction. The [wall benchmark](CORE_10_PRESSURE.md#wall-discretization) and [CSV comparison](VIEWER_12_BENDS.md#compare-readings) separate that difference from contact timing. The [local contact study](CORE_11_PRESSURE.md) isolates pressure-step sensitivity. External validation and code acceptance of pressure cycles remain open. |
-| 103 | Time-history verification | Partial | P0 | Independent checks cover damped reactions, simultaneous vectors during reversal, signed damper forces and energy. The workbench exports both modal bases and independent sensitivity flags for dampers and supports. The [large header sweep](CORE_9_DYNAMICS.md) found sensitivity at 128 modes. A [Rust experiment](../crates/piping-stress/src/dynamics/ritz.rs) compares load-dependent bases on three geometries and rejects histories with different time grids. The [detector study](CORE_10_DYNAMICS.md#combining-the-checks-after-inspecting-the-misses) still shows local misses. A [larger basis](CORE_11_DYNAMICS.md) catches additional discrepancies on selected models. Fast loads, measured device data and hydraulic feedback remain open. |
-| 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. Load exports retain stress issues and mode comparison status. Validate refinement on industrial geometries. |
+| 103 | Time-history verification | Partial | P0 | Independent checks cover damped reactions, simultaneous vectors during reversal, signed damper forces and energy. The workbench exports both modal bases and independent sensitivity flags for dampers and supports. The [large header sweep](CORE_9_DYNAMICS.md) found sensitivity at 128 modes. A [Rust experiment](../crates/piping-stress/src/dynamics/ritz.rs) compares load-dependent bases on three geometries and rejects histories with different time grids. The [detector study](CORE_10_DYNAMICS.md#combining-the-checks-after-inspecting-the-misses) still shows local misses. A [larger basis](CORE_11_DYNAMICS.md) catches additional discrepancies on selected models. The [measurement reader and viewer](CORE_FIELD_HISTORY.md) share an exact-time comparison for total head and signed motion. The [fast pulse study](CORE_FAST_REFINEMENT.md) and mode comparison expose sampling and basis sensitivity. The [three-grid check](CORE_SURGE_GRID.md#workbench) compares peaks at native sample times and isolates cavity response. Measured device data, independent peak verification and hydraulic feedback remain open. |
+| 104 | Dynamic mesh warnings | Partial | P0 | Both caps tested. Unverified modes block spectrum and computed DLF passes. The [HX-201 control](CORE_5_REACTION_HISTORY.md#hx-201-station-integration-test) exercises the mesh warning through export and external review. Verify refinement against industrial measurements. |
 | 105 | Vertical pumps under API 610 | Partial | P1 | The [OH3/OH6 review](EQUIPMENT_2_VERTICAL.md) checks manual pairs against examples 2A and 2B. Network integration and vendor comparisons remain open. |
 | 106 | Independent CalculiX checks | Partial | P1 | Extend component references to support interaction and full dynamic networks. |
 | 107 | Industrial model size | Partial | P1 | Six XML inputs displayed through 378 elements. C solves with both tees. E and F have cancellable stress-only review. Confirm the missing hydraulic boundaries and repeat on larger networks. |
-| 108 | Performance and memory | Partial | P2 | Measure solver time, peak memory, frame latency and export cost. |
+| 108 | Performance and memory | Partial | P2 | [Three imported plants](VIEWER_PLANT_TRIAL.md) exercise motion, selection and sampled Chromium heap use. With distant runs enabled, navigation uses symbols from 600 runs. The 3,200-run test covers PNG cost. Measure solver time, full memory and target GPU performance. |
 | 109 | Result traceability | Partial | P1 | XML reducer choices retained. Transient load and timeline CSVs share a run ID, revision fingerprint, event and condition. Extend traceability to other deliverables and assumptions. |
 | 110 | Reproducible validation manual | Ready | P1 | Regenerate the manual from benchmark tests and preserve exceptions. |
 
@@ -367,5 +375,5 @@ Retain these checks as regression targets even where the original defect has bee
 | 123 | Recover a catalog on undo | Ready | P1 | Restore a compatible catalog in the same history. Loading a replacement catalog starts a new catalog history. |
 | 124 | Incomplete rack placement | Ready | P1 | Suspend measurement while placement inputs are incomplete. |
 | 125 | Vertical pump warnings | Partial | P1 | Explicit vertical or invalid axes keep plant loads and block horizontal approval. Vertical diagnostics now point to the separate command. |
-| 126 | Unverified dynamic results | Partial | P0 | [Verification signals](CORE_5_REACTION_HISTORY.md#read-the-verification-fields-before-transferring-loads) reach reports, CSV and transfer checks. Legacy or unverified occasional results cannot feed a load sheet. The [external load reader](CORE_5_REACTION_HISTORY.md#match-downloads-from-one-solve) checks complete reaction and damper CSVs for missing flags, overloads and mixed runs. Other downstream tools still need checks. |
+| 126 | Unverified dynamic results | Partial | P0 | [Verification signals](CORE_5_REACTION_HISTORY.md#check-the-intended-solve) reach reports, CSV and transfer checks. Legacy or unverified occasional results cannot feed a load sheet. The reader checks both load families, timeline and optional solve record. Test downstream applications. |
 | 127 | Saved view documentation | Ready | P2 | Record the catalog content and rack placement checks used when restoring a view. |

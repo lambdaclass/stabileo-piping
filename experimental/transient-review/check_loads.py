@@ -8,8 +8,13 @@ import math
 import re
 import sys
 
-RUN = ("run_id", "network_sha256", "condition_id", "event", "event_edge_id",
-       "network_peak_stress_ratio", "stress_verified", "stress_issues")
+TRACE = ("run_id", "network_sha256", "condition_id", "event", "event_edge_id",
+         "stress_verified", "stress_issues")
+RUN = TRACE + ("network_peak_stress_ratio",)
+# VerificationIssue in piping-stress/src/dynamics/transient.rs. A placeholder
+# such as "unverified" signals that the export lacks the solver's evidence.
+ISSUES = {"bilinearInitialStiffness", "sustainedContactFallback", "spanMeshLimit",
+          "modeSensitive", "coarseTimeStep"}
 
 
 def require(ok, message):
@@ -25,6 +30,16 @@ def number(value, signed=False):
 
 def consistent(a, b):
     require(math.isclose(a, b, rel_tol=1e-10, abs_tol=1e-12), "inconsistent difference")
+
+
+def bounded(value, maximum, message):
+    require(value <= maximum * (1 + 1e-10) + 1e-12, message)
+
+
+def check_peaks(low, high, delta):
+    # The peak change cannot exceed the maximum simultaneous difference.
+    # Compare at the scale of the peaks to allow for rounding of their norms.
+    bounded(max(low, high), min(low, high) + delta, "peak change exceeds maximum difference")
 
 
 def flagged(value, peak, floor, flag):
@@ -54,11 +69,12 @@ def supports(rows):
         consistent(math.dist(low, high), delta)
         peak, previous = number(r["full_peak_norm"]), number(r["reduced_peak_norm"])
         for vector, maximum in ((low, previous), (high, peak)):
-            require(math.hypot(*vector) <= maximum * (1 + 1e-10) + 1e-12, "vector exceeds peak")
+            bounded(math.hypot(*vector), maximum, "vector exceeds peak")
+        check_peaks(previous, peak, delta)
         review |= flagged(delta, peak, 1e-6, r["vector_review"])
         review |= flagged(abs(previous - peak), peak, 1e-6, r["peak_review"])
     require(len(pairs) == 2 * len({node for node, _ in pairs}), "missing force or moment")
-    return "review" if review else "withinThreshold"
+    return ("review" if review else "withinThreshold"), (reduced, full)
 
 
 def dampers(rows):
@@ -90,35 +106,118 @@ def dampers(rows):
             continue
         require("reduced" in pair and bases["reduced"] < bases["full"], "missing or invalid reduced basis")
         require(all(r[k] == pair["reduced"][k] for k in fields), "inconsistent device pair")
-        number(r["difference_time_s"])
+        time = number(r["difference_time_s"])
         delta = number(r["difference_N"])
-        consistent(abs(number(r["full_N"], True) - number(r["reduced_N"], True)), delta)
-        peak, previous = (abs(number(pair[b]["peak_force_on_pipe_N"], True)) for b in ("full", "reduced"))
+        low, high = number(r["reduced_N"], True), number(r["full_N"], True)
+        consistent(abs(high - low), delta)
+        previous, peak = (number(pair[b]["peak_force_on_pipe_N"], True) for b in ("reduced", "full"))
+        for basis, force, maximum in (("reduced", low, previous), ("full", high, peak)):
+            row = pair[basis]
+            bounded(abs(force), abs(maximum), "damper force exceeds peak")
+            if time == number(row["peak_time_s"]):
+                require(force == maximum, "wrong signed damper force at peak time")
+        previous, peak = abs(previous), abs(peak)
+        check_peaks(previous, peak, delta)
         changed = flagged(delta, peak, 0.001, r["same_time_review"])
         changed |= flagged(abs(previous - peak), peak, 0.001, r["peak_review"])
         require(r["mode_check"] == ("Review" if changed else "Within threshold"), "inconsistent device status")
         review |= changed
     if "reduced" not in bases:
-        return "notCompared"
-    return "review" if review else "withinThreshold"
+        return "notCompared", (None, bases["full"])
+    return ("review" if review else "withinThreshold"), (bases["reduced"], bases["full"])
 
 
-def inspect(files):
-    identity, checks = None, {}
+def table(stream):
+    reader = csv.DictReader(stream, strict=True)
+    keys = reader.fieldnames
+    require(keys and len(set(keys)) == len(keys), "missing or repeated headers")
+    return reader
+
+
+def timeline_check(stream, identity, support_times, device_times):
+    """Stream the structural grid. Store only the instants cited in the load CSVs."""
+    previous, probe, peak, count = None, None, 0.0, 0
+    for row in table(stream):
+        require(None not in row and None not in row.values(), "ragged timeline")
+        require(all(row[k] == identity[k] for k in TRACE), "mixed timeline run, revision or stress evidence")
+        node = int(row["probe_node_id"])
+        t = number(row["time_s"])
+        if previous is None:
+            require(t == 0 and node >= 0, "invalid timeline origin or probe")
+            probe = node
+        else:
+            require(t > previous and node == probe, "invalid timeline clock or mixed probes")
+            # Match the two midpoint expressions in transient.rs exactly.
+            support_times.discard((previous + t) / 2)
+            device_times.discard(previous + (t - previous) / 2)
+        previous = t
+        peak = max(peak, number(row["network_governing_ratio"]))
+        count += 1
+    require(count >= 2, "missing structural timeline")
+    require(peak == number(identity["network_peak_stress_ratio"]), "inconsistent timeline peak stress ratio")
+    require(not support_times and not device_times, "load time outside structural midpoints")
+    return {"probe_node_id": probe, "samples": count}
+
+
+def unique_keys(pairs):
+    data = dict(pairs)
+    require(len(data) == len(pairs), "duplicate run record field")
+    return data
+
+
+def match_record(stream, identity, counts):
+    """Check an independently retained run record, including the expected load families."""
+    record = json.load(stream, object_pairs_hook=unique_keys)
+    require(isinstance(record, dict) and record.get("format") == "piping-load-review/v1",
+            "unsupported run record")
+    for key in RUN:
+        value = record[key]
+        # JSON has one numeric type. Never let true compare equal to 1.
+        expected = identity[key]
+        valid_type = type(value) is type(expected) or (type(expected) is float and type(value) is int)
+        require(valid_type and value == expected, "run record mismatch for " + key)
+    rows = record["load_rows"]
+    require(isinstance(rows, dict) and all(type(n) is int for n in rows.values()) and rows == counts,
+            "missing or unexpected load rows for this run")
+    samples = record["timeline_samples"]
+    require(type(samples) is int and samples >= 2, "invalid run sample count")
+    if "timeline" in identity:
+        require(samples == identity["timeline"]["samples"], "incomplete timeline for this run")
+    flags = record["hydraulics"]
+    require(isinstance(flags, dict) and type(flags["pass"]) is bool and type(flags["column_separation"]) is bool
+            and all(type(flags[k]) is int and flags[k] >= 0 for k in ("warnings", "violations")),
+            "invalid hydraulic flags")
+    time = flags["separation_time_s"]
+    require((flags["column_separation"] and type(time) in (int, float) and math.isfinite(time) and time >= 0)
+            or (not flags["column_separation"] and time is None), "invalid separation time")
+    return {k: flags[k] for k in ("pass", "warnings", "violations", "column_separation", "separation_time_s")}
+
+
+def inspect(files, timeline=None, expected_run=None):
+    identity, checks, modes = None, {}, None
+    counts = {"supports": 0, "dampers": 0}
+    support_times, device_times = set(), set()
     for stream in files:
-        reader = csv.DictReader(stream, strict=True)
-        keys = reader.fieldnames
-        require(keys and len(set(keys)) == len(keys), "missing or repeated headers")
+        reader = table(stream)
         rows = list(reader)
         require(rows and all(None not in r and None not in r.values() for r in rows), "empty or ragged export")
-        family = "dampers" if "device" in keys else "supports"
+        family = "dampers" if "device" in reader.fieldnames else "supports"
         require(family not in checks, "duplicate load family")
+        counts[family] = len(rows)
         for row in rows:
             current = {key: row[key] for key in RUN}
             identity = identity or current
             require(current == identity, "mixed runs, revisions or stress evidence")
             require(int(row["export_rows"]) == len(rows), "incomplete export")
-        status = (dampers if family == "dampers" else supports)(rows)
+        status, bases = (dampers if family == "dampers" else supports)(rows)
+        require(modes is None or modes == bases, "mixed modal bases across load families")
+        modes = bases
+        if timeline is not None:
+            if family == "supports":
+                support_times.update(number(r["time_s"]) for r in rows)
+            else:
+                device_times.update(number(r["peak_time_s"]) for r in rows)
+                device_times.update(number(r["difference_time_s"]) for r in rows if r["difference_time_s"])
         require(all(r["load_mode_check"] == status for r in rows), "missing or contradictory aggregate check")
         checks[family] = status
     require(identity and re.fullmatch("[0-9a-f]{32}", identity["run_id"]) and
@@ -126,14 +225,24 @@ def inspect(files):
     require(identity["condition_id"].strip() and identity["event"] in ("valveClosure", "pumpTrip")
             and int(identity["event_edge_id"]) >= 0, "invalid event or case")
     verified = identity["stress_verified"]
-    require(verified in ("true", "false") and (verified == "true") == (not identity["stress_issues"]),
+    issues = identity["stress_issues"].split("|") if identity["stress_issues"] else []
+    require(verified in ("true", "false") and (verified == "true") == (not issues) and
+            set(issues) <= ISSUES and len(issues) == len(set(issues)),
             "missing or contradictory stress evidence")
+    require("modeSensitive" not in issues or modes[0] is not None, "mode sensitivity without reduced basis")
+    if timeline is not None:
+        identity["timeline"] = timeline_check(timeline, identity, support_times, device_times)
     # Downstream JSON readers must never treat the non-empty string "false" as true.
     identity["stress_verified"] = verified == "true"
     identity["event_edge_id"] = int(identity["event_edge_id"])
     identity["network_peak_stress_ratio"] = number(identity["network_peak_stress_ratio"])
     over = identity["network_peak_stress_ratio"] > 1
     review = not identity["stress_verified"] or over or any(s != "withinThreshold" for s in checks.values())
+    if expected_run is not None:
+        flags = match_record(expected_run, identity, counts)
+        identity["expected_run_matched"] = True
+        identity["hydraulics"] = flags
+        review |= not flags["pass"] or bool(flags["warnings"] or flags["violations"] or flags["column_separation"])
     return {**identity, "over_limit": over, "comparisons": checks, "review_required": review,
             "scope": "Export consistency only. No load transfer or capacity approval."}
 
@@ -141,9 +250,19 @@ def inspect(files):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("files", nargs="+", type=argparse.FileType("r", encoding="utf-8-sig"))
+    parser.add_argument("--timeline", type=argparse.FileType("r", encoding="utf-8-sig"), action="append",
+                        help="cross-check a structural timeline from the same run")
+    parser.add_argument("--expect-run", type=argparse.FileType("r", encoding="utf-8-sig"), action="append",
+                        help="check all load CSVs against a separately retained workbench run record JSON")
     try:
-        result = inspect(parser.parse_args().files)
-    except (KeyError, ValueError, csv.Error, OSError, OverflowError) as error:
+        args = parser.parse_args()
+        if args.timeline and len(args.timeline) > 1:
+            parser.error("supply only one structural timeline")
+        if args.expect_run and len(args.expect_run) > 1:
+            parser.error("supply only one expected run")
+        result = inspect(args.files, args.timeline[0] if args.timeline else None,
+                         args.expect_run[0] if args.expect_run else None)
+    except (KeyError, ValueError, csv.Error, OSError, OverflowError, RecursionError) as error:
         print(f"Invalid load export: {error}", file=sys.stderr)
         sys.exit(2)
     print(json.dumps(result, indent=2))

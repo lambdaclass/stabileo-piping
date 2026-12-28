@@ -2118,6 +2118,17 @@ dialog.modal-card:not([open]) { display: none; }
 #structural-review .tee-comparison td:last-child { font-weight: 650; background: color-mix(in srgb, var(--active) 9%, transparent); }
 #structural-review .rack-summary select { font: inherit; width: auto; max-width: 100%; }
 
+.surge-results .surge-trace {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  padding: 9px 12px;
+  border-inline-start: 3px solid var(--active);
+  background: color-mix(in srgb, var(--active) 6%, transparent);
+  font-size: 12px;
+}
+.surge-trace p { margin: 3px 0 0; }
+.surge-trace .trace-warning { color: var(--warn); font-weight: 600; }
+.surge-results .surge-trace,
 .surge-results .reaction-heading {
   display: flex;
   flex-wrap: wrap;

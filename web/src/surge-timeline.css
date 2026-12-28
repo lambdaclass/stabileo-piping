@@ -56,3 +56,52 @@
   .surge-timeline :is(th,td) { padding-inline: 3px; font-size: 11px; }
   .surge-timeline tfoot span:nth-child(2) { display: none; }
 }
+
+/* Measurements stay local to the displayed solve. Use separate point markers. */
+.surge-timeline .st-field {
+  border-top: 1px solid var(--border);
+  padding-top: 8px;
+  margin-top: 10px;
+  color: var(--text);
+}
+.st-field summary { cursor: pointer; color: var(--accent); font-weight: 600; }
+.st-field .st-setup, .st-field .st-actions, .st-field .st-pairs {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 12px;
+  margin: 8px 0 3px;
+}
+.st-field .st-setup select { width: auto; min-width: 72px; font-size: 12px; }
+.st-field .st-setup input { width: 84px; padding: 4px; font-size: 12px; }
+.st-field .st-pairs { padding: 8px 10px; border-left: 3px solid var(--accent); background: var(--bg-subtle); }
+.st-field .st-pairs button { margin-left:auto; }
+.st-field [hidden], .st-field.has-data :is(.st-setup,p) { display: none; }
+.st-field [role=status] { color:var(--warn); font-size:11px; }
+.st-field.has-data [role=status] { color:var(--text-muted); }
+.surge-timeline tbody small { display:block; padding-top:3px; font-size:11px; color:#a54406; }
+.surge-timeline svg path.st-observations { stroke:#c45000; stroke-width:4.2; stroke-linecap:round; }
+:root[data-theme=dark] .surge-timeline tbody small { color:#ffbf80; }
+:root[data-theme=dark] .surge-timeline svg path.st-observations { stroke:#ffbf80; }
+
+:is(.surge-refine,.surge-grid) {
+  border:1px solid var(--border); border-left:3px solid var(--accent);
+  background:var(--bg-surface); padding:10px 12px; border-radius:5px;
+  font-size:12px; line-height:1.5; font-variant-numeric:tabular-nums; overflow-wrap:anywhere;
+}
+:is(.surge-refine,.surge-grid) header { display:flex; gap:6px; flex-wrap:wrap; justify-content:space-between; align-items:center }
+:is(.surge-refine,.surge-grid) header strong {font-size:14px}
+:is(.surge-refine,.surge-grid) p { margin:3px 0; white-space:normal }
+:is(.surge-refine,.surge-grid) table { width:100%; table-layout:fixed; margin:10px 0; border-collapse:collapse }
+:is(.surge-refine,.surge-grid) table :is(th,td) {text-align:right; padding:4px; background:transparent; white-space:normal; border-block:1px solid var(--border); font-size:12px}
+:is(.surge-refine,.surge-grid) table th {width:35%; font-weight:500; text-align:left}
+:is(.surge-refine,.surge-grid) tr:first-child {color:var(--accent); font-weight:650}
+:is(.surge-refine,.surge-grid) summary { cursor:pointer; color:var(--accent); margin:6px 0 }
+:is(.surge-refine,.surge-grid) div > p:last-child, :is(.surge-refine,.surge-grid) p[role=status] {color:var(--text-muted)}
+:is(.surge-refine,.surge-grid) td.sr-flag { font-weight:650; color:#963c09; background:#fff2df }
+:root[data-theme=dark] :is(.surge-refine,.surge-grid) td.sr-flag { color:#ffce99; background:#4a2a13 }
+:is(.surge-refine,.surge-grid) .issue-row { margin:7px 0; padding:6px 8px }
+:is(.surge-refine,.surge-grid) details + details { margin-bottom:8px }
+.surge-grid td small { display:block; color:var(--text-muted); font-size:10px; font-weight:400 }
+.surge-grid table th { width:30% }
+.surge-grid details table { margin-bottom:12px }

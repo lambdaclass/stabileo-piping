@@ -21,37 +21,168 @@ export function importNotes(source: ImportNotes): ImportNotes {
   return notes;
 }
 
-/** One accepted state of the model: the network as JSON and what changed to reach it. */
+/** Accepted inputs only. Geometry has been validated by the importer but has no coupled results. */
+type State = "solved" | "geometry" | "preview";
 export interface HistoryEntry {
   snapshot: string;
   label: string;
   notes: ImportNotes;
+  revision: number;
+  state: State;
 }
 
-/** Linear undo/redo stack of model states. */
+interface Change {
+  at: string;
+  action: "Open" | "Edit" | "Undo" | "Redo";
+  from: number | null;
+  to: number;
+  label: string;
+  state: State;
+}
+
+interface Journal {
+  version: 1;
+  modelId: string;
+  lastRevision: number;
+  events: Change[];
+  entries: HistoryEntry[];
+  index: number;
+}
+
+const EVENTS = 100;
+const MAX_CHARS = 1_000_000;
+const MAX_ENTRIES = 21;
+
+// Detect accidental corruption, including a journal attached to the wrong model.
+// This is a local consistency check, not a signature.
+function checksum(...parts: string[]): number {
+  let sum = 2166136261;
+  for (const part of parts) {
+    for (let i = 0; i < part.length; i++) sum = Math.imul(sum ^ part.charCodeAt(i), 16777619);
+  }
+  return sum >>> 0;
+}
+
+function modelId(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The undo stack is linear. Its log also keeps actions on abandoned branches. */
 export class ModelHistory {
   private entries: HistoryEntry[] = [];
   private index = -1;
-
   private readonly limit: number;
+  private lastRevision = 0;
+  private events: Change[] = [];
+  private id = "";
 
   constructor(limit = 100) {
     this.limit = limit;
   }
 
-  reset(snapshot: string, notes: ImportNotes): void {
-    this.entries = [{ snapshot, label: "Open model", notes }];
+  reset(snapshot: string, notes: ImportNotes, state: State = "solved"): void {
+    this.id = modelId();
+    this.entries = [{ snapshot, label: "Open model", notes, revision: 1, state }];
     this.index = 0;
+    this.lastRevision = 1;
+    this.events = [];
+    this.log("Open", null, "Open model");
   }
 
-  /** Records a new state; returns false when it equals the current one. */
-  record(snapshot: string, label: string, notes: ImportNotes): boolean {
-    if (this.index >= 0 && this.entries[this.index].snapshot === snapshot) return false;
+  private log(action: Change["action"], from: number | null, label: string): void {
+    const { revision, state } = this.entries[this.index];
+    this.events.push({ at: new Date().toISOString(), action, from, to: revision, label, state });
+    if (this.events.length > EVENTS) this.events.shift();
+  }
+
+  get journal() {
+    return { modelId: this.id, revision: this.current?.revision, events: this.events.map(e => ({ ...e })) };
+  }
+
+  /** Records a new state. An identical solve does not discard redo. */
+  record(snapshot: string, label: string, notes: ImportNotes, state: State = "solved"): boolean {
+    if (this.current?.snapshot === snapshot) return false;
+    const from = this.current?.revision ?? null;
     this.entries.splice(this.index + 1);
-    this.entries.push({ snapshot, label, notes });
+    this.entries.push({ snapshot, label: label.slice(0, 240), notes, revision: ++this.lastRevision, state });
     if (this.entries.length > this.limit) this.entries.shift();
     this.index = this.entries.length - 1;
+    this.log("Edit", from, this.current!.label);
     return true;
+  }
+
+  /** Keep the log and a contiguous window around the cursor. The current inputs
+   * already live in autosave and must not consume the history budget twice. */
+  serialize(withSteps = true) {
+    const current = this.current!;
+    const data: Journal = {
+      version: 1, modelId: this.id, lastRevision: this.lastRevision, events: this.journal.events,
+      entries: [{ ...current, snapshot: "", notes: {} }], index: 0,
+    };
+    let remaining = MAX_CHARS - JSON.stringify(data).length;
+    for (let d = 1; withSteps && d < this.entries.length && data.entries.length < MAX_ENTRIES; d++) {
+      let added = false;
+      for (const offset of [-d, d]) {
+        const entry = this.entries[this.index + offset];
+        // A gap on one side must not skip over a revision.
+        const adjacent = offset < 0 ? -data.index - 1 : data.entries.length - data.index;
+        if (!entry || offset !== adjacent) continue;
+        const size = JSON.stringify(entry).length + 1;
+        if (size > remaining || data.entries.length === MAX_ENTRIES) continue;
+        remaining -= size;
+        if (offset < 0) {
+          data.entries.unshift({ ...entry });
+          data.index++;
+        } else data.entries.push({ ...entry });
+        added = true;
+      }
+      if (!added) break;
+    }
+    return {
+      modelId: this.id,
+      history: data,
+      historyCheck: checksum(current.snapshot, JSON.stringify(current.notes), JSON.stringify(data)),
+    };
+  }
+
+  /** Called only after the autosave's inputs have been re-evaluated by WASM. */
+  restore(saved: AutosavedModel): boolean {
+    const data = saved.history;
+    const current = this.current;
+    if (!data || !current || data.version !== 1 || data.modelId !== saved.modelId || !/^[0-9a-f]{32}$/.test(data.modelId)) return false;
+    try {
+      const raw = JSON.stringify(data);
+      if (raw.length > MAX_CHARS || saved.historyCheck !== checksum(current.snapshot, JSON.stringify(current.notes), raw)) return false;
+      if (!Array.isArray(data.entries) || data.entries.length > Math.min(this.limit, MAX_ENTRIES) ||
+          !Array.isArray(data.events) || data.events.length > EVENTS || !Number.isInteger(data.index) ||
+          !Number.isSafeInteger(data.lastRevision)) return false;
+      const valid = (n: number) => Number.isSafeInteger(n) && n > 0 && n <= data.lastRevision;
+      const accepted = (state: State) => state === "geometry" || state === "solved";
+      const selected = data.entries[data.index];
+      if (selected.state !== current.state || selected.snapshot !== "" || data.events.at(-1)?.to !== selected.revision) return false;
+      for (const [i, e] of data.events.entries()) {
+        if (!valid(e.to) || !accepted(e.state) || typeof e.label !== "string" ||
+            !["Open", "Edit", "Undo", "Redo"].includes(e.action) || !Number.isFinite(Date.parse(e.at)) ||
+            (i > 0 && e.from !== data.events[i - 1].to)) return false;
+      }
+      const entries = data.entries.map((entry, i) => {
+        if (!valid(entry.revision) || (i && entry.revision <= data.entries[i - 1].revision) ||
+            !accepted(entry.state) || typeof entry.label !== "string") throw new Error("Invalid revision");
+        if (i === data.index) return { ...current, label: entry.label, revision: entry.revision };
+        const network = JSON.parse(entry.snapshot);
+        if (!Array.isArray(network.nodes) || !Array.isArray(network.edges) ||
+            !Array.isArray(network.conditions) || !Array.isArray(network.obstacles)) throw new Error("Invalid inputs");
+        return { ...entry, notes: importNotes(entry.notes) };
+      });
+      this.entries = entries;
+      this.events = data.events;
+      this.id = data.modelId;
+      this.lastRevision = data.lastRevision;
+      this.index = data.index;
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   /** A failed edit is outside the stack. Its baseline is the last accepted state. */
@@ -64,17 +195,21 @@ export class ModelHistory {
     return this.entries[this.index];
   }
 
-  /** The state to go back to and the change being undone. */
+  adjacent(direction: -1 | 1): HistoryEntry | undefined {
+    return this.entries[this.index + direction];
+  }
+
   undo(): { entry: HistoryEntry; undone: string } | null {
     if (this.index <= 0) return null;
-    const undone = this.entries[this.index].label;
-    this.index -= 1;
+    const { label: undone, revision } = this.entries[this.index--];
+    this.log("Undo", revision, undone);
     return { entry: this.entries[this.index], undone };
   }
 
   redo(): HistoryEntry | null {
     if (this.index >= this.entries.length - 1) return null;
-    this.index += 1;
+    const { revision } = this.entries[this.index++];
+    this.log("Redo", revision, this.entries[this.index].label);
     return this.entries[this.index];
   }
 
@@ -83,7 +218,7 @@ export class ModelHistory {
   }
 
   get redoLabel(): string | null {
-    return this.index < this.entries.length - 1 ? this.entries[this.index + 1].label : null;
+    return this.adjacent(1)?.label ?? null;
   }
 }
 
@@ -125,7 +260,19 @@ export function describeChange(before: PipingNetwork, after: PipingNetwork): str
   }
   if (touched.length) return `Edit ${list(touched)}`;
   if (obstacles.edited.length) return `Edit obstacle ${list(obstacles.edited)}`;
-  if (JSON.stringify(before.conditions) !== JSON.stringify(after.conditions)) return "Edit operating conditions";
+  if (JSON.stringify(before.conditions) !== JSON.stringify(after.conditions)) {
+    const [a] = before.conditions, [b] = after.conditions;
+    if (a && b && a.id === b.id) {
+      const details = [];
+      if (a.temperatureC !== b.temperatureC) details.push(`${a.temperatureC} → ${b.temperatureC} °C`);
+      if (a.pressurePa !== b.pressurePa) details.push(`${a.pressurePa / 1e5} → ${b.pressurePa / 1e5} bar`);
+      if (details.length) return `${a.id} · ${details.join(", ")}`;
+    }
+    return "Edit operating conditions";
+  }
+  if (before.installTemperatureC !== after.installTemperatureC) {
+    return `Installation · ${before.installTemperatureC} → ${after.installTemperatureC} °C`;
+  }
   if (JSON.stringify(before.fluid) !== JSON.stringify(after.fluid)) return "Edit fluid";
   if (JSON.stringify(before.stressData?.lineStopStiffnessKnM ?? {}) !== JSON.stringify(after.stressData?.lineStopStiffnessKnM ?? {})) return "Edit axial stop stiffness";
   if (JSON.stringify(before.stressData?.branches ?? {}) !== JSON.stringify(after.stressData?.branches ?? {})) return "Edit branch connection";
@@ -142,15 +289,27 @@ export interface AutosavedModel extends ImportNotes {
   savedAt: string;
   network: PipingNetwork;
   reportInfo?: ReportInfo;
+  modelId?: string;
+  history?: Journal;
+  historyCheck?: number;
 }
 
-export function writeAutosave(network: PipingNetwork, notes: ImportNotes, reportInfo?: ReportInfo): boolean {
-  try {
-    localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ savedAt: new Date().toISOString(), network, reportInfo, ...notes }));
-    return true;
-  } catch {
-    return false;
+export type StorageStatus = "saved" | "limited" | "model-only" | "unavailable";
+
+export function writeAutosave(history: ModelHistory, reportInfo?: ReportInfo): StorageStatus {
+  const current = history.current!;
+  const model = { savedAt: new Date().toISOString(), network: JSON.parse(current.snapshot), reportInfo, ...current.notes };
+  // One atomic replacement. Never remove the last good save to make room.
+  for (const status of ["saved", "limited", "model-only"] as const) {
+    try {
+      const extra = status === "model-only" ? {} : history.serialize(status === "saved");
+      localStorage.setItem(AUTOSAVE_KEY, JSON.stringify({ ...model, ...extra }));
+      return status;
+    } catch {
+      // Retry without neighbouring snapshots, then without any history.
+    }
   }
+  return "unavailable";
 }
 
 export function readAutosave(): string | null {
@@ -161,7 +320,7 @@ export function parseAutosave(raw: string): AutosavedModel | null {
   try {
     const parsed = JSON.parse(raw) as Partial<AutosavedModel>;
     if (!parsed.network || !Array.isArray(parsed.network.edges) || !Array.isArray(parsed.network.nodes)) return null;
-    return { ...importNotes(parsed), savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };
+    return { ...importNotes(parsed), modelId: parsed.modelId, history: parsed.history, historyCheck: parsed.historyCheck, savedAt: String(parsed.savedAt ?? ""), network: parsed.network, reportInfo: parseReportInfo(parsed.reportInfo) };
   } catch {
     return null;
   }

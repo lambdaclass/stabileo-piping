@@ -6,12 +6,13 @@ test('notebook commands fit, tag families isolate and inspector tabs retain sele
   const page = await open(t);
   await page.setViewportSize({width:1356,height:691});
   const before = await save(page);
-  for (const width of [1200, 1500, 1356]) {
-    await page.setViewportSize({width,height:691});
+  for (const [width, height] of [[1024,768], [1152,920], [1200,978], [1280,901],
+      [1366,1024], [1500,960], [1200,691], [1500,691], [1356,691]]) {
+    await page.setViewportSize({width,height});
     for (const task of ['analysis','deliverables','results','model']) {
       await page.click('[data-workspace='+task+']');
       const overflow = await page.locator('#ribbon').evaluate(e=>e.scrollWidth-e.clientWidth);
-      assert.equal(overflow, 0, task+' at '+width+'px');
+      assert.equal(overflow, 0, task+' at '+width+'×'+height);
     }
   }
   await page.selectOption('#project-line','RACK');
