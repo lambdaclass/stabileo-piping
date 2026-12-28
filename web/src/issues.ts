@@ -1,10 +1,18 @@
+import { strainerFrame } from "./strainer.ts";
 import type { Issue, PipingBundle, PipingNetwork, SelectionTarget } from "./types.ts";
 
 const pumpWarning = /API 610 check failed for pump ['"](.+?)['"]\s*\(ratio\s+([\d.eE+-]+)/i;
-export function collectIssues({ evaluation, importFormat, importWarnings }: PipingBundle): Issue[] {
+export function collectIssues({ network, evaluation, importFormat, importWarnings }: PipingBundle): Issue[] {
   const issues = [...(evaluation.issues ?? legacyIssues(evaluation))];
   if (!evaluation.feasible && !issues.some((issue) => issue.severity === "fail")) {
     issues.push({ severity: "fail", source: "Evaluation", message: "Solver reported an infeasible design." });
+  }
+  for (const edge of network?.edges ?? []) {
+    if (!edge.strainer) continue;
+    let message = "Drawing only. Review extraction space and account separately for pressure loss and weight.";
+    try { strainerFrame(network, edge, edge.strainer); }
+    catch (error) { message = "Strainer hidden. " + (error instanceof Error ? error.message : "Check its dimensions."); }
+    issues.push({severity:"warn", source:"Strainer", edgeId:edge.id, message:"E"+edge.id+" · "+message});
   }
   return issues.concat(importIssues({importFormat, importWarnings}));
 }

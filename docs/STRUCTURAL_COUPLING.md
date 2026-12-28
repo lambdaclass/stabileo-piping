@@ -2,6 +2,19 @@
 
 The [review command](../crates/piping-stress/src/rack_coupling.rs) exchanges pipe reactions and rack motion in both directions. By default it solves sustained (SUS) and operating (OPE) equilibrium separately. The optional [friction study](#coulomb-loading-and-unloading) supports [mixed friction and repeated cycles](#mixed-friction-and-repeated-cycles). The optional [member screen](#member-limits-and-rack-load-combinations) checks project limits for additional rack load combinations. Results are diagnostic and leave the design evaluation, model geometry and standard displacement plots unchanged.
 
+## Compare the pipe and seat at one support
+
+1. Load the [braced example](examples/rack-braced.json), select **Deliverables → Support load sheet** and attach [the braced frame](../experimental/structure-exchange/braced.stabileo.txt).
+2. In **Rack exchange** leave self-weight off. Choose **Solve coupled rack**, then select **N4 → N104** in **Pipe & seat motion**. For `ope:HOT` the pipe moves up 7.420193 mm and the seat moves up 0.000440 mm. The vertical opening is 7.419753 mm. The 3D relative displacement is 21.288671 mm because the pipe also moves in X and Y.
+3. Select `sus:HOT`. The same support is seated. Its horizontal movement still contributes to a relative magnitude of 0.299986 mm. Both cases use a common axis scale for this pair.
+4. Drag **Display** or use **Animate** to move the pipe circle and seat square together from the reference origin. **Reset** restores the full displacement. The numbers always refer to the full solution. Each animation scales one static solution for inspection. It cannot predict a contact transition or a time history.
+
+The values are translations at the pipe node, in plant axes. The signed difference is pipe minus seat. The seat includes the rigid arm from the rack station when enabled. Using the raw structural node translation would omit that rotation contribution. A physical shoe sole at a different elevation requires a separate offset calculation. For guides, stops and springs the indicated travel follows each signed restraint axis. Only a vertical rest shows a vertical gap.
+
+**Coupled P-Δ** shows pipe and seat from the same second-order solution and flags a displaced equilibrium warning when applicable. Read the study warnings below the results before interpreting either solution. The one-way return and frozen second-order load check do not supply simultaneous motions. Changing the arm, gravity or permanent load inputs clears the corresponding study. The coupled JSON preserves the full vectors in metres and radians for each condition, case and connection.
+
+The [offset test](../web/tests/coupled-motion-offset.test.mjs) independently reconstructs the seat translation from the beam motion and a 150 mm arm for HOT and COLD. This checks transfer to the display. The examples are synthetic.
+
 ## Place supports along rack members
 
 Open the [transfer header](examples/rack-bays.json). Under **Deliverables

@@ -1,0 +1,90 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {writeFile} from "node:fs/promises";
+import {join} from "node:path";
+import {open, download} from "./workbench.mjs";
+
+test("IFC4 review binds the project key, line, spool and revision to each download", async t => {
+  const p=await open(t);
+  p.setDefaultTimeout(15000);
+  await p.setViewportSize({width:1490,height:1000});
+  await p.setInputFiles("#file-upload","../docs/examples/cooling-water-review.json");
+  await p.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  await p.click('[data-workspace="deliverables"]');
+  await p.click("#btn-line-drawings");
+  const d=p.locator("#line-drawings"), panel=d.locator("#ld-ifc-panel");
+  const toggle=d.locator("[data-ifc]"), save=d.locator("[data-save-ifc]");
+  const key=panel.getByLabel("Project key"), prepare=panel.getByRole("button",{name:"Review axes"});
+  const line=d.getByLabel("Drawing line"), spool=d.getByLabel("Spool scope"), split=d.getByLabel("Spool break nodes");
+  const out=process.env.IFC_BROWSER_EXPORTS;
+  async function capture(name,count) {
+    assert.ok(await panel.isHidden());
+    await toggle.click();
+    assert.ok(await panel.isVisible());
+    assert.ok(await save.isDisabled());
+    if(name==="discharge"){
+      await key.fill("  bad key");
+      await prepare.click();
+      assert.match(await panel.innerText(),/outer spaces/);
+      await key.fill("temporary");
+      await prepare.click();
+      assert.ok(await save.isEnabled());
+      await key.fill("demo-cw/22");
+      assert.ok(await save.isDisabled());
+      assert.equal(await panel.locator(".ifc-coverage").innerText(),"");
+    }
+    assert.equal(await key.inputValue(),"demo-cw/22");
+    await prepare.click();
+    const summary=await panel.locator(".ifc-coverage").innerText();
+    assert.ok(summary.startsWith(count+" of "),summary);
+    const data=await download(p,()=>save.click());
+    assert.equal(data.split("=IFCPIPESEGMENT(").length-1,count);
+    assert.match(data,/FILE_SCHEMA\(\('IFC4'\)\)/);
+    assert.doesNotMatch(data,/demo-cw/);
+    const digest=await d.locator("footer code").textContent();
+    assert.ok(data.includes("Network SHA-256 "+digest));
+    if(out) {
+      await writeFile(join(out,name+".ifc"),data);
+      await p.mouse.move(3,3);
+      await d.screenshot({path:join(out,name+".png")});
+    }
+    return data;
+  }
+  await line.selectOption({label:"CW-102"});
+  const discharge=await capture("discharge",11);
+  assert.match(discharge,/Line CW-102/);
+  assert.doesNotMatch(discharge,/CW-101|UNSAVED DRAFT/);
+  await d.locator("[data-flip]").click();
+  const body=data=>data.split("\nDATA;\n")[1];
+  assert.equal(body(await capture("repeat",11)),body(discharge));
+  await split.fill("N999");
+  assert.ok(await toggle.isDisabled());
+  assert.ok(await panel.isHidden());
+  assert.ok(await save.isDisabled());
+  await split.fill("N13");
+  await spool.selectOption("SP-01");
+  const first=await capture("spool",6);
+  assert.match(first,/UNSAVED DRAFT/);
+  assert.match(first,/Line CW-102 \/ Spool SP-01/);
+  await spool.selectOption("SP-02");
+  assert.match(await capture("second",5),/Spool SP-02/);
+  await d.getByRole("button",{name:"Materials",exact:true}).click();
+  assert.ok(await toggle.isHidden());
+  assert.ok(await panel.isHidden());
+  await d.getByRole("button",{name:"Drawing",exact:true}).click();
+  await split.fill("");
+  await line.selectOption({label:"All runs"});
+  const all=await capture("all",18);
+  assert.match(all,/Omitted E18 - Pump/);
+  assert.match(await panel.innerText(),/18 of 19 axes · 2 systems · 0 unassigned · 1 omitted/);
+  assert.match(await panel.innerText(),/Omitted · Pump\s+E18/);
+  await p.locator("#op-temp").evaluate(el=>{el.value="95";el.dispatchEvent(new Event("input"));});
+  const downloads=[];
+  p.on("download",item=>downloads.push(item.suggestedFilename()));
+  await save.click();
+  assert.ok(await save.isDisabled());
+  assert.ok(await toggle.isDisabled());
+  assert.ok(await panel.isHidden());
+  assert.match(await d.getByRole("status").innerText(),/Project changed/);
+  assert.deepEqual(downloads,[]);
+});

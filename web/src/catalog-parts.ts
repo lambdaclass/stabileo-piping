@@ -1,3 +1,4 @@
+import {splitClamp} from "./split-clamp.ts";
 import * as THREE from "three";
 import type { Accessory, Handwheel, ValveSpec } from "./catalog.ts";
 import { box, cylX, cylY, cylZ, ellipsoid, makeFrame, ringX, ringZ, weldBead } from "./viewer-parts.ts";
@@ -72,12 +73,53 @@ export function catalogValve(sink:PartSink,frame:THREE.Matrix4,v:ValveSpec,len:n
 export function accessory(sink:PartSink,item:Accessory,at:THREE.Vector3,pipeRadius:number,tangent:THREE.Vector3) {
   const r=item.diameterM/2,h=item.heightM;
   const m=new THREE.Matrix4().makeRotationZ(THREE.MathUtils.degToRad(item.rotationDeg??0)).setPosition(at);
-  const hardware=["constantHanger","variableHanger","uBolt","trunnion"].includes(item.family);
+  const hardware=["constantHanger","variableHanger","uBolt","trunnion","pipeShoe","splitClamp","fourBoltClamp"].includes(item.family);
   const add=(g:THREE.BufferGeometry,color=0x9cb3bf)=>sink.add(hardware?"support":"metal",g,m,fixed(color),"node:"+item.node);
   const dark=0x345067;
   if(item.template) {
     const t=item.template,d=t.mm;
     switch(t.family) {
+      case "splitClamp": case "fourBoltClamp": return splitClamp(d,add);
+      case "pipeShoe": {
+        // Draw the transverse YZ sections in mm and extrude the full axial length.
+        const extrude=(s:THREE.Shape,color:number)=>{
+          const geo=new THREE.ExtrudeGeometry(s,{depth:d.length,bevelEnabled:false,curveSegments:32});
+          geo.translate(0,0,-d.length/2);
+          geo.applyMatrix4(new THREE.Matrix4().makeBasis(
+            new THREE.Vector3(0,1,0),new THREE.Vector3(0,0,1),new THREE.Vector3(1,0,0)));
+          add(geo.scale(.001,.001,.001),color);
+        };
+        const r=d.od/2, outer=r+d.pad, bottom=-r-d.height, plate=bottom+d.base;
+        const half=d.web/2, fillet=d.weld;
+        const z=(y:number)=>-Math.sqrt(outer*outer-y*y);
+        add(box(d.length/1000,d.width/1000,d.base/1000,0,0,(bottom+d.base/2)/1000),0x47647a);
+        const pad=new THREE.Shape();
+        pad.absarc(0,0,r,-3*Math.PI/4,-Math.PI/4,false);
+        pad.absarc(0,0,outer,-Math.PI/4,-3*Math.PI/4,true);
+        pad.closePath();
+        extrude(pad,0x3b8893);
+        const web=new THREE.Shape();
+        web.moveTo(-half,plate);
+        web.lineTo(half,plate);
+        for(let i=0;i<=16;i++) {
+          const y=half-i*d.web/16;
+          web.lineTo(y,z(y));
+        }
+        web.closePath();
+        extrude(web,0x6c9faa);
+        for(const side of [-1,1]) {
+          const a=side*half,b=side*(half+fillet);
+          for(const upper of [false,true]) {
+            const seam=new THREE.Shape();
+            seam.moveTo(a,upper?z(a):plate);
+            seam.lineTo(b,upper?z(b):plate);
+            seam.lineTo(a,upper?z(a)-fillet:plate+fillet);
+            seam.closePath();
+            extrude(seam,0xc2874e);
+          }
+        }
+        return;
+      }
       case "uBolt": {
         const wire=d.rod/2000,bend=d.clear/2000+wire;
         const end=-d.drop/1000,thread=end+d.thread/1000;

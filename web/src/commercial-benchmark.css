@@ -396,3 +396,27 @@
   & td:first-child { font-weight: 600; }
   & p { margin: 8px 12px; font-size: 12px; }
 }
+
+#commercial-benchmark :is(.cb-load-gaps, .cb-coverage, .cb-allowables) {
+  margin: 10px 0;
+  padding: 8px 12px;
+  border-left: 3px solid #ce782b;
+  background: #de892417;
+  overflow-wrap: anywhere;
+  summary { font-weight: 650; cursor: pointer; }
+  ul { margin: 3px 0 6px; padding-left: 18px; }
+  li + li { margin-top: 4px; }
+  p { margin: 4px 0 8px; }
+  div { display: flex; flex-wrap: wrap; gap: 4px 12px; align-items: baseline; }
+  button {
+    color: var(--accent);
+    font: inherit;
+    font-weight: 600;
+    text-align: left;
+    text-decoration: underline;
+    background: transparent;
+    border: 0;
+    padding: 3px 0;
+    cursor: pointer;
+  }
+}

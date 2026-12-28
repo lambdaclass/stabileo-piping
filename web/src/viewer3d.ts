@@ -1,3 +1,9 @@
+import { sectionBore, sectionFaces, type TubeSource } from "./tube-section-layer.ts";
+import { pipe_metal_area_m2 } from "./wasm/piping_wasm.js";
+import { attachmentDistance, attachmentGeometry, equipmentKey } from "./equipment-attachment.ts";
+import { displayedPipeLosses } from "./pipe-loss.ts";
+import { drawStrainer, strainerPreview } from "./strainer-mesh.ts";
+import { strainerFrame, type Strainer, type StrainerFrame } from "./strainer.ts";
 import { equipmentShellOwners, layoutEquipment } from "./plant-equipment.ts";
 import { equipmentMesh } from "./plant-equipment-mesh.ts";
 import type { RackSeat } from "./bypass-rack.ts";
@@ -16,14 +22,17 @@ export { getPipeOdM } from "./pipe-od.ts";
 import { importedTaper,miterPath,miterShell,pathLength,reducerShell } from "./fitting-geometry.ts";
 import {envelope,envelopeMesh,type Envelope} from "./envelopes.ts";
 import { catalogValve, accessory, valveFrame, rimPath } from "./catalog-parts.ts";
-import { fittingFamily, type LineSpec, type VisualCatalog } from "./catalog.ts";
+import { accessoryLabel, fittingFamily, type LineSpec, type VisualCatalog } from "./catalog.ts";
 import type { RunPath, Approach } from "./spatial.ts";
 import { loadGlyphs } from "./load-glyphs.ts";
+import { splitCaseIssue } from "./split-case.ts";
 import { pumpFrame } from "./pump-frame.ts";
 import { SectionVolume, type CutBox } from "./section-box.ts";
 import type { StructuralLayer } from "./structure.ts";
 import * as THREE from "three";
 import { NodeMeasure } from "./viewer-measure.ts";
+import { walkAt, walkPose } from "./walk.ts";
+import { plantWalk } from "./walk-view.ts";
 import { ViewportControls } from "./viewport-controls.ts";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { LineSegments2 } from "three/addons/lines/LineSegments2.js";
@@ -519,6 +528,7 @@ interface BundleLookup {
   obstacles: Map<string, ObstacleBox>;
   hydNodes: Map<number, NodeHydraulicResult>;
   hydEdges: Map<number, EdgeHydraulicResult>;
+  pipeLoss: (id: number) => number | undefined;
   pumps: Map<number, PumpNpshResult>;
   stress: Map<number, ElementStressResult>;
   reactions: Map<number, SupportReactionResult>;
@@ -530,6 +540,7 @@ interface BundleLookup {
 type PickPrim =
   | { kind: "seg"; a: THREE.Vector3; b: THREE.Vector3; r: number; target: Exclude<SelectionTarget, null> }
   | { kind: "sphere"; c: THREE.Vector3; r: number; target: Exclude<SelectionTarget, null> }
+  | { kind: "shell"; box: THREE.Box3; points: Float32Array; target: Exclude<SelectionTarget, null> }
   | { kind: "obb"; inv: THREE.Matrix4; box: THREE.Box3; target: Exclude<SelectionTarget, null> };
 
 interface CenterlineRange {
@@ -617,6 +628,9 @@ export class PipingViewer3D {
   private readonly sharedMaterials: Set<THREE.Material>;
 
   private batches: MeshBatch[] = [];
+  private cutTubes: TubeSource[] = [];
+  private cutBatches: MeshBatch[] = [];
+  private cutCounts?: ReturnType<typeof sectionFaces>;
   private minPipeOd = Infinity;
   private maxPipeOd = 0;
   private importedReducers = new Map<number, {
@@ -646,8 +660,9 @@ export class PipingViewer3D {
   // Drawn flange faces can sit well inside a valve or pump edge. These
   // locations are for framing only. Analysis cuts stay at the pipe ends.
   private readonly jointFaces = new Map<string, {point:THREE.Vector3; axis:THREE.Vector3; od:number}>();
+  private readonly splitCases = new Set<number>();
   private readonly pumpDetails = new Map<number,THREE.Box3>();
-  private readonly valveDetails = new Map<number, THREE.Vector3[]>();
+  private readonly inlineDetails = new Map<number, THREE.Vector3[]>();
   private readonly supportDetails = new Map<number, THREE.Box3>();
   private targetBounds = new Map<string, THREE.Box3>();
   private readonly tmpBox = new THREE.Box3();
@@ -1008,6 +1023,7 @@ export class PipingViewer3D {
     this.clearMode();
     const playback = create(this.scene);
     this.playback = playback;
+    this.updateCutVisibility();
     this.syncFlow();
     return playback;
   }
@@ -1015,10 +1031,12 @@ export class PipingViewer3D {
   public clearMode(): void {
     this.playback?.dispose();
     this.playback = undefined;
+    this.updateCutVisibility();
     this.syncFlow();
   }
 
   public setBundle(bundle: PipingBundle, preserveCamera = false, resultsAvailable = true): void {
+    this.walk?.close();
     this.projectionSheet?.close();
     // The caller may have edited the previous network in place, so the ids seen last time are
     // kept apart rather than read from the old bundle.
@@ -1532,6 +1550,46 @@ export class PipingViewer3D {
   }
 
   private section?: SectionVolume;
+  private walk?: ReturnType<typeof plantWalk>;
+
+  /** Borrow the canvas but leave the orbit camera, user projection and history intact. */
+  public startWalk(): string | undefined {
+    if (this.walk) return;
+    if (!this.bundle?.network.nodes.length) return "Open a plant before walking.";
+    if (this.playback || this.splitLabels || this.projectionSheet || this.deformPoints)
+      return "Return to a single static, undeformed view before walking.";
+    if (this.move.active || this.measure.active || this.wavePicker || this.accessDraft)
+      return "Finish moving, measuring or picking before walking.";
+    if (this.section || this.isIsolated || this.hiddenEdges.size || this.fadedEdges.size)
+      return "Clear the section box and show all runs before walking.";
+    const grade=this.boundsMinZ;
+    const selected=this.selectionBox(0,"single")?.center;
+    const x=selected?.[0] ?? this.boundsCenter.x;
+    const y=selected?.[1] ?? this.boundsCenter.y;
+    const distance=selected ? 3 : Math.max(3, this.boundsSpanXY*.55);
+    const start=walkAt([x,y-distance,grade],1.65,90,
+      Math.atan2((selected?.[2] ?? this.boundsCenter.z)-grade-1.65,distance)*180/Math.PI);
+    walkPose(start);
+    const orbit=this.camera, target=this.controls.target.clone(), preset=this.framingPreset;
+    const enabled=this.controls.enabled;
+    this.walk=plantWalk(this.stage,start,grade,()=>{
+      this.walk=undefined;
+      this.camera=orbit;
+      this.controls.target.copy(target);
+      this.controls.enabled=enabled;
+      this.resize(true);
+      this.framingPreset=preset;
+      this.controlsChanged=this.labelsDirty=true;
+    });
+    this.hideTooltip();
+    this.cameraAnim=null;
+    this.framingPreset=null;
+    this.controls.enabled=false;
+    this.camera=new THREE.PerspectiveCamera(62,this.paneWidth/this.viewHeight,.04,Math.max(2500,this.viewSpan()*30));
+    this.camera.up.copy(WORLD_Z);
+    return;
+  }
+
   private readonly cameraHistory: CameraPose[] = [];
 
   public capturePose(): CameraPose {
@@ -1627,9 +1685,54 @@ export class PipingViewer3D {
     return bounds.isEmpty() ? undefined : SectionVolume.around(bounds, margin);
   }
 
+  // Only cut geometry depends on the six moving planes. The main batches
+  // and their selection bounds stay intact while the box is being adjusted.
+  private rebuildCuts(): void {
+    for (const batch of this.cutBatches) {
+      const mesh=batch.mesh!;
+      mesh.removeFromParent();
+      disposeObjectTree(mesh,this.sharedMaterials);
+    }
+    this.batches=this.batches.filter(batch=>!this.cutBatches.includes(batch));
+    this.cutBatches=[];
+    this.cutCounts=undefined;
+    if (this.section) {
+      const metal=new MeshBatch(this.matMetal);
+      const jacket=new MeshBatch(this.matMetal);
+      this.cutCounts=sectionFaces(this.cutTubes,this.section.planes,pipe_metal_area_m2,metal,jacket);
+      for (const batch of [metal,jacket]) {
+        const mesh=batch.build(false);
+        if (!mesh) continue;
+        (batch===metal ? this.solidGroup : this.insulationGroup).add(mesh);
+        this.cutBatches.push(batch);
+        this.batches.push(batch);
+      }
+    }
+    this.updateCutVisibility();
+  }
+
+  private updateCutVisibility() {
+    const visible=!this.playback && !this.deformPoints && (this.display.style==="solid" || this.display.style==="edges");
+    for(const batch of this.cutBatches) batch.mesh!.visible=visible;
+    const note=document.getElementById("cut-materials");
+    if(!note) return;
+    note.hidden=!this.cutCounts;
+    if (!this.cutCounts) {note.textContent="";return;}
+    const {walls,jackets,unknown}=this.cutCounts;
+    note.textContent=visible ? "Straight pipes only · "+walls+" with cut wall · "+
+      (this.display.insulation ? jackets+" with cut insulation (amber)" : "insulation hidden")+
+      (unknown ? " · Wall unavailable on "+unknown+" straight runs before clipping." : "") :
+      "Cut faces available in static Solid and Edges views.";
+  }
+
   public setCut(box?: CutBox): void {
     this.section = box ? new SectionVolume(box) : undefined;
     this.renderer.clippingPlanes = this.section?.planes ?? [];
+    if (this.section || this.cutCounts) {
+      this.rebuildCuts();
+      this.syncFinishes();
+      this.recolorAll();
+    }
     this.occlusion.invalidate();
     this.keyLight.shadow.needsUpdate = true;
     this.syncMeasureVisibility();
@@ -1722,6 +1825,32 @@ export class PipingViewer3D {
         return ray.ray.intersectPlane(new THREE.Plane(WORLD_Z,-z),new THREE.Vector3())?.toArray();
       }
     };
+  }
+
+  private editingStrainer?: number;
+
+  public previewStrainer(id?: number, draft?: {frame: StrainerFrame; spec: Strainer; blocked: boolean},
+    inset = 0, view = "Iso") {
+    this.previewAccess();
+    // Suppress the installed part once, then update just the small draft.
+    const previous = this.editingStrainer;
+    this.editingStrainer = id;
+    if (previous !== id && this.bundle?.network.edges.some(e => e.strainer && (e.id === previous || e.id === id)))
+      this.rebuildScene();
+    const host = id === undefined ? undefined : this.edgeGeoms.get(id);
+    if (id === undefined || !host || !draft) return;
+    const {frame, spec, blocked} = draft;
+    const group = strainerPreview(id, frame, spec, host.od + 2 * host.insulation, blocked);
+    this.accessDraft = group;
+    this.scene.add(group);
+    const box = new THREE.Box3().setFromObject(group);
+    const along = vec3ToThree(frame.axis), pull = vec3ToThree(frame.branch);
+    const side = new THREE.Vector3().crossVectors(along, pull).normalize();
+    if (side.y > 0) side.negate();
+    const dir = view === "Profile" ? side : view === "Cap" ? pull
+      : side.addScaledVector(along, -.48).addScaledVector(pull, .42);
+    if (Math.hypot(dir.x, dir.y) < 1e-6) dir.y = -.0001;
+    this.framePoints(this.boxCorners(box), dir.normalize(), false, inset);
   }
 
   public previewRelocation(id:number|number[], offset:Vec3, runs:Vec3[][], panelWidth:number, view:string, color=0x00c8cd) {
@@ -2002,6 +2131,8 @@ export class PipingViewer3D {
     this.focusTarget({ kind: "node", id });
   }
 
+  public hasSplitCase(id:number):boolean { return this.splitCases.has(id); }
+
   public focusPumpBody(id:number):void {
     const bounds=this.pumpDetails.get(id);
     if(!bounds || this.display.style==="centerline") return this.focusEdge(id);
@@ -2073,7 +2204,7 @@ export class PipingViewer3D {
       return true;
     }
     if (!this.selection) return false;
-    const detail = this.selection.kind === "edge" && this.valveDetails.get(this.selection.id);
+    const detail = this.selection.kind === "edge" && this.inlineDetails.get(this.selection.id);
     if (detail && this.display.style !== "centerline") {
       this.framingPreset = null;
       this.framePoints(detail, this.currentViewDirection(), true);
@@ -2128,7 +2259,7 @@ export class PipingViewer3D {
   // During navigation, the two smaller plant trials benefited from symbols
   // too. Keep the previous distance and size limits for a stationary view.
   private plantOverview(moving=false): boolean {
-    if (!this.display.overviewLines || this.display.style !== "solid" || this.colorMode !== "model" ||
+    if (this.walk || !this.display.overviewLines || this.display.style !== "solid" || this.colorMode !== "model" ||
         this.edgeGeoms.size < (moving ? 600 : 1500) || this.splitLabels || this.deformPoints || this.section ||
         this.measure.active || this.accessDraft || this.envelopeLayer || this.fadedEdges.size || this.playback || this.isolated ||
         this.display.inspection || this.display.restraintArrows || this.move.active) return false;
@@ -2211,6 +2342,7 @@ export class PipingViewer3D {
   }
 
   public dispose(): void {
+    this.walk?.close();
     this.projectionSheet?.close();
     this.clearMode();
     if (this.disposed) return;
@@ -2256,6 +2388,8 @@ export class PipingViewer3D {
     this.pickPrims = [];
     this.labelEntries = [];
     this.batches = [];
+    this.cutTubes = [];
+    this.cutBatches = [];
     this.obstacleVisuals.clear();
   }
 
@@ -2339,6 +2473,7 @@ export class PipingViewer3D {
       obstacles,
       hydNodes,
       hydEdges,
+      pipeLoss: hydraulics ? displayedPipeLosses(bundle) : () => undefined,
       pumps,
       stress,
       reactions,
@@ -2834,13 +2969,16 @@ export class PipingViewer3D {
     this.pickPrims = [];
     this.targetBounds.clear();
     this.jointFaces.clear();
-    this.valveDetails.clear();
+    this.inlineDetails.clear();
     this.importedReducers.clear();
     this.pumpDetails.clear();
+    this.splitCases.clear();
     this.supportDetails.clear();
     this.obstacleVisuals.clear();
     this.highlightedObstacle = null;
     this.batches = [];
+    this.cutTubes = [];
+    this.cutBatches = [];
     this.centerlineGeo = null;
     this.centerlineRanges = [];
     this.centerlineColors = null;
@@ -3186,10 +3324,33 @@ export class PipingViewer3D {
         }
         const frame = makeFrame(g.a, g.dir);
         sink.add("metal", cylX(r, r, ts, g.len - te, seg, true), frame, pipeColor, key);
+        const tube: TubeSource = {id:edge.id,frame,start:ts,end:g.len-te,seg,diameter:g.od,insulation:g.insulation,
+          section:g.section,dn:edge.kind.dn,schedule:edge.kind.schedule};
+        if (!edge.strainer && !this.hiddenEdges.has(edge.id) && !this.fadedEdges.has(edge.id) &&
+            !network.stressData?.inlineComponents?.[edge.id] && g.section?.rigidMassKg===undefined)
+          this.cutTubes.push(tube);
+        if (edge.strainer && edge.id !== this.editingStrainer) {
+          let fit: StrainerFrame | undefined;
+          try { fit = strainerFrame(network, edge, edge.strainer); }
+          catch { /* Invalidated by a later edit. Issues links to the retained declaration. */ }
+          if (fit) {
+            drawStrainer(sink, edge.id, fit, edge.strainer, g.od + 2 * g.insulation, seg);
+            const body = new THREE.Box3().setFromPoints([fit.inlet,fit.outlet].map(vec3ToThree))
+              .expandByScalar(edge.strainer.bodyDiaMm / 2000);
+            const cover = new THREE.Box3().setFromPoints([fit.center,fit.cap].map(vec3ToThree))
+              .expandByScalar(edge.strainer.branchDiaMm / 2000);
+            this.inlineDetails.set(edge.id, this.boxCorners(body.union(cover)));
+            this.pickPrims.push({kind:"seg", a:vec3ToThree(fit.inlet), b:vec3ToThree(fit.outlet),
+              r:edge.strainer.bodyDiaMm / 2000, target});
+            this.pickPrims.push({kind:"seg", a:vec3ToThree(fit.center), b:vec3ToThree(fit.cap),
+              r:edge.strainer.branchDiaMm / 2000, target});
+          }
+        }
         // Close the open pipe ends only at free ends (no fitting or other element there).
         for (const [nodeId, x] of [[edge.from, ts], [edge.to, g.len - te]] as const) {
           if ((incident.get(nodeId)?.length ?? 0) === 1 && lookup.nodes.get(nodeId)?.hydraulic.kind === "junction") {
-            const cap = new THREE.CircleGeometry(r, seg);
+            const bore=sectionBore(tube,pipe_metal_area_m2);
+            const cap = bore===undefined ? new THREE.CircleGeometry(r, seg) : new THREE.RingGeometry(bore,r,seg);
             cap.rotateY(nodeId === edge.from ? -Math.PI / 2 : Math.PI / 2);
             cap.translate(x, 0, 0);
             sink.add("metal", cap, frame, pipeColor, key);
@@ -3258,7 +3419,7 @@ export class PipingViewer3D {
           const half = built.faceToFace / 2 + flange.thickness + flange.gap / 2 + flange.hubLength;
           const box = new THREE.Box3(new THREE.Vector3(-half, -built.width, -flange.od / 2),
             new THREE.Vector3(half, built.width, built.height));
-          this.valveDetails.set(edge.id, this.boxCorners(box.expandByScalar(r * 0.6)).map(p => p.applyMatrix4(frame)));
+          this.inlineDetails.set(edge.id, this.boxCorners(box.expandByScalar(r * 0.6)).map(p => p.applyMatrix4(frame)));
         }
         if (declared?.handwheel) {
           const {odM,heightM,rimM}=declared.handwheel;
@@ -3286,7 +3447,9 @@ export class PipingViewer3D {
         const frame = resolved?.body ?? makeFrame(mid, g.dir);
         const sOd = edge.kind.suctionDn ? getPipeOdM(edge.kind.suctionDn) : g.od;
         const dOd = edge.kind.dischargeDn ? getPipeOdM(edge.kind.dischargeDn) : g.od;
-        const built = buildPump(sink, frame, edge.id, g.len, g.od, sOd, dOd, seg, resolved);
+        const split = edge.pumpDrawing === "doubleSuction" && !!resolved && !splitCaseIssue(this.bundle.network,edge);
+        if (split) this.splitCases.add(edge.id);
+        const built = buildPump(sink, frame, edge.id, g.len, g.od, sOd, dOd, seg, resolved, split);
         this.pumpDetails.set(edge.id,built.bodyBounds);
         for (const [i,point] of built.flangeCenters.entries()) {
           this.jointFaces.set(edge.id+":"+(i?edge.to:edge.from), {
@@ -3347,6 +3510,9 @@ export class PipingViewer3D {
     // 6. Nodes: supports, vessels and boundaries, loads, pick spheres.
     const loads = new Map<number, { text: string; anchor: THREE.Vector3 }>();
     const equipment = layoutEquipment(network);
+    const shells = new Map(this.catalog?.equipmentMeshes?.map(item=>[item.tag,item]));
+    const drawnShells: number[] = [];
+    this.stage.dataset.equipmentGlb = "";
     const nozzlesByNode = new Map(this.vesselNozzles.map((n) => [n.nodeId, n]));
     const shellOwners = equipmentShellOwners(equipment.values(), id =>
       !this.hiddenNodes.has(id) && !accessories.has(id) && !nozzlesByNode.has(id));
@@ -3384,10 +3550,21 @@ export class PipingViewer3D {
       const nozzle = nozzlesByNode.get(node.id);
       const plant = equipment.get(node.id);
       if (plant && !nozzle && !item) {
-        const box = equipmentMesh(sink, plant, key, shellOwners.has(node.id));
+        const drawBody = shellOwners.has(node.id);
+        const shell = shells.get(equipmentKey(plant.tag));
+        const datum = shell && equipment.get(shell.nodeId);
+        const box = equipmentMesh(sink, plant, key, drawBody && !datum);
+        if (drawBody && shell && datum) {
+          const geo = attachmentGeometry(shell,datum);
+          const points = geo.getAttribute("position").array as Float32Array;
+          this.pickPrims.push({kind:"shell", box:geo.boundingBox!, points, target});
+          sink.add("metal",geo,null,fixed(0x6894a3),key);
+          drawnShells.push(node.id);
+          this.stage.dataset.equipmentGlb = drawnShells.join(",");
+        }
         this.pickPrims.push({ kind: "obb", inv: new THREE.Matrix4(), box, target });
         const anchor = vec3ToThree(sharedShells.has(plant.shellNodeId) ? plant.face : plant.centre);
-        anchor.z = box.max.z;
+        anchor.z = bounds.get(key)?.max.z ?? box.max.z;
         this.plantTags.set(node.id, { label: plant.tag + " · " + plant.nozzle, anchor });
       } else if (nozzle && inc.length) {
         const vb = buildVessel(sink, p, outward, {
@@ -3453,7 +3630,7 @@ export class PipingViewer3D {
           run = sum.lengthSq()>1e-12 ? sum.normalize() : first;
         }
         const seat=this.structure?.visible ? this.rackSeats.get(node.id) : undefined;
-        if (!item?.family.endsWith("Hanger") && !(item?.template && ["uBolt","trunnion"].includes(item.family))) buildSupport(sink,node.support.kind,at,run,r,seat?.topM??this.boundsMinZ,
+        if (!item?.family.endsWith("Hanger") && !(item?.template && ["uBolt","trunnion","pipeShoe","splitClamp","fourBoltClamp"].includes(item.family))) buildSupport(sink,node.support.kind,at,run,r,seat?.topM??this.boundsMinZ,
           maxPost(r),SUPPORT_COLOR.get(node.support.kind) ?? 0x2f9e44,key,this.display.posts,clearance,!!seat);
         const riser = directional && Math.abs(run.z)>.95;
         const frame = makeFrame(at,Math.abs(run.z)>.95 ? new THREE.Vector3(1,0,0) : new THREE.Vector3(run.x,run.y,0));
@@ -3524,6 +3701,7 @@ export class PipingViewer3D {
 
     if(this.activeNozzle) this.showNozzle(...this.activeNozzle);
     this.buildLabels(loads, elbows);
+    this.rebuildCuts();
     this.applyDisplayOptions();
     this.recolorAll();
     this.syncFlow();
@@ -3627,6 +3805,7 @@ export class PipingViewer3D {
 
   /** Compose view style and deformation without storing temporary state on materials. */
   private syncFinishes(): void {
+    this.updateCutVisibility();
     this.syncFlow();
     const { style, shadows } = this.display;
     const ghost = this.deformPoints !== null;
@@ -3951,7 +4130,7 @@ export class PipingViewer3D {
       const equipment = this.plantTags.get(node.id);
       if (equipment) this.addLabel(equipment.label, target, equipment.anchor.clone(), "equipment", 4, true);
       const item=accessoryLabels.get(node.id);
-      if(item) this.addLabel(item.tag+" · "+item.family,target,anchor.clone().addScaledVector(WORLD_Z,item.family==="exchanger"?item.diameterM/2:item.heightM),"equipment",3,true);
+      if(item) this.addLabel(accessoryLabel(item),target,anchor.clone().addScaledVector(WORLD_Z,item.family==="exchanger"?item.diameterM/2:item.heightM),"equipment",3,true);
       const load = loads.get(node.id);
       if (load) this.addLabel(load.text, target, load.anchor, "load", 3, true);
       if (node.hydraulic.kind === "reservoir") {
@@ -4088,7 +4267,7 @@ export class PipingViewer3D {
   private updateDrawingInfo(): void {
     const ortho = this.camera instanceof THREE.OrthographicCamera;
     const dir = this.currentViewDirection();
-    const view = dir.z > 0.99999 ? "TOP" : dir.x > 0.99999 ? "RIGHT" : dir.y < -0.99999 ? "FRONT"
+    const view = this.walk ? "WALK" : dir.z > 0.99999 ? "TOP" : dir.x > 0.99999 ? "RIGHT" : dir.y < -0.99999 ? "FRONT"
       : dir.distanceTo(new THREE.Vector3(0.58, -1, 0.66).normalize()) < 0.001 ? "PLANT"
       : dir.distanceTo(new THREE.Vector3(1, -1, 1).normalize()) < 0.001 ? "SE ISO" : "CUSTOM";
     for (const btn of document.querySelectorAll<HTMLButtonElement>("[data-preset]")) {
@@ -4153,7 +4332,7 @@ export class PipingViewer3D {
     };
     if (this.display.style !== "centerline") {
       for (const [id, box] of this.pumpDetails) reserve(id, this.boxCorners(box));
-      for (const [id, corners] of this.valveDetails) reserve(id, corners.map(p => p.clone()));
+      for (const [id, corners] of this.inlineDetails) reserve(id, corners.map(p => p.clone()));
     }
     if (this.edgeGeoms.size <= 100) {
       for (const g of this.edgeGeoms.values()) {
@@ -4369,6 +4548,8 @@ export class PipingViewer3D {
         // Single-line view: a fixed screen-space pick tolerance around the centreline.
         const r = solid ? prim.r : Math.max(prim.r, this.boundsDiag * 0.004);
         if (ray.distanceSqToSegment(prim.a, prim.b, onRay) <= r * r) t = onRay.distanceTo(ray.origin) - r * 0.5;
+      } else if (prim.kind === "shell") {
+        if (solid && ray.intersectsBox(prim.box)) t = attachmentDistance(ray, prim.points);
       } else if (prim.kind === "sphere") {
         if (ray.intersectSphere(new THREE.Sphere(prim.c, prim.r), hit)) t = hit.distanceTo(ray.origin);
       } else {
@@ -4544,6 +4725,12 @@ export class PipingViewer3D {
           }
         }
       }
+      if (edge.strainer) {
+        const s = edge.strainer;
+        const [a,b] = s.flow === "forward" ? [edge.from,edge.to] : [edge.to,edge.from];
+        rows.push(["Strainer layout", `${s.kind === "y" ? "Y" : "Basket"} · N${a} → N${b}`]);
+        rows.push(["Extraction", `${s.pullMm} mm`]);
+      }
       if (edge.kind.kind === "pump") {
         const check = this.resultsAvailable ? this.bundle.evaluation.stress.pumpChecks?.find(c => c.edgeId === edge.id) : undefined;
         if (detailed && g && check && pumpFrame(check,g.a,g.b)) {
@@ -4551,14 +4738,20 @@ export class PipingViewer3D {
           rows.push(["Centre", check.centerInferred ? "Inferred" : "Declared"]);
           for (const n of check.nozzles ?? []) rows.push([n.name, n.face ?? "—"]);
         }
-        if (detailed) rows.push(["Casing", "Schematic"]);
+        if (edge.pumpDrawing) rows.push(["Casing", this.splitCases.has(edge.id)
+          ? "Double suction · schematic" : "Generic · review split casing"]);
+        else if (detailed) rows.push(["Casing", "Schematic"]);
         rows.push(["Nozzles", `DN${edge.kind.suctionDn ?? edge.kind.dn} → DN${edge.kind.dischargeDn ?? edge.kind.dn}`]);
         if (detailed) rows.push(["Design point", `${(edge.kind.curve.designFlowM3S * 3600).toFixed(1)} m³/h @ ${edge.kind.curve.designHeadM.toFixed(1)} m`]);
       }
       if (hEdge) {
         const fixedNoNegZero = (v: number, d: number) => (Math.abs(v) < 0.5 * 10 ** -d ? 0 : v).toFixed(d);
         rows.push(["Q / v", `${fixedNoNegZero(hEdge.flowM3S * 3600, 1)} m³/h · ${fixedNoNegZero(hEdge.velocityMS, 2)} m/s`]);
-        if (detailed) rows.push(["Head loss", `${fixedNoNegZero(hEdge.headLossM, 2)} m`]);
+        if (detailed) {
+          const head = (n?: number) => n == null ? "—" : fixedNoNegZero(n, 3) + " m";
+          rows.push(["ΔH ref", head(hEdge.headLossM)]);
+          if (edge.kind.kind === "pipe") rows.push(["Pipe loss", head(this.lookup.pipeLoss(edge.id))]);
+        }
       }
       if (sEdge) {
         rows.push(["Envelope SL / SE", `${sEdge.slMpa.toFixed(1)} / ${sEdge.seMpa.toFixed(1)} MPa`]);
@@ -4599,9 +4792,15 @@ export class PipingViewer3D {
       if (inc.some(e=>e.kind.kind==="pump") && ["anchor","rest"].includes(node.support.kind))
         rows.push(["Restraint","Pump boundary · analytical"]);
       if (node.hydraulic.kind !== "junction") rows.push(["Hydraulic", node.hydraulic.kind]);
+      if (this.catalog?.equipmentMeshes?.length) {
+        const face=layoutEquipment(this.bundle.network).get(node.id);
+        const shell=face && this.catalog.equipmentMeshes.find(a=>a.tag===equipmentKey(face.tag));
+        if (shell) rows.push(["GLB · visual only",shell.tag+" · "+shell.source+" · "+shell.revision],
+          ["Datum","N"+shell.nodeId+" / "+shell.nozzle+" · "+shell.rotationDeg+"°"]);
+      }
       const item=this.catalog?.accessories.find(a=>a.node===node.id);
-      if(item) rows.push(["Accessory",item.tag+" · "+item.family],["Source",this.catalog!.source+" · "+this.catalog!.revision],
-        ["Ø / span",len(item.diameterM)+" / "+len(item.heightM)+(item.template ? item.template.modified ? " · edited" : " · dimensioned" : " · schematic")]);
+      if(item) rows.push(["Accessory",accessoryLabel(item)],["Source",this.catalog!.source+" · "+this.catalog!.revision],
+        [item.family==="pipeShoe" ? "Base B / H" : item.family==="splitClamp" || item.family==="fourBoltClamp" ? "Box W / H" : "Ø / span",len(item.diameterM)+" / "+len(item.heightM)+(item.template ? item.template.modified ? " · edited" : " · dimensioned" : " · schematic")]);
       if(item?.template) rows.push(["Part",[item.template.maker,item.template.model,item.template.revision].filter(Boolean).join(" · ")]);
       if (hNode) rows.push(["Head / P", `${hNode.totalHeadM.toFixed(2)} m · ${this.pressureFormatter(hNode.pressurePa)}`]);
       if (rx) {
@@ -4690,7 +4889,15 @@ export class PipingViewer3D {
       attr.needsUpdate = true;
     }
 
-    this.controls.update();
+    if (this.walk) {
+      const pose=this.walk.update(now);
+      if (pose) {
+        this.camera.position.set(...pose.eye);
+        this.controls.target.set(...pose.target);
+        this.camera.lookAt(this.controls.target);
+        this.controlsChanged=this.labelsDirty=true;
+      }
+    } else this.controls.update();
     this.syncOverviewLines();
     if (this.flowArrowsGroup.visible) this.arrows?.orient(this.camera,this.viewHeight,this.isolated);
     // Controls can emit change between frames. Start the grace period at

@@ -6,10 +6,9 @@ const norm = (v) => Math.hypot(...v);
 const sub = (a, b) => a.map((v, i) => v - b[i]);
 const add = (a, b) => a.map((v, i) => v + b[i]);
 const near = (a, b, tol) => Math.abs(a - b) <= tol;
-const attrs = (s) => Object.fromEntries([...s.matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]]));
 const num = (v) => {
   const x = v === undefined || v.trim() === "" ? NaN : Number(v);
-  return !Number.isFinite(x) || near(x, BLANK, 1e-4) ? null : x;
+  return !Number.isFinite(x) || Math.abs(x - BLANK) < 1e-4 ? null : x;
 };
 const median = (v) => [...v].sort((a, b) => a - b)[Math.floor(v.length / 2)];
 export function terms(definition) {
@@ -23,113 +22,155 @@ export function terms(definition) {
   return t;
 }
 
+const decimal = (v) => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v?.trim()) ? Number(v) : NaN;
+
+// Missing attributes and the finite CAESAR marker can inherit. A present
+// but unreadable field cannot safely become the previous value or zero.
+function checkNumbers(a, fields) {
+  for (const key of fields) {
+    if (!Object.hasOwn(a, key)) continue;
+    const x = decimal(a[key]);
+    const discrete = /^(FROM_NODE|TO_NODE|NODE[123]?|CNODE|NODE_NUM|TYPE|NUMBER)$/.test(key);
+    if (!Number.isFinite(x) || (discrete && num(a[key]) !== null && (!Number.isInteger(x) || Math.abs(x) > 0xffffffff)))
+      throw Error("Invalid numeric input attribute " + key);
+  }
+}
+
 /** Input records needed to check the load terms. Blank element fields repeat the previous element. */
 export function readInput(xml) {
-  const label = (k) => attrs(xml.match(new RegExp(`<${k}\\s[^>]*>`))?.[0] ?? "").LABEL?.trim();
   const want = { LENGTH: "mm.", DIAMETER: "mm.", THICKNESS: "mm.", TEMP: "C", PRESSURE: "KPa", EMOD: "KPa" };
-  if (Object.entries(want).some(([k, v]) => label(k) !== v)) throw Error("Unsupported input units");
   const fields = [
-    "DIAMETER",
-    "WALL_THICK",
-    "MODULUS",
-    "POISSONS",
+    "DIAMETER", "WALL_THICK", "MODULUS", "POISSONS",
     ...Array.from({ length: 9 }, (_, i) => [`TEMP_EXP_C${i + 1}`, `PRESSURE${i + 1}`]).flat(),
   ];
-  const last = {},
-    elements = [];
-  for (const [, head, body = ""] of xml.matchAll(
-    /<PIPINGELEMENT\s([^>]*?)(?:\/>|>([\s\S]*?)<\/PIPINGELEMENT>)/g,
-  )) {
-    const a = attrs(head);
-    for (const k of fields) last[k] = num(a[k]) ?? last[k] ?? null;
-    const bend = body.match(/<BEND\s[^>]*>/),
-      b = bend && attrs(bend[0]);
-    elements.push({
-      ...last,
-      from: num(a.FROM_NODE),
-      to: num(a.TO_NODE),
-      rigid: /<RIGID\s/.test(body),
-      delta: ["DELTA_X", "DELTA_Y", "DELTA_Z"].map((k) => num(a[k]) ?? 0),
-      bend:
-        b &&
-        [1, 2, 3]
-          .map((i) => ({ node: num(b[`NODE${i}`]), angle: Number(b[`ANGLE${i}`]) }))
-          .filter((s) => s.node > 0),
-    });
-  }
-  if (!elements.length) throw Error("No input elements");
-  const travel = {},
-    vectors = [],
-    anchors = [],
-    restraints = new Map();
-  for (const [tag] of xml.matchAll(/<RESTRAINT\s[^>]*>/g)) {
-    const a = attrs(tag);
+  const delta = ["DELTA_X", "DELTA_Y", "DELTA_Z"];
+  const last = {}, elements = [], travel = {}, vectors = [], anchors = [], restraints = new Map();
+  let units = false;
+  function restraint(a) {
+    checkNumbers(a, ["NODE", "TYPE", "CNODE", "GAP", "STIFFNESS", "FRIC_COEF", "XCOSINE", "YCOSINE", "ZCOSINE"]);
     const node = num(a.NODE);
     if (node > 0) {
       if (!restraints.has(node)) restraints.set(node, []);
       restraints.get(node).push(a);
     }
     if (num(a.TYPE) === 0 && num(a.CNODE) > 0 && !num(a.GAP) && !num(a.STIFFNESS))
-      anchors.push({ cnode: num(a.CNODE), node: num(a.NODE) });
+      anchors.push({ cnode: num(a.CNODE), node });
   }
-  for (const [, head, body] of xml.matchAll(
-    /<DISPLACEMENTS\s([^>]*?)(?:\/>|>([\s\S]*?)<\/DISPLACEMENTS>)/g,
-  )) {
-    const node = num(attrs(head).NODE_NUM);
-    if (!node || !body) continue;
-    for (const [v] of body.matchAll(/<VECTOR\s[^>]*>/g)) {
-      const a = attrs(v),
-        xyz = ["DX", "DY", "DZ"].map((k) => (num(a[k]) ?? 0) / 1e3);
-      vectors.push({ node, number: num(a.NUMBER), xyz, turn: ["RX", "RY", "RZ"].some((k) => num(a[k])) });
-      travel[a.NUMBER] = Math.max(travel[a.NUMBER] ?? 0, norm(xyz));
+  function displacements(row) {
+    checkNumbers(row.attrs, ["NODE_NUM"]);
+    const node = num(row.attrs.NODE_NUM), seen = new Set();
+    if (!node) return;
+    for (const { name, attrs: a } of row.children) {
+      if (name !== "VECTOR") continue;
+      checkNumbers(a, ["NUMBER", "DX", "DY", "DZ", "RX", "RY", "RZ"]);
+      const number = num(a.NUMBER);
+      if (number >= 1 && number <= 9 && seen.has(number)) throw Error("Duplicate VECTOR NUMBER");
+      seen.add(number);
+      const xyz = ["DX", "DY", "DZ"].map((k) => (num(a[k]) ?? 0) / 1e3);
+      vectors.push({ node, number, xyz, turn: ["RX", "RY", "RZ"].some((k) => num(a[k])) });
+      travel[number] = Math.max(travel[number] ?? 0, norm(xyz));
     }
   }
+  for (const row of xmlRecords(xml, "input")) {
+    const { name, attrs: a, children } = row;
+    if (name === "UNITS") {
+      if (units) throw Error("Duplicate input units");
+      units = true;
+      for (const [key, label] of Object.entries(want)) {
+        const entries = children.filter((child) => child.name === key);
+        if (entries.length !== 1 || entries[0].attrs.LABEL?.trim() !== label) throw Error("Unsupported input units");
+      }
+    } else if (name === "PIPINGELEMENT") {
+      checkNumbers(a, ["FROM_NODE", "TO_NODE", ...delta, ...fields]);
+      if (!(num(a.FROM_NODE) > 0 && num(a.TO_NODE) > 0)) throw Error("Missing input endpoint");
+      for (const k of fields) last[k] = num(a[k]) ?? last[k] ?? null;
+      const bends = children.filter((c) => c.name === "BEND");
+      if (bends.length > 1) throw Error("Duplicate input bend");
+      const b = bends[0]?.attrs;
+      if (b) checkNumbers(b, ["NODE1", "NODE2", "NODE3", "ANGLE1", "ANGLE2", "ANGLE3"]);
+      elements.push({
+        ...last,
+        from: num(a.FROM_NODE),
+        to: num(a.TO_NODE),
+        rigid: children.some((c) => c.name === "RIGID"),
+        delta: delta.map((k) => num(a[k]) ?? 0),
+        bend: b ? [1, 2, 3].map((i) => ({ node: num(b[`NODE${i}`]), angle: Number(b[`ANGLE${i}`]) }))
+          .filter((s) => s.node > 0) : null,
+      });
+      for (const child of children) {
+        if (child.name === "RESTRAINT") restraint(child.attrs);
+        if (child.name === "DISPLACEMENTS") displacements(child);
+      }
+    } else if (name === "RESTRAINT") restraint(a);
+    else if (name === "DISPLACEMENTS") displacements(row);
+  }
+  if (!units) throw Error("Unsupported input units");
+  if (!elements.length) throw Error("No input elements");
   return { elements, travel, vectors, anchors, restraints };
 }
 
-// The offline kit also accepts bare report fragments. Walk actual tag boundaries
-// so that an empty report, a comment or a truncated row cannot borrow the next
-// report's data. Keep only the two tables used by this metric reader.
-function* outputReports(xml) {
+// Decode character references once, without expanding external entities.
+function inputText(value) {
+  return value.replace(/&(amp|lt|gt|quot|apos|#\d+|#[xX][\da-fA-F]+);/g, (_, code) => {
+    if (code[0] !== "#") return { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'" }[code];
+    const point = Number(code.slice(1).replace(/^[xX]/, "0x"));
+    if (point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff)) throw Error("Invalid input character reference");
+    return String.fromCodePoint(point);
+  });
+}
+
+// Both readers need quote-aware tag boundaries. Only retain one complete
+// record at a time. The offline harness also uses bare report fragments.
+function* xmlRecords(xml, side) {
+  const input = side === "input";
+  const records = new Set(input
+    ? ["PIPINGELEMENT", "UNITS", "DISPLACEMENTS", "RESTRAINT"]
+    : ["DISPLACEMENT_REPORT", "RESTRAINT_REPORT"]);
   const tag = /<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<!\[CDATA\[[\s\S]*?\]\]>|<!DOCTYPE[^<>]*>|<(\/?)([\w:.-]+)((?:\s+[\w:.-]+\s*=\s*(?:"[^"<]*"|'[^'<]*'))*)\s*(\/?)>/y;
   const stack = [];
   let models = 0, offset = 0, scope;
   while ((offset = xml.indexOf("<", offset)) !== -1) {
     tag.lastIndex = offset;
     const match = tag.exec(xml);
-    if (!match) throw Error("Malformed output XML");
+    if (!match) throw Error("Malformed " + side + " XML");
     offset = tag.lastIndex;
     const [, close, name, body, self] = match;
     if (!name) continue;
     if (close) {
       const element = stack.pop();
-      if (element?.name !== name || self || body) throw Error("Malformed output XML");
-      if (element.report) yield element;
+      if (element?.name !== name || self || body) throw Error("Malformed " + side + " XML");
+      if (element.record) yield element;
       continue;
     }
     if (name === "PIPINGMODEL" && ++models > 1) throw Error("Multiple PIPINGMODEL blocks");
     const parent = stack.at(-1);
-    const report = name === "DISPLACEMENT_REPORT" || name === "RESTRAINT_REPORT";
-    if (report) {
-      if (parent && !["CAESARII", "PIPINGMODEL"].includes(parent.name)) throw Error("Unexpected nested report");
-      const owner = parent ?? null;
-      if (scope !== undefined && owner !== scope) throw Error("Output reports belong to different models");
+    const child = input && parent?.name === "PIPINGELEMENT" &&
+      (name === "RESTRAINT" || name === "DISPLACEMENTS");
+    const record = records.has(name) && !child;
+    if (record) {
+      if (parent && !["CAESARII", "PIPINGMODEL"].includes(parent.name)) throw Error("Unexpected nested " + side + " record");
+      // Stand-alone test fragments may place restraint and motion records
+      // outside CAESARII. Never combine them with a full PIPINGMODEL.
+      const auxiliary = name === "RESTRAINT" || name === "DISPLACEMENTS";
+      if (input && parent?.name === "PIPINGMODEL" && auxiliary) throw Error("Unattached input record");
+      const owner = input && !parent && auxiliary && scope?.name === "CAESARII" ? scope : parent ?? null;
+      if (scope !== undefined && owner !== scope) throw Error("Records belong to different models");
       scope = owner;
     }
-    const element = { name, report };
-    if (report || parent?.children) {
+    const element = { name, record };
+    if (record || parent?.children) {
       element.attrs = Object.create(null);
       element.children = [];
       for (const [, key, a, b] of body.matchAll(/([\w:.-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')/g)) {
-        if (Object.hasOwn(element.attrs, key)) throw Error("Duplicate output attribute");
-        element.attrs[key] = a ?? b;
+        if (Object.hasOwn(element.attrs, key)) throw Error("Duplicate " + side + " attribute");
+        element.attrs[key] = input ? inputText(a ?? b) : a ?? b;
       }
       parent?.children?.push(element);
     }
     if (!self) stack.push(element);
-    else if (report) yield element;
+    else if (record) yield element;
   }
-  if (stack.length) throw Error("Truncated output XML");
+  if (stack.length) throw Error("Truncated " + side + " XML");
 }
 
 // Match the strict reader's rule for repeated blocks. Preserve child order,
@@ -145,7 +186,7 @@ function sameReport(a, b) {
 /** Displacements in m and rad, restraint loads in kN. The report gives the load on the restraint. */
 export function readOutput(xml) {
   const cases = new Map(), labels = new Map(), seen = new Map();
-  const number = (v) => /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i.test(v?.trim()) ? Number(v) : NaN;
+  const number = decimal;
   const node = (v) => {
     const id = number(v);
     if (!Number.isInteger(id) || id < 1 || id > 0xffffffff) throw Error("Invalid output node number");
@@ -164,7 +205,7 @@ export function readOutput(xml) {
       throw Error("Output CNVCON disagrees with metric units");
     return v.map(x => x * scale);
   };
-  for (const report of outputReports(xml)) {
+  for (const report of xmlRecords(xml, "output")) {
     const { name, attrs, children } = report;
     const displacement = name === "DISPLACEMENT_REPORT";
     const count = displacement ? "NUM_NODES" : "NUM_RESTRAINTS";

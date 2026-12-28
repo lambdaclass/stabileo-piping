@@ -40,7 +40,9 @@ use crate::{ImportResult, ImportWarning};
 
 mod intersections;
 pub use intersections::fitting_checks;
+mod loads;
 mod review;
+pub use loads::{Coverage, ReviewLoads};
 
 // ---------------------------------------------------------------------------
 // Minimal XML reader: elements and attributes only.
@@ -808,6 +810,24 @@ fn input_model(text: &str, root: &XmlElement, options: CaesarXmlOptions) -> Resu
         // component is free, a given one (zero included) is imposed.
         let displacements: Vec<_> = el.children_named("DISPLACEMENTS").take(2).collect();
         if displacements.iter().any(|d| node_number(d, "NODE_NUM") > 0) {
+            // Only vectors mapped into the neutral representation can collide
+            // with its free-DOF marker. A supplied XML value would become a
+            // held zero. Unmapped records are handled by ReviewLoads.
+            for d in displacements.iter().filter(|d| node_number(d, "NODE_NUM") > 0) {
+                for vector in d.children_named("VECTOR") {
+                    if !given(vector, "NUMBER").is_some_and(|n| (1.0..=9.0).contains(&n)) {
+                        continue;
+                    }
+                    for key in ["DX", "DY", "DZ", "RX", "RY", "RZ"] {
+                        if given(vector, key).is_some_and(|v| !crate::cii::displacement_specified(v)) {
+                            return Err(format!(
+                                "CAESAR II XML input line {}: {key} conflicts with the neutral free-DOF marker. Check displacement units and values.",
+                                line_of(text, vector.offset)
+                            ));
+                        }
+                    }
+                }
+            }
             let mut pair: Vec<CiiDisplacement> = displacements
                 .iter()
                 .map(|d| {
@@ -1351,7 +1371,18 @@ pub fn parse_review_pair(
     output: &str,
     options: CaesarXmlOptions,
 ) -> Result<(CiiRaw, CaesarOutput, bool), String> {
-    read_pair(input, output, options, false)
+    read_pair(input, output, options, false, None)
+}
+
+/// Read the original XML load fields before blank and zero become indistinguishable.
+pub fn review_pair_with_loads(
+    input: &str,
+    output: &str,
+    options: CaesarXmlOptions,
+) -> Result<(CiiRaw, CaesarOutput, bool, ReviewLoads), String> {
+    let mut loads = ReviewLoads::default();
+    let (raw, output, zero) = read_pair(input, output, options, false, Some(&mut loads))?;
+    Ok((raw, output, zero, loads))
 }
 
 /// Geometry replay uses the same checked case records as the stress comparison.
@@ -1360,7 +1391,7 @@ pub fn geometry_reference(
     input: &str,
     output: &str,
 ) -> Result<(CaesarOutput, Vec<ImportWarning>), String> {
-    let (raw, mut result, _) = read_pair(input, output, CaesarXmlOptions::default(), true)?;
+    let (raw, mut result, _) = read_pair(input, output, CaesarXmlOptions::default(), true, None)?;
     result
         .cases
         .retain(|case| !case.displacements.is_empty() || !case.restraints.is_empty());
@@ -1379,6 +1410,7 @@ fn read_pair(
     output: &str,
     options: CaesarXmlOptions,
     geometry: bool,
+    loads: Option<&mut ReviewLoads>,
 ) -> Result<(CiiRaw, CaesarOutput, bool), String> {
     fn job(root: &XmlElement) -> Option<String> {
         let name = root
@@ -1396,6 +1428,9 @@ fn read_pair(
     let source = parse_xml(input)?;
     review::check_model(&source)?;
     let mut raw = input_model(input, &source, options)?;
+    if let Some(loads) = loads {
+        *loads = ReviewLoads::read(source.child("PIPINGMODEL").ok_or("Missing PIPINGMODEL")?)?;
+    }
     let input_job = job(&source);
     let zero_intersections =
         source.child("PIPINGMODEL").and_then(|m| m.num("NUMISECT")) == Some(0.);
@@ -2149,6 +2184,33 @@ mod tests {
         assert!(parse_caesar_input_xml(&xml)
             .unwrap_err()
             .contains("duplicate VECTOR NUMBER 1"));
+    }
+
+    #[test]
+    fn xml_displacements_cannot_be_reinterpreted_as_free_components() {
+        for key in ["DX", "DY", "DZ", "RX", "RY", "RZ"] {
+            let insert = |value: &str| input_xml().replacen(
+                "</PIPINGELEMENT>",
+                &format!(r#"<DISPLACEMENTS NODE_NUM="20"><VECTOR NUMBER="1" {key}="{value}"/></DISPLACEMENTS></PIPINGELEMENT>"#),
+                1,
+            );
+            for value in ["9999.99", "9999.9900005", "9.9999899995e3"] {
+                let error = parse_caesar_input_xml(&insert(value)).unwrap_err();
+                assert!(error.contains(&format!("{key} conflicts")), "{error}");
+            }
+            let collision = insert("9999.99");
+            let target = r#"<DISPLACEMENTS NODE_NUM="20"><VECTOR NUMBER="1""#;
+            for omitted in [
+                r#"<DISPLACEMENTS NODE_NUM="-1.010100"><VECTOR NUMBER="1""#,
+                r#"<DISPLACEMENTS NODE_NUM="20"><VECTOR NUMBER="10""#,
+                r#"<DISPLACEMENTS/><DISPLACEMENTS/><DISPLACEMENTS NODE_NUM="20"><VECTOR NUMBER="1""#,
+            ] {
+                parse_caesar_input_xml(&collision.replace(target, omitted)).unwrap();
+            }
+            for value in ["9999.98", "10000", "-1.010100", "0"] {
+                parse_caesar_input_xml(&insert(value)).unwrap();
+            }
+        }
     }
 
     #[test]

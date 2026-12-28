@@ -31,7 +31,9 @@ type HistorySettings = NonNullable<Parameters<PipingEngine["analyzeSurge"]>[3]>;
 export function captureSurgeSettings(event: SurgeEventInput, options: Data, stress: HistorySettings, supports: number[]) {
   const settings: { event: SurgeEventInput; options: Data; stress: HistorySettings } =
     JSON.parse(JSON.stringify({ event, options, stress }));
-  return { settings, requested_supports: [...supports] };
+  return { settings: options.freezeLiquid === true
+    ? { ...settings, hydraulicOptions: { useFluidProperties: true } } : settings,
+    requested_supports: [...supports] };
 }
 
 // The structural solver samples every step. Hydraulic probe curves may skip

@@ -480,29 +480,51 @@ fn project(model: &StabileoModel, e: &StabileoMember, p: Vec3) -> Option<(f64, f
     Some((a, l, axis, clamped))
 }
 
-/// Attach one point (structural coordinates) to the model: a node within `tol` first, else a
-/// frame member whose axis passes within `tol` strictly between its ends, else nothing.
-/// Returns the target and warnings about the choice.
-fn match_point(model: &StabileoModel, p: Vec3, tol: f64) -> (StabileoTarget, Vec<String>) {
+/// A shorter offset does not establish which of two possible seats carries the load.
+/// Bound the list in the error even when the user entered a plant-sized tolerance.
+fn ambiguous(kind: &str, ids: impl Iterator<Item = u64>, tol: f64) -> String {
+    let mut candidates = ids.take(6).map(|id| id.to_string()).collect::<Vec<_>>();
+    if candidates.len() == 6 {
+        candidates[5] = "…".into();
+    }
+    format!(
+        "ambiguous destination. Structural {kind} {} are within {} mm. Check the placement, tolerance or rack geometry.",
+        candidates.join(", "),
+        tol * 1000.0
+    )
+}
+
+/// A node has priority over a straight frame member. Require a unique candidate
+/// at that priority before producing either the fragment or the merged model.
+fn match_point(model: &StabileoModel, p: Vec3, tol: f64) -> Result<(StabileoTarget, Vec<String>), String> {
     let mut warnings = Vec::new();
-    let nearest_node = model
-        .nodes
-        .iter()
-        .map(|(&id, &q)| (id, norm(sub(p, q))))
-        .min_by(|a, b| a.1.total_cmp(&b.1));
-    if let Some((id, d)) = nearest_node {
+    let mut nearest: Option<f64> = None;
+    let mut nodes = Vec::new();
+    for (&id, &q) in &model.nodes {
+        let d = norm(sub(p, q));
+        nearest = Some(nearest.map_or(d, |n| n.min(d)));
         if d <= tol {
-            return (
-                StabileoTarget::Node {
-                    model_node_id: id,
-                    distance_m: d,
-                },
-                warnings,
-            );
+            nodes.push((id, d));
         }
     }
+    if nodes.len() > 1 {
+        return Err(ambiguous("nodes", nodes.iter().map(|n| n.0), tol));
+    }
+    if let Some(&(id, d)) = nodes.first() {
+        if !model.members.iter().any(|e| e.node_i == id || e.node_j == id) {
+            warnings.push(format!(
+                "structural node {id} has no connected member in the supplied geometry. Check its restraints and load path"
+            ));
+        }
+        return Ok((
+            StabileoTarget::Node {
+                model_node_id: id,
+                distance_m: d,
+            },
+            warnings,
+        ));
+    }
     let mut hits: Vec<(f64, &StabileoMember, f64, f64)> = Vec::new();
-    let mut nearest = nearest_node.map(|(_, d)| d);
     let mut skipped: Vec<u64> = Vec::new();
     for e in &model.members {
         let Some((a, l, axis, clamped)) = project(model, e, p) else {
@@ -520,16 +542,11 @@ fn match_point(model: &StabileoModel, p: Vec3, tol: f64) -> (StabileoTarget, Vec
         hits.push((axis, e, a, l));
     }
     hits.sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.id.cmp(&y.1.id)));
+    if hits.len() > 1 {
+        return Err(ambiguous("members", hits.iter().map(|h| h.1.id), tol));
+    }
     if let Some(&(axis, e, a, l)) = hits.first() {
-        if hits.len() > 1 {
-            let others: Vec<String> = hits[1..].iter().map(|h| h.1.id.to_string()).collect();
-            warnings.push(format!(
-                "also within tolerance of member(s) {}; member {} is the nearest",
-                others.join(", "),
-                e.id
-            ));
-        }
-        return (
+        return Ok((
             StabileoTarget::Member {
                 member_id: e.id,
                 node_i: e.node_i,
@@ -540,7 +557,7 @@ fn match_point(model: &StabileoModel, p: Vec3, tol: f64) -> (StabileoTarget, Vec
                 distance_m: axis,
             },
             warnings,
-        );
+        ));
     }
     if !skipped.is_empty() {
         warnings.push(format!(
@@ -553,7 +570,7 @@ fn match_point(model: &StabileoModel, p: Vec3, tol: f64) -> (StabileoTarget, Vec
                 .join(", ")
         ));
     }
-    (StabileoTarget::Unmatched { nearest_m: nearest }, warnings)
+    Ok((StabileoTarget::Unmatched { nearest_m: nearest }, warnings))
 }
 
 // ─── Writing ─────────────────────────────────────────────────────────────────────────────
@@ -740,23 +757,24 @@ pub fn stabileo_export(
             let target = match &model {
                 None => StabileoTarget::Free,
                 Some(m) => {
-                    let (t, w) = match_point(m, position, tol);
+                    let (t, w) = match_point(m, position, tol)
+                        .map_err(|msg| format!("Support N{} ({}): {msg}", s.node_id, s.tag))?;
                     for w in w {
                         warnings.push(format!("Support {}: {w}.", s.tag));
                     }
                     t
                 }
             };
-            StabileoSupportPlacement {
+            Ok(StabileoSupportPlacement {
                 node_id: s.node_id,
                 tag: s.tag.clone(),
                 support_type: s.support_type.clone(),
                 plant_position_m: s.position_m,
                 position_m: position,
                 target,
-            }
+            })
         })
-        .collect();
+        .collect::<Result<_, String>>()?;
     if model.is_some() {
         for p in &supports {
             match &p.target {

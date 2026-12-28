@@ -239,3 +239,16 @@
 #equipment-sheet footer { border-top: var(--rule); }
 #equipment-sheet footer strong { flex: 1 1 260px; color: var(--active); }
 #equipment-sheet footer strong[data-error=true] { color: var(--fail); }
+#plant-equipment .pe-compressor {
+  min-width: 0;
+  margin: 12px 0 0;
+  border: var(--rule);
+  border-radius: var(--radius-sm);
+  padding: 10px;
+}
+#plant-equipment .pe-compressor p {
+  margin: 8px 0 0;
+  color: var(--text-muted);
+  font-size: 12px;
+}
+#plant-equipment [data-register-pane] td:nth-child(5) {white-space: pre;}

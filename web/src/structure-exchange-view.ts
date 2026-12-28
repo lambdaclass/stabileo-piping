@@ -1,3 +1,4 @@
+import {showMotion} from "./coupled-motion-view.ts";
 import {showBalance} from "./structure-exchange-balance.ts";
 import { compareMotion, exchangeTemplate, prepareExchange, readReturn, type ExchangeSource } from "./structure-exchange.ts";
 import type { solveFrame } from "./structure-exchange-frame.ts";
@@ -67,6 +68,7 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
             <button class="btn" data-feedback-export hidden>Feedback JSON</button>
           </div>
           <div data-all-cases hidden></div>
+          <section data-motion hidden></section>
           <div data-linear>
           <div class="sx-tools">
             <button class="btn" data-return hidden>Return JSON</button>
@@ -101,7 +103,9 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
     get(".icon-close").onclick = get("[data-close]").onclick = ()=>dialog.close();
     document.body.append(dialog);
     let job:Worker | undefined;
-    dialog.onclose = ()=>{ job?.terminate(); dialog.remove(); };
+    let stopMotion:(()=>void)|undefined;
+    let motionNode:number|undefined;
+    dialog.onclose = ()=>{ stopMotion?.(); job?.terminate(); dialog.remove(); };
     dialog.showModal();
     if (!source) {
       error.textContent = "Load a structural model in the support load sheet. Check convergence, placement and transfer availability.";
@@ -113,6 +117,7 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
       if (!dialog.open) return false;
       if (now?.exports === source.exports && now.model === source.model && now.network === source.network &&
           JSON.stringify(now.network) === snapshot) return true;
+      stopMotion?.();
       get("section").hidden = true;
       error.textContent = "The model or placement changed. Reopen the exchange.";
       return false;
@@ -214,6 +219,19 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
         }
         const weight=(report ?? coupled ?? secondOrder ?? feedback)?.selfWeight;
         get("[data-weight]").textContent = weight ? fmt(weight.totalWeightKN)+" kN ↓" : "";
+        stopMotion?.();
+        stopMotion=undefined;
+        const motion=get("[data-motion]");
+        motion.replaceChildren();
+        const currentReport=view==="feedback"?feedback:view==="coupled"?coupled:undefined;
+        motion.hidden=!currentReport;
+        if(currentReport) {
+          try {
+            stopMotion=showMotion(motion,exchange,entry,currentReport,motionNode,id=>{motionNode=id;},valid);
+          } catch(e) {
+            motion.textContent="Motion unavailable · "+String(e);
+          }
+        }
         if (view==="feedback" && feedback) {
           showFeedback(comparison,feedback,entry.conditionId,entry.caseKey,feedbackAxis,axis=>{ feedbackAxis=axis; });
           return;
@@ -346,6 +364,7 @@ export function bindStructureExchange(current:()=>ExchangeSource|undefined, down
       const run=(mode:Mode)=>{
         if (!valid()) return;
         if (job) { stopJob(); return; }
+        if (mode==="coupled" && coupled) { coupled=undefined; render(); }
         if (mode==="feedback" && feedback) { feedback=undefined; render(); }
         const densityKgM3=gravity.checked ? density.valueAsNumber : undefined;
         if (densityKgM3!==undefined && !(densityKgM3>0 && Number.isFinite(densityKgM3))) {

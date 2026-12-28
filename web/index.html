@@ -106,6 +106,10 @@
         <button data-workspace="analysis" aria-pressed="false">Analysis</button>
         <button data-workspace="results" aria-pressed="false">Results</button>
         <button data-workspace="deliverables" aria-pressed="false">Deliverables</button>
+        <div id="pinned-tools" role="group" aria-label="Pinned commands" hidden>
+          <div id="pin-strip"></div>
+          <button type="button" id="edit-pins" title="Manage pinned commands" aria-label="Manage pinned commands">•••</button>
+        </div>
         <span id="workspace-hint">Ctrl / ⌘ + click pipes to edit a group</span>
         <button id="toggle-ribbon" aria-expanded="true" aria-controls="ribbon" title="Collapse commands" aria-label="Collapse commands"><svg class="ui-icon" aria-hidden="true"><path d="m5 16 7-8 7 8"/></svg></button>
       </nav>
@@ -583,9 +587,10 @@
                 <div><label>Margin <input type="number" id="cut-margin" min="0" step="0.1" value="0.3"></label><button id="cut-selection">Box selection</button></div>
                 <section id="cut-fields" hidden><div>Axes<span>X</span><span>Y</span><span>Z</span></div></section>
                 <div><button id="cut-apply">Apply</button><button id="cut-fit">Fit box</button><button id="cut-clear">Clear cut</button></div>
+                <p id="cut-materials" hidden></p>
                 <header>Runs · Shift-drag to select</header>
                 <div><button data-vis="hide">Hide</button><button data-vis="only">Only</button><button data-vis="fade">Fade</button><button data-vis="all">Show all</button></div>
-                <header>Camera<button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
+                <header>Camera<button id="view-walk" title="Walk at eye level near the selection or the plant">Walk…</button><button id="view-pivot">Orbit here</button><button id="view-back">Previous</button></header>
                 <div><input id="view-name" aria-label="View name" placeholder="Name this view" maxlength="64"><button id="view-save">Save view</button></div>
                 <div><select id="saved-views" aria-label="Saved views"></select><button id="view-open">Open</button><button id="view-delete">Delete</button></div>
                 <header>Clearance <button id="piping-check">Scan piping…</button></header>
@@ -1050,6 +1055,7 @@
                         <select id="report-case-select" class="select-compact"></select>
                       </label>
                       <span class="report-actions">
+                        <button type="button" class="btn btn-xs" id="btn-report-window" title="Open this report in a separate window that follows the model and load case">Second window ↗</button>
                         <button type="button" class="btn btn-xs" id="btn-report-csv" title="Download this report as CSV">CSV</button>
                         <button type="button" class="btn btn-xs" id="btn-report-csv-all" title="Download every report and case as one CSV">CSV (all)</button>
                         <button type="button" class="btn btn-xs" id="btn-report-stabileo" title="Download the support loads as Stabileo model code (stabileo-model 1), one file per operating condition, to paste in place into a Stabileo model; with a structural model loaded, also the merged model (that model's code with the loads appended) to apply in Stabileo's code panel" hidden>Stabileo</button>
@@ -1076,6 +1082,10 @@
                       <input type="file" id="stabileo-model-file" accept=".txt,.stabileo,text/plain" hidden />
                       <span class="field-inline" id="stabileo-model-name"></span>
                       <button type="button" class="btn btn-xs" id="btn-stabileo-model-clear" title="Forget the structural model" hidden>Clear</button>
+                      <button type="button" class="btn btn-xs" id="save-support-links" title="Save and track the current support destinations across revisions" disabled>Save links</button>
+                      <button type="button" class="btn btn-xs" id="load-support-links" title="Compare destinations with a saved support links file">Compare links…</button>
+                      <input type="file" id="support-links-file" accept=".json,application/json" hidden />
+                      <button type="button" class="btn btn-xs" id="clear-support-links" title="Stop comparing with the saved support destinations" hidden>Clear comparison</button>
                     </div>
                     <div id="transfer-summary" role="status" hidden></div>
                     <div id="report-body" class="report-body"></div>
@@ -1087,6 +1097,7 @@
                         <span class="meta-label" id="hydraulics-meta"></span>
                       </div>
 
+                      <div id="hydraulic-basis"></div>
                       <div class="sub-pills" role="group" aria-label="Hydraulics tables">
                         <button type="button" class="sub-pill active" data-htab="nodes" aria-pressed="true">Nodes</button>
                         <button type="button" class="sub-pill" data-htab="edges" aria-pressed="false">Pipes</button>
@@ -1118,9 +1129,12 @@
                               <th class="num">v (m/s)</th>
                               <th class="num">Re</th>
                               <th class="num">Darcy f</th>
-                              <th class="num">Minor Δh (m)</th>
-                              <th class="num">Δh (m)</th>
+                              <th class="num" title="Signed loss at fittings and manual K, already included in the pipe loss">Minor Δh (m)</th>
+                              <th class="num" title="Signed from-to friction and fitting loss in metres of local liquid, excluding elevation. Pipe runs only.">Pipe loss (m)</th>
+                              <th class="num" title="From-to head drop on the nodal reference basis, including elevation correction">ΔH ref (m)</th>
+                              <th class="num" title="Local liquid density">ρ (kg/m³)</th>
                               <th>Valve</th>
+                              <th class="num" title="Signed from-to valve differential, excluding hydrostatic lift">Δp (kPa)</th>
                             </tr>
                           </thead>
                           <tbody></tbody>
@@ -1546,8 +1560,12 @@
               <div class="row-actions">
                 <button type="button" class="btn btn-primary btn-sm" id="btn-mcp-run">Run</button>
                 <button type="button" class="btn btn-sm" id="btn-mcp-inject">Inject Current Network</button>
-                <button type="button" class="btn btn-sm btn-ok" id="btn-mcp-apply" hidden>Apply Returned Network</button>
+                <button type="button" class="btn btn-sm" id="btn-mcp-check" hidden>Check returned network</button>
               </div>
+              <section id="mcp-review" hidden aria-label="Network review">
+                <div role="status"></div>
+                <button type="button" class="btn btn-sm btn-primary" id="btn-mcp-apply" hidden>Apply as revision</button>
+              </section>
               <pre class="code-output" id="mcp-output">Select a tool on the left to load a template, then click Run.</pre>
             </div>
           </div>
@@ -1568,7 +1586,15 @@
     <dialog id="commands" aria-label="Command palette">
       <div><input type="search" role="combobox" aria-expanded="true" aria-controls="command-list" aria-autocomplete="list" id="command-query" placeholder="Find a command…" aria-label="Find a command" autocomplete="off"/>
       <div id="command-list" role="listbox"></div>
-      <footer>↑ ↓ Navigate &nbsp; · &nbsp; Enter Run &nbsp; · &nbsp; Esc Close</footer></div>
+      <footer>
+        <div class="pin-controls">
+          <button type="button" id="pin-command" title="Add or remove the highlighted command (Alt+Enter)">Pin command</button>
+          <button type="button" id="pin-earlier" title="Move one place earlier (Alt+↑)" hidden>Move up</button>
+          <button type="button" id="pin-later" title="Move one place later (Alt+↓)" hidden>Move down</button>
+        </div>
+        <div id="pin-status" role="status"></div>
+        ↑ ↓ Navigate &nbsp; · &nbsp; Enter Run &nbsp; · &nbsp; Alt+Enter Pin &nbsp; · &nbsp; Esc Close
+      </footer></div>
     </dialog>
   </body>
 </html>

@@ -12,6 +12,10 @@ function event() {
   const row={nodeId:5,timesS:[.25,.75,2],forceKn:[[3,-4,0],[0,1,0],[0,-5,0]],momentKnm:[[0,0,1],[0,-8,6],[2,-2,-3]]};
   const peak=i=>({nodeId:5,timeS:row.timesS[i],forceKn:[...row.forceKn[i]],momentKnm:[...row.momentKnm[i]]});
   return {timesS:[0,.5,1,3],supportHistory:[row],supportPeaks:[peak(0)],supportMomentPeaks:[peak(1)],
+    reducedModes:1,supportSensitivity:[{nodeId:5,forceSensitive:false,momentSensitive:false,
+      reducedForcePeak:peak(0),reducedMomentPeak:peak(1),
+      forceDifference:{timeS:.75,full:[0,1,0],reduced:[0,-1,0],magnitude:2,sensitive:true},
+      momentDifference:{timeS:.25,full:[0,0,1],reduced:[0,0,1],magnitude:0,sensitive:false}}],
     supportModeCheck:"review",verificationIssues:["modeSensitive"],verified:false,frequenciesHz:[5,12]};
 }
 

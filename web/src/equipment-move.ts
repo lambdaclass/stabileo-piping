@@ -1,3 +1,4 @@
+import { strainerFrame } from "./strainer.ts";
 import { Vector3 as V } from "three";
 import { pipeSpans } from "./bypass-pipe-clearance.ts";
 import type { PipingNetwork, Vec3 } from "./types.ts";
@@ -79,6 +80,9 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number,p
     const ids=[link.id];
     affected.push(link);
     if(across>1e-9) {
+      if(link.strainer) throw Error("Remove the strainer on E"+link.id+" before splitting this pipe.");
+      if(pattern && link.hydraulicData?.fittings?.length)
+        throw Error("Locate existing hydraulic fittings before splitting E"+link.id+".");
       if(turn<=1e-3) throw Error("Offset too shallow for two distinct bends on E"+link.id+".");
       const spare=along-advance;
       if(spare<=1e-6) throw Error("Insufficient axial space for 45° elbows on E"+link.id+".");
@@ -93,19 +97,20 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number,p
       for(const [start,end,r] of [[first,last,radius],[last,to,bendRadiusM]] as const){
         const leg={id:++nextEdge,from:start,to:end,material:link.material,
           ...(link.lineSpec ? {lineSpec:{...link.lineSpec}} : {}),kind:{...kind,bendRadiusM:r},
-          ...(Object.keys(fluid).length?{hydraulicData:fluid}:{})};
+          ...(Object.keys(fluid).length?{hydraulicData:{...fluid}}:{})};
         network.edges.push(leg);
         affected.push(leg);
         ids.push(leg.id);
       }
       if(pattern) {
-        // One local loss per new elbow. The old K and fitting list remain on
-        // the original run only. The solver's fitting catalogue uses R/DN.
+        // One catalogue loss per new elbow. Keep manual K on the original run.
         const ratio=radius*1000/link.kind.dn;
         if(!(ratio>=1-1e-9 && ratio<=1.5+1e-9)) throw Error("Elbow radius must be 1 to 1.5 × DN.");
         for(const e of [link,network.edges.at(-2)!]) {
-          const data=e.hydraulicData??={};
-          (data.fittings??=[]).push({kind:pattern.angle===90?"elbow90":"elbow45",radiusRatio:Math.min(1.5,Math.max(1,ratio))});
+          // A tie-in may share the original override object with another run.
+          e.hydraulicData={...e.hydraulicData, fittings:[{
+            kind:pattern.angle===90?"elbow90":"elbow45",radiusRatio:Math.min(1.5,Math.max(1,ratio))
+          }]};
         }
       }
     }
@@ -119,6 +124,7 @@ export function relocate(net:PipingNetwork,id:number,offset:Vec3,radius:number,p
   const rounded=arcs(network);
   for(const node of [...arcs(net),...contacts]) if(node!=null && !ports.has(node) && !rounded.has(node))
     throw Error("Insufficient tangent for the bend at N"+node+". Reduce radius or travel.");
+  for(const edge of links) if(edge.strainer) strainerFrame(network,edge,edge.strainer);
   const access=network.obstacles.filter(o=>o.id.startsWith("ACCESS-E"+id+"-"));
   return {network,ports,affected,contacts,routes,restraints,access};
 }

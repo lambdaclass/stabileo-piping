@@ -1,3 +1,4 @@
+import { endElbow, localLiquid, splitLosses } from "./pipe-edit-liquid.ts";
 import { tapSites } from "./pipe-taps.ts";
 import { splitStressData } from "./stress-data.ts";
 import type { VisualCatalog } from "./catalog.ts";
@@ -40,13 +41,7 @@ export function insertPump(source: PipingNetwork, id: number, spec: PumpSpec, ca
     throw Error("Choose the flange restraints, shaft and direction.");
 
   const edge = source.edges.find((e) => e.id === id);
-  // A single long-radius loss on a bent pipe stays with the downstream bend.
-  const losses = edge?.hydraulicData?.fittings;
-  const endLoss =
-    edge?.kind.kind === "pipe" &&
-    edge.kind.bendRadiusM &&
-    losses?.length === 1 &&
-    losses[0].kind === "elbow90";
+  const endLoss = edge && endElbow(edge);
   const geometry = endLoss
     ? {
         ...source,
@@ -111,6 +106,7 @@ export function insertPump(source: PipingNetwork, id: number, spec: PumpSpec, ca
     throw Error("Check the pump flow and head range.");
   const pump: PipingEdge = {
     id: pumpId,
+    hydraulicData: localLiquid(edge),
     from,
     to,
     name: tag,
@@ -129,7 +125,7 @@ export function insertPump(source: PipingNetwork, id: number, spec: PumpSpec, ca
   const share = start / (site.length - spanM);
   near.to = n;
   delete near.kind.bendRadiusM;
-  if (endLoss && near.hydraulicData) delete near.hydraulicData.fittings;
+  splitLosses(near, far);
   far.id = pumpId + 1;
   far.from = n + 1;
   if (far.name) {

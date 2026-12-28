@@ -350,6 +350,7 @@ impl Actions {
             }
             for (k, quantity) in ["End force", "End moment"].into_iter().enumerate() {
                 report.rows.push(Comparison {
+                    partial_ends: None,
                     quantity,
                     node: n,
                     to: Some(other),

@@ -1,6 +1,6 @@
 # Equipment and nozzle register
 
-Use **Model → Equipment** to attach a vertical vessel or a horizontal heat exchanger to an existing pipe end. The register records one row per nozzle for layout review. Rows with the same equipment tag are separate nozzles on one shell.
+Use **Model → Equipment** to attach a vertical vessel, horizontal heat exchanger or horizontal compressor to an existing pipe end. The register records one row per nozzle for layout review. Rows with the same equipment tag are separate nozzles on one shell.
 
 Use the [equipment worksheet](EQUIPMENT_WORKSHEET.md) to paste dimensions and component limits, correct several nozzles and apply the register in one revision.
 
@@ -12,7 +12,20 @@ Use the [equipment worksheet](EQUIPMENT_WORKSHEET.md) to paste dimensions and co
 4. Choose **Apply**. The equipment bodies and nozzle tags appear in the 3D view. Selecting a body selects the pipe terminal. One undo restores the previous register.
 5. Reopen **Equipment** to edit or remove a connection or choose **Export nozzle CSV**. Apply changes before exporting. Save the workbench JSON to keep the register with the model.
 
-## Connect several nozzles to one shell
+## Horizontal compressors
+
+Choose **Horizontal compressor** and a terminal for each nozzle. The centreline of the connected pipe must agree with the declared nozzle direction. The pipe terminal fixes the face position and DN.
+
+- **Casing axis** runs from 0° inclusive to 360° exclusive, measured from +X towards +Y in plant coordinates. For a horizontal pipe, choose a direction then use **Get axis from pipe** to avoid rounding the angle.
+- **Direction** points from the casing towards the pipe. Use `axial+` or `axial-` on a flat end. Looking along the positive axis, `left` is +Z crossed with the axis, and `right` is its opposite. The `top` and `bottom` ports face +Z and −Z.
+- **Station** is the signed distance along the positive casing axis from the centre to a radial nozzle in mm. Enter 0 at an axial end. Projection starts from the casing radius or the flat end.
+- Each nozzle must locate the same casing within 1 mm of the centre given by the lowest-numbered terminal. A mismatch withholds the whole machine. Use the [worksheet](EQUIPMENT_WORKSHEET.md) to convert a shared shell or edit several faces at once. A changed orientation requires fresh review of limits and the visual attachment.
+
+To reproduce a two-nozzle layout on a copy of [Industrial station](examples/industrial-station.json), change HX-201 to K-201 in Batch edit. Keep the pipe terminals, use a 1,200 mm diameter, 3,800 mm length, 400 mm projections, axis 0° and stations 0. Give N17 direction `axial-` and N46 direction `axial+`. Clear both original limits. Check the centre at (20.3, 5, 7) m, then stage and apply. Export nozzle CSV includes the three declarations whenever a compressor is present.
+
+This example only changes the layout register. The casing, fasteners and skid are schematic. The register supplies no compressor performance, gas model, weights, stiffness or capacity assessment. The nozzle comparison accepts only independent absolute limits in **global plant axes**. Machine-axis loads and combined criteria require separate review.
+
+## Connect several nozzles to a vessel or exchanger
 
 1. Register the first nozzle as above. For an exchanger with nozzles on both heads, start with either axial nozzle.
 2. Choose **Add nozzle** on its row. The form keeps the tag, type and shell size and proposes the next nozzle ID. It selects a free terminal that already meets the shell when there is one.
@@ -20,7 +33,7 @@ Use the [equipment worksheet](EQUIPMENT_WORKSHEET.md) to paste dimensions and co
 
 The pipe model must already place each terminal on the shell. The register never moves a pipe. All nozzles on a tag use the same type, shell diameter and length. Nozzle IDs must differ, ignoring case. Each nozzle has its own terminal, DN, projection and limits.
 
-The first axial nozzle in the register locates the shell. Without one, the first radial nozzle sits at mid-length. Every other face must be within 1 mm of its position on that shell:
+For vessels and exchangers, the first axial nozzle in the register locates the shell. Without one, the first radial nozzle sits at mid-length. Every other face must be within 1 mm of its position on that shell:
 
 - **Opposed axial nozzles:** the two pipes are collinear and leave in opposite directions. The distance between faces is shell length + shell diameter / 2 + both projections. For a 900 mm × 3,200 mm shell with two 350 mm projections it is 4,350 mm.
 - **Radial nozzles:** the pipe is perpendicular to the shell axis and points at it. The distance from the axis to the face is shell diameter / 2 + projection. The whole nozzle OD must lie on the straight shell between the heads.
@@ -68,4 +81,4 @@ The viewer draws schematic shells, heads and nozzle necks. Visual catalog access
 
 ## Tests
 
-From the web directory, run `node --test tests/plant-equipment*.test.mjs`. The tests check both shell orientations, face positions, mesh bounds, shared shells with opposed axial and radial nozzles, a single drawn body per shell, invalid entries, project reload, the signs of all six actions, support-state and friction variants, missing cases, component limits and CSV values.
+From the web directory, run `node --test tests/plant-equipment*.test.mjs tests/compressor.test.mjs tests/equipment-sheet*.test.mjs`. The tests check both shell orientations, face positions, mesh bounds, shared shells with opposed axial and radial nozzles, a single drawn body per shell, invalid entries, project reload, the signs of all six actions, support-state and friction variants, missing cases, component limits and CSV values.

@@ -1,4 +1,5 @@
-import { pumpDeclaration, type PumpDeclaration } from "./pump-declaration.ts";
+import { strainerDeclaration, type Strainer } from "./strainer.ts";
+import { pumpDeclaration, pumpDrawing, type PumpDeclaration } from "./pump-declaration.ts";
 import { lineSpec, drawingRegisters, type LineSpec } from "./line-spec.ts";
 import { checkStopRates } from "./line-stop-input.ts";
 import { pruneStressData } from "./stress-data.ts";
@@ -157,7 +158,7 @@ export type ValveStatus = "open" | "active" | "closed";
 export interface ValveEdgeResult {
   valveType: ValveType;
   status: ValveStatus;
-  dpPa: number;
+  dpPa?: number;
   setpointPa?: number;
   controlledPressurePa?: number;
   controlResidualPa?: number;
@@ -170,6 +171,8 @@ export interface ValveEdgeResult {
 
 export interface PipingEdge {
   verticalPump?: PumpDeclaration;
+  pumpDrawing?: "doubleSuction";
+  strainer?: Strainer;
   lineSpec?: LineSpec;
   id: number;
   name?: string;
@@ -227,8 +230,10 @@ export interface StressSectionData {
 }
 
 /** ASME B31J-2017 Table 1-1 branch connection (mirrors piping_ir::BranchType). */
-export type BranchType =
-  | "weldingTee" | "reinforcedTee" | "fabricatedTee" | "extrudedOutlet" | "contourInsert" | "weldedOnFitting";
+const branchTypes = [
+  "weldingTee", "reinforcedTee", "fabricatedTee", "extrudedOutlet", "contourInsert", "weldedOnFitting",
+] as const;
+export type BranchType = typeof branchTypes[number];
 /** Constant-SIF joint at a node (mirrors piping_ir::PipeJoint). */
 export type PipeJointType = "doubleWeldedSlipOnFlange" | "lapJointFlange" | "threaded";
 
@@ -314,7 +319,10 @@ export interface EdgeHydraulicResult {
   edgeId: number;
   flowM3S: number;
   velocityMS: number;
-  headLossM: number;
+  /** Signed nodal reference head change, including elevation correction. */
+  headLossM?: number;
+  isolationDpPa?: number;
+  parabolicPump?: { closed: boolean; headM?: number };
   reynolds?: number;
   frictionFactor?: number;
   minorLossHeadM?: number;
@@ -367,6 +375,7 @@ export interface HydraulicCertificate {
 }
 
 export interface HydraulicsResult {
+  referenceFluid?: EdgeHydraulicResult["fluidState"];
   convergenceReported?: boolean;
   converged: boolean;
   iterations?: number;
@@ -1117,6 +1126,27 @@ function normalizeValveControl(raw: unknown): { control: ValveControl } | undefi
   return { control };
 }
 
+function fluidState(raw: unknown): EdgeHydraulicResult["fluidState"] {
+  const r = asRec(raw);
+  const props = asRec(r.properties);
+  const temperatureC = asOptNum(r.temperatureC), pressureAbsPa = asOptNum(r.pressureAbsPa);
+  const densityKgM3 = asOptNum(props.densityKgM3), dynamicViscosityPaS = asOptNum(props.dynamicViscosityPaS);
+  const vaporPressurePa = asOptNum(props.vaporPressurePa);
+  if (temperatureC === undefined || pressureAbsPa === undefined || pressureAbsPa <= 0 ||
+      densityKgM3 === undefined || densityKgM3 <= 0 || dynamicViscosityPaS === undefined ||
+      dynamicViscosityPaS <= 0 || vaporPressurePa === undefined || vaporPressurePa < 0) return undefined;
+  return { temperatureC, pressureAbsPa, properties: {
+    densityKgM3, dynamicViscosityPaS, vaporPressurePa,
+    specificHeatJKgK: asOptNum(props.specificHeatJKgK),
+  } };
+}
+
+function parabolicPoint(raw: unknown): EdgeHydraulicResult["parabolicPump"] {
+  const p = asRec(raw);
+  if (typeof p.closed !== "boolean") return undefined;
+  return { closed: p.closed, headM: p.closed ? undefined : asOptNum(p.headM) };
+}
+
 function normalizePumpPoint(raw: unknown): PumpOperatingPoint | undefined {
   const p = asRec(raw);
   // Incomplete saved data must not supply zero available head or a shutoff exemption.
@@ -1139,7 +1169,7 @@ function normalizeValveResult(raw: unknown): ValveEdgeResult | undefined {
   return {
     valveType,
     status,
-    dpPa: pickNum(r, ["dpPa"], 0),
+    dpPa: asOptNum(r.dpPa),
     setpointPa: asOptNum(r.setpointPa),
     controlledPressurePa: asOptNum(r.controlledPressurePa),
     controlResidualPa: asOptNum(r.controlResidualPa),
@@ -1339,10 +1369,65 @@ function asArray(v: unknown): unknown[] {
   return Array.isArray(v) ? v : [];
 }
 
+/** An unresolved fitting is calculation evidence. Losing it on import
+ * would turn a structural draft into a different model on the next solve. */
+export function checkPendingBranches(input: unknown, network: PipingNetwork): void {
+  const wire = asRec(input);
+  const data = asRec(wire.stressData ?? wire.stress_data);
+  const pending = data.pendingBranchSifs;
+  if (pending === undefined) return;
+  if (!pending || typeof pending !== "object" || Array.isArray(pending))
+    throw Error("Expected a branch SIF map keyed by node.");
+  const ids = new Set(network.nodes.map(node => String(node.id)));
+  for (const [id, type] of Object.entries(pending)) {
+    if (!ids.has(id)) throw Error("Unresolved branch SIF refers to missing node N" + id + ". Check the original model.");
+    if (!branchTypes.some(t => t === type) || network.stressData?.pendingBranchSifs?.[id] !== type)
+      throw Error("Cannot retain the unresolved branch SIF at N" + id + ". Check the fitting type and engine version.");
+  }
+}
+
 /**
  * Normalizes a JSON bundle emitted by `piping-wasm`, `piping-api`, or `piping-cli`
  * into a strongly typed `PipingBundle`, faithfully preserving every Rust solver field.
  */
+// User files and returned projects can take the compatibility path before
+// Rust sees them. Reject missing inputs here, before the display fallbacks in
+// normalizeBundle can turn them into new calculation inputs.
+export function readProjectBundle(raw: unknown): PipingBundle {
+  const root = asRec(raw);
+  const net = asRec(root.network ?? root);
+  function required(row: Rec, label: string, field: string, alias: string, quantity: string) {
+    const values = [field, alias].filter(k => Object.hasOwn(row, k)).map(k => row[k]);
+    if (!values.length || values.some(v => !Number.isFinite(v)))
+      throw Error(label + " · Missing or invalid " + quantity + " (" + field + "). Check the original project.");
+    if (values[0] !== values.at(-1))
+      throw Error(label + " has conflicting " + field + " and " + alias + " values.");
+    return values[0] as number;
+  }
+  if (!Array.isArray(net.nodes) || !Array.isArray(net.edges) || !Array.isArray(net.conditions))
+    throw Error("The project needs nodes, edges and an operating conditions list.");
+  required(net, "Project", "installTemperatureC", "install_temperature_c", "installation temperature in °C");
+  const fluid = asRec(net.fluid);
+  if (required(fluid, "Fluid", "densityKgM3", "density_kg_m3", "density in kg/m³") <= 0 ||
+      required(fluid, "Fluid", "dynamicViscosityPaS", "dynamic_viscosity_pa_s", "dynamic viscosity in Pa·s") <= 0)
+    throw Error("Fluid density and dynamic viscosity must be positive.");
+  required(fluid, "Fluid", "vaporPressurePa", "vapor_pressure_pa", "absolute vapour pressure in Pa");
+  const seen = new Set<string>();
+  for (const [index, entry] of net.conditions.entries()) {
+    const c = asRec(entry);
+    const label = "Condition " + (index + 1);
+    if (typeof c.id !== "string" || seen.has(c.id))
+      throw Error(label + " needs a unique text ID.");
+    seen.add(c.id);
+    required(c, label, "temperatureC", "temperature_c", "temperature in °C");
+    required(c, label, "pressurePa", "pressure_pa", "gauge pressure in Pa");
+    // Only actual absence requests OperatingCondition's default of 7,000.
+    if (Object.hasOwn(c, "cycles") && (!Number.isSafeInteger(c.cycles) || Number(c.cycles) < 0))
+      throw Error(label + " has invalid cycles. Supply a nonnegative whole number or omit the field.");
+  }
+  return normalizeBundle(raw);
+}
+
 export function normalizeBundle(raw: unknown): PipingBundle {
   const root = asRec(raw);
   const netRaw = asRec(root.network ?? root);
@@ -1401,6 +1486,8 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     edges: edgesRaw.map((e, idx) => {
       const er = asRec(e);
       const kind = normalizeEdgeKind(er.kind);
+      if (er.strainer !== undefined && kind.kind !== "pipe") throw Error("A strainer requires a straight pipe.");
+      if (er.pumpDrawing !== undefined && kind.kind !== "pump") throw Error("Pump drawing on a non-pump edge.");
       if (er.verticalPump !== undefined && kind.kind !== "pump") throw Error("Vertical declaration on a non-pump edge.");
       return {
         id: pickNum(er, ["id"], idx + 1),
@@ -1411,7 +1498,9 @@ export function normalizeBundle(raw: unknown): PipingBundle {
         material: asStr(er.material, "a106"),
         hydraulicData: er.hydraulicData && typeof er.hydraulicData === "object"
           ? er.hydraulicData as EdgeHydraulicData : undefined,
+        ...(er.strainer !== undefined ? {strainer: strainerDeclaration(er.strainer)} : {}),
         ...(er.verticalPump !== undefined ? { verticalPump: pumpDeclaration(er.verticalPump) } : {}),
+        ...(er.pumpDrawing !== undefined ? {pumpDrawing: pumpDrawing(er.pumpDrawing,er.verticalPump)} : {}),
         ...(er.lineSpec != null ? { lineSpec: lineSpec(er.lineSpec) } : {}),
       };
     }),
@@ -1444,6 +1533,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       }
     }
     checkStopRates(network);
+    checkPendingBranches(netRaw, network);
     pruneStressData(network);
   }
   // Keep the same JSON field order as live solver results for revision fingerprints.
@@ -1526,18 +1616,24 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   // or with a second, summarized copy of a saved result.
   const curvePumps = network.edges.filter(e => e.kind.kind === "pump" && e.hydraulicData?.pumpCurve);
   for (const edge of curvePumps) tabulatedIds.add(edge.id);
+  // Current edge records carry the developed curve head. A saved summary
+  // can predate it, and the net reference head includes elevation and fittings.
+  const parabolicIds = new Set(hydEdgesRaw.flatMap(raw => {
+    const r = asRec(raw);
+    return r.parabolicPump === undefined ? [] : [pickNum(r, ["edgeId", "edge_id", "id"])];
+  }));
   const explicitIds = new Set<number>();
   for (const p of hydPumpsRaw) {
     const pr = asRec(p);
     const edgeId = pickNum(pr, ["edgeId", "edge_id", "id"]);
-    if (tabulatedIds.has(edgeId)) continue;
+    if (tabulatedIds.has(edgeId) || parabolicIds.has(edgeId)) continue;
     explicitIds.add(edgeId);
     const npsha = pickNum(pr, ["npshAvailableM", "npsh_available_m", "npshaM", "npsha"]);
     const npshr = pickNum(pr, ["npshRequiredM", "npsh_required_m", "npshrM", "npshr"]);
     const margin = pickNum(pr, ["marginM", "npshMarginM", "margin_m", "npsh_margin_m"], npsha - npshr);
     derivedPumps.push({
       edgeId, name: asOptStr(pr.name),
-      headGainM: pickNum(pr, ["headGainM", "head_gain_m", "headM"]),
+      headGainM: pickOptNum(pr, ["headGainM", "head_gain_m", "headM"]),
       flowM3S: pickOptNum(pr, ["flowM3S", "flow_m3_s"]),
       npshAvailableM: npsha, npshRequiredM: npshr, marginM: margin,
       cavitating: pickBool(pr, ["cavitating"], margin < 0),
@@ -1550,11 +1646,12 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     const edge = network.edges.find((e) => e.id === edgeId);
     const npsha = pickOptNum(er, ["npshAvailableM", "npsh_available_m"]);
     if (edge?.kind.kind !== "pump" && npsha === undefined) continue;
+    const point = parabolicPoint(er.parabolicPump);
     const npshr = edge?.kind.kind === "pump" ? edge.kind.curve.npshRequiredM : 0;
     const margin = pickOptNum(er, ["npshMarginM", "npsh_margin_m"]) ?? (npsha ?? npshr) - npshr;
     derivedPumps.push({
       edgeId, name: edge?.name ?? `Pump #${edgeId}`,
-      headGainM: Math.max(0, -pickNum(er, ["headLossM", "head_loss_m"])),
+      headGainM: point?.headM, closed: point?.closed,
       flowM3S: pickOptNum(er, ["flowM3S", "flow_m3_s", "flow"]),
       npshAvailableM: npsha ?? npshr + margin, npshRequiredM: npshr, marginM: margin,
       cavitating: margin < 0,
@@ -1562,6 +1659,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   }
 
   const hydraulics: HydraulicsResult = {
+    referenceFluid: fluidState(hydRaw.referenceFluid),
     converged: hydConverged === true,
     ...(hydConverged === undefined ? {convergenceReported:false} : {}),
     iterations: hydIterations,
@@ -1581,20 +1679,19 @@ export function normalizeBundle(raw: unknown): PipingBundle {
       const er = asRec(e);
       const edgeId = pickNum(er, ["edgeId", "edge_id", "id"], network.edges[idx]?.id ?? idx + 1);
       const velocityMS = pickNum(er, ["velocityMS", "velocity_m_s", "velocity"]);
-      const kind = network.edges.find((edge) => edge.id === edgeId)?.kind;
-      const legacyK = kind && kind.kind !== "pump" ? kind.minorLossK : undefined;
       return {
         edgeId,
         flowM3S: pickNum(er, ["flowM3S", "flow_m3_s", "flow"]),
         velocityMS,
-        headLossM: pickNum(er, ["headLossM", "head_loss_m", "headLoss"]),
+        headLossM: pickOptNum(er, ["headLossM", "head_loss_m", "headLoss"]),
         reynolds: asOptNum(er.reynolds),
         frictionFactor: pickOptNum(er, ["frictionFactor", "friction_factor"]),
-        minorLossHeadM: asOptNum(er.minorLossHeadM)
-          ?? (legacyK === undefined ? undefined : legacyK * velocityMS * Math.abs(velocityMS) / (2 * 9.80665)),
+        // Manual K alone cannot recover fitting losses or the state of a shut link.
+        minorLossHeadM: pickOptNum(er, ["minorLossHeadM", "minor_loss_head_m"]),
         minorLossK: asOptNum(er.minorLossK),
-        fluidState: er.fluidState && typeof er.fluidState === "object"
-          ? er.fluidState as EdgeHydraulicResult["fluidState"] : undefined,
+        fluidState: fluidState(er.fluidState),
+        isolationDpPa: asOptNum(er.isolationDpPa),
+        parabolicPump: parabolicPoint(er.parabolicPump),
         pump: normalizePumpPoint(er.pump),
         npshAvailableM: pickOptNum(er, ["npshAvailableM", "npsh_available_m"]),
         npshMarginM: pickOptNum(er, ["npshMarginM", "npsh_margin_m"]),

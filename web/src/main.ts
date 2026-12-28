@@ -1,3 +1,5 @@
+import { ReportWindow } from "./report-window.ts";
+import { editStrainer } from "./strainer-view.ts";
 import { recordMismatch } from "./calculation-record.ts";
 import { moveAlongAxis } from "./pump-position.ts";
 import { designSummary } from "./design-check.ts";
@@ -12,10 +14,13 @@ import { replacePlan } from "./line-plan.ts";
 import { openPlantEquipment } from "./plant-equipment-view.ts";
 import { openPipingClasses } from "./piping-class-view.ts";
 import { openLineDrawings } from "./line-drawing-view.ts";
+import { displayedPipeLosses } from "./pipe-loss.ts";
+import { liquidJoinProblem, localLiquid, splitLiquidProblem, splitLosses } from "./pipe-edit-liquid.ts";
 import { restoreLineSpecs, restoreLoopLine, restoreSupportLines } from "./line-spec.ts";
 import { drawPipe } from "./draw-pipe-view.ts";
 import { pipeSheet } from "./pipe-sheet-view.ts";
-import { importProject, largeModel, solveStoredInputs, solveWorksheet } from "./worksheet-solve.ts";
+import { describeReturn, returnedNetwork } from "./console-network.ts";
+import { checkReturnedNetwork, importProject, largeModel, solveStoredInputs, solveWorksheet } from "./worksheet-solve.ts";
 import { nodeSheet } from "./node-sheet-view.ts";
 import { inlineSupport } from "./node-sheet.ts";
 import { pumpInsertion } from "./pump-insert-view.ts";
@@ -25,6 +30,7 @@ import { openAccess } from "./equipment-access-view.ts";
 import { traceOccasional, traceHydrotest, renderLoadTrace, loadTraceJson } from "./code-trace-load.ts";
 import { codeTracePanel } from "./code-trace-view.ts";
 import { openImportAudit } from "./import-audit-view.ts";
+import { captureLinks, compareLinks, readLinks, writeLinks, type SupportLinks } from "./support-links.ts";
 import { bindStructureExchange } from "./structure-exchange-view.ts";
 import { StrokeReview } from "./hanger-stroke-view.ts";
 import { offerSupportHistory } from "./surge-support-view.ts";
@@ -51,6 +57,7 @@ import { reviewReducers } from "./reducer-review.ts";
 import {bindWorkbenchLayout} from "./workbench-layout.ts";
 import { bindMotion } from "./rack-motion.ts";
 import { catalogFile, editCatalog } from "./catalog-editor.ts";
+import { openShoeSheets } from "./shoe-sheet-view.ts";
 import { parseCatalog, type VisualCatalog } from "./catalog.ts";
 import { relativeMotion } from "./spatial.ts";
 import { pipingReport } from "./piping-scan.ts";
@@ -62,6 +69,7 @@ import { isArcPiece, joinStressData, pointReference, pruneStressData, sameStress
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
+import "./walk-view.css";
 import "./desk.css";
 import "./review-side.css";
 import "./direct-move-search.css";
@@ -107,7 +115,6 @@ import {
 import { Units, type UnitSystem } from "./units.ts";
 import {
   formatLoadComponents,
-  normalizeBundle,
   SAMPLE_PUMP_TO_VESSEL_BUNDLE,
   STANDARD_DNS,
   STANDARD_SCHEDULES,
@@ -544,7 +551,7 @@ class PipingWorkbenchApp {
   private renderedEditorKey = "";
   private solveTimer: number | null = null;
   private mcpLoaded = false;
-  private mcpReturnedNetwork: PipingNetwork | null = null;
+  private consoleGeneration = 0;
 
   // Load cases & reports
   private units = new Units(readStoredUnits());
@@ -577,11 +584,15 @@ class PipingWorkbenchApp {
   private solveGeneration = 0;
   private readonly strokeReview = new StrokeReview();
   private readonly scheduledVessels = new Map<number, string>();
+  private readonly reportWindow = new ReportWindow();
   private reportId: ReportId = "summary";
   private reportCase = SELECTED_CASE;
   /** Support load sheets of `bundle`, computed when the report is first opened. */
   private supportSheets: { bundle: PipingBundle; state: SupportSheets } | null = null;
   /** Structural model (Stabileo model code) the support loads are attached to. */
+  private savedLinks?: SupportLinks;
+  private linkRead = 0;
+  private linkProblem = "";
   private stabileoModel: { name: string; text: string } | null = null;
   private stabileoTimer: number | undefined;
   private studySource?: string;
@@ -1254,6 +1265,7 @@ class PipingWorkbenchApp {
       button.addEventListener("click", () => this.openCommandTool(button.dataset.networkCommand as NetworkCommand));
     });
     byId<HTMLButtonElement>("btn-open-mcp").addEventListener("click", () => {
+      this.clearConsoleResult();
       this.openModal("mcp-modal");
       if (!this.mcpLoaded) void this.loadMcpCatalog();
     });
@@ -1457,13 +1469,32 @@ class PipingWorkbenchApp {
       if (event.key === "Enter" && el.dataset.sup) el.blur();
     });
     const conditionsTable = byId<HTMLTableElement>("cases-table");
+    conditionsTable.addEventListener("input", (event) => {
+      const field = event.target as HTMLInputElement;
+      if (field.dataset.cond && !field.readOnly && !this.pendingDesign) {
+        this.suspendDesign(field);
+        byId("governing-condition").textContent = "";
+      }
+    });
+    // Returning to the original text can blur without a change event.
+    conditionsTable.addEventListener("focusout", event => {
+      const field = event.target as HTMLInputElement;
+      if (field.dataset.cond) this.restoreDesignValue(field);
+    });
     conditionsTable.addEventListener("change", (event) => {
       const el = event.target as HTMLInputElement;
       if (el.dataset.cond) this.editCondition(el);
     });
     conditionsTable.addEventListener("keydown", (event) => {
       const el = event.target as HTMLInputElement;
-      if (event.key === "Enter" && el.dataset.cond) el.blur();
+      if (!el.dataset.cond || el.readOnly) return;
+      if (event.key === "Enter") el.blur();
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        el.value = el.defaultValue;
+        el.blur();
+      }
     });
     conditionsTable.addEventListener("click", (event) => {
       const button = (event.target as Element).closest<HTMLButtonElement>("[data-remove-cond]");
@@ -1534,7 +1565,7 @@ class PipingWorkbenchApp {
       });
       field.addEventListener("blur", () => this.restoreDesignValue(field));
       field.addEventListener("keydown", event => {
-        if (this.rejectedDesign?.field === field && event.key === "Escape") {
+        if (this.pendingDesign?.field === field && event.key === "Escape") {
           event.preventDefault();
           event.stopPropagation();
           this.restoreDesignValue(field);
@@ -1617,13 +1648,7 @@ class PipingWorkbenchApp {
     // MCP modal
     byId<HTMLButtonElement>("btn-mcp-run").addEventListener("click", () => void this.runMcpCommand());
     byId<HTMLButtonElement>("btn-mcp-inject").addEventListener("click", () => this.injectCurrentNetworkIntoMcp());
-    byId<HTMLButtonElement>("btn-mcp-apply").addEventListener("click", () => {
-      if (!this.mcpReturnedNetwork) return;
-      this.bundle.network = structuredClone(this.mcpReturnedNetwork);
-      this.closeModal("mcp-modal");
-      void this.resolveCurrentNetwork(false);
-      this.toast("ok", "Network Applied", "Evaluated returned MCP network live.");
-    });
+    byId("mcp-input").addEventListener("input", () => this.clearConsoleResult());
 
     // Modal close buttons & backdrop click
     document.querySelectorAll<HTMLElement>("[data-close-modal]").forEach((btn) => {
@@ -2049,7 +2074,21 @@ class PipingWorkbenchApp {
       const n = selected?.kind === "node" && hyd.nodes.find(n => n.nodeId === selected.id);
       if (e) {
         body = row("Element", "E" + e.edgeId) + row("Flow", (e.flowM3S * 3600).toFixed(1) + " m³/h")
-          + row("Velocity", e.velocityMS.toFixed(2) + " m/s") + row("Head loss", e.headLossM.toFixed(2) + " m");
+          + row("Velocity", e.velocityMS.toFixed(2) + " m/s");
+        const head = (n?: number) => n == null ? "—" : n.toFixed(3) + " m";
+        body += row("ΔH ref", head(e.headLossM));
+        if (network.edges.find(edge => edge.id === e.edgeId)?.kind.kind === "pipe")
+          body += row("Pipe loss", head(displayedPipeLosses(this.bundle)(e.edgeId)));
+        const state = e.fluidState;
+        if (state) {
+          body += row("Local liquid", state.temperatureC.toFixed(2) + " °C")
+            + row("Density", state.properties.densityKgM3.toFixed(3) + " kg/m³");
+        }
+        const dp = e.valve?.dpPa ?? e.isolationDpPa;
+        if (dp !== undefined) body += row("Valve Δp", (dp / 1000).toFixed(2) + " kPa");
+        const pump = hyd.pumps.find(point => point.edgeId === e.edgeId);
+        if (pump?.closed) body += row("Pump", "Shut");
+        else if (pump?.headGainM !== undefined) body += row("Developed head", pump.headGainM.toFixed(2) + " m");
       } else if (n) {
         body = row("Node", "N" + n.nodeId) + row("Head", n.totalHeadM.toFixed(2) + " m")
           + row("Pressure", this.units.fmt("pressure", n.pressurePa) + " " + this.units.label("pressure"))
@@ -2426,7 +2465,7 @@ class PipingWorkbenchApp {
     }
   }
 
-  private rejectedDesign?: { field:HTMLInputElement; solved:boolean };
+  private pendingDesign?: { field:HTMLInputElement; solved:boolean };
 
   private designText(field: HTMLInputElement): string {
     const net = this.bundle.network;
@@ -2440,16 +2479,23 @@ class PipingWorkbenchApp {
   }
 
   private clearDesignWarning(): void {
-    this.rejectedDesign?.field.removeAttribute("aria-invalid");
-    this.rejectedDesign?.field.removeAttribute("aria-describedby");
-    this.rejectedDesign = undefined;
+    this.pendingDesign?.field.removeAttribute("aria-invalid");
+    this.pendingDesign?.field.removeAttribute("aria-describedby");
+    this.pendingDesign = undefined;
     byId("design-error").hidden = true;
   }
 
+  private suspendDesign(field: HTMLInputElement): void {
+    const solved = this.pendingDesign?.solved ?? this.solveState === "solved";
+    this.cancelPendingSolve();
+    this.pendingDesign = {field, solved};
+    this.setSolveState("ready");
+  }
+
   private restoreDesignValue(field: HTMLInputElement): void {
-    const previous = this.rejectedDesign;
+    const previous = this.pendingDesign;
     if (previous?.field !== field) return;
-    field.value = this.designText(field);
+    field.value = field.dataset.cond ? field.defaultValue : this.designText(field);
     this.clearDesignWarning();
     // No model edit took place. Avoid an expensive solve if the previous
     // results still describe this exact revision.
@@ -2457,6 +2503,7 @@ class PipingWorkbenchApp {
       this.setSolveState("solved");
       this.renderReport();
       this.renderCases();
+      this.renderReports();
     } else {
       this.scheduleLiveResolve();
     }
@@ -2472,9 +2519,7 @@ class PipingWorkbenchApp {
       : allowance ? Number.isFinite(value) && (value === 0 || value / 1000 > 0)
       : validTemperature(value);
     if (!valid) {
-      const solved = this.rejectedDesign?.solved ?? this.solveState === "solved";
-      this.cancelPendingSolve();
-      this.rejectedDesign = {field, solved};
+      this.suspendDesign(field);
       field.setAttribute("aria-invalid","true");
       field.setAttribute("aria-describedby","design-error");
       const message = byId("design-error");
@@ -2483,7 +2528,6 @@ class PipingWorkbenchApp {
       const unit = pressure ? " bar g" : allowance ? " mm" : " °C";
       message.textContent = expected + " Press Esc or leave the field to restore " + (previous ? previous + unit : "the previous value") + ".";
       message.hidden = false;
-      this.setSolveState("ready");
       this.renderCases();
       return;
     }
@@ -2516,6 +2560,7 @@ class PipingWorkbenchApp {
 
   private calculation?: AbortController;
   private cancelPendingSolve(): void {
+    if (this.consoleGeneration && !byId("mcp-modal").hidden) this.clearConsoleResult();
     this.calculation?.abort();
     this.calculation = undefined;
     this.solveGeneration++;
@@ -2542,7 +2587,7 @@ class PipingWorkbenchApp {
   }
 
   private async resolveCurrentNetwork(preserveCamera: boolean, showResults = false): Promise<void> {
-    if (this.rejectedDesign) return;
+    if (this.pendingDesign) return;
     this.cancelPendingSolve();
     const generation = this.solveGeneration;
     const stale = () => generation !== this.solveGeneration;
@@ -3004,8 +3049,15 @@ class PipingWorkbenchApp {
     const runButton = document.createElement("button");
     runButton.type = "submit";
     runButton.className = "btn btn-primary";
-    runButton.textContent = "Run";
+    runButton.textContent = command === "evaluateExpansionJoints" ? "Calculate thrust" : "Run";
+    let revision = 0;
+    if (command === "evaluateExpansionJoints") form.addEventListener("input", () => {
+      revision++;
+      clearActions();
+      results.replaceChildren();
+    });
     const run = async () => {
+      const start = revision;
       this.viewer.clearMode();
       clearActions();
       runButton.disabled = true;
@@ -3016,9 +3068,15 @@ class PipingWorkbenchApp {
         if (request.command === "checkVesselNozzles") this.viewer.setVesselNozzles(request.nozzles);
         const omittedBoxes = command === "exportPcf" || command === "exportCii" ? network.obstacles.map(b=>b.id) : [];
         const data = await engine.runNetworkCommand(network, request);
-        if (results.parentElement !== out) return;
+        if (results.parentElement !== out || start !== revision) return;
         this.recordOccasional(command, data);
         const { download, updatedNetwork } = renderCommandResult(command, data, results, omittedBoxes, network.edges.some(e => !!e.lineSpec) || !!network.plantEquipment?.length || !!network.pipingClasses?.length || !!network.linePlans?.length);
+        if (request.command === "evaluateExpansionJoints") {
+          const note = document.createElement("p");
+          note.className = "result-summary";
+          note.textContent = "E" + request.specs[0].id + " · " + request.caseId + " · Nominal pressure × effective area";
+          results.prepend(note);
+        }
         if (command === "solveModal") modalControls(results, data, this.viewer);
         if (download) {
           downloadButton.textContent = download.label;
@@ -3055,7 +3113,7 @@ class PipingWorkbenchApp {
         }
         actions.hidden = downloadButton.hidden && applyButton.hidden;
       } catch (err) {
-        showError(err);
+        if (start === revision) showError(err);
       } finally {
         runButton.disabled = false;
       }
@@ -3107,6 +3165,10 @@ class PipingWorkbenchApp {
       this.openDockTool("command", byId("command-title").textContent ?? "Analysis");
       return;
     }
+    const condition = network.conditions[0];
+    const liquidModel = network.fluid.propertyModel;
+    const temperature = condition?.temperatureC ?? network.installTemperatureC;
+    const pressure = ((condition?.pressurePa ?? 0) + 101325) / 1e5;
     const form = document.createElement("form");
     form.className = "surge-form";
     form.innerHTML = `
@@ -3127,6 +3189,12 @@ class PipingWorkbenchApp {
       <label class="field"><span>Orifice area (m²)</span><input type="number" id="surge-orifice" min="0" step="any" placeholder="none" title="Throttling orifice between the line and the tank or vessel (loss K = 2.6 on the orifice velocity head). Empty: no throttling." /></label>
       <fieldset id="surge-sampling">
         <legend>Hydraulic model and sampling</legend>
+        ${liquidModel ? `<div class="surge-liquid">
+          <strong>${escapeHtml(network.fluid.name)} · ${escapeHtml(condition?.id ?? "Ambient")} · ${temperature} °C · ${Number(pressure.toPrecision(7))} bar abs</strong>
+          <label class="field field-check"><input type="checkbox" id="surge-freeze" required /><span>Keep the initial liquid properties constant during this event</span></label>
+          All runs must share this state. Enter the bulk modulus for these conditions or specify wave speed below.
+        </div>` : ""}
+        <label class="field"><span>Bulk modulus (GPa)</span><input type="number" id="surge-bulk" min="0" step="any" ${liquidModel ? 'placeholder="Required or use speed"' : 'value="2.19"'} required /></label>
         <label class="field"><span>Wave speed (m/s)</span><input id="surge-speed" type="number" min="0.000001" step="any" placeholder="Calculated per pipe" title="Override wave speed for all pipes. Leave empty to calculate it for each pipe." /></label>
         <label class="field"><span>Withdrawal</span><select id="surge-demand"><option value="orifice">Pressure dependent</option><option value="constant">Constant flow</option></select></label>
         <label class="field"><span>Minimum pipe reaches</span><input type="number" id="surge-reaches" min="1" placeholder="4" title="Subdivisions in the pipe with the shortest travel time. Double to check the peaks." /></label>
@@ -3153,6 +3221,15 @@ class PipingWorkbenchApp {
     out.append(form, results);
     const select = form.querySelector<HTMLSelectElement>("#surge-event")!;
     const tcInput = form.querySelector<HTMLInputElement>("#surge-tc")!;
+    const speed = form.querySelector<HTMLInputElement>("#surge-speed")!;
+    const bulk = form.querySelector<HTMLInputElement>("#surge-bulk")!;
+    const syncWave = () => {
+      bulk.disabled = speed.value !== "";
+      bulk.setCustomValidity(bulk.disabled || (bulk.valueAsNumber > 0 && Number.isFinite(bulk.valueAsNumber * 1e9))
+        ? "" : "Enter a positive liquid bulk modulus or specify a wave speed.");
+    };
+    speed.oninput = bulk.oninput = syncWave;
+    syncWave();
     const startInput = form.querySelector<HTMLInputElement>("#surge-start")!;
     const exponentInput = form.querySelector<HTMLInputElement>("#surge-exponent")!;
     exponentInput.oninput = () => exponentInput.setCustomValidity(exponentInput.valueAsNumber > 0 ? "" : "Enter a positive closure exponent.");
@@ -3287,7 +3364,9 @@ class PipingWorkbenchApp {
       if (reaches.value !== "") options.minReaches = reaches.valueAsNumber;
       else if (history.checked) options.minReaches = 16;
       if (value("duration") > 0) options.durationS = value("duration");
+      if (liquidModel) options.freezeLiquid = true;
       if (value("speed") > 0) options.waveSpeedMS = value("speed");
+      else options.fluidBulkModulusPa = bulk.valueAsNumber * 1e9;
       if (value("points") > 0) options.maxHistoryPoints = value("points");
       options.demandModel = form.querySelector<HTMLSelectElement>("#surge-demand")!.value;
       options.historyNodes = probeIds();
@@ -3428,6 +3507,7 @@ class PipingWorkbenchApp {
           btn.classList.add("active");
           const tool = manifest.tools.find((item) => item.name === btn.dataset.tool);
           if (!tool) return;
+          this.clearConsoleResult();
           byId<HTMLTextAreaElement>("mcp-input").value = JSON.stringify(this.buildMcpTemplate(tool), null, 2);
           const schema = byId<HTMLDetailsElement>("mcp-schema");
           schema.hidden = !tool.inputSchema;
@@ -3449,7 +3529,7 @@ class PipingWorkbenchApp {
       : { command };
     if (Object.hasOwn(COMMAND_TITLES, command)) {
       try {
-        const read = commandInputs(command as NetworkCommand, network, document.createElement("form"));
+        const read = commandInputs(command as NetworkCommand, network, document.createElement("form"), undefined, undefined, true);
         const payload = networkCommandPayload(network, read());
         if (command === "evaluateExpansionJoints") return { ...payload, displacements: [], forces: [] };
         return payload;
@@ -3529,6 +3609,7 @@ class PipingWorkbenchApp {
   }
 
   private injectCurrentNetworkIntoMcp(): void {
+    this.clearConsoleResult();
     const area = byId<HTMLTextAreaElement>("mcp-input");
     try {
       const parsed = JSON.parse(area.value) as Record<string, unknown>;
@@ -3539,51 +3620,134 @@ class PipingWorkbenchApp {
     }
   }
 
+  private clearConsoleResult(): void {
+    this.consoleGeneration++;
+    for (const id of ["btn-mcp-check", "btn-mcp-apply"]) {
+      const button = byId<HTMLButtonElement>(id);
+      button.hidden = true;
+      button.disabled = false;
+      button.onclick = null;
+    }
+    byId("mcp-output").textContent = "";
+    byId("mcp-run-meta").textContent = "";
+    byId("mcp-review").hidden = true;
+  }
+
   private async runMcpCommand(): Promise<void> {
-    const raw = byId<HTMLTextAreaElement>("mcp-input").value;
-    const outEl = byId<HTMLElement>("mcp-output");
-    const metaEl = byId<HTMLElement>("mcp-run-meta");
-    const applyBtn = byId<HTMLButtonElement>("btn-mcp-apply");
-    this.mcpReturnedNetwork = null;
-    applyBtn.hidden = true;
+    this.clearConsoleResult();
+    const input = byId<HTMLTextAreaElement>("mcp-input");
+    const raw = input.value;
+    const source = this.bundle;
+    const snapshot = snapshotNetwork(source.network);
+    const generation = this.consoleGeneration;
+    const solvedAt = this.solveGeneration;
+    const active = () => generation === this.consoleGeneration && raw === input.value &&
+      !byId("mcp-modal").hidden && source === this.bundle && solvedAt === this.solveGeneration &&
+      snapshotNetwork(source.network) === snapshot;
+    const check = byId<HTMLButtonElement>("btn-mcp-check");
+    const apply = byId<HTMLButtonElement>("btn-mcp-apply");
+    const review = byId("mcp-review");
+    const meta = byId("mcp-run-meta");
+    const output = byId("mcp-output");
+    const show = (title: string, detail: string, hold = false) => {
+      const heading = document.createElement("strong");
+      heading.textContent = title;
+      review.querySelector('[role="status"]')!.replaceChildren(heading, detail);
+      review.dataset.state = hold ? "hold" : "checked";
+      review.hidden = false;
+    };
+    const ready = () => {
+      if (!active()) return false;
+      if (this.pendingDesign || this.importController || this.solveState === "solving" ||
+          this.solveState === "ready" || this.history.current?.snapshot !== snapshot) {
+        show("Finish the current edit first", "Resolve the draft or undo it, then run the command again.", true);
+        return false;
+      }
+      return true;
+    };
+    const reject = (error: unknown) => show("Cannot apply · current model unchanged",
+      error instanceof Error ? error.message : String(error), true);
 
     try {
       const res = await engine.executeRawCommand(raw);
-      metaEl.textContent = `${res.status.toUpperCase()} · ${res.solveMs.toFixed(1)} ms`;
-      outEl.textContent = JSON.stringify(res.raw, null, 2);
-
-      const dataObj =
-        res.data && typeof res.data === "object" ? (res.data as Record<string, unknown>) : null;
-      if (dataObj) {
-        const nested = dataObj.result as Record<string, unknown> | undefined;
-        const network = dataObj.network ?? dataObj.updatedNetwork ?? nested?.network;
-        if (network || (Array.isArray(dataObj.nodes) && Array.isArray(dataObj.edges))) {
-          this.mcpReturnedNetwork = normalizeBundle({ network: network ?? dataObj }).network;
-          applyBtn.hidden = false;
+      if (!active()) return;
+      meta.textContent = res.status.toUpperCase() + " · " + res.solveMs.toFixed(1) + " ms";
+      output.textContent = JSON.stringify(res.raw, null, 2);
+      if (res.status !== "ok") return;
+      const wire = returnedNetwork(res.data);
+      if (!wire) return;
+      check.hidden = false;
+      show("Network returned", "Check it with the live engine before applying it to this project.");
+      check.onclick = async () => {
+        if (!ready()) return;
+        check.disabled = true;
+        try {
+          const result = await checkReturnedNetwork(wire);
+          if (!ready()) return;
+          if (!result) {
+            show("Check stopped", "The current model and history are unchanged.");
+            return;
+          }
+          const { note, replacement } = describeReturn(raw, res.data, source, result.bundle);
+          const { network, evaluation } = result.bundle;
+          const verdict = evaluation.designVerdict.toUpperCase();
+          const title = network.name + " · " + network.nodes.length + " nodes · " +
+            network.edges.length + " runs · Design " + verdict;
+          check.hidden = true;
+          if (snapshotNetwork(network) === snapshot) {
+            show(title, "The returned network matches the current inputs. No revision needed.");
+            return;
+          }
+          show(title, note + " Undo restores the previous network.",
+            evaluation.designVerdict !== "pass");
+          apply.hidden = false;
+          apply.onclick = () => {
+            if (!ready()) return;
+            this.clearConsoleResult();
+            this.closeModal("mcp-modal");
+            this.selection = null;
+            this.renderedEditorKey = "";
+            this.updateExampleSelection();
+            this.loadBundle(result.bundle, false, result.solveMs, false, undefined, false, undefined, replacement);
+            this.toast(evaluation.designVerdict === "pass" ? "ok" : "warn",
+              "Network applied · design " + verdict, "Use Undo to restore the previous model.");
+          };
+          apply.focus();
+        } catch (error) {
+          if (active()) reject(error);
+        } finally {
+          if (generation === this.consoleGeneration) check.disabled = false;
         }
+      };
+    } catch (error) {
+      if (!active()) return;
+      if (output.textContent) reject(error);
+      else {
+        meta.textContent = "ERROR";
+        output.textContent = error instanceof Error ? error.message : String(error);
       }
-    } catch (err) {
-      metaEl.textContent = "ERROR";
-      outEl.textContent = err instanceof Error ? err.message : String(err);
     }
   }
 
   // ── Bundle State & Rendering ──────────────────────────────────────
 
-  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string, restoringHistory = false, saved?: AutosavedModel): void {
+  private loadBundle(bundle: PipingBundle, preserveCamera: boolean, solveMs: number, inheritNotes = !this.historyResetPending, solveError?: string, restoringHistory = false, saved?: AutosavedModel, replacement = false): void {
+    document.querySelector<HTMLDialogElement>("#shoe-sheets[open]")?.close();
+    this.reportWindow.clear("Loading the model…");
     this.cancelPendingSolve();
     this.clearPreviousChecks();
     // Undo/redo has already moved the history cursor. A new route starts its own provenance.
     if (inheritNotes) Object.assign(bundle, this.history.current?.notes);
     this.stressDraft = solveError && bundle.importFormat === "stress" ? "validated" : undefined;
-    if (this.historyResetPending) {
+    if (this.historyResetPending || replacement) {
+      this.selection = null;
       this.setDrawingFocus(false);
       this.pinOverview=false;
       this.flangeBook.reset();
       this.clearStructure();
       this.catalogRead++;
-      this.catalogHistory = new WeakMap();
-      if(this.catalog) this.applyCatalog();
+      if (this.historyResetPending) this.catalogHistory = new WeakMap();
+      if (this.catalog) this.applyCatalog(undefined, true);
       byId<HTMLSelectElement>("deform-compare").value = "";
       this.band = undefined;
       this.nozzleMode = "off";
@@ -3595,6 +3759,9 @@ class PipingWorkbenchApp {
       this.readingLoadModel = false;
       window.clearTimeout(this.stabileoTimer);
       this.stabileoModel = null;
+      this.savedLinks = undefined;
+      this.linkRead++;
+      this.linkProblem = "";
       this.renderStabileoModelName();
       for (const id of ["stabileo-dx", "stabileo-dy", "stabileo-dz", "stabileo-rot", "stabileo-tol"]) {
         const input = byId<HTMLInputElement>(id);
@@ -3602,7 +3769,7 @@ class PipingWorkbenchApp {
       }
     }
     byId("structure-demo").hidden = !bundle.network.nodes.some(n => n.name === "RACK_MID");
-    this.strokeReview.reset(bundle, this.historyResetPending);
+    this.strokeReview.reset(bundle, this.historyResetPending || replacement);
     this.scheduledVessels.clear();
     byId<HTMLFormElement>("nozzle-assign").reset();
     this.previewSource = undefined;
@@ -3656,7 +3823,7 @@ class PipingWorkbenchApp {
       this.renderStatusCounts();
       byId("case-count").textContent = "0";
       this.syncTableSelection();
-      this.recordHistory(restoringHistory, saved);
+      this.recordHistory(restoringHistory, saved, replacement);
       return;
     }
     // Never apply the previous bundle's cases to a new solve. rebuildCases()
@@ -3674,7 +3841,7 @@ class PipingWorkbenchApp {
     this.renderStatusCounts();
     this.rebuildCases();
     this.syncTableSelection();
-    this.recordHistory(restoringHistory, saved);
+    this.recordHistory(restoringHistory, saved, replacement);
   }
 
   private showStorageWarning(): void {
@@ -3719,7 +3886,7 @@ class PipingWorkbenchApp {
   }
 
   /** Record inputs only after the engine accepts them, including validated geometry. */
-  private recordHistory(restoringHistory: boolean, saved?: AutosavedModel): void {
+  private recordHistory(restoringHistory: boolean, saved?: AutosavedModel, replacement = false): void {
     const network = this.bundle.network;
     const snapshot = snapshotNetwork(network);
     const state = this.solveState === "preview" ? "preview" : this.solveState === "solved" ? "solved" : "geometry";
@@ -3731,7 +3898,9 @@ class PipingWorkbenchApp {
       this.historyResetPending = false;
     } else if (!restoringHistory) {
       const before = this.history.current;
-      this.history.record(snapshot, before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model", importNotes(this.bundle), state);
+      const label = replacement ? "Replace network from console" :
+        before ? describeChange(JSON.parse(before.snapshot), network) : "Edit model";
+      this.history.record(snapshot, label, importNotes(this.bundle), state, replacement);
     }
     this.rememberCatalog();
     this.autosave();
@@ -3785,7 +3954,8 @@ class PipingWorkbenchApp {
       const message = dirty ? "Unsolved edit" : direction < 0 ? current.label : target.label;
       const reviewing = this.reviewingHistory();
       this.renderedEditorKey = "";
-      this.loadBundle(res.bundle, true, problem ? 0 : res.solveMs, true, problem, true);
+      const replacement = !dirty && (direction < 0 ? current : target).replacesNetwork === true;
+      this.loadBundle(res.bundle, !replacement, problem ? 0 : res.solveMs, true, problem, true, undefined, replacement);
       if (reviewing) byId("btn-history").click();
       this.toast("ok", direction < 0 ? "Undo" : "Redo", message);
     } catch (error) {
@@ -3810,7 +3980,16 @@ class PipingWorkbenchApp {
     this.sideReview.close();
     this.viewer.move.close();
     byId<HTMLButtonElement>("btn-move-node").disabled = ["loading","solving","ready","preview"].includes(state);
+    if(state!=="solved") document.querySelector<HTMLDialogElement>("#shoe-sheets[open]")?.close();
     this.solveState = state;
+    if (state !== "solved") {
+      this.supportSheets = null;
+      this.exportRevision++;
+      window.clearTimeout(this.stabileoTimer);
+      document.querySelector<HTMLDialogElement>("#structure-exchange[open]")?.close();
+      for (const id of ["btn-report-stabileo","btn-report-sheet-json","save-support-links","load-support-links"])
+        byId<HTMLButtonElement>(id).disabled = true;
+    }
     this.refreshStopReaction();
     const updating=state==="ready" || state==="solving" || state==="loading";
     if(updating) this.clearance.clear();
@@ -3836,9 +4015,9 @@ class PipingWorkbenchApp {
     chip.disabled = state === "loading" || state === "solving" || state === "preview" || (state === "solved" && !hasIssues);
     chip.title = state === "failed" ? "Open solve error" : state === "ready" ? "Solve current line"
       : state === "solved" && hasIssues ? "Open issues" : "";
-    if (state === "ready" && this.rejectedDesign) {
+    if (state === "ready" && this.pendingDesign) {
       chip.disabled = true;
-      label = "Check design input";
+      label = this.pendingDesign.field.dataset.cond ? "Editing condition" : "Check design input";
       chip.title = label;
     }
     const geometryOnly = state === "failed" && (this.bundle.importFormat === "pcf" || this.bundle.importFormat === "cii" || this.bundle.importFormat === "stress");
@@ -3854,8 +4033,8 @@ class PipingWorkbenchApp {
       chip.title = problem ?? "Open solve error";
       byId("engine-status-text").textContent = "Geometry only · no coupled results";
     }
-    for (const id of ["btn-report-csv", "btn-report-csv-all", "btn-report-print"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
-    byId<HTMLButtonElement>("btn-solve").disabled = !!this.rejectedDesign || state === "solving" || state === "loading";
+    for (const id of ["btn-report-window", "btn-report-csv", "btn-report-csv-all", "btn-report-print"]) byId<HTMLButtonElement>(id).disabled = !hasResults;
+    byId<HTMLButtonElement>("btn-solve").disabled = !!this.pendingDesign || state === "solving" || state === "loading";
     for (const id of ["btn-export-md", "btn-export-html", "btn-dl-md-2", "btn-dl-html-2", "btn-copy-md"]) {
       byId<HTMLButtonElement>(id).disabled = !hasResults || !this.bundle.report;
     }
@@ -3871,6 +4050,8 @@ class PipingWorkbenchApp {
       byId("report-preview").textContent = "Solve the current model to view its report.";
       byId("hanger-stroke").hidden = true;
       byId("hanger-stroke").replaceChildren();
+      this.reportWindow.clear(problem || (this.pendingDesign ? "Finish or cancel the design edit in the workbench." :
+        state === "solving" ? "Calculating the current model…" : "Results unavailable. Solve the current model in the workbench."));
       byId("report-body").replaceChildren();
       byId("print-root").replaceChildren();
       byId("nozzle-assign").hidden = true;
@@ -3991,7 +4172,8 @@ class PipingWorkbenchApp {
       const bend = edge.kind.kind === "pipe" ? edge.kind.bendRadiusM : undefined;
       const lock = network.stressData?.inlineComponents?.[edge.id]
         ? 'disabled title="Size locked by a recorded inline component."' : "";
-      const dnSelect = `<select class="cell-input" ${lock} data-edit="dn" data-edge="${edge.id}" aria-label="DN of E${edge.id}">${
+      const dnLock = edge.strainer ? 'disabled title="Remove the strainer before resizing this run."' : lock;
+      const dnSelect = `<select class="cell-input" ${dnLock} data-edit="dn" data-edge="${edge.id}" aria-label="DN of E${edge.id}">${
         [...new Set<number>([...STANDARD_DNS, edge.kind.dn])].sort((a, b) => a - b)
           .map((d) => `<option value="${d}"${d === edge.kind.dn ? " selected" : ""}>${d}</option>`).join("")}</select>`;
       const schSelect = `<select class="cell-input" ${lock} data-edit="sch" data-edge="${edge.id}" aria-label="Schedule of E${edge.id}">${
@@ -4088,33 +4270,50 @@ class PipingWorkbenchApp {
     const condition = network.conditions.find((item) => item.id === evaluation.stress.conditionId);
     byId("governing-condition").textContent = condition && ["solved", "preview"].includes(this.solveState)
       ? `Stress result · ${condition.name || condition.id}` : "";
+    // A solve can finish while the user reads the next cell after pressing Tab.
+    // Restore only the same field of the same condition in the current model.
+    const active = document.activeElement;
+    const keep = !this.historyResetPending && active instanceof HTMLInputElement &&
+      active.matches("#cases-table [data-cond]") ? active : undefined;
+    const readOnly = engine.mode !== "wasm";
+    byId<HTMLButtonElement>("btn-add-condition").disabled = readOnly;
     const cell = (index: number, field: string, value: string, label: string, numeric = true) =>
-      `<input class="cell-input${numeric ? " num" : ""}" type="text" ${numeric ? 'inputmode="decimal"' : ""} data-cond="${index}" data-field="${field}"
+      `<input class="cell-input${numeric ? " num" : ""}" type="text" ${numeric ? 'inputmode="decimal"' : ""} data-cond="${index}" data-field="${field}" ${readOnly ? "readonly" : ""}
         value="${escapeHtml(value)}" aria-label="${escapeHtml(label)}" />`;
-    this.setGridRows("cases-table", network.conditions.map((item, index) => `<tr>
+    this.setGridRows("cases-table", network.conditions.map((item, index) => `<tr data-condition-id="${escapeHtml(item.id)}">
       <td>${cell(index, "name", item.name || item.id, `Condition ${index + 1} name`, false)}${index === 0 ? '<span class="row-detail">Primary</span>' : ""}</td>
       <td class="num">${cell(index, "t", item.temperatureC.toFixed(1), `${item.name} temperature`)}</td>
       <td class="num">${cell(index, "p", (item.pressurePa / 1e5).toFixed(2), `${item.name} pressure`)}</td>
       <td class="num">${cell(index, "n", item.cycles ? String(item.cycles) : "", `${item.name} cycles`)}</td>
-      <td>${index === 0 ? "" : `<button type="button" class="icon-close" data-remove-cond="${index}" aria-label="Remove ${escapeHtml(item.name)}" title="Remove this condition">×</button>`}</td>
+      <td>${index === 0 || readOnly ? "" : `<button type="button" class="icon-close" data-remove-cond="${index}" aria-label="Remove ${escapeHtml(item.name)}" title="Remove this condition">×</button>`}</td>
     </tr>`), 5, "No operating conditions.");
     if (this.pendingConditionFocus !== undefined) {
       const input = document.querySelector<HTMLInputElement>(`#cases-table [data-cond="${this.pendingConditionFocus}"][data-field="t"]`);
       this.pendingConditionFocus = undefined;
       input?.focus();
       input?.select();
+    } else if (keep) {
+      const next = document.querySelector<HTMLInputElement>(
+        `#cases-table [data-cond="${keep.dataset.cond}"][data-field="${keep.dataset.field}"]`);
+      if (next && next.closest("tr")?.dataset.conditionId === keep.closest("tr")?.dataset.conditionId) {
+        next.focus({preventScroll:true});
+        next.setSelectionRange(keep.selectionStart,keep.selectionEnd);
+      }
     }
   }
 
   /** Edits one cell of the operating conditions table; bad values put the old one back. */
   private editCondition(input: HTMLInputElement): void {
     const condition = this.bundle.network.conditions[Number(input.dataset.cond)];
-    if (!condition) return;
+    if (!condition || input.readOnly) return;
     const raw = input.value.trim().replace(",", ".");
     const value = Number(raw);
     const field = input.dataset.field;
     if (field === "name") {
-      if (!raw) return this.renderCases();
+      if (!raw || input.value.trim() === condition.name) {
+        input.value = input.defaultValue;
+        return this.restoreDesignValue(input);
+      }
       condition.name = input.value.trim();
     } else if (field === "t" && raw && validTemperature(value)) {
       condition.temperatureC = value;
@@ -4126,10 +4325,12 @@ class PipingWorkbenchApp {
     } else {
       this.toast("warn", "Operating conditions", field === "n" ? "Cycles must be a whole number above zero, or empty for the code default."
         : field === "p" ? pressurePrompt : temperaturePrompt);
-      return this.renderCases();
+      input.value = input.defaultValue;
+      return this.restoreDesignValue(input);
     }
-    if (field !== "name") this.scheduleLiveResolve();
-    else this.renderCases();
+    this.clearDesignWarning();
+    // The name is part of the calculation record, reports and revision history.
+    this.scheduleLiveResolve();
   }
 
   private addCondition(): void {
@@ -4364,6 +4565,14 @@ class PipingWorkbenchApp {
       this.renderCaseTables();
       this.renderReports();
     });
+    byId("btn-report-window").addEventListener("click", () => {
+      if (this.solveState !== "solved" && this.solveState !== "preview") return;
+      if (!this.reportWindow.open()) {
+        this.toast("warn", "Window blocked", "Allow pop-ups for this site or continue in Reports.");
+        return;
+      }
+      this.renderReports();
+    });
     const reportSelect = byId<HTMLSelectElement>("report-select");
     reportSelect.innerHTML = REPORTS.map((r) => `<option value="${r.id}">${escapeHtml(r.label)}</option>`).join("");
     reportSelect.addEventListener("change", () => {
@@ -4431,6 +4640,43 @@ class PipingWorkbenchApp {
         this.viewer.resize();
       }
     });
+    byId("save-support-links").onclick = async () => {
+      const state = this.currentSupportSheets();
+      if (!state?.links || !this.stabileoReady(state)) return;
+      const links = state.links;
+      const record = await writeLinks(links);
+      if (this.currentSupportSheets()?.links !== links || !this.stabileoReady(state)) return;
+      downloadText(slugify(this.bundle.network.name)+"-support-links.json",record,"application/json");
+      this.savedLinks = links;
+      this.updateLinkReview(state);
+      this.renderReports();
+    };
+    const linkFile = byId<HTMLInputElement>("support-links-file");
+    byId("load-support-links").onclick = () => linkFile.click();
+    linkFile.onchange = async () => {
+      const file = linkFile.files?.[0];
+      linkFile.value = "";
+      if (!file || this.solveState !== "solved") return;
+      const read = ++this.linkRead;
+      this.linkProblem = "Reading support links…";
+      this.refreshLinkReview();
+      try {
+        const links = await readLinks(await file.text());
+        if (this.linkRead !== read) return;
+        this.savedLinks = links;
+        this.linkProblem = "";
+      } catch {
+        if (this.linkRead !== read) return;
+        this.linkProblem = "Invalid support links file. Load the original file or clear the comparison.";
+      }
+      this.refreshLinkReview();
+    };
+    byId("clear-support-links").onclick = () => {
+      this.linkRead++;
+      this.savedLinks = undefined;
+      this.linkProblem = "";
+      this.refreshLinkReview();
+    };
     bindStructureExchange(() => {
       const state = this.currentSupportSheets();
       return this.solveState === "solved" && this.bundle.evaluation.stress.converged && this.stabileoModel &&
@@ -4638,7 +4884,19 @@ class PipingWorkbenchApp {
         <select aria-label="Switch to case with reactions"><option value="">Choose case</option>
         ${available.map(c => `<option value="${escapeHtml(c.key)}">${escapeHtml(c.name + " " + c.type)}</option>`).join("")}</select></label>` : ""}
       ${this.viewer.hasDeformedShape ? `<p><span class="legend-deformed"></span> Deformed ×${this.deformScale} · <span class="legend-ghost"></span> Undeformed</p>` : ""}
+      ${this.catalog?.accessories.some(row => row.family==="pipeShoe")
+        ? '<button data-shoe-drawings>Pipe shoe drawings…</button>' : ""}
       <small>Support geometry is schematic.</small>`;
+    const drawings = el.querySelector<HTMLButtonElement>("[data-shoe-drawings]");
+    if (drawings) drawings.onclick = () => {
+      const net=this.bundle.network, catalog=this.catalog;
+      if(!catalog) return;
+      try {
+        openShoeSheets(net,catalog,node?.id,()=>this.bundle.network===net && this.catalog===catalog,
+          (id,tag,rev,svg)=>downloadText(`shoe-N${id}-${slugify(tag).slice(0,48)}-rev-${slugify(rev).slice(0,32)}.svg`,
+            svg,"image/svg+xml;charset=utf-8"));
+      } catch (error) { this.toast("warn","Pipe shoe drawings",String(error)); }
+    };
     motion?.(el.querySelector<HTMLElement>(".rack-motion")!);
     el.querySelector<HTMLButtonElement>("header button:last-child")!.onclick = () => button.click();
     el.querySelector<HTMLButtonElement>("[data-tags]")!.onclick = () => {
@@ -4935,7 +5193,7 @@ class PipingWorkbenchApp {
     this.renderCaseTables();
     this.renderLegend();
     this.renderSupportLegend();
-    if (this.resultGrid === "reports") this.renderReports();
+    if (this.resultGrid === "reports" || this.reportWindow.active) this.renderReports();
   }
 
   private syncSplitLabels(): void {
@@ -5053,13 +5311,16 @@ class PipingWorkbenchApp {
     if (!automatic) this.catalogHistory = new WeakMap();
     this.catalogRead++;
     this.sideReview.closeFlanges();
+    document.querySelector<HTMLDialogElement>("#shoe-sheets[open]")?.close();
     this.catalog=data;
     if (data && this.history.current?.snapshot === snapshotNetwork(this.bundle.network)) this.rememberCatalog();
     this.clearance.clear();
     this.viewer.setCatalog(data);
+    if(this.showSupportLegend) this.renderSupportLegend();
     if (this.mode === "property") this.renderLegend();
     byId("catalog-status").textContent=data ? [data.spec,data.source,data.revision,data.valves.length+" valves",
-      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments",data.envelopes.length+" envelopes",data.accessories.some(a=>a.template)?"Declared · visual only":"Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
+      data.accessories.length+" accessories",data.reducers.length+" reducers",data.lines.length+" line assignments",data.envelopes.length+" envelopes",...(data.equipmentMeshes?.length ? [data.equipmentMeshes.length+" GLB · export catalog to retain"] : []),
+      data.equipmentMeshes?.length || data.accessories.some(a=>a.template)?"Declared · visual only":"Declared · schematic"].join(" · ") : "Schematic · no catalog loaded";
     this.refreshProject();
     this.renderReviewContext();
   }
@@ -5125,7 +5386,8 @@ class PipingWorkbenchApp {
   private validateCatalog(net:PipingNetwork) {
     if(!this.catalog) return;
     try { parseCatalog(JSON.stringify(this.catalog),net); }
-    catch {
+    catch (err) {
+      if (this.catalog.equipmentMeshes?.length) this.toast("warn", "Visual catalog removed", String(err) + " Undo the edit or reload a compatible catalog.");
       this.applyCatalog(undefined, true);
       byId("catalog-status").textContent="Catalog removed after incompatible network change.";
     }
@@ -5310,7 +5572,21 @@ class PipingWorkbenchApp {
     });
   }
 
+  private updateLinkReview(state:SupportSheets): void {
+    const waiting = this.linkProblem || (this.savedLinks && !state.links ? "Load the structural model to compare saved links." : "");
+    state.linkReview = waiting ? {held:true, message:waiting, rows:[]} :
+      this.savedLinks && state.links ? compareLinks(this.savedLinks, state.links) : undefined;
+  }
+
+  private refreshLinkReview(): void {
+    document.querySelector<HTMLDialogElement>("#structure-exchange[open]")?.close();
+    const state = this.currentSupportSheets();
+    if (state) this.updateLinkReview(state);
+    this.renderReports();
+  }
+
   private stabileoReady(state?: SupportSheets): boolean {
+    if (this.solveState !== "solved" || this.linkProblem || state?.linkReview?.held || (this.savedLinks && !state?.links)) return false;
     if (!state?.sheets.length || this.readingLoadModel || !this.validStabileoPlacement() || state.exportStatus) return false;
     const plain = this.stabileoOptions() === null;
     return state.sheets.every((sheet, i) => sheet.converged && sheet.initialStiffnessOnly === false && !sheet.transferIssue &&
@@ -5319,11 +5595,14 @@ class PipingWorkbenchApp {
   }
 
   private invalidateStabileoExports(): void {
+    document.querySelector<HTMLDialogElement>("#structure-exchange[open]")?.close();
     window.clearTimeout(this.stabileoTimer);
     this.exportRevision++;
     const state = this.currentSupportSheets();
     if (state) {
       state.exports = undefined;
+      state.links = undefined;
+      this.updateLinkReview(state);
       state.exportStatus = this.validStabileoPlacement() ? "Updating Stabileo export…" : "Check the placement and tolerance.";
     }
     this.renderReports();
@@ -5354,6 +5633,10 @@ class PipingWorkbenchApp {
           if (revision !== this.exportRevision) return;
           if (options.structuralModel !== undefined && exports.some(e => !e.mergedModel?.trim()))
             throw new Error("No merged model was returned. Check the destination.");
+          const links = options.structuralModel === undefined ? undefined : await captureLinks(options.structuralModel,sheets,exports);
+          if (revision !== this.exportRevision || this.currentSupportSheets() !== state) return;
+          state.links = links;
+          this.updateLinkReview(state);
           state.exports = exports;
           state.exportStatus = undefined;
         } catch (err) {
@@ -5370,12 +5653,12 @@ class PipingWorkbenchApp {
   }
 
   private currentSupportSheets(): SupportSheets | undefined {
-    return this.supportSheets?.bundle === this.bundle ? this.supportSheets.state : undefined;
+    return this.solveState === "solved" && this.supportSheets?.bundle === this.bundle ? this.supportSheets.state : undefined;
   }
 
   /** Computes the support load sheet of every operating condition once per solved bundle. */
   private ensureSupportSheets(): void {
-    if (this.currentSupportSheets()) return;
+    if (this.solveState !== "solved" || this.currentSupportSheets()) return;
     const bundle = this.bundle;
     const state: SupportSheets = { sheets: [], status: "Computing the support load sheet…" };
     this.supportSheets = { bundle, state };
@@ -5459,6 +5742,11 @@ class PipingWorkbenchApp {
         summary.dataset.tone = "warn";
       return;
     }
+    if (state.linkReview?.held) {
+      summary.dataset.tone = "warn";
+      summary.textContent = state.linkReview.message;
+      return;
+    }
     if (!this.stabileoReady(state)) {
       summary.dataset.tone = "warn";
       summary.textContent = "Structural download unavailable. Review the support sheet and destination.";
@@ -5474,7 +5762,8 @@ class PipingWorkbenchApp {
     const total = (kind: string) => positions.filter(s => s.target.kind === kind).length;
     const members = total("member"), loose = total("unmatched");
     summary.dataset.tone = loose ? "warn" : "";
-    summary.textContent = `${count} · ${total("node")} on nodes · ${members} on members · ${loose} unmatched. ` +
+    summary.textContent = (state.linkReview ? state.linkReview.message + " " : "") +
+      `${count} · ${total("node")} on nodes · ${members} on members · ${loose} unmatched. ` +
       (loose ? "Unmatched loads remain on disconnected nodes. " : "") +
       (members ? "Use the merged model for member loads. " : "") +
       "JSON stays in plant axes.";
@@ -5500,13 +5789,36 @@ class PipingWorkbenchApp {
     if (sheetReport) this.renderTransferSummary(this.currentSupportSheets());
     byId<HTMLButtonElement>("btn-report-stabileo").disabled = !sheetReady || !this.stabileoReady(this.currentSupportSheets());
     byId<HTMLButtonElement>("btn-report-sheet-json").disabled = !sheetReady;
-    if (this.resultGrid !== "reports") return;
-    this.renderNozzlePicker();
-    this.strokeReview.render(byId("hanger-stroke"), this.reportId === "hangers", this.bundle, this.caseSet,
-      this.units, () => this.renderReports(), downloadText);
+    const sheets = this.currentSupportSheets();
+    byId<HTMLButtonElement>("save-support-links").disabled = !sheetReady || !sheets?.links || !this.stabileoReady(sheets);
+    byId<HTMLButtonElement>("load-support-links").disabled = !sheetReady;
+    byId("clear-support-links").hidden = !this.savedLinks && !this.linkProblem;
+    const docked = this.resultGrid === "reports";
+    const detached = this.reportWindow.active;
+    if (!docked && !detached) return;
+    if (docked) {
+      this.renderNozzlePicker();
+      this.strokeReview.render(byId("hanger-stroke"), this.reportId === "hangers", this.bundle, this.caseSet,
+        this.units, () => this.renderReports(), downloadText);
+    }
     if (sheetReport) this.ensureSupportSheets();
     const tables = buildReport(this.reportId, this.bundle, this.caseSet, this.units, this.reportCaseKeys(), this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits);
-    byId("report-body").innerHTML = tables.map((t) => tableToHtml(t, stressRatioColor)).join("");
+    if (docked) byId("report-body").innerHTML = tables.map((t) => tableToHtml(t, stressRatioColor)).join("");
+    if (detached) {
+      const selected = (id: string) => byId<HTMLSelectElement>(id).selectedOptions[0]?.textContent ?? "";
+      const design = designSummary(this.bundle.evaluation);
+      this.reportWindow.render({
+        project: this.bundle.network.name,
+        summary: this.reportId === "summary",
+        report: selected("report-select"),
+        basis: perCase ? selected(this.reportCase === SELECTED_CASE ? "case-select" : "report-case-select") : "",
+        units: this.units.system + " · " + this.units.describe(),
+        verdict: design.label,
+        reason: design.reason,
+        preview: this.solveState === "preview",
+        tables,
+      }, stressRatioColor);
+    }
   }
 
   /** Every report for every case on one printable page (the browser can save it as PDF). */
@@ -5959,6 +6271,18 @@ class PipingWorkbenchApp {
     byId<HTMLElement>("hydraulics-meta").textContent =
       `${hyd.iterations ?? "—"} iter · v_max ${evaluation.maxVelocityMS.toFixed(2)} m/s`;
 
+    const ref = hyd.referenceFluid;
+    const differs = (state: typeof ref) => state && ref &&
+      (state.temperatureC !== ref.temperatureC || state.pressureAbsPa !== ref.pressureAbsPa);
+    const overrides = hyd.edges.filter(e => differs(e.fluidState)).length;
+    const constant = !ref && !hyd.edges.some(e => e.fluidState) && !network.fluid.propertyModel;
+    const props = ref?.properties ?? (constant ? network.fluid : undefined);
+    const basis = ref ? `Reference · ${ref.temperatureC.toFixed(2)} °C · ${(ref.pressureAbsPa/1000).toFixed(2)} kPa abs` : "Constant properties";
+    byId("hydraulic-basis").textContent = props
+      ? `${basis} · ρ ${props.densityKgM3.toFixed(3)} kg/m³ · Pv ${(props.vaporPressurePa/1000).toFixed(3)} kPa abs` +
+        (overrides ? ` · ${overrides} local ${overrides === 1 ? "state" : "states"} in Pipes` : "")
+      : "Hydraulic reference unavailable. Recalculate to see the liquid properties.";
+
     byId("hydraulic-pressure-heading").textContent = `P (${this.units.label("pressure")})`;
     const nodesBody = byId<HTMLTableElement>("hydraulics-nodes-table").tBodies[0];
     nodesBody.innerHTML = hyd.nodes
@@ -5979,11 +6303,16 @@ class PipingWorkbenchApp {
       .join("");
 
     const edgesBody = byId<HTMLTableElement>("hydraulics-edges-table").tBodies[0];
+    const pipeLoss = displayedPipeLosses(this.bundle);
     edgesBody.innerHTML = hyd.edges
       .map((eh) => {
         const edge = edgeMap.get(eh.edgeId);
         const name = edge?.name ?? `E${eh.edgeId}`;
         const dn = edge ? edge.kind.dn : 0;
+        const local = eh.fluidState;
+        const stateTitle = local ? `Properties at ${local.temperatureC.toFixed(2)} °C and ${(local.pressureAbsPa / 1000).toFixed(2)} kPa abs` : "";
+        const plainValve = edge?.kind.kind === "valve" && !edge.kind.control ? edge.kind : undefined;
+        const dpPa = plainValve ? eh.isolationDpPa : eh.valve?.dpPa;
         return `
           <tr class="clickable" data-select-edge="${eh.edgeId}">
             <td>${this.rowButton(`E${eh.edgeId}`, name)}</td>
@@ -5992,9 +6321,12 @@ class PipingWorkbenchApp {
             <td class="num">${eh.velocityMS.toFixed(2)}</td>
             <td class="num">${eh.reynolds === undefined ? "—" : eh.reynolds.toExponential(2)}</td>
             <td class="num">${number(eh.frictionFactor, 4)}</td>
-            <td class="num">${number(eh.minorLossHeadM, 3)}</td>
-            <td class="num">${eh.headLossM.toFixed(2)}</td>
-            <td>${valveStatusCell(eh.valve)}</td>
+            <td class="num" data-minor-loss>${number(eh.minorLossHeadM, 3)}</td>
+            <td class="num" data-pipe-loss>${number(pipeLoss(eh.edgeId), 3)}</td>
+            <td class="num" data-reference-drop>${number(eh.headLossM, 3)}</td>
+            <td class="num${differs(local) ? " liquid-override" : ""}" title="${stateTitle}">${number(local?.properties.densityKgM3 ?? (constant ? network.fluid.densityKgM3 : undefined), 3)}</td>
+            <td>${plainValve ? (plainValve.open ? "Isolation · open" : "Isolation · closed") : valveStatusCell(eh.valve)}</td>
+            <td class="num">${number(dpPa === undefined ? undefined : dpPa / 1000, 1)}</td>
           </tr>`;
       })
       .join("");
@@ -6014,8 +6346,8 @@ class PipingWorkbenchApp {
                   <td class="num">${number(p.efficiency === undefined ? undefined : p.efficiency * 100, 1, "%")}</td>
                   <td class="num">${number(p.bepPercent, 1, "%")}</td>
                   <td class="num">${p.npshAvailableM.toFixed(2)}</td>
-                  <td class="num">${number(p.npshRequiredM, 2)}</td>
-                  <td class="num ${p.cavitating ? "text-fail" : ""}">${unverified.has(p.edgeId) ? "Incomplete" : number(p.marginM, 2, " m")}</td>
+                  <td class="num">${p.closed ? "—" : number(p.npshRequiredM, 2)}</td>
+                  <td class="num ${p.cavitating ? "text-fail" : ""}">${p.closed ? "—" : unverified.has(p.edgeId) ? "Incomplete" : number(p.marginM, 2, " m")}</td>
                 </tr>`,
             )
             .join("");
@@ -6166,6 +6498,8 @@ class PipingWorkbenchApp {
       `;
     }
 
+    const componentLocked = !edge.strainer && (net.stressData?.sections?.[edge.id] ||
+      net.stressData?.inlineComponents?.[edge.id] || this.catalog?.reducers.some(v=>v.edge===edge.id));
     // The model's own materials first, then catalog grades it does not have yet (by name).
     const ownNames = new Set(Object.values(net.materials).map((m) => m.name));
     const materialOpts = [
@@ -6187,7 +6521,9 @@ class PipingWorkbenchApp {
       ${specificHtml}
       <div class="row-actions">
         ${edge.kind.kind === "pipe" && !net.stressData?.sections?.[edge.id] && !net.stressData?.inlineComponents?.[edge.id] ? '<button type="button" class="btn btn-xs" id="btn-ed-sizes">Compare sizes…</button><button type="button" class="btn btn-xs" id="btn-ed-bypass">Reroute…</button>' : ""}
+        ${edge.kind.kind === "pipe" && !componentLocked ? `<button type="button" class="btn btn-xs" id="btn-ed-strainer">${edge.strainer ? (edge.strainer.kind==="y" ? "Y" : "Basket")+" strainer…" : "Add strainer…"}</button>` : ""}
         ${edge.kind.kind==="pump" ? '<button type="button" class="btn btn-xs" id="btn-ed-installation">Shaft and nozzles…</button>' : ""}
+        ${edge.pumpDrawing ? '<button type="button" class="btn btn-xs" id="btn-inspect-casing">Inspect casing</button>' : ""}
         ${edge.kind.kind==="pump" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-pump-routes">Suggest routes…</button>' : ""}
         ${edge.kind.kind!=="pipe" && net.stressData?.sections?.[edge.id]?.rigidMassKg==null ? '<button type="button" class="btn btn-xs" id="btn-ed-relocate">Move equipment…</button><button type="button" class="btn btn-xs" id="btn-ed-access">Reserve access…</button>' : ""}
         <button type="button" class="btn btn-xs" id="btn-ed-apply-line" title="Give every pipe and valve run this run's diameter, schedule and material">Apply to all runs</button>
@@ -6215,10 +6551,20 @@ class PipingWorkbenchApp {
       for (const id of ["ed-e-dn","ed-e-sched","ed-e-mat","btn-ed-split","btn-ed-pump","btn-ed-valve","ed-e-at"])
         byId<HTMLInputElement>(id).disabled = true;
     }
-    if (net.edges.some(e => e.kind.kind !== "pump" && (net.stressData?.sections?.[e.id] || net.stressData?.inlineComponents?.[e.id]))) {
+    if (edge.strainer) {
+      for (const id of ["ed-e-dn", "btn-ed-split", "btn-ed-pump", "btn-ed-valve", "ed-e-at",
+        "btn-ed-add-loop", "btn-ed-bypass", "btn-ed-sizes"]) {
+        const control = document.getElementById(id) as HTMLInputElement | null;
+        if (control) {
+          control.disabled = true;
+          control.title = "Remove the strainer before changing run size or topology.";
+        }
+      }
+    }
+    if (net.edges.some(e => e.kind.kind !== "pump" && (e.strainer || net.stressData?.sections?.[e.id] || net.stressData?.inlineComponents?.[e.id]))) {
       const applyLine = byId<HTMLButtonElement>("btn-ed-apply-line");
       applyLine.disabled = true;
-      applyLine.title = "This action affects every pipe and valve in the model. Recorded sections or weighted components prevent a model-wide size change.";
+      applyLine.title = "This action affects every pipe and valve in the model. Recorded sections, strainers or weighted components prevent a model-wide size change.";
     }
     if (edge.kind.kind === "pump" && edge.hydraulicData?.pumpCurve) {
       const note = document.createElement("p");
@@ -6349,6 +6695,29 @@ class PipingWorkbenchApp {
       }
     });
 
+    document.getElementById("btn-ed-strainer")?.addEventListener("click", () => {
+      if (engine.mode !== "wasm" || this.solveState !== "solved")
+        return this.toast("warn", "Strainer layout", "Solve the network first.");
+      const network = this.bundle.network;
+      const snapshot = snapshotNetwork(network);
+      const current = () => this.solveState === "solved" && network === this.bundle.network && snapshotNetwork(network) === snapshot;
+      if (this.layout === "table") this.setLayout("split");
+      try {
+        editStrainer(this.bundle, edgeId, this.viewer, current, next => {
+          if (!current()) return this.toast("warn", "Model changed", "Reopen the strainer editor.");
+          this.bundle.network = next;
+          this.renderedEditorKey = "";
+          void this.resolveCurrentNetwork(true);
+        });
+      } catch (error) { this.toast("warn", "Strainer layout", String(error)); }
+    });
+
+    document.getElementById("btn-inspect-casing")?.addEventListener("click", () => {
+      if (!this.viewer.hasSplitCase(edgeId)) {
+        this.toast("warn", "Generic casing shown", "Check the horizontal shaft, centre and two side connections. Solve the model again.");
+      }
+      this.viewer.focusPumpBody(edgeId);
+    });
     document.getElementById("btn-ed-installation")?.addEventListener("click", () => {
       if (engine.mode !== "wasm" || this.solveState !== "solved")
         return this.toast("warn", "Pump installation", "Solve the network first.");
@@ -6533,13 +6902,13 @@ class PipingWorkbenchApp {
       id: e2, name: `${label}_VALVE_${e2}`, from: n1, to: n2, material: edge.material,
       kind: { kind: "valve", dn: edge.kind.dn, schedule: edge.kind.schedule, minorLossK: 0, open: true,
         ...(entry.massKg ? { massKg: entry.massKg } : {}) },
-      ...(fitting ? { hydraulicData: { fittings: [{ kind: fitting } as Fitting] } } : {}),
+      hydraulicData: fitting ? { ...localLiquid(edge), fittings: [{ kind: fitting } as Fitting] } : localLiquid(edge),
     };
     const after: PipingEdge = structuredClone(edge);
     after.id = e3;
     after.from = n2;
     after.name = edge.name ? nextPieceName(net, edge.name) : undefined;
-    if (after.hydraulicData?.fittings) after.hydraulicData.fittings = [];
+    splitLosses(edge, after);
     if (after.kind.kind === "pipe") after.kind.minorLossK = (edge.kind.minorLossK ?? 0) * (1 - mid);
     edge.kind.minorLossK = (edge.kind.minorLossK ?? 0) * mid;
     edge.kind.bendRadiusM = undefined;
@@ -6574,6 +6943,11 @@ class PipingWorkbenchApp {
     const net = this.bundle.network;
     const edge = net.edges.find((e) => e.id === edgeId);
     if (!edge) return;
+    if (field === "dn" && edge.strainer) {
+      this.toast("warn", `E${edgeId}`, "Remove the strainer before resizing this run.");
+      this.renderInputGrids();
+      return;
+    }
     if ((field === "dn" || field === "sch") && net.stressData?.inlineComponents?.[edgeId]) {
       this.toast("warn", `E${edgeId}`, "Size locked by a recorded inline component.");
       this.renderInputGrids();
@@ -6634,6 +7008,7 @@ class PipingWorkbenchApp {
     if (ref) return refuse(ref);
     if (node.hydraulic.kind !== "junction" || node.hydraulic.demandM3S !== 0) return refuse("is a hydraulic boundary or draws flow.");
     const [e1, e2] = incident;
+    if (e1.strainer || e2.strainer) return refuse("would move a strainer. Remove it before joining the runs.");
     if (e1.kind.kind !== "pipe" || e2.kind.kind !== "pipe") return refuse("joins a pump or valve.");
     const k1 = e1.kind;
     const k2 = e2.kind;
@@ -6652,8 +7027,13 @@ class PipingWorkbenchApp {
     const bendAtFar = (e: PipingEdge) => (e.to !== nodeId && e.kind.kind === "pipe" ? e.kind.bendRadiusM : undefined);
     if (bendAtFar(e1) && bendAtFar(e2)) return refuse("lies between two bends that cannot both be kept on one run.");
     if (isArcPiece(net, e1.id) || isArcPiece(net, e2.id)) return refuse("is a station of an elbow arc.");
+    const problem = liquidJoinProblem(e1, e2);
+    if (problem) return refuse(problem);
     if (!sameStressData(net, e1.id, e2.id)) return refuse("joins runs of different wall, allowance, contents or design conditions.");
     const [from, to, bend] = bendAtFar(e1) ? [b, a, bendAtFar(e1)] : [a, b, bendAtFar(e2)];
+    if ((e1.hydraulicData?.fittings?.length && e1.from !== from && e1.to !== to) ||
+        (e2.hydraulicData?.fittings?.length && e2.from !== from && e2.to !== to))
+      return refuse("would reverse a run with hydraulic fittings. Review the fitting directions first.");
     joinStressData(net, e1.id, e2.id, bend ? (bendAtFar(e1) ? e1.id : e2.id) : undefined);
     e1.from = from;
     e1.to = to;
@@ -6705,6 +7085,9 @@ class PipingWorkbenchApp {
     const b = net.nodes.find((n) => n.id === edge.to)!;
     const length = Math.hypot(...b.position.map((v, k) => v - a.position[k]));
     if (net.stressData?.inlineComponents?.[edge.id]) return `E${edge.id} is a weighted component and cannot be split.`;
+    if (edge.strainer) return "Remove the strainer before splitting this run.";
+    const liquidProblem = splitLiquidProblem(edge);
+    if (liquidProblem) return liquidProblem;
     if (isArcPiece(net, edge.id)) return `E${edge.id} is part of an elbow arc and cannot be split.`;
     if (!Number.isFinite(atM)) return "Enter the distance from the start of the run, in metres.";
     const [startElbow, endElbow] = [this.elbowSetback(a.id, edge), this.elbowSetback(b.id, edge)];
@@ -6749,7 +7132,7 @@ class PipingWorkbenchApp {
     splitStressData(net, edgeId, [[edgeId, frac], [newEdgeId, 1 - frac]]);
     second.from = nodeId;
     second.name = edge.name ? nextPieceName(net, edge.name) : undefined;
-    if (second.hydraulicData?.fittings) second.hydraulicData.fittings = [];
+    splitLosses(edge, second);
     if (second.kind.kind === "pipe" && edge.kind.kind === "pipe") {
       second.kind.minorLossK = (edge.kind.minorLossK ?? 0) * (1 - frac);
       edge.kind.minorLossK = (edge.kind.minorLossK ?? 0) * frac;
@@ -7755,7 +8138,7 @@ function editValveField(control: ValveControl, el: HTMLInputElement | HTMLSelect
 function valveStatusCell(valve: ValveEdgeResult | undefined): string {
   if (!valve) return "";
   const label = valve.valveType === "throttle" ? "Throttle" : valve.valveType === "check" ? "Check" : valve.valveType.toUpperCase();
-  const details = [`Δp ${(valve.dpPa / 1e5).toFixed(3)} bar`];
+  const details = [valve.dpPa === undefined ? "Δp unavailable" : `Δp ${(valve.dpPa / 1e5).toFixed(3)} bar`];
   if (valve.controlResidualPa !== undefined) details.push(`p − setpoint ${(valve.controlResidualPa / 1e5).toFixed(3)} bar`);
   if (valve.controlResidualM3S !== undefined) details.push(`Q − setpoint ${(valve.controlResidualM3S * 3600).toFixed(3)} m³/h`);
   if (valve.equivalentCv !== undefined) details.push(`Cv eq. ${valve.equivalentCv.toFixed(1)}`);

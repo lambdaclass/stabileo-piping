@@ -39,6 +39,9 @@ self.onmessage = async ({data}:{data:SolveRequest}) => {
     }
     if (data.kind === "import") {
       self.postMessage({result:await readProject(data)});
+    } else if (data.kind === "console") {
+      self.postMessage({stage:"solving"});
+      self.postMessage({result:await engine.evaluateWireNetwork(data.network)});
     } else {
       self.postMessage({stage:"solving"});
       const format = data.kind === "worksheet" ? undefined : data.importFormat;

@@ -27,6 +27,14 @@ Entered factors and fitting dimensions (`SIF_IN`, `PAD_THK`, `CROTCH` and the re
 
 The synthetic cases are in [caesar_xml_intersections.rs](../crates/piping-interop/tests/caesar_xml_intersections.rs).
 
+## Reopen unresolved fittings
+
+The workbench checks each pending branch factor against the project nodes before removing obsolete drawing records. A missing node, malformed map or unknown fitting type stops the import and leaves the current project and autosave intact. Check the node and branch declaration in the original model. A valid unresolved fitting remains visible for review after a solve, save and reload. Static preview rejects a linked result that lacks the corresponding warning in its stress data.
+
+A browser regression adds a pending fitting to the public braced rack. N999 is absent. Previously its declaration disappeared on opening the structural draft and a reload could show a pass. The control at N2 retains the declaration and stays incomplete. This test exercises project handling. It supplies no factor for the fitting. A project already saved after the declaration was discarded needs to be recovered from its original source.
+
+Run `node --test tests/pending-branch*.test.mjs` in the built web project.
+
 ## Numeric input and comparison checks
 
 When an import fails, look for the record name, line and attribute in the error message. Check the number and units at the source and export again. The import leaves the open project in place. A rejected comparison clears the old result and its download.

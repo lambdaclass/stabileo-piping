@@ -1,3 +1,4 @@
+import { movePlane } from "./move-plane.ts";
 import { snapControl, type SnapMark } from "./plant-snap.ts";
 import { Camera, Raycaster, Vector2, Vector3, Vector4 } from "three";
 import { isArcPiece } from "./stress-data.ts";
@@ -9,7 +10,6 @@ import { DEFAULT_CONSTRAINTS, type PipingNetwork, type SelectionTarget, type Vec
 
 const axes = ["X","Y","Z"];
 const colors = ["#ff7468","#64e4a6","#71bdff"];
-const basis = axes.map((_,i)=>new Vector3().setComponent(i,1));
 const distance = (a: Vec3,b: Vec3) => Math.hypot(...a.map((v,i)=>v-b[i]));
 
 // Below this angle a pixel can represent over ten times the normal travel.
@@ -177,6 +177,8 @@ export class DirectMove {
       this.host.append(handle);
       return handle;
     });
+    const plane = movePlane(panel,net,inputs,handles,units);
+    let basis = plane.axes();
     let search: ReturnType<typeof clearSearch> | undefined;
     const reset = () => {
       search?.(false);
@@ -188,7 +190,6 @@ export class DirectMove {
       choose.hidden = !!run;
       panel.querySelector("b")!.textContent = group ? `Move group · ${runs.length} pipe${runs.length===1?"":"s"}` :
         run ? `Move E${run.id} · N${run.from} – N${run.to}` : "Move point";
-      units.textContent = run ? "Offset along global axes · m" : "Global coordinates · m";
       const moving = new Set(run ? runs.flatMap(e=>[e.from,e.to]) : [node.id]);
       const edges = net.edges.filter(e=>moving.has(e.from) || moving.has(e.to));
       const pos = (id:number)=>nodes.get(id)!.position;
@@ -206,12 +207,14 @@ export class DirectMove {
       supportRow.hidden = friction.disabled && rate.disabled;
       supportRow.querySelector("strong")!.textContent = support?.kind==="guide" ? "Guide" :
         support?.kind==="lineStop" ? "Line stop" : support?.kind==="rest" ? "Rest" : "Spring";
-      inputs.forEach((input,i)=>{
-        input.setAttribute("aria-label", (run ? "Offset " : "Move ")+axes[i]+" (m)");
-        input.value = String(run ? 0 : node.position[i]);
-        input.disabled = !!lock;
+      for (const input of inputs) input.disabled=!!lock;
+      plane.start(run ? [0,0,0] : node.position, !!run, !!lock, ()=>{
+        basis=plane.axes();
+        snap.clear();
+        refresh();
       });
-      const xyz = () => inputs.map(input=>input.valueAsNumber) as Vec3;
+      basis=plane.axes();
+      const xyz=plane.world;
       const shifted = (p:Vec3,offset:Vec3) => p.map((x,i)=>x+offset[i]) as Vec3;
       const pivot = (value:Vec3) => midpoint ? shifted(midpoint,value) : value;
       const draftPos = (id:number,value:Vec3) => !moving.has(id) ? pos(id) : run ? shifted(pos(id),value) : value;
@@ -322,8 +325,9 @@ export class DirectMove {
         clearance.replaceChildren();
         const value = xyz();
         const valid = value.every(Number.isFinite);
+        plane.show(value);
         if (fixed && !fromLength) length.value = valid ? String(+distance(value,fixed).toFixed(8)) : "";
-        let problem = lock || rackIssue || (!valid ? "Enter all three coordinates." :
+        let problem = lock || rackIssue || plane.issue() || (!valid ? "Enter all three coordinates." :
           !gap.validity.valid ? "Enter a gap of 0 mm or more." :
           !friction.validity.valid ? "Enter a friction coefficient of 0 or more." :
           !rate.disabled && !(rate.valueAsNumber>0) ? "Enter a spring rate above 0 kN/m." :
@@ -369,9 +373,11 @@ export class DirectMove {
       };
       panel.querySelector(".plant-snap")?.remove();
       const snap=this.snapping=snapControl(panel,net,net.obstacles,(point,dims)=>{
-        inputs.forEach((input,i)=>{
-          if(dims.includes(axes[i])) input.value=String(point[i]-(midpoint?midpoint[i]:0));
+        const next=xyz();
+        axes.forEach((axis,i)=>{
+          if(dims.includes(axis)) next[i]=point[i]-(midpoint?midpoint[i]:0);
         });
+        if (next.every(Number.isFinite)) plane.write(next);
         refresh();
       },target=>{
         if(!target && !reference) return;
@@ -401,7 +407,7 @@ export class DirectMove {
         },
         preview:offset=>{
           snap.clear();
-          inputs.forEach((input,i)=>input.value=String(offset[i]));
+          plane.write(offset);
           refresh();
         }
       });
@@ -412,7 +418,7 @@ export class DirectMove {
         snap.clear();
         if (fixed && dir && length.valueAsNumber>0) {
           const pos = new Vector3(...fixed).addScaledVector(dir,length.valueAsNumber);
-          inputs.forEach((input,i)=>input.value=String(+pos.getComponent(i).toFixed(10)));
+          plane.write(pos.toArray().map(n=>+n.toFixed(10)) as Vec3);
         }
         refresh(true);
       };
@@ -428,7 +434,7 @@ export class DirectMove {
           // The button is offset from the station. Track the cursor delta at
           // the projected station, so pressing the button cannot move the point.
           const anchor = start.clone().project(camera);
-          // Closest point on the global axis to the cursor ray (also in perspective).
+          // Closest point on the selected axis to the cursor ray (also in perspective).
           const offset = (event:PointerEvent) => {
             const ray = new Raycaster();
             ray.setFromCamera(new Vector2(anchor.x+2*(event.clientX-e.clientX)/rect.width,anchor.y-2*(event.clientY-e.clientY)/rect.height),camera);
@@ -447,7 +453,7 @@ export class DirectMove {
             if (t==null) return;
             const step = ev.shiftKey ? .001 : .01;
             snap.clear();
-            inputs[i].value = String(+(initial[i]+Math.round((t-zero)/step)*step).toFixed(10));
+            plane.drag(initial,i as 0|1|2,Math.round((t-zero)/step)*step);
             refresh();
           };
           handle.onlostpointercapture = ()=>{ handle.onpointermove = null; };

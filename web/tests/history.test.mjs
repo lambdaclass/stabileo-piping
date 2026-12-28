@@ -36,6 +36,50 @@ test("reload retains cursor, abandoned actions, unique revisions and redo after 
   assert.equal(restored.journal.events.length, 1);
 });
 
+test("solving unchanged imported geometry updates the revision without adding an undo step", () => {
+  const history = new ModelHistory();
+  const notes = { importFormat: "cii" };
+  history.reset(snapshot(1), notes, "geometry");
+  assert.equal(history.record(snapshot(1), "Edit model", notes, "geometry"), false);
+  assert.equal(history.record(snapshot(1), "Edit model", notes, "solved"), true);
+  assert.equal(history.record(snapshot(1), "Edit model", notes, "solved"), false);
+  assert.equal(history.current.state, "solved");
+  assert.equal(history.undo(), null);
+  assert.deepEqual(history.journal.events.map(e => [e.action, e.from, e.to, e.state]), [
+    ["Open", null, 1, "geometry"], ["Recalculate", 1, 1, "solved"],
+  ]);
+  const saved = parseAutosave(JSON.stringify({ network: network(1), ...notes, ...history.serialize() }));
+  const restored = new ModelHistory();
+  restored.reset(snapshot(1), notes, "geometry");
+  assert.equal(restored.restore(saved), false);
+  restored.reset(snapshot(1), notes, "solved");
+  assert.equal(restored.restore(saved), true);
+  assert.deepEqual(restored.journal, history.journal);
+});
+
+test("a state change preserves the original edit and both neighbouring inputs on reload", () => {
+  const history = new ModelHistory();
+  const notes = { importFormat: "stress" };
+  history.reset(snapshot(1), notes);
+  history.record(snapshot(2), "Edit 2", notes, "geometry");
+  history.record(snapshot(3), "Edit 3", notes);
+  history.undo();
+  assert.ok(history.record(snapshot(2), "Edit model", notes, "solved"));
+  const saved = parseAutosave(JSON.stringify({ network: network(2), ...notes, ...history.serialize() }));
+  const restored = new ModelHistory();
+  restored.reset(snapshot(2), notes);
+  assert.ok(restored.restore(saved));
+  assert.equal(restored.undoLabel, "Edit 2");
+  assert.equal(restored.redoLabel, "Edit 3");
+  assert.equal(restored.undo().entry.snapshot, snapshot(1));
+  assert.equal(restored.redo().state, "solved");
+  assert.equal(restored.redo().snapshot, snapshot(3));
+  assert.ok(restored.record(snapshot(3), "Edit model", notes, "geometry"));
+  assert.equal(restored.current.state, "geometry");
+  assert.equal(restored.undo().entry.revision, 2);
+  assert.equal(restored.redo().state, "geometry");
+});
+
 test("legacy, damaged and mismatched autosaves cannot inject history into an accepted model", () => {
   const h = fixture(2);
   const target = fixture(1);

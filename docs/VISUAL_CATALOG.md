@@ -6,6 +6,24 @@ En **Views → Visual catalog → Template** se descarga una plantilla con los i
 
 La especificación visual controla la presentación. El cálculo, las pérdidas, las masas y el archivo de la red permanecen iguales. Para insertar físicamente una válvula en el modelo usar **Insert valve**. La referencia de catálogo indica procedencia y revisión declaradas por quien preparó el archivo. La aplicación no certifica esas dimensiones.
 
+## Carcasas GLB por equipo
+
+En **Catalog → Equipment geometry · GLB** se puede reemplazar el cuerpo esquemático de un intercambiador o recipiente del registro. Elegí una boquilla de referencia, cargá el archivo local e indicá fuente y revisión. El punto naranja marca la cara del caño en la vista previa. Verificá la orientación, las cotas y el lado de conexión antes de aplicar. Las dimensiones de la vista previa corresponden a la caja de la malla en ejes locales.
+
+El archivo debe contener una escena estática GLB 2.0 en metros, con Y hacia arriba. El lector aplica las transformaciones de escena, convierte los ejes a X, −Z, Y y usa las coordenadas en milímetros. Primero se aplica el giro sobre Z alrededor del origen convertido y luego el desplazamiento en ejes de planta desde la cara elegida. El giro positivo lleva +X hacia +Y. La aplicación conserva los cuellos del registro. Prepará la carcasa sin esos cuellos para evitar dibujarlos dos veces. Otras boquillas presentes en el dibujo carecen de conexión analítica.
+
+Usá geometría triangulada con posiciones float32 y un solo búfer integrado. Se admiten hasta 10 MiB y 5.000 triángulos por equipo contando las instancias, y 50.000 triángulos importados en el catálogo completo. Cada coordenada convertida y cada desplazamiento deben quedar dentro de ±10 m. Se rechazan recursos externos, imágenes, extensiones, compresión, animación, deformaciones y datos dispersos. Se conserva la geometría con un acabado uniforme. El ajuste geométrico a las bocas, la capacidad y los espacios de servicio requieren comprobación aparte. La malla queda fuera de los cálculos y de la detección de interferencias.
+
+**Catalog → Export** guarda los triángulos, el emplazamiento y los datos de origen en un JSON local independiente. Tratá ese catálogo como el plano original. Al reabrir el proyecto cargalo desde **Views → Visual catalog → Load JSON**. El catálogo conserva una sola carcasa por tag y comprueba las boquillas, los tamaños y sus posiciones relativas. Una traslación conjunta mantiene el vínculo. Un cambio incompatible retira el catálogo de la sesión con aviso. Deshacer la edición permite recuperar la asignación de esa revisión.
+
+Para probarlo con datos públicos, abrí [el ejemplo de agua de enfriamiento](examples/cooling-water-review.json). Desde `web` ejecutá el siguiente comando para generar una carcasa sintética en un archivo nuevo.
+
+```sh
+node --input-type=module -e 'import {hx201Glb} from "./tests/hx201-glb.mjs";import {writeFileSync} from "node:fs";writeFileSync("HX-201.glb",hx201Glb(),{flag:"wx"})'
+```
+
+Elegí **HX-201 · N1 · N18** y dejá el giro y los desplazamientos en cero. El cuerpo tiene 4.216 triángulos y arranca a 350 mm de la cara de referencia. Las dos boquillas superiores son ilustrativas.
+
 ## Biblioteca de soportes e instrumentos
 
 1. Abrir **Catalog → Library…** y elegir una referencia. **Import JSON / STL** permite cargar [plantillas de ejemplo](examples/component-library.json) o una malla propia. La vista previa usa la geometría del visor. **Open data sheet** abre la fuente declarada.
@@ -101,3 +119,31 @@ Abrir **Catalog → Envelope** para indicar el volumen ocupado por una pieza. Ca
 **Codos y derivaciones.** Se leen directamente de la red. En codos con 1 a 128 juntas se intersectan tangentes sucesivas al radio efectivo. Se conservan los extremos, y las secciones elípticas de encuentro son compartidas. La representación de un codo fuera de ese rango vuelve a ser esquemática. Las derivaciones con refuerzo utilizan la declaración de rama del modelo.
 
 [Pruebas del catálogo](../web/tests/catalog.test.mjs) · [Pruebas geométricas](../web/tests/fittings.test.mjs) · [Seguimiento](WORKBENCH_TRACKER.md)
+
+## Patín deslizante de alma soldada
+
+Para probarlo, abrir [la línea sobre ocho apoyos](examples/rotation-eight-shoes.json). En **Catalog → Library…** elegir **Sliding shoe · DN 100 · example**. Cargar los valores de la pieza en mm y revisar la vista previa.
+
+- **L** mide el largo paralelo al tubo y **B**, el ancho transversal de la placa. **H** va desde la generatriz inferior del tubo desnudo hasta la cara inferior de deslizamiento. La caída desde el eje vale OD/2 + H.
+- Los espesores de placa, alma y cuna de 90° se introducen por separado. **Web fillet leg** indica el cateto de los cuatro filetes continuos del alma, dos sobre la placa y dos bajo la cuna.
+- La biblioteca pide un apoyo **Rest** entre dos tramos horizontales alineados, sin aislación, con DN y diámetro exterior coincidentes. Comprueba la mitad del largo libre a cada lado y rechaza patines que se solapen en un tramo común. La revisión usa dos cajas conservadoras para la base y el conjunto de alma y cuna.
+
+Cambiar nombre y revisión antes de **Save locally** para conservar una variante. **Select all → Apply to nodes** coloca los ocho patines con etiquetas individuales. **Supports → Rest → Detail** acerca el apoyo. Para trasladar las asignaciones a otra sesión usar **Catalog → Export** y volver a cargarlas con **Views → Load JSON** junto al mismo proyecto.
+
+La pieza es visual. Se mantienen la masa, la fricción, las condiciones de apoyo y las reacciones de la red. El ejemplo deja por definir materiales, unión de la cuna al tubo, capacidad y encuentro con la estructura. Verificar estos datos antes de fabricar.
+
+### Hoja individual de revisión
+
+Después de colocar los patines, abrir **Supports → Rest → Pipe shoe drawings…**. La lista usa la etiqueta del catálogo, el nodo y la revisión de la pieza. Abre en el apoyo seleccionado si tiene patín. **Zoom in** permite ver las cotas con más detalle y **Fit sheet** vuelve a la hoja completa. **Download SVG** guarda la lámina A3 de la pieza visible. El nombre del archivo incluye el nodo incluso si hay dos apoyos con el mismo nombre de planta.
+
+La sección transversal y la elevación comparten escala gráfica. Leer las cotas en mm. Las coordenadas en m ubican el eje del tubo en el nodo. El azimut se mide en planta desde +X hacia +Y y orienta el detalle longitudinal. Los apoyos genéricos sin ficha quedan fuera del selector. La hoja usa la geometría y la revisión del accesorio aplicado. Una edición posterior de la plantilla local no altera esa copia.
+
+La marca **FOR REVIEW · DO NOT SCALE** se mantiene en el SVG. Falta definir la unión al tubo, los materiales, la capacidad, el asiento y el acero receptor para emitir un plano de fabricación. La lámina no incluye reacciones ni habilita transferencias de carga.
+
+## Abrazaderas partidas
+
+En **Catalog → Library…** elegir **Split clamp · 2 bolts** o **Split clamp · 4 bolts**. Las dos referencias son ejemplos editables para DN 100. Para probar la asignación en una copia de [la línea de ocho apoyos](examples/rotation-eight-shoes.json), cambiar primero el apoyo de N3 a **Anchor** y resolver la variante. Este cambio de apoyo sí modifica el cálculo. Guardar la red de prueba por separado. Agregar la pieza visual al anclaje conserva las reacciones de esa variante.
+
+Las dos mitades rodean el diámetro exterior sin aislación. Introducir el ancho axial y el espesor del fleje, la luz entre caras de las orejas, su espesor y el diámetro de bulón. **Bolt reach** es la distancia radial desde el exterior del fleje hasta el eje del bulón. En la variante de cuatro bulones, **Axial bolt pitch** mide la distancia entre los dos ejes de cada lado. Las arandelas deben caber en el ancho y entre filas. Los taladros y las proporciones de cabezas, arandelas, tuercas y salientes son ilustrativos.
+
+El selector requiere un anclaje interior entre dos tubos horizontales alineados con el DN y diámetro exterior declarados. El ancho debe caber en la recta disponible sin invadir el patín o la abrazadera contigua. El visor sustituye el símbolo de anclaje por la pieza y muestra una caja de revisión que incluye el hueco y los herrajes. Revisar por separado los contactos de montaje con el propio tubo. El accesorio visual no define el camino de carga a la estructura. Verificar los materiales, la fijación al acero, el apriete, la resistencia y el detalle del fabricante.

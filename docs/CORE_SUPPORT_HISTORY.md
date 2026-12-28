@@ -27,7 +27,15 @@ The workbench checks the returned event, structural clock and retained modes bef
 
 If a requested reaction history is missing, check the warnings and repeat the event with a smaller selection or shorter duration as appropriate. The load panel withholds the incomplete set. The run record marks `support_history_error` and issues no digests for this set. An empty selection means no reaction history was requested.
 
-The Python readers check the declared selection, structural clock, mode counts and relevant CSVs. They accept earlier records without these three fields. Removing all three fields together is indistinguishable from an older record. A digest checks the recorded numbers, and cannot establish which choices the operator intended. Retain the original record independently and compare its settings against the intended event before interpreting any loads. Neither settings nor receiver checks authorize a transfer.
+The Python readers check the declared selection, structural clock, mode counts and relevant CSVs. Earlier records can lack the three settings fields and the liquid fields together. Removing all of these fields is indistinguishable from an older record. A digest checks the recorded numbers, and cannot establish which choices the operator intended. Retain the original record independently and compare its settings against the intended event before interpreting any loads. Neither settings nor receiver checks authorize a transfer.
+
+### Check the modal and liquid evidence
+
+The browser checks the full and reduced peak rows for every support before displaying a history, including repeats at other mode counts and time steps. It recomputes the peak magnitude changes and same-time vector differences for force and moment separately. Each comparison uses the existing solver rule, strictly greater than the larger of 5% of the corresponding full peak and 0.000001 in kN or kN·m. Both bases must refer to the same support and use the structural midpoint clock. Only recorded probes have a full series against which to cross-check the saved sample. The reduced series is unavailable, so the browser cannot prove that no larger difference occurred elsewhere.
+
+For example, with a full peak of 10 kN, simultaneous vectors (5, 0, 0) and (2, 0, 0) kN differ by 3 kN even if both force peaks agree. The support requires review. An inconsistent flag blocks the result and the history digest. The comparison detects sensitivity to retained modes. It cannot establish convergence.
+
+The Python run-record readers also compare the declared liquid source with the submitted options. A frozen operating state must carry the selected thermal state and match the hydraulic density, viscosity and vapour pressure. Project constants cannot be combined with a frozen state. These checks establish consistency within the record. Verify actual physical properties independently.
 
 ## Combine recorded supports
 

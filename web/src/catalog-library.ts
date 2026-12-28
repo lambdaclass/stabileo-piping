@@ -1,12 +1,18 @@
 import {Vector3} from "three";
-import {getPipeOdM} from "./pipe-od.ts";
+import {clampBounds, validateClamp} from "./split-clamp.ts";
+import {pipeSpans} from "./bypass-pipe-clearance.ts";
+import {exactPipeOdM, getPipeOdM} from "./pipe-od.ts";
 import type {Accessory, EnvelopeSpec} from "./catalog.ts";
 import type {PipingNetwork, PipingNode, Vec3} from "./types.ts";
 
+const clampFields={od:"Bare OD",width:"Band width",band:"Band thickness",gap:"Split gap",lug:"Lug thickness",bolt:"Bolt Ø",reach:"Bolt reach"};
 export const parameters = {
+  splitClamp:clampFields,
+  fourBoltClamp:{...clampFields,pitch:"Axial bolt pitch"},
   gauge:{diameter:"D · case Ø", depth:"b · depth", back:"a · back to axis", height:"h · centre", square:"SW · square"},
   uBolt:{rod:"A · rod Ø", clear:"B · clear width", drop:"D · tangent", thread:"E · thread"},
   trunnion:{diameter:"Post Ø", drop:"Post length", width:"Plate X", depth:"Plate Y", thickness:"Plate thickness"},
+  pipeShoe:{od:"Bare OD",length:"L · length",width:"B · width",height:"H · under pipe",base:"Base plate",web:"Web",pad:"90° pad",weld:"Web fillet leg"},
   transmitter:{}
 };
 type Family = keyof typeof parameters;
@@ -53,7 +59,13 @@ const bolts:ComponentTemplate[]=[
 export const components:ComponentTemplate[]=[
   ...gauges,...bolts,
   {name:"Trunnion · example",family:"trunnion",maker:"Project",model:"Post and plate",revision:"Example A",
-    url:"",mm:{diameter:88.9,drop:350,width:200,depth:250,thickness:16}}
+    url:"",mm:{diameter:88.9,drop:350,width:200,depth:250,thickness:16}},
+  {name:"Sliding shoe · DN 100 · example",family:"pipeShoe",dn:100,maker:"Project",model:"Welded web and 90° pad",revision:"Example A",
+    url:"",mm:{od:114.3,length:300,width:170,height:100,base:12,web:8,pad:6,weld:5}},
+  {name:"Split clamp · 2 bolts · DN 100",family:"splitClamp",dn:100,maker:"Project",model:"Two-bolt clamp",revision:"Example A",
+    url:"",mm:{od:114.3,width:44,band:6,gap:8,lug:9,bolt:12,reach:22}},
+  {name:"Split clamp · 4 bolts · DN 100",family:"fourBoltClamp",dn:100,maker:"Project",model:"Four-bolt clamp",revision:"Example A",
+    url:"",mm:{od:114.3,width:88,band:6,gap:8,lug:9,bolt:12,reach:22,pitch:44}}
 ];
 
 export function meshBounds(points:number[]) {
@@ -93,7 +105,15 @@ export function validateComponent(t:ComponentTemplate) {
   if(t.family==="uBolt") {
     if(!Number.isInteger(t.dn) || !t.dn || t.dn<1 || t.dn>5000 || m.thread>m.drop || m.clear<m.rod || 2*m.drop<m.clear)
       throw Error("Check DN, rod, clear width, tangent and thread length.");
-  } else if(t.dn!==undefined) throw Error("Only U-bolts have a DN field.");
+  } else if(t.family==="pipeShoe") {
+    if(!Number.isInteger(t.dn) || !t.dn || t.dn<1 || t.dn>5000) throw Error("Enter the nominal pipe DN.");
+    if(m.height<=m.base+m.pad+2*m.weld) throw Error("Height under pipe must clear the plate, pad and both web fillets.");
+    if(m.web+2*m.weld>m.width || m.web+2*m.weld >= (m.od+2*m.pad)*Math.SQRT1_2)
+      throw Error("The web and fillets must fit both the base and the 90° pad.");
+  } else if(t.family==="splitClamp" || t.family==="fourBoltClamp") {
+    if(!Number.isInteger(t.dn) || !t.dn || t.dn<1 || t.dn>5000) throw Error("Enter the nominal pipe DN.");
+    validateClamp(m);
+  } else if(t.dn!==undefined) throw Error("This component has no DN field.");
   if(t.family==="gauge" && (m.height<=m.diameter/2 || m.back>=m.depth || m.square>=m.diameter))
     throw Error("Check gauge centre height, case depth and square.");
   if(t.family==="trunnion" && Math.min(m.width,m.depth)<m.diameter) throw Error("Plate must cover the post.");
@@ -118,12 +138,23 @@ export function librarySites(net:PipingNetwork) {
     if(!ends.has(id)) ends.set(id,[]);
     ends.get(id)!.push(edge);
   }
+  let straight:Map<number,number> | undefined;
   return (t:ComponentTemplate,node:PipingNode,rotationDeg:number)=>{
     if(t.family==="gauge" || t.family==="transmitter") return rotationDeg;
     if(node.support.kind==="free") throw Error("Requires a support.");
     if(t.family==="trunnion") return rotationDeg;
     const incident=ends.get(node.id)??[];
     if(!incident.length || incident.length>2) throw Error("Requires a single horizontal run.");
+    const shoe=t.family==="pipeShoe";
+    if (t.family!=="uBolt") {
+      if (node.support.kind!==(shoe?"rest":"anchor") || incident.length!==2)
+        throw Error(shoe ? "Select a rest between two straight pipes." : "Select an anchor between two straight pipes.");
+      if (!straight) {
+        straight = new Map();
+        for(const {edge,points,bendNode} of pipeSpans(net,[],0,()=>0))
+          if (bendNode==null) straight.set(edge.id,points[0].distanceTo(points[points.length-1]));
+      }
+    }
     let axis:Vector3|undefined;
     for(const edge of incident) {
       const section=net.stressData?.sections?.[edge.id];
@@ -131,7 +162,14 @@ export function librarySites(net:PipingNetwork) {
       if(edge.kind.kind!=="pipe" || section?.bendArc || (edge.to===node.id && edge.kind.bendRadiusM) ||
          edge.kind.dn!==t.dn || v.lengthSq()<.99 || Math.abs(v.z)>1e-6 || (axis && axis.dot(v)>-.999999))
         throw Error("Requires a straight horizontal DN "+t.dn+" pipe.");
-      if((section?.odM??getPipeOdM(edge.kind.dn))*1000>t.mm.clear+1e-6) throw Error("Bare pipe exceeds clear width.");
+      if (t.family!=="uBolt") {
+        const od=section?.odM??exactPipeOdM(edge.kind.dn);
+        if (!od || Math.abs(od*1000-t.mm.od)>1e-6) throw Error("The component must match both bare outside diameters.");
+        if (section?.rigidMassKg!=null || net.stressData?.inlineComponents?.[edge.id] || edge.strainer ||
+            (section?.insulationThicknessM??edge.kind.insulationThicknessM??0)>0)
+          throw Error("A bare straight pipe is required on both sides of the component.");
+        if ((straight?.get(edge.id)??0)*2000<(shoe?t.mm.length:t.mm.width)) throw Error("The component extends beyond the straight pipe.");
+      } else if((section?.odM??getPipeOdM(edge.kind.dn))*1000>t.mm.clear+1e-6) throw Error("Bare pipe exceeds clear width.");
       axis=v;
     }
     return Math.atan2(axis!.y,axis!.x)*180/Math.PI;
@@ -152,6 +190,8 @@ export function libraryAssignment(t:ComponentTemplate,node:number,tag:string,rot
     }
     case "uBolt": width=m.clear+2*m.rod; span=m.drop; break;
     case "gauge": width=m.diameter; span=m.height+extensionMm; break;
+    case "splitClamp": case "fourBoltClamp": [,width,span]=clampBounds(m); break;
+    case "pipeShoe": width=m.width; span=m.height; break;
     case "trunnion": width=m.diameter; span=m.drop+m.thickness; break;
   }
   return {node,tag,family:t.family,template:t,rotationDeg,extensionMm,diameterM:width/1000,heightM:span/1000};
@@ -174,6 +214,12 @@ export function libraryVolumes(item:Accessory):EnvelopeSpec[] {
     case "uBolt":{
       const top=m.clear/2+m.rod;
       return [box("support",[m.rod,top*2,top+m.drop],offset(0,0,(top-m.drop)/2))];
+    }
+    case "splitClamp": case "fourBoltClamp": return [box("support",clampBounds(m),[0,0,0])];
+    case "pipeShoe":{
+      const bottom=-m.od/2-m.height, top=-m.od/2*Math.SQRT1_2, plate=bottom+m.base;
+      return [box("base",[m.length,m.width,m.base],offset(0,0,bottom+m.base/2)),
+        box("support",[m.length,(m.od+2*m.pad)*Math.SQRT1_2,top-plate],offset(0,0,(top+plate)/2))];
     }
     case "trunnion":
       return [{...common,part:"support",shape:"cylinderZ",lengthM:m.drop/1000,diameterM:item.diameterM,

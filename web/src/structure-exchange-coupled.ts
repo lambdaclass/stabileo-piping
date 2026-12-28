@@ -1,3 +1,4 @@
+import { measured } from "./coupled-motion.ts";
 import { execute_command_json, version } from "./wasm/piping_wasm.js";
 import { toWasmNetwork } from "./engine.ts";
 import { fingerprint } from "./offline/snapshot.ts";
@@ -28,9 +29,9 @@ function checkCases(review:RackReview, conditionId:string, attachments:Attachmen
         throw Error("Invalid coupled result at N"+p.pipeNode+".");
       expected.delete(p.pipeNode);
       const magnitude=(v:number[])=>Math.hypot(v[0],v[1],v[2]);
-      const relative=p.pipeMotion.map((v,i)=>v-p.seatMotion[i]);
+      const travel=measured(p);
       return {...p,pipeMm:1000*magnitude(p.pipeMotion),seatMm:1000*magnitude(p.seatMotion),
-        relativeMm:1000*magnitude(relative),forceKn:magnitude(p.onPipe)};
+        relativeMm:travel.magnitude,forceKn:magnitude(p.onPipe)};
     });
     if (expected.size) throw Error("Incomplete coupled connections.");
     return {...c,connections};

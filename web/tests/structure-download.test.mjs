@@ -124,3 +124,28 @@ test('different conditions with the same slug get distinct download names and un
   const contents=await Promise.all((await Promise.all(files)).map(async file=>readFile(await file.path(),'utf8')));
   contents.forEach((text,i)=>assert.ok(text.includes('condition "'+sheets[Math.floor(i/2)].conditionId+'"')));
 });
+
+test('ambiguous destinations hold only placed downloads and name both candidates', async t => {
+  const page = await report(t);
+  await page.setViewportSize({width:1490,height:990});
+  const model = 'stabileo-model 1\nmode 3d\n';
+  await choose(page,'twin-nodes.txt',model +
+    'node 91 0.001 0 4\nnode 92 -0.001 0 4\nnode 93 0 0 0\nmember 21 frame 91 93\nmember 22 frame 92 93');
+  assert.ok(await page.isDisabled(button));
+  assert.match(await page.innerText('#transfer-summary'),/N1\b.*nodes.*91.*92.*5 mm/);
+  assert.equal(await page.getAttribute('#transfer-summary','data-tone'),'warn');
+  assert.deepEqual(JSON.parse(await download(page,()=>page.click('#btn-report-sheet-json'))),plantSheet);
+  const beam = 'node 81 -1 0 4\nnode 82 1 0 4\nmember 20 frame 81 82\n';
+  await choose(page,'crossing.txt',model + beam +
+    'node 83 0 -1 4\nnode 84 0 1 4\nmember 21 frame 83 84');
+  assert.ok(await page.isDisabled(button));
+  assert.match(await page.innerText('#transfer-summary'),/N1\b.*members.*20.*21.*5 mm/);
+  if (process.env.LINK_SHOTS) {
+    await page.evaluate(async () => { for (let i=0;i<6;i++) await new Promise(requestAnimationFrame); });
+    await page.screenshot({path:process.env.LINK_SHOTS+'/crossing.png'});
+  }
+  await choose(page,'beam.txt',model + beam);
+  await page.waitForSelector(button + ':enabled');
+  assert.match(await page.innerText('#transfer-summary'),/1 on members/);
+  assert.doesNotMatch(await page.innerText('#report-body'),/ambiguous/i);
+});

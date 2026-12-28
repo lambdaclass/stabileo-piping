@@ -4,7 +4,9 @@ Open **Model → Equipment → Register → Batch edit**. Finish the current row
 
 ## Paste from a spreadsheet
 
-Select the first destination cell. Paste a rectangle of tab-separated values without headings or terminal IDs. The columns in order are Tag, Nozzle, Type, Diameter, Length, Projection, Source, FX, FY, FZ, MX, MY and MZ. Enter dimensions in mm, forces in kN and moments in kN·m. Use positive numbers with decimal points and no unit suffixes. Use `exchanger` or `vessel` for Type. Leave unused terminal rows empty. New nozzles need the first six columns.
+Select the first destination cell. Paste a rectangle of tab-separated values without headings or terminal IDs. The columns in order are Tag, Nozzle, Type, Diameter, Length, Projection, Source, FX, FY, FZ, MX, MY, MZ, Axis, Station and Direction. Enter dimensions in mm, forces in kN and moments in kN·m. Use decimal points and omit unit suffixes. Use `exchanger`, `vessel` or `compressor` for Type. Leave unused terminal rows empty. New nozzles need the first six columns.
+
+Only a [horizontal compressor](PLANT_EQUIPMENT.md#horizontal-compressors) requires the last three columns. Enter the horizontal axis in degrees, the signed station in mm (0 for an axial end) and one of `axial+`, `axial-`, `left`, `right`, `top` or `bottom`. Clear all three fields for other equipment. **Clear limits** keeps those geometry fields.
 
 To try this on [P-101](examples/cooling-water-p101.json), start in the Tag cell at N1 and paste these two rows. Check that the second row is on N18.
 
@@ -13,7 +15,7 @@ V-101	OUT	vessel	1400	1400	350
 HX-201	IN	exchanger	900	3200	350
 ```
 
-Limits are optional absolute values per component in global plant axes, Z up. Record their source and revision. A blank component has no limit. A zero is invalid. If changing the tag, nozzle or type, check any retained limits explicitly or use **Clear N… limits** for that row. Further edits reset the confirmation.
+Limits are optional absolute values per component in global plant axes, Z up. Record their source and revision. A blank component has no limit. A zero is invalid. If changing the tag, nozzle, type or compressor layout, check any retained limits explicitly or use **Clear N… limits** for that row. Further edits reset the confirmation.
 
 ## Fix a shared shell
 

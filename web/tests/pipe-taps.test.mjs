@@ -33,6 +33,9 @@ test("Tie-ins retain the far elbow, section, hydraulic overrides and total K wit
     assert.equal(e.kind.dn, edge.kind.dn);
     assert.equal(e.material, edge.material);
   }
+  assert.notEqual(a.hydraulicData, b.hydraulicData);
+  assert.notEqual(a.hydraulicData, edge.hydraulicData);
+  assert.notEqual(b.hydraulicData, edge.hydraulicData);
   const [route] = drawOptions(net, { from: 18, to: 19, viaZ: 6 });
   assert.deepEqual(route.conflicts, []);
   assert.deepEqual(base, copy);
@@ -85,4 +88,11 @@ test("The handle belongs to the longest horizontal leg at a common level", () =>
     ]),
     undefined,
   );
+});
+
+test("a tie-in cannot duplicate hydraulic fittings added after picking the site", () => {
+  const base = fixture(), sites = tapSites(base);
+  const edge = base.edges.find(e => e.id === 15);
+  edge.hydraulicData = { fittings: [{kind:"elbow90", radiusRatio:1.5}] };
+  assert.throws(() => stageTaps(base, sites, [{edge:15, at:1.25}]), /safe tie-in/);
 });

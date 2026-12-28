@@ -6,6 +6,39 @@ To review a job, choose its input and output XML files (UTF-8, up to 32 MiB each
 
 Where present, the XML job names must agree after removing directories, case differences and internal file extensions such as `._A`. A missing identifier produces a warning. Matching names and node numbers alone cannot verify the revision. Keep the two original files with the review.
 
+## Reopen regenerated exports
+
+When CAESAR writes a new version over the same file, select it again in **Input XML**, **Output XML** or the supplemental fitting report. The workbench checks whether the picker supplied a new file, even when its name, size and timestamp stayed the same. It stops any comparison in progress, clears the previous tables and downloads and names the selection to recheck. Closing the picker without a new file keeps the current comparison.
+
+Confirm that all selected files belong together and run **Compare XML** again. The newly exported JSON records the input and output digests and, for a report trial, the fitting report digest. They describe the selected bytes. The browser does not monitor changes on disk or establish that the files were generated in the same analysis.
+
+## Check the named loads
+
+When the comparison lists **Missing or incomplete load vectors**, select the case in that notice. Check the load combinations and regenerate the two exports together if they differ. A skipped case and differences that depend on it have no comparison rows. JSON lists the affected vectors in `loadGaps`. Both the case notes and the printable report give the reason. With no comparable rows the replay stops.
+
+The base comparison and the trial both check the original XML records before constructing operating cases.
+
+- T and P are independent. A temperature on the first element carries forward through blanks. The same rule applies to pressure. A first value partway down the line leaves a gap at the start. In the checked XML comparison an explicit zero retains its units, including 0 °C and 0 pressure. An absent P2 cannot borrow P1.
+- F and D require at least one entered component in the named vector. An entirely blank VECTOR record supplies no evidence. A force or movement that cannot be mapped in full holds the affected case. Repeated terms and multiple displacement vectors in one combination are outside this replay.
+- When an input hanger needs sizing, the replay requires its spring design in the output. Without any hangers, a standard combination containing H gets an explicit note about the empty preset.
+- A sustained case can still use its own pressure when there is no usable operating condition. The replay keeps the installed state of a matching primary when available.
+
+The destination of each F and D record is checked again after geometry cleanup, including records explicitly set to zero. If two coincident nodes merge, a load mapped onto a surviving node can still be compared. If an isolated link disappears with its nodes, the whole affected vector is incomplete, even if another node carries part of the load. In the public regression a synthetic F3 of 1.25 kN survives at node 20 while 200 kN at node 100 would be lost. The operating and dependent expansion comparisons are withheld. The independent sustained case keeps its 83 rows.
+
+The XML importer rejects an explicit displacement component that would collide with the free-component marker of the shared neutral-file representation (9999.99 in input units). Check the component and its units in the source. A blank, an explicit zero and a value that cannot be represented have different meanings.
+
+These checks apply to the commercial XML comparison. Neutral-file import and the separate geometric diagnostic have their own load conventions. The synthetic regressions exercise failure handling. An export pair still requires independent checks of what was modeled and loaded.
+
+## Compare report coverage
+
+Use **Review report coverage** to jump to affected cases. For each family of nonempty reports the comparison uses the largest printed case as a reference, with ties going to the lowest case number. It compares displacement nodes, restraints by node and type including repeated rows, and directed element pairs separately for stress and global forces. Equal row counts alone can hide a changed location. A difference can reflect intentional filtering. Check the scope of both cases before interpreting the results. The comparison cannot detect rows missing from every case, or infer the intended scope of an empty or absent report.
+
+For S_h and S_A, expand **Reference allowables** to see the run and number of positive reference ends. All printed ends must have positive values for a complete reference minimum. A run with some positive values retains its minimum positive value and the original calculated minimum for inspection. These minima may cover different ends. The partial row is excluded from peaks, tolerance checks and base versus trial changes. If no end is positive the location is listed without an allowable comparison. Stress and index rows remain independent.
+
+The printable report identifies the affected locations. The JSON adds `coverage.allowables` totals for full, partial and absent reference minima, `partialEnds` as [positive, printed] on partial rows, and `missingAllowables` as [quantity, from, to, printed] on the affected case. A partial row has `above: null`. These counts cover runs considered for an allowable comparison. A full count describes the printed ends only.
+
+A local replay across six historical pairs retained all 51,323 numeric rows in 42 of 45 cases. Twelve runs in three pairs had partial reference minima. None of the considered runs lacked a positive value at both ends. This checks regression and coverage only. The public test deletes one restraint with a consistent row count and separately exercises partial and absent minima.
+
 ## Read a difference
 
 1. Choose a load case and quantity. The first row has the largest difference. Filter by exact node number, select a table row or select a point on the drawing. A point shared by several matching runs selects the largest difference there.
@@ -83,7 +116,7 @@ Piping holds the vertical contact status from that operating solution and solves
 
 ### Six paired exports on 24 December 2026
 
-The base replay returned rows for 40 of 45 cases, up from 34. All previously compared rows were identical. The 3,420 new rows include 1,140 sustained stress comparisons, plus matching allowable and index counts. Six additional run records in E could not be paired. Hydrotests in D, E and F and expansion cases L13 and L14 in E still lack a comparison. These numbers measure coverage only.
+The base replay returned rows for 40 of 45 cases, up from 34. All previously compared rows were identical. The 3,420 new rows include 1,140 sustained stress comparisons, plus 1,140 allowable rows and 1,140 index rows. Those row counts include any partial reference minima. Six additional run records in E could not be paired. Hydrotests in D, E and F and expansion cases L13 and L14 in E still lack a comparison. These numbers measure coverage only.
 
 | Model | Alt-SUS | Matched runs | Peak absolute stress difference, initial stiffness (MPa) | Bilinear trial (MPa) |
 | --- | --- | ---: | ---: | ---: |

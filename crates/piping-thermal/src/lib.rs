@@ -1716,6 +1716,7 @@ mod tests {
         );
 
         let hyd = HydraulicResult {
+            reference_fluid: None,
             converged: true,
             iterations: 5,
             nodes: vec![
@@ -1764,6 +1765,8 @@ mod tests {
                     npsh_margin_m: None,
                     valve: None,
                     fluid_state: None,
+                    isolation_dp_pa: None,
+                    parabolic_pump: None,
                     minor_loss_head_m: None,
                     minor_loss_k: None,
                     pump: None,
@@ -1779,6 +1782,8 @@ mod tests {
                     npsh_margin_m: None,
                     valve: None,
                     fluid_state: None,
+                    isolation_dp_pa: None,
+                    parabolic_pump: None,
                     minor_loss_head_m: None,
                     minor_loss_k: None,
                     pump: None,
@@ -1794,6 +1799,8 @@ mod tests {
                     npsh_margin_m: None,
                     valve: None,
                     fluid_state: None,
+                    isolation_dp_pa: None,
+                    parabolic_pump: None,
                     minor_loss_head_m: None,
                     minor_loss_k: None,
                     pump: None,
@@ -1809,6 +1816,8 @@ mod tests {
                     npsh_margin_m: None,
                     valve: None,
                     fluid_state: None,
+                    isolation_dp_pa: None,
+                    parabolic_pump: None,
                     minor_loss_head_m: None,
                     minor_loss_k: None,
                     pump: None,

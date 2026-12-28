@@ -46,6 +46,7 @@
 //! reducers (the XML export has no reducer records; off by default, as in the importer).
 
 mod actions;
+mod coverage;
 mod end_stresses;
 mod guide_gaps;
 mod station_match;
@@ -69,8 +70,12 @@ use std::fs;
 #[cfg(test)]
 use std::path::{Path, PathBuf};
 
-use piping_interop::caesar_xml::{parse_review_pair, CaesarCase, CaesarOutput, CaesarXmlOptions};
-use piping_interop::cii::{import_cii_raw, CiiRaw};
+use piping_interop::caesar_xml::{
+    review_pair_with_loads, CaesarCase, CaesarOutput, CaesarXmlOptions, Coverage, ReviewLoads,
+};
+#[cfg(test)]
+use piping_interop::cii::import_cii_raw;
+use piping_interop::cii::CiiRaw;
 use piping_ir::{OperatingCondition, PipingNetwork, StressCase};
 
 use crate::{BendPoint, EdgeStressResult, NodalDisplacement, StressOptions, StressResult};
@@ -203,6 +208,7 @@ fn parse_terms(definition: &str) -> Terms {
     for term in definition.split('+').map(str::trim) {
         let slot = |prefix: &str| {
             term.strip_prefix(prefix)
+                .filter(|n| n.len() == 1)
                 .and_then(|n| n.parse::<usize>().ok())
                 .filter(|n| (1..=9).contains(n))
         };
@@ -261,6 +267,7 @@ struct CasePlan {
     alternate: BTreeMap<u32, String>,
     /// CAESAR case number -> reason it is not compared.
     skipped: BTreeMap<u32, String>,
+    load_gaps: BTreeMap<u32, Vec<String>>,
     conditions: Vec<OperatingCondition>,
     cases: BTreeMap<String, StressCase>,
     notes: Vec<String>,
@@ -313,13 +320,38 @@ fn alternate_owner(
     Ok(id.clone())
 }
 
-fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
+// OPE indices in the neutral model are shared by T, P, D and F. An OPE2
+// created for a force alone provides no evidence of a second pressure.
+fn unavailable(terms: &Terms, loads: &ReviewLoads) -> Vec<String> {
+    let mut missing = Vec::new();
+    let mut check = |family: char, n: usize, slots: &[Coverage; 9]| match slots[n - 1] {
+        Coverage::Available => (),
+        Coverage::Absent => missing.push(format!("{family}{n} absent")),
+        Coverage::Incomplete => missing.push(format!("{family}{n} incomplete or not fully mapped")),
+    };
+    if let Some(n) = terms.temperature {
+        check('T', n, &loads.temperatures);
+    }
+    if let Some(n) = terms.pressure {
+        check('P', n, &loads.pressures);
+    }
+    for &n in &terms.forces {
+        check('F', n, &loads.forces);
+    }
+    for &n in &terms.displacements {
+        check('D', n, &loads.movements);
+    }
+    missing
+}
+
+fn plan_cases(net: &PipingNetwork, out: &CaesarOutput, loads: &ReviewLoads) -> CasePlan {
     let install = net.install_temperature_c;
     let mut plan = CasePlan {
         primary_sustained: BTreeSet::new(),
         sources: BTreeMap::new(),
         alternate: BTreeMap::new(),
         skipped: BTreeMap::new(),
+        load_gaps: BTreeMap::new(),
         conditions: Vec::new(),
         cases: BTreeMap::new(),
         notes: Vec::new(),
@@ -338,17 +370,57 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         bool,
     );
     let mut by_terms: BTreeMap<TermsKey, String> = BTreeMap::new();
-    let mut sustained: Vec<(u32, Option<usize>, bool)> = Vec::new();
+    // Resolve operating owners first, even if their reports come later.
+    // If none survive, a sustained case can still supply its own pressure.
+    let installed = |t: &Terms| {
+        (!has_hangers || t.hanger)
+            && t.temperature.is_none()
+            && t.forces.is_empty()
+            && t.displacements.is_empty()
+    };
+    let mut ordered = out
+        .cases
+        .iter()
+        .map(|c| (c, parse_terms(&c.definition)))
+        .collect::<Vec<_>>();
+    ordered.sort_by_key(|(_, t)| installed(t));
+    let mut owners = BTreeMap::<(Option<usize>, bool), String>::new();
     let vertical = vertical_axis_from_output(out);
-    for case in &out.cases {
+    for (case, terms) in ordered {
         let Some(number) = case.number else { continue };
         if is_alternate(case) || parse_difference(&case.definition).is_some() {
             continue;
         }
-        let terms = parse_terms(&case.definition);
         if !terms.other.is_empty() || !terms.weight {
             plan.skipped
                 .insert(number, format!("terms not modeled: {}", case.definition));
+            continue;
+        }
+        let missing = unavailable(&terms, loads);
+        if !missing.is_empty() {
+            plan.skipped.insert(
+                number,
+                format!("load vector coverage: {}", missing.join(", ")),
+            );
+            plan.load_gaps.insert(number, missing);
+            continue;
+        }
+        // Summing a repeated force doubles its load. Inserting multiple
+        // displacement vectors overwrites the first one, including held axes.
+        let mut seen = BTreeSet::new();
+        if terms.displacements.len() > 1
+            || case
+                .definition
+                .split('+')
+                .any(|term| !seen.insert(term.trim()))
+        {
+            plan.skipped.insert(
+                number,
+                format!(
+                    "repeated terms or multiple displacement vectors: {}",
+                    case.definition
+                ),
+            );
             continue;
         }
         // Cases with the same terms can differ in CAESAR II's per-case friction multiplier;
@@ -365,12 +437,17 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
         // preload"; BM3's `W+P1` case prints spring loads of under 0.1 kN against a 6.3 kN
         // preset): its own condition, solved without the preset.
         let without_preset = has_hangers && !terms.hanger;
-        if !without_preset
-            && terms.temperature.is_none()
-            && terms.forces.is_empty()
-            && terms.displacements.is_empty()
-        {
-            sustained.push((number, terms.pressure, frictionless));
+        let sustained = installed(&terms);
+        let pressure_key = (terms.pressure, frictionless);
+        if sustained && !owners.is_empty() {
+            if let Some(id) = owners.get(&pressure_key) {
+                plan.sources.insert(number, Source::Sus(id.clone()));
+            } else {
+                plan.skipped.insert(
+                    number,
+                    "no condition with the same pressure for its sustained state".into(),
+                );
+            }
             continue;
         }
         let key = (
@@ -474,48 +551,16 @@ fn plan_cases(net: &PipingNetwork, out: &CaesarOutput) -> CasePlan {
                     id
                 })
                 .clone();
-        if end_stresses::heated_primary(net, case) {
-            plan.primary_sustained.insert(number);
-        }
-        plan.sources.insert(number, Source::Ope(id));
-    }
-    // Sustained cases: the installed state of the first condition with the same pressure.
-    let pressure_of = |id: &str| {
-        out.cases
-            .iter()
-            .find(|c| c.number.is_some_and(|n| format!("L{n}") == id))
-            .and_then(|c| parse_terms(&c.definition).pressure)
-    };
-    if plan.conditions.is_empty() && !sustained.is_empty() {
-        plan.conditions.push(OperatingCondition {
-            id: "AMBIENT".into(),
-            name: "ambient".into(),
-            temperature_c: install,
-            pressure_pa: 0.0,
-            cycles: CAESAR_DEFAULT_CYCLES,
-        });
-    }
-    for (number, pressure, frictionless) in sustained {
-        let owner = plan
-            .conditions
-            .iter()
-            .find(|c| {
-                let case = plan.cases.get(&c.id);
-                pressure_of(&c.id) == pressure
-                    && !case.is_some_and(|k| k.without_hanger_preset)
-                    && case.is_some_and(|k| k.friction_multiplier == Some(0.0)) == frictionless
-            })
-            .map(|c| c.id.clone());
-        match owner {
-            Some(id) => {
-                plan.sources.insert(number, Source::Sus(id));
+        if sustained {
+            plan.sources.insert(number, Source::Sus(id));
+        } else {
+            if !without_preset {
+                owners.entry(pressure_key).or_insert_with(|| id.clone());
             }
-            None => {
-                plan.skipped.insert(
-                    number,
-                    "no condition with the same pressure for its sustained state".into(),
-                );
+            if end_stresses::heated_primary(net, case) {
+                plan.primary_sustained.insert(number);
             }
+            plan.sources.insert(number, Source::Ope(id));
         }
     }
     for case in &out.cases {
@@ -1181,6 +1226,12 @@ struct ModelReport {
 
 #[derive(serde::Serialize, Default)]
 struct CaseReport {
+    /// Run endpoints and number of printed ends without any positive reference.
+    #[serde(rename = "missingAllowables", skip_serializing_if = "Vec::is_empty")]
+    missing_allowables: Vec<(&'static str, usize, usize, usize)>,
+
+    #[serde(rename = "loadGaps", skip_serializing_if = "Vec::is_empty")]
+    load_gaps: Vec<String>,
     #[serde(rename = "fittingChecks", skip_serializing_if = "Vec::is_empty")]
     fitting_checks: Vec<(usize, usize, &'static str)>,
     #[serde(rename = "reducerLimits", skip_serializing_if = "Vec::is_empty")]
@@ -1222,6 +1273,9 @@ struct CaseReport {
 // difference of the magnitudes. Keep both vectors for component inspection.
 #[derive(serde::Serialize)]
 struct Comparison {
+    /// Positive and total printed ends for a partial run minimum only.
+    #[serde(rename = "partialEnds", skip_serializing_if = "Option::is_none")]
+    partial_ends: Option<[usize; 2]>,
     quantity: &'static str,
     node: usize,
     to: Option<usize>,
@@ -1239,6 +1293,7 @@ impl CaseReport {
         scale: f64,
     ) {
         self.rows.push(Comparison {
+            partial_ends: None,
             quantity,
             node,
             to: None,
@@ -1246,8 +1301,16 @@ impl CaseReport {
             calculated: b.map(|v| v * scale).to_vec(),
         });
     }
-    fn stress(&mut self, quantity: &'static str, ends: (usize, usize), a: f64, b: f64) {
+    fn stress(
+        &mut self,
+        quantity: &'static str,
+        ends: (usize, usize),
+        a: f64,
+        b: f64,
+        partial_ends: Option<[usize; 2]>,
+    ) {
         self.rows.push(Comparison {
+            partial_ends,
             quantity,
             node: ends.0,
             to: Some(ends.1),
@@ -1288,9 +1351,17 @@ fn replay(input: &str, output: &str, trial: Trial) -> Result<String, String> {
     }
     let report = compare_text(input, output, trial.options()?, &trial)?;
     if report.compared == 0 {
-        return Err(
-            "No comparable values. Check the job, node IDs and load case definitions.".into(),
-        );
+        let mut message =
+            "No comparable values. Check the job, node IDs and load case definitions.".to_owned();
+        for c in report
+            .cases
+            .iter()
+            .filter(|c| !c.load_gaps.is_empty())
+            .take(8)
+        {
+            message.push_str(&format!(" {} · {}", c.name, c.load_gaps.join(", ")));
+        }
+        return Err(message);
     }
     serde_json::to_string(&report).map_err(|e| e.to_string())
 }
@@ -1334,7 +1405,8 @@ fn compare_text(
     options: CaesarXmlOptions,
     trial: &Trial,
 ) -> Result<ModelReport, String> {
-    let (mut raw, out, zero_intersections) = parse_review_pair(input, output_text, options)?;
+    let (mut raw, out, zero_intersections, mut loads) =
+        review_pair_with_loads(input, output_text, options)?;
     let mut notes = Vec::new();
     let fitting_checks = piping_interop::caesar_xml::fitting_checks(&raw);
     let use_bilinear = trial.bilinear;
@@ -1361,6 +1433,26 @@ fn compare_text(
     raw.z_up = vertical.map(|axis| axis == 2);
     let y_up = vertical != Some(2);
     install_caesar_hangers(&mut raw, &out, &mut notes);
+    // The spring stiffness also affects cases that omit the preload term H.
+    // Reject an unresolved physical hanger before it becomes a rigid restraint.
+    for h in &raw.hangers {
+        if h.rate <= 0.0 || !h.rate.is_finite() {
+            return Err(format!(
+                "Missing or invalid HANGER_REPORT design for hanger at node {}.",
+                h.node
+            ));
+        }
+    }
+    let hangers: BTreeSet<_> = raw.hangers.iter().map(|h| h.node).collect();
+    let designed: BTreeSet<_> = out.hangers.iter().map(|h| h.node).collect();
+    if hangers.len() != raw.hangers.len()
+        || designed.len() != out.hangers.len()
+        || hangers != designed
+    {
+        return Err(
+            "Expected a single HANGER_REPORT design for each unique input hanger node.".into(),
+        );
+    }
     let corrosion_mm: f64 = raw.elements.iter().map(|e| e.corrosion).fold(0.0, f64::max)
         * (0.0254 / raw.units.map_or(1.0, |u| u[0]));
     let bourdon_from_output = bourdon_stretch_ratio(&raw, &out);
@@ -1393,7 +1485,7 @@ fn compare_text(
     } else {
         Vec::new()
     };
-    let imported = import_cii_raw(raw)?;
+    let imported = loads.import(raw)?;
     let mut net = imported.network;
     reducer_ends::verify_splits(&net, &split_transitions)?;
     let ids: HashSet<_> = net.nodes.iter().map(|n| n.id).collect();
@@ -1432,7 +1524,26 @@ fn compare_text(
     for guide in &bilateral_guides {
         guide.install(&mut net, &mut notes)?;
     }
-    let plan = plan_cases(&net, &out);
+    let springs: BTreeSet<_> = net
+        .nodes
+        .iter()
+        .filter(|n| matches!(n.support, piping_ir::SupportKind::Spring { .. }))
+        .map(|n| n.id)
+        .collect();
+    if !hangers.is_subset(&springs) {
+        return Err("Hanger design cannot be paired with an imported spring. Check the input and HANGER_REPORT.".into());
+    }
+    let plan = plan_cases(&net, &out, &loads);
+    if plan.conditions.is_empty() {
+        let reasons = plan
+            .skipped
+            .iter()
+            .take(8)
+            .map(|(n, reason)| format!("L{n} {reason}"))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        return Err(format!("No comparable values. Check load cases. {reasons}"));
+    }
     net.conditions = plan.conditions.clone();
     net.stress_data.cases = plan.cases.clone();
     notes.extend(plan.notes.iter().cloned());
@@ -1682,10 +1793,16 @@ fn compare_text(
         };
         let name = format!("L{number} {} {}", case.kind, case.definition);
         if let Some(reason) = plan.skipped.get(&number) {
+            report.load_gaps = plan.load_gaps.get(&number).cloned().unwrap_or_default();
             report.notes.push(format!("Skipped · {reason}"));
             cases.push(report);
             trace!("  {name:<26} skipped: {reason}");
             continue;
+        }
+        // Some exports include H in the standard labels even for a model
+        // with no hangers. Make that empty term explicit in the case report.
+        if springs.is_empty() && parse_terms(&case.definition).hanger {
+            report.notes.push("H named but no spring hangers in the input or design report. No hanger preset applied.".into());
         }
         if let Some(id) = plan.alternate.get(&number) {
             let stresses = ours
@@ -1764,6 +1881,7 @@ fn compare_text(
         cases.push(report);
     }
     reducer_ends::flag_sustained_sections(&mut cases);
+    coverage::annotate(&out.cases, &mut cases);
     Ok(ModelReport {
         plain_single_junction,
         split_transitions,
@@ -2066,11 +2184,14 @@ fn compare_stresses(
                     None => unbuilt_near.push(format!("{}-{}", from, case.stresses[k].to)),
                 }
             }
-            let c_allow = members
-                .iter()
-                .flat_map(|&k| case.stresses[k].allowable_pa)
-                .filter(|&a| a > 0.0)
-                .fold(f64::INFINITY, f64::min);
+            let mut positive = 0;
+            let mut c_allow = f64::INFINITY;
+            for a in members.iter().flat_map(|&k| case.stresses[k].allowable_pa) {
+                if a > 0.0 {
+                    positive += 1;
+                    c_allow = c_allow.min(a);
+                }
+            }
             let c_sif = members
                 .iter()
                 .flat_map(|&k| {
@@ -2112,25 +2233,51 @@ fn compare_stresses(
                 *key,
                 c_code * 1e-6,
                 o_code * 1e-6,
+                None,
             );
             if c_sif > 0.0 {
-                report.stress("SIF", *key, c_sif, o_sif);
+                report.stress("SIF", *key, c_sif, o_sif, None);
             }
-            if c_allow.is_finite() && o_allow.is_finite() {
+            let quantity = if sustained { "S_h" } else { "S_A" };
+            let printed = 2 * members.len();
+            if positive == 0 {
+                report
+                    .missing_allowables
+                    .push((quantity, key.0, key.1, printed));
+            } else if c_allow.is_finite() && o_allow.is_finite() {
+                // Keep the minimum positive reference for inspection. Partial
+                // minima cannot establish the run's limiting allowable.
                 report.stress(
-                    if sustained { "S_h" } else { "S_A" },
+                    quantity,
                     *key,
                     c_allow * 1e-6,
                     o_allow * 1e-6,
+                    (positive < printed).then_some([positive, printed]),
                 );
+                if positive == printed {
+                    allowable.push(label.clone(), c_allow, o_allow);
+                }
+            } else {
+                report
+                    .notes
+                    .push(format!("{quantity} unavailable at {label}."));
             }
             code.push(label.clone(), c_code, o_code);
-            if c_allow.is_finite() && o_allow.is_finite() {
-                allowable.push(label.clone(), c_allow, o_allow);
-            }
             sif.push(label, c_sif, o_sif);
         }
+        let partial = report
+            .rows
+            .iter()
+            .filter(|r| r.partial_ends.is_some())
+            .count();
+        let missing = report.missing_allowables.len();
         let mut parts = Vec::new();
+        if partial + missing > 0 {
+            let q = if sustained { "S_h" } else { "S_A" };
+            parts.push(format!(
+                "{q} printed reference · Partial runs {partial} · Runs with no positive allowable {missing}. Partial minima excluded from peaks and tolerance checks."
+            ));
+        }
         if unmatched_runs > 0 {
             parts.push(format!(
                 "{unmatched_runs} CAESAR runs without a counterpart"

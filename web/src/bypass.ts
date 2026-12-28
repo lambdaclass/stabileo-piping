@@ -56,6 +56,7 @@ export function corridor(net: PipingNetwork, ids: number[], options?: Pick<Bypas
   }
   const used = new Set<number>();
   for (const [index,e] of chain.entries()) {
+    if (e.strainer) throw Error("Remove the strainer on E" + e.id + " before rerouting.");
     const a = points.get(e.from), b = points.get(e.to);
     if (!a || !b || !a.position.every(Number.isFinite) || !b.position.every(Number.isFinite)) throw invalid;
     const along = axes.filter(i => a.position[i] !== b.position[i]);

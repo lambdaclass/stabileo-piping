@@ -481,6 +481,38 @@ mod tests {
     }
 
     #[test]
+    fn surge_property_models_require_one_reviewed_state_for_every_solve() {
+        let mut req = json!({
+            "command":"analyzeSurge", "network":pump_to_vessel_example(),
+            "event":{"kind":"pumpTrip","edgeId":4}, "options":{"durationS":0.06},
+        });
+        req["network"]["fluid"]["propertyModel"] = json!({"kind":"water"});
+        req["network"]["conditions"][0]["temperatureC"] = json!(160);
+        let submit = |request: &Value| execute_json(&request.to_string());
+        assert!(submit(&req).contains("freezeLiquid"));
+        req["options"]["freezeLiquid"] = json!(true);
+        assert!(submit(&req).contains("useFluidProperties"));
+        req["hydraulicOptions"] = json!({"useFluidProperties":true});
+        let good = parse_ok_response(&submit(&req));
+        let state = &good["frozenLiquid"];
+        assert_eq!(state["temperatureC"], 160.0);
+        assert_eq!(good["columnSeparation"]["absolutePressurePa"], state["properties"]["vaporPressurePa"]);
+        assert_eq!(good["pass"], false);
+
+        let mut bad = req.clone();
+        bad["hydraulicOptions"]["edgeTemperaturesC"] = json!({"1":130});
+        assert!(submit(&bad).contains("uniform liquid"));
+        bad["network"]["edges"][0]["hydraulicData"] = json!({"temperatureC":160});
+        assert_eq!(parse_ok_response(&submit(&bad))["frozenLiquid"], *state);
+        bad["hydraulicOptions"]["pressureAbsPa"] = json!(100000);
+        assert!(submit(&bad).contains("property warnings"));
+
+        req["hydraulicOptions"]["conditionId"] = json!("missing");
+        req["stress"] = json!({"timeHistory":true,"dynamicLoadFactor":0});
+        assert!(submit(&req).contains("same operating condition"));
+    }
+
+    #[test]
     fn analyze_surge_on_pump_to_vessel_valve_closure_and_pump_trip() {
         let net = parse_ok_response(&execute_json(
             &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),

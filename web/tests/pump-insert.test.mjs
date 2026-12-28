@@ -143,3 +143,14 @@ test("Isolate the temperature change, support placement and sliding friction in 
   assert.equal(freeSlide.designVerdict, "pass");
   assert.ok(Math.abs(freeSlide.stress.pumpChecks[0].table5 - 0.3461) < 0.0001);
 });
+
+test("an inserted pump inherits the local fluid only and the far bend keeps its own fitting", () => {
+  const net = fixture(), liquid = { temperatureC: 73.25, pressureAbsPa: 675432 };
+  Object.assign(net.edges.find(e => e.id === 4).hydraulicData, liquid);
+  const { network, pumpId } = insertPump(net, 4, spec);
+  const pump = network.edges.find(e => e.id === pumpId);
+  assert.deepEqual(pump.hydraulicData, liquid);
+  assert.deepEqual(network.edges.find(e => e.id === 4).hydraulicData, liquid);
+  assert.equal(network.edges.find(e => e.id === pumpId+1).hydraulicData.fittings.length, 1);
+  assert.notEqual(pump.hydraulicData, network.edges.find(e => e.id === 4).hydraulicData);
+});

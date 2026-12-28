@@ -88,3 +88,13 @@ node --test --test-concurrency=1 tests/vertical-*.test.mjs tests/free-nozzles.te
 ```
 
 Full installation validation still needs independent equipment data, actual supports, vendor limits and purchaser review where applicable.
+
+## Inspect a horizontal split casing
+
+Open [Cooling water · P-101 to HX-201](examples/cooling-water-p101.json) and select E18. Choose **Shaft and nozzles…** in Properties. Check **Double suction · horizontal split casing**, apply and use **Inspect casing**. The equipment label and both flange positions remain tied to the model. The casing, guard and motor fit the same solid and technical viewing modes as other pumps.
+
+The sketch requires an explicit horizontal shaft, a centre between the two faces and a single pipe extending outward from each face. Both pipes must lie on the line between the two faces, perpendicular to the shaft. In this example suction is N19 and discharge is N20. The two sides of the impeller are internal. The model still has one suction connection and one discharge connection. The twin-pump example has a different layout and is ineligible.
+
+If the connection layout changes later, or a solve lacks a matching nozzle frame, the inspector indicates a generic casing. Review the installation or clear the drawing selection. Undo, redo and project JSON preserve the choice. The check uses a relative geometric tolerance of 1e−8 solely for display.
+
+Changing this drawing alone leaves the calculation inputs, loads, pump curve, nozzle checks and report unchanged. The split joint, casing, bearings, guard, driver and baseplate are schematic. Use manufacturer drawings for clearances, mounting dimensions and fabrication. Changing the shaft, centre or DN in the same editor changes the engineering model.

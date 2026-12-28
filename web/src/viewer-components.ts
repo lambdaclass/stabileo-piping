@@ -1,3 +1,6 @@
+import { buildSplitCaseModel } from "./split-case-model.ts";
+import { edgeColor, fixed, HEX } from "./viewer-palette.ts";
+export { edgeColor, fixed, HEX } from "./viewer-palette.ts";
 import type { JointProfile } from "./flange-profile.ts";
 import type { PumpFrame } from "./pump-frame.ts";
 /**
@@ -31,41 +34,6 @@ export type Finish = "metal" | "paint" | "insulation" | "support" | "direction" 
 export interface PartSink {
   flangeProfile?: (key: string | null, end: 0 | 1) => JointProfile | undefined;
   add(finish: Finish, geo: THREE.BufferGeometry, frame: THREE.Matrix4 | null, color: PartColor, key: string | null): void;
-}
-
-// Model-mode palette (sRGB).
-export const HEX = {
-  pipe: 0x87919b,
-  weld: 0x56606b,
-  flange: 0x7c8690,
-  bolt: 0x30353b,
-  gasket: 0x1d242c,
-  valveBody: 0x35628f,
-  reliefBody: 0xb0372f,
-  rigid: 0x8a6c42,
-  rigidWeightless: 0xb8a882,
-  handwheel: 0xc23b2c,
-  actuator: 0xa9bbcc,
-  spring: 0x6f7d8b,
-  pumpCasing: 0x2c7a6c,
-  motor: 0x3b4855,
-  couplingGuard: 0xd9a21b,
-  baseplate: 0x5d6873,
-  vessel: 0xc8d0d8,
-  vesselSkirt: 0x7f8a95,
-  insulation: 0xe7e1cf,
-  post: 0x8b949d,
-  supportPlate: 0x48525d,
-  flowArrow: 0xf3f6f9,
-  closedMarker: 0xd7261e,
-} as const;
-
-export function fixed(hex: number): PartColor {
-  return { kind: "fixed", hex };
-}
-
-export function edgeColor(edgeId: number, role: "pipe" | "body", modelHex: number): PartColor {
-  return { kind: "edge", edgeId, role, modelHex };
 }
 
 /** Drawing style of a valve edge, from its control data (or a rigid of an imported model). */
@@ -349,6 +317,7 @@ export function buildPump(
   dischargeOd: number,
   seg: number,
   resolved?: PumpFrame,
+  splitCase = false,
 ): { frame:THREE.Matrix4; localBounds:THREE.Box3; bodyBounds: THREE.Box3; necks:THREE.Vector3[][]; flangeCenters:THREE.Vector3[] } {
   const key = `edge:${edgeId}`;
   const pipe = edgeColor(edgeId, "pipe", HEX.pipe);
@@ -433,6 +402,10 @@ export function buildPump(
 
   // Local Y is the drive axis. Keep separate material keys for machined bands,
   // fasteners and painted castings even when the equipment is highlighted.
+  if (splitCase && resolved) {
+    return { ...buildSplitCaseModel(sink, frame, edgeId, Rc, seg), necks,
+      flangeCenters: resolved.ports.map(p => p.point.clone()) };
+  }
   const Wc = Rc * .85;
   const cast=(geo:THREE.BufferGeometry)=>sink.add("paint",geo,frame,casing,key);
   const steel=(geo:THREE.BufferGeometry,hex:number=HEX.flange)=>sink.add("metal",geo,frame,fixed(hex),key);

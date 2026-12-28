@@ -33,6 +33,14 @@ test('coupled P-Δ compares signed changes by plant axis, exports matched cases 
   assert.equal(report.rackSha256,reference.rackSha256);
   const [study]=report.conditions;
   assert.deepEqual(study.linear.cases,reference.conditions[0].cases);
+  const motion=box.locator('[data-motion]');
+  await motion.locator('select').selectOption('4');
+  const result=study.secondOrder.cases.find(c=>c.caseKey==='ope:HOT');
+  const pair=result.connections.find(row=>row.pipeNode===4);
+  const shown=(await motion.locator('[data-vector=delta] td').allTextContents()).map(Number);
+  assert.deepEqual(shown,pair.pipeMotion.slice(0,3).map((v,i)=>Number(((v-pair.seatMotion[i])*1000).toFixed(6))));
+  assert.match(await motion.innerText(),/Coupled P-Δ/);
+  assert.equal((await motion.innerText()).includes('Review displaced equilibrium'),!result.secondOrder.deformedEquilibriumOk);
   assert.match(await panel.locator('[data-contact]').innerText(),/ope:HOT · Coupled P-Δ · Lifted at N4/);
   assert.match(await panel.locator('[data-balance]').innerText(),/B2 .*P-Δ iterations .*Relative residual/);
   const compareAxis=async (caseKey,index)=>{
@@ -53,7 +61,7 @@ test('coupled P-Δ compares signed changes by plant axis, exports matched cases 
   if (process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-feedback.png'});
   await panel.locator('[data-component="1"]').click();
   await compareAxis('ope:HOT',1);
-  await box.locator('select').selectOption({index:1});
+  await box.getByLabel('Exchange case').selectOption({index:1});
   assert.match(await panel.locator('[data-contact]').innerText(),/sus:HOT/);
   await compareAxis('sus:HOT',1);
   await box.locator('[data-coupled-view]').click();
@@ -98,7 +106,7 @@ test('a near-lift example re-evaluates N4, from an open gap to a compressive sea
   assert.ok(Math.abs(tip(study.secondOrder).clearanceM)<1e-9);
   assert.ok(Math.abs(tip(study.secondOrder).onPipe[2]*1e3-1.2522)<1e-4);
   if(process.env.STUDY_SHOTS) await box.screenshot({path:process.env.STUDY_SHOTS+'/rack-contact-change.png'});
-  await box.locator('select').selectOption({index:1});
+  await box.getByLabel('Exchange case').selectOption({index:1});
   assert.ok(await note.isHidden());
 });
 

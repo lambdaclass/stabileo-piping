@@ -1,3 +1,4 @@
+import { pipeLosses } from "./pipe-loss.ts";
 import { beamCases } from "./pump-seat-beam.ts";
 import { bearingSites, bearingLayouts, seatLoads, type Bearing } from "./pump-rack.ts";
 import type { RouteRack } from "./bypass-rack.ts";
@@ -120,7 +121,7 @@ function splitSuction(
     throw Error("Invalid sliding rest inputs.");
   if (ids.length !== 3) throw Error("No suction offset for a rest.");
   const edge = network.edges.find((e) => e.id === ids[1])!;
-  if (edge.kind.kind !== "pipe") throw Error("Rest needs a pipe.");
+  if (edge.kind.kind !== "pipe" || edge.strainer) throw Error("Rest needs a pipe without a strainer.");
   const a = network.nodes.find((n) => n.id === edge.from)!.position;
   const b = network.nodes.find((n) => n.id === edge.to)!.position;
   if (Math.abs(a[2] - b[2]) > 1e-8) throw Error("Rest needs a horizontal offset.");
@@ -321,10 +322,13 @@ export function readings(
   const flows = duty.map((e) => e?.flowM3S);
   const margins = duty.map((e) => e?.pump?.npshMarginM ?? e?.npshMarginM);
   const npsh = margins.every(Number.isFinite) ? Math.min(...(margins as number[])) : undefined;
-  const head = paths.map((ids) =>
-    ids.reduce((h, id) => h + Math.abs(hydraulics.edges.find((e) => e.edgeId === id)?.headLossM ?? NaN), 0),
-  );
-  const loss = head.every(Number.isFinite) ? Math.max(...(head as number[])) : undefined;
+  const localLoss = pipeLosses(bundle);
+  const head = paths.map((ids) => {
+    if (ids.length < 2 || new Set(ids).size !== ids.length) return NaN;
+    return ids.reduce((h, id) => h + Math.abs(localLoss(id) ?? NaN), 0);
+  });
+  const loss = head.length && head.length === pumps.length && head.every(Number.isFinite)
+    ? Math.max(...head) : undefined;
   const cost = summary.cost == null ? undefined : summary.cost + extraUsd;
   const expansion = stress.maxSeRatio;
   const peak = summary.ratio;

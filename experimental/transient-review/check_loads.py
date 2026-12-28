@@ -166,22 +166,57 @@ def unique_keys(pairs):
     return data
 
 
+def finite(x):
+    return type(x) in (int, float) and math.isfinite(x)
+
+
+def check_liquid(record, settings, options):
+    """Compare the declared source with the actual liquid used for surge and thrust."""
+    require(isinstance(options, dict), "invalid surge options")
+    freeze = options.get("freezeLiquid", False)
+    require(type(freeze) is bool, "invalid freezeLiquid switch")
+    if not freeze and "liquid_basis" not in record and "frozen_liquid" not in record:
+        return  # Run settings predate liquid evidence.
+
+    basis = record.get("liquid_basis")
+    source = "uniformOperatingState" if freeze else "projectConstants"
+    require(isinstance(basis, dict) and basis.get("source") == source
+            and ("frozen_liquid" in record) == freeze, "inconsistent liquid source")
+    fields = ("densityKgM3", "dynamicViscosityPaS", "vaporPressurePa")
+    require(all(finite(basis.get(k)) for k in fields) and basis["densityKgM3"] > 0
+            and basis["dynamicViscosityPaS"] > 0 and basis["vaporPressurePa"] >= 0,
+            "invalid liquid basis")
+    if not freeze:
+        return
+
+    hydraulics, state = settings.get("hydraulicOptions"), record["frozen_liquid"]
+    require(isinstance(hydraulics, dict) and hydraulics.get("useFluidProperties") is True,
+            "frozen liquid requires hydraulic property evaluation")
+    require(isinstance(state, dict) and finite(state.get("temperatureC"))
+            and finite(state.get("pressureAbsPa")) and state["pressureAbsPa"] > 0,
+            "invalid frozen liquid state")
+    for k in ("temperatureC", "pressureAbsPa"):
+        if hydraulics.get(k) is not None:
+            require(finite(hydraulics[k]) and hydraulics[k] == state[k], "inconsistent frozen liquid state")
+    props = state.get("properties")
+    require(isinstance(props, dict) and all(finite(props.get(k)) and props[k] == basis[k] for k in fields),
+            "frozen liquid differs from hydraulic basis")
+
+
 def check_request(record):
-    """Legacy records lack all three fields. A partial new record is not legacy."""
+    """Legacy records lack run settings and liquid evidence."""
     require("support_history_error" not in record, "incomplete support histories")
     fields = {"settings", "requested_supports", "resolved"}
-    if fields.isdisjoint(record):
+    if fields.isdisjoint(record) and "liquid_basis" not in record and "frozen_liquid" not in record:
         return None
     require(fields <= record.keys(), "incomplete run settings")
 
     def integer(x, minimum=0):
         return type(x) is int and minimum <= x < 2**53
 
-    def finite(x):
-        return type(x) in (int, float) and math.isfinite(x)
-
     settings = record["settings"]
     event, options, stress = (settings[k] for k in ("event", "options", "stress"))
+    check_liquid(record, settings, options)
     require(event["kind"] == record["event"] and integer(event["edgeId"])
             and event["edgeId"] == record["event_edge_id"], "event settings mismatch")
     if event["kind"] == "valveClosure":

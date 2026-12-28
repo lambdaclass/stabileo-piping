@@ -64,3 +64,25 @@
 #structure-exchange [data-all-cases] strong { font-size:13px; }
 #structure-exchange [data-all-cases] button:is([aria-pressed="true"],:hover) { border-color:var(--active); background:#e5f4fa; color:#075571; }
 #structure-exchange .sx-lift { color:#914500; font-weight:600; }
+
+#structure-exchange [data-motion] { margin:12px 0; padding:10px 12px; border:1px solid #adcad0; border-radius:6px; background:white; }
+#structure-exchange [data-motion] header,
+#structure-exchange .sx-scale { display:flex; align-items:center; flex-wrap:wrap; gap:8px; }
+#structure-exchange [data-motion] header { margin-bottom:9px; }
+#structure-exchange [data-motion-source] { margin-left:auto; font-variant-numeric:tabular-nums; color:#375c6c; }
+#structure-exchange .sx-pair { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.21fr); gap:16px; }
+#structure-exchange .sx-pair svg { display:block; width:100%; fill:#425b69; font:12px var(--font-mono); }
+#structure-exchange .sx-scale { margin:6px 0; }
+#structure-exchange .sx-scale label { display:flex; align-items:center; gap:6px; flex:1; }
+#structure-exchange .sx-scale input { width:50px; min-width:50px; flex:1; accent-color:#08777b; }
+#structure-exchange .sx-scale output { width:4ch; font:11px var(--font-mono); }
+#structure-exchange [data-motion] tbody th { position:static; background:white; }
+#structure-exchange [data-vector=pipe] th { color:#007578; }
+#structure-exchange [data-vector=seat] th { color:#955200; }
+#structure-exchange [data-vector=delta] :is(th,td) { background:#e7f5f3; font-weight:bold; }
+#structure-exchange [data-motion-summary] { display:block; margin-top:8px; }
+#structure-exchange [data-motion] footer { margin-top:5px; color:var(--text-muted); }
+#structure-exchange [data-motion-status] { font-size:11px; }
+@media (max-width:800px) {
+  #structure-exchange .sx-pair { grid-template-columns:minmax(0,1fr); }
+}

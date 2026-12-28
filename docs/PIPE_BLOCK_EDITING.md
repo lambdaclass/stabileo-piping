@@ -57,3 +57,28 @@ For a parabolic pump, both heads must be positive and the shutoff head must exce
 ### Regression check
 
 From `web/`, build the web app and run `node --test tests/run-editor-integrity.test.mjs`. The browser tests use variants of the public industrial station. In one test E11 starts with a linear throttle, Kv 119.9 and 33.06% opening. Renaming the valve keeps the minimum pressure near −851 Pa and the design verdict at FAIL. Explicitly entering 33.1% changes the minimum to about +2,689 Pa and the verdict to PASS. This synthetic example checks which stored inputs changed. It provides no evidence of actual valve performance.
+
+## Keep the local liquid when changing a run
+
+**Remove point** keeps both pipes if the local temperature, absolute
+pressure or roughness differs. The message names the runs and shows the
+conflicting fluid settings. An inherited setting may follow a future
+operating condition, so it stays distinct from an explicit value even when
+the two readings currently match. Compare **Hydraulic properties** on both
+sides before changing either one. A refused edit leaves the current results
+and the undo history intact.
+
+**Split run** retains the hydraulic state on each piece. An inserted valve
+or pump uses those same local temperature and pressure settings. A single
+45° or 90° elbow loss on a pipe with a bend stays with the bend at the far
+end. The new valve has its own fitting. Other lumped losses stay on the
+first piece. Check the actual fitting locations before splitting a bent
+run with several fittings. A join that would reverse a pipe with hydraulic
+fittings is held for review.
+
+The [join test](../web/tests/pipe-join-liquid-ui.test.mjs) places a free
+point between two lengths of the public cooling water example. It checks
+separate temperature and pressure differences, inherited settings, matching
+settings and undo. The [split test](../web/tests/split-hydraulics-ui.test.mjs)
+checks the saved and solved values at 73.25 °C and 675432 Pa absolute on
+both sides of a new valve and on the valve itself.
