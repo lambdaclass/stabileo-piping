@@ -147,6 +147,9 @@ export function bendingDifference(f?: EndFactors | null) {
   return f.bending.some((b, i) => b.toFixed(3) !== f.reported[i]!.toFixed(3));
 }
 
+export const unitNote =
+  "Unit factors · expansion stress with bending, axial and torsion factors set to 1. Same Stabileo end actions, section and flexibility. Diagnostic only. Excludes bends and reducers.";
+
 export const bendingNote =
   "In-plane / out-of-plane bending factors at the same end. Trial replaces only bending with the printed pair. Forces, section, axial and torsion factors stay fixed. Trial requires both factors ≥ 1 and an identified plane for unequal factors.";
 export function endCsv(report: Report, c: ComparisonCase, limits: Limits) {
@@ -189,6 +192,7 @@ export function endCsv(report: Report, c: ComparisonCase, limits: Limits) {
       "End screen v1 (ratio)",
       "End screen v1 (driver)",
       "Incomplete end reason",
+      "Unit factors at fixed actions (MPa)",
     ].join(","),
   ];
   const options = report.trial?.settings;
@@ -245,6 +249,7 @@ export function endCsv(report: Report, c: ComparisonCase, limits: Limits) {
               check?.screen?.ratio ?? "",
               check?.screen?.driver ?? "",
               check?.reason ?? "",
+              factor?.withUnitFactorsMpa ?? "",
             ]
               .map(cell)
               .join(","),

@@ -343,6 +343,7 @@ fn incomplete_components(
 fn supported_gravity(
     out: &CaesarOutput,
     net: &piping_ir::PipingNetwork,
+    loads: &ReviewLoads,
     candidates: &[GravityCase],
     roles: &BTreeMap<usize, RestraintRoles>,
     notes: &mut Vec<String>,
@@ -351,7 +352,7 @@ fn supported_gravity(
         .nodes
         .iter()
         .filter(|n| !matches!(n.support, piping_ir::SupportKind::Free))
-        .map(|n| n.id)
+        .map(|n| loads.rest_source(n.id))
         .collect();
     // Even a lateral restraint can cancel a component of another support.
     // A rotation-only restraint has a reaction record, but no translation.
@@ -366,19 +367,31 @@ fn supported_gravity(
             }
             _ => true,
         })
-        .map(|node| node.id)
+        .map(|node| loads.rest_source(node.id))
         .collect();
     let cases: BTreeMap<_, _> = out
         .cases
         .iter()
         .filter_map(|c| Some((c.number?, c)))
         .collect();
+    let merged_sources: BTreeSet<_> = loads.short_rest_sources.values().copied().collect();
     let mut eligible = Vec::new();
     for row in candidates {
         let n = row.case_number;
         // Withhold the whole sum. Adding only the rows that pair would
         // silently change its direction. Keep the tables for comparison.
         let rows = &cases[&n].restraints;
+        if let Some(r) = rows.iter().find(|r| {
+            merged_sources.contains(&r.node)
+                && !roles.get(&r.node).is_some_and(|role| {
+                    role.required.len() == 1
+                        && r.restraint_type.strip_prefix("Rigid ") == Some(role.required[0])
+                        && r.moment_nm == [0.; 3]
+                })
+        }) {
+            notes.push(format!("Gravity inference withheld for L{n}. Reaction at N{} does not match the merged ground rest.", r.node));
+            continue;
+        }
         if let Some(r) = rows.iter().find(|r| !supports.contains(&r.node)) {
             notes.push(format!(
                 "Gravity inference withheld for L{n}. Restraint N{} has no matching static support. The entire restraint table is excluded from the gravity sum.",
@@ -505,6 +518,9 @@ pub(super) fn prepare(
             Vec::new()
         };
         let mut imported = coverage.import(model)?;
+        for (target, source) in &coverage.short_rest_sources {
+            attempt.push(format!("Short element · Rest N{source} retained at N{target}. Reaction comparisons and gravity and friction checks use the original ID. Check the merged geometry."));
+        }
         for guide in &guides {
             guide.install(&mut imported.network, &mut attempt)?;
         }
@@ -549,7 +565,14 @@ pub(super) fn prepare(
             }
             Vec::new()
         } else {
-            supported_gravity(out, &imported.network, &candidates, &roles, &mut attempt)
+            supported_gravity(
+                out,
+                &imported.network,
+                &coverage,
+                &candidates,
+                &roles,
+                &mut attempt,
+            )
         };
         if first_import {
             first_import = false;

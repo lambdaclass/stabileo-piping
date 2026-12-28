@@ -94,6 +94,7 @@ export type EndFactors = {
   axial: number;
   torsion: number;
   withReportedBendingMpa: number | null;
+  withUnitFactorsMpa?: number;
 };
 export type ComparisonCase = {
   loadGaps?: string[];
@@ -155,7 +156,7 @@ export function replayEvidence(r: Report) {
   const withheld = r.notes.filter(n => n.startsWith("Gravity inference withheld for L"));
   // Show the affected support beside the axis, even if the omitted reaction
   // also disappeared from the reference and there are no unmatched rows.
-  const placement = r.notes.filter(n => /^(ciiRestraintSkipped|ciiSkewed|ciiConnected) · /.test(n));
+  const placement = r.notes.filter(n => /^(ciiRestraintSkipped|ciiSkewed|ciiConnected|Short element) · /.test(n));
   const coverage = !withheld.length ? "" : " · Gravity tables excluded: " + withheld.length;
   const convention = data.gravityConvention;
   const known = convention?.axes === "caesarGlobalXYZ" && convention.side === "onRestraint" && convention.unit === "N";

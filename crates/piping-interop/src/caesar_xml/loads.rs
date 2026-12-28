@@ -13,6 +13,8 @@ pub enum Coverage {
 
 #[derive(Clone, Debug, Default)]
 pub struct ReviewLoads {
+    /// Surviving node -> original XML reaction ID, for single ground rests only.
+    pub short_rest_sources: std::collections::BTreeMap<usize, usize>,
     pub temperatures: [Coverage; 9],
     pub pressures: [Coverage; 9],
     pub forces: [Coverage; 9],
@@ -23,6 +25,10 @@ pub struct ReviewLoads {
 }
 
 impl ReviewLoads {
+    pub fn rest_source(&self, node: usize) -> usize {
+        self.short_rest_sources.get(&node).copied().unwrap_or(node)
+    }
+
     pub(super) fn read(model: &XmlElement) -> Result<Self, String> {
         let mut loads = Self::default();
         for (i, el) in model.children_named("PIPINGELEMENT").enumerate() {
@@ -101,6 +107,7 @@ impl ReviewLoads {
     /// Convert the checked pair's raw input. Keep explicit zeros and record
     /// loads lost during mapping before building the comparison's load cases.
     pub fn import(&mut self, raw: CiiRaw) -> Result<ImportResult, String> {
+        self.short_rest_sources.clear();
         crate::cii::import_records(raw, None, Some(self))
     }
 }

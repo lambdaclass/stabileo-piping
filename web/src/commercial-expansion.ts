@@ -38,14 +38,15 @@ function stresses(report: Pick<Report, "cases">) {
 
 // Never use the reported SIF or the result of the reference-actions replay
 // as an input. Keep a separate set of metrics even when the gap gets larger.
-export function expansionReview(report: Pick<Report, "cases" | "plainSingleJunction">, base?: Pick<Report, "cases">) {
+export function expansionReview(report: Pick<Report, "cases" | "plainSingleJunction">, base?: Pick<Report, "cases">, plainJunctions = false) {
   const thick = report.cases.flatMap(c => (c.reducerEnds ?? [])
     .filter(e => e.basis === "smallEndSlenderness")
     .map(e => ({ name: c.name, e })));
-  if (!report.plainSingleJunction && !thick.length) return;
+  const compareJunctions = plainJunctions || !!report.plainSingleJunction;
+  if (!compareJunctions && !thick.length) return;
   const rows = stresses(report);
   if (!rows.size) return;
-  const old = report.plainSingleJunction && base ? stresses(base) : undefined;
+  const old = compareJunctions && base ? stresses(base) : undefined;
   const probes = new Map<string, number>();
   const seen = new Set<string>();
   for (const { name, e } of thick) {
@@ -74,6 +75,7 @@ export function expansionReview(report: Pick<Report, "cases" | "plainSingleJunct
 
   for (const m of [baseline, trial, extrapolated]) if (m.ends) m.rmsMpa /= Math.sqrt(m.ends);
   return {
+    ...(plainJunctions ? { plainJunctions } : {}),
     thresholdMpa, signOff: false, verdict: null,
     stressScreen: { floorMpa: screenLimits.stressMpa, relative: screenLimits.relative },
     baseline: matched ? baseline : undefined,
@@ -93,8 +95,8 @@ export function expansionTable(s: ExpansionReview) {
   ];
   const screen = "Over " + s.stressScreen.floorMpa + " MPa + " + (100 * s.stressScreen.relative) + "%";
   const rows = [["End S_E · all cases", "Paired", "Over " + s.thresholdMpa + " MPa", "New", screen, "Peak Δ MPa", "RMS Δ MPa"]];
-  if (s.baseline) rows.push(row("Original junction", s.baseline, false));
-  rows.push(row(s.baseline ? "Plain junction" : "Trial", s.trial, !!s.baseline));
+  if (s.baseline) rows.push(row(s.plainJunctions ? "Original junctions" : "Original junction", s.baseline, false));
+  rows.push(row(s.baseline ? (s.plainJunctions ? "Plain junctions" : "Plain junction") : "Trial", s.trial, !!s.baseline));
   if (s.extrapolated) rows.push(row("D/t ≤ 5 · extrapolation only", s.extrapolated, true));
   return rows;
 }
@@ -102,7 +104,8 @@ export function expansionTable(s: ExpansionReview) {
 export function expansionNote(s: ExpansionReview, node?: number) {
   return [
     node && "N" + node + " · single untyped junction modeled as plain. Verify the actual fitting and flexibility.",
-    node && !s.baseline && "Identical baseline coverage unavailable. Baseline totals withheld.",
+    s.plainJunctions && "Undeclared tees modeled as plain. This trial changes flexibility and factors together. Verify the actual fittings.",
+    (node || s.plainJunctions) && !s.baseline && "Identical baseline coverage unavailable. Baseline totals withheld.",
     s.substituted && "Separate extrapolation on " + s.substituted + " ends outside the equation range. Excluded from the solver, end screen and design.",
     s.withheld && s.withheld + " thick-end probes withheld. The original values remain in the totals.",
     "New counts show additional errors above " + s.thresholdMpa + " MPa since the row above. The percentage uses the absolute reference stress. Both counts are diagnostic.",

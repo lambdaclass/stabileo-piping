@@ -89,6 +89,9 @@ pub(super) struct FactorReport {
     // Re-evaluate bending only, keeping our actions, section, axial and
     // torsion terms unchanged. This is not a second design result.
     with_reported_bending_mpa: Option<f64>,
+    /// All four intensification factors set to one at unchanged signed actions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    with_unit_factors_mpa: Option<f64>,
 }
 
 // Some exports label W+T+P(+H) as SUS. Use the actual actions of that named
@@ -189,6 +192,19 @@ impl Recovery<'_> {
                 self.end.sustained_torsion
             },
             with_reported_bending_mpa,
+            with_unit_factors_mpa: match self.actions {
+                ActionsAtEnd::Expansion(delta) if !sif.is_bend && !self.end.reducer => {
+                    let unit = ExpansionSifs {
+                        i_in: 1.,
+                        i_out: 1.,
+                        i_t: 1.,
+                        i_a: 1.,
+                        ..*sif
+                    };
+                    finite(self.section.expansion(delta, &unit, [0.; 4])).ok()
+                }
+                _ => None,
+            },
         }
     }
 }

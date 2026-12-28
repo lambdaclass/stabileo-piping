@@ -2,6 +2,7 @@ import {
   fittingIndex,
   factorIndex,
   bendingNote,
+  unitNote,
   tangentKeys,
   members,
   endCoverage,
@@ -194,8 +195,11 @@ export function showEnds(
           "strong",
           "Trial " + (f.withReportedBendingMpa === null ? "—" : fmt(f.withReportedBendingMpa) + " MPa"),
         );
+        if (f.withUnitFactorsMpa !== undefined)
+          el(line, "span", "Unit factors " + fmt(f.withUnitFactorsMpa) + " MPa").title = unitNote;
       }
       el(detail, "p", bendingNote);
+      if (c.endFactors?.some(f => f.withUnitFactorsMpa !== undefined)) el(detail, "p", unitNote);
     }
     const source = c.notes.find((n) => n.startsWith("Signed end actions"));
     if (source) el(right, "p", source);

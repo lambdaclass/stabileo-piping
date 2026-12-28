@@ -211,3 +211,49 @@ test("a missing anchor with both rough rests printed still explains the friction
     }
   }
 });
+
+test("A single rest on a merged short pipe retains its original reaction and case friction", () => {
+  // The synthetic N20 rest is now at N21, one mm away. The importer keeps N20.
+  const short = (length, support = rest(21)) => model
+    .replace('NUMELT="7"', 'NUMELT="8"')
+    .replace(/(<PIPINGELEMENT FROM_NODE="20" TO_NODE="30"[^>]*>)[^]*?<\/PIPINGELEMENT>/,
+      (_, tag) => tag.replace('TO_NODE="30"', 'TO_NODE="21"').replace('DELTA_X="1500"', 'DELTA_X="' + length + '"')
+        + support + "</PIPINGELEMENT>" + tag.replace('FROM_NODE="20"', 'FROM_NODE="21"') + "</PIPINGELEMENT>");
+  const xml = reports("zero").replaceAll('<RESTRAINT NODE="20"', '<RESTRAINT NODE="21"');
+  const at21 = r => at(r, 1).rows.find(row => row.quantity === "Force" && row.node === 21);
+  const paired = compare(xml, paths.base, short(1));
+  assert.match(paired.notes.join(" "), /Rest N21 retained at N20/);
+  assert.equal(inferred(paired).length, 2);
+  assert.deepEqual(at21(paired).calculated, f20(compare(reports("zero"))));
+  const signed = reports("full").replaceAll('<RESTRAINT NODE="20"', '<RESTRAINT NODE="21"');
+  const full = compare(signed, paths.base, short(1));
+  assert.deepEqual(at21(full).calculated, f20(compare(reports("full"))));
+  assert.deepEqual(inferred(full), []);
+  assert.equal(at(full, 1).rows.some(row => row.quantity === "Force" && row.node === 20), false);
+  for (const invalid of [short(0), short(1, rest(21) + rest(20).replace('NUM="1"', 'NUM="2"'))]) {
+    const r = compare(xml, paths.base, invalid);
+    assert.deepEqual(inferred(r), []);
+    assert.equal(at21(r), undefined);
+    assert.deepEqual(r.replayBasis.gravity, []);
+  }
+  // Corrupt only the operating reaction. The SUS gravity evidence still stands.
+  const original = reaction(21, 0, -1000);
+  for (const wrong of [original.replace("Rigid +Y", "Rigid +Z"), original.replace('MX="0"', 'MX="5"')]) {
+    const mismatch = compare(signed.replace(original, wrong), paths.base, short(1));
+    assert.equal(at21(mismatch), undefined);
+    assert.deepEqual(inferred(mismatch), []);
+    assert.equal(mismatch.replayBasis.gravity.length, 1);
+    assert.match(warnings(mismatch)[0], /N21/);
+    const badGravity = compare(signed.replaceAll(original, wrong), paths.base, short(1));
+    assert.deepEqual(badGravity.replayBasis.gravity, []);
+    assert.match(badGravity.notes.join(" "), /N21 does not match the merged ground rest/);
+  }
+  for (const extra of [20, 21]) {
+    const both = xml.replaceAll('NUM_RESTRAINTS="4"', 'NUM_RESTRAINTS="5"')
+      .replaceAll("</RESTRAINT_REPORT>", reaction(extra, 0, 0) + "</RESTRAINT_REPORT>");
+    const ambiguous = compare(both, paths.base, short(1));
+    assert.equal(at21(ambiguous), undefined);
+    assert.deepEqual(ambiguous.replayBasis.gravity, []);
+    assert.deepEqual(inferred(ambiguous), []);
+  }
+});
