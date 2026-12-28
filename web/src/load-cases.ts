@@ -654,6 +654,7 @@ export function parseOccasional(data: unknown, fallbackName: string, fallbackFac
     edges: verified ? edges : edges.map(e => ({...e, passed: false})),
     reactions: Array.isArray(r.reactions) ? (r.reactions as OccasionalStressResult["reactions"]) : [],
     warnings: Array.isArray(r.warnings) ? r.warnings.filter((w): w is string => typeof w === "string") : [],
+    ...(typeof r.signedReactions === "boolean" ? { signedReactions: r.signedReactions } : {}),
     ...(typeof r.networkFingerprint === "string" ? { networkFingerprint: r.networkFingerprint } : {}),
   };
 }
