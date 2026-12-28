@@ -9,6 +9,8 @@ use crate::check::{
     edge_section, end_forces, member_list, ConditionSolution, EdgeSection, ExpansionSifs,
 };
 
+mod adjacent;
+
 fn operating_range(s: &Source) -> bool {
     matches!(s, Source::Diff(x, y)
         if matches!((&**x, &**y), (Source::Ope(_), Source::Sus(_))))
@@ -49,6 +51,8 @@ struct Condition {
     sections: HashMap<usize, Section>,
     /// `None` when more than one member end lies on the node.
     ends: HashMap<Key, Option<End>>,
+    /// Pipe leaving the outlet of a short size change without an explicit reducer.
+    adjacent: HashMap<Key, usize>,
 }
 
 struct Section {
@@ -92,6 +96,20 @@ pub(super) struct FactorReport {
     /// All four intensification factors set to one at unchanged signed actions.
     #[serde(skip_serializing_if = "Option::is_none")]
     with_unit_factors_mpa: Option<f64>,
+    /// Outlet of a short size change: the same actions on the adjoining section.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    adjacent_section: Option<adjacent::AdjacentSection>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    historical_tee: Option<HistoricalTee>,
+}
+
+/// Local, bending-only sensitivity. A missing leg cannot establish a real tee
+/// or the code edition that produced the reference factors.
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoricalTee {
+    factor: f64,
+    stress_mpa: f64,
 }
 
 // Some exports label W+T+P(+H) as SUS. Use the actual actions of that named
@@ -148,23 +166,66 @@ impl Recovery<'_> {
         }
     }
 
-    fn stress(&self, [i_in, i_out]: [f64; 2]) -> f64 {
+    fn stress(&self, bending: [f64; 2]) -> f64 {
+        self.stress_on(self.section, bending)
+    }
+
+    fn stress_on(&self, section: &EdgeSection, [i_in, i_out]: [f64; 2]) -> f64 {
         if let ActionsAtEnd::Expansion(delta) = self.actions {
             let sif = ExpansionSifs {
                 i_in,
                 i_out,
                 ..*self.sif()
             };
-            self.section.expansion(delta, &sif, [0.; 4])
+            section.expansion(delta, &sif, [0.; 4])
         } else {
             let [n, t, y, z] = if matches!(self.actions, ActionsAtEnd::HeatedPrimary) {
                 self.end.ope
             } else {
                 self.end.installed
             };
-            self.section
-                .sustained(n, t, y, z, i_in, self.end.sustained_torsion)
+            section.sustained(n, t, y, z, i_in, self.end.sustained_torsion)
         }
+    }
+
+    fn historical_tee(
+        &self,
+        net: &PipingNetwork,
+        node: usize,
+        edge: usize,
+    ) -> Option<HistoricalTee> {
+        let data = &net.stress_data;
+        if !matches!(self.actions, ActionsAtEnd::Expansion(_))
+            || self.end.reducer
+            || !matches!(
+                data.pending_branch_sifs.get(&node),
+                Some(piping_ir::BranchType::WeldingTee)
+            )
+            || data.branches.contains_key(&node)
+            || data.joints.contains_key(&node)
+        {
+            return None;
+        }
+        let mut legs = net.edges.iter().filter(|e| e.from == node || e.to == node);
+        let (a, b) = (legs.next()?, legs.next()?);
+        if legs.next().is_some() || ![a.id, b.id].contains(&edge) {
+            return None;
+        }
+        let section = |id| data.sections.get(&id).map(|s| (s.od_m, s.wall_m));
+        let (d, t) = section(a.id)?;
+        if section(b.id)? != (d, t) || !(d > 2. * t && t > 0.) {
+            return None;
+        }
+        // Historical single-factor alternative for a welding tee. Hold the
+        // signed actions, section, axial and torsion factors fixed. Never
+        // reduce either bending factor already present at a bend tangent.
+        let h = 3.1 * t / ((d - t) / 2.);
+        let factor = (0.9 / h.powf(2. / 3.)).max(1.);
+        let applied = self.bending().map(|v| v.max(factor));
+        Some(HistoricalTee {
+            factor,
+            stress_mpa: finite(self.stress(applied)).ok()?,
+        })
     }
 
     fn report(&self, node: usize, toward: usize, pair: [f64; 2]) -> FactorReport {
@@ -205,6 +266,8 @@ impl Recovery<'_> {
                 }
                 _ => None,
             },
+            adjacent_section: None,
+            historical_tee: None,
         }
     }
 }
@@ -362,10 +425,14 @@ impl Condition {
                 e.reducer = true;
             }
         }
+        let adjacent = adjacent::outlets(net, opts, c, &sections, &ends)
+            .into_iter()
+            .collect();
         Ok(Self {
             members: member_list(c),
             sections,
             ends,
+            adjacent,
         })
     }
 
@@ -671,11 +738,11 @@ impl EndStresses {
                         .check((edge, node), printed.from, printed.to)?;
                     let recovery = self.recovery(src, (edge, node))?;
                     let value = finite(recovery.stress(recovery.bending()))?;
-                    report.end_factors.push(recovery.report(
-                        node,
-                        other,
-                        [printed.sif_in[k], printed.sif_out[k]],
-                    ));
+                    let mut factors =
+                        recovery.report(node, other, [printed.sif_in[k], printed.sif_out[k]]);
+                    factors.adjacent_section = self.adjacent(net, src, (edge, node), &recovery);
+                    factors.historical_tee = recovery.historical_tee(net, node, edge);
+                    report.end_factors.push(factors);
                     if ours.stations.is_tangent((edge, node)) {
                         report.tangent_ends.insert((node, other));
                     }
@@ -1323,5 +1390,159 @@ mod tests {
             .unmatched
             .iter()
             .any(|x| x.contains("different sections")));
+    }
+
+    /// E11, N35 to N36, is a 12.7 mm body on the same line as E12, N36 to N40.
+    const NEXT: (f64, f64) = (0.3239, 0.00953);
+
+    fn size_change(net: &mut PipingNetwork) {
+        let section = serde_json::from_value(serde_json::json!({
+            "odM": NEXT.0, "wallM": NEXT.1, "fluidDensityKgM3": 800.0
+        }))
+        .unwrap();
+        net.stress_data.sections.insert(12, section);
+    }
+
+    fn factor(r: &CaseReport, node: usize, toward: usize) -> &FactorReport {
+        r.end_factors
+            .iter()
+            .find(|f| (f.node, f.toward) == (node, toward))
+            .unwrap_or_else(|| panic!("N{node}: {:?}", r.unmatched))
+    }
+
+    #[test]
+    fn outlet_probe_uses_the_adjoining_section_and_thrust_at_fixed_actions() {
+        let s = Solved::with(size_change);
+        let corrosion = s.net.stress_data.corrosion_allowance_m.unwrap();
+        let pressure = s.net.conditions[0].pressure_pa;
+        let pi = std::f64::consts::PI;
+        for (kind, src) in [
+            ("SUS", sus()),
+            ("EXP", diff(hot(), sus())),
+            ("EXP", diff(hot(), Source::Ope("WARM".into()))),
+        ] {
+            let sustained = kind == "SUS";
+            let c = case(
+                kind,
+                vec![stress(35, 36, [5., 6.]), stress(36, 40, [7., 8.])],
+            );
+            let r = s.compare(&c, &src);
+            assert_eq!(
+                (r.rows.len(), r.end_factors.len()),
+                (4, 4),
+                "{:?}",
+                r.unmatched
+            );
+            let body = case(kind, vec![stress(35, 36, [5., 6.])]);
+            let [f, m] = s.load(&body, &src, 36);
+            let found = factor(&r, 36, 35);
+            let hand = |(od, wall): (f64, f64)| {
+                let bore = od - 2. * (wall - if sustained { corrosion } else { 0. });
+                let area = pi / 4. * (od * od - bore * bore);
+                let z = pi / 32. * (od.powi(4) - bore.powi(4)) / od;
+                let thrust = if sustained {
+                    pressure * pi / 4. * bore * bore
+                } else {
+                    0.
+                };
+                // N36 pulls the TO end of the body along -Y in tension.
+                let axial = found.axial * (-f[1] * 1000. + thrust).abs() / area;
+                let bend = found.bending[0] * m[0].hypot(m[2]) * 1000. / z;
+                (axial + bend).hypot(found.torsion * m[1] * 1000. / z) / 1e6
+            };
+            let close = |a: f64, b: f64| assert!((a - b).abs() <= 2e-3 * b.max(1.), "{a} vs {b}");
+            let probe = found.adjacent_section.as_ref().unwrap();
+            close(probe.stress_mpa, hand(NEXT));
+            // The compared value stays on the section of the body itself.
+            let row = r
+                .rows
+                .iter()
+                .find(|x| (x.node, x.to) == (36, Some(35)))
+                .unwrap();
+            close(row.calculated[0], hand((0.2191, 0.00818)));
+            assert!((probe.stress_mpa - row.calculated[0]).abs() > 0.01);
+            let json = serde_json::to_value(found).unwrap();
+            assert_eq!(json["adjacentSection"]["toward"], 40);
+            assert!(json["adjacentSection"]["stressMpa"].is_f64());
+            // Neither the inlet, nor the long pipe, takes another section.
+            for (node, toward) in [(35, 36), (36, 40), (40, 36)] {
+                let other = factor(&r, node, toward);
+                assert!(other.adjacent_section.is_none());
+                assert!(serde_json::to_value(other)
+                    .unwrap()
+                    .get("adjacentSection")
+                    .is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn outlet_probe_ignores_printed_values_and_printed_direction() {
+        let s = Solved::with(size_change);
+        let mut other = stress(36, 35, [900., 1.]);
+        other.sif_in = [4., 5.];
+        other.sif_out = [6., 7.];
+        for (kind, src) in [("SUS", sus()), ("EXP", diff(hot(), sus()))] {
+            let value = |row| {
+                let r = s.compare(&case(kind, vec![row]), &src);
+                factor(&r, 36, 35)
+                    .adjacent_section
+                    .as_ref()
+                    .unwrap()
+                    .stress_mpa
+            };
+            assert_eq!(value(stress(35, 36, [5., 6.])), value(other.clone()));
+        }
+    }
+
+    #[test]
+    fn outlet_probe_is_withheld_without_one_compatible_straight_pipe() {
+        let changes: [(&str, fn(&mut PipingNetwork)); 7] = [
+            ("constant section", |_| {}),
+            ("branch at the outlet", |net| {
+                size_change(net);
+                let mut node = net.nodes.iter().find(|n| n.id == 36).unwrap().clone();
+                node.id = 901;
+                node.position[0] += 1.;
+                net.nodes.push(node);
+                let mut e = net.edges.iter().find(|e| e.id == 11).unwrap().clone();
+                (e.id, e.from, e.to) = (901, 36, 901);
+                net.edges.push(e);
+            }),
+            ("turn at the outlet", |net| {
+                size_change(net);
+                net.nodes.iter_mut().find(|n| n.id == 40).unwrap().position[0] += 1.;
+            }),
+            ("opposed input directions", |net| {
+                size_change(net);
+                let e = net.edges.iter_mut().find(|e| e.id == 12).unwrap();
+                (e.from, e.to) = (e.to, e.from);
+            }),
+            ("explicit reducer", |net| {
+                size_change(net);
+                net.stress_data.cii_reducer_midpoints.push(36);
+            }),
+            ("rigid neighbour", |net| {
+                size_change(net);
+                let section = net.stress_data.sections.get_mut(&12).unwrap();
+                section.rigid_mass_kg = Some(100.);
+            }),
+            ("long body", |net| {
+                size_change(net);
+                for n in net.nodes.iter_mut().filter(|n| [36, 40].contains(&n.id)) {
+                    n.position[1] -= 1.;
+                }
+            }),
+        ];
+        for (name, change) in changes {
+            let s = Solved::with(change);
+            let c = case("SUS", vec![stress(35, 36, [5., 6.])]);
+            let r = s.compare(&c, &sus());
+            assert_eq!(r.end_factors.len(), 2, "{name}: {:?}", r.unmatched);
+            assert!(
+                r.end_factors.iter().all(|f| f.adjacent_section.is_none()),
+                "{name}"
+            );
+        }
     }
 }

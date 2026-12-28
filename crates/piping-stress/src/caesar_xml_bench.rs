@@ -547,7 +547,7 @@ fn plan_cases(
         } else {
             frictionless_case(case, &rough_rests, vertical)
         };
-        let frictionless = matches!(evidence, Ok(true));
+        let frictionless = matches!(evidence, Ok((true, _)));
         let note = match evidence {
             Err(reason) => {
                 let fallback = if force_zero_friction {
@@ -557,10 +557,10 @@ fn plan_cases(
                 };
                 Some(format!("cannot infer zero friction from the output · {reason}. {fallback}"))
             }
-            Ok(true) if !force_zero_friction => Some(
-                "assumed multiplier 0 from the reported forces on loaded rests. A case without sliding can show the same pattern. Check the original case settings.".into()
-            ),
-            _ => None,
+            Ok((true, detail)) if !force_zero_friction => Some(format!(
+                "assumed multiplier 0 from the reported forces on loaded rests. A case without sliding can show the same pattern. Check the original case settings.{}", detail.map(|s| format!(" {s}")).unwrap_or_default()
+            )),
+            Ok((_, detail)) => detail,
         };
         if let Some(note) = note {
             plan.notes.push(format!("{}: {note}", case.label));
@@ -766,9 +766,9 @@ fn frictionless_case(
     case: &CaesarCase,
     rough_rests: &[usize],
     vertical: Option<usize>,
-) -> Result<bool, String> {
+) -> Result<(bool, Option<String>), String> {
     if rough_rests.is_empty() {
-        return Ok(false);
+        return Ok((false, None));
     }
     let mut rows: BTreeMap<usize, Vec<&piping_interop::caesar_xml::CaesarRestraintLoad>> =
         BTreeMap::new();
@@ -788,7 +788,9 @@ fn frictionless_case(
         return Err("vertical axis unconfirmed".into());
     };
     let label = format!("Rigid +{}", ["X", "Y", "Z"][vertical]);
-    let mut loaded = false;
+    let mut loaded = 0;
+    let mut matched = 0;
+    let mut largest: Option<(f64, usize, f64, f64)> = None;
     let mut horizontal = false;
     for &node in rough_rests {
         let Some(at) = rows.get(&node) else {
@@ -804,14 +806,31 @@ fn frictionless_case(
         if fv < 1.0 {
             continue;
         }
-        loaded = true;
+        loaded += 1;
+        // Displacement is not incremental slip. Keep this observation separate
+        // from the component test that assigns replay cases to friction bases.
+        if let Some(d) = case.displacements.get(&node) {
+            let transverse = |v: [f64; 3]| v[(vertical + 1) % 3].hypot(v[(vertical + 2) % 3]);
+            let mm = transverse(d.translation_m) * 1000.;
+            let force = transverse(row.force_n);
+            if mm.is_finite() && force.is_finite() {
+                matched += 1;
+                if largest.as_ref().is_none_or(|p| mm > p.0) {
+                    largest = Some((mm, node, fv, force));
+                }
+            }
+        }
         let fh = (0..3)
             .filter(|&i| i != vertical)
             .map(|i| row.force_n[i].abs())
             .fold(0.0, f64::max);
         horizontal |= fh > 1e-6 * fv;
     }
-    Ok(loaded && !horizontal)
+    let detail = largest.map(|(mm, node, fv, force)| format!(
+        "Reference horizontal motion at loaded rough rests ({matched}/{loaded} matched) · largest at N{node}, {mm:.4} mm, |V| {:.5} kN, |H| {:.5} kN, H/V {:.5}. Motion alone does not establish slip.",
+        fv/1000., force/1000., force/fv
+    ));
+    Ok((loaded > 0 && !horizontal, detail))
 }
 
 // ---------------------------------------------------------------------------
@@ -1550,6 +1569,7 @@ fn compare_text(
     let mut notes = Vec::new();
     let fitting_checks = piping_interop::caesar_xml::fitting_checks(&raw);
     let use_bilinear = trial.bilinear;
+    trial.ambient(&mut raw, &mut notes)?;
     trial.dimensions(&mut raw, &mut notes)?;
     let geometry = trial.joints(&raw, &out, zero_intersections, &mut notes)?;
     let plain_single_junction = if trial.plain_single_junction {
@@ -1611,6 +1631,7 @@ fn compare_text(
         Vec::new()
     };
     let mut stations = StationMap::new(stations::PrintedBends::from_raw(&raw));
+    let has_bends = !raw.bends.is_empty();
     let replay_basis::Prepared {
         imported,
         plan,
@@ -1713,6 +1734,9 @@ fn compare_text(
         };
     if let Some(ratio) = pressure_stretch.pooled_ratio {
         opts.enable_bourdon = ratio > 0.5;
+        if opts.enable_bourdon && has_bends {
+            notes.push("Bourdon scope · axial pressure elongation only. Pressure-induced opening of bends is not modeled. Check the source pressure options before attributing motion or reaction differences to support friction.".into());
+        }
         notes.push(format!(
             "Bourdon pressure elongation {} inferred from the same reference displacements used for comparison. Pooled pressure stretch ratio {ratio:.3}. Confirm the source setting.",
             if opts.enable_bourdon { "on" } else { "off" }

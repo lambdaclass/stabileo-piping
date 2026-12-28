@@ -455,6 +455,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
  <div class="cb-fields cb-options"><label>Fitting model<select data-mode>
  <option value="base">As imported</option><option value="plain">Plain undeclared tees · sensitivity</option><option value="infer">Infer B16.9 reducers · sensitivity</option><option value="short">Infer reducers + split short transitions · sensitivity</option><option value="report">Reported reducers</option><option value="outlets">Reported reducers + 2.6 run outlets</option></select></label>
  <label data-supplement hidden>Fitting report · metric TXT<input type="file" data-fittings accept=".txt"></label>
+ <label>Installation trial · °C<input data-ambient type="number" step="0.001" min="-273.149" placeholder="Use import default" title="Optional sensitivity. Use the installation temperature from the same run."></label>
  <label class="cb-check"><input data-bilinear type="checkbox"> Bilinear stops</label>
  <label class="cb-check"><input data-guide-trial type="checkbox"> XML gaps · two-way vertical</label>
  <label class="cb-check"><input data-single-junction type="checkbox"> Single untyped tee · plain joint</label>
@@ -470,6 +471,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
     mode = get<HTMLSelectElement>("[data-mode]"),
     single = get<HTMLInputElement>("[data-single-junction]"),
     guideTrial = get<HTMLInputElement>("[data-guide-trial]"),
+    ambient = get<HTMLInputElement>("[data-ambient]"),
     frictionless = get<HTMLInputElement>("[data-frictionless]"),
     fittings = get<HTMLInputElement>("[data-fittings]"),
     confirm = get<HTMLInputElement>("[data-confirm] input"),
@@ -503,6 +505,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
   }
   const [clearInput, clearOutput, clearFittings] = pickers.map(picker => {
     const invalidate = () => {
+      if (picker === input) ambient.value = "";
       const prior = confirm.checked || !!worker || !save.hidden;
       confirm.checked = false;
       reset();
@@ -521,12 +524,14 @@ export function openCommercialBenchmark(download: (name: string, content: string
     confirm.checked = false;
     reset();
   };
+  ambient.oninput = reset;
   single.onchange = confirm.onchange = bilinear.onchange = guideTrial.onchange = frictionless.onchange = reset;
   function start(synthetic: boolean) {
     if (synthetic) {
       clearInput();
       clearOutput();
       clearFittings();
+      ambient.value = "";
       mode.value = "base";
       single.checked = bilinear.checked = guideTrial.checked = frictionless.checked = false;
       confirm.checked = false;
@@ -577,6 +582,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
       input: synthetic ? new Blob([demoInput]) : input.files![0],
       output: synthetic ? new Blob([demoOutput]) : output.files![0],
       mode: mode.value,
+      installationTemperatureC: ambient.value === "" ? undefined : ambient.valueAsNumber,
       frictionless: frictionless.checked,
       bilateralGuides: guideTrial.checked,
       plainSingleJunction: single.checked,
@@ -590,7 +596,7 @@ export function openCommercialBenchmark(download: (name: string, content: string
     if (worker) {
       reset();
       status.textContent = "Comparison cancelled.";
-    } else start(false);
+    } else if (ambient.reportValidity()) start(false);
   };
   get(".icon-close").onclick = () => d.close();
   d.onclose = () => {

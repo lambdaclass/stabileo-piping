@@ -6,6 +6,14 @@ To review a job, choose its input and output XML files (UTF-8, up to 32 MiB each
 
 Where present, the XML job names must agree after removing directories, case differences and internal file extensions such as `._A`. A missing identifier produces a warning. Matching names and node numbers alone cannot verify the revision. Keep the two original files with the review.
 
+### Installation temperature and support motion
+
+Leave **Installation trial · °C** blank for the normal import (21 °C when the XML omits ambient). To check another installation temperature, enter the value in Celsius, including for a Fahrenheit export. Zero is a real trial. The trial accepts up to three decimal places. It applies before import so blank temperature slots still represent the installation state. The worker records the value in `trial.settings.installationTemperatureC`. Changing the input file clears it.
+
+Run the temperature trial by itself to isolate the effect. When studying a plain junction or a short transition split, both solves use the same supplied temperature. Compare cold and hot load cases separately before attributing differences to the expansion table. Obtain the actual ambient, thermal expansion data and elastic moduli from the source run.
+
+Where the restraint records support a friction comparison, the case notes show matched displacement coverage and the largest horizontal movement among loaded rough rests. The vertical and horizontal force magnitudes and their ratio come from that same reference node and case. A displacement alone cannot prove sliding or identify a friction multiplier. The case selection rule still uses the force components. The Bourdon option includes axial pressure elongation only. Check for pressure-induced bend opening in the source model before adjusting contact properties.
+
 ## Reopen regenerated exports
 
 When CAESAR writes a new version over the same file, select it again in **Input XML**, **Output XML** or the supplemental fitting report. The workbench checks whether the picker supplied a new file, even when its name, size and timestamp stayed the same. It stops any comparison in progress, clears the previous tables and downloads and names the selection to recheck. Closing the picker without a new file keeps the current comparison.
@@ -519,6 +527,11 @@ In **Stress review**, select **Bending mismatch** to compare the printed and app
 Each `endFactors` record identifies one `node` and `toward` pair. `withReportedBendingMpa` recomputes stress using only the two printed bending factors with the calculated actions, section, axial and torsional indices fixed. It stays null when either input is missing or below one, or when unequal factors cannot be assigned to planes. This diagnostic uses reference output and therefore cannot count as a prediction. It never changes the base solve.
 
 **Unit factors** (`withUnitFactorsMpa`) recomputes the expansion stress at the same signed Stabileo end forces and moments, with both bending factors and the axial and torsional factors set to one. It uses the same section and stiffness and reads no reported factors. The column excludes bend and reducer ends. Compare it with **Stabileo** to isolate the effect of the factors for the calculated actions. It cannot establish what fitting was installed or justify using a lower design stress.
+
+Two additional diagnostics use the input geometry at fixed signed end actions. They appear in the end inspector, stress review, printable report and JSON. The end CSV adds the relevant columns only in cases with a candidate. All stress values are in MPa. The primary rows, ratios, screens and unresolved fitting checks remain unchanged.
+
+- **Next section** (`adjacentSection`) evaluates the TO end of a short body with the next pipe's OD and wall. The sustained calculation includes pressure thrust on the new bore. The body must be at most two larger diameters long and followed by a unique, straight, collinear pipe of different OD with compatible pressure and factors. Declared reducers, branches, bends and ambiguous stations are excluded. Check both physical end dimensions in the source. A match cannot establish reducer geometry.
+- **Historical tee** (`historicalTee`) is a local expansion sensitivity for an unresolved welding tee declaration with two matching pipe sections. It calculates a single historical factor `i = max(1, 0.9 / h^(2/3))`, with `h = 3.1 t / ((D − t) / 2)` from the input OD and wall. It uses the larger of this factor and each existing bending factor at the reported end. Axial and torsion factors and flexibility are unchanged. It does not propagate to other points on a bend. Confirm the branch geometry, source options and code edition independently.
 
 **Plain undeclared tees** also changes junction flexibility and solves again. The baseline keeps the same friction, guide and stop settings. Expansion totals compare the same directed ends in the same cases. If the matched sets differ, the baseline totals are withheld. Both diagnostics leave the design checks unchanged.
 

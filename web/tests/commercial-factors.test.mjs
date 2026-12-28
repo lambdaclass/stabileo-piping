@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readFileSync } from "node:fs";
-import { initSync, execute_command_json, compare_caesar_exports } from "../src/wasm/piping_wasm.js";
-import { endCsv, members } from "../src/commercial-ends.ts";
+import { initSync, execute_command_json, compare_caesar_exports, compare_caesar_trial } from "../src/wasm/piping_wasm.js";
+import { endCsv, members, probeText } from "../src/commercial-ends.ts";
 
 initSync({ module: readFileSync(new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url)) });
 const [input, output] = ["INPUT", "OUTPUT"].map((k) =>
@@ -76,4 +76,43 @@ test("fitting checks distinguish an empty SIF entry from a branch without a mode
     const checks = (result.data.cases[2].fittingChecks ?? []).filter(([n]) => n === 20);
     assert.deepEqual(checks, reason ? [[20, 10, reason], [20, 30, reason]] : []);
   }
+});
+
+test("Historical tee uses only two matching input pipes and keeps the unresolved declaration", () => {
+  const run = (type, xml = output) => JSON.parse(compare_caesar_exports(typed(type), xml, false)).data.cases;
+  const [, sus, exp] = run(3);
+  const get = c => c.endFactors.find(f => f.node === 20 && f.toward === 10);
+  const f = get(exp);
+  assert.equal(exp.pendingBranchSifs[20], "weldingTee");
+  const i = 0.9 * ((168.3 - 7.11) / (6.2 * 7.11)) ** (2 / 3);
+  assert.ok(Math.abs(f.historicalTee.factor - i) < 1e-9);
+  assert.deepEqual(f.bending, [1, 1]);
+  assert.equal(get(sus).historicalTee, undefined);
+  assert.equal(get(run(5)[2]).historicalTee, undefined);
+  assert.deepEqual(exp.rows, run(5)[2].rows);
+  const changed = output.replaceAll(/<SIF_(IN|OUT)_PLANE FROM="1" TO="1"/g, '<SIF_$1_PLANE FROM="4" TO="4"');
+  const other = get(run(3, changed)[2]);
+  assert.notEqual(other.withReportedBendingMpa, f.withReportedBendingMpa);
+  assert.deepEqual(other.historicalTee, f.historicalTee);
+  const csv = endCsv({ vertical: "Y", inputSha256: "demo", outputSha256: "demo" }, exp, {}).split(/\r?\n/);
+  assert.match(csv[0], /Historical tee trial/);
+  assert.match(probeText(f), /Historical tee/);
+  const row = csv.find(line => line.includes(',20,10,"End S_E"'));
+  assert.deepEqual(row.split(",").slice(-2).map(Number), [f.historicalTee.factor, f.historicalTee.stressMpa]);
+});
+
+test("Installation sensitivity is explicit in Celsius even for Fahrenheit exports", () => {
+  const trial = (c, xml = input) => JSON.parse(compare_caesar_trial(xml, output, JSON.stringify({ installationTemperatureC: c })));
+  const base = trial(undefined).data;
+  const at21 = trial(21).data;
+  assert.deepEqual(at21.cases.map(c => c.rows), base.cases.map(c => c.rows));
+  const at0 = trial(0).data;
+  assert.match(at0.notes.join(" "), /installation temperature supplied by reviewer, 0.000 °C/);
+  assert.doesNotMatch(at0.notes.join(" "), /Ambient temperature unavailable/);
+  assert.notDeepEqual(at0.cases[0].rows, base.cases[0].rows);
+  const imperial = input.replace('<TEMP LABEL="C" FACTOR="0.555556"/>', '<TEMP LABEL="F" FACTOR="1"/>')
+    .replaceAll('TEMP_EXP_C1="85"', 'TEMP_EXP_C1="185"');
+  const rows = (data) => data.cases.map(c => c.rows);
+  assert.deepEqual(rows(trial(20.125, imperial).data), rows(trial(20.125).data));
+  for (const v of [-273.15, 0.0001, "0"]) assert.equal(trial(v).status, "error");
 });

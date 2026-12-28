@@ -795,3 +795,33 @@ test("Plain tees isolate the junction change and show the unit-factor diagnostic
   assert.match(html, /Baseline retains the original junctions/);
   assert.doesNotMatch(html, /off-table bodies intact/);
 });
+
+test("Installation trial keeps the source units, discloses the trial and clears stale results", async t => {
+  const p = await open(t), d = await start(p);
+  const dir = "../docs/examples/commercial-review/DEMO_";
+  const source = readFileSync(dir + "INPUT.XML", "utf8").replace("</PIPINGELEMENT>",
+    '<SIF NODE="20" TYPE="3" SIF_NUM="1"/></PIPINGELEMENT>');
+  const upload = () => d.locator("[data-input]").setInputFiles({
+    name: "DEMO_INPUT.XML", mimeType: "application/xml", buffer: Buffer.from(source),
+  });
+  await upload();
+  await d.locator("[data-output]").setInputFiles(dir + "OUTPUT.XML");
+  await d.locator("[data-confirm] input").check();
+  const ambient = d.locator("[data-ambient]");
+  await ambient.fill("0");
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-current").waitFor();
+  await d.locator("[data-case]").selectOption("2");
+  await d.locator("[data-display]").selectOption("stress");
+  assert.match(await d.innerText(), /Historical tee trial/);
+  const json = JSON.parse(await download(p, () => d.locator("[data-json]").click()));
+  assert.equal(json.trial.settings.installationTemperatureC, 0);
+  assert.equal(json.verdict, null);
+  const html = await download(p, () => d.locator("[data-html]").click());
+  assert.match(html, /Installation 0 °C/);
+  assert.match(html, /Historical tee trial/);
+  await ambient.fill("23.5");
+  assert.equal(await d.locator("[data-json]").isVisible(), false);
+  await upload();
+  assert.equal(await ambient.inputValue(), "");
+});

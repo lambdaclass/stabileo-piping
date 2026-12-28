@@ -95,6 +95,8 @@ export type EndFactors = {
   torsion: number;
   withReportedBendingMpa: number | null;
   withUnitFactorsMpa?: number;
+  adjacentSection?: { toward: number; odMm: number; wallMm: number; stressMpa: number };
+  historicalTee?: { factor: number; stressMpa: number };
 };
 export type ComparisonCase = {
   loadGaps?: string[];
