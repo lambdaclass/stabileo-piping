@@ -622,7 +622,7 @@ pub fn support_load_sheet(
     // A verified overload still has usable reactions. A failed verification
     // (including a legacy result without a flag) must not cross that boundary.
     for result in sheet.occasional.iter().filter_map(|case| case.result.as_ref()) {
-        if !result.verified {
+        if !result.verified || !result.unverified_sif_nodes.is_empty() || !result.ignored_bend_nodes.is_empty() {
             return Err(format!(
                 "Unverified occasional result '{}'. Review the solver warnings and recalculate before transferring support loads.",
                 result.case_name
@@ -638,6 +638,23 @@ pub fn support_load_sheet(
         ));
     }
     let c = compile_network(net, cond, opts)?;
+    // Earlier engines could return verified=true with unresolved factors or ignored radii.
+    // Check the receiving model before accepting a precomputed result.
+    let precomputed = sheet.occasional.iter().any(|oc| oc.result.is_some());
+    if precomputed && !c.ignored_bend_nodes.is_empty() {
+        let nodes = c.ignored_bend_nodes.iter().map(|n| format!("N{n}")).collect::<Vec<_>>();
+        return Err(format!(
+            "Unverified occasional result. Review ignored bend radii at {} before transferring support loads.",
+            nodes.join(", ")
+        ));
+    }
+    if precomputed && !c.unverified_sif_nodes.is_empty() {
+        let nodes = c.unverified_sif_nodes.iter().map(|n| format!("N{n}")).collect::<Vec<_>>();
+        return Err(format!(
+            "Unverified occasional result. Review stress intensification factors at {} before transferring support loads.",
+            nodes.join(", ")
+        ));
+    }
     crate::compiler::check_operating_movements(net, &cond.id, &c)?;
     let mut warnings = c.warnings.clone();
     let mut notes = Vec::new();

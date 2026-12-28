@@ -51,9 +51,19 @@ El archivo de hasta 4 MiB contiene un estudio de [acoplamiento estructural](STRU
 
 Cada viga horizontal elegible de la referencia debe tener sus extremos conectados mediante barras colineales del pórtico. Cada descanso nuevo requiere un único nodo de cálculo en la proyección vertical sobre el eje de esa viga, con tolerancia de 1 µm y continuidad hasta ambos extremos. Se agrega el brazo vertical hasta el eje de la cañería. Revisá también perfiles, materiales, ubicación, orientación de ejes y vínculos. Una coincidencia geométrica por sí sola no garantiza equivalencia entre los modelos.
 
-La búsqueda vuelve a resolver el acoplamiento para cada condición y combinación. Con el estudio activo, la aplicación de una propuesta requiere costo disponible, resultado favorable de la red, límites satisfechos y contacto de cada descanso nuevo en todos los estados finales reportados. Un cálculo incompleto inhabilita esa fila. **Study JSON** conserva entradas, vínculos, resultados, advertencias y razones de exclusión. **Remove study** descarta esos resultados y permite volver a comparar solo la red. El estudio de rack se usa durante la comparación y queda separado del modelo editable.
+La búsqueda vuelve a resolver el acoplamiento para cada condición y combinación. Con el estudio activo, la aplicación de una propuesta requiere costo disponible, resultado favorable de la red, límites satisfechos y contacto de todos los asientos verticales, incluidos los existentes, en cada estado final informado. Un cálculo incompleto inhabilita esa fila. **Study JSON** conserva entradas, vínculos, resultados, advertencias y razones de exclusión. **Remove study** descarta esos resultados y permite volver a comparar solo la red. El estudio de rack se usa durante la comparación y queda separado del modelo editable.
 
 El control de barras es una comparación con límites de proyecto. Quedan fuera la estabilidad de segundo orden, las uniones, los estados intermedios de fricción y la verificación normativa de la estructura. La comparación acoplada tampoco modifica el cálculo de tensiones de la red.
+
+### Control del resultado acoplado
+
+La lectura del estudio comprueba las referencias de sección, los nodos y la asignación de un único grupo de límites positivos a cada barra. El nombre Base se reserva para la combinación original.
+
+Antes de ordenar por costo, la aplicación verifica los estados finales declarados, las seis componentes de cada conexión, la apertura firmada, el giro y el momento del brazo, los residuos de fuerza y movimiento y el equilibrio del pórtico condensado. Para este último se acota la diferencia entre el movimiento recuperado y el interno con los residuos comunicados por el cálculo. En apoyos con fricción se distingue la normal del asiento de la fuerza de las caras laterales. Una guía puede levantarse y seguir transmitiendo fuerza. Se comprueban los extremos de cada ciclo de fricción.
+
+En la sección crítica se comprueba el extremo orientado, la posición del corte, el perfil y la utilización a partir de las seis acciones simultáneas. La selección del corte sigue a cargo del motor. Si dos redes diferentes reciben el mismo identificador del cálculo, se retiran ambas filas de la selección. Los identificadores comprueban coherencia interna y carecen de garantía de autenticidad.
+
+El orden de costos corresponde al análisis lineal. El JSON conserva `designVerdict: null`. Verificá la estabilidad y los efectos de segundo orden antes de usar los momentos para diseño.
 
 ## Comparar diámetros y hasta cuatro descansos
 
@@ -96,6 +106,26 @@ El JSON registra las restricciones en `options.stations`. Cada entrada de `stati
 ## Alcance
 
 La búsqueda compara un conjunto discreto de alternativas. Puede existir una solución más económica con otras posiciones de apoyo, distancias o recorridos. Los codos interiores de 90° se representan con 48 cuerdas cada uno. La distancia a las cajas de obstáculos y a las cajas envolventes de los perfiles se minimiza por segmento y se descuenta la flecha máxima de la cuerda, el radio exterior, el aislamiento y el margen declarado. El uso de cajas puede descartar opciones que entren en el hueco de un perfil. Los elementos sin perfil se cuentan como omitidos. Para comprobar distancias entre tuberías se recortan las rectas hasta la tangencia y se comparan también los arcos de la selección y de los caños vecinos. Se considera el mayor radio exterior aislado de ambos lados del codo y se descuenta la flecha de cada arco. Cada mitad del arco se asigna a su tramo. Los pares de tramos que comparten nodo se excluyen. Hay que revisar las conexiones extremas, los cuerpos de equipos, los accesorios y el espacio de operación. Los apoyos propuestos necesitan verificación de ubicación, capacidad y cargas sobre el rack. El costo es la estimación del modelo. El estudio no cotiza la obra ni autoriza su construcción.
+
+## Comparar perfiles y posiciones de apoyo
+
+Con Corridor 17 abierto, cargá [el pórtico A](examples/corridor-rack.txt) sin desplazarlo ni girarlo. En **Reroute…** sobre E1, marcá 10S y 80 además de la cédula original 40, cargá [el estudio A](examples/corridor-study.json) y ejecutá **Compare routes**. En **Compare rack profiles…**, elegí juntos [el pórtico B](examples/corridor-rack-h180.txt) y [su estudio](examples/corridor-study-h180.json).
+
+El TXT define la geometría de referencia. El JSON define el modelo de cálculo, las cargas y los límites. Ambas variantes deben partir de las mismas definiciones de sección y material, topología, vínculos y combinaciones. Se admiten reasignaciones de perfil en vigas horizontales rectas sin giro. Se comprueba la continuidad de los elementos del pórtico a lo largo de cada viga. Pueden cambiar las cargas del pórtico y los límites de los elementos que cambian de perfil. La pantalla señala los cambios en esos registros.
+
+Cada búsqueda calcula sus propias interferencias, posiciones posibles y alternativas. Con el máximo de 250 mm hay 22 propuestas comunes, incluida la original. **Pipe pass** muestra las tres que pasan el cálculo de red. Las tres son DN 150 hacia −Y, con apoyos en M7 y M8. La distancia libre del tubo a cada viga pasa de 145,85 mm a 175,85 mm. La tabla muestra la máxima relación entre la solicitación y el límite declarado en cada pórtico.
+
+| Cédula | A, canto de 240 mm | B, canto de 180 mm |
+| --- | ---: | ---: |
+| 10S | 62,95 % | 63,02 % |
+| 40 | 87,31 % | 87,42 % |
+| 80 | 112,95 % | 113,09 % |
+
+- Probá un máximo de 160 mm y repetí las dos búsquedas. **Only A or B** permite revisar las disposiciones que desaparecen en B. Una raya en la columna de límite indica que esa propuesta falta en ese pórtico.
+- La prueba de navegador también aplica −2 kN sobre Z en N9 del pórtico B y cambia el límite de corte a 1,7 kN en los elementos 7, 8, 9 y 10. La relación en cédula 40 sube a 192,53 %. En esta variante intervienen los tres cambios.
+- **Comparison JSON** conserva las dos entradas, revisiones y resultados. Los índices de cada par empiezan en cero. Solo se emparejan redes y disposiciones de apoyo idénticas. **Return to A** descarta la comparación sin cambiar el pórtico ni la tubería del proyecto.
+
+Este ejercicio sintético excluye el peso propio del pórtico. Revisá por separado pesos, conexiones, propiedades de sección, límites y estabilidad. El control lineal toma los extremos de los casos de carga y deja pendiente la validación independiente del modelo acoplado. El ítem 100 sigue parcial. La optimización conjunta requiere costos de acero y apoyos, y criterios de proyecto del operador.
 
 ## Reproducción
 

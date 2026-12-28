@@ -52,6 +52,7 @@ export class RunSelection {
     private notes: () => ImportNotes,
     private download: (name: string, content: string, mime: string) => void,
     private rack: () => RouteRack | undefined,
+    private profileSource?: import("./bypass-profile-view.ts").SourceRack,
   ) {
     host.hidden = true;
   }
@@ -87,7 +88,7 @@ export class RunSelection {
     this.closeStudy = open(this.network, [...this.ids], this.notes(), this.currentNetwork, (network:PipingNetwork,seats?:RackSeat[]) => {
       this.clear();
       this.onApply(network,seats);
-    }, this.download,this.rack);
+    }, this.download,this.rack,this.profileSource);
   }
 
   private update() {

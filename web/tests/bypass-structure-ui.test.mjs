@@ -31,6 +31,10 @@ test("rack limits rank complete alternatives, block overloads and invalidate sta
   await page.waitForFunction(()=>document.querySelector("#bp-load").textContent==="corridor-study.json");
   const report=await run();
   assert.deepEqual(report.rackStudy.study,JSON.parse(readFileSync(study)));
+  assert.equal(report.rackStudy.designVerdict,null);
+  assert.match(await page.innerText("#bp-status"),/Stability and second-order checks pending/);
+  assert.match(await page.innerText("#bp-screen"),/Second-order effects unresolved/);
+  assert.match(await page.innerText("#bp-confirm"),/Stability review pending/);
   const best=report.rows[1];
   assert.equal(best.rackCheck.status,"within",JSON.stringify(best.rackCheck.reason));
   assert.equal(best.schedule,"10S");
@@ -62,6 +66,11 @@ test("rack limits rank complete alternatives, block overloads and invalidate sta
   const missing=await run();
   assert.ok(missing.rows.filter(r=>r.rests===2).every(r=>r.rackCheck.status==="unavailable" && /on M7/.test(r.rackCheck.reason)));
   assert.match(await page.innerText("#bp-status"),/No eligible/);
+  const ambiguous=structuredClone(report.rackStudy.study);
+  ambiguous.memberScreen.limits[0].members.push(9);
+  await replace(ambiguous);
+  assert.ok(await compare.isDisabled());
+  assert.match(await page.innerText("#bp-status"),/limits for each member exactly once/);
   await replace({});
   assert.ok(await compare.isDisabled());
   await page.click("#bp-remove");

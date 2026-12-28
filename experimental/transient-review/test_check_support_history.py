@@ -48,7 +48,8 @@ class HistoryTest(unittest.TestCase):
             rows = history(side)
             result = check(rows=rows, side=side, sample=export(dict(rows[1], export_rows=1)))
             self.assertTrue(result["sample_matched"])
-            self.assertFalse(result["review_required"])
+            self.assertTrue(result["review_required"])
+            self.assertEqual(result["modal_mass_check"], "unknown")
             self.assertFalse(result["transfer_authorized"])
             self.assertEqual(result["history_rows"], 2)
             self.assertNotIn("private", json.dumps(result))
@@ -117,9 +118,14 @@ class HistoryTest(unittest.TestCase):
         for mode in ("unknown", "review", "notCompared"):
             r = record()
             r["support_histories"][0]["load_mode_check"] = mode
+            rows = history(load_mode_check=mode)
             if mode == "notCompared":
                 r["load_rows"]["supports"] = 0
-            self.assertTrue(check(r, history(load_mode_check=mode))["review_required"])
+                with self.assertRaisesRegex(ValueError, "modal stress hold"):
+                    check(r, rows)
+                r.update(stress_verified=False, stress_issues="modeNotCompared")
+                rows = history(load_mode_check=mode, stress_verified="false", stress_issues="modeNotCompared")
+            self.assertTrue(check(r, rows)["review_required"])
         for flag in ({"warnings": 1}, {"violations": 1}, {"pass": False},
                      {"column_separation": True, "separation_time_s": 0}):
             r = record()
@@ -132,7 +138,7 @@ class HistoryTest(unittest.TestCase):
     def test_cli_is_redacted_on_all_exits(self):
         argv = ["--expect-run", "private.json", "--history", "private.csv", "--side", "onPipe", "--node", "5"]
         raw = json.dumps(record())
-        for status, data, extra in ((0, raw, []), (1, json.dumps(record(network_peak_stress_ratio=2)), []),
+        for status, data, extra in ((1, raw, []), (1, json.dumps(record(network_peak_stress_ratio=2)), []),
                                     (2, raw.replace('"warnings": 0', '"warnings": 1, "warnings": 0'), []),
                                     (2, raw, ["--node", "5"]), (2, raw, ["--private"]), (2, "null", [])):
             output, errors = io.StringIO(), io.StringIO()

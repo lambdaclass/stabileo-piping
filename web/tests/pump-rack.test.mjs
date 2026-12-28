@@ -249,3 +249,20 @@ test("Refuse wrong basis, partial, modified or stale portal feedback inputs", ()
   changed((i) => (i.pumps = [4, 100]), /Incomplete OPE/);
   changed((i) => (i.frictionless = true), /differ/);
 });
+
+test("portal feedback retains signed operating loads and withholds both pump checks for an ignored bend", () => {
+  const input = forFeedback();
+  input.network.edges.find(e => e.id === 14).kind.bendRadiusM = 0.24;
+  const { initial, final } = seatFeedback(input);
+  for (const state of [initial, final]) {
+    assert.deepEqual(state.ignoredBendNodes, [14]);
+    assert.equal(state.pumpsOpe.length, 2);
+    for (const pump of state.pumpsOpe) {
+      assert.equal(pump.loads.length, 4);
+      assert.ok(pump.cases.every(c => c.passed === null && c.geometryHeld));
+      assert.equal(pump.table5, Math.max(...pump.cases.map(c => c.table5)));
+    }
+  }
+  close(final.pumpsOpe[0].mzKnm, -1.065528503);
+  close(final.pumpsOpe[1].mzKnm, 1.065528503);
+});

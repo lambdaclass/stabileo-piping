@@ -91,6 +91,7 @@ export function verticalModel(bundle: PipingBundle, edgeId: number) {
   const rows = left.map((s, i) => {
     const d = right[i];
     const name = s.id + " · " + s.label + (s.repeat ? " · μ=0" : "");
+    if (s.geometryNote) throw Error(s.geometryNote);
     if (s.id !== d.id || s.repeat !== d.repeat || s.operating !== d.operating || s.basis !== d.basis ||
         s.note || d.note || !s.load || !d.load)
       throw Error(name + " · " + (s.note || d.note || "Mismatched faces") + ". Review the nozzle schedule.");

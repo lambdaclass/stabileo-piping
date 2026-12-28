@@ -38,7 +38,9 @@ pub fn render_markdown_report_with(
         let _ = writeln!(out, "**Network:** {}  ", net.name);
         let _ = writeln!(out, "**Design Check:** INCOMPLETE  ");
         let _ = writeln!(out, "{reason} Recalculate before using the results.");
-        if !eval.feasible && !range_review_only(eval, ranges_verified) && !npsh_review_only(eval) {
+        if !eval.feasible && !range_review_only(eval, ranges_verified)
+            && !npsh_review_only(eval) && !bend_review_only(eval)
+        {
             let _ = writeln!(out, "\n**Previous evaluation:** FAIL");
         }
         return out;
@@ -62,6 +64,11 @@ pub fn render_markdown_report_with(
     let _ = writeln!(out, "**Design Check:** {}  ", design_check_label(eval, ranges_verified));
     if eval.stress.pump_checks.iter().any(|p| p.passed == Some(true) && p.requires_purchaser_approval) {
         let _ = writeln!(out, "**Pump review:** API 610 Annex F requires purchaser approval. See the pump cases below.  ");
+    }
+    let ignored = eval.stress.ignored_bends_for_review();
+    if !ignored.is_empty() {
+        let nodes = ignored.iter().map(|id| format!("N{id}")).collect::<Vec<_>>().join(", ");
+        let _ = writeln!(out, "**Ignored bend radii:** {nodes}. Straight corners were solved. Review the geometry and recalculate before sign-off.  ");
     }
     if !eval.stress.unverified_sif_nodes.is_empty() {
         let nodes = eval.stress.unverified_sif_nodes.iter()
@@ -176,14 +183,29 @@ fn certification_gaps(eval: &CoupledEvaluation) -> Vec<CertificationGap> {
 
 // A review hold still blocks optimization. Do not describe it as an overload,
 // or let it hide a separate violation (including a stricter project limit).
-fn range_review_only(eval: &CoupledEvaluation, ranges_verified: bool) -> bool {
+fn numerical_stress_checks_met(eval: &CoupledEvaluation) -> bool {
     let stress = &eval.stress;
-    !ranges_verified
-        && stress.converged
+    stress.converged
         && stress.max_ratio <= 1.0
         && stress.bilinear_screens.is_empty()
         && stress.edges.iter().all(|e| e.wall_and_temperature_ok())
-        && stress.pump_checks.iter().all(|p| p.passed == Some(true))
+        // For a bend hold, a non-enforced API 610 finding has its own row.
+        // Require an explicit warning for that pump to treat it as advisory.
+        && stress.pump_checks.iter().all(|p| {
+            p.passed == Some(true)
+                || (!stress.ignored_bend_nodes.is_empty()
+                    && p.edge_id.is_some()
+                    && eval.issues.iter().any(|issue| {
+                        issue.source == "api610"
+                            && issue.edge_id == p.edge_id
+                            && issue.severity == piping_optimize::IssueSeverity::Warn
+                    }))
+        })
+}
+
+fn range_review_only(eval: &CoupledEvaluation, ranges_verified: bool) -> bool {
+    !ranges_verified
+        && numerical_stress_checks_met(eval)
         && !eval.violations.is_empty()
         && eval.issues.iter()
             .filter(|i| i.severity == piping_optimize::IssueSeverity::Fail)
@@ -194,16 +216,36 @@ fn range_review_only(eval: &CoupledEvaluation, ranges_verified: bool) -> bool {
 // Missing pump data blocks design review without establishing a negative
 // margin. A separate constraint violation must still take precedence.
 fn npsh_review_only(eval: &CoupledEvaluation) -> bool {
+    review_blockers_only(eval, "npsh")
+}
+
+fn bend_review_only(eval: &CoupledEvaluation) -> bool {
+    // A legacy evaluation could pass despite the compiler warning.
+    if eval.feasible {
+        return !eval.stress.ignored_bends_for_review().is_empty();
+    }
+    review_blockers_only(eval, "ignoredBend") && numerical_stress_checks_met(eval)
+}
+
+fn review_blockers_only(eval: &CoupledEvaluation, source: &str) -> bool {
     let mut blockers = eval.issues.iter().filter(|i| i.severity == piping_optimize::IssueSeverity::Fail);
-    let mut missing = false;
+    let mut found = false;
     for message in &eval.violations {
         let Some(issue) = blockers.next() else { return false };
-        if &issue.message != message || !matches!(issue.source.as_str(), "range" | "npsh") {
+        if &issue.message != message || !matches!(issue.source.as_str(), "range" | "npsh" | "ignoredBend") {
             return false;
         }
-        missing |= issue.source == "npsh";
+        found |= issue.source == source;
     }
-    missing && blockers.next().is_none()
+    found && blockers.next().is_none()
+}
+
+fn stress_status(eval: &CoupledEvaluation, ranges_verified: bool) -> &'static str {
+    let stress = &eval.stress;
+    if !stress.ignored_bends_for_review().is_empty() && numerical_stress_checks_met(eval) {
+        return "INCOMPLETE";
+    }
+    check_status(stress.converged && stress.passed, eval, ranges_verified)
 }
 
 fn check_status(passed: bool, eval: &CoupledEvaluation, ranges_verified: bool) -> &'static str {
@@ -220,6 +262,9 @@ fn check_status(passed: bool, eval: &CoupledEvaluation, ranges_verified: bool) -
 }
 
 fn design_check_label(eval: &CoupledEvaluation, ranges_verified: bool) -> String {
+    if bend_review_only(eval) {
+        return "INCOMPLETE (ignored bend radii require geometry review)".into();
+    }
     if npsh_review_only(eval) {
         return "INCOMPLETE (required NPSH margin unavailable, see pump operating points)".into();
     }
@@ -857,6 +902,7 @@ fn write_thermal_section(
 
 fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     let pumps = &eval.stress.pump_checks;
+    let bend_hold = !eval.stress.ignored_bends_for_review().is_empty();
     if pumps.is_empty() {
         return;
     }
@@ -875,6 +921,7 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
     let _ = writeln!(out, "|---|---:|---|---|---:|---:|---:|---:|---|");
     for p in pumps {
         let status = match p.passed {
+            Some(true) if bend_hold => "INCOMPLETE (ignored bend)",
             Some(true) if p.requires_purchaser_approval => "PURCHASER APPROVAL REQUIRED (Annex F)",
             Some(true) => "PASS",
             Some(false) => "FAIL",
@@ -905,6 +952,7 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
         for p in pumps {
             for c in &p.cases {
                 let decision = match c.passed {
+                    Some(true) if bend_hold => "Incomplete (ignored bend)",
                     None => "Not evaluated",
                     Some(false) => "Fail",
                     Some(true) if c.requires_purchaser_approval => "Purchaser approval required",
@@ -938,6 +986,7 @@ fn write_api610_section(out: &mut String, eval: &CoupledEvaluation) {
                 Api610Face::End => "End",
             };
             let status = match (n.table5_passed, n.annex_f_passed) {
+                (Some(true), _) | (_, Some(true)) if bend_hold => "INCOMPLETE (ignored bend)",
                 (Some(true), _) => "PASS (Table 5)",
                 (_, Some(true)) => "Annex F only",
                 (Some(false), _) | (_, Some(false)) => "FAIL",
@@ -1083,7 +1132,7 @@ fn write_stress_section(
         } else {
             "NOT CONVERGED"
         },
-        check_status(stress.converged && stress.passed, eval, ranges_verified),
+        stress_status(eval, ranges_verified),
         if stress.used_nonlinear_contact {
             "Nonlinear gap/friction contact"
         } else {
@@ -1160,14 +1209,18 @@ fn write_stress_section(
         "|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|"
     );
 
+    let ignored = stress.ignored_bends_for_review();
     let stress_edge_map: BTreeMap<EdgeId, _> =
         stress.edges.iter().map(|e| (e.edge_id, e)).collect();
     for edge in &net.edges {
         let name = edge_names.get(&edge.id).map(String::as_str).unwrap_or("—");
         if let Some(es) = stress_edge_map.get(&edge.id) {
-            let wall = if es.pressure_thickness_ok { "OK" } else { "FAIL" };
+            let bend = !ignored.is_empty();
+            let wall = if !es.pressure_thickness_ok { "FAIL" } else if bend { "INCOMPLETE" } else { "OK" };
             let passed = es.wall_and_temperature_ok() && es.governing_ratio <= 1.0;
             let status = match stress.sif_check(edge, passed) {
+                Some(true) if bend => "INCOMPLETE (ignored bend)",
+                None if bend => "INCOMPLETE (ignored bend and SIF)",
                 Some(true) if !ranges_verified => "INCOMPLETE (range)",
                 Some(true) => "PASS",
                 Some(false) => "FAIL",
@@ -1485,7 +1538,7 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation, ranges_
     let _ = writeln!(
         out,
         "| ASME B31.3 Stress & Wall Thickness | {} |",
-        check_status(eval.stress.converged && eval.stress.passed, eval, ranges_verified)
+        stress_status(eval, ranges_verified)
     );
     let _ = writeln!(
         out,
@@ -1506,12 +1559,15 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation, ranges_
         }
     );
     let pumps = &eval.stress.pump_checks;
+    let bend_hold = !eval.stress.ignored_bends_for_review().is_empty();
     let api610 = if pumps.is_empty() {
         "N/A (no pumps)"
     } else if pumps.iter().any(|p| p.passed == Some(false)) {
         "FAIL"
     } else if pumps.iter().any(|p| p.passed.is_none()) {
         "NOT EVALUATED"
+    } else if bend_hold {
+        "INCOMPLETE (ignored bend)"
     } else if pumps.iter().any(|p| p.requires_purchaser_approval) {
         "PURCHASER APPROVAL REQUIRED (Annex F)"
     } else {
@@ -1522,8 +1578,14 @@ fn write_certificate_section(out: &mut String, eval: &CoupledEvaluation, ranges_
     let _ = writeln!(
         out,
         "| **Overall Coupled Evaluation** | **{}**, {} |",
-        if npsh_review_only(eval) { "INCOMPLETE" } else { check_status(eval.feasible, eval, ranges_verified) },
-        if gaps.is_empty() {
+        if npsh_review_only(eval) || bend_review_only(eval) {
+            "INCOMPLETE"
+        } else {
+            check_status(eval.feasible, eval, ranges_verified)
+        },
+        if gaps.is_empty() && bend_hold {
+            "CERTIFIED (solver error only, geometry review required)"
+        } else if gaps.is_empty() {
             "CERTIFIED"
         } else {
             "NOT CERTIFIED"
@@ -1722,6 +1784,154 @@ mod tests {
     use crate::examples::pump_to_vessel_example;
     use piping_optimize::{evaluate_coupled, CoupledConstraints};
 
+    fn remove_radius(net: &mut PipingNetwork, edge_id: EdgeId) {
+        let edge = net.edges.iter_mut().find(|e| e.id == edge_id).unwrap();
+        let EdgeKind::Pipe { bend_radius_m, .. } = &mut edge.kind else { panic!("expected a pipe") };
+        assert!(bend_radius_m.take().is_some());
+    }
+
+    #[test]
+    fn ignored_bend_holds_static_signoff_without_changing_results() {
+        use piping_stress::diagnostics::{audit_stress_result, PipingIssueKind, PipingVerdict};
+        let input: serde_json::Value = serde_json::from_str(
+            include_str!("../../../docs/examples/rotation-bend.json")
+        ).unwrap();
+        let mut net: PipingNetwork = serde_json::from_value(input["network"].clone()).unwrap();
+        let opts = piping_stress::StressOptions::default();
+        let mut result = piping_stress::solve_stress(&net, &opts).unwrap();
+        // The valid bend at N2 remains active. E2 also requests a radius at the free tip N3.
+        assert!(result.converged && !result.passed && result.max_ratio < 1.);
+        assert_eq!(serde_json::to_value(&result).unwrap()["ignoredBendNodes"], serde_json::json!([3]));
+        result.warnings.clear();
+        let audit = audit_stress_result(&net, &result, &opts);
+        assert_eq!(audit.verdict, PipingVerdict::Incomplete);
+        assert!(!audit.signable);
+        assert!(audit.issues.iter().any(|i| i.kind == PipingIssueKind::FittingSkipped && i.items == ["3"]));
+
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        assert!(!eval.feasible && !eval.stress.passed);
+        let blockers: Vec<_> = eval.issues.iter().filter(|i| i.severity == piping_optimize::IssueSeverity::Fail)
+            .map(|i| (i.source.as_str(), i.node_id)).collect();
+        assert_eq!(blockers, [("ignoredBend", Some(3))]);
+        let md = render_markdown_report(&net, &eval);
+        for prefix in ["**Design Check:**", "| **Overall Coupled Evaluation** |",
+            "| ASME B31.3 Stress & Wall Thickness |", "- **Solver Status:**"] {
+            assert!(line_starting(&md, prefix).contains("INCOMPLETE"), "{prefix}");
+        }
+        assert!(md.contains("**Ignored bend radii:** N3."));
+        assert!(md.contains("INCOMPLETE (ignored bend)"));
+        let rows = element_checks(&net, &eval, &ReportExtras::default());
+        // E1 is remote from N3 but depends on the same stiffness model.
+        assert!(rows.iter().any(|r| r.edge_id == 1 && r.pass.is_none()));
+        assert!(rows.iter().all(|r| r.pass != Some(true)));
+        assert!(rows.iter().any(|r| r.edge_id == 2));
+        assert!(rows.iter().filter(|r| r.edge_id == 2)
+            .all(|r| r.pass.is_none() && r.incomplete_reason == Some("ignored bend")));
+
+        // Previous saved results had only the compiler warning and could show a pass.
+        let mut legacy = eval.clone();
+        legacy.stress.ignored_bend_nodes.clear();
+        legacy.stress.passed = true;
+        legacy.feasible = true;
+        legacy.issues.clear();
+        legacy.violations.clear();
+        assert!(render_markdown_report(&net, &legacy).contains("**Design Check:** INCOMPLETE"));
+        assert!(element_checks(&net, &legacy, &ReportExtras::default()).iter()
+            .filter(|r| r.edge_id == 2).all(|r| r.pass.is_none()));
+
+        let strict = evaluate_coupled(&net, &CoupledConstraints {
+            max_stress_ratio: 0.5, ..Default::default()
+        }).unwrap();
+        assert!(strict.violations.len() > 1 && strict.stress.max_ratio < 1.);
+        assert!(render_markdown_report(&net, &strict).contains("**Design Check:** FAIL"));
+
+        remove_radius(&mut net, 2);
+        let clean = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        assert!(clean.feasible && clean.stress.passed && clean.stress.ignored_bend_nodes.is_empty());
+        assert_eq!(clean.stress.max_ratio, eval.stress.max_ratio);
+        assert!(render_markdown_report(&net, &clean).contains("**Design Check:** PASS"));
+    }
+
+    #[test]
+    fn ignored_bend_on_supported_corner_retains_real_failures_and_both_adjacent_spans() {
+        let mut net = pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 2).unwrap().support = SupportKind::Rest { friction: 0.0 };
+        let constraints = CoupledConstraints::default();
+        let overloaded = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(overloaded.stress.max_ratio > 1.);
+        assert!(render_markdown_report(&net, &overloaded).contains("**Design Check:** FAIL"));
+
+        // Cool and shorten both long runs to isolate the ignored radius at N2.
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        for n in net.nodes.iter_mut().filter(|n| n.id >= 13) {
+            n.position[0] -= if n.id == 17 { 4. } else { 2. };
+        }
+        let mut eval = evaluate_coupled(&net, &constraints).unwrap();
+        assert_eq!(eval.stress.ignored_bend_nodes, [2].into_iter().collect());
+        assert!(!eval.feasible && !eval.stress.passed);
+        assert!(render_markdown_report(&net, &eval).contains("**Design Check:** INCOMPLETE"));
+        let report = render_markdown_report(&net, &eval);
+        assert!(report.contains("| API 610 Pump Nozzle Loads | INCOMPLETE (ignored bend) |"));
+        assert!(!report.contains("PASS (Table 5)"));
+        let rows = element_checks(&net, &eval, &ReportExtras::default());
+        for id in [1, 2] {
+            assert!(rows.iter().any(|r| r.edge_id == id && r.incomplete_reason == Some("ignored bend")));
+            assert!(rows.iter().filter(|r| r.edge_id == id).all(|r| r.pass.is_none()));
+        }
+        eval.stress.unverified_sif_nodes.insert(2);
+        eval.stress.edges.iter_mut().find(|e| e.edge_id == 1).unwrap().sl_ratio = 1.2;
+        let rows = element_checks(&net, &eval, &ReportExtras::default());
+        assert!(rows.iter().any(|r| r.edge_id == 1 && r.pass == Some(false)));
+        assert!(rows.iter().any(|r| r.edge_id == 2 && r.incomplete_reason == Some("ignored bend and SIF")));
+
+        let mut multi = net.clone();
+        let mut other = multi.conditions[0].clone();
+        other.id = "OTHER".into();
+        multi.conditions.push(other);
+        let result = piping_stress::solve_stress(&multi, &piping_stress::StressOptions {
+            friction_envelope: true, ..Default::default()
+        }).unwrap();
+        assert!(result.friction_enveloped && result.condition_stresses.len() == 2);
+        assert_eq!(result.ignored_bend_nodes, [2].into_iter().collect());
+        assert!(!result.passed);
+
+        remove_radius(&mut net, 1);
+        let clean = evaluate_coupled(&net, &constraints).unwrap();
+        assert!(clean.feasible && clean.stress.passed && clean.stress.ignored_bend_nodes.is_empty());
+        assert_eq!(clean.stress.max_ratio, eval.stress.max_ratio);
+    }
+
+    #[test]
+    fn ignored_bend_keeps_advisory_pumps_separate_from_required_failures() {
+        let mut net = pump_to_vessel_example();
+        net.conditions[0].temperature_c = 110.0;
+        for n in net.nodes.iter_mut().filter(|n| n.id == 13 || n.id == 16) {
+            n.support = SupportKind::Rest { friction: 0.3 };
+        }
+        remove_radius(&mut net, 16);
+        for (enforce_api610, label) in [(false, "INCOMPLETE"), (true, "FAIL")] {
+            let eval = evaluate_coupled(&net, &CoupledConstraints {
+                enforce_api610,
+                stress_options: Some(piping_stress::StressOptions {
+                    use_nonlinear_contact: false, ..Default::default()
+                }),
+                ..Default::default()
+            }).unwrap();
+            assert_eq!(eval.stress.ignored_bend_nodes, [13].into_iter().collect());
+            assert!(!eval.feasible && eval.stress.pump_checks.iter().any(|p| p.passed == Some(false)));
+            let md = render_markdown_report(&net, &eval);
+            assert!(md.contains("| API 610 Pump Nozzle Loads | FAIL |"));
+            for prefix in ["**Design Check:**", "| **Overall Coupled Evaluation** |"] {
+                assert!(line_starting(&md, prefix).contains(label), "{prefix} expected {label}");
+            }
+            if !enforce_api610 {
+                let mut missing = eval.clone();
+                missing.issues.retain(|i| i.source != "api610");
+                assert!(!bend_review_only(&missing));
+            }
+        }
+    }
+
     /// Feasible report fixture with cooler operation and linearized rests on the long runs.
     fn feasible_eval() -> (PipingNetwork, CoupledEvaluation) {
         let mut net = pump_to_vessel_example();
@@ -1729,6 +1939,9 @@ mod tests {
         for node in net.nodes.iter_mut().filter(|n| n.id == 13 || n.id == 16) {
             node.support = SupportKind::Rest { friction: 0.3 };
         }
+        // Explicitly model the straight corners used by this supported test fixture.
+        remove_radius(&mut net, 13);
+        remove_radius(&mut net, 16);
         let constraints = CoupledConstraints {
             enforce_api610: false,
             stress_options: Some(piping_stress::StressOptions {

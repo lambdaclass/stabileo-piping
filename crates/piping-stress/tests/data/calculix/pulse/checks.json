@@ -1,0 +1,67 @@
+{
+  "axialRF": {
+    "timeS": 0.005,
+    "forceN": 0.05,
+    "uM": 9.357455e-07,
+    "rfN": -9.357456e-05,
+    "reactionN": 0.024859638164999996
+  },
+  "static": {
+    "forceResidualN": 1.0000000000287557e-07,
+    "momentResidualNm": 0.0002606928397153791
+  },
+  "fine": {
+    "relativeEnergyResidual": 1.332343899444263e-06,
+    "maxForcePrintDiscrepancyN": 0.010810946119922133,
+    "finalWorkJ": 0.1950459898683347,
+    "freeEnergyRangeOverFinalWork": 1.4868288252524363e-06
+  },
+  "coarse": {
+    "relativeEnergyResidual": 1.3067173372782546e-06,
+    "maxForcePrintDiscrepancyN": 0.011165840765488308,
+    "finalWorkJ": 0.19487955465249274,
+    "freeEnergyRangeOverFinalWork": 1.4367848926915243e-06
+  },
+  "longerStep": {
+    "relativeEnergyResidual": 2.346254293487536e-06,
+    "maxForcePrintDiscrepancyN": 0.010794713706287526,
+    "finalWorkJ": 0.1950409376156373,
+    "freeEnergyRangeOverFinalWork": 2.4610218031012486e-06
+  },
+  "uniformDensity": {
+    "relativeEnergyResidual": 2.346254293487536e-06,
+    "maxForcePrintDiscrepancyN": 0.010794702404453418,
+    "finalWorkJ": 0.1950409376156373,
+    "freeEnergyRangeOverFinalWork": 2.4610218031012486e-06
+  },
+  "meshChangeAtMidpoints": {
+    "N1_force": 0.020547494543805226,
+    "N1_moment": 0.013714644029325344,
+    "N8_force": 0.03160884146160818,
+    "N8_moment": 0.01744917142567684
+  },
+  "timeChangeAtEndpoints": {
+    "N1_force": 0.003393969906393674,
+    "N1_moment": 0.0011336343903738716,
+    "N8_force": 0.0029939500189695646,
+    "N8_moment": 0.0008784059687029134
+  },
+  "endpointAverageAtMidpoints": {
+    "N1_force": 0.0007058143501701291,
+    "N1_moment": 6.087874447952548e-05,
+    "N8_force": 0.0006902698954317857,
+    "N8_moment": 5.1511523961343987e-05
+  },
+  "longerStepAverageAtMidpoints": {
+    "N1_force": 0.0032461639044191653,
+    "N1_moment": 0.001128811038092176,
+    "N8_force": 0.0031063361219379345,
+    "N8_moment": 0.0008736710619763995
+  },
+  "rawRFUniformVsMasslessEnds": {
+    "N1_force": 5.868026169606009e-06,
+    "N1_moment": 5.056078600861682e-07,
+    "N8_force": 5.313781500440981e-06,
+    "N8_moment": 3.964030370734252e-07
+  }
+}

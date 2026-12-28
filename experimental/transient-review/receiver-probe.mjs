@@ -50,7 +50,7 @@ const peak = values => values.reduce((b, v, i) => Math.hypot(...v) > Math.hypot(
 const peakRow = i => ({ nodeId: NODE, timeS: mid[i], forceKn: row.forceKn[i], momentKnm: row.momentKnm[i] });
 const history = { timesS, supportHistory: [row], supportPeaks: [peakRow(peak(row.forceKn))],
   supportMomentPeaks: [peakRow(peak(row.momentKnm))], frequenciesHz: [3, 7, 12], supportModeCheck: "notCompared",
-  verified: true, verificationIssues: [] };
+  verified: false, verificationIssues: ["modeNotCompared"] };
 supportHistories(history, [NODE]); // Piping's own consistency checks accept the synthetic record.
 const data = { structuralHistory: history, pass: true };
 const trace = { run: "0".repeat(32), revision: "0".repeat(64), condition: "synthetic", event: "valveClosure", edge: 1 };

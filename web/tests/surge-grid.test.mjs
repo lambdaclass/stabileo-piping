@@ -13,7 +13,7 @@ function grid(n,split) {
     columnSeparation:split===undefined?undefined:{timeS:split,edgeId:3},
     structuralHistory:{
       timesS, frequenciesHz:[10,12], governingRatio:timesS.map(value),
-      maxDisplacementM:timesS.map(t=>value(t)*.001), verified:true, verificationIssues:[],
+      maxDisplacementM:timesS.map(t=>value(t)*.001), verified:true, verificationIssues:[], reducedModes:1, reducedPeakRatio:.4,
       probeMotion:[{nodeId:5,point:"node",translationM:timesS.map(t=>[0,-.003*value(t),.004*value(t)])}],
     },
   };
@@ -140,4 +140,30 @@ test("use the midpoint clock up to first separation and reject a lost support re
   assert.equal(report.includingCavities.metrics.at(-2).peaks[0].timeS,.875);
   assert.equal(JSON.stringify(report).includes("reactions"),false);
   await assert.rejects(refineTimeGrid(run(4),4,async n=>grid(n,.42),()=>true),/missing/);
+});
+
+test("the same missing support on all grids cannot disappear from a comparison",async()=>{
+  const original={requested_supports:[5],settings:{options:{historyNodes:[5]},stress:{
+    recordSupportHistory:true,recordProbeMotion:true}}};
+  let called=false;
+  await assert.rejects(refineTimeGrid(grid(4),4,async n=>{called=true;return grid(n);},()=>true,original),
+    /Missing requested support history at N5/);
+  assert.equal(called,false);
+});
+
+test("missing motion keeps hydraulic and network metrics and the reason at every grid",async()=>{
+  const request={requested_supports:[],settings:{options:{historyNodes:[5]},stress:{recordProbeMotion:true}}};
+  const lost={nodeId:5,quantity:"probeMotion",reason:"stationUnavailable"};
+  function withoutMotion(n){
+    const d=grid(n);
+    delete d.structuralHistory.probeMotion;
+    d.structuralHistory.recordingOmissions=[lost];
+    return d;
+  }
+  const report=await refineTimeGrid(withoutMotion(4),4,async n=>withoutMotion(n),()=>true,request);
+  for(const r of report.runs) {
+    assert.deepEqual(r.missingMotionNodes,[5]);
+    assert.deepEqual(r.recordingOmissions,[lost]);
+  }
+  assert.deepEqual(report.metrics.map(m=>m.label),["Stress ratio","Network motion"]);
 });

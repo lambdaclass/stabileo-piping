@@ -121,7 +121,52 @@ type Guide = {
   axial: number[];
   friction: number;
 };
+type ReplayBasis = {
+  gravity: { caseNumber: number; restraints: number; resultantN: [number, number, number]; axis: "Y" | "Z" | null }[];
+  pressureStretch: {
+    cases: { caseNumber: number; pressureSlot: number; samples: number; medianRatio: number }[];
+    pooledRatio: number | null;
+    conflicting: boolean;
+  };
+  bourdonEnabled: boolean;
+  bends: { edition: number | null; declaredCases: number[]; undatedCases: number[] };
+};
+
+// The comparison with these reference quantities cannot independently
+// establish the settings that were used by the author of the source job.
+export function replayEvidence(r: Report) {
+  const data = r.replayBasis;
+  if (!data) return undefined;
+  const { gravity, pressureStretch: stretch, bourdonEnabled, bends } = data;
+  const numbers = (ids: number[]) => ids.map(n => "L" + n).join(", ");
+  const fmt = (n: number) => String(Number(n.toPrecision(6)));
+  const axis = r.vertical + "-up" + (gravity.some(g => g.axis) ? " inferred" : " assumed");
+  const bourdon = "Bourdon " + (bourdonEnabled ? "on" : "off") +
+    (stretch.pooledRatio === null ? " by default" : " inferred");
+  const code = bends.edition === null ? "Default bend options" : "B31.3-" + bends.edition + " bends";
+  const title = ["Replay settings", axis, bourdon, code].join(" · ");
+  const lines = [
+    gravity.some(g => g.axis)
+      ? "Vertical axis from the largest absolute component of the restraint sum. Check its sign, magnitude and report coverage."
+      : "Vertical axis from input restraint codes. No usable sustained reaction sum.",
+    ...gravity.map(g => "L" + g.caseNumber + " · " + g.restraints + " restraints · ΣF (X, Y, Z) = (" +
+      g.resultantN.map(fmt).join(", ") + ") N · " + (g.axis ?? "no axis")),
+    stretch.pooledRatio === null
+      ? "No usable pressure stretch. Confirm pressure elongation in the source job."
+      : "Bourdon uses the reference translations. Pooled upper median " + fmt(stretch.pooledRatio) +
+        " × closed-cylinder strain. Above 0.5 selects on. This does not establish the original setting.",
+    ...stretch.cases.map(c => "L" + c.caseNumber + " · P" + c.pressureSlot + " · " + c.samples +
+      " straight spans · upper median " + fmt(c.medianRatio) + " ×"),
+    bends.edition === null ? "No explicit edition on the compared stress tables. Confirm the bend options." :
+      code + " applied throughout. Explicit edition in " + numbers(bends.declaredCases) + ".",
+  ];
+  if (bends.undatedCases.length) lines.push("Missing or undated CODE in " + numbers(bends.undatedCases) + ".");
+  if (stretch.conflicting) lines.unshift("Pressure cases disagree on Bourdon. Check the source job before interpreting differences.");
+  return { title, lines, conflicting: stretch.conflicting };
+}
+
 export type Report = {
+  replayBasis?: ReplayBasis;
   plainSingleJunction?: number;
   bilateralGuides?: Guide[];
   splitTransitions?: [number, number][];
@@ -174,7 +219,8 @@ export function allowableCoverage(cases: ComparisonCase[]) {
 }
 
 export function coverageNotes(c: ComparisonCase) {
-  return c.notes.filter(n => n.startsWith("Report coverage differs ·") || n.includes(" printed reference ·"));
+  return c.notes.filter(n => n.startsWith("Report coverage differs ·") || n.includes(" printed reference ·") ||
+    n.startsWith("Friction · cannot infer zero friction"));
 }
 
 export function allowableDetails(c: ComparisonCase) {

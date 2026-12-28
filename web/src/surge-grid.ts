@@ -1,9 +1,11 @@
+import { recordingEvidence } from "./surge-recording.ts";
+import type { SurgeRun } from "./surge-trace.ts";
 import { supportHistories } from "./surge-support.ts";
 import { modalHistory } from "./surge-refinement.ts";
 
 // A smaller hydraulic step also changes the spatial mesh and the fitted wave speeds.
 // Only compare peaks of complete structural series, never decimated node heads.
-function readGrid(input: unknown, requested: number) {
+function readGrid(input: unknown, requested: number, original?: SurgeRun) {
   const h = modalHistory(input);
   const { timeStepS, steps, durationS, maxWaveSpeedAdjustment, pipes } = input as Record<string, unknown>;
   const { times, maxDisplacementM } = h.timeline;
@@ -21,9 +23,19 @@ function readGrid(input: unknown, requested: number) {
   const { columnSeparation, cavities } = input as Record<string, Record<string, unknown> | null>;
   const edge = columnSeparation?.edgeId;
   const collapses = cavities?.collapses;
-  const reactions = supportHistories((input as {structuralHistory:Record<string,unknown>}).structuralHistory,
-    h.timeline.probes.map(p=>p.nodeId));
+  const history = (input as {structuralHistory:Record<string,unknown>}).structuralHistory;
+  const reactions = supportHistories(history,h.timeline.probes.map(p=>p.nodeId));
+  const settings = original?.settings;
+  const omissions = settings && recordingEvidence(input as Record<string,unknown>,history,
+    settings.options.historyNodes,settings.stress);
+  const missing = original?.requested_supports.find(id=>!reactions.has(id));
+  if (missing !== undefined)
+    throw Error("Missing requested support history at N"+missing+". Check recording limits before comparing grids.");
+  const absent = settings?.stress.recordProbeMotion
+    ? h.timeline.probes.filter(p=>!p.motion).map(p=>p.nodeId) : [];
   return { ...h, reactions, requested, timeStepS, durationS, maxWaveSpeedAdjustment,
+    ...(omissions ? {recordingOmissions:omissions} : {}),
+    ...(absent.length ? {missingMotionNodes:absent} : {}),
     separationEdge:h.separation && typeof edge === "number" && Number.isSafeInteger(edge) ? edge : null,
     collapses:typeof collapses === "number" && Number.isSafeInteger(collapses) && collapses >= 0 ? collapses : null,
     shortest:pipes.reduce((n,p)=>Math.min(n,p.reaches),Infinity),
@@ -104,15 +116,15 @@ function summarize(grids:Grid[], includeCavities = false) {
 }
 
 export async function refineTimeGrid(input:unknown, requested:number, solve:(n:number)=>Promise<unknown>,
-    active:()=>boolean) {
+    active:()=>boolean, original?:SurgeRun) {
   if (!Number.isSafeInteger(requested*4) || !Number.isInteger(requested) || requested < 1)
     throw Error("Check the minimum reach count.");
-  const grids = [readGrid(input,requested)];
+  const grids = [readGrid(input,requested,original)];
   for (const level of [2,4]) {
     if (!active()) return;
     const result = await solve(level*requested);
     if (!active()) return;
-    const grid = readGrid(result,level*requested);
+    const grid = readGrid(result,level*requested,original);
     checkNext(grids[grids.length-1],grid);
     grids.push(grid);
   }
@@ -162,6 +174,9 @@ function showPeaks(parent:HTMLElement, result:Report, metrics:Report["metrics"])
 
 function showReport(body:HTMLElement, result:Report) {
   const {runs,metrics,beforeSeparationS:split} = result;
+  if (runs[0].missingMotionNodes?.length)
+    add(body,"p","Motion history unavailable at "+runs[0].missingMotionNodes.map(id=>"N"+id).join(", ")+
+      ". These probes have no movement comparison.").className="issue-row warn";
   const row = gridTable(body);
   row("Requested minimum reaches", runs.map(g=>String(g.requested)));
   row("Actual minimum / total", runs.map(g=>g.shortest+" / "+g.totalReaches));
@@ -201,7 +216,7 @@ function showReport(body:HTMLElement, result:Report) {
 }
 
 export function offerTimeGrid(parent:HTMLElement, data:unknown, requested:number,
-    solve:(n:number)=>Promise<unknown>, download:(report:Report)=>void) {
+    solve:(n:number)=>Promise<unknown>, download:(report:Report)=>void, original:SurgeRun) {
   const anchor = parent.querySelector(".surge-refine") ?? parent.querySelector(".surge-trace");
   if (!anchor) return;
   const panel = document.createElement("section");
@@ -218,7 +233,7 @@ export function offerTimeGrid(parent:HTMLElement, data:unknown, requested:number
       const report = await refineTimeGrid(data,requested,n=>{
         status.textContent="Solving grid "+(n===requested*2?2:3)+" of 3 · "+n+" requested reaches…";
         return solve(n);
-      },()=>panel.isConnected);
+      },()=>panel.isConnected,original);
       if (!report || !panel.isConnected) return;
       showReport(panel.querySelector("div")!,report);
       status.textContent=report.runs[0].modes+" modes · "+fmt(report.durationS)+" s requested · Original results and exports unchanged.";

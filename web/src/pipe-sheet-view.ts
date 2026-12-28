@@ -1,10 +1,11 @@
+import { sheetHistory } from "./sheet-history.ts";
 import { lineAssignments } from "./line-assignment-view.ts";
 import { assignLine, withLineChanges, type LineChanges } from "./line-spec.ts";
-import { pipePreview } from "./pipe-sheet-preview.ts";
+import { pipePreview, pipeSchedulePreview } from "./pipe-sheet-preview.ts";
 import { cellErrors, columns, draftNetwork, editablePipes, fillRange, pasteRange, pipeCells, pipeRange, typeCell,
   type CellErrors, type EditMap, type PipeRange } from "./pipe-sheet.ts";
 import { pipe_metal_area_m2 as area } from "./wasm/piping_wasm.js";
-import { lineSchedule, scheduleMatches, type LineSchedule, type ScheduleRow } from "./line-schedule.ts";
+import { scheduleMatches, type LineSchedule, type ScheduleRow } from "./line-schedule.ts";
 import { exportSchedule, scheduleHead, scheduleRows, scheduleSummary } from "./line-schedule-view.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
 import type { PipingNetwork } from "./types.ts";
@@ -25,6 +26,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     <button class="btn btn-xs" data-action="fill-range" title="Copy the first row down the selected columns">Fill range</button>
     <button class="btn btn-xs" data-action="fill" title="Copy the active cell through the last filtered pipe">Fill column down</button>
     <button class="btn btn-xs" data-action="undo">Undo edit</button>
+      <button class="btn btn-xs" data-action="redo">Redo edit</button>
     <span></span><button class="btn btn-xs" data-action="prev">Previous</button><button class="btn btn-xs" data-action="next">Next</button>
     <button class="btn btn-xs" data-action="export" hidden>Export CSV</button></section>
     <p class="sheet-help">Paste tab-separated cells without headers. Use decimal points and the units shown. Shift+click or Shift+arrows selects a range. Fill range copies its top row down.</p>
@@ -39,7 +41,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     <p class="sheet-review">All edited rows apply together, including hidden rows. Review size transitions, bend radii, nozzle sizes and catalogue assignments after resizing.</p>
     <footer><strong role="status"></strong><button class="btn btn-sm">Cancel</button><button class="btn btn-sm btn-primary" disabled>Apply &amp; solve</button></footer>`;
   const get=(s:string)=>dialog.querySelector<HTMLElement>(s)!;
-  const [fillSelected,fill,undo,prev,next,save,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
+  const [fillSelected,fill,undo,redo,prev,next,save,cancel,commit]=Array.from(dialog.querySelectorAll<HTMLButtonElement>("button.btn"));
   const filter=dialog.querySelector<HTMLInputElement>("input")!;
   const body=get("tbody"), head=get("thead"), summary=get(".ls-summary"), scroll=get(".sheet-scroll"), status=get("strong");
   const help=get(".sheet-help"), editHead=head.innerHTML, editHelp=help.textContent;
@@ -64,7 +66,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   }
   let rows=all,page=0,draft:EditMap=new Map(),active:[number,number]|undefined;
   let lines:LineChanges=new Map();
-  const limit=60, history:{draft:EditMap;lines:LineChanges}[]=[];
+  const limit=60;
   const editCount=()=>new Set([...draft.keys(),...lines.keys()]).size;
   const failures=new Map<number,CellErrors>();
   const panel=dialog.querySelector<HTMLDetailsElement>(".sheet-preview")!;
@@ -76,6 +78,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
   let listing=false, other={query:"",page:0,top:0};
   let schedule:LineSchedule|undefined, listed:ScheduleRow[]=[], changed=new Set<number>(), gapsOnly=false;
   const stale=()=>!current() || snapshot!==JSON.stringify(net);
+  const prepareSchedule=pipeSchedulePreview(net,stale,area);
   const assignments=lineAssignments(get(".ls-lines"),()=>navigate(0),(selected,spec)=>{
     try{
       if(stale()) throw Error("Model changed. Reopen the worksheet.");
@@ -98,7 +101,6 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     status.textContent=error || count+" edited  ·  "+(net.edges.length-all.length)+" locked or equipment";
     status.dataset.error=String(!!error);
     commit.disabled=!!error || !count;
-    undo.disabled=!history.length;
 
     hash.textContent = (count ? "Draft based on " : "Network ") + networkSha256.slice(0,12);
     save.disabled=!!error || !schedule || count>0;
@@ -121,10 +123,6 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     preview(draft,failures,expand);
     render();
   }
-  const remember=()=>{
-    if(history.length>=40) history.shift();
-    history.push({draft,lines});
-  };
   function block(range:PipeRange,text?:string){
     try{
       if(stale()) throw Error("Model changed. Reopen the worksheet.");
@@ -134,6 +132,10 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
       anchor=[result.range.top,result.range.left];
       active=[result.range.bottom,result.range.right];
       review(true);
+      // A render replaces all inputs. Keep keyboard undo inside this dialog
+      // without jumping to the final page of a large paste.
+      if (Math.floor(active[0]/limit)===page) focusCell(...active,true);
+      else undo.focus({preventScroll:true});
     }catch(e){show(e instanceof Error?e.message:String(e));}
   }
   function highlight(){
@@ -186,10 +188,7 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     summary.replaceChildren();
     let error:string|undefined;
     if(!failures.size) try{
-      if(stale()) throw Error("Model changed. Reopen the worksheet.");
-      const result=draftNetwork(net,draft,area);
-      changed=new Set([...result.changed,...lines.keys()]);
-      schedule=lineSchedule(withLineChanges(result.network,lines),area);
+      ({schedule,changed}=prepareSchedule(draft,lines));
       const scope=assignments.scope(schedule);
       if(!scope.gaps) gapsOnly=false;
       listed=scope.rows.filter(r=>(!gapsOnly || r.gaps.length) && scheduleMatches(r,filter.value));
@@ -326,13 +325,16 @@ export function pipeSheet(net:PipingNetwork,current:()=>boolean,apply:(network:P
     const [i,j]=active;
     block(pipeRange(i,j,rows.length-1,j));
   };
-  undo.onclick=()=>{
-    ({draft,lines}=history.pop()!);
+  const remember=sheetHistory(dialog,undo,redo,()=>({draft,lines}),state=>{
+    const cell=document.activeElement;
+    const focus=cell && body.contains(cell) ? cell.getAttribute("aria-label") : null;
+    ({draft,lines}=state);
     assignments.reset();
     anchor=active=undefined;
     review();
     if(listing) panel.hidden=true;
-  };
+    else if(focus) body.querySelector<HTMLInputElement>('input[aria-label="'+CSS.escape(focus)+'"]')?.focus();
+  });
   cancel.onclick=get(".icon-close").onclick=()=>dialog.close();
   dialog.onclose=()=>dialog.remove();
   commit.onclick=async()=>{

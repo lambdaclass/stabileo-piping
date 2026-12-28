@@ -1,4 +1,5 @@
-import { traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
+import { massColumns, massValues } from "./surge-mass.ts";
+import { stressIssues, stressVerified, traceColumns, traceValues, type SurgeTrace } from "./surge-trace.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
 import { textCell } from "./revision-quantities.ts";
 
@@ -70,37 +71,57 @@ export function signedReaction(row:Reaction,index:number,side:LoadSide) {
 // peak rows and the worst simultaneous differences cover all supports.
 type Peak = {nodeId:number;timeS:number;forceKn:Vector;momentKnm:Vector};
 type Difference = {timeS:number;full:Vector;reduced:Vector;magnitude:number;sensitive:boolean};
-function onMidpoint(clock:number[], t:number) {
+function midpointIndex(clock:number[], t:number) {
   let lo=0, hi=clock.length-2;
   while (lo<=hi) {
     const i=Math.floor((lo+hi)/2);
     const mid=(clock[i]+clock[i+1])/2;
-    if (mid===t) return true;
+    if (mid===t) return i;
     if (mid<t) lo=i+1;
     else hi=i-1;
   }
-  return false;
+  return -1;
 }
 
 function validateQuantity(peak:Peak, small:Peak, delta:Difference, sensitive:boolean, key:"forceKn"|"momentKnm",
-                          clock:number[], series?:Reaction) {
-  if (!delta || !onMidpoint(clock,delta.timeS) || !vector(delta.full) || !vector(delta.reduced))
+                          companion:Peak, reducedCompanion:Peak, clock:number[], series?:Reaction) {
+  if (!delta || midpointIndex(clock,delta.timeS)<0 || !vector(delta.full) || !vector(delta.reduced))
     throw Error("Missing or invalid support difference.");
   // Match dot(v,v).sqrt() and strict > from transient.rs, even on threshold ties.
   const full=Math.sqrt(norm2(peak[key])), reduced=Math.sqrt(norm2(small[key]));
   const diff:Vector=[delta.full[0]-delta.reduced[0],delta.full[1]-delta.reduced[1],delta.full[2]-delta.reduced[2]];
   const magnitude=Math.sqrt(norm2(diff));
   const threshold=Math.max(0.05*full,1e-6);
+  const invalid=()=>Error("Inconsistent support sensitivity at N"+peak.nodeId+". Repeat the event.");
   if (!Number.isFinite(magnitude) || delta.magnitude!==magnitude ||
       delta.sensitive!==(magnitude>threshold) || sensitive!==(Math.abs(full-reduced)>threshold) ||
-      norm2(delta.full)>norm2(peak[key]) || norm2(delta.reduced)>norm2(small[key]) ||
-      (delta.timeS===peak.timeS && !matches(delta.full,peak[key])) ||
-      (delta.timeS===small.timeS && !matches(delta.reduced,small[key])))
-    throw Error("Inconsistent support sensitivity at N"+peak.nodeId+". Repeat the event.");
-  if (series) {
-    const i=series.timesS.indexOf(delta.timeS);
-    if (i<0 || !matches(delta.full,series[key][i]))
+      (magnitude===0 && delta.timeS!==(clock[0]+clock[1])/2)) throw invalid();
+
+  // The force peak carries a simultaneous moment and vice versa. Retain
+  // the first occurrence of a tie, as in Envelope and PairedEnvelope.
+  const observations=(max:Peak,other:Peak,value:Vector)=>{
+    const rows=new Map<number,Vector>([[max.timeS,max[key]]]);
+    const add=(t:number,v:Vector)=>{
+      const known=rows.get(t);
+      const size=norm2(v), limit=norm2(max[key]);
+      if ((known && !matches(v,known)) || size>limit || (t<max.timeS && size===limit)) throw invalid();
+      rows.set(t,v);
+    };
+    add(other.timeS,other[key]);
+    add(delta.timeS,value);
+    return rows;
+  };
+  const high=observations(peak,companion,delta.full);
+  const low=observations(small,reducedCompanion,delta.reduced);
+  for (const [time,v] of low) {
+    const known=high.get(time);
+    const i=series ? midpointIndex(clock,time) : -1;
+    const w=series ? series[key][i] : known;
+    if (series && (series.timesS[i]!==time || !vector(w) || (known && !matches(w,known))))
       throw Error("History and modal comparison disagree.");
+    if (!w) continue;
+    const distance=Math.sqrt(norm2([w[0]-v[0],w[1]-v[1],w[2]-v[2]]));
+    if (distance>magnitude || (distance===magnitude && time<delta.timeS)) throw invalid();
   }
 }
 
@@ -120,7 +141,7 @@ export function checkSupportComparison(h:Data,histories:Map<number,Reaction>) {
       typeof reducedModes!=="number" || !Number.isSafeInteger(reducedModes) || reducedModes<0 ||
       reducedModes>=frequenciesHz.length || !Array.isArray(supportSensitivity))
     throw Error("Incomplete support comparison or modal basis.");
-  const validPeak=(p:Peak,id:number) => p?.nodeId===id && Number.isFinite(p.timeS) && onMidpoint(timesS,p.timeS) &&
+  const validPeak=(p:Peak,id:number) => p?.nodeId===id && Number.isFinite(p.timeS) && midpointIndex(timesS,p.timeS)>=0 &&
     [p.forceKn,p.momentKnm].every(v=>vector(v) && Number.isFinite(norm2(v)));
   const index=(rows:unknown)=>{
     const map=new Map<number,Peak>();
@@ -147,8 +168,10 @@ export function checkSupportComparison(h:Data,histories:Map<number,Reaction>) {
     checkPair(s.reducedForcePeak,s.reducedMomentPeak);
     compared.add(id);
     const series=histories.get(id);
-    validateQuantity(force,s.reducedForcePeak,s.forceDifference,s.forceSensitive,"forceKn",timesS,series);
-    validateQuantity(moment,s.reducedMomentPeak,s.momentDifference,s.momentSensitive,"momentKnm",timesS,series);
+    validateQuantity(force,s.reducedForcePeak,s.forceDifference,s.forceSensitive,"forceKn",
+      moment,s.reducedMomentPeak,timesS,series);
+    validateQuantity(moment,s.reducedMomentPeak,s.momentDifference,s.momentSensitive,"momentKnm",
+      force,s.reducedForcePeak,timesS,series);
     review ||= s.forceSensitive || s.momentSensitive || s.forceDifference.sensitive || s.momentDifference.sensitive;
   }
   const status=!compared.size?"notCompared":review?"review":"withinThreshold";
@@ -192,7 +215,7 @@ export function supportChecks(data: Data, h: Data) {
     hydraulicPass: data.pass === true,
     columnSeparation: !!sep && Object.keys(sep).length > 0,
     separationTimeS: Number.isFinite(sep?.timeS) ? sep?.timeS : null,
-    stressVerified: h.verified === true && Array.isArray(h.verificationIssues) && !h.verificationIssues.length,
+    stressVerified: stressVerified(h),
     stressIssues: h.verificationIssues ?? null,
     modeCheck: h.supportModeCheck,
   };
@@ -202,9 +225,6 @@ export function supportChecks(data: Data, h: Data) {
 // and run after a spreadsheet user sorts it or extracts a single load.
 export function supportHistoryCsv(row:Reaction,side:LoadSide,data:Data,trace:SurgeTrace,index?:number) {
   const h=data.structuralHistory as Data;
-  const issues=Array.isArray(h.verificationIssues) ? h.verificationIssues : undefined;
-  const verified=h.verified===true && issues?.length===0;
-  const codes=issues?.map(v=>typeof v==="string" && /^[a-z0-9]+$/i.test(v)?v:"unknownIssue").join("|");
   let check=h.supportModeCheck;
   // Older standalone CSV writers have no comparison fields and can only report notCompared.
   if (check!=="notCompared" || h.reducedModes!==undefined || h.supportSensitivity!==undefined) {
@@ -216,11 +236,11 @@ export function supportHistoryCsv(row:Reaction,side:LoadSide,data:Data,trace:Sur
   const count=index===undefined ? n : 1;
   if (index!==undefined && (!Number.isSafeInteger(index) || index<0 || index>=n)) throw Error("Invalid sample index.");
   const lines=["node_id,sample,time_s,fx_kn,fy_kn,fz_kn,mx_knm,my_knm,mz_knm,load_side,axes,scope,clock,full_modes,"+
-    "history_rows,export_rows,hydraulic_pass,column_separation,separation_time_s,stress_verified,stress_issues,load_mode_check,review_only,"+traceColumns];
+    "history_rows,export_rows,hydraulic_pass,column_separation,separation_time_s,stress_verified,stress_issues,load_mode_check,review_only,"+traceColumns+","+massColumns];
   const common=[side,"plantXYZ","dynamicOnly","midpoint",Array.isArray(h.frequenciesHz)?h.frequenciesHz.length:"",
     n,count,data.pass===true,!!sep && Object.keys(sep).length>0,Number.isFinite(sep?.timeS)?sep?.timeS:"",
-    verified,textCell(codes || (verified?"":"unverified")),
-    check==="review"||check==="withinThreshold"||check==="notCompared"?check:"unknown",true,traceValues(trace)].join(",");
+    stressVerified(h),textCell(stressIssues(h)),
+    check==="review"||check==="withinThreshold"||check==="notCompared"?check:"unknown",true,traceValues(trace),massValues(h.modalMass)].join(",");
   for (let i=index??0; i<(index??0)+count; i++)
     lines.push([row.nodeId,i+1,row.timesS[i],...signedReaction(row,i,side),common].join(","));
   return lines.join("\r\n")+"\r\n";

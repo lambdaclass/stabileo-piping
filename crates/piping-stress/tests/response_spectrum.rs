@@ -127,6 +127,7 @@ fn cantilever_spectrum_member_forces_and_reactions_match_the_first_mode() {
     )
     .unwrap();
 
+    assert_eq!(r.spectrum.modal.min_mass_participation, Some(modal_opts.min_mass_participation));
     let m_per_m = r.spectrum.modal.total_mass_kg / 1000.0 / L; // t/m
     let sa = SA_G * GRAVITY;
     let (int_phi, int_phi2, int_phix) = cantilever_mode_integrals();
@@ -184,6 +185,10 @@ fn cantilever_transient_tip_step_matches_closed_form() {
     let h = solve_with_recording(
         &net, &net.conditions[0], &StressOptions::default(), &opts, &times, &[leg], &[], &[], &[1],
     ).unwrap();
+    assert_eq!(h.modal_mass.target, opts.min_mass_participation);
+    assert_eq!(h.modal_mass.x, modal.cumulative_mass_ratio_x);
+    assert_eq!(h.modal_mass.y, modal.cumulative_mass_ratio_y);
+    assert_eq!(h.modal_mass.z, modal.cumulative_mass_ratio_z);
     let (a,b,c) = cantilever_mode_integrals();
     let scale = 4. * force_n / b;
     let support = h.support_peaks.iter().find(|r| r.node_id == 1).unwrap();
@@ -212,13 +217,19 @@ fn cantilever_transient_tip_step_matches_closed_form() {
 fn coarse_time_history_keeps_estimates_without_passing_edges() {
     use piping_stress::dynamics::transient::{solve, LegHistory, VerificationIssue};
     let net = cantilever();
-    let opts = ModalOptions { num_modes: 2, ..Default::default() };
+    let opts = ModalOptions { num_modes: 2, min_mass_participation: 0.5, ..Default::default() };
     let thrusts = [[0., 0.], [0., 1.]];
     for (step, coarse) in [(0.00001, false), (1., true)] {
         let leg = LegHistory { nodes: [1, SEGMENTS + 1], axis: [0., 1., 0.], thrusts: &thrusts };
         let h = solve(&net, &net.conditions[0], &StressOptions::default(), &opts, &[0., step], &[leg], &[]).unwrap();
+        assert_eq!(h.modal_mass.target, 0.5);
         assert_eq!(h.verification_issues.contains(&VerificationIssue::CoarseTimeStep), coarse);
-        assert_eq!(h.verified, !coarse);
+        // The cantilever's first bending pair is degenerate. Even a fine
+        // time grid cannot supply a smaller basis without splitting it.
+        assert_eq!(h.reduced_modes, 0);
+        assert!(h.reduced_peak_ratio.is_none());
+        assert!(h.verification_issues.contains(&VerificationIssue::ModeNotCompared));
+        assert!(!h.verified);
         assert!(!h.edge_peaks.is_empty());
         assert!(h.edge_peaks.iter().all(|e| e.stress.ratio < 1.0 && e.stress.passed == h.verified));
     }
@@ -352,7 +363,7 @@ fn three_arms() -> PipingNetwork {
 /// modes. See docs/CORE_3_BRANCHED_TRANSIENT.md for the derivation and tolerances.
 #[test]
 fn branched_transient_reference() {
-    use piping_stress::dynamics::transient::{solve, LegHistory};
+    use piping_stress::dynamics::transient::{solve, LegHistory, VerificationIssue};
     use std::f64::consts::PI;
 
     let net = three_arms();
@@ -450,7 +461,17 @@ fn branched_transient_reference() {
                 .filter(|w| w.starts_with("Mode-sensitive support load"))
                 .collect::<Vec<_>>();
             assert_eq!(load_warnings.len(), if active == 1 { 0 } else { 3 });
-            assert!(h.verified && h.verification_issues.is_empty());
+            if num_modes == 1 {
+                assert_eq!(h.reduced_modes, 0);
+                assert_eq!(h.reduced_peak_ratio, None);
+                assert!(!h.verified);
+                assert_eq!(h.verification_issues, [VerificationIssue::ModeNotCompared]);
+                assert!(!h.edge_peaks.is_empty());
+                assert!(h.edge_peaks.iter().all(|p| !p.stress.passed));
+            } else {
+                assert!(h.reduced_modes > 0 && h.reduced_peak_ratio.is_some());
+                assert!(h.verified && h.verification_issues.is_empty());
+            }
             let mut error = 0_f64;
             let mut peak = 0_f64;
             let mut peak_moment = 0_f64;
@@ -715,6 +736,44 @@ fn asymmetric_damped_arms() {
     assert_eq!(single.support_moment_peaks.len(), 3);
 }
 
+/// The anchor and the moving tip both have zero damper force. Only the
+/// tip can move along the device axis in either retained bending pair.
+#[test]
+fn damper_modal_motion_distinguishes_an_anchor_from_a_deadband() {
+    use piping_stress::dynamics::transient::{solve_with_probes, Damper, LegHistory, LoadModeCheck};
+    let net = cantilever();
+    let tip = SEGMENTS + 1;
+    let axis = [0., 1., 0.];
+    let times: Vec<_> = (0..=32).map(|i| i as f64 * 0.0002).collect();
+    let thrusts = vec![[0., 1000.]; times.len()];
+    let leg = LegHistory { nodes: [1, tip], axis, thrusts: &thrusts };
+    let devices = [1, tip].map(|node_id| Damper {
+        node_id,
+        axis,
+        damping_ns_m: 10000.,
+        deadband_m_s: if node_id == tip { 1e6 } else { 0. },
+    });
+    let modal = ModalOptions { num_modes: 4, ..Default::default() };
+    let h = solve_with_probes(
+        &net, &net.conditions[0], &StressOptions::default(), &modal, &times, &[leg], &devices, &[tip],
+    ).unwrap();
+    assert_eq!(h.reduced_modes, 2);
+    assert!(h.probe_motion[0].translation_m.iter().any(|u| u[1] != 0.));
+    assert_eq!(h.damper_mode_check, LoadModeCheck::WithinThreshold);
+    assert_eq!(h.damper_summaries.len(), devices.len());
+    for (i, summary) in h.damper_summaries.iter().enumerate() {
+        assert_eq!(summary.device, devices[i]);
+        assert_eq!(summary.full.peak_force_n, 0.);
+        assert_eq!(summary.reduced.unwrap().peak_force_n, 0.);
+        assert_eq!(summary.force_sensitive, Some(false));
+        assert!(!summary.force_difference.unwrap().sensitive);
+        let json = serde_json::to_value(summary).unwrap();
+        assert_eq!(json["modalMotion"], i == 1);
+        assert_eq!(json["reducedModalMotion"], i == 1);
+    }
+    assert!(h.warnings.iter().any(|w| w.contains("Damper at node 1 has no motion")));
+}
+
 /// Independent RK4 integration on a denser spatial mesh. Both devices
 /// participate in the same modes and cross their velocity deadbands.
 #[test]
@@ -841,6 +900,9 @@ fn asymmetric_device_forces_and_work() {
     for d in single.damper_summaries {
         assert!(d.reduced.is_none() && d.force_sensitive.is_none());
         assert!(d.force_difference.is_none());
+        assert_eq!(d.reduced_modal_motion, None);
+        let json = serde_json::to_value(&d).unwrap();
+        assert_eq!(json.get("reducedModalMotion"), Some(&serde_json::Value::Null));
     }
 }
 
@@ -958,6 +1020,31 @@ fn reversing_arms_resolve_synchronous_support_differences() {
 }
 
 #[test]
+fn transient_rejects_overflowing_anchor_reaction_norm_with_or_without_history() {
+    use piping_stress::dynamics::transient::{solve_with_recording, LegHistory};
+    let net = cantilever();
+    let opts = StressOptions::default();
+    let modal = ModalOptions { num_modes: 2, ..Default::default() };
+    // N1 is fully restrained. The modal excitation vanishes, but the direct
+    // reaction is -1e157 kN and its squared norm is not representable.
+    let legs = [LegHistory {
+        nodes: [1, SEGMENTS + 1],
+        axis: [0., 1., 0.],
+        thrusts: &[[1e160, 0.]; 2],
+    }];
+    for ids in [&[][..], &[1][..]] {
+        let result = solve_with_recording(
+            &net, &net.conditions[0], &opts, &modal, &[0., 0.0002], &legs, &[], &[], ids,
+        );
+        let err = result.err().expect("invalid support norm accepted");
+        assert!(
+            err.contains("Non-finite transient support reaction") && err.contains("N1"),
+            "{err}"
+        );
+    }
+}
+
+#[test]
 fn transient_support_history_reverses_an_applied_anchor_load_at_each_midpoint() {
     use piping_stress::dynamics::transient::{solve_with_recording, LegHistory, MAX_PROBE_SAMPLES};
     let net = cantilever();
@@ -990,11 +1077,23 @@ fn transient_support_history_reverses_an_applied_anchor_load_at_each_midpoint() 
     }
     let mut json = serde_json::to_value(&h).unwrap();
     json.as_object_mut().unwrap().remove("supportHistory").unwrap();
-    assert_eq!(json, serde_json::to_value(record(&[]).unwrap()).unwrap());
+    // Even when no support trace survives, a missing reaction is distinct from
+    // no request. A free tip still has its independent motion trace.
+    assert_eq!(json["recordingOmissions"], serde_json::json!([
+        {"nodeId": tip, "quantity": "supportHistory", "reason": "noReaction"}
+    ]));
     assert_eq!(json, serde_json::to_value(record(&[tip]).unwrap()).unwrap());
+    json.as_object_mut().unwrap().remove("recordingOmissions").unwrap();
+    assert_eq!(json, serde_json::to_value(record(&[]).unwrap()).unwrap());
     assert!(record(&[1, 1]).is_err());
     let large = record(&(1..=MAX_PROBE_SAMPLES / 4 + 1).collect::<Vec<_>>()).unwrap();
     assert!(large.support_history.is_empty());
+    assert_eq!(large.recording_omissions.len(), MAX_PROBE_SAMPLES / 4 + 1);
+    assert!(large.recording_omissions.iter().enumerate().all(|(i, entry)| {
+        use piping_stress::dynamics::transient::{RecordingOmissionReason, RecordingQuantity};
+        entry.node_id == i + 1 && entry.quantity == RecordingQuantity::SupportHistory
+            && entry.reason == RecordingOmissionReason::SampleLimit
+    }));
     assert!(large.warnings.iter().any(|w| w.contains("Support history omitted")));
     assert_eq!(large.probe_motion[0].translation_m, h.probe_motion[0].translation_m);
     assert_eq!(large.governing_ratio, h.governing_ratio);
@@ -1036,9 +1135,18 @@ fn transient_probes_keep_signed_plant_motion_on_the_full_clock() {
     let missing = record(&[tip, 999]).unwrap();
     assert_eq!(missing.probe_motion.len(), 1);
     assert_eq!(missing.probe_motion[0].node_id, tip);
+    assert_eq!(serde_json::to_value(&missing.recording_omissions).unwrap(), serde_json::json!([
+        {"nodeId": 999, "quantity": "probeMotion", "reason": "stationUnavailable"}
+    ]));
     assert!(missing.warnings.iter().any(|w| w.contains("unavailable at N999")));
     let large = record(&(1..=MAX_PROBE_SAMPLES / times.len() + 1).collect::<Vec<_>>()).unwrap();
     assert!(large.probe_motion.is_empty());
+    assert_eq!(large.recording_omissions.len(), MAX_PROBE_SAMPLES / times.len() + 1);
+    assert!(large.recording_omissions.iter().enumerate().all(|(i, entry)| {
+        use piping_stress::dynamics::transient::{RecordingOmissionReason, RecordingQuantity};
+        entry.node_id == i + 1 && entry.quantity == RecordingQuantity::ProbeMotion
+            && entry.reason == RecordingOmissionReason::SampleLimit
+    }));
     assert!(large.warnings.iter().any(|w| w.contains("Probe motion omitted")));
     assert_eq!(large.max_displacement_m, original.max_displacement_m);
     assert_eq!(large.governing_ratio, original.governing_ratio);

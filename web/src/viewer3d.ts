@@ -1042,7 +1042,12 @@ export class PipingViewer3D {
     // kept apart rather than read from the old bundle.
     const previous = this.knownNodeIds;
     this.knownNodeIds = new Set(bundle.network.nodes.map((n) => n.id));
-    if (!preserveCamera) this.rackSeats.clear();
+    if (!preserveCamera) {
+      this.rackSeats.clear();
+      // Clear these session drawings as part of the incoming scene. Calling
+      // setVesselNozzles here would rebuild the outgoing project first.
+      this.vesselNozzles = [];
+    }
     for (const [id,seat] of this.rackSeats) {
       const n=bundle.network.nodes.find(n=>n.id===id);
       if (n?.support.kind!=="rest" || n.position.some((v,i)=>v!==seat.position[i])) this.rackSeats.delete(id);
@@ -2251,7 +2256,10 @@ export class PipingViewer3D {
   /** Start time and camera motion of each displayed frame, excluding exports. */
   public onFrameSample?: (startMs: number, cameraChanged: boolean) => void;
 
+  private settledGroupDialog: HTMLDialogElement | null = null;
+
   private readonly onContextRestored = () => {
+    this.settledGroupDialog = null;
     this.occlusion.invalidate();
     this.keyLight.shadow.needsUpdate = true;
   };
@@ -2270,6 +2278,7 @@ export class PipingViewer3D {
   }
 
   private renderFrame(interactive=false) {
+    if (!interactive) this.settledGroupDialog = null;
     const r = this.renderer;
     // The same window covers orbit/pan inertia, wheel zoom and animated presets.
     // Never change the saved preference, free the depth target or reduce a PNG.
@@ -2807,6 +2816,7 @@ export class PipingViewer3D {
   }
 
   private recolorAll(keys?: string[]): void {
+    this.settledGroupDialog = null;
     if (!keys && this.colorMode === "property") this.rebuildPropertyColors();
     const cache = new Map<number, number | null>();
     const mapped = (id: number) => {
@@ -2963,6 +2973,7 @@ export class PipingViewer3D {
   }
 
   private rebuildScene(): void {
+    this.settledGroupDialog = null;
     this.occlusion.invalidate();
     this.stage.dataset.sceneBuilds = String(Number(this.stage.dataset.sceneBuilds ?? 0) + 1);
     for (const g of this.allGroups()) disposeObjectTree(g, this.sharedMaterials);
@@ -4907,7 +4918,19 @@ export class PipingViewer3D {
     this.controlsChanged = false;
     this.previousProjection.copy(this.camera.projectionMatrix);
     if (changed) this.navigationUntil = performance.now() + 180;
+    // The transform dialog previews a separate SVG. Only reuse a preserved
+    // WebGL frame after drawing the settled view once for this exact dialog.
+    // Keep the RAF and controls running. Resize marks labels dirty, and a
+    // closing or removed dialog restores normal rendering on the next frame.
+    const settled = this.groupedRuns.size >= 32 && !changed && !this.labelsDirty &&
+      !this.cameraAnim && now >= this.navigationUntil && !this.onFrameSample &&
+      !this.walk && !this.playback && !this.deformAnim.length && !this.splitLabels &&
+      !this.projectionSheet && !this.move.active && !this.measure.active;
+    const element = settled ? this.stage.ownerDocument.getElementById("group-transform") : null;
+    const dialog = element instanceof HTMLDialogElement && element.open && element.matches(":modal") ? element : null;
+    if (dialog && this.settledGroupDialog === dialog) return;
     this.renderFrame(true);
+    this.settledGroupDialog = dialog;
     this.renderAxisGizmo();
     this.measure.draw(this.camera, this.labelsDirty);
     this.drawPressureLabels();

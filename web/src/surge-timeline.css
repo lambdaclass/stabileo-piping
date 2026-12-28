@@ -48,7 +48,9 @@
 .surge-timeline tfoot td:nth-child(2) { width: auto; padding-inline: 0; }
 .surge-timeline tfoot div { justify-content: space-between; font-size: 11px; color: var(--text-muted); }
 .surge-timeline p { margin: 4px 0 0; line-height: 1.4; font-size: 11px; color: var(--text-muted); }
-.surge-timeline .st-scope strong { color: var(--warn); }
+.surge-timeline .st-scope strong,
+.surge-timeline :is(.st-window,.st-outside,button.st-late-peak) { color: var(--warn); }
+.surge-timeline .st-window { font-weight: 600; margin: 6px 0 0; }
 @container (width < 520px) {
   .surge-timeline tr > :first-child { width: 69px; }
   .surge-timeline tr > :nth-child(2) { width: 65px; }
@@ -105,3 +107,12 @@
 .surge-grid td small { display:block; color:var(--text-muted); font-size:10px; font-weight:400 }
 .surge-grid table th { width:30% }
 .surge-grid details table { margin-bottom:12px }
+
+.surge-refine .modal-loads { margin:12px 0 }
+.surge-refine .modal-loads > div {
+  display:grid; grid-template-columns:3.6em 1fr; gap:3px 8px;
+  padding:6px 0; border-top:1px solid var(--border);
+}
+.surge-refine .modal-loads > div > b { color:var(--accent); grid-row:span 2 }
+.surge-refine .modal-loads > div > div { display:flex; gap:0 12px; flex-wrap:wrap }
+.surge-refine .modal-loads span:first-child { min-width:16em; font-weight:600 }

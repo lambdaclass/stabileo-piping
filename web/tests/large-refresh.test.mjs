@@ -73,12 +73,104 @@ test("filters and a second line of the same size invalidate prior project entrie
   assert.equal(await matches.first().getAttribute("data-edge"),"10");
   await filter.press("Escape");
   assert.equal(await matches.count(),201);
-  const next=line(201,8);
+  const next=line(201,8,false,2);
   next.edges[9].name="Water return";
   next.nodes[5].name="New point";
   await upload(p,next);
   assert.match(await matches.nth(9).innerText(),/Water return/);
+  await p.click("#tab-button-line");
+  const point = p.locator('#points-table [data-point="6"][data-axis="0"]');
+  assert.notEqual(next.nodes[5].position[0],net.nodes[5].position[0]);
+  assert.equal(Number(await point.inputValue()),next.nodes[5].position[0]);
   assert.equal(await p.locator('#points-table [data-point-name="6"]').inputValue(),"New point");
   assert.match(await p.locator('#line-table tr[data-select-edge="10"]').textContent(),/Water return/);
   assert.equal(await p.locator("#project-tree [data-case-group]").count(),1);
+});
+
+test("selection updates only affected accessible buttons, including reused inputs and new result rows",async t=>{
+  const p=await open(t);
+  p.setDefaultTimeout(25000);
+  await p.setViewportSize({width:1560,height:970});
+  await upload(p,line(200,8));
+  await p.click("#tab-button-line");
+  const mark=async (where="")=>{
+    const audit=await p.evaluate(where=>{
+      const rows=[...document.querySelectorAll("tr.clickable")];
+      const selected=rows.filter(r=>r.matches(".selected"));
+      return {total:rows.length,active:selected.length,errors:rows.flatMap(r=>{
+        const on=!!where&&r.matches(where);
+        const btn=r.querySelector(".row-select");
+        return r.classList.contains("selected")===on && btn?.getAttribute("aria-pressed")===String(on)
+          ? [] : [r.outerHTML.slice(0,200)];
+      })};
+    },where);
+    assert.ok(audit.total>=401);
+    assert.deepEqual(audit.errors,[]);
+    if(where) assert.ok(audit.active>0); else assert.equal(audit.active,0);
+  };
+  const edge=p.locator('#line-table [data-select-edge="180"] .row-select');
+  const handle=await edge.elementHandle();
+  await mark();
+  await p.evaluate(()=>{
+    window.writes=[];
+    new MutationObserver(changes=>{
+      for(const c of changes) if(c.target.matches(".row-select")) {
+        const row=c.target.closest("tr");
+        window.writes.push(row.dataset.selectEdge ? "E"+row.dataset.selectEdge : "N"+row.dataset.selectNode);
+      }
+    }).observe(document.body,{subtree:true,attributes:true,attributeFilter:["aria-pressed"]});
+  });
+  await edge.focus();
+  await edge.press("Enter");
+  await mark('[data-select-edge="180"]');
+  assert.ok(await edge.evaluate(e=>e===document.activeElement));
+  assert.deepEqual(await p.evaluate(()=>[...new Set(window.writes)]),["E180"]);
+  await solve(p);
+  assert.ok(await handle.evaluate(e=>e.isConnected));
+  await mark('[data-select-edge="180"]');
+  await p.evaluate(()=>{window.writes=[]});
+  await p.selectOption("#quick-select","node:3");
+  await mark('[data-select-node="3"]');
+  assert.deepEqual(await p.evaluate(()=>[...new Set(window.writes)].sort()),["E180","N3"]);
+  await p.selectOption("#quick-select","");
+  await mark();
+  await p.selectOption("#quick-select","edge:2");
+  await mark('[data-select-edge="2"]');
+  await upload(p,line(201,8));
+  await mark();
+});
+
+test("hidden rows are synchronized without layout reads and the selected row scrolls into view", async t=>{
+  const p=await open(t);
+  p.setDefaultTimeout(25000);
+  await p.setViewportSize({width:1560,height:970});
+  await upload(p,line(200,8));
+  await p.click("#tab-button-line");
+  await p.evaluate(()=>{
+    const get=Object.getOwnPropertyDescriptor(HTMLElement.prototype,"offsetParent").get;
+    window.hiddenReads=[];
+    for(const row of document.querySelectorAll("tr.clickable")) {
+      Object.defineProperty(row,"offsetParent",{get(){
+        if(row.closest("[hidden]")) window.hiddenReads.push(row.closest("table").id);
+        return get.call(row);
+      }});
+    }
+  });
+  for(const [choice,selector] of [
+    ["node:201",'#points-table [data-select-node="201"]'],
+    ["edge:200",'#line-table [data-select-edge="200"]'],
+    ["node:2",'#points-table [data-select-node="2"]'],
+    ["edge:1",'#line-table [data-select-edge="1"]'],
+  ]) {
+    const row=p.locator(selector);
+    assert.ok(await row.evaluate(r=>!!r.closest("[hidden]")));
+    await p.selectOption("#quick-select",choice);
+    await row.locator('.row-select[aria-pressed="true"]').waitFor({state:"visible"});
+    const visible=await row.evaluate(r=>new Promise(resolve=>{
+      const observer=new IntersectionObserver(([e])=>{observer.disconnect();resolve(e.intersectionRatio)});
+      observer.observe(r);
+    }));
+    assert.ok(visible>0,choice+" should scroll into view");
+    assert.deepEqual(await p.evaluate(()=>window.hiddenReads),[]);
+  }
 });

@@ -110,6 +110,7 @@ export interface RevisionStatus {
   stressConverged: boolean;
   hydraulicsConverged: boolean;
   unverifiedSifNodes: number;
+  ignoredBendNodes: number[];
   warnings: string[];
   violations: string[];
 }
@@ -135,6 +136,7 @@ function status(bundle: PipingBundle, label: string): RevisionStatus {
     verdict: evaluation.designVerdict,
     stressConverged: evaluation.stress.converged,
     hydraulicsConverged: evaluation.hydraulics.converged,
+    ignoredBendNodes: [...(evaluation.stress.ignoredBendNodes ?? [])],
     unverifiedSifNodes: evaluation.stress.unverifiedSifNodes?.length ?? 0,
     warnings: [...new Set([...(evaluation.stress.warnings ?? []), ...(evaluation.hydraulics.warnings ?? [])])],
     violations: evaluation.violations ?? [],
@@ -283,7 +285,7 @@ export function changeReportHtml(report: ChangeReport, top = 10) {
   const parts: string[] = [];
   const unpaired = unpairedRows(report);
   const failed = report.sections.filter(s => s.error);
-  const incomplete = [a, b].some(s => s.verdict === "incomplete" || !s.stressConverged || !s.hydraulicsConverged || s.unverifiedSifNodes)
+  const incomplete = [a, b].some(s => s.verdict === "incomplete" || !s.stressConverged || !s.hydraulicsConverged || s.unverifiedSifNodes || s.ignoredBendNodes.length)
     || failed.length > 0 || report.reversalErrors.length > 0;
   const notPassing = [a, b].filter(s => s.verdict !== "pass").map(s => s === a ? "baseline" : "current");
 
@@ -313,6 +315,7 @@ export function changeReportHtml(report: ChangeReport, top = 10) {
     ["Stress solve", a.stressConverged ? "converged" : "<strong>not converged</strong>", b.stressConverged ? "converged" : "<strong>not converged</strong>"],
     ["Hydraulic solve", a.hydraulicsConverged ? "converged" : "<strong>not converged</strong>", b.hydraulicsConverged ? "converged" : "<strong>not converged</strong>"],
     ["Unverified SIF nodes", String(a.unverifiedSifNodes), String(b.unverifiedSifNodes)],
+    ["Ignored bend radii", ...[a, b].map(state => esc(state.ignoredBendNodes.map(id => "N"+id).join(", ") || "—"))],
     ["Violations", String(a.violations.length), String(b.violations.length)],
     ["Solver warnings", String(a.warnings.length), String(b.warnings.length)],
   ]));

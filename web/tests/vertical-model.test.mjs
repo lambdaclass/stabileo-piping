@@ -94,3 +94,11 @@ test("missing, duplicate, diagnostic or unsupported results cannot produce a par
   b.evaluation.hydraulics.converged=false;
   assert.throws(()=>verticalModel(b,2),/convergence/);
 });
+
+test("a remote ignored bend prevents using the model loads for vertical acceptance", () => {
+  const b = fixture();
+  b.evaluation.stress.ignoredBendNodes = [1, 4];
+  assert.throws(() => verticalModel(b, 2), /ignored bend radii at N1, N4/i);
+  b.evaluation.stress.ignoredBendNodes = [];
+  assert.equal(verticalModel(b, 2).rows.length, 12);
+});

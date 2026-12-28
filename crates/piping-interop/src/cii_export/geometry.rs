@@ -184,24 +184,53 @@ impl<'a> ExportGeometry<'a> {
         // share a straight tangent, so apply the virtual endpoints only after planning.
         let mut endpoint_edits = Vec::new();
         let physical = positions.clone();
-        for bend in &net.stress_data.cii_bends {
-            let indices: Option<Vec<_>> = bend
+        let mut diagnosed_chords = BTreeSet::new();
+        let linked: BTreeSet<_> = net
+            .stress_data
+            .node_links
+            .iter()
+            .flat_map(|link| [link.a, link.b])
+            .collect();
+        'bends: for (index, bend) in net.stress_data.cii_bends.iter().enumerate() {
+            // One explanation for the imported group. Unclaimed arc pieces still
+            // receive the individual warning below.
+            let mut warn = |reason: &str| {
+                diagnosed_chords.extend(bend.chords.iter().copied());
+                let label = bend.chords.last().and_then(|id| edges.get(id)).map_or_else(
+                    || format!("group {}", index + 1),
+                    |&i| format!("ending at N{}", net.edges[i].to),
+                );
+                warnings.insert(format!(
+                    "Imported bend {label} (chord edges {:?}) was not reconstructed. {reason}. \
+                     Remaining plain chords are exported straight. The original radius, flanged ends, \
+                     flexibility factor and station angles are not restored as a CII BEND.",
+                    bend.chords
+                ));
+            };
+            let chords = bend
                 .chords
                 .iter()
-                .map(|id| edges.get(id).copied())
-                .collect();
-            let Some(chords) = indices else {
-                continue;
+                .map(|id| edges.get(id).copied().ok_or(*id))
+                .collect::<Result<Vec<_>, _>>();
+            let chords = match chords {
+                Ok(indices) => indices,
+                Err(id) => {
+                    warn(&format!("Chord edge {id} is missing"));
+                    continue;
+                }
             };
             let (Some(&first), Some(&last)) = (chords.first(), chords.last()) else {
+                warn("No chord edges are recorded");
                 continue;
             };
             let start = &elements[first];
             let finish = &elements[last];
             let Some(section) = net.stress_data.sections.get(&start.edge.id) else {
+                warn(&format!("Edge {} has no stress section", start.edge.id));
                 continue;
             };
             let Some(arc) = section.bend_arc else {
+                warn(&format!("Edge {} has no bend arc data", start.edge.id));
                 continue;
             };
             let (near, far) = (start.from, finish.to);
@@ -213,21 +242,63 @@ impl<'a> ExportGeometry<'a> {
             let angle = (dot3(incoming, outgoing) / (norm3(incoming) * norm3(outgoing)))
                 .clamp(-1.0, 1.0)
                 .acos();
-            let valid_chords = chords
+            if let Some(pair) = chords
                 .windows(2)
-                .all(|w| elements[w[0]].to == elements[w[1]].from)
-                && chords.iter().all(|&i| {
-                    !removed.contains(&i)
-                        && matches!(elements[i].edge.kind, EdgeKind::Pipe { .. })
-                        && same_inputs(net, start.edge, elements[i].edge)
-                        && net.stress_data.sections.get(&elements[i].edge.id) == Some(section)
-                });
-            if !valid_chords
-                || !angle.is_finite()
+                .find(|w| elements[w[0]].to != elements[w[1]].from)
+            {
+                warn(&format!(
+                    "Edges {} and {} do not connect in the recorded direction",
+                    elements[pair[0]].edge.id, elements[pair[1]].edge.id
+                ));
+                continue;
+            }
+            let conflict = chords.iter().find_map(|&i| {
+                let edge = elements[i].edge;
+                let reason = if removed.contains(&i) {
+                    "has already been merged"
+                } else if !matches!(edge.kind, EdgeKind::Pipe { .. }) {
+                    "is not a pipe"
+                } else if !same_inputs(net, start.edge, edge) {
+                    "differs in material or load case inputs from the first chord"
+                } else if net.stress_data.sections.get(&edge.id) != Some(section) {
+                    "does not share the first chord's section and arc data"
+                } else {
+                    return None;
+                };
+                Some(format!("Edge {} {reason}", edge.id))
+            });
+            if let Some(reason) = conflict {
+                warn(&reason);
+                continue;
+            }
+            if !angle.is_finite()
                 || (norm3(incoming) - arc.radius_m * (angle / 2.0).tan()).abs() > tolerance
                 || (norm3(incoming) - norm3(outgoing)).abs() > tolerance
             {
+                warn(&format!(
+                    "Tangent geometry at N{} and N{} does not fit the stored radius and vertex offset",
+                    start.edge.from, finish.edge.to
+                ));
                 continue;
+            }
+            if arc
+                .angle_rad
+                .is_some_and(|a| (a - angle).abs() * arc.radius_m > tolerance)
+            {
+                warn("The recorded bend angle differs from the tangents");
+                continue;
+            }
+            // A named station may coincide with either tangent. A stale ID or
+            // a conflicting endpoint angle cannot be represented by this BEND.
+            let mut station_angles = bend.stations.clone();
+            for (id, theta) in [(start.edge.from, 0.0), (finish.edge.to, angle)] {
+                if station_angles
+                    .remove(&id)
+                    .is_some_and(|a| (a.to_radians() - theta).abs() * arc.radius_m > tolerance)
+                {
+                    warn(&format!("Tangent station N{id} has a conflicting angle"));
+                    continue 'bends;
+                }
             }
             let plain_at = |node, dir| {
                 at_node
@@ -252,12 +323,34 @@ impl<'a> ExportGeometry<'a> {
                         parallel(sub3(physical[&peer], physical[&node]), dir)
                     })
             };
-            let next = (!bend.absorbed_tangents[1])
+            // Contraction removes a physical node. Both ends of a CNODE link
+            // need external numbers, even when just one owns the restraint.
+            let attached = |id| {
+                linked.contains(&id)
+                    || net.node(id).is_some_and(|node| {
+                        node.support != piping_ir::SupportKind::Free
+                            || node.external_load_kn.is_some()
+                            || node.imposed_displacement_m.is_some()
+                    })
+                    || net.stress_data.snubbers.contains_key(&id)
+                    || net.stress_data.bilinear_stops.contains_key(&id)
+                    || net.stress_data.branches.contains_key(&id)
+                    || net.stress_data.joints.contains_key(&id)
+                    || net
+                        .stress_data
+                        .cases
+                        .values()
+                        .any(|c| c.loads.contains_key(&id) || c.movements.contains_key(&id))
+            };
+            let next = (!bend.absorbed_tangents[1] && at_node[&far].len() == 2)
                 .then(|| plain_at(far, outgoing))
                 .flatten();
             let previous = plain_at(near, mul3(incoming, -1.0)).filter(|&i| {
                 let e = &elements[i];
                 !bend.absorbed_tangents[0]
+                    && at_node[&near].len() == 2
+                    && !attached(start.edge.from)
+                    && !bend.stations.contains_key(&start.edge.from)
                     && e.to == near
                     && e.bend.is_none()
                     && e.reducer.is_none()
@@ -279,32 +372,110 @@ impl<'a> ExportGeometry<'a> {
                 mul3(cross3(arc.normal, tangent), arc.radius_m),
             );
             let radial = sub3(physical[&near], center);
-            for &i in chords.iter().take(chords.len().saturating_sub(1)) {
+            // A BEND reconstructs intermediate nodes from angle alone. Never
+            // project a moved station back onto the arc or disconnect a branch.
+            let on_arc = |theta: f64| {
+                add3(
+                    center,
+                    add3(
+                        mul3(radial, theta.cos()),
+                        mul3(tangent, arc.radius_m * theta.sin()),
+                    ),
+                )
+            };
+            if !parallel(cross3(incoming, outgoing), arc.normal)
+                || norm3(sub3(on_arc(angle), v)) > tolerance
+            {
+                warn("The stored bend plane differs from the two tangents");
+                continue;
+            }
+            let mut last_angle = 0.0;
+            for &i in chords.iter().take(chords.len() - 1) {
                 let station = &elements[i];
-                let Some(node) = net.node(station.edge.to) else {
-                    continue;
-                };
-                let explicit = bend.stations.get(&node.id).copied();
-                let attached = node.support != piping_ir::SupportKind::Free
-                    || node.external_load_kn.is_some()
-                    || node.imposed_displacement_m.is_some()
-                    || net.stress_data.snubbers.contains_key(&node.id)
-                    || net.stress_data.bilinear_stops.contains_key(&node.id)
-                    || net.stress_data.branches.contains_key(&node.id)
-                    || net.stress_data.joints.contains_key(&node.id)
-                    || net.stress_data.cases.values().any(|c| {
-                        c.loads.contains_key(&node.id) || c.movements.contains_key(&node.id)
-                    });
-                let rv = sub3(physical[&station.to], center);
-                if explicit.is_some() || attached {
-                    let measured = dot3(cross3(radial, rv), arc.normal)
-                        .atan2(dot3(radial, rv))
-                        .to_degrees();
-                    stations.push((explicit.unwrap_or(measured), station.to));
+                let id = station.edge.to;
+                if at_node[&station.to].len() != 2 {
+                    warn(&format!(
+                        "Intermediate station N{id} has another connected run"
+                    ));
+                    continue 'bends;
+                }
+                let position = physical[&station.to];
+                let rv = sub3(position, center);
+                let explicit = station_angles.remove(&id);
+                let theta = explicit.map(f64::to_radians).unwrap_or_else(|| {
+                    dot3(cross3(radial, rv), arc.normal).atan2(dot3(radial, rv))
+                });
+                if !(last_angle < theta && theta < angle)
+                    || norm3(sub3(on_arc(theta), position)) > tolerance
+                {
+                    warn(&format!(
+                        "Intermediate station N{id} does not follow the recorded bend arc"
+                    ));
+                    continue 'bends;
+                }
+                last_angle = theta;
+                // Only the eight regular subdivisions are regenerated by
+                // expand_bend. Preserve a displaced but still circular station.
+                let regular = angle * (theta / angle * 8.0).round() / 8.0;
+                if explicit.is_some()
+                    || attached(id)
+                    || norm3(sub3(on_arc(regular), position)) > tolerance
+                {
+                    stations.push((explicit.unwrap_or_else(|| theta.to_degrees()), station.to));
                 }
             }
-            if stations.len() > 3 {
+            if let Some(id) = station_angles.keys().next() {
+                warn(&format!(
+                    "Recorded station N{id} is missing from the chord chain"
+                ));
                 continue;
+            }
+            if stations.len() > 3 {
+                warn(&format!(
+                    "{} intermediate stations have numbers or attachments, but the CII exporter writes at most 3 per BEND",
+                    stations.len()
+                ));
+                continue;
+            }
+
+            // External projects can have a valid arc and a kink where a
+            // neighbouring pipe meets it. Inspect the original runs before
+            // contractions. At a branch we cannot infer a unique approach.
+            for (node, station, direction, absorbed) in [
+                (
+                    near,
+                    start.edge.from,
+                    mul3(incoming, -1.0),
+                    bend.absorbed_tangents[0],
+                ),
+                (far, finish.edge.to, outgoing, bend.absorbed_tangents[1]),
+            ] {
+                if absorbed || at_node[&node].len() != 2 {
+                    continue;
+                }
+                for &i in &at_node[&node] {
+                    let edge = &net.edges[i];
+                    if chords.contains(&i)
+                        || !matches!(edge.kind, EdgeKind::Pipe { .. })
+                        || net.stress_data.is_arc_piece(edge.id)
+                    {
+                        continue;
+                    }
+                    let other = if edge.from == station {
+                        edge.to
+                    } else {
+                        edge.from
+                    };
+                    let approach = sub3(physical[&numbers[&other]], physical[&node]);
+                    if !parallel(approach, direction) {
+                        warnings.insert(format!(
+                            "Imported bend ending at N{}: pipe E{} is not tangent at N{station}. \
+                             The BEND is written with the change of direction at the physical station. \
+                             Review the connection before using this file.",
+                            finish.edge.to, edge.id
+                        ));
+                    }
+                }
             }
 
             let record = Bend {
@@ -360,6 +531,7 @@ impl<'a> ExportGeometry<'a> {
                 .is_some_and(|s| s.bend_arc.is_some())
                 && element.bend.is_none()
                 && i < net.edges.len()
+                && !diagnosed_chords.contains(&element.edge.id)
             {
                 warnings.insert(format!("Bend chord on edge {} is exported straight because its virtual corner could not be reconstructed.", element.edge.id));
             }

@@ -730,6 +730,7 @@ mod tests {
             definition: String::new(),
             displacements: BTreeMap::new(),
             restraints: vec![],
+            stress_codes: Default::default(),
             stresses,
             forces: vec![],
         }

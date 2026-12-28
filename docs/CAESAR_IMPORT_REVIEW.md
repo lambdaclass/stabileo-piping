@@ -64,3 +64,39 @@ The standalone metric reader used by the offline studies also checks displacemen
 On a synthetic reaction of 1 kN, repeating the report previously doubled the vertical total. The load comparison regression (historical study) now retains 1 kN and rejects a conflicting sign or wrong count. On six historical pairs the standalone and checked WASM readers agreed on 8,366 motion and restraint records across 34 cases. This checks the readers against each other. Both use the same source exports.
 
 The offline reader accepts legacy metric fragments without moment groups or conversion factors. It does not evaluate the moments or validate the stress, hanger and global force tables. Use **Compare XML** for the full paired review.
+
+## Recheck imported bend stations on CII export
+
+In **Deliverables → CAESAR II (.cii)**, read any *Imported bend* warning before using the file. It identifies the chord group and the reason a neutral BEND could not be reconstructed. Straight chords preserve the physical points in these cases, but the receiver loses the original bend radius, flanged ends, flexibility factor and station angles. Reconcile the model and recheck stress results before relying on the exchange.
+
+- Tangent contractions retain physical nodes needed by supports, loads, movements, branches, both sides of a node link and explicit near stations. A far tangent with multiple continuations gets a separate connecting element.
+- The oriented arc, station positions, order and stored angles are checked against the physical geometry. A supported point is never silently projected onto the arc when it lies outside the existing reconstruction tolerance.
+- An intermediate branch or more than three required intermediate stations keeps that group as straight chords. An unrelated adjacent elbow can still be reconstructed. Review individual warnings for ungrouped chords.
+
+Run `cargo test -p piping-api --test cii_round_trip -- --skip local_real_corpus_round_trip` with synthetic and built-in examples. The tests inspect the actual neutral records before reimport, including a pair of elbows sharing a straight run. With the matching WASM and web build, run `cd web && node --test tests/imported-bend-editor.test.mjs` for the two downloads. One file has a 45° station. The other declares 30° at that same physical point. Both retain the two supports, only the consistent case reconstructs the bend.
+
+These checks exercise Stabileo's writer and reader. Separate licensed CAESAR II tests are needed to confirm interpretation and results in the receiving application. They do not recover original external numbers already mapped to aliases on first import.
+
+### Review the two pipes meeting a reconstructed bend
+
+A project changed outside the worksheet may retain a circular arc with a
+kink where an adjacent pipe meets it. In the CII preview, a **not tangent**
+warning names the pipe and physical station. Review the route in the source
+model before using the file. The exporter still writes the BEND and the
+direction change. The separate **not reconstructed** warning above means
+the group could not be written as a BEND.
+
+The diagnostic examines an end with one other pipe, using the existing
+parallel-direction test for contracting tangents. It requires a positive
+dot product and a cross-product norm at most 0.001 times the product of the
+two lengths. For the synthetic example with 1.7 m straights, a transverse
+offset of 1.8 mm triggers the warning and 1.6 mm remains inside that
+criterion. Reversal triggers it even with a zero cross product. A branch,
+an absorbed tangent or an adjacent arc does not identify a unique straight
+approach for this check. Silence cannot certify tangency. The
+[point editors](NODE_SUPPORT_WORKSHEET.md#keep-the-direction-of-a-bend-approach)
+preserve the original direction even for smaller edits.
+
+The browser test imports a synthetic 15 mm outlet offset and downloads
+the neutral file. Local reimport checks the offset, the BEND and the
+supported station at 45°. Reception by CAESAR II remains a separate test.

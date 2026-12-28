@@ -1,3 +1,4 @@
+import { nozzleBendNote } from "./nozzle-schedule.ts";
 import type { RackBeam } from "./bypass-rack.ts";
 import type { Option, Metrics } from "./pump-routing.ts";
 import { solvePortal, type PortalBasis, type PortalResult } from "./pump-portal.ts";
@@ -193,6 +194,8 @@ function displayFeedback(host: HTMLElement, f: SeatFeedback) {
   const { initial: a, final: b } = f;
   host.replaceChildren();
   add(host, "div", "New seats only · " + f.solves + " solves including replay · SUS fixed");
+  const geometry = nozzleBendNote([...new Set([...(a.ignoredBendNodes ?? []), ...(b.ignoredBendNodes ?? [])])]);
+  if (geometry) add(host, "strong", "Incomplete · " + geometry).className = "pr-warning";
   const table = add(host, "table");
   function row(values: string[], head = false) {
     const tr = add(table, "tr");
@@ -212,11 +215,14 @@ function displayFeedback(host: HTMLElement, f: SeatFeedback) {
     row(["N" + c.node + " · Fx on beam · kN", num(prev.opeForceKn[0]), num(c.opeForceKn[0])]);
     row(["N" + c.node + " · Contact", prev.state, c.state]);
   }
-  for (const p of b.pumpsOpe) {
-    if (p.cases.some((k) => k.passed === false))
-      add(host, "strong", "E" + p.pump + " · OPE pump check failed. ").className = "pr-warning";
-    else if (p.cases.some((k) => k.requiresPurchaserApproval))
-      add(host, "strong", "E" + p.pump + " · OPE requires purchaser approval. ").className = "pr-warning";
+  for (const [stage, state] of [["Fixed seats", a], ["Moving seats", b]] as const) {
+    for (const p of state.pumpsOpe) {
+      const label = stage + " · E" + p.pump + " · ";
+      if (p.cases.some(k => k.passed === false))
+        add(host, "strong", label + "OPE pump check failed. ").className = "pr-warning";
+      else if (p.cases.some(k => k.requiresPurchaserApproval))
+        add(host, "strong", label + "OPE requires purchaser approval. ").className = "pr-warning";
+    }
   }
   add(
     host,

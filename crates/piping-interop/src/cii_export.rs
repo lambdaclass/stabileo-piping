@@ -11,7 +11,7 @@ use piping_ir::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{axis_of, sub3};
+use crate::{axis_of, cii::CNODE_COINCIDENCE_M, norm3, sub3};
 use geometry::{Element, ExportGeometry};
 
 const SLOTS: usize = 9;
@@ -833,14 +833,14 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
     let mut intersections = vec![Vec::new(); count];
     let mut hangers = Vec::new();
     let mut titles = crate::cii::titles::Titles::default();
+    // Keep the physical point positions for both axes and CNODE distances.
+    // The export geometry can use a virtual bend corner at the same number.
+    let points: BTreeMap<_, _> = net.nodes.iter().map(|n| (n.id, n.position)).collect();
     let mut axes = BTreeMap::new();
     for e in &net.edges {
         let from = geometry.numbers[&e.from];
         let to = geometry.numbers[&e.to];
-        let axis = sub3(
-            net.node(e.to).unwrap().position,
-            net.node(e.from).unwrap().position,
-        );
+        let axis = sub3(points[&e.to], points[&e.from]);
         for node in [from, to] {
             axes.entry(node).or_insert(axis);
         }
@@ -924,6 +924,7 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
     // as its connecting node: CAESAR's hinge or swivel between coincident pipe ends, and the
     // form the importer reads back into `node_links`. Six DOFs stay six restraints, because a
     // type-1 anchor with a connecting node would merge the two nodes on import.
+    let mut check_links = Vec::new();
     for link in &net.stress_data.node_links {
         let (Some(&a), Some(&b)) = (
             geometry.numbers.get(&link.a),
@@ -961,6 +962,22 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
                 link.a, link.b
             ));
         };
+        // Historical offsets remain exportable with their original CNODE.
+        let gap = norm3(sub3(points[&link.a], points[&link.b]));
+        if gap > CNODE_COINCIDENCE_M {
+            warnings.insert(format!(
+                "CNODE N{}-N{} spans {} mm, exceeding the {} mm CII import limit. \
+                 Reopening in Stabileo Piping may ground the restraint at N{} and lose the link. \
+                 Check both positions before using the exported file.",
+                link.a,
+                link.b,
+                gap * MM_PER_M,
+                CNODE_COINCIDENCE_M * MM_PER_M,
+                link.a,
+            ));
+        } else {
+            check_links.push((link, (a.min(b), a.max(b))));
+        }
         restraints[i].extend(values);
     }
 
@@ -1268,6 +1285,34 @@ pub fn export_cii(net: &PipingNetwork, options: &CiiExportOptions) -> Result<Cii
     }
     titles.write(&mut header, &out.text, &mut warnings);
     header.push_str(&out.text);
+    // Even a separation inside the limit can cross it when the reader
+    // accumulates the fixed-width element deltas. Reopen once for all
+    // otherwise eligible links. Keep the actual CII and solver inputs intact.
+    if !check_links.is_empty() {
+        match crate::cii::import_cii(&header) {
+            Ok(back) => {
+                let read: BTreeMap<_, _> = back.network.stress_data.node_links.iter()
+                    .map(|l| ((l.a.min(l.b), l.a.max(l.b)), l.dofs))
+                    .collect();
+                for (link, key) in check_links {
+                    if !read.get(&key).is_some_and(|dofs| {
+                        link.dofs.iter().zip(dofs).all(|(&held, &found)| !held || found)
+                    }) {
+                        warnings.insert(format!(
+                            "CNODE N{}-N{} was not fully recovered on local CII reopen. \
+                             Check the exported coordinates and connected restraints before use.",
+                            link.a, link.b
+                        ));
+                    }
+                }
+            }
+            Err(_) => {
+                warnings.insert(
+                    "Could not reopen the exported CII to check CNODE links. Verify the connected restraints before use.".into(),
+                );
+            }
+        }
+    }
     Ok(CiiExport {
         line_count: header.lines().count(),
         byte_length: header.len(),

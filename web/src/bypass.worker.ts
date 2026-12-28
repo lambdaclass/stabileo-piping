@@ -2,7 +2,7 @@ import { checkRules,planStations, type SeatSite } from "./bypass-rack.ts";
 import type { Witness } from "./bypass-clearance.ts";
 import { sizedBypass, reducerReadings } from "./bypass-reducers.ts";
 import { routeSchedules } from "./bypass-cost.ts";
-import {checkRouteRack, type RackCheck, type RouteStudy} from "./bypass-structure.ts";
+import {checkRackBatch, checkRouteRack, type RackCheck, type RouteStudy} from "./bypass-structure.ts";
 import { engine, toWasmNetwork } from "./engine.ts";
 import { bypass, corridor, type BypassOptions, type Direction } from "./bypass.ts";
 import { summarizeSize, type StudyRow } from "./pipe-study.ts";
@@ -141,6 +141,7 @@ self.onmessage = async ({data}: MessageEvent<{net:PipingNetwork; ids:number[]; o
         }
       }
     }
+    if (study) checkRackBatch(rows);
     self.postMessage({version,rows,rejected,searches});
   } catch (error) { self.postMessage({error:String(error)}); }
 };

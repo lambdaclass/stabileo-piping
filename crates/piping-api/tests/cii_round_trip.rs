@@ -723,6 +723,70 @@ fn node_links_survive_the_round_trip() {
 }
 
 #[test]
+fn cnode_offset_warns_before_export_without_removing_the_link_record() {
+    // A single continuous line returns to N2 at N6. The X restraint ties
+    // distinct nodes, and the test varies only their relative Y position.
+    let mut net = load_example("loop-network").unwrap();
+    let node = net.nodes[0].clone();
+    let edge = net.edges[0].clone();
+    let stations = [
+        [0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [3.0, 1.0],
+        [3.0, 0.0], [2.0, 0.0], [2.0, -1.8],
+    ];
+    net.nodes = stations
+        .into_iter()
+        .enumerate()
+        .map(|(i, [x, z])| piping_ir::PipingNode {
+            id: i + 1,
+            position: [x, 0.0, z],
+            support: if i == 0 { SupportKind::Anchor } else { SupportKind::Free },
+            ..node.clone()
+        })
+        .collect();
+    net.edges = (1..net.nodes.len())
+        .map(|id| piping_ir::PipingEdge { id, from: id, to: id + 1, ..edge.clone() })
+        .collect();
+    let dofs = [true, false, false, false, false, false];
+    net.stress_data = Default::default();
+    net.stress_data.node_links.push(piping_ir::NodeLink { a: 2, b: 6, dofs });
+    for (y, grounded) in [(0.0, false), (0.00005, false), (0.0001, false), (0.0005, true)] {
+        net.nodes[1].position[1] = y;
+        let result = export_cii(&net, &CiiExportOptions::default()).unwrap();
+        let risky = result.warnings.iter().any(|w| {
+            w.contains("CNODE N2-N6") && w.contains("0.1 mm") && w.contains("ground")
+        });
+        assert_eq!(risky, grounded, "offset {y} m");
+        let raw = parse_cii_raw(&result.cii);
+        assert!(raw.restraints.iter().flatten().any(|r| {
+            r.node == 2 && r.connecting_node == 6 && r.restraint_type == 2
+        }));
+        let back = import_cii(&result.cii).unwrap();
+        let data = &back.network.stress_data;
+        if grounded {
+            assert!(data.node_links.is_empty());
+            assert_eq!(data.fixed_dofs.get(&2), Some(&dofs));
+            assert!(back.warnings.iter().any(|w| w.code == "ciiConnected"));
+        } else {
+            assert_eq!(data.node_links, net.stress_data.node_links);
+            assert!(!data.fixed_dofs.contains_key(&2));
+            assert!(!result.warnings.iter().any(|w| w.contains("CNODE")));
+        }
+    }
+
+    // The requested X gap is inside the reader limit. After the element
+    // deltas are written and read back, it is just outside that limit.
+    net.nodes[1].position[1] = 0.;
+    net.nodes[3].position[0] = 3.23451;
+    net.nodes[4].position[0] = 3.334552;
+    net.nodes[5].position[0] += 0.000099999999;
+    assert!(net.nodes[5].position[0] - net.nodes[1].position[0] < 1e-4);
+    let result = export_cii(&net, &CiiExportOptions::default()).unwrap();
+    let back = import_cii(&result.cii).unwrap();
+    assert!(back.network.stress_data.node_links.is_empty());
+    assert!(result.warnings.iter().any(|w| w.contains("CNODE N2-N6") && w.contains("local CII reopen")));
+}
+
+#[test]
 fn snubbers_survive_the_round_trip() {
     // A 4 m run between anchors with snubbers across it at midspan: rigid along Y, and
     // along Z with a stiffness.
@@ -809,3 +873,6 @@ fn empty_motion_row_keeps_the_anchor_default_in_cii() {
     net.stress_data.cases.get_mut(&condition).unwrap().movements.insert(id, [None, Some(0.), None, None, None, None]);
     assert_ne!(export(&net), reference);
 }
+
+#[path = "cii_round_trip/bends.rs"]
+mod bends;

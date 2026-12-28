@@ -1,4 +1,6 @@
 import { unlinkedWarning } from "./calculation-record.ts";
+import { ignoredBendReview } from "./design-check.ts";
+import { ignoredBendEvidence } from "./types.ts";
 /**
  * Load cases named the CAESAR II way, built only from what the engine computes.
  *
@@ -19,6 +21,7 @@ import type {
   ElementStressResult,
   SustainedSupportState,
   HydrotestResult,
+  PipingNetwork,
   NodalDisplacement,
   NodeDisplacementResult,
   OccasionalStressResult,
@@ -35,7 +38,7 @@ export function baseResultWarning({stress, hydraulics, evidenceIncomplete, unlin
   if (hydraulics?.certificate?.certified === false && hydraulics.certificate.reported !== false) return "Hydraulic balance is unverified.";
   if (unlinkedPreview) return unlinkedWarning;
   if (evidenceIncomplete || stress.converged !== true) return "Saved calculation evidence is incomplete. Recalculate before use.";
-  return "";
+  return ignoredBendReview(stress.ignoredBendNodes);
 }
 
 export type StressType = "OPE" | "SUS" | "EXP" | "OCC" | "HYD";
@@ -80,6 +83,7 @@ export interface LoadCase {
   codeCheck: string;
   /** A numerical ratio is still available when the underlying solve was unverified. */
   verified?: boolean;
+  hydroVerdict?: HydroVerdict;
   stresses?: CaseEdgeStress[];
   stressNA?: string;
   /** Short status when there are no stresses, e.g. "no code check" or "see L3". */
@@ -120,7 +124,7 @@ export interface LoadCaseSet {
 export const CODE_SUS = "B31.3 §302.3.5(c): S_L ≤ S_h";
 export const CODE_EXP = "B31.3 §302.3.5(d): S_E ≤ S_A (Eq. 1b)";
 export const CODE_OCC = "B31.3 §302.3.6: S_L + S_occ ≤ k·S_h";
-export const CODE_HYD = "B31.3 §345.4.2: S_L ≤ 0.9·S_y, hoop ≤ S_y";
+export const CODE_HYD = "Hydrotest · S_L ≤ 0.90·S_y (project limit), hoop ≤ S_y (§345.2.1(a))";
 export const CODE_NONE = "None — B31.3 sets no operating stress limit";
 
 const OPE_STRESS_NA = "The engine reports no operating-case stresses: B31.3 has no OPE stress check.";
@@ -477,26 +481,30 @@ export function buildLoadCases(
     });
   }
   if (hydro) {
+    const review = hydrotestReview(hydro);
     cases.push({
       key: "hyd",
       name: name(),
       combo: "WW+HP",
       type: "HYD",
       description: `Hydrostatic test at ${(hydro.testPressurePa / 1e5).toFixed(2)} bar g`,
-      codeCheck: CODE_HYD,
+      verified: review.verified,
+      hydroVerdict: review.verdict,
+      codeCheck: [CODE_HYD, review.reason].filter(Boolean).join(" · "),
       stresses: hydro.edges.map((e) => {
+        const decision = review.byEdge.get(e.edgeId)!;
         const hoop = e.hoopRatio > e.slRatio;
         return {
           edgeId: e.edgeId,
           stressMpa: hoop ? e.hoopMpa : e.slHydroMpa,
           allowableMpa: hoop ? e.hoopAllowableMpa : e.slAllowableMpa,
-          ratio: e.governingRatio,
-          note: hoop ? "hoop" : "longitudinal",
+          ratio: hoop ? e.hoopRatio : e.slRatio,
+          note: `${hoop ? "Hoop" : "Longitudinal"} governs · Longitudinal ${hydroStatus(decision.sl)} · Hoop ${hydroStatus(decision.hoop)}`,
         };
       }),
       reactions: hydro.reactions?.map((x) => ({ nodeId: x.nodeId, forceKn: x.forceKn, momentKnm: x.momentKnm })),
       reactionsNA: hydro.reactions?.length ? undefined : "No reactions in this hydrotest result.",
-      displacementsNA: "The hydrotest command reports only the peak displacement, not nodal values.",
+      displacementsNA: "Hydrotest displacements are not included in this table.",
     });
   }
   return { basic, cases };
@@ -522,19 +530,123 @@ export function defaultCaseKey(bundle: PipingBundle, set: LoadCaseSet): string |
   return set.cases.find((c) => c.key === `ope:${gov}`)?.key ?? set.cases[0]?.key;
 }
 
+type HydroVerdict = "PASS" | "FAIL" | "INCOMPLETE";
+type HydroRow = { verdict: HydroVerdict; sl: boolean | null; hoop: boolean | null; longitudinalVerified: boolean };
+
+function hydroStatus(value: boolean | null): HydroVerdict {
+  return value === null ? "INCOMPLETE" : value ? "PASS" : "FAIL";
+}
+
+/** A geometry hold affects longitudinal stress. Hoop is a separate pressure check.
+ * A missing verification flag on an older result cannot establish a pass. */
+export function hydrotestReview(result: HydrotestResult) {
+  const bends = result.ignoredBendNodes ?? [], sif = result.unverifiedSifNodes ?? [];
+  const byEdge = new Map<number, HydroRow>();
+  const summary = [result.maxSlRatio, result.maxHoopRatio, result.governingRatio];
+  let failed = summary.some(r => Number.isFinite(r) && r > 1);
+  let verified = result.verified === true && !bends.length && !sif.length &&
+    result.edges.length > 0 && summary.every(r => Number.isFinite(r) && r >= 0);
+  const check = (value: number, limit: number, ratio: number, ready: boolean) => {
+    if (Number.isFinite(ratio) && ratio > 1) return false;
+    if (![value, limit, ratio].every(Number.isFinite) || limit <= 0 || ratio < 0 || value < 0) return null;
+    if (value > limit) return false;
+    return ready ? true : null;
+  };
+  for (const e of result.edges) {
+    // A pending junction elsewhere need not invalidate this member. A missing
+    // global flag, or an ignored bend anywhere in the model, holds every run.
+    const longitudinalVerified = e.longitudinalVerified === true && !bends.length &&
+      (result.verified === true ? !sif.length : result.verified === false && !!sif.length);
+    const sl = check(e.slHydroMpa, e.slAllowableMpa, e.slRatio, longitudinalVerified);
+    const hoop = check(e.hoopMpa, e.hoopAllowableMpa, e.hoopRatio, true);
+    const over = sl === false || hoop === false || e.governingRatio > 1;
+    const verdict = hydroStatus(over ? false : sl && hoop && e.passed === true ? true : null);
+    byEdge.set(e.edgeId, {verdict, sl, hoop, longitudinalVerified});
+    failed ||= over;
+    verified &&= longitudinalVerified && sl !== null && hoop !== null && Number.isFinite(e.governingRatio);
+  }
+  const pass = verified && result.passed === true && [...byEdge.values()].every(e => e.verdict === "PASS");
+  const verdict = hydroStatus(failed ? false : pass ? true : null);
+  const reasons = [];
+  if (bends.length) reasons.push(ignoredBendReview(bends) + " All longitudinal checks require review.");
+  if (sif.length) reasons.push("Unverified hydrotest SIFs at " + sif.map(n => "N" + n).join(", ") + ". Review the incident runs.");
+  if (!reasons.length && (!verified || verdict === "INCOMPLETE"))
+    reasons.push("Hydrotest verification is incomplete. Recalculate before use.");
+  return {verdict, verified, reason: reasons.join(" "), byEdge};
+}
+
+/** Bind the command evidence to the model before rendering or exporting it. */
+export function parseHydrotest(data: unknown, network: PipingNetwork): HydrotestResult {
+  const r = data as HydrotestResult;
+  const validFlag = (value: unknown) => value === undefined || typeof value === "boolean";
+  const nonnegative = (value: number) => Number.isFinite(value) && value >= 0;
+  if (!r || !Array.isArray(r.edges) || !r.edges.length || r.edges.length !== network.edges.length ||
+      ![r.testPressurePa, r.maxSlRatio, r.maxHoopRatio, r.governingRatio, r.maxDisplacementM].every(nonnegative) ||
+      typeof r.passed !== "boolean" || !validFlag(r.verified) || !validFlag(r.recommendedPressureUsed))
+    throw Error("Missing or invalid hydrotest summary or run coverage.");
+  const warnings = Array.isArray(r.warnings) ? r.warnings.filter(w => typeof w === "string") : [];
+  const bends = ignoredBendEvidence(network, r.ignoredBendNodes, warnings);
+  if (bends.damaged) throw Error("Invalid ignored bend list for the hydrotest.");
+  const ids = new Set(network.nodes.map(n => n.id));
+  const sif = r.unverifiedSifNodes;
+  if (sif !== undefined && (!Array.isArray(sif) ||
+      !sif.every((n,i) => Number.isSafeInteger(n) && n >= 0 && ids.has(n) && (!i || n > sif[i-1]))))
+    throw Error("Invalid junction list for the hydrotest.");
+  const pending = new Set(sif);
+  const runs = new Map(network.edges.map(e => [e.id, e]));
+  let maxSl = 0, maxHoop = 0;
+  const edges = r.edges.map(e => {
+    const edge = runs.get(e?.edgeId);
+    if (!edge || !runs.delete(e.edgeId) || !validFlag(e.longitudinalVerified) || typeof e.passed !== "boolean" ||
+        ![e.slHydroMpa, e.slAllowableMpa, e.slRatio, e.hoopMpa, e.hoopAllowableMpa, e.hoopRatio, e.governingRatio].every(nonnegative) ||
+        !e.slAllowableMpa || !e.hoopAllowableMpa)
+      throw Error("Invalid, unknown or repeated hydrotest run.");
+    // The engine publishes the same unrounded operands and their quotient.
+    if (e.slRatio !== e.slHydroMpa / e.slAllowableMpa || e.hoopRatio !== e.hoopMpa / e.hoopAllowableMpa ||
+        e.governingRatio !== Math.max(e.slRatio, e.hoopRatio))
+      throw Error("Inconsistent hydrotest ratios on E" + e.edgeId + ".");
+    maxSl = Math.max(maxSl, e.slRatio);
+    maxHoop = Math.max(maxHoop, e.hoopRatio);
+    const longitudinalVerified = !bends.nodes.length && e.longitudinalVerified === true &&
+      (r.verified === true || (r.verified === false && pending.size > 0)) &&
+      !pending.has(edge.from) && !pending.has(edge.to);
+    return {...e, longitudinalVerified, passed: longitudinalVerified && e.passed &&
+      e.slRatio <= 1 && e.hoopRatio <= 1 && e.governingRatio <= 1};
+  });
+  if (r.maxSlRatio !== maxSl || r.maxHoopRatio !== maxHoop || r.governingRatio !== Math.max(maxSl, maxHoop))
+    throw Error("The hydrotest summary does not match the run ratios.");
+  const verified = r.verified === true && !bends.nodes.length && !pending.size && edges.every(e => e.longitudinalVerified);
+  const parsed = {...r, edges, verified, warnings,
+    ...(bends.nodes.length ? {ignoredBendNodes:bends.nodes} : {}),
+    ...(sif ? {unverifiedSifNodes:[...sif]} : {})};
+  parsed.passed = hydrotestReview(parsed).verdict === "PASS";
+  return parsed;
+}
+
 /** Parses an occasional command's result payload into an `OccasionalStressResult`, if it is one. */
 export function parseOccasional(data: unknown, fallbackName: string, fallbackFactor = 1.33): OccasionalStressResult | undefined {
   if (!data || typeof data !== "object") return undefined;
   const r = data as Record<string, unknown>;
   if (!Array.isArray(r.edges)) return undefined;
   const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : 0);
-  const verified = r.verified === true;
+  const reviewNodes = (ids:unknown, label:string): number[] | undefined => {
+    if (ids === undefined) return;
+    if (!Array.isArray(ids) ||
+        !ids.every((n,i) => Number.isSafeInteger(n) && n >= 0 && (!i || n > ids[i-1])))
+      throw Error("Invalid " + label + " list for the occasional stress check.");
+    return ids.length ? [...ids] : undefined;
+  };
+  const sif = reviewNodes(r.unverifiedSifNodes, "junction");
+  const bends = reviewNodes(r.ignoredBendNodes, "ignored bend");
+  const verified = r.verified === true && !sif && !bends;
   const edges = r.edges as OccasionalStressResult["edges"];
   return {
     provenance: r.provenance as OccasionalStressResult["provenance"],
     caseName: typeof r.caseName === "string" ? r.caseName : fallbackName,
     kFactor: num(r.kFactor) || fallbackFactor,
     passed: verified && r.passed === true,
+    ...(sif ? { unverifiedSifNodes: sif } : {}),
+    ...(bends ? { ignoredBendNodes: bends } : {}),
     verified,
     governingRatio: num(r.governingRatio),
     maxDisplacementM: num(r.maxDisplacementM),

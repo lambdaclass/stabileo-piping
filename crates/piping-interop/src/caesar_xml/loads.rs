@@ -2,7 +2,8 @@
 //! distinguish an empty XML field from a real zero for all four load families.
 use super::{given, CiiRaw, ImportResult, XmlElement, PRESSURE_KEYS, TEMPERATURE_KEYS};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub enum Coverage {
     #[default]
     Absent,

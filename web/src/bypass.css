@@ -110,3 +110,15 @@
 .bp-scene text.bp-end { stroke:#f4f9fc; stroke-width:4; paint-order:stroke; }
 #bp-ties .bp-keep { cursor:pointer; font-weight:600; color:#075571; }
 .bp-scene path.bp-reducer { fill:#ffb33b; stroke:#713908; stroke-width:1.8; }
+
+#bp-profiles { padding:9px 12px; background:var(--bg-subtle); border:var(--rule); overflow-wrap:anywhere; }
+.bp-profile-actions { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.bp-profile-actions span { flex:1; font-size:11px; }
+#bp-profiles [aria-live]:not(:empty), .bp-profile-report:not(:empty) { margin-top:10px; }
+.bp-profile-rows { max-height:36vh; overflow:auto; margin:7px 0; }
+.bp-profile-rows table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+.bp-profile-rows th { position:sticky; top:0; background:var(--bg-subtle); }
+.bp-profile-rows :is(td,th) { padding:5px; border-bottom:var(--rule); text-align:right; white-space:nowrap; }
+.bp-profile-rows :is(td,th):first-child { text-align:left; }
+.bp-profile-rows :is([data-state="above"],[data-state="fail"],[data-state="lifted"],[data-state="unavailable"]) { background:#ffedd5; color:#923c08; font-weight:600; }
+.bp-profile-report p { margin:5px 0 0; }

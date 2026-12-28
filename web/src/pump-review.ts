@@ -51,7 +51,7 @@ function centreLimits(p: PumpCheck): PumpLoads {
   return { fr: limit("fr", 1.5), my: limit("my", 2), mr: limit("mr", 1.5) };
 }
 
-function matrix(parent: HTMLElement, p: PumpCheck, units: Units) {
+function matrix(parent: HTMLElement, p: PumpCheck, units: Units, bendHold: boolean) {
   const table = add(parent, "table");
   const plantAxes = p.nozzles?.some(n => n.face === "unknown");
   table.setAttribute("aria-label", plantAxes ? "Loads in plant axes" : "API 610 loads in pump axes");
@@ -68,7 +68,8 @@ function matrix(parent: HTMLElement, p: PumpCheck, units: Units) {
       cell.scope = "rowgroup";
       if (group !== "Centre") {
         add(cell, "small", `DN ${group.dn ?? "—"} · ${group.face ?? "—"}`);
-        const status = group.table5Passed ? "T5 pass" : group.annexFPassed ? "Annex F only"
+        const status = bendHold && (group.table5Passed || group.annexFPassed) ? "Incomplete (ignored bend)"
+          : group.table5Passed ? "T5 pass" : group.annexFPassed ? "Annex F only"
           : group.annexFPassed === false ? "Fail" : "Not evaluated";
         add(cell, "small", status);
       }
@@ -106,6 +107,7 @@ function matrix(parent: HTMLElement, p: PumpCheck, units: Units) {
 
 export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units: Units, focus: (edgeId: number) => void, vertical: () => void, modelReview?: (id: number) => void): void {
   const checks = bundle.evaluation.stress.pumpChecks ?? [];
+  const ignored = bundle.evaluation.stress.ignoredBendNodes ?? [];
   host.replaceChildren();
   const panel = add(host, "div", "", "pump-review");
   const bar = add(panel, "div", "", "pr-strip pr-bar");
@@ -142,10 +144,12 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
     const primary = p.cases?.[0];
     condition.textContent = (p.passed == null ? "Displayed only · " : "Condition ") + (p.conditionId ?? "—") + (primary ?
       " · " + (primary.operating ? "OPE" : "SUS") + " · " + primary.supportBasis + (primary.frictionlessRepeat ? " · μ=0 repeat" : "") : "");
-    verdict.textContent = p.passed == null ? "NOT EVALUATED" : !p.passed ? "FAIL" : p.requiresPurchaserApproval ? "APPROVAL REQUIRED" : "PASS";
-    verdict.className = p.passed == null || p.requiresPurchaserApproval ? "pr-warn" : p.passed ? "pr-ok" : "pr-over";
+    verdict.textContent = p.passed == null ? "NOT EVALUATED" : !p.passed ? "FAIL" : ignored.length ? "INCOMPLETE" : p.requiresPurchaserApproval ? "APPROVAL REQUIRED" : "PASS";
+    verdict.className = p.passed == null || (p.passed && ignored.length) || p.requiresPurchaserApproval ? "pr-warn" : p.passed ? "pr-ok" : "pr-over";
     governing.textContent = `${pumpCriterion(p)} · ${ratio(p.ratio)}`;
     detail.replaceChildren();
+    if (ignored.length) add(detail, "div", "Review ignored bend radii at " + ignored.map(n => "N"+n).join(", ")
+      + " and recalculate before using these nozzle loads.", "pr-strip pr-warn");
     if (p.passed && p.requiresPurchaserApproval) add(detail, "div", "Annex F acceptance requires purchaser approval.", "pr-strip pr-warn");
     if (p.nozzles?.some(n => n.face === "unknown")) {
       add(detail, "div", p.diagnostics?.[0] ?? "Unsupported shaft. Loads shown in plant axes.", "pr-strip pr-warn");
@@ -159,10 +163,10 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
         } else add(row, "span", "Solve the model to review vertical pairs.");
       }
       add(detail, "div", `Plant axes · F (${units.label("force")}) · M (${units.label("moment")}) · r resultant`, "pr-strip pr-meta");
-      matrix(detail, p, units);
+      matrix(detail, p, units, ignored.length > 0);
     } else if (p.nozzles?.length || p.centre) {
       add(detail, "div", `X shaft · Y transverse · Z up   |   F (${units.label("force")}) · M (${units.label("moment")}) · r resultant   |   Table 5 ${ratio(p.table5)} · Annex F ${ratio(p.annexF)} · Ratio limit 1.000`, "pr-strip pr-meta");
-      matrix(detail, p, units);
+      matrix(detail, p, units, ignored.length > 0);
       const footer = add(detail, "div", "", "pr-strip pr-meta");
       add(footer, "b", "Annex F");
       for (const n of p.nozzles ?? []) {
@@ -183,7 +187,7 @@ export function renderPumpReview(host: HTMLElement, bundle: PipingBundle, units:
         const row = body.insertRow();
         for (const cell of [c.conditionId, c.operating ? "OPE" : "SUS", c.supportBasis,
           c.frictionlessRepeat ? "μ=0 repeat" : "As modeled", ratio(c.table5 ?? undefined), ratio(c.annexF ?? undefined),
-          c.passed == null ? "Not evaluated" : !c.passed ? "Fail" : c.requiresPurchaserApproval ? "Purchaser approval required" : "Table 5 pass"])
+          c.passed == null ? "Not evaluated" : !c.passed ? "Fail" : ignored.length ? "Incomplete (ignored bend)" : c.requiresPurchaserApproval ? "Purchaser approval required" : "Table 5 pass"])
           row.insertCell().textContent = cell;
       }
     }

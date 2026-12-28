@@ -6,7 +6,7 @@
 //!
 //! Modelling differences: the solid elements carry the shear deformation that the engine's
 //! Euler–Bernoulli beams omit, and the corners of the line have the size of the pipe. Two mesh
-//! densities of the reference differ by less than 0.3 % (0.9 % for the branches).
+//! densities of the original reference.json differ by less than 0.3 % (0.9 % for the branches).
 
 use std::collections::BTreeMap;
 use std::f64::consts::PI;
@@ -131,41 +131,46 @@ fn compare_frame(kind: &str, support: SupportKind, tol: f64) -> StressResult {
     assert!(res.converged, "{:?}", res.warnings);
     for case in ["sustained", "operating"] {
         let rows = reference[case].as_array().unwrap();
-        let largest = |key: &str| {
-            rows.iter().filter(|r| !r[key].is_null()).flat_map(|r| vec3(&r[key])).fold(0.0, |m: f64, x| m.max(x.abs()))
-        };
-        let (disp_tol, force_tol) = (tol * largest("displacement") * 1e3, tol * largest("supportForce") / 1e3);
-        for (i, row) in rows.iter().enumerate() {
-            let id = i + 1;
-            assert_eq!(vec3(&row["position"]), POINTS[i]);
-            let d = res.displacements.iter().find(|d| d.node_id == id).unwrap();
-            let got: NodalDisplacement = if case == "sustained" { d.sus } else { d.ope };
-            let expected = vec3(&row["displacement"]);
-            for (k, axis) in ["dx", "dy", "dz"].iter().enumerate() {
-                check(
-                    &format!("{kind}, {case}, node {id} {axis} [mm]"),
-                    expected[k] * 1e3,
-                    got.translation_m[k] * 1e3,
-                    piping_vv::Tol::Abs(disp_tol),
-                );
-            }
-            if row["supportForce"].is_null() {
-                continue;
-            }
-            let r = res.reactions.iter().find(|r| r.node_id == id).unwrap();
-            let got = if case == "sustained" { r.sus_force_kn } else { r.ope_force_kn };
-            let expected = vec3(&row["supportForce"]);
-            for (k, axis) in ["Fx", "Fy", "Fz"].iter().enumerate() {
-                check(
-                    &format!("{kind}, {case}, node {id} {axis} [kN]"),
-                    expected[k] / 1e3,
-                    got[k],
-                    piping_vv::Tol::Abs(force_tol),
-                );
-            }
-        }
+        check_frame_rows(kind, case, rows, &res, tol);
     }
     res
+}
+
+fn check_frame_rows(kind: &str, case: &str, rows: &[Value], res: &StressResult, tol: f64) {
+    assert_eq!(rows.len(), POINTS.len());
+    let largest = |key: &str| {
+        rows.iter().filter(|r| !r[key].is_null()).flat_map(|r| vec3(&r[key])).fold(0.0, |m: f64, x| m.max(x.abs()))
+    };
+    let (disp_tol, force_tol) = (tol * largest("displacement") * 1e3, tol * largest("supportForce") / 1e3);
+    for (i, row) in rows.iter().enumerate() {
+        let id = i + 1;
+        assert_eq!(vec3(&row["position"]), POINTS[i]);
+        let d = res.displacements.iter().find(|d| d.node_id == id).unwrap();
+        let got: NodalDisplacement = if case == "sustained" { d.sus } else { d.ope };
+        let expected = vec3(&row["displacement"]);
+        for (k, axis) in ["dx", "dy", "dz"].iter().enumerate() {
+            check(
+                &format!("{kind}, {case}, node {id} {axis} [mm]"),
+                expected[k] * 1e3,
+                got.translation_m[k] * 1e3,
+                piping_vv::Tol::Abs(disp_tol),
+            );
+        }
+        if row["supportForce"].is_null() {
+            continue;
+        }
+        let r = res.reactions.iter().find(|r| r.node_id == id).unwrap();
+        let got = if case == "sustained" { r.sus_force_kn } else { r.ope_force_kn };
+        let expected = vec3(&row["supportForce"]);
+        for (k, axis) in ["Fx", "Fy", "Fz"].iter().enumerate() {
+            check(
+                &format!("{kind}, {case}, node {id} {axis} [kN]"),
+                expected[k] / 1e3,
+                got[k],
+                piping_vv::Tol::Abs(force_tol),
+            );
+        }
+    }
 }
 
 #[test]
@@ -339,3 +344,9 @@ fn unreinforced_branch_flexibility() {
         }
     }
 }
+
+#[path = "calculix_references/mixed_contacts.rs"]
+mod mixed_contacts;
+
+#[path = "calculix_references/pulse.rs"]
+mod pulse;

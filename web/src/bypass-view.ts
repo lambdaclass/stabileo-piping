@@ -1,3 +1,4 @@
+import {profileStudy,type SourceRack} from "./bypass-profile-view.ts";
 import { sizedBypass } from "./bypass-reducers.ts";
 import { obstacleSections } from "./bypass-sections.ts";
 import { checkRules,readMembers,type RouteRack,type RackSeat,type StationRules } from "./bypass-rack.ts";
@@ -94,7 +95,7 @@ function drawing(svg: SVGSVGElement, net: PipingNetwork, original: Vec3[], draft
 }
 
 export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, current:()=>PipingNetwork|undefined,
-  apply:(n:PipingNetwork,seats?:RackSeat[])=>void, download:(name:string,text:string,mime:string)=>void, readRack:()=>RouteRack|undefined) {
+  apply:(n:PipingNetwork,seats?:RackSeat[])=>void, download:(name:string,text:string,mime:string)=>void, readRack:()=>RouteRack|undefined, source:SourceRack=()=>undefined) {
   const dialog = document.createElement("dialog");
   dialog.id = "bypass";
   dialog.className = "modal-card";
@@ -139,6 +140,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
       <div class="bp-progress"><div id="bp-status" role="status"></div>
         <button type="button" class="btn btn-xs" id="bp-stop" hidden>Stop search</button>
       </div>
+      <section id="bp-profiles" aria-label="Rack profile comparison" hidden></section>
       <div class="bp-grid" hidden>
         <div class="bp-scene">
           <div class="bp-strip"><strong id="bp-selection"></strong><select aria-label="Projection">
@@ -155,7 +157,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
         <div id="bp-detail"></div>
       </div>
       <details><summary>Scope and excluded routes</summary>
-        <p>Each detour adds four long-radius elbows, or six for two-axis routes, with one hydraulic loss per elbow. Two-axis search tests a limited set of offsets on straight chains and retains the first clear path per direction pair. Endpoints stay fixed. New rests are frictionless on the longest horizontal leg. The original DN and schedule are always included. Each extra DN changes the selected chain and all new elbows. Existing bend radii stay fixed. Only check terminals that connect to an external line of the original DN. The allowance applies once per checked terminal on changed-DN routes. External allowances cover cost only. Instead, Keep end sizes inserts two concentric reducers on changed-DN routes. Both end stubs keep their DN and schedule. Supply the axial cone length for hydraulic losses and clearance, plus the installation premium over pipe cost for each reducer. Stress uses default junction geometry. Check actual dimensions and welds. Equipment is never resized. Verify material specification, pressure rating and tie-ins before changing wall. Extra shoe and steel costs apply once per new rest on top of the network estimate including basic rests. These study allowances are not stored in the model. Clearance uses obstacle margins and the insulated sweep at internal elbows. Visible file-based rack profiles use conservative bounding boxes. With a rack, new rests require transverse beams under the pipe. Try up to eight distinct positions per route. Required beams take priority. Excluded beams still count for clearance. A station limit below the available count samples the remaining positions across the span. Each backup excludes one beam from the best route and uses only eligible alternatives already compared. Rerun with an exclusion to resample the span. Clearance between pipes includes nearby elbow arcs and insulation, excluding directly connected runs. An optional rack study evaluates all declared conditions and combinations against project member limits. New rests require matching structural nodes and contact at reported endpoints. Supply rack weight in frame loads. Network results use the original support assumptions. Check stability, rack design, shoe geometry, equipment envelopes and maintenance space separately.</p>
+        <p>Each detour adds four long-radius elbows, or six for two-axis routes, with one hydraulic loss per elbow. Two-axis search tests a limited set of offsets on straight chains and retains the first clear path per direction pair. Endpoints stay fixed. New rests are frictionless on the longest horizontal leg. The original DN and schedule are always included. Each extra DN changes the selected chain and all new elbows. Existing bend radii stay fixed. Only check terminals that connect to an external line of the original DN. The allowance applies once per checked terminal on changed-DN routes. External allowances cover cost only. Instead, Keep end sizes inserts two concentric reducers on changed-DN routes. Both end stubs keep their DN and schedule. Supply the axial cone length for hydraulic losses and clearance, plus the installation premium over pipe cost for each reducer. Stress uses default junction geometry. Check actual dimensions and welds. Equipment is never resized. Verify material specification, pressure rating and tie-ins before changing wall. Extra shoe and steel costs apply once per new rest on top of the network estimate including basic rests. These study allowances are not stored in the model. Clearance uses obstacle margins and the insulated sweep at internal elbows. Visible file-based rack profiles use conservative bounding boxes. With a rack, new rests require transverse beams under the pipe. Try up to eight distinct positions per route. Required beams take priority. Excluded beams still count for clearance. A station limit below the available count samples the remaining positions across the span. Each backup excludes one beam from the best route and uses only eligible alternatives already compared. Rerun with an exclusion to resample the span. Clearance between pipes includes nearby elbow arcs and insulation, excluding directly connected runs. An optional rack study evaluates all declared conditions and combinations against project member limits. New rests require matching structural nodes. The shortlist requires contact at all existing and new bearing seats at reported endpoints. Supply rack weight in frame loads. Network results use the original support assumptions. Check stability, rack design, shoe geometry, equipment envelopes and maintenance space separately.</p>
         <div id="bp-rejected"></div></details>
     </div>
     <footer class="modal-foot">
@@ -225,6 +227,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
     form.hidden=true;
   }
   const rackState=JSON.stringify(rack);
+  const reference=source()?.preview;
   if (rack) {
     form.querySelector<HTMLElement>(".bp-rack")!.hidden=get("stations").hidden=false;
     get("reset").onclick=()=>{
@@ -285,7 +288,21 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
   };
   type SolvedRoutes = {searches:StationSearch[];version:string;rows:RouteRow[];rejected:string[]};
   let cache:{key:string;data:SolvedRoutes}|undefined;
+  let comparing=false;
+  const profiles=profileStudy(get("profiles"),source,valid,active=>{
+    if (active===comparing) return;
+    comparing=active;
+    grid.hidden=active;
+    dialog.querySelector("footer")!.hidden=active;
+    dialog.querySelector<HTMLDetailsElement>(".modal-body > details")!.hidden=active;
+    status.hidden=active;
+    accept.checked=false;
+    save.disabled=active || !report;
+    // Returning to A always needs a fresh acknowledgement for a screened row.
+    submit.disabled=true;
+  },download,wallLabel);
   function clear(keepSolves=false) {
+    profiles.clear();
     if (!keepSolves) cache=undefined;
     compare.textContent=cache?"Update costs":"Compare routes";
     get("stop").hidden=true;
@@ -301,7 +318,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
   function valid() {
     try {
       if (dialog.open && current() === net && JSON.stringify(net) === snapshot &&
-          JSON.stringify(readRack())===rackState) return true;
+          source()?.preview===reference && JSON.stringify(readRack())===rackState) return true;
     } catch { /* Invalid placement or duplicate IDs invalidate the whole comparison. */ }
     clear();
     status.textContent = "Model or rack changed. Select the pipes again.";
@@ -366,11 +383,12 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
         range.hidden=!sensitivity.length;
         range.textContent=sensitivity.join("     |     ");
         compare.textContent="Compare routes";
-        status.textContent = alternatives.length + " detours compared · " + (best ? (screening?"Lowest cost within network and rack limits · ":"Lowest passing detour · ") + best.direction +
+        status.textContent = alternatives.length + " detours compared · " + (best ? (screening?"Lowest cost in linear screen · ":"Lowest passing detour · ") + best.direction +
           " · DN "+best.dn+" · Sch "+(best.schedule??wallLabel)+" · USD " + money(best.total)
           : screening?"No eligible detour. Check network results, rack limits and contact.":"No passing detour. Review the excluded routes and network checks.") +
           (eligible(base,screening) && best && rankedUsd(base.total!) <= rankedUsd(best.total!)
             ? " Current route costs less or the same." : "");
+        if (screening) status.textContent+=" · Linear endpoints only. Stability and second-order checks pending.";
         if (data.searches.some(s=>s.considered.length<s.distinct.length))
           status.textContent+=" Sampled stations · see coverage.";
         if (rack?.omitted) status.textContent+=" Incomplete rack geometry.";
@@ -399,8 +417,9 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           tieInScope:externalTieIns && "USD per selected external terminal when route DN differs from existing DN. Cost only. Transition geometry and losses excluded.",
           rankCostsToUsd:0.01,costTies:screening?"Lower governing member ratio first":"Search order",
           extraUsdPerRest:{lower:window?.lower?.usd,upper:window?.upper?.usd},
-          rackStudy:study?{name:studyName,study,scope:"Coupled member limits and new rest endpoint contact only. Independent network checks. Review stability separately."}:undefined,rows,rejected:data.rejected};
+          rackStudy:study?{name:studyName,study,designVerdict:null,scope:"Linear member limits and existing and new bearing contact at reported endpoints only. Independent network checks. Stability and second-order checks pending."}:undefined,rows,rejected:data.rejected};
         save.disabled = grid.hidden = false;
+        if (study && rack) profiles.bind({net,ids,rack,study,studyName,options,requestedSchedules:pricing.schedules,data});
         const backups=get("fallbacks");
         backups.replaceChildren();
         backups.hidden=!fallbacks.length;
@@ -469,7 +488,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
             } else {
               const c=check.critical;
               const names={axialBending:"Axial + bending",shearY:"Shear Y",shearZ:"Shear Z",torsion:"Torsion"};
-              const tag=check.status==="above"?"Over limit":check.status==="lifted"?"Lifted rest":"Within limits";
+              const tag=check.status==="above"?"Over limit":check.status==="lifted"?"Lifted seat":"Within linear limits";
               add(panel,tag+" · Frame M"+c.member+" · "+names[c.criterion]+" "+utilization(check)+" · "+c.condition+" / "+c.label+" · "+c.combination+" · "+demand(check));
               for (const id of check.lifted) {
                 const cases=check.reviews.flatMap(review=>review.memberScreen!.cases
@@ -514,6 +533,7 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
           detail.scrollTop=0;
           accept.checked=false;
           get("confirm").textContent=row.reducers ? " Accept central DN "+row.dn+" Sch "+(row.schedule??wallLabel)+" and review both reducers" : row.dn!==initialDn ? " Accept DN "+row.dn+" Sch "+(row.schedule??wallLabel)+" and review tie-ins" : row.schedule ? " Accept Sch "+row.schedule+" and review open checks" : " Apply as a model edit with open checks";
+          if (screening) get("confirm").textContent+=" · Stability review pending";
           consent.hidden = blocked || !draft || row.result.status==="unavailable" || (!screening && row.dn===initialDn && !row.schedule && row.result.status==="pass" && !notes.importWarnings?.length && !rack?.omitted);
           submit.disabled = blocked || !draft || row.result.status==="unavailable" || !consent.hidden;
         };
@@ -627,15 +647,15 @@ export function openBypass(net:PipingNetwork, ids:number[], notes: ImportNotes, 
   form.onsubmit = e => {e.preventDefault(); refresh();};
   accept.onchange=()=>{submit.disabled=consent.hidden || !accept.checked;};
   save.onclick=()=>{
-    if (!valid() || !report) return;
+    if (comparing || !valid() || !report) return;
     try { download("bypass-study.json",JSON.stringify(report,null,2),"application/json"); }
     catch { status.textContent="Cannot export this study. Try a smaller set of alternatives."; }
   };
   submit.onclick=async()=>{
-    if (!valid() || !draft || !selected || (study && !eligible(selected,true)) || selected.result.status==="unavailable" || (!consent.hidden && !accept.checked)) return;
+    if (comparing || !valid() || !draft || !selected || (study && !eligible(selected,true)) || selected.result.status==="unavailable" || (!consent.hidden && !accept.checked)) return;
     const proposal = draft;
     const hash = await fingerprint(JSON.stringify(proposal.network));
-    if (!valid() || proposal!==draft || selected?.result.networkSha256!==hash || submit.disabled) return;
+    if (comparing || !valid() || proposal!==draft || selected?.result.networkSha256!==hash || submit.disabled) return;
     const seats=selected.sites.map((site,i)=>{
       const node=proposal.supports[i];
       const position=proposal.network.nodes.find(n=>n.id===node)!.position;

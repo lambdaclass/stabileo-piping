@@ -1,5 +1,6 @@
 import { matchesActive, traceState, type CodeTrace, type TraceCheck, type StressEnd } from "./code-trace.ts";
 import type { PipingBundle } from "./types.ts";
+import { ignoredBendReview } from "./design-check.ts";
 import "./code-trace.css";
 import {teeStudyView} from "./tee-study-view.ts";
 
@@ -87,7 +88,7 @@ export function codeTracePanel(bundle: PipingBundle, selected: number | undefine
       message.textContent = data.error || "No runs in this report.";
       return;
     }
-    if (!matchesActive(trace, bundle.evaluation.stress.elements)) {
+    if (!matchesActive(trace, bundle.evaluation.stress.elements, bundle.evaluation.stress.ignoredBendNodes)) {
       message.textContent = "Recalculated stress evidence differs from the displayed results. Solve again before tracing.";
       return;
     }
@@ -95,6 +96,7 @@ export function codeTracePanel(bundle: PipingBundle, selected: number | undefine
     const controls = add(panel, "div", "", "review-controls");
     const edges = add(controls, "select", "");
     edges.setAttribute("aria-label", "Trace run");
+    if (trace.ignoredBendNodes.length) add(panel, "div", ignoredBendReview(trace.ignoredBendNodes), "ct-warn");
     const nodes=trace.directionalTeeNodes;
     if (nodes.length) {
       const note = add(panel, "div", "", "ct-inclined");
@@ -153,7 +155,11 @@ export function codeTracePanel(bundle: PipingBundle, selected: number | undefine
         add(right, "strong", names[row.check] + " · " + row.code.equation);
         add(right, "div", row.loadCase + (row.supportState ? " · " + row.supportState : ""));
         if (traceState(row) === "Incomplete") {
-          const reason = row.incompleteReason === "range" ? "Verify the operating range."
+          const reason = row.incompleteReason?.includes("ignored bend")
+            ? [ignoredBendReview(trace.ignoredBendNodes),
+              row.incompleteReason.includes("range") && "Verify the operating range.",
+              row.incompleteReason.includes("SIF") && "Verify the junction SIF."].filter(Boolean).join(" ")
+            : row.incompleteReason === "range" ? "Verify the operating range."
             : row.incompleteReason === "range and SIF" ? "Verify the operating range and junction SIF."
             : "Review the network notes.";
           add(right, "div", "Verification incomplete. " + reason, "ct-warn");

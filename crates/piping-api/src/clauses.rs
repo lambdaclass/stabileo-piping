@@ -131,15 +131,15 @@ const OCCASIONAL_OTHER_K: CodeRef = CodeRef {
     verified: false,
 };
 const HYDRO_HOOP: CodeRef = CodeRef {
-    equation: "P_T·D/(2T_min) ≤ S_y; eq. (24)",
-    formula: "Hoop stress at the test pressure on the minimum wall T(1 − mill tolerance) ≤ S_y at test temperature; minimum P_T = 1.5·P·S_T/S (24), not less than 1.5·P",
+    equation: "P_T·D/(2T_min) ≤ S_y",
+    formula: "Hoop stress at the supplied test pressure on the minimum wall T(1 − mill tolerance) ≤ S_y at test temperature. This row does not verify the minimum test pressure.",
     clause: "§345.2.1(a); §345.4.2",
     citation: "ASME B31.3-2022 §345.2.1(a): if the test pressure would produce a circumferential or longitudinal stress (based on minimum pipe wall thickness) above the yield strength at test temperature, it may be reduced; §345.4.2 eq. (24) minimum test pressure.",
     verified: true,
 };
 const HYDRO_LONGITUDINAL: CodeRef = CodeRef {
     equation: "S_L,test ≤ 0.90·S_y",
-    formula: "Longitudinal stress of the water-filled line at the test pressure ≤ 0.90·S_y",
+    formula: "Longitudinal stress of the water-filled line at the test pressure ≤ 0.90·S_y. Bending uses the sustained index from the larger compiled in-plane and out-of-plane SIF.",
     clause: "engine criterion",
     citation:
         "Not a B31.3 requirement: an engine criterion stricter than the yield limit of §345.2.1(a).",
@@ -171,7 +171,7 @@ pub struct ElementCheck {
     /// Separates missing load verification from a pending junction SIF.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub occasional_verified: Option<bool>,
-    /// Reasons an otherwise passing expansion row cannot be verified.
+    /// Reason an otherwise passing expansion or occasional row cannot be verified.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub incomplete_reason: Option<&'static str>,
     /// `None` when the check could not be evaluated (see `equation`).
@@ -290,7 +290,9 @@ pub(crate) fn matched_element_checks(
         .unwrap_or_else(|| "DEFAULT".into());
     let mut rows = Vec::new();
     let ranges_verified = stress.ranges_verified_for(net);
+    let ignored_bends = stress.ignored_bends_for_review();
     for edge in &net.edges {
+        let first = rows.len();
         let Some(es) = stress.edges.iter().find(|e| e.edge_id == edge.id) else {
             continue;
         };
@@ -420,6 +422,23 @@ pub(crate) fn matched_element_checks(
         se.sif_source = sif_source;
         rows.push(se);
 
+        // An omitted bend changes the stiffness used for the entire static solution.
+        // Leave independently evaluated occasional and hydrotest results to their own checks.
+        if !ignored_bends.is_empty() {
+            for r in &mut rows[first..] {
+                if r.pass == Some(false) {
+                    continue;
+                }
+                r.incomplete_reason = Some(match r.incomplete_reason {
+                    Some("range and SIF") => "range, ignored bend and SIF",
+                    Some("range") => "range and ignored bend",
+                    _ if r.pass.is_none() && r.sif.is_some() => "ignored bend and SIF",
+                    _ => "ignored bend",
+                });
+                r.pass = None;
+            }
+        }
+
         // Occasional cases.
         for occ in &extras.occasional {
             let Some(oe) = occ.edges.iter().find(|x| x.edge_id == edge.id) else {
@@ -431,19 +450,31 @@ pub(crate) fn matched_element_checks(
                 OCCASIONAL
             };
             let mut r = row(CheckKind::Occasional, code);
-            r.occasional_verified = Some(occ.verified);
+            let verified = occ.verified && occ.unverified_sif_nodes.is_empty() && occ.ignored_bend_nodes.is_empty();
+            let ignored = occ.ignored_bend_nodes.contains(&edge.from) || occ.ignored_bend_nodes.contains(&edge.to);
+            let pending = occ.unverified_sif_nodes.contains(&edge.from) || occ.unverified_sif_nodes.contains(&edge.to);
+            r.occasional_verified = Some(verified);
             r.computed = Some(oe.total_stress_mpa);
             r.allowable = Some(oe.allowable_mpa);
             r.ratio = Some(oe.ratio);
             r.pass = if oe.ratio > 1.0 {
                 Some(false)
-            } else if occ.verified {
+            } else if ignored || pending {
+                r.incomplete_reason = Some(if ignored && pending {
+                    "ignored bend and SIF"
+                } else if ignored {
+                    "ignored bend"
+                } else {
+                    "SIF"
+                });
+                None
+            } else if verified {
                 stress.sif_check(edge, oe.passed)
             } else {
                 None
             };
             r.load_case = format!("SUS + OCC \"{}\", k = {:.2}", occ.case_name, occ.k_factor);
-            if !occ.verified {
+            if !verified {
                 r.load_case.push_str(" (unverified occasional result)");
             }
             r.sif = Some([es.sif_in_plane, es.sif_out_plane]);
@@ -469,7 +500,26 @@ pub(crate) fn matched_element_checks(
                 long.computed = Some(he.sl_hydro_mpa);
                 long.allowable = Some(he.sl_allowable_mpa);
                 long.ratio = Some(he.sl_ratio);
-                long.pass = stress.sif_check(edge, he.sl_ratio <= 1.0);
+                // The hydrotest has its own compiled geometry and junction checks.
+                // A missing review flag in an older result cannot supply verification.
+                let ignored = !h.ignored_bend_nodes.is_empty();
+                let pending = h.unverified_sif_nodes.contains(&edge.from)
+                    || h.unverified_sif_nodes.contains(&edge.to);
+                long.pass = if he.sl_ratio > 1.0 {
+                    Some(false)
+                } else if ignored || pending || !he.longitudinal_verified
+                    || (!h.verified && h.unverified_sif_nodes.is_empty())
+                {
+                    long.incomplete_reason = Some(match (ignored, pending) {
+                        (true, true) => "ignored bend and SIF",
+                        (true, false) => "ignored bend",
+                        (false, true) => "SIF",
+                        (false, false) => "hydrotest verification",
+                    });
+                    None
+                } else {
+                    Some(he.sl_ratio <= 1.0)
+                };
                 long.load_case = case;
                 rows.push(long);
             }
@@ -502,7 +552,20 @@ pub fn write_clause_section(out: &mut String, rows: &[ElementCheck], extras: &Re
             "_No occasional load case was run with this report (ASME B31.3 §302.3.6)._  "
         );
     }
-    if extras.hydrotest.is_none() {
+    if let Some(h) = &extras.hydrotest {
+        if !h.ignored_bend_nodes.is_empty() {
+            let nodes = h.ignored_bend_nodes.iter().map(|n| format!("N{n}")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(out, "**Hydrotest:** Ignored bend radii at {nodes}. All longitudinal checks require review.  ");
+        }
+        if !h.unverified_sif_nodes.is_empty() {
+            let nodes = h.unverified_sif_nodes.iter().map(|n| format!("N{n}")).collect::<Vec<_>>().join(", ");
+            let _ = writeln!(out, "**Hydrotest:** Unverified junction SIFs at {nodes}. Review longitudinal checks on the incident runs.  ");
+        }
+        if !h.verified && h.ignored_bend_nodes.is_empty() && h.unverified_sif_nodes.is_empty() {
+            let _ = writeln!(out, "**Hydrotest:** Longitudinal verification unavailable. Recalculate the test.  ");
+        }
+        let _ = writeln!(out);
+    } else {
         let _ = writeln!(
             out,
             "_No hydrostatic test check was run with this report (ASME B31.3 §345)._"
@@ -527,10 +590,16 @@ pub fn write_clause_section(out: &mut String, rows: &[ElementCheck], extras: &Re
         let status = match r.pass {
             Some(true) => "PASS",
             Some(false) => "**FAIL**",
+            None if r.incomplete_reason == Some("range, ignored bend and SIF") => "INCOMPLETE (range, ignored bend and SIF)",
+            None if r.incomplete_reason == Some("range and ignored bend") => "INCOMPLETE (range and ignored bend)",
             None if r.incomplete_reason == Some("range and SIF") => "INCOMPLETE (range and SIF)",
             None if r.incomplete_reason == Some("range") => "INCOMPLETE (range)",
+            None if r.incomplete_reason == Some("SIF") => "INCOMPLETE (SIF)",
+            None if r.incomplete_reason == Some("ignored bend") => "INCOMPLETE (ignored bend)",
+            None if r.incomplete_reason == Some("ignored bend and SIF") => "INCOMPLETE (ignored bend and SIF)",
             None if r.occasional_verified == Some(false) => "INCOMPLETE",
-            None if r.sif.is_some() || matches!(r.check, CheckKind::HydrotestLongitudinal) => "INCOMPLETE (SIF)",
+            None if r.check == CheckKind::HydrotestLongitudinal => "INCOMPLETE (hydrotest verification)",
+            None if r.sif.is_some() => "INCOMPLETE (SIF)",
             None => "NOT EVALUATED",
         };
         let decimals = if r.unit == "mm" { 3 } else { 2 };
@@ -660,6 +729,52 @@ mod tests {
     }
 
     #[test]
+    fn lateral_junction_withholds_the_occasional_case_and_identifies_the_affected_edges() {
+        let mut net = pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 3).unwrap().position[0] += 0.35;
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        let mut cases = vec![];
+        for (name, accel) in [("Light", 0.01), ("Heavy", 40.)] {
+            let case = OccasionalLoadCase::seismic(name, [accel, 0., 0.]);
+            let occ = solve_occasional(&net, &net.conditions[0], &case, &Default::default()).unwrap();
+            assert!(!occ.verified && !occ.passed && !occ.edges.is_empty());
+            assert!(occ.edges.iter().all(|e| !e.passed));
+            assert_eq!(occ.governing_ratio > 1., name == "Heavy");
+            assert_eq!(serde_json::to_value(&occ).unwrap()["unverifiedSifNodes"], serde_json::json!([3]));
+            cases.push(occ);
+        }
+        let extras = ReportExtras { occasional: cases, ..Default::default() };
+        let md = render_markdown_report_with(&net, &eval, &extras);
+        let light: Vec<_> = md.lines().filter(|s| s.contains("Light") && s.contains("SUS + OCC")).collect();
+        assert!(!light.is_empty() && light.iter().all(|s| s.contains("INCOMPLETE")));
+        assert_eq!(light.iter().filter(|s| s.contains("INCOMPLETE (SIF)")).count(),
+            net.edges.iter().filter(|e| e.from == 3 || e.to == 3).count());
+        assert!(md.lines().any(|s| s.contains("Heavy") && s.contains("**FAIL**")));
+    }
+
+    #[test]
+    fn ignored_bends_are_distinct_from_unverified_sifs_and_overloads() {
+        let mut net = pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 2).unwrap().support = piping_ir::SupportKind::Rest { friction: 0. };
+        net.nodes.iter_mut().find(|n| n.id == 3).unwrap().position[0] += 0.35;
+        let eval = evaluate_coupled(&net, &CoupledConstraints::default()).unwrap();
+        let mut extras = ReportExtras::default();
+        for (name, accel) in [("Light", 0.01), ("Heavy", 40.)] {
+            let case = OccasionalLoadCase::seismic(name, [accel, 0., 0.]);
+            let occ = solve_occasional(&net, &net.conditions[0], &case, &Default::default()).unwrap();
+            assert!(!occ.verified && !occ.passed);
+            assert_eq!(occ.ignored_bend_nodes, [2].into_iter().collect());
+            assert_eq!(occ.unverified_sif_nodes, [3].into_iter().collect());
+            extras.occasional.push(occ);
+        }
+        let md = render_markdown_report_with(&net, &eval, &extras);
+        for status in ["INCOMPLETE (ignored bend)", "INCOMPLETE (ignored bend and SIF)", "INCOMPLETE (SIF)"] {
+            assert!(md.lines().any(|s| s.contains("Light") && s.contains(status)));
+        }
+        assert!(md.lines().any(|s| s.contains("Heavy") && s.contains("**FAIL**")));
+    }
+
+    #[test]
     fn verified_occasional_with_missing_sif_preserves_the_reason() {
         let (net, mut eval) = evaluated();
         let case = OccasionalLoadCase::seismic("Pending junction", [0.01, 0., 0.]);
@@ -695,6 +810,103 @@ mod tests {
         assert!(lines.iter().any(|s| s.contains("**FAIL**")));
         assert!(lines.iter().all(|s| !s.contains("PASS")));
         assert!(render_html_report(&net, &eval, &extras).contains("unverified occasional result"));
+    }
+
+    #[test]
+    fn hydrotest_ignored_bend_holds_the_longitudinal_model_but_keeps_each_overload() {
+        let example: serde_json::Value = serde_json::from_str(
+            include_str!("../../../docs/examples/rotation-bend.json")
+        ).unwrap();
+        let mut net: PipingNetwork = serde_json::from_value(example["network"].clone()).unwrap();
+        // E1 has the modelled bend at N2. E2 requests another radius at the terminal N3.
+        for (span, pressure, hoop, long) in [
+            (2., 2e6, Some(true), None),
+            (2., 25e6, Some(false), None),
+            (24., 2e6, Some(true), Some(false)),
+        ] {
+            net.nodes.iter_mut().find(|n| n.id == 3).unwrap().position[1] = span;
+            let eval = evaluate_coupled(&net, &Default::default()).unwrap();
+            let hydro = solve_hydrotest(&net, pressure, &Default::default()).unwrap();
+            assert_eq!(hydro.ignored_bend_nodes, [3].into_iter().collect());
+            assert!(hydro.unverified_sif_nodes.is_empty());
+            assert!(!hydro.verified && !hydro.passed);
+            assert!(hydro.edges.iter().all(|e| !e.longitudinal_verified && !e.passed));
+            let extras = ReportExtras { hydrotest: Some(hydro), ..Default::default() };
+            let rows = element_checks(&net, &eval, &extras);
+            for edge in &net.edges {
+                let row = |kind| rows.iter().find(|r| r.check == kind && r.edge_id == edge.id).unwrap();
+                let h = row(CheckKind::HydrotestHoop);
+                let l = row(CheckKind::HydrotestLongitudinal);
+                assert_eq!(h.pass, hoop);
+                assert_eq!(h.incomplete_reason, None);
+                assert_eq!(l.pass, long);
+                assert_eq!(l.incomplete_reason, long.is_none().then_some("ignored bend"));
+            }
+            let md = render_markdown_report_with(&net, &eval, &extras);
+            assert!(md.contains("**Hydrotest:** Ignored bend radii at N3."));
+            let expected = if long.is_none() { "INCOMPLETE (ignored bend)" } else { "**FAIL**" };
+            assert!(md.lines().any(|s| s.contains("| Hydrotest longitudinal |") && s.contains(expected)));
+        }
+    }
+
+    #[test]
+    fn hydrotest_uses_its_own_junctions_and_keeps_both_review_reasons() {
+        let mut net = pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 3).unwrap().position[0] += 0.35;
+        for supported in [false, true] {
+            if supported {
+                net.nodes.iter_mut().find(|n| n.id == 2).unwrap().support = piping_ir::SupportKind::Rest { friction: 0. };
+            }
+            let hydro = solve_hydrotest(&net, 2e6, &Default::default()).unwrap();
+            assert_eq!(hydro.unverified_sif_nodes, [3].into_iter().collect());
+            assert!(!hydro.passed && !hydro.verified && hydro.governing_ratio < 1.);
+            let mut eval = evaluate_coupled(&net, &Default::default()).unwrap();
+            // The operating result must neither clear N3 nor invent a hydrotest hold at N1.
+            eval.stress.unverified_sif_nodes = [1].into_iter().collect();
+            let extras = ReportExtras { hydrotest: Some(hydro), ..Default::default() };
+            let rows = element_checks(&net, &eval, &extras);
+            for edge in &net.edges {
+                let incident = edge.from == 3 || edge.to == 3;
+                let verified = !supported && !incident;
+                let he = extras.hydrotest.as_ref().unwrap().edges.iter().find(|h| h.edge_id == edge.id).unwrap();
+                assert_eq!(he.longitudinal_verified, verified);
+                assert_eq!(he.passed, verified);
+                let r = rows.iter().find(|r| r.edge_id == edge.id && r.check == CheckKind::HydrotestLongitudinal).unwrap();
+                assert_eq!(r.pass, verified.then_some(true));
+                assert_eq!(r.incomplete_reason, match (supported, incident) {
+                    (true, true) => Some("ignored bend and SIF"),
+                    (true, false) => Some("ignored bend"),
+                    (false, true) => Some("SIF"),
+                    (false, false) => None,
+                });
+            }
+        }
+    }
+
+    #[test]
+    fn hydrotest_legacy_rows_cannot_supply_longitudinal_verification() {
+        let (net, eval) = evaluated();
+        let hydro = solve_hydrotest(&net, 2e6, &Default::default()).unwrap();
+        assert!(hydro.verified && hydro.passed);
+        let mut legacy = serde_json::to_value(hydro).unwrap();
+        legacy.as_object_mut().unwrap().remove("verified");
+        for edge in legacy["edges"].as_array_mut().unwrap() {
+            edge.as_object_mut().unwrap().remove("longitudinalVerified");
+        }
+        let extras = ReportExtras {
+            hydrotest: Some(serde_json::from_value(legacy).unwrap()), ..Default::default()
+        };
+        let rows = element_checks(&net, &eval, &extras);
+        for row in rows {
+            match row.check {
+                CheckKind::HydrotestHoop => assert_eq!(row.pass, Some(true)),
+                CheckKind::HydrotestLongitudinal => {
+                    assert_eq!(row.pass, None);
+                    assert_eq!(row.incomplete_reason, Some("hydrotest verification"));
+                }
+                _ => {}
+            }
+        }
     }
 
     #[test]

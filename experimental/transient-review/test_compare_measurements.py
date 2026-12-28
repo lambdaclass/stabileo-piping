@@ -71,7 +71,8 @@ class CompareTest(unittest.TestCase):
         self.assertEqual((cover["predicted_samples"], cover["matched_samples"], cover["fraction"]), (4, 4, 1.0))
         self.assertEqual((cover["uncovered_runs"], cover["largest_gap_s"]), (0, 0.0))
         self.assertEqual(report["timeline_samples"], 7)
-        self.assertFalse(report["review_required"])
+        self.assertTrue(report["review_required"])
+        self.assertEqual(report["modal_mass_check"], "unknown")
 
     def test_never_claims_validation(self):
         for source in ("synthetic", "field"):
@@ -193,7 +194,7 @@ class CliTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             target = os.path.join(folder, "overlay.json")
             code, out, _ = self.run_cli(folder, "--overlay", target)
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
             report = json.loads(out)
             self.assertEqual(set(report["inputs"]), {"timeline_sha256", "measurement_sha256", "contract_sha256"})
             # Aggregates may equal a sample, but no sample list is printed.
@@ -220,7 +221,7 @@ class CliTest(unittest.TestCase):
             self.assertNotIn("261.5", err)
             self.assertFalse(os.path.exists(target))
             field = os.path.join(folder, "field.json")
-            self.assertEqual(self.run_cli(folder, "--overlay", field, terms=contract(source="field"))[0], 0)
+            self.assertEqual(self.run_cli(folder, "--overlay", field, terms=contract(source="field"))[0], 1)
             with open(field, encoding="utf-8") as stream:
                 self.assertIs(json.load(stream)["synthetic"], False)
             with self.assertRaises(SystemExit) as stop, contextlib.redirect_stderr(io.StringIO()):

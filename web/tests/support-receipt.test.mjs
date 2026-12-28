@@ -6,7 +6,8 @@ function solve() {
   const row={nodeId:5,timesS:[.25,.75,2],forceKn:[[3,-4,0],[0,1,0],[0,-2,0]],
     momentKnm:[[0,0,1],[0,-1,0],[2,-2,-3]]};
   const peak=(nodeId,i)=>({nodeId,timeS:row.timesS[i],forceKn:[...row.forceKn[i]],momentKnm:[...row.momentKnm[i]]});
-  const delta=v=>({timeS:.75,full:[...v],reduced:[...v],magnitude:0,sensitive:false});
+  // A zero difference would have peaked at the first midpoint, not .75.
+  const delta=v=>({timeS:.75,full:[...v],reduced:[1/32,v[1],v[2]],magnitude:1/32,sensitive:false});
   // Only N5 was recorded. The modal verdict also covers N7.
   const supports=[5,7];
   return {timesS:[0,.5,1,3],supportHistory:[row],governingRatio:[0,.5,.7,.8],

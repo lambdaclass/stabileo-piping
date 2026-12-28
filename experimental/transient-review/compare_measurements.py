@@ -1,6 +1,6 @@
 """Contrast one measured physical channel with a Water Hammer timeline export.
 
-Exit 0 = computed with full coverage, 1 = computed but needs review, 2 = rejected.
+Exit 0 = computed with full coverage and no review flags, 1 = computed but needs review, 2 = rejected.
 No exit code validates the model, accepts a measurement or authorizes anything.
 Standard library only. Samples are never printed. See docs/CORE_FIELD_HISTORY.md.
 """
@@ -12,6 +12,8 @@ import json
 import math
 import re
 import sys
+
+import check_loads
 
 CONTRACT = "piping-field-history/v1"
 REPORT = "piping-field-comparison/v1"
@@ -93,19 +95,24 @@ def read_contract(text):
     return data
 
 
-def read_timeline(text, contract):
+def read_timeline(text, contract, record=None):
     """Return the export identity, every time and the samples that state the channel."""
     channel = contract["channel"]
     reader, keys = table(text, "timeline")
     needed = ("time_s", "head_m", "head_recorded") + CONSTANT
+    if record is not None:
+        needed += ("network_governing_ratio",)
     absent = [k for k in needed if k not in keys]
     require(not absent, "timeline lacks " + ", ".join(absent) + "; an untraced export cannot be matched")
     motion = "probe_point" in keys
     if channel != "head_m":
         require(motion and channel in keys, "timeline has no motion for this probe")
+    mass = check_loads.MassColumns(record)
     identity, times, predicted, previous = None, [], [], None
+    peak = 0.0
     for row in reader:
         require(None not in row and None not in row.values(), "ragged timeline")
+        mass.check(row)
         current = {k: row[k] for k in CONSTANT + (("probe_point",) if motion else ())}
         identity = identity or current
         require(current == identity, "mixed runs, revisions, probes or stress evidence in timeline")
@@ -113,6 +120,10 @@ def read_timeline(text, contract):
         require(t == 0 if previous is None else t > previous, "invalid timeline origin or clock")
         previous = t
         times.append(t)
+        if record is not None:
+            ratio = number(row["network_governing_ratio"], "timeline stress ratio")
+            require(ratio >= 0, "negative timeline stress ratio")
+            peak = max(peak, ratio)
         recorded = row["head_recorded"]
         require(recorded in ("true", "false") and (recorded == "true") == bool(row["head_m"]),
                 "contradictory head_recorded")
@@ -125,9 +136,23 @@ def read_timeline(text, contract):
     require(identity["condition_id"].strip() and identity["event"] in ("valveClosure", "pumpTrip")
             and re.fullmatch(r"[0-9]+", identity["event_edge_id"]), "invalid timeline event or condition")
     verified = identity["stress_verified"]
-    require(verified in ("true", "false") and (verified == "true") == (not identity["stress_issues"]),
-            "missing or contradictory stress evidence")
-    return identity, times, predicted
+    codes = identity["stress_issues"].split("|") if identity["stress_issues"] else []
+    require(verified in ("true", "false") and (verified == "true") == (not codes)
+            and check_loads.valid_history_issues(codes), "missing or contradictory stress evidence")
+    if record is not None:
+        # Attribute the mass only after matching the saved run to the CSV.
+        check_loads.match_identity(record, dict(identity, stress_verified=verified == "true",
+                                                 event_edge_id=int(identity["event_edge_id"]),
+                                                 network_peak_stress_ratio=peak))
+        require(type(record["timeline_samples"]) is int and record["timeline_samples"] == len(times),
+                "incomplete timeline for this run")
+        dt = check_loads.check_request(record)
+        if dt is not None:
+            check_loads.check_timeline_motion(record, int(identity["probe_node_id"]), keys)
+            probes = record["settings"]["options"]["historyNodes"]
+            require(not probes or int(identity["probe_node_id"]) in probes, "unexpected timeline probe")
+            require(all(t == i*dt for i, t in enumerate(times)), "timeline settings mismatch")
+    return identity, times, predicted, mass
 
 
 def read_measurement(text, contract):
@@ -181,10 +206,16 @@ def coverage(predicted, matched_times):
     }
 
 
-def compare(timeline_text, measurement_text, contract_text):
+def compare(timeline_text, measurement_text, contract_text, expected_run_text=None):
     """Return (aggregate report, validated [time, measured, predicted] samples)."""
     contract = read_contract(contract_text)
-    identity, times, predicted = read_timeline(timeline_text, contract)
+    record = None
+    if expected_run_text is not None:
+        record = json.loads(expected_run_text, object_pairs_hook=check_loads.unique_keys)
+        require(isinstance(record, dict) and record.get("format") == "piping-load-review/v1",
+                "unsupported run record")
+    identity, times, predicted, mass = read_timeline(timeline_text, contract, record)
+    evidence, modal_review = check_loads.modal_evidence(record, mass)
     for key in ("run_id", "network_sha256"):
         require(contract[key] == identity[key], "contract " + key + " differs from the export")
     require(contract["probe_node_id"] == int(identity["probe_node_id"]), "contract probe differs from the export")
@@ -239,10 +270,13 @@ def compare(timeline_text, measurement_text, contract_text):
         "predicted_peaks_export": {k: dict(v, measured=v["time_s"] in matched) for k, v in whole.items()},
         "stress_verified": verified,
         "stress_issues": identity["stress_issues"].split("|") if identity["stress_issues"] else [],
-        "review_required": not (complete and verified),
+        **evidence,
+        "review_required": not (complete and verified) or modal_review,
         "industrial_validation": False,
         "scope": SCOPE,
     }
+    if record is not None:
+        report["expected_run_matched"] = True
     if contract["source"] == "synthetic":
         report["evidence"] = "syntheticOnly"
     return report, samples
@@ -258,15 +292,19 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     for flag in ("--timeline", "--measurement", "--contract"):
         parser.add_argument(flag, action="append", required=True)
+    parser.add_argument("--expect-run", action="append",
+                        help="match a retained run JSON for modal mass evidence; missing evidence requires review")
     parser.add_argument("--overlay", action="append",
                         help="write the validated pairs to a new JSON file; never overwrites")
     args = parser.parse_args(argv)
-    for name in ("timeline", "measurement", "contract", "overlay"):
+    for name in ("timeline", "measurement", "contract", "overlay", "expect_run"):
         if len(getattr(args, name) or []) > 1:
-            parser.error("supply only one --" + name)
+            parser.error("supply only one --" + name.replace("_", "-"))
     try:
         texts, hashes = [], {}
-        for name in ("timeline", "measurement", "contract"):
+        for name in ("timeline", "measurement", "contract", "expect_run"):
+            if not getattr(args, name):
+                continue
             with open(getattr(args, name)[0], "rb") as stream:
                 raw = stream.read()
             hashes[name + "_sha256"] = hashlib.sha256(raw).hexdigest()

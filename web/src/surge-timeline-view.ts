@@ -1,3 +1,4 @@
+import { massSummary } from "./surge-mass.ts";
 import type { SurgeTrace } from "./surge-trace.ts";
 import { nearestStep, plotIndices, surgeTimeline, timelineCsv } from "./surge-timeline.ts";
 import { measurementControls } from "./surge-measurements-view.ts";
@@ -54,6 +55,27 @@ export function renderTimeline(out: HTMLElement, data: Record<string, unknown>, 
   }
   shared.parentElement!.hidden = !sparse;
   const location = scope.querySelector("span")!;
+  const duration = typeof data.durationS==="number" ? data.durationS : Infinity;
+  const outside = document.createElement("strong");
+  outside.className = "st-outside";
+  outside.textContent = "After duration";
+  outside.hidden = true;
+  time.after(outside);
+  if (times[last]>duration) {
+    const notice = document.createElement("p");
+    notice.className = "st-window";
+    notice.textContent = "Final step ends at "+fmt(times[last]*1000)+" ms, after the "+fmt(duration*1000)+
+      " ms duration. Peaks and CSV include the full step.";
+    notice.title = "Duration "+duration+" s · Last boundary "+times[last]+" s";
+    section.querySelector(".st-control")!.before(notice);
+  }
+  const massWarning = massSummary(history.modalMass).warning;
+  if (massWarning) {
+    const message = document.createElement("strong");
+    message.className = "issue-row warn";
+    message.textContent = massWarning + ". ";
+    scope.prepend(message);
+  }
   if (Array.isArray(history.warnings)) {
     for (const message of history.warnings) {
       if (typeof message !== "string" || !/probe motion/i.test(message)) continue;
@@ -90,7 +112,8 @@ export function renderTimeline(out: HTMLElement, data: Record<string, unknown>, 
     range.value = String(shared.checked ? probeIndex[i] : i);
     time.textContent = fmt(times[i]) + " s";
     time.title = times[i] + " s · step " + i;
-    range.setAttribute("aria-valuetext",time.title);
+    outside.hidden = times[i]<=duration;
+    range.setAttribute("aria-valuetext",time.title+(outside.hidden?"":" · After duration"));
     for (const update of updates) update(i);
   }
   function seekTime(t: number) {
@@ -144,6 +167,10 @@ export function renderTimeline(out: HTMLElement, data: Record<string, unknown>, 
     button.type = "button";
     button.textContent = display(values[peak]);
     button.title = "Peak " + name + " at " + fmt(times[at(peak)]) + " s";
+    if (times[at(peak)]>duration) {
+      button.classList.add("st-late-peak");
+      button.title += " · After duration";
+    }
     button.setAttribute("aria-label",button.title);
     button.onclick = () => seek(at(peak));
     row.insertCell().append(button);

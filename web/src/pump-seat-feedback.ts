@@ -1,3 +1,4 @@
+import { reviewedPumpCase } from "./nozzle-schedule.ts";
 import { evaluate_network_json } from "./wasm/piping_wasm.js";
 import { toWasmNetwork } from "./engine.ts";
 import {
@@ -194,7 +195,7 @@ export function seatFeedback(input: FeedbackInput, progress?: (n: number) => voi
         mzKnm: suction.load.mz,
         basis: suction.basis,
         table5: Math.max(...cases.map((c) => c.table5!)),
-        cases,
+        cases: cases.map(c => reviewedPumpCase(c, stress.ignoredBendNodes)),
         loads,
       };
     });
@@ -204,6 +205,7 @@ export function seatFeedback(input: FeedbackInput, progress?: (n: number) => voi
     return {
       contacts,
       pumpsOpe,
+      ...(stress.ignoredBendNodes?.length ? { ignoredBendNodes: stress.ignoredBendNodes } : {}),
       next,
       forces: contacts.flatMap((c) => c.opeForceKn),
       portal: frame.combined,

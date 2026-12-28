@@ -147,7 +147,7 @@ pub enum StressLimitCheck {
 pub struct EvaluationIssue {
     pub severity: IssueSeverity,
     /// The check that raised it: `hydraulics`, `npsh` (missing evidence), `thermal`, `stress`, `range`, `api610`, `contact`,
-    /// `clearance` or `supports`.
+    /// `clearance`, `ignoredBend` (geometry review) or `supports`.
     pub source: String,
     pub message: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -232,6 +232,12 @@ pub fn evaluate_coupled(
     }
     if !stress.bilinear_screens.is_empty() {
         issues.fail("stress", piping_stress::BILINEAR_LIMITATION.into());
+    }
+    for &node in &stress.ignored_bend_nodes {
+        issues.fail(
+            "ignoredBend",
+            format!("N{node} was solved as a straight corner. Review the ignored bend radius and recalculate."),
+        ).node_id = Some(node);
     }
     if stress.max_ratio > constraints.max_stress_ratio + 1e-9 {
         let governing = stress
@@ -331,6 +337,8 @@ pub fn evaluate_coupled(
     for w in &stress.warnings {
         let lower = w.to_ascii_lowercase();
         if lower.starts_with("api 610") || w == piping_stress::BILINEAR_LIMITATION
+            || piping_stress::diagnostics::ignored_bend_warning_node(w)
+                .is_some_and(|node| stress.ignored_bend_nodes.contains(&node))
             || stress.solver_diagnostics.iter().any(|d| d.is_unverified_range() && d.summary() == *w)
         {
             // Already reported from structured checks.

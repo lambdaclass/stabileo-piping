@@ -1,3 +1,4 @@
+import { captureSurgeSettings, resolveSurgeRun } from "../src/surge-trace.ts";
 import { checkSupportComparison } from "../src/surge-support.ts";
 // The structural time history of a surge event through the wasm module the page loads.
 // Needs web/src/wasm (npm run build:wasm).
@@ -48,6 +49,41 @@ before(async () => {
   const binary = new URL("../src/wasm/piping_wasm_bg.wasm", import.meta.url);
   await init({ module_or_path: readFileSync(binary) });
   network = run({ command: "loadExample", name: "pump-to-vessel" });
+});
+
+test("a projected damper can require force review on an otherwise clear pump trip", () => {
+  // A short straight line between reservoirs keeps all three cumulative masses above target.
+  const line = structuredClone(network);
+  line.nodes = line.nodes.filter(n => [1, 4, 5, 17].includes(n.id));
+  line.nodes.forEach((n, i) => { n.position = [[0, 0, 0], [4, 0, 0], [5, 0, 0], [10, 0, 0]][i]; });
+  line.nodes[3].hydraulic = { kind: "reservoir", total_head_m: 165 };
+  for (const i of [1, 2]) line.nodes[i].support = { kind: "free" };
+  line.edges = line.edges.filter(e => [1, 4, 17].includes(e.id));
+  line.edges[0].to = 4;
+  delete line.edges[0].kind.bend_radius_m;
+  line.edges[2].from = 5;
+  const options = { durationS: .000056, minReaches: 256, historyNodes: [1, 17], maxHistoryPoints: 100,
+    demandModel: "orifice", fluidBulkModulusPa: 2190000000, recordWaveProfile: false };
+  const stress = { timeHistory: true, recordSupportHistory: true, recordProbeMotion: true,
+    modes: 32, damping: .03, dynamicLoadFactor: 0,
+    dampers: [{ nodeId: 4, axis: [1, 0, 0], dampingNsM: 1e6, deadbandMS: 0 }] };
+  for (const [inertiaKgM2, expected] of [[200, "withinThreshold"], [10, "review"]]) {
+    const event = { kind: "pumpTrip", edgeId: 4, inertia: { inertiaKgM2, speedRpm: 1480 } };
+    const request = captureSurgeSettings(event, options, stress, options.historyNodes);
+    const data = run({ command: "analyzeSurge", network: line, event, options, stress });
+    const h = data.structuralHistory;
+    assert.deepEqual([data.pass, h.verified, h.supportModeCheck], [true, true, "withinThreshold"]);
+    const resolve = () => resolveSurgeRun(request, data).resolved;
+    const saved = resolve();
+    assert.ok(["x", "y", "z"].every(k => saved.modalMass[k] >= saved.modalMass.target));
+    assert.deepEqual(saved.damperMotion, [{ nodeId: 4, modalMotion: true, reducedModalMotion: true }]);
+    assert.equal(h.damperModeCheck, expected);
+    h.damperModeCheck = expected === "review" ? "withinThreshold" : "review";
+    assert.equal(saved.damperModeCheck, expected);
+    assert.throws(resolve, /damper mode comparison/);
+    delete h.damperModeCheck;
+    assert.equal(resolve().damperModeCheck, undefined);
+  }
 });
 
 test("a damper acts only above its velocity deadband", () => {

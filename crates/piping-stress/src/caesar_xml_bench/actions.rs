@@ -147,7 +147,7 @@ pub(super) fn printed_terms<'a>(
         terms.push((sign, case));
         return true;
     }
-    let (Source::Diff(a, b), Some((i, j))) = (src, parse_difference(&case.definition)) else {
+    let (Source::Diff(a, b), Some((i, j))) = (src, parse_difference(case)) else {
         return false;
     };
     let find = |id| out.cases.iter().find(|c| c.number == Some(id));
@@ -286,9 +286,19 @@ impl Actions {
             return;
         }
         if case.forces.is_empty() {
-            if let Some((i, j)) = parse_difference(&case.definition) {
+            if let Some((i, j)) = parse_difference(case) {
+                // Nested differences can have no global report of their own.
+                // Keep repeated operands and the sign used on each printed row.
+                let printed = terms
+                    .iter()
+                    .filter_map(|(sign, case)| {
+                        let op = if *sign < 0.0 { "-" } else { "+" };
+                        case.number.map(|n| format!("{op}L{n}"))
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ");
                 report.notes.push(format!(
-                    "Signed end actions reconstructed from global reports L{i} minus L{j}."
+                    "Signed end actions reconstructed as L{i} minus L{j}. Printed global reports {printed}."
                 ));
             }
         }
@@ -453,6 +463,7 @@ mod tests {
             definition: definition.into(),
             displacements: Default::default(),
             restraints: vec![],
+            stress_codes: Default::default(),
             stresses: vec![],
             forces,
         }

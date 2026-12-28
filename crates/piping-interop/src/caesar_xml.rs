@@ -1249,6 +1249,9 @@ pub struct CaesarCase {
     pub displacements: BTreeMap<usize, CaesarDisplacement>,
     pub restraints: Vec<CaesarRestraintLoad>,
     pub stresses: Vec<CaesarElementStress>,
+    /// CODE attributes on this stress report and its printed elements.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    pub stress_codes: std::collections::BTreeSet<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub forces: Vec<CaesarElementForce>,
 }
@@ -1391,7 +1394,18 @@ pub fn geometry_reference(
     input: &str,
     output: &str,
 ) -> Result<(CaesarOutput, Vec<ImportWarning>), String> {
-    let (raw, mut result, _) = read_pair(input, output, CaesarXmlOptions::default(), true, None)?;
+    geometry_reference_with_loads(input, output).map(|(out, warnings, _)| (out, warnings))
+}
+
+/// Preserve the source fields and check their actual destinations before
+/// geometry replay chooses a case. A zero movement can still restrain a DOF.
+pub fn geometry_reference_with_loads(
+    input: &str,
+    output: &str,
+) -> Result<(CaesarOutput, Vec<ImportWarning>, ReviewLoads), String> {
+    let mut loads = ReviewLoads::default();
+    let (mut raw, mut result, _) =
+        read_pair(input, output, CaesarXmlOptions::default(), true, Some(&mut loads))?;
     result
         .cases
         .retain(|case| !case.displacements.is_empty() || !case.restraints.is_empty());
@@ -1402,7 +1416,9 @@ pub fn geometry_reference(
     {
         return Err("Unreadable load case in geometry comparison.".into());
     }
-    Ok((result, raw.format_warnings))
+    let warnings = std::mem::take(&mut raw.format_warnings);
+    loads.import(raw)?;
+    Ok((result, warnings, loads))
 }
 
 fn read_pair(
@@ -1490,6 +1506,7 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
                 displacements: BTreeMap::new(),
                 restraints: Vec::new(),
                 stresses: Vec::new(),
+                stress_codes: Default::default(),
                 forces: Vec::new(),
             });
             out.cases.len() - 1
@@ -1588,6 +1605,11 @@ fn read_output(root: &XmlElement, strict: bool) -> Result<CaesarOutput, String> 
                 }
             }
             "STRESS_REPORT" => {
+                for source in std::iter::once(report).chain(report.children_named("ELEMENT")) {
+                    if let Some(code) = source.attr("CODE").map(str::trim).filter(|s| !s.is_empty()) {
+                        case.stress_codes.insert(code.to_string());
+                    }
+                }
                 for e in report.children_named("ELEMENT") {
                     let stress = si_factor(cnvcon(e, "STRESS_CNVCON")?, SI_PSI);
                     case.stresses.push(CaesarElementStress {

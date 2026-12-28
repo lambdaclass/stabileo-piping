@@ -5,7 +5,7 @@
  */
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import { fingerprint, SNAPSHOT_FORMAT, type ReviewSnapshot, type SnapshotReaction } from "./snapshot.ts";
+import { bendReview, fingerprint, SNAPSHOT_FORMAT, type ReviewSnapshot, type SnapshotReaction } from "./snapshot.ts";
 import { STYLE } from "./viewer-style.ts";
 import {
   MAX_COMMENTS, MAX_COMMENT_BYTES, anchorLabel, anchorOf, checkComments, commentFile, newCommentId, parseCommentFile, type ReviewComment,
@@ -400,22 +400,29 @@ function main(data: ReviewSnapshot) {
 
   const v = data.verification;
   const pending = new Set(v.unverifiedSifNodes);
+  const { ignored, verdict } = bendReview(data);
   const verdictBox = el("section", "card verdict");
   verdictBox.append(el("h2", "", "Design verdict · whole network, all cases"));
   const ratio = v.stressConverged === true && v.maxStressRatio != null ? (v.maxStressRatio * 100).toFixed(1) + " %" : "unavailable";
-  verdictBox.append(el("span", "verdict-value " + data.verdict.design, data.verdict.design.toUpperCase()),
+  verdictBox.append(el("span", "verdict-value " + verdict.design, verdict.design.toUpperCase()),
     el("span", "ratio", "Max stress ratio · " + ratio),
-    el("p", "muted", "Reported by the workbench at export."));
-  if (pending.size) {
-    const sif = el("p", "warn sif", "Unverified SIFs · ");
-    for (const id of pending) {
-      if (!nodes.has(id)) { sif.append("N" + id + " "); continue; }
-      const select = button("link", "N" + id, "Locate junction N" + id);
+    el("p", "muted", verdict.design === data.verdict.design ? "Reported by the workbench at export."
+      : "Review updated from the bend warnings in this earlier export."));
+  function reviewNodes(ids: Set<number>, cls: string, label: string, title: string) {
+    if (!ids.size) return;
+    const row = el("p", "warn " + cls, label + " · ");
+    for (const id of ids) {
+      if (!nodes.has(id)) { row.append("N" + id + " "); continue; }
+      const select = button("link", "N" + id, title + id);
       select.onclick = () => choose({ kind: "node", id }, true);
-      sif.append(select);
+      row.append(select);
     }
-    verdictBox.append(sif);
+    verdictBox.append(row);
   }
+  reviewNodes(pending, "sif", "Unverified SIFs", "Locate junction N");
+  reviewNodes(ignored, "ignored-bend", "Ignored bend radii", "Locate corner N");
+  if (ignored.size) verdictBox.append(el("p", "muted",
+    "The stress analysis used straight corners at these nodes. Review the geometry and recalculate."));
   const ranges = rangeReview(data);
   if (ranges) verdictBox.append(ranges);
 
@@ -561,6 +568,9 @@ function main(data: ReviewSnapshot) {
     for (const id of joints) if (pending.has(id)) {
       selBox.append(el("p", "warn", "Unverified SIF at N" + id + ". Review the junction geometry and stress intensification factors."));
     }
+    for (const id of joints) if (ignored.has(id)) {
+      selBox.append(el("p", "warn", "Ignored bend radius at N" + id + ". The stress analysis used a straight corner."));
+    }
     if (selection.kind === "edge") {
       const e = edges.get(selection.id)!;
       const a = nodes.get(e.from), b = nodes.get(e.to);
@@ -573,7 +583,8 @@ function main(data: ReviewSnapshot) {
         ["Node-to-node distance", Number.isFinite(chord) ? chord.toFixed(3) + " m (straight)" : "—"],
       ]));
       if (e.bendRadiusM !== null)
-        selBox.append(el("p", "note", "Declared bend radius " + (e.bendRadiusM * 1000).toFixed(0) + " mm at N" + e.to + ". Drawn as a sharp corner here. This snapshot does not record whether the analysis used this radius."));
+        selBox.append(el("p", "note", "Declared bend radius " + (e.bendRadiusM * 1000).toFixed(0) + " mm at N" + e.to + ". Drawn as a sharp corner here." +
+          (ignored.has(e.to) ? "" : " This snapshot does not record whether the analysis used this radius.")));
       return;
     }
     const n = nodes.get(selection.id)!;
@@ -581,7 +592,8 @@ function main(data: ReviewSnapshot) {
     const p = n.position;
     selBox.append(facts([["Position X · Y · Z", p.map(x => x.toFixed(3)).join(" · ") + " m"]]));
     const bend = bendAt.get(n.id);
-    if (bend) selBox.append(el("p", "note", "Bend corner of E" + bend.id + ", declared radius " + (bend.bendRadiusM! * 1000).toFixed(0) + " mm, drawn sharp. Use by the analysis is not recorded here."));
+    if (bend) selBox.append(el("p", "note", "Bend corner of E" + bend.id + ", declared radius " + (bend.bendRadiusM! * 1000).toFixed(0) + " mm, drawn sharp." +
+      (ignored.has(n.id) ? "" : " Use by the analysis is not recorded here.")));
     const caseRows = Object.hasOwn(data.reactions, condition) ? data.reactions[condition] : undefined;
     if (n.support.kind === "free") selBox.append(el("p", "muted", "No support at this node."));
     else if (v.stressConverged !== true) selBox.append(el("p", "warn", v.stressConverged === false

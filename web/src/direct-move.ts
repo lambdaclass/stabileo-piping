@@ -1,7 +1,9 @@
+import { ciiNodeLinks } from "./cii-node-links.ts";
+import { importedReducers } from "./imported-reducer.ts";
 import { movePlane } from "./move-plane.ts";
 import { snapControl, type SnapMark } from "./plant-snap.ts";
 import { Camera, Raycaster, Vector2, Vector3, Vector4 } from "three";
-import { isArcPiece } from "./stress-data.ts";
+import { importedBendEdits } from "./stress-data.ts";
 import type { RouteRack } from "./bypass-rack.ts";
 import { clearanceTrials, clearSearch } from "./direct-move-search.ts";
 import { moveClearance } from "./move-clearance.ts";
@@ -111,7 +113,10 @@ export class DirectMove {
     if (id==null || !nodes.has(id) || (edge && edge.kind.kind!=="pipe")) return "Select a node or a straight pipe first.";
     const options = edge ? [edge.to,edge.from] : [id];
     const connected = (node:number) => net.edges.filter(e=>e.from===node || e.to===node);
-    const editable = (node:number) => connected(node).every(e=>e.kind.kind==="pipe" && !isArcPiece(net,e.id));
+    const {stations,tangentIssue} = importedBendEdits(net,nodes);
+    const reducers = importedReducers(net, nodes);
+    const cnodes = ciiNodeLinks(net, nodes);
+    const editable = (node:number) => !stations.has(node) && connected(node).every(e=>e.kind.kind==="pipe");
     const initial = group ? id : options.find(editable);
     if (initial==null) return "Pick a station away from equipment, valves and imported bend arcs.";
     onOpen();
@@ -359,10 +364,14 @@ export class DirectMove {
           note.textContent = problem || `${summary} · ${impact} ${snap}`;
           submit.disabled = !!problem || !candidate || (!consent.hidden && !accept.checked);
         } else {
-          if (!problem && net.nodes.some(n=>n.id!==node.id && distance(n.position,value)<1e-6))
+          // Closing a CNODE gap preserves two distinct IDs by design.
+          if (!problem && net.nodes.some(n => n.id !== node.id && distance(n.position, value) < 1e-6 &&
+              !cnodes.linked(node.id, n.id)))
             problem = "Move would merge distinct stations.";
           if (!problem && edges.some(e=>distance(pos(e.from===node.id?e.to:e.from),value)<1e-6))
             problem = "Move would collapse a connected run.";
+          if (!problem) problem = tangentIssue(node.id,value) ?? reducers.moveIssue(node.id, value) ??
+            cnodes.moveIssue(node.id, value) ?? "";
           const supportChanged = gapChanged() || frictionChanged() || rateChanged();
           note.textContent = problem || (supportChanged ? "Preview · Enter applies · Esc cancels" : edges.length+" connected · "+snap);
           submit.disabled = !!problem || (distance(value,node.position)===0 && !supportChanged);

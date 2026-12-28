@@ -664,6 +664,8 @@ export interface StressResult {
   nozzleLoadSets?: NozzleLoadSet[];
   /** Nodes whose automatic junction factors cannot be validated by the engine. */
   unverifiedSifNodes: number[];
+  /** Declared radii compiled as straight corners. Separate from junction SIF evidence. */
+  ignoredBendNodes?: number[];
   conditionId?: string;
   converged: boolean;
   pass: boolean;
@@ -769,8 +771,10 @@ export interface OccasionalStressResult {
   caseName: string;
   kFactor: number;
   passed: boolean;
-  /** False when the solves with the one-way supports free to lift could not be made. */
+  /** False if the case has unresolved stress factors or other verification issues. */
   verified?: boolean;
+  unverifiedSifNodes?: number[];
+  ignoredBendNodes?: number[];
   governingRatio: number;
   maxDisplacementM: number;
   maxOccDisplacementM: number;
@@ -782,6 +786,8 @@ export interface OccasionalStressResult {
 
 export interface HydrotestEdgeResult {
   edgeId: number;
+  /** Separate from the pressure-only hoop check. Absent on older results. */
+  longitudinalVerified?: boolean;
   slHydroMpa: number;
   slAllowableMpa: number;
   slRatio: number;
@@ -794,6 +800,9 @@ export interface HydrotestEdgeResult {
 
 export interface HydrotestResult {
   provenance?: CodeProvenance;
+  verified?: boolean;
+  ignoredBendNodes?: number[];
+  unverifiedSifNodes?: number[];
   testPressurePa: number;
   recommendedPressureUsed?: boolean;
   passed: boolean;
@@ -1427,6 +1436,39 @@ export function readProjectBundle(raw: unknown): PipingBundle {
   return normalizeBundle(raw);
 }
 
+/** These findings block approval without establishing that a numerical limit was exceeded. */
+export function isReviewSource(source: string): boolean {
+  return source === "range" || source === "npsh" || source === "ignoredBend";
+}
+
+/** Older engines only retained the compiler warning. Never infer a bend from the
+ * pipe radius alone — the compiler can also have modelled it successfully. */
+export function ignoredBendEvidence(network: PipingNetwork, raw: unknown, warnings: readonly string[],
+  issues: readonly Issue[] = []) {
+  const ids = new Set<number>();
+  let damaged = raw !== undefined && !Array.isArray(raw);
+  let known: Set<number> | undefined;
+  function add(id: unknown) {
+    known ??= new Set(network.nodes.map(n => n.id));
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id < 0 || !known.has(id)) damaged = true;
+    else ids.add(id);
+  }
+  if (Array.isArray(raw)) raw.forEach((id, i) => {
+    if (i && id <= raw[i-1]) damaged = true;
+    add(id);
+  });
+  function legacy(warning: string) {
+    const match = /^Node (\d+): .*bend radius/i.exec(warning);
+    if (match && /ignored|falling back/i.test(warning)) add(Number(match[1]));
+  }
+  warnings.forEach(legacy);
+  for (const issue of issues) {
+    if (issue.source === "ignoredBend") add(issue.nodeId);
+    else if (issue.source === "stress" && issue.severity === "warn") legacy(issue.message);
+  }
+  return { nodes: [...ids].sort((a,b) => a-b), damaged };
+}
+
 export function normalizeBundle(raw: unknown): PipingBundle {
   const root = asRec(raw);
   const netRaw = asRec(root.network ?? root);
@@ -1993,12 +2035,28 @@ export function normalizeBundle(raw: unknown): PipingBundle {
     (issues ??= []).push({ severity: "fail", source: "range", message });
   }
 
+  const bends = ignoredBendEvidence(network, stressRaw.ignoredBendNodes, stress.warnings, issues);
+  let legacyBend = false;
+  if (bends.nodes.length) {
+    stress.ignoredBendNodes = bends.nodes;
+    stress.pass = false;
+    const held = new Set(issues?.filter(i => i.source === "ignoredBend" && i.severity === "fail").map(i => i.nodeId));
+    for (const nodeId of bends.nodes) {
+      if (held.has(nodeId)) continue;
+      legacyBend = true;
+      const message = `N${nodeId} was solved as a straight corner. Review the ignored bend radius and recalculate.`;
+      issues ??= violations.map(message => ({severity: "fail", source: "Evaluation", message}));
+      violations.push(message);
+      issues.push({severity: "fail", source: "ignoredBend", nodeId, message});
+    }
+  }
+
   // The linear round-off bound is separate from solver convergence. In
   // particular, contact can converge without a linear certificate.
   const perCondition = stress.conditionStresses ?? [];
   const conditionGap = network.conditions.length > 1 && (perCondition.length !== order.size ||
     new Set(perCondition.map(c => c.conditionId)).size !== order.size || perCondition.some(c => !order.has(c.conditionId)));
-  const incompleteRows = damagedSummary || conditionGap || ranges.some(r => r.evidenceIncomplete) ||
+  const incompleteRows = bends.damaged || damagedSummary || conditionGap || ranges.some(r => r.evidenceIncomplete) ||
     incompleteSpringReadings(network, stressRaw) || !completeRuns(stressElemsRaw) ||
     asArray(stressRaw.conditionStresses ?? stressRaw.condition_stresses).some(c => !completeRuns(asArray(asRec(c).edges)));
   const missing = evalRaw.evidenceIncomplete === true || hydConverged === undefined || hydCertified === undefined ||
@@ -2011,12 +2069,14 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const stressFailure = caseOverload || stressConverged === false || stress.maxRatio > 1 ||
     stress.elements.some(e => !e.pressureThicknessOk || e.temperatureWithinLimits === false ||
       Math.max(e.sustainedRatio, e.expansionRatio, e.governingRatio) > 1) ||
-    (stress.pumpChecks ?? []).some(p => p.passed !== true);
+    (stress.pumpChecks ?? []).some(p => p.passed !== true &&
+      !(bends.nodes.length && p.edgeId != null && issues?.some(i =>
+        i.source === "api610" && i.edgeId === p.edgeId && i.severity === "warn")));
   if (stressFailure || incompleteRows) stress.pass = false;
   const numericalFailure = hydConverged === false || hydCertified === false || stressFailure ||
     clearance.collisionCount > 0 || cavitation;
   const reviewOnly = !numericalFailure && blockers.length > 0 && blockers.length === violations.length &&
-    blockers.every((i, k) => (i.source === "range" || i.source === "npsh") && i.message === violations[k]);
+    blockers.every((i, k) => isReviewSource(i.source) && i.message === violations[k]);
   const feasible = reportedFeasible && !missing && !numericalFailure && stress.pass &&
     !violations.length && !blockers.length;
   // Preserve independent failures when a legacy file is missing evidence.
@@ -2036,7 +2096,7 @@ export function normalizeBundle(raw: unknown): PipingBundle {
   const sets = stress.conditionReactions ?? [];
   const damagedReactions = supports.size > 0 && sets.length > 0 && (sets.length !== order.size ||
     new Set(sets.map(c => c.conditionId)).size !== sets.length || sets.some(c => !c.reactions.length || !order.has(c.conditionId)));
-  const stale = damagedReactions || missingMotion || legacyHold || missingPumpEvidence || missing || (reportedFeasible && !feasible);
+  const stale = damagedReactions || missingMotion || legacyHold || legacyBend || missingPumpEvidence || missing || (reportedFeasible && !feasible);
   const report = !stale && typeof root.report === "string" ? root.report : undefined;
   const importFormat = typeof root.format === "string" ? root.format : undefined;
   const importWarnings = Array.isArray(root.warnings) ? asStrArray(root.warnings) : undefined;

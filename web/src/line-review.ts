@@ -9,7 +9,7 @@ import { linePackage } from "./line-package.ts";
 import { fittingRegister, lineTakeoff } from "./line-takeoff.ts";
 import { spoolLengths } from "./spool-lengths.ts";
 import { loadAxes, type PlacedEquipment } from "./plant-equipment.ts";
-import type { EquipmentLoadRow } from "./plant-equipment-loads.ts";
+import { equipmentComparison, type EquipmentLoadRow } from "./plant-equipment-loads.ts";
 import { componentCells, componentColumns, unmatchedDatasheets } from "./class-component.ts";
 import { wallCells, wallColumns } from "./class-wall.ts";
 import { statusNames, type ClassRow } from "./piping-class.ts";
@@ -232,13 +232,7 @@ export function buildLineReview(
           r.port.tag + " / " + r.port.nozzle,
           [r.condition, r.label, r.friction].join(" · "),
           ...loadAxes.map((k) => (r.load ? String(+r.load[k].toFixed(6)) : "—")),
-          r.note ||
-            (!r.port.limits
-              ? "No limits"
-              : (r.exceeded.length ? "Over " + r.exceeded.join(", ").toUpperCase() : "Within entered limits") +
-                " · " +
-                Object.keys(r.ratios).length +
-                "/6"),
+          equipmentComparison(r),
           r.port.limits
             ? [
                 ...loadAxes

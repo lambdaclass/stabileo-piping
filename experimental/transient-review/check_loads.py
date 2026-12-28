@@ -3,6 +3,7 @@ No exit code authorizes load transfer or verifies support or device capacity.
 """
 import argparse
 import csv
+from decimal import Decimal, InvalidOperation
 import json
 import math
 import re
@@ -13,8 +14,14 @@ TRACE = ("run_id", "network_sha256", "condition_id", "event", "event_edge_id",
 RUN = TRACE + ("network_peak_stress_ratio",)
 # VerificationIssue in piping-stress/src/dynamics/transient.rs. A placeholder
 # such as "unverified" signals that the export lacks the solver's evidence.
-ISSUES = {"bilinearInitialStiffness", "sustainedContactFallback", "spanMeshLimit",
-          "modeSensitive", "coarseTimeStep"}
+ISSUES = {"bilinearInitialStiffness", "sustainedContactFallback", "spanMeshLimit", "unverifiedSif",
+          "ignoredBend", "modeSensitive", "modeNotCompared", "coarseTimeStep"}
+
+
+def valid_history_issues(codes):
+    # Histories may carry an explicit placeholder from an earlier engine.
+    return (len(codes) == len(set(codes)) and set(codes) <= ISSUES | {"unknownIssue", "unverified"}
+            and ("unverified" not in codes or len(codes) == 1))
 
 
 def require(ok, message):
@@ -134,17 +141,20 @@ def table(stream):
     return reader
 
 
-def timeline_check(stream, identity, support_times, device_times, dt=None):
+def timeline_check(stream, identity, support_times, device_times, dt=None, mass=None, record=None):
     """Stream the structural grid. Store only the instants cited in the load CSVs."""
     previous, probe, peak, count = None, None, 0.0, 0
     for row in table(stream):
         require(None not in row and None not in row.values(), "ragged timeline")
+        if mass is not None:
+            mass.check(row)
         require(all(row[k] == identity[k] for k in TRACE), "mixed timeline run, revision or stress evidence")
         node = int(row["probe_node_id"])
         t = number(row["time_s"])
         if previous is None:
             require(t == 0 and node >= 0, "invalid timeline origin or probe")
             probe = node
+            check_timeline_motion(record, probe, row)
         else:
             require(t > previous and node == probe, "invalid timeline clock or mixed probes")
             # Match the two midpoint expressions in transient.rs exactly.
@@ -168,6 +178,114 @@ def unique_keys(pairs):
 
 def finite(x):
     return type(x) in (int, float) and math.isfinite(x)
+
+
+def modal_mass(record):
+    """Only this solve's cumulative effective mass can clear this check."""
+    resolved = {} if record is None else record.get("resolved", {})
+    require(isinstance(resolved, dict), "invalid resolved run settings")
+    return classify_mass(resolved.get("modalMass"))
+
+
+def classify_mass(mass):
+    if mass is None:
+        return dict(modal_mass=None, modal_mass_check="unknown", low_mass_axes=[])
+    # The time-history command uses ModalOptions::default(). Do not let
+    # a lower target in a receipt relax that solver setting.
+    require(type(mass) is dict and set(mass) == {"x", "y", "z", "target"}
+            and all(type(v) in (int, float) and 0 <= v <= 1 for v in mass.values())
+            and mass["target"] == .9, "invalid modal mass evidence")
+    low = [k.upper() for k in ("x", "y", "z") if mass[k] < mass["target"]]
+    return dict(modal_mass=mass, modal_mass_check="belowTarget" if low else "meetsTarget", low_mass_axes=low)
+
+
+MASS_KEYS = ("x", "y", "z", "target")
+MASS_COLUMNS = ["modal_mass_" + k for k in MASS_KEYS]
+
+
+class MassColumns:
+    """Cross-check all rows and families with the separately retained run.
+
+    A legacy record has no declaration. Once declared, the four columns
+    must all be present, even for a basis with no available mass data.
+    """
+    def __init__(self, record):
+        self.present = None if record is None else "modal_mass_columns" in record
+        if self.present:
+            require(record["modal_mass_columns"] is True, "invalid modal mass declaration")
+        self.expected = None
+        self.bound = record is not None
+        if self.present:
+            mass = modal_mass(record)["modal_mass"]
+            self.expected = None if mass is None else tuple(mass[k] for k in MASS_KEYS)
+        self.previous = None
+
+    def check(self, row):
+        n = sum(k in row for k in MASS_COLUMNS)
+        require(n in (0, len(MASS_COLUMNS)), "incomplete modal mass columns")
+        if self.present is None:
+            self.present = bool(n)
+        require(self.present == bool(n), "modal mass columns differ across exports or run")
+        if not n:
+            return
+        cells = tuple(row[k] for k in MASS_COLUMNS)
+        if cells == self.previous:
+            return
+        values = None
+        if any(cells):
+            require(all(re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", s) for s in cells),
+                    "invalid modal mass number")
+            values = tuple(float(s) for s in cells)
+            # A decimal that underflows must not stand in for a true zero.
+            for value, text in zip(values, cells):
+                if value == 0:
+                    require(not re.search("[1-9]", text.lower().split("e")[0]), "invalid modal mass zero")
+            classify_mass(dict(zip(MASS_KEYS, values)))
+        if not self.bound:
+            self.expected, self.bound = values, True
+        require(values == self.expected, "modal mass differs across exports or run")
+        self.previous = cells
+
+
+def modal_evidence(record, columns):
+    """An axis can be represented and still have zero response in this event."""
+    mass = modal_mass(record)
+    if record is None and columns.expected is not None:
+        mass = classify_mass(dict(zip(MASS_KEYS, columns.expected)))
+    if mass["modal_mass"] is None:
+        source = "unknown"
+    elif record is None:
+        source = "csvOnly"
+    else:
+        source = "runAndCsv" if columns.present else "legacyRun"
+    mass["modal_mass_source"] = source
+    counts = record.get("load_rows") if record is not None else None
+    grid = record.get("resolved", {}) if record is not None else {}
+    motion = grid.get("damperMotion")
+    if isinstance(counts, dict) and counts.get("dampers") == 0:
+        status = "noDampers"
+    elif motion is None:
+        status = "unknown"
+    elif any(not item["modalMotion"] or item["reducedModalMotion"] is False for item in motion):
+        status = "unprojected"
+    else:
+        status = "projected"
+    review = record is None or mass["modal_mass_check"] != "meetsTarget" or status in ("unknown", "unprojected")
+    # The force comparison is independent of whether an axis projects.
+    # A support history or a probe timeline cannot reconstruct this check.
+    mode = "noDampers" if status == "noDampers" else grid.get("damperModeCheck", "unknown")
+    review |= mode not in ("withinThreshold", "noDampers")
+    evidence = dict(mass, damper_motion=motion, damper_motion_check=status, damper_mode_check=mode)
+    # A matched record can locate a hold outside the selected probes.
+    # A CSV alone supplies issue codes, never the affected node lists.
+    if "unverifiedSifNodes" in grid:
+        evidence["unverified_sif_nodes"] = grid["unverifiedSifNodes"]
+    if "ignoredBendNodes" in grid:
+        evidence["ignored_bend_nodes"] = grid["ignoredBendNodes"]
+    if "recordingOmissions" in grid:
+        evidence["recording_omissions"] = grid["recordingOmissions"]
+        review |= any(r["reason"] != "noReaction" for r in grid["recordingOmissions"])
+    return evidence, review
 
 
 def check_liquid(record, settings, options):
@@ -203,6 +321,53 @@ def check_liquid(record, settings, options):
             "frozen liquid differs from hydraulic basis")
 
 
+def check_omissions(grid, stress, probes, receipts):
+    """A legacy record has no omission list. Never infer a missing reaction as zero."""
+    if "recordingOmissions" not in grid:
+        return
+    rows = grid["recordingOmissions"]
+    require(type(rows) is list and rows, "invalid recording omissions")
+    selected = set(probes)
+    # With no explicit selection the event supplies its two end nodes.
+    # Their ids are not available from the record alone.
+    count = len(selected) or 2
+    limited = count * (grid["steps"] + 1) > 250_000
+    motion, supports = set(), set(receipts)
+    for row in rows:
+        require(type(row) is dict and set(row) == {"nodeId", "quantity", "reason"},
+                "invalid recording omission")
+        node, kind, reason = row["nodeId"], row["quantity"], row["reason"]
+        require(type(node) is int and 0 <= node < 2**53 and (not selected or node in selected),
+                "unexpected recording omission node")
+        if kind == "probeMotion":
+            require(stress.get("recordProbeMotion") is True and node not in motion and
+                    (reason == "sampleLimit" if limited else reason in ("stationUnavailable", "nonFiniteMotion")),
+                    "invalid or duplicate motion omission")
+            motion.add(node)
+        else:
+            # check_request requires every requested reaction to have a
+            # receipt. A sample-limit run cannot supply any such receipt.
+            require(kind == "supportHistory" and stress.get("recordSupportHistory") is True
+                    and node not in supports and reason in ("noReaction", "incompleteHistory"),
+                    "invalid or conflicting support omission")
+            supports.add(node)
+    require(len(motion) <= count and (not limited or stress.get("recordProbeMotion") is not True
+            or len(motion) == count), "incomplete motion omissions")
+    require(not receipts or supports == selected, "incomplete support recording coverage")
+
+
+def check_timeline_motion(record, node, columns):
+    if record is None:
+        return
+    rows = record.get("resolved", {}).get("recordingOmissions", [])
+    if rows:
+        missing = {r["nodeId"] for r in rows if r["quantity"] == "probeMotion"}
+        enabled = record["settings"]["stress"].get("recordProbeMotion") is True
+        motion = {"probe_point", "probe_ux_m", "probe_uy_m", "probe_uz_m", "probe_displacement_m"}
+        expected = motion if enabled and node not in missing else set()
+        require(motion.intersection(columns) == expected, "timeline motion contradicts run record")
+
+
 def check_request(record):
     """Legacy records lack run settings and liquid evidence."""
     require("support_history_error" not in record, "incomplete support histories")
@@ -233,6 +398,25 @@ def check_request(record):
     grid = record["resolved"]
     retained = grid["retainedModes"]
     require(integer(retained, 1) and retained <= stress["modes"], "invalid retained mode count")
+    # Earlier run records lack the two reduced-basis fields. Cross-check
+    # them whenever either is present, including a valid zero stress ratio.
+    require(isinstance(record.get("stress_issues"), str), "invalid stress issues")
+    codes = record["stress_issues"].split("|")
+    for code, field, label in (("unverifiedSif", "unverifiedSifNodes", "stress intensification factor"),
+                               ("ignoredBend", "ignoredBendNodes", "ignored bend")):
+        if code in codes or field in grid:
+            nodes = grid.get(field)
+            require(code in codes and type(nodes) is list and nodes and
+                    all(integer(n) for n in nodes) and nodes == sorted(set(nodes)),
+                    "inconsistent " + label + " evidence")
+    if retained == 1:
+        require("modeNotCompared" in codes, "one mode without a stress hold")
+    if {"reducedModes", "reducedPeakRatio"}.intersection(grid):
+        reduced = grid.get("reducedModes")
+        ratio = grid.get("reducedPeakRatio")
+        require(integer(reduced) and reduced < retained and "reducedPeakRatio" in grid and
+                (ratio is None if reduced == 0 else finite(ratio) and ratio >= 0) and
+                (reduced == 0) == ("modeNotCompared" in codes), "inconsistent reduced stress basis")
     dt, steps, duration, end = (grid[k] for k in ("timeStepS", "steps", "durationS", "lastSampleS"))
     # Structural history records every step. The last boundary can exceed
     # the requested duration, unlike a grid compressed to fit the request.
@@ -241,6 +425,19 @@ def check_request(record):
             and steps == max(1, math.ceil(duration/dt)) and end == steps*dt
             and finite(options.get("durationS", duration)) and options.get("durationS", duration) == duration,
             "inconsistent resolved clock")
+    if "sampleWindow" in grid:
+        # The ceiling step above leaves at most one endpoint and one
+        # midpoint beyond the duration. Count the complete generated grid
+        # independently of saved probes, supports and hydraulic decimation.
+        window = grid["sampleWindow"]
+        midpoint = ((steps - 1)*dt + end)/2
+        require(type(window) is dict and set(window) == {"lastMidpointS", "timelineSamples", "supportMidpoints"}
+                and finite(window["lastMidpointS"]) and window["lastMidpointS"] == midpoint
+                and type(window["timelineSamples"]) is int
+                and window["timelineSamples"] == steps + 1 - int(end > duration)
+                and type(window["supportMidpoints"]) is int
+                and window["supportMidpoints"] == steps - int(midpoint > duration),
+                "inconsistent sample window")
     onset = record["hydraulics"]["separation_time_s"]
     require(onset is None or onset <= end, "separation after final sample")
     receipts = record.get("support_histories", [])
@@ -257,26 +454,71 @@ def check_request(record):
                 and all(h[k] == receipts[0][k] for k in ("full_modes", "load_mode_check")),
                 "inconsistent modal receipt")
         seen.add(n)
+    require(not seen or len(probes)*steps <= 250_000, "support receipts exceed recording limit")
+    check_omissions(grid, stress, probes, seen)
     devices = stress["dampers"]
-    require(type(devices) is list and record["load_rows"]["dampers"] in (len(devices), 2*len(devices)),
+    rows = record["load_rows"]["dampers"]
+    require(type(devices) is list and type(rows) is int and rows in (len(devices), 2*len(devices)),
             "inconsistent damper count")
+    if "reducedModes" in grid:
+        require(rows == len(devices) * (2 if grid["reducedModes"] else 1), "inconsistent damper basis count")
     for d in devices:
         axis = d["axis"]
         require(integer(d["nodeId"]) and type(axis) is list and len(axis) == 3
                 and all(finite(x) for x in axis) and any(axis) and finite(d["dampingNsM"])
                 and d["dampingNsM"] > 0 and finite(d["deadbandMS"]) and d["deadbandMS"] >= 0,
                 "invalid damper settings")
+    if "damperModeCheck" in grid:
+        mode = grid["damperModeCheck"]
+        require(devices and "reducedModes" in grid and
+                (mode in ("withinThreshold", "review") if grid["reducedModes"] else mode == "notCompared"),
+                "inconsistent damper mode check")
+    if "damperMotion" in grid:
+        motion = grid["damperMotion"]
+        require(type(motion) is list and len(motion) == len(devices)
+                and (not devices or "reducedModes" in grid), "inconsistent damper motion count or basis")
+        for d, item in zip(devices, motion):
+            require(type(item) is dict and set(item) == {"nodeId", "modalMotion", "reducedModalMotion"}
+                    and integer(item["nodeId"]) and item["nodeId"] == d["nodeId"]
+                    and type(item["modalMotion"]) is bool, "invalid damper motion evidence")
+            reduced_motion = item["reducedModalMotion"]
+            require((type(reduced_motion) is bool if grid["reducedModes"] else reduced_motion is None)
+                    and (not reduced_motion or item["modalMotion"]), "inconsistent reduced damper motion")
     return dt
 
 
-def match_record(record, identity, counts, families, modes, checks):
-    """Check an independently retained run record, including the expected load families."""
+def check_damper_response(rows, motion):
+    # Rows have been paired and matched to settings by device number. Two
+    # dampers at the same node may act on different axes.
+    for row in rows:
+        item = motion[int(row["device"])-1]
+        basis = row["basis"]
+        if item["modalMotion" if basis == "full" else "reducedModalMotion"] is False:
+            fields = ["peak_force_on_pipe_N", "dissipated_energy_J", basis + "_N"]
+            if basis == "full":  # Neither basis projects the axis.
+                fields.append("difference_N")
+            # A validated no-comparison row leaves the simultaneous cells
+            # blank. Nonzero decimal inputs must not underflow to an accepted zero.
+            for key in fields:
+                value = row[key]
+                try:
+                    require(not value or Decimal(value).is_zero(), "nonzero damper response without modal motion")
+                except InvalidOperation as error:
+                    raise ValueError("invalid damper response") from error
+
+
+def match_identity(record, identity):
     for key in RUN:
         value = record[key]
         # JSON has one numeric type. Never let true compare equal to 1.
         expected = identity[key]
         valid_type = type(value) is type(expected) or (type(expected) is float and type(value) is int)
         require(valid_type and value == expected, "run record mismatch for " + key)
+
+
+def match_record(record, identity, counts, families, modes, checks):
+    """Check an independently retained run record, including the expected load families."""
+    match_identity(record, identity)
     rows = record["load_rows"]
     require(isinstance(rows, dict) and all(type(n) is int for n in rows.values()) and rows == counts,
             "missing or unexpected load rows for this run")
@@ -297,7 +539,12 @@ def match_record(record, identity, counts, families, modes, checks):
         if "timeline" in identity and probes:
             require(identity["timeline"]["probe_node_id"] in probes, "unexpected timeline probe")
         require(modes[1] == record["resolved"]["retainedModes"], "unexpected modal count")
+        if "reducedModes" in record["resolved"]:
+            require(record["resolved"]["reducedModes"] == (modes[0] or 0), "unexpected reduced mode count")
         nodes = {int(row["node_id"]) for row in families.get("supports", [])}
+        for omission in record["resolved"].get("recordingOmissions", []):
+            require(omission["reason"] != "noReaction" or omission["nodeId"] not in nodes,
+                    "omitted reaction appears in support comparison")
         for receipt in record.get("support_histories", []):
             require(receipt["full_modes"] == modes[1] and receipt["load_mode_check"] ==
                     checks.get("supports", "notCompared") and (not nodes or receipt["node_id"] in nodes),
@@ -310,17 +557,22 @@ def match_record(record, identity, counts, families, modes, checks):
             require(int(row["node_id"]) == d["nodeId"] and float(row["damping_Ns_m"]) == d["dampingNsM"]
                     and float(row["deadband_m_s"]) == d["deadbandMS"]
                     and [float(row["axis_"+a]) for a in "xyz"] == d["axis"], "damper settings mismatch")
+        if "damperModeCheck" in record["resolved"]:
+            require(record["resolved"]["damperModeCheck"] == checks.get("dampers"), "damper comparison mismatch")
+        if "damperMotion" in record["resolved"]:
+            check_damper_response(families.get("dampers", []), record["resolved"]["damperMotion"])
     return {k: flags[k] for k in ("pass", "warnings", "violations", "column_separation", "separation_time_s")}
 
 
 def inspect(files, timeline=None, expected_run=None):
     identity, checks, modes = None, {}, None
-    families, dt = {}, None
+    families, dt, record = {}, None, None
     if expected_run is not None:
         record = json.load(expected_run, object_pairs_hook=unique_keys)
         require(isinstance(record, dict) and record.get("format") == "piping-load-review/v1",
                 "unsupported run record")
         dt = check_request(record)
+    mass = MassColumns(record)
     counts = {"supports": 0, "dampers": 0}
     support_times, device_times = set(), set()
     for stream in files:
@@ -331,7 +583,10 @@ def inspect(files, timeline=None, expected_run=None):
         require(family not in checks, "duplicate load family")
         counts[family] = len(rows)
         families[family] = rows
+        if record is not None:
+            require(rows[0]["run_id"] == record["run_id"], "run record mismatch for run_id")
         for row in rows:
+            mass.check(row)
             current = {key: row[key] for key in RUN}
             identity = identity or current
             require(current == identity, "mixed runs, revisions or stress evidence")
@@ -351,14 +606,19 @@ def inspect(files, timeline=None, expected_run=None):
             re.fullmatch("[0-9a-f]{64}", identity["network_sha256"]), "missing run identity")
     require(identity["condition_id"].strip() and identity["event"] in ("valveClosure", "pumpTrip")
             and int(identity["event_edge_id"]) >= 0, "invalid event or case")
+    # A stale package may also have another clock. Identify the wrong run
+    # before testing sample times against the expected run's time step.
+    if expected_run is not None:
+        require(record["run_id"] == identity["run_id"], "run record mismatch for run_id")
     verified = identity["stress_verified"]
     issues = identity["stress_issues"].split("|") if identity["stress_issues"] else []
     require(verified in ("true", "false") and (verified == "true") == (not issues) and
             set(issues) <= ISSUES and len(issues) == len(set(issues)),
             "missing or contradictory stress evidence")
     require("modeSensitive" not in issues or modes[0] is not None, "mode sensitivity without reduced basis")
+    require(("modeNotCompared" in issues) == (modes[0] is None), "inconsistent modal stress comparison")
     if timeline is not None:
-        identity["timeline"] = timeline_check(timeline, identity, support_times, device_times, dt)
+        identity["timeline"] = timeline_check(timeline, identity, support_times, device_times, dt, mass, record)
     elif dt is not None:
         # Validate cited midpoints directly when no full timeline was supplied.
         for times in (support_times, device_times):
@@ -378,7 +638,9 @@ def inspect(files, timeline=None, expected_run=None):
         identity["expected_run_matched"] = True
         identity["hydraulics"] = flags
         review |= not flags["pass"] or bool(flags["warnings"] or flags["violations"] or flags["column_separation"])
-    return {**identity, "over_limit": over, "comparisons": checks, "review_required": review,
+    evidence, modal_review = modal_evidence(record, mass)
+    review |= modal_review
+    return {**identity, **evidence, "over_limit": over, "comparisons": checks, "review_required": review,
             "scope": "Export consistency only. No load transfer or capacity approval."}
 
 
@@ -388,7 +650,7 @@ if __name__ == "__main__":
     parser.add_argument("--timeline", type=argparse.FileType("r", encoding="utf-8-sig"), action="append",
                         help="cross-check a structural timeline from the same run")
     parser.add_argument("--expect-run", type=argparse.FileType("r", encoding="utf-8-sig"), action="append",
-                        help="check all load CSVs against a separately retained workbench run record JSON")
+                        help="check load CSVs against a retained run JSON; missing modal mass evidence requires review")
     try:
         args = parser.parse_args()
         if args.timeline and len(args.timeline) > 1:

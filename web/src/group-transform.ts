@@ -76,6 +76,43 @@ function checkJunctions(edges: PipingEdge[], nodes: Map<number, PipingNode>, run
   for (const {id,from,to} of edges) { add(id, from, to); add(id, to, from); }
 }
 
+// Index the final positions, including copied stations, only for this preview.
+// The distance test and the order of both diagnostics stay the same.
+function clashFinder(points: PipingNode[], moved: number) {
+  const clashes = (a: PipingNode, b: PipingNode) =>
+    a.id !== b.id && distance(a.position, b.position) <= minLength;
+  const scan = (after: PipingNode) => points.find(n => clashes(n, after));
+  // For small selections an index costs more than a handful of scans.
+  if (moved < 32 || points.length < 128) return scan;
+
+  // The power-of-two scale is exact for finite coordinates in the indexed
+  // range. The cell side exceeds twice the tolerance, so the nearest vertex
+  // and its eight incident cells cover every possible clash.
+  const scale = 2 ** Math.floor(Math.log2(0.5 / minLength));
+  const cells = new Map<string, number[]>();
+  for (const [i, {position}] of points.entries()) {
+    const [x, y, z] = position.map(v => Math.floor(v * scale));
+    if (![x, y, z].every(Number.isSafeInteger)) return scan;
+    const key = x + "," + y + "," + z;
+    const bucket = cells.get(key);
+    if (bucket) bucket.push(i);
+    else cells.set(key, [i]);
+  }
+  return (after: PipingNode) => {
+    const [x, y, z] = after.position.map(v => Math.round(v * scale));
+    let first = points.length;
+    for (const i of [x - 1, x]) for (const j of [y - 1, y]) for (const k of [z - 1, z]) {
+      const bucket = cells.get(i + "," + j + "," + k);
+      if (!bucket) continue;
+      for (const index of bucket) {
+        if (index >= first) break;
+        if (clashes(points[index], after)) { first = index; break; }
+      }
+    }
+    return points[first];
+  };
+}
+
 /** A candidate edit, independent of both the live network and solver results. */
 export function previewGroupTransform(net: PipingNetwork, ids: ReadonlySet<number>, op: GroupTransform): Preview {
   const selected = net.edges.filter(e => ids.has(e.id));
@@ -144,9 +181,10 @@ export function previewGroupTransform(net: PipingNetwork, ids: ReadonlySet<numbe
   const changed = new Set(nodes.filter(({before,after}) => copy ? after.id !== target.id :
     distance(before.position, after.position) > 0).map(({after}) => after.id));
   if (!changed.size) throw Error("No change. Adjust the transformation.");
+  const findClash = clashFinder(network.nodes, changed.size);
   for (const {after} of nodes) {
     if (!changed.has(after.id)) continue;
-    const clash = network.nodes.find(n => n.id !== after.id && distance(n.position, after.position) <= minLength);
+    const clash = findClash(after);
     if (clash) throw Error(`N${after.id} would coincide with N${clash.id}. Choose a different position.`);
   }
 
@@ -295,6 +333,27 @@ export function openGroupTransform(host: HTMLElement, net: PipingNetwork, select
     }
   };
   let preview: Preview | undefined;
+  // Keep rows and scroll position across valid edits. Use a plain array
+  // so that looking up a row never walks a live table collection.
+  const rows: Text[][] = [];
+  function renderChanges(nodes: Preview["nodes"]) {
+    if (nodes.length !== rows.length) {
+      tbody.replaceChildren();
+      rows.length = 0;
+      const fragment = document.createDocumentFragment();
+      for (const _ of nodes) {
+        const row = document.createElement("tr");
+        rows.push([0, 1, 2].map(() => row.insertCell().appendChild(document.createTextNode(""))));
+        fragment.append(row);
+      }
+      tbody.append(fragment);
+    }
+    nodes.forEach(({before, after}, i) => {
+      const label = "N" + before.id + (before.id === after.id ? "" : " → N" + after.id);
+      const values = [label, format(before.position), format(after.position)];
+      rows[i].forEach((cell, j) => { if (cell.data !== values[j]) cell.data = values[j]; });
+    });
+  }
   function refresh() {
     for (const row of dialog.querySelectorAll<HTMLElement>("[data-mode]")) {
       row.hidden = !row.dataset.mode!.split(" ").includes(kind.value);
@@ -303,10 +362,9 @@ export function openGroupTransform(host: HTMLElement, net: PipingNetwork, select
     el("reference").textContent = kind.value === "copy" ? "Copy from node" : "Pivot";
     preview = undefined;
     submit.disabled = true;
-    consent.hidden = el("changes").hidden = true;
+    consent.hidden = true;
     confirmed.checked = false;
     svg.replaceChildren();
-    tbody.replaceChildren();
     try {
       if (net !== currentNetwork() || JSON.stringify(net) !== snapshot) throw Error("Model changed. Select the pipes again.");
       const draft = previewGroupTransform(net, ids, operation());
@@ -317,16 +375,13 @@ export function openGroupTransform(host: HTMLElement, net: PipingNetwork, select
       status.textContent = runs.join(", ") + (neighbours.length ? " · Adjacent pipes will change: " + neighbours.join(", ") : "");
       status.className = neighbours.length ? "gt-adjacent" : "";
       consent.hidden = neighbours.length === 0;
-      for (const {before, after} of draft.nodes) {
-        const row = tbody.insertRow();
-        row.insertCell().textContent = "N" + before.id + (before.id === after.id ? "" : " → N" + after.id);
-        row.insertCell().textContent = format(before.position);
-        row.insertCell().textContent = format(after.position);
-      }
+      renderChanges(draft.nodes);
       el("changes").hidden = false;
       preview = draft;
       submit.disabled = !consent.hidden;
     } catch (error) {
+      el("changes").hidden = true;
+      renderChanges([]);
       status.className = "gt-error";
       status.textContent = error instanceof Error ? error.message : String(error);
     }

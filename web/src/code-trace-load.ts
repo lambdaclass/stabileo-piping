@@ -1,3 +1,5 @@
+import { ignoredBendReview } from "./design-check.ts";
+import { hydrotestReview } from "./load-cases.ts";
 import type { CodeProvenance, HydrotestResult, OccasionalStressResult } from "./types.ts";
 
 // Code trace for the separate occasional (§302.3.6) and hydrotest (§345) tools.
@@ -21,7 +23,8 @@ export interface LoadRow {
   allowable: number | null;
   unit: "MPa";
   ratio: number | null;
-  /** Solver edge decision. Even an unverified case can show an overload. */
+  /** Each hydrotest row follows its own check. An overload always fails. */
+  longitudinalVerified?: boolean;
   pass: boolean | null;
   limit: string;
   parts?: { slMpa: number | null; sOccMpa: number | null };
@@ -38,6 +41,8 @@ export interface LoadTrace {
   rows: LoadRow[];
   missing: string[];
   warnings: string[];
+  ignoredBendNodes?: number[];
+  unverifiedSifNodes?: number[];
   limits: string[];
 }
 
@@ -68,9 +73,13 @@ export function traceOccasional(
 ): LoadTrace {
   const missing: string[] = [];
   const provenance = provenanceOf(result, missing);
-  const verified = typeof result.verified === "boolean" ? result.verified : null;
-  if (verified === null) missing.push("The solver did not report whether the lift-off solves were made (verified).");
-  else if (!verified) missing.push("Unverified: the solves with one-way supports free to lift could not be made. Only overloads are reported as failures. Other decisions are incomplete.");
+  const { ignoredBendNodes, unverifiedSifNodes } = result;
+  const verified = ignoredBendNodes?.length || unverifiedSifNodes?.length ? false
+    : typeof result.verified === "boolean" ? result.verified : null;
+  if (verified === null) missing.push("The solver did not report verification of this occasional case.");
+  else if (!verified) missing.push("Unverified occasional case. Only overloads are reported as failures. Review the solver warnings.");
+  if (ignoredBendNodes?.length) missing.push(ignoredBendReview(ignoredBendNodes));
+  if (unverifiedSifNodes?.length) missing.push("Unverified SIFs at " + unverifiedSifNodes.map(n => "N"+n).join(", ") + ".");
   const inputs: LoadInput[] = [
     { label: "Case", value: result.caseName, unit: "", origin: "solver" },
     { label: "k factor", value: String(result.kFactor), unit: "", origin: "solver" },
@@ -99,6 +108,8 @@ export function traceOccasional(
   if (!result.reactions?.length) missing.push("No support reactions in this occasional result.");
   return {
     kind: "occasional",
+    ...(ignoredBendNodes?.length ? {ignoredBendNodes: [...ignoredBendNodes]} : {}),
+    ...(unverifiedSifNodes?.length ? {unverifiedSifNodes: [...unverifiedSifNodes]} : {}),
     caseName: result.caseName,
     inputs,
     ...(provenance ? { provenance } : {}),
@@ -119,6 +130,8 @@ export function traceOccasional(
 export function traceHydrotest(result: HydrotestResult, request: { testPressurePa?: number } = {}): LoadTrace {
   const missing: string[] = [];
   const provenance = provenanceOf(result, missing);
+  const review = hydrotestReview(result);
+  if (review.reason) missing.push(review.reason);
   const recommended = result.recommendedPressureUsed;
   const pressureOrigin: LoadOrigin = recommended === true ? "solver (recommended §345.4.2)" : recommended === false ? "user" : "solver";
   if (recommended === undefined) missing.push("The solver did not report whether the test pressure was the §345.4.2 recommendation.");
@@ -126,6 +139,7 @@ export function traceHydrotest(result: HydrotestResult, request: { testPressureP
     missing.push(`Requested ${request.testPressurePa} Pa differs from the solver's ${result.testPressurePa} Pa.`);
   const rows: LoadRow[] = [];
   for (const e of result.edges) {
+    const decision = review.byEdge.get(e.edgeId)!;
     if ([e.slHydroMpa,e.slAllowableMpa,e.slRatio,e.hoopMpa,e.hoopAllowableMpa,e.hoopRatio].some(v=>num(v)===null))
       missing.push(`E${e.edgeId} has an incomplete hydrotest result.`);
     rows.push({
@@ -136,7 +150,8 @@ export function traceHydrotest(result: HydrotestResult, request: { testPressureP
       allowable: num(e.slAllowableMpa),
       unit: "MPa",
       ratio: num(e.slRatio),
-      pass: e.passed,
+      longitudinalVerified: decision.longitudinalVerified,
+      pass: decision.sl,
       limit: "0.90·S_y — conservative project limit, not a B31.3 clause",
     });
     rows.push({
@@ -147,7 +162,7 @@ export function traceHydrotest(result: HydrotestResult, request: { testPressureP
       allowable: num(e.hoopAllowableMpa),
       unit: "MPa",
       ratio: num(e.hoopRatio),
-      pass: e.passed,
+      pass: decision.hoop,
       limit: "S_y (§345.2.1(a)), minimum wall of new pipe",
     });
   }
@@ -160,16 +175,18 @@ export function traceHydrotest(result: HydrotestResult, request: { testPressureP
       { label: "Temperature", value: "ambient", unit: "", origin: "solver" },
     ],
     ...(provenance ? { provenance } : {}),
-    verified: null,
-    passed: result.passed,
+    ...(result.ignoredBendNodes?.length ? {ignoredBendNodes: [...result.ignoredBendNodes]} : {}),
+    ...(result.unverifiedSifNodes?.length ? {unverifiedSifNodes: [...result.unverifiedSifNodes]} : {}),
+    verified: result.verified === undefined ? null : review.verified,
+    passed: review.verdict === "INCOMPLETE" ? null : review.verdict === "PASS",
     governingRatio: num(result.governingRatio),
     rows: rows.sort((a, b) => (b.ratio ?? -1) - (a.ratio ?? -1)),
     missing,
     warnings: [...result.warnings],
     limits: [
       "Pneumatic tests (§345.5), elevation head across tall risers and spring-hanger travel stops are outside the check.",
-      "The pass flag is per edge and covers both rows; each row's ratio is the solver's.",
-      "Only the peak displacement is reported, not nodal values.",
+      "Each row checks its own ratio. Hoop stress at the stated pressure does not establish the required minimum test pressure.",
+      "This trace excludes nodal displacements.",
     ],
   };
 }
@@ -189,19 +206,21 @@ export function renderLoadTrace(t: LoadTrace, maxRows = 500): string {
   const rows = t.rows
     .slice(0, maxRows)
     .map(
-      r => `<tr data-edge="${r.edgeId}"><td>E${r.edgeId}</td><td>${esc(r.equation)}${r.parts ? `<small>${fmt(r.parts.slMpa,2)} + ${fmt(r.parts.sOccMpa,2)} MPa</small>` : ""}</td><td class="num">${fmt(r.computed)}</td><td class="num">${fmt(r.allowable)}</td><td>${r.unit}</td><td class="num">${r.ratio === null ? "—" : (r.ratio * 100).toFixed(1) + "%"}</td><td>${esc(r.limit)}</td></tr>`,
+      r => `<tr data-edge="${r.edgeId}"><td>E${r.edgeId}</td><td>${esc(r.equation)}${r.parts ? `<small>${fmt(r.parts.slMpa,2)} + ${fmt(r.parts.sOccMpa,2)} MPa</small>` : ""}</td><td class="num">${fmt(r.computed)}</td><td class="num">${fmt(r.allowable)}</td><td>${r.unit}</td><td class="num">${r.ratio === null ? "—" : (r.ratio * 100).toFixed(1) + "%"}</td><td>${esc(r.limit)}</td>${t.kind === "hydrotest" ? `<td>${r.pass === null ? "INCOMPLETE" : r.pass ? "PASS" : "FAIL"}</td>` : ""}</tr>`,
     )
     .join("");
   const list = (title: string, items: string[]) =>
     items.length ? `<p class="trace-label">${title}</p><ul>${items.map(x => `<li>${esc(x)}</li>`).join("")}</ul>` : "";
   return `<details class="code-trace-load" data-kind="${t.kind}"><summary>Code trace · ${esc(t.caseName)} · ${t.rows.length} checks</summary>
 ${prov}<ul class="trace-inputs">${inputs}</ul>
-<div class="trace-table"><table><thead><tr><th>Run</th><th>Equation</th><th>Computed</th><th>Allowable</th><th>Unit</th><th>Ratio</th><th>Limit</th></tr></thead><tbody>${rows}</tbody></table></div>
+<div class="trace-table"><table><thead><tr><th>Run</th><th>Equation</th><th>Computed</th><th>Allowable</th><th>Unit</th><th>Ratio</th><th>Limit</th>${t.kind === "hydrotest" ? "<th>Status</th>" : ""}</tr></thead><tbody>${rows}</tbody></table></div>
 ${t.rows.length > maxRows ? `<p class="trace-more">${t.rows.length - maxRows} more rows in the JSON.</p>` : ""}
 ${list("Missing", t.missing)}${list("Solver warnings", t.warnings)}<details class="trace-limits"><summary>Limits and exclusions</summary>${list("Limits", [...t.limits, ...(t.provenance?.exclusions ?? [])])}</details>
 </details>`;
 }
 
-export function loadTraceJson(traces: LoadTrace[], solverVersion: string, networkSha256: string, unverifiedSifNodes: number[]): string {
-  return JSON.stringify({ format:"piping-load-trace/1", solverVersion, networkSha256, unverifiedSifNodes, traces }, null, 2);
+export function loadTraceJson(traces: LoadTrace[], solverVersion: string, networkSha256: string, unverifiedSifNodes: number[],
+  ignoredBendNodes: number[] = []): string {
+  return JSON.stringify({ format:"piping-load-trace/1", solverVersion, networkSha256, unverifiedSifNodes,
+    ...(ignoredBendNodes.length ? {ignoredBendNodes} : {}), traces }, null, 2);
 }

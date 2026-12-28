@@ -14,6 +14,35 @@ A boundary condition, node name or drawn vessel cannot identify a mechanical noz
 
 **CSV** saves the selected report. **CSV (all)** and **Print / PDF** include the same rows. Editing a model clears the previous tables and printable content. If the solve fails, exports remain disabled until a successful solve or restoration of a solved model. The network SHA-256 matches the serialized model used by offline review. It identifies the network only. The vessel assignments, solver options and reporting units are outside that hash.
 
+## When a bend was omitted
+
+Check **Review** for the node numbers. If the structural solve replaced
+a declared bend with a straight corner, the loads belong to that
+simplified model. The change in flexibility can affect equipment away
+from the bend. Review the geometry and support location, then solve
+again before using these loads.
+
+- The schedule keeps simultaneous vectors. Equipment sheets, their CSV
+  and the line package show any exceeded component alongside the warning.
+  A comparison below the entered limits remains incomplete.
+- Pump routing and seat feedback retain numerical utilization for review.
+  Check the operating and frictionless cases separately. Purchaser
+  requirements still apply. The vertical pump study requires a fresh
+  solve with the bend resolved.
+- **Relieve Pump Nozzles** leaves the network unchanged if the original
+  solve omitted a bend and skips trial layouts with that problem. The
+  workbench keeps an overload visible and withholds **Apply to Network**.
+  When no bend was omitted the engineer can still apply a trial rest
+  and undo it as one revision.
+
+The browser test uses a shortened public pump-to-vessel line. With a
+straight joint at N8 and no radius at N14, the trial adds a rest at
+N8. Declaring a radius at the existing rest at N14 leaves the original
+loads for review. The first pump exceeds Table 5 and reaches 94.2% on
+the Annex F basis. Its row retains the purchaser approval requirement. A hot variant exercises overloads.
+The native regression explicitly turns off nonlinear contact. Its
+numerical ratios should not be compared with the workbench defaults.
+
 ## Regression checks
 
 Run `cargo test --locked -p piping-stress --test api610_nozzle_loads`. A pump with a 3 m cantilever on its discharge has no suction demand. All six discharge components match the opposite signed anchor reactions of the isolated cantilever. A second model compares every condition and friction variant with its own solve.

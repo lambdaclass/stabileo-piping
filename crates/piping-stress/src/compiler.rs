@@ -212,6 +212,8 @@ pub(crate) struct CompiledModel {
     /// Rotational springs projected into the principal frames of inclined branches.
     pub inclined_fittings: Vec<InclinedFitting>,
     pub unverified_sif_nodes: BTreeSet<NodeId>,
+    /// Positive corner radii requested on incoming pipes but omitted from this frame.
+    pub ignored_bend_nodes: BTreeSet<NodeId>,
     pub warnings: Vec<String>,
     /// Plan translation subtracted from every node's x, y when the model was built about the
     /// plan centre (`[0, 0]` otherwise). Positions taken from the network must have it
@@ -730,6 +732,7 @@ pub(crate) fn compile_frame(
         }
     }
 
+    let mut ignored_bend_nodes = BTreeSet::new();
     for (&corner_id, connected) in &node_edges {
         // Check whether any incoming pipe at this corner requests a bend radius.
         let mut incoming_candidates: Vec<(usize, f64)> = connected
@@ -750,8 +753,14 @@ pub(crate) fn compile_frame(
         incoming_candidates.sort_by_key(|&(idx, _)| resolved_edges[idx].edge.id);
         let (in_idx, radius) = incoming_candidates[0];
 
+        // Keep the typed evidence at the five existing fallback decisions.
+        // Other warnings (e.g. flanged ends) can describe a modelled bend.
+        let mut ignore_bend = |message: String| {
+            ignored_bend_nodes.insert(corner_id);
+            warnings.push(message);
+        };
         if connected.len() != 2 {
-            warnings.push(format!(
+            ignore_bend(format!(
                 "Node {}: bend radius {:.3} m ignored (expected 2 connected pipes, found {}); using straight corner.",
                 corner_id,
                 radius,
@@ -771,7 +780,7 @@ pub(crate) fn compile_frame(
                 .values()
                 .any(|case| case.loads.contains_key(&corner_id))
         {
-            warnings.push(format!(
+            ignore_bend(format!(
                 "Node {}: bend radius {:.3} m ignored because corner carries a support, snubber or nodal load; using straight corner.",
                 corner_id, radius
             ));
@@ -784,7 +793,7 @@ pub(crate) fn compile_frame(
             connected[0]
         };
         if !resolved_edges[in_idx].is_pipe || !resolved_edges[out_idx].is_pipe {
-            warnings.push(format!(
+            ignore_bend(format!(
                 "Node {}: bend radius {:.3} m ignored because adjacent edge is not a pipe; using straight corner.",
                 corner_id, radius
             ));
@@ -806,7 +815,7 @@ pub(crate) fn compile_frame(
         let theta = cos_theta.acos();
         let deflection = PI - theta;
         if !(deflection > 1e-3 && theta > 1e-3) {
-            warnings.push(format!(
+            ignore_bend(format!(
                 "Node {}: connected pipes are collinear; bend radius {:.3} m ignored.",
                 corner_id, radius
             ));
@@ -830,7 +839,7 @@ pub(crate) fn compile_frame(
             && tangent + other_trim_in < 0.98 * len1
             && tangent + other_trim_out < 0.98 * len2)
         {
-            warnings.push(format!(
+            ignore_bend(format!(
                 "Node {}: insufficient tangent length ({:.3} m needed) for bend radius {:.3} m; falling back to straight corner.",
                 corner_id, tangent, radius
             ));
@@ -2404,6 +2413,7 @@ pub(crate) fn compile_frame(
         tees,
         inclined_fittings,
         unverified_sif_nodes,
+        ignored_bend_nodes,
         warnings,
         plan_offset: offset,
         vertical_bearings,

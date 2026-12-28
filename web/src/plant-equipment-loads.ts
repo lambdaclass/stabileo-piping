@@ -55,7 +55,9 @@ export function equipmentLoads(bundle: PipingBundle): EquipmentLoadRow[] {
         label: c.label,
         friction: c.repeat ? "μ = 0" : "Model",
         load,
-        note,
+        // Geometry withholds acceptance. Finite simultaneous loads still
+        // show their ratios and any exceedances.
+        note: [note, c.geometryNote].filter(Boolean).join(" · "),
         ratios: note ? {} : ratios,
         exceeded: note ? [] : exceeded,
       });
@@ -64,16 +66,15 @@ export function equipmentLoads(bundle: PipingBundle): EquipmentLoadRow[] {
   return rows;
 }
 
-function comparison(r: EquipmentLoadRow) {
-  if (r.note) return r.note + " · no check";
+export function equipmentComparison(r: EquipmentLoadRow) {
+  const count = Object.keys(r.ratios).length;
+  if (r.note && !count) return r.note + " · no check";
   if (!r.port.limits) return "No limits";
-  const compressor=r.port.kind==="compressor";
-  return (
-    (r.exceeded.length ? "Over " + r.exceeded.join(", ").toUpperCase() : "Within entered limits") +
-    " · " +
-    Object.keys(r.ratios).length +
-    "/6" + (compressor ? " · Plant components only. Machine axes and interaction unchecked." : "")
-  );
+  const result = r.exceeded.length
+    ? "Over " + r.exceeded.join(", ").toUpperCase()
+    : r.note ? "Incomplete" : "Within entered limits";
+  return result + " · " + count + "/6" + (r.note ? " · " + r.note : "") +
+    (r.port.kind === "compressor" ? " · Plant components only. Machine axes and interaction unchecked." : "");
 }
 
 export function equipmentLoadsCsv(bundle: PipingBundle) {
@@ -110,7 +111,7 @@ export function equipmentLoadsCsv(bundle: PipingBundle) {
     ...loadAxes.map((k) => r.port.limits?.[k]),
     ...loadAxes.map((k) => r.ratios[k]),
     r.port.limits?.source,
-    comparison(r),
+    equipmentComparison(r),
     "Pipe on equipment at face · global Z up · independent components only",
     bundle.network.name,
     hash,
@@ -165,7 +166,7 @@ export function renderEquipmentLoads(target: HTMLElement, bundle: PipingBundle) 
       if (row.exceeded.includes(axis)) td.className = "pe-exceeded";
     }
     const result = tr.insertCell();
-    result.textContent = comparison(row);
+    result.textContent = equipmentComparison(row);
     if (row.note || row.exceeded.length) result.className = "pe-exceeded";
   }
   target.replaceChildren(table);

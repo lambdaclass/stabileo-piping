@@ -604,6 +604,58 @@ mod tests {
     }
 
     #[test]
+    fn pipeline_geometry_blocks_signoff_without_masking_occasional_overloads() {
+        let input: Value = serde_json::from_str(
+            include_str!("../../../docs/examples/rotation-bend.json")
+        ).unwrap();
+        let mut net = input["network"].clone();
+        // D/t above 20 isolates geometry from the separate B31.4 wall screen.
+        for edge in net["edges"].as_array_mut().unwrap() {
+            edge["kind"]["dn"] = json!(150);
+        }
+        let mut clear = net.clone();
+        clear["edges"][1]["kind"]["bend_radius_m"] = Value::Null;
+        for code in ["B31.4", "B31.8"] {
+            let run = |network: &Value, cases: Value| {
+                parse_ok_response(&execute_json(&json!({
+                    "command": "checkPipelineCode",
+                    "network": network,
+                    "pipeline": {"code": code, "restraint": "unrestrained"},
+                    "occasional": cases,
+                }).to_string()))
+            };
+            let steady = run(&net, json!([]));
+            assert_eq!(steady["ignoredBendNodes"], json!([3]));
+            assert_eq!(steady["converged"], true);
+            assert_eq!(steady["verified"], false);
+            assert_eq!(steady["passed"], false);
+            assert!(steady["maxRatio"].as_f64().unwrap() < 1.0);
+
+            for acceleration in [0.1, 200.0] {
+                let cases = json!([{"name": "Y", "accelerationG": [0.0, acceleration, 0.0]}]);
+                let held = run(&net, cases.clone());
+                let control = run(&clear, cases);
+                assert_eq!(held["steadyMaxRatio"], steady["maxRatio"]);
+                for (result, reference) in [
+                    (&held, &control),
+                    (&held["occasional"][0], &control["occasional"][0]),
+                ] {
+                    assert_eq!(result["ignoredBendNodes"], json!([3]));
+                    assert!(result.get("unverifiedSifNodes").is_none());
+                    assert_eq!(result["verified"], false);
+                    assert_eq!(result["passed"], false);
+                    assert_eq!(result["edges"][1]["passed"], false);
+                    assert_eq!(result["maxRatio"], reference["maxRatio"]);
+                    assert_eq!(result["maxRatio"].as_f64().unwrap() > 1.0, acceleration > 1.0);
+                    assert!(reference.get("ignoredBendNodes").is_none());
+                    assert_eq!(reference["verified"], true);
+                    assert_eq!(reference["passed"], acceleration < 1.0);
+                }
+            }
+        }
+    }
+
+    #[test]
     fn check_pipeline_code_b31_4_and_b31_8_on_pump_to_vessel() {
         let net = parse_ok_response(&execute_json(
             &json!({ "command": "loadExample", "name": "pump-to-vessel" }).to_string(),
@@ -726,6 +778,135 @@ mod tests {
     }
 
     #[test]
+    fn surge_history_retains_unverified_branch_factors_in_the_verdict() {
+        let mut request = json!({
+            "command":"analyzeSurge", "network":crate::examples::pump_to_vessel_example(),
+            "event":{"kind":"pumpTrip","edgeId":4,"inertia":{"inertiaKgM2":1,"speedRpm":1480}},
+            "options":{"durationS":0.001,"minReaches":4,"historyNodes":[5,7,13],
+                       "demandModel":"orifice","fluidBulkModulusPa":2.19e9},
+            "stress":{"timeHistory":true,"modes":2,"dynamicLoadFactor":0,
+                      "recordSupportHistory":true,"recordProbeMotion":true}
+        });
+        let original = request["network"].clone();
+        for variant in ["original", "lateral", "oversize"] {
+            request["network"] = original.clone();
+            let net = &mut request["network"];
+            match variant {
+                "lateral" => {
+                    let n = net["nodes"].as_array_mut().unwrap().iter_mut().find(|n| n["id"] == 3).unwrap();
+                    n["position"][0] = json!(n["position"][0].as_f64().unwrap() + 0.35);
+                }
+                "oversize" => {
+                    let e = net["edges"].as_array_mut().unwrap().iter_mut().find(|e| e["id"] == 2).unwrap();
+                    e["kind"]["dn"] = json!(300);
+                }
+                _ => {}
+            }
+            let out = parse_ok_response(&execute_json(&request.to_string()));
+            let h = &out["structuralHistory"];
+            let valid = variant == "original";
+            assert_eq!(out["pass"], true);
+            assert_eq!(h["supportModeCheck"], "withinThreshold");
+            assert_eq!(h["verified"], valid, "{variant}");
+            assert!(!h["supportHistory"].as_array().unwrap().is_empty());
+            let edges = h["edgePeaks"].as_array().unwrap();
+            assert!(!edges.is_empty());
+            for edge in edges {
+                assert!(edge["ratio"].as_f64().unwrap() < 1.);
+                assert_eq!(edge["passed"], valid, "{variant}");
+            }
+            if valid {
+                assert_eq!(h["verificationIssues"], json!([]));
+                assert!(h.get("unverifiedSifNodes").is_none());
+            } else {
+                assert_eq!(h["verificationIssues"], json!(["unverifiedSif"]));
+                assert_eq!(h["unverifiedSifNodes"], json!([3]));
+            }
+        }
+    }
+
+    #[test]
+    fn ignored_bends_hold_both_surge_checks_without_changing_the_solved_geometry() {
+        let mut request = json!({
+            "command":"analyzeSurge", "network":pump_to_vessel_example(),
+            "event":{"kind":"pumpTrip","edgeId":4,"inertia":{"inertiaKgM2":1,"speedRpm":1480}},
+            "options":{"durationS":0.001,"minReaches":4,"historyNodes":[5,7,13],
+                       "demandModel":"orifice","fluidBulkModulusPa":2.19e9},
+            "stress":{"timeHistory":true,"modes":2,"dynamicLoadFactor":2,
+                      "recordSupportHistory":true,"recordProbeMotion":true}
+        });
+        // One existing bend at a new rest, a tee, a pump connection, a
+        // collinear pair and an oversized radius. Other arcs remain valid.
+        let net = &mut request["network"];
+        for (id, kind) in [(2, "rest"), (4, "free"), (12, "free")] {
+            let n = net["nodes"].as_array_mut().unwrap().iter_mut().find(|n| n["id"] == id).unwrap();
+            n["support"] = json!({"kind":kind});
+        }
+        for (id, radius) in [(2, 0.25), (3, 0.25), (12, 0.25), (15, 20.0)] {
+            let e = net["edges"].as_array_mut().unwrap().iter_mut().find(|e| e["id"] == id).unwrap();
+            e["kind"]["bend_radius_m"] = json!(radius);
+        }
+        let data = parse_ok_response(&execute_json(&request.to_string()));
+        for e in request["network"]["edges"].as_array_mut().unwrap() {
+            if [1, 2, 3, 12, 15].iter().any(|id| e["id"] == *id) {
+                e["kind"].as_object_mut().unwrap().remove("bend_radius_m");
+            }
+        }
+        let control = parse_ok_response(&execute_json(&request.to_string()));
+        assert_eq!(data["pass"], true);
+        let history = &data["structuralHistory"];
+        assert_eq!(history["verificationIssues"], json!(["ignoredBend"]));
+        assert_eq!(history["supportModeCheck"], "withinThreshold");
+        assert!(!history["supportHistory"].as_array().unwrap().is_empty());
+        assert_eq!(data["occasionalStress"]["passed"], false);
+        for (key, rows) in [("structuralHistory", "edgePeaks"), ("occasionalStress", "edges")] {
+            let (held, clear) = (&data[key], &control[key]);
+            assert_eq!(held["verified"], false);
+            assert_eq!(held["ignoredBendNodes"], json!([2, 3, 4, 12, 15]));
+            assert!(held.get("unverifiedSifNodes").is_none());
+            assert_eq!(clear["verified"], true);
+            assert!(clear.get("ignoredBendNodes").is_none());
+            let edges = held[rows].as_array().unwrap();
+            let reference = clear[rows].as_array().unwrap();
+            assert!(!edges.is_empty() && edges.len() == reference.len());
+            for edge in edges {
+                let other = reference.iter().find(|e| e["edgeId"] == edge["edgeId"]).unwrap();
+                assert_eq!(edge["passed"], false);
+                assert_eq!(other["passed"], true);
+                assert!((edge["ratio"].as_f64().unwrap() - other["ratio"].as_f64().unwrap()).abs() < 1e-8);
+            }
+        }
+    }
+
+    #[test]
+    fn ignored_bend_blocks_precomputed_loads_including_an_older_result_without_the_field() {
+        let mut net = pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 2).unwrap().support = piping_ir::SupportKind::Rest { friction: 0. };
+        let spectrum = parse_ok_response(&execute_json(&json!({
+            "command":"solveResponseSpectrumOccasional", "network":net,
+            "modalOptions":{"numModes":2}, "spectrum":{}
+        }).to_string()));
+        let mut result = spectrum["occasional"].clone();
+        assert_eq!(result["ignoredBendNodes"], json!([2]));
+        assert_eq!(result["verified"], false);
+        assert_eq!(result["passed"], false);
+        let transfer = |r: &Value| {
+            let out: Value = serde_json::from_str(&execute_json(&json!({
+                "command":"supportLoadSheet", "network":net,
+                "sheetOptions":{"occasional":[{"kind":"other","result":r}]}
+            }).to_string())).unwrap();
+            assert_eq!(out["status"], "error");
+            assert!(out.get("data").is_none());
+            out["message"].as_str().unwrap().to_string()
+        };
+        assert!(transfer(&result).contains("Unverified occasional result"));
+        result["verified"] = json!(true);
+        assert!(transfer(&result).contains("Unverified occasional result"));
+        result.as_object_mut().unwrap().remove("ignoredBendNodes");
+        assert!(transfer(&result).contains("ignored bend radii at N2"));
+    }
+
+    #[test]
     fn surge_history_without_static_check_validates_devices_and_preserves_end_forces() {
         let mut request = json!({
             "command":"analyzeSurge", "network":crate::examples::pump_to_vessel_example(),
@@ -737,6 +918,14 @@ mod tests {
         assert!(out.get("occasionalStress").is_none());
         let h = &out["structuralHistory"];
         assert_eq!(h["timesS"], out["legForceTimesS"]);
+        let mass = &h["modalMass"];
+        assert_eq!(mass["target"], 0.9);
+        for axis in ["x", "y", "z"] {
+            let fraction = mass[axis].as_f64().unwrap();
+            assert!((0.0..0.9).contains(&fraction));
+            let prefix = format!("Cumulative modal mass participation along {} ", axis.to_uppercase());
+            assert!(h["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with(&prefix)));
+        }
         assert!(h["reducedPeakRatio"].is_number());
         assert!(h["damperForcesN"].as_array().unwrap().is_empty());
         for leg in out["legs"].as_array().unwrap() {
@@ -771,7 +960,12 @@ mod tests {
         request["stress"]["recordSupportHistory"] = json!(true);
         let mut result = run(&request);
         assert!(result["structuralHistory"].get("probeMotion").is_none());
-        let rows = result["structuralHistory"].as_object_mut().unwrap().remove("supportHistory").unwrap();
+        let structural = result["structuralHistory"].as_object_mut().unwrap();
+        let rows = structural.remove("supportHistory").unwrap();
+        let omissions = structural.remove("recordingOmissions").unwrap();
+        assert_eq!(omissions, json!([
+            {"nodeId": 13, "quantity": "supportHistory", "reason": "noReaction"}
+        ]));
         assert_eq!(result, baseline);
         let h = &result["structuralHistory"];
         assert!(h["reducedModes"].as_u64().unwrap() > 0);
@@ -809,6 +1003,7 @@ mod tests {
         request["stress"]["recordProbeMotion"] = json!(true);
         let both = run(&request);
         assert_eq!(both["structuralHistory"]["supportHistory"], rows);
+        assert_eq!(both["structuralHistory"]["recordingOmissions"], omissions);
         assert_eq!(both["structuralHistory"]["probeMotion"].as_array().unwrap().len(), 3);
     }
 
@@ -1049,6 +1244,19 @@ mod tests {
         assert_eq!(forces.len() + 1, points.len());
         assert!(forces.iter().any(|x| x.as_f64().unwrap().abs() > 0.0));
         let dl = &out["dynamicLoadFactors"];
+        let reference = parse_ok_response(&execute_json(&json!({
+            "command": "solveModal", "network": net, "options": { "numModes": 8 }
+        }).to_string()));
+        assert_eq!(dl["modalConditionId"], net["conditions"][0]["id"]);
+        assert_eq!(dl["stressConditionId"], net["conditions"][0]["id"]);
+        assert_eq!(reference["minMassParticipation"], 0.9);
+        let mass = &dl["modalMass"];
+        assert_eq!(mass["target"], reference["minMassParticipation"]);
+        for axis in ["x", "y", "z"] {
+            let key = format!("cumulativeMassRatio{}", axis.to_uppercase());
+            assert!(mass[axis].is_number());
+            assert_eq!(mass[axis], reference[key]);
+        }
         let legs = dl["legs"].as_array().expect("per-leg factors");
         assert_eq!(legs.len(), out["legs"].as_array().unwrap().len());
         assert!(!dl["frequenciesHz"].as_array().unwrap().is_empty());
@@ -1495,6 +1703,43 @@ SUPPORT
     }
 
     #[test]
+    fn hydrotest_geometry_hold_survives_automatic_and_explicit_pressure() {
+        let mut net = pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 2).unwrap().support = piping_ir::SupportKind::Rest { friction: 0. };
+        let solve = |model: &piping_ir::PipingNetwork, pressure: Option<f64>| {
+            let mut request = json!({ "command": "solveHydrotest", "network": model });
+            if let Some(p) = pressure {
+                request["testPressurePa"] = json!(p);
+            }
+            parse_ok_response(&execute_json(&request.to_string()))
+        };
+        let auto = solve(&net, None);
+        let chosen = solve(&net, Some(2e6));
+        for result in [&auto, &chosen] {
+            assert_eq!(result["verified"], false);
+            assert_eq!(result["passed"], false);
+            assert_eq!(result["ignoredBendNodes"], json!([2]));
+            assert!(result.get("unverifiedSifNodes").is_none());
+            assert!(result["governingRatio"].as_f64().unwrap() < 1.);
+            assert!(result["edges"].as_array().unwrap().iter()
+                .all(|e| e["longitudinalVerified"] == false && e["passed"] == false));
+        }
+        assert_eq!(auto["recommendedPressureUsed"], true);
+        assert_eq!(chosen["recommendedPressureUsed"], false);
+        assert_eq!(chosen["testPressurePa"], 2e6);
+        let edge = net.edges.iter_mut().find(|e| e.id == 1).unwrap();
+        let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut edge.kind else { panic!("expected a pipe") };
+        assert!(bend_radius_m.take().is_some());
+        let control = solve(&net, Some(2e6));
+        assert_eq!(control["verified"], true);
+        assert_eq!(control["passed"], true);
+        assert!(control.get("ignoredBendNodes").is_none());
+        for key in ["maxSlRatio", "maxHoopRatio", "governingRatio", "reactions", "displacements"] {
+            assert_eq!(control[key], chosen[key], "{key}");
+        }
+    }
+
+    #[test]
     fn solve_hydrotest_computes_recommended_pressure_when_omitted_and_respects_explicit() {
         let net = pump_to_vessel_example();
 
@@ -1541,6 +1786,31 @@ SUPPORT
             explicit_data.get("testPressurePa").and_then(Value::as_f64),
             Some(3_000_000.0)
         );
+    }
+
+    #[test]
+    fn support_sheet_rechecks_a_legacy_occasional_result_on_a_lateral() {
+        let mut net = crate::examples::pump_to_vessel_example();
+        net.nodes.iter_mut().find(|n| n.id == 3).unwrap().position[0] += 0.35;
+        let mut result = parse_ok_response(&execute_json(&json!({
+            "command": "solveOccasional", "network": net,
+            "loadCase": {"name":"Lateral","accelerationG":[0.01,0.,0.]}
+        }).to_string()));
+        let transfer = |r: &Value| {
+            let out: Value = serde_json::from_str(&execute_json(&json!({
+                "command": "supportLoadSheet", "network": net,
+                "sheetOptions": {"occasional":[{"kind":"other","result":r}]}
+            }).to_string())).unwrap();
+            assert_eq!(out["status"], "error");
+            assert!(out["message"].as_str().unwrap().contains("Unverified occasional result"));
+            assert!(out.get("data").is_none());
+        };
+        assert_eq!(result["unverifiedSifNodes"], json!([3]));
+        transfer(&result);
+        result["verified"] = json!(true);
+        transfer(&result);
+        result.as_object_mut().unwrap().remove("unverifiedSifNodes");
+        transfer(&result);
     }
 
     #[test]
@@ -2345,6 +2615,73 @@ SUPPORT
             .find(|i| i["kind"] == "api610Failed")
             .expect("an api610Failed issue");
         assert_eq!(api610["items"].as_array().map(Vec::len), Some(2));
+    }
+
+    #[test]
+    fn ignored_bend_is_not_a_ratio_failure_or_a_diameter_improvement() {
+        let raw: Value = serde_json::from_str(include_str!("../../../docs/examples/rotation-bend.json")).unwrap();
+        let mut net: piping_ir::PipingNetwork = serde_json::from_value(raw["network"].clone()).unwrap();
+        let constraints = piping_optimize::CoupledConstraints::default();
+        let result = piping_optimize::size_expansion_loop(&net, 1, [0., 1., 0.], &constraints).unwrap();
+        assert!(result.evaluation.stress.max_ratio < constraints.max_stress_ratio);
+        assert!(!result.improved && result.network == net && result.trials == 1);
+        assert!(result.summary.contains("ignored bend radii at N3"));
+        let resized = piping_optimize::optimize_diameters(&net, &constraints).unwrap();
+        assert!(!resized.improved && resized.network == net);
+
+        let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut net.edges[1].kind else { panic!() };
+        *bend_radius_m = None;
+        let clean = piping_optimize::size_expansion_loop(&net, 1, [0., 1., 0.], &constraints).unwrap();
+        assert!(clean.summary.contains("no expansion loop needed"));
+
+        // The last loop leg would have to share a short tangent with the
+        // valid N2 bend. A lower ratio with N7 suppressed is not a fallback.
+        net.nodes[1].position[0] = 0.8;
+        net.nodes[2].position[0] = 0.8;
+        let strict = piping_optimize::CoupledConstraints { max_stress_ratio: 0.01, ..constraints };
+        let short = piping_optimize::size_expansion_loop(&net, 1, [0., 0., 1.], &strict).unwrap();
+        assert!(short.trials > 1 && !short.improved && short.network == net);
+        assert!(short.evaluation.stress.ignored_bend_nodes.is_empty());
+    }
+
+    #[test]
+    fn nozzle_relief_does_not_trade_span_and_pump_failures_for_an_ignored_bend() {
+        let mut net = pump_to_vessel_example();
+        net.conditions[0].temperature_c = net.install_temperature_c;
+        for n in net.nodes.iter_mut().filter(|n| n.id >= 13) {
+            n.position[0] -= if n.id == 17 { 4. } else { 2. };
+        }
+        net.nodes.iter_mut().find(|n| n.id == 8).unwrap().position[0] = 8.;
+        let relieve = |net: &piping_ir::PipingNetwork| parse_ok_response(&execute_json(&json!({
+            "command": "relievePumpNozzles", "network": net, "maxRests": 1,
+            "constraints": {"stressOptions": {"useNonlinearContact": false}}
+        }).to_string()));
+        let held = relieve(&net);
+        assert_eq!(held["addedRests"], json!([]));
+        assert_eq!(held["evaluation"]["longSpanEdges"], json!([7, 8]));
+        assert!(held["evaluation"]["stress"]["pumpChecks"].as_array().unwrap().iter()
+            .any(|p| p["passed"] == false));
+        // Explicitly changing the same corner to a straight joint permits a rest.
+        let e = net.edges.iter_mut().find(|e| e.id == 7).unwrap();
+        let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut e.kind else { panic!() };
+        assert!(bend_radius_m.take().is_some());
+        let fixed = relieve(&net);
+        assert_eq!(fixed["addedRests"], json!([8]));
+        assert_eq!(fixed["evaluation"]["feasible"], true);
+
+        // An unrelated existing rest at N14 suppresses the requested E14
+        // bend. N8 is still free, but that trial must not hide the overload.
+        let e = net.edges.iter_mut().find(|e| e.id == 14).unwrap();
+        let piping_ir::EdgeKind::Pipe { bend_radius_m, .. } = &mut e.kind else { panic!() };
+        *bend_radius_m = Some(0.22);
+        let blocked = relieve(&net);
+        assert_eq!(blocked["addedRests"], json!([]));
+        assert_eq!(blocked["network"], json!(net));
+        let stress = &blocked["evaluation"]["stress"];
+        assert_eq!(stress["ignoredBendNodes"], json!([14]));
+        assert!(stress["pumpChecks"].as_array().unwrap().iter().any(|p|
+            p["edgeId"] == 4 && p["passed"] == false && p["ratio"].as_f64().unwrap() > 1.
+        ));
     }
 
     #[test]

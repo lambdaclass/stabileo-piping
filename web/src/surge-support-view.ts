@@ -1,7 +1,8 @@
+import { massSummary } from "./surge-mass.ts";
 import { offerReceiverClock } from "./receiver-clock-view.ts";
 import { peakIndex, supportHistories, supportHistoryCsv, type LoadSide, type Reaction, type Vector } from "./surge-support.ts";
 import { nearestStep, plotIndices } from "./surge-timeline.ts";
-import type { SurgeTrace } from "./surge-trace.ts";
+import { stressVerified, type SurgeTrace } from "./surge-trace.ts";
 import { atOrigin, groupSource } from "./support-group.ts";
 import "./surge-support.css";
 
@@ -105,13 +106,28 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
   const scope=element("p",panel);
   const sep=data.columnSeparation as Data|undefined;
   const onset=typeof sep?.timeS==="number" && Number.isFinite(sep.timeS) && sep.timeS>=0 ? sep.timeS:undefined;
+  const mass=massSummary(h.modalMass);
   const flags=[
+    mass.warning ? mass.warning + " · " + mass.text : "",
     data.pass===true?"":"Hydraulic checks failed",
-    h.verified===true && Array.isArray(h.verificationIssues) && !h.verificationIssues.length?"":"Stress unverified",
+    stressVerified(h)?"":"Stress unverified",
     h.supportModeCheck==="withinThreshold"?"":h.supportModeCheck==="review"?"Review retained modes":"Modes not compared",
     sep && Object.keys(sep).length ? "Column separation"+(onset===undefined?"":" from "+ms(onset)+" (shaded)"):""
   ].filter(Boolean);
   if (flags.length) element("p",panel,flags.join(" · ")).className="ss-flag";
+  const duration=typeof data.durationS==="number" ? data.durationS : Infinity;
+  const last=row().timesS.at(-1)!;
+  const past=last>duration;
+  const notice=element("p",panel);
+  notice.className="ss-window ss-flag";
+  notice.hidden=!past;
+  if (past) {
+    const count=row().timesS.length;
+    notice.textContent="Last midpoint "+ms(last)+" exceeds the "+ms(duration)+" duration. "+
+      (count===1 ? "No reaction sample falls inside the window." : (count-1)+" of "+count+" midpoints inside.")+
+      " Peaks and CSV include the full final step.";
+    notice.title="Duration "+duration+" s · Last midpoint "+last+" s";
+  }
   const group=element("section",panel);
   group.className="ss-group";
   group.hidden=true;
@@ -123,6 +139,9 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
   slider.max=String(row().timesS.length-1);
   slider.setAttribute("aria-label","Support load sample");
   const counter=element("span",bar);
+  const outside=element("strong",bar,"After duration");
+  outside.className="ss-outside ss-flag";
+  outside.hidden=true;
   const table=element("table",panel);
   const head=table.createTHead().insertRow();
   for (const label of ["Axis","At cursor","Min","", "Max"]) element("th",head,label).scope="col";
@@ -136,12 +155,20 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
   const seek=(i:number)=>{
     slider.value=String(i);
     time.textContent=ms(row().timesS[i]);
-    slider.setAttribute("aria-valuetext",time.textContent);
+    time.title=row().timesS[i]+" s";
+    outside.hidden=row().timesS[i]<=duration;
+    slider.setAttribute("aria-valuetext",time.textContent+(outside.hidden?"":" · After duration"));
     counter.textContent=(i+1)+" / "+row().timesS.length;
     for (const fn of update) fn(i);
   };
   const force=button(footer,"Peak |F|",()=>{});
   const moment=button(footer,"Peak |M|",()=>{});
+  function markPeak(b:HTMLButtonElement,t:number) {
+    const after=t>duration;
+    b.classList.toggle("ss-flag",after);
+    b.title="Go to "+ms(t)+(after?" · After duration":"");
+    if (after) b.textContent+=" · After duration";
+  }
   const save=(i?:number)=>download("N"+row().nodeId+"-"+side()+"-"+trace.run.slice(0,12)+
     (i===undefined?"-history":"-sample-"+(i+1))+".csv",supportHistoryCsv(row(),side(),data,trace,i),"text/csv");
   const current=button(footer,"Export current row",()=>save(index()));
@@ -168,11 +195,15 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
       const peak=peakIndex(v);
       b.onclick=()=>seek(peak);
       b.textContent="Peak "+label+" "+fmt(Math.hypot(...v[peak]))+" "+u;
-      b.title="Go to "+ms(r.timesS[peak]);
+      markPeak(b,r.timesS[peak]);
     }
     clockReview(r,side()==="onStructure");
     seek(i);
   };
+  if (past && row().timesS.length>1) {
+    const jump=button(bar,"Last in window",()=>seek(row().timesS.length-2));
+    jump.title="Last reaction sample within "+ms(duration);
+  }
   slider.oninput=()=>seek(index());
   // Preserve the same physical time across supports and both load directions.
   select.onchange=sense.onchange=()=>draw(index());
@@ -254,7 +285,7 @@ export function offerSupportHistory(parent:HTMLElement,payload:unknown,trace:Sur
       for (const [k,b] of [force,moment].entries()) {
         const peak=report.peaks[k];
         b.textContent="Peak "+peak.label+" "+fmt(peak.value)+" "+peak.unit;
-        b.title="Go to "+ms(peak.timeS);
+        markPeak(b,peak.timeS);
         b.onclick=()=>seek(times.indexOf(peak.timeS));
       }
       const parts=element("table",breakdown);

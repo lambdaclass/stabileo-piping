@@ -27,7 +27,18 @@ test('group preview is disposable, flags neighbours and commits exactly one solv
   assert.match(await page.getAttribute('#group-transform path.gt-adjacent','d'),/^M/);
   await page.check('#gt-consent input');
   assert.ok(await page.isEnabled('#gt-apply'));
+  const destination = await page.locator('#gt-changes tbody tr:first-child td:last-child').elementHandle();
+  assert.equal(await destination.textContent(),'0, 0.5, 4');
   await page.fill('#gt-Y','0.25');
+  assert.equal(await destination.evaluate(cell => cell.isConnected && cell.textContent),'0, 0.25, 4');
+  assert.ok(await page.isDisabled('#gt-apply'));
+  assert.equal(await page.isChecked('#gt-consent input'),false);
+  await page.fill('#gt-Y','');
+  assert.ok(await page.isHidden('#gt-changes'));
+  assert.equal(await page.locator('#gt-changes tbody tr').count(),0);
+  assert.ok(await page.isDisabled('#gt-apply'));
+  await page.fill('#gt-Y','0.25');
+  assert.equal(await page.locator('#gt-changes tbody tr').count(),3);
   assert.ok(await page.isDisabled('#gt-apply'));
   assert.equal(await autosave(page),original);
   await page.keyboard.press('Escape');

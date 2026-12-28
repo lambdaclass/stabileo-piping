@@ -19,6 +19,23 @@ pub struct SupportPeak {
     pub moment_knm: [f64; 3],
 }
 
+impl SupportPeak {
+    fn validate(&self) -> Result<(), String> {
+        // Check the quantities actually used to select the peaks. Even a
+        // finite vector can overflow its squared norm. NaN evades max updates.
+        if !self.time_s.is_finite()
+            || !dot(&self.force_kn, &self.force_kn).is_finite()
+            || !dot(&self.moment_knm, &self.moment_knm).is_finite()
+        {
+            return Err(format!(
+                "Non-finite transient support reaction, squared norm or time at N{}",
+                self.node_id
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Largest Euclidean difference between vectors sampled at the same midpoint.
 /// Units match the enclosing quantity (kN for force and kN·m for moment).
 #[derive(Clone, Copy, Serialize)]
@@ -65,12 +82,24 @@ struct PairedEnvelope {
 }
 
 impl PairedEnvelope {
-    fn include(map: &mut BTreeMap<NodeId, Self>, small: SupportPeak, full: SupportPeak) {
+    fn include(
+        map: &mut BTreeMap<NodeId, Self>,
+        small: SupportPeak,
+        full: SupportPeak,
+    ) -> Result<(), String> {
+        small.validate()?;
+        full.validate()?;
         let force = VectorDifference::sample(full.time_s, small.force_kn, full.force_kn);
         let moment = VectorDifference::sample(full.time_s, small.moment_knm, full.moment_knm);
+        if !force.magnitude.is_finite() || !moment.magnitude.is_finite() {
+            return Err(format!(
+                "Non-finite transient support reaction difference at N{}",
+                full.node_id
+            ));
+        }
         map.entry(full.node_id)
             .and_modify(|pair| {
-                pair.peaks.include(small);
+                pair.peaks.update(small);
                 if force.magnitude > pair.force.magnitude {
                     pair.force = force;
                 }
@@ -86,6 +115,7 @@ impl PairedEnvelope {
                 force,
                 moment,
             });
+        Ok(())
     }
 }
 
@@ -95,7 +125,15 @@ struct Envelope {
 }
 
 impl Envelope {
-    fn include(&mut self, r: SupportPeak) {
+    fn include(map: &mut BTreeMap<NodeId, Self>, r: SupportPeak) -> Result<(), String> {
+        r.validate()?;
+        map.entry(r.node_id)
+            .and_modify(|peaks| peaks.update(r))
+            .or_insert(Self { force: r, moment: r });
+        Ok(())
+    }
+
+    fn update(&mut self, r: SupportPeak) {
         // Strict comparisons preserve the first occurrence of a tied peak.
         if dot(&r.force_kn, &r.force_kn) > dot(&self.force.force_kn, &self.force.force_kn) {
             self.force = r;
@@ -186,16 +224,21 @@ pub struct DamperResponse {
 
 impl DamperResponse {
     fn include(&mut self, force: f64, speed: f64, time: f64, h: f64) -> Result<(), String> {
-        if self.peak_time_s == 0. || force.abs() > self.peak_force_n.abs() {
-            self.peak_force_n = force;
-            self.peak_time_s = time;
+        // Validate the sample and its work before committing either value.
+        if !force.is_finite() || !speed.is_finite() || !time.is_finite() || !h.is_finite() {
+            return Err("Non-finite transient damper force, speed, time or step".into());
         }
-        self.dissipated_energy_j -= h * force * speed;
-        if !self.dissipated_energy_j.is_finite() || force * speed > 0. {
+        let energy = self.dissipated_energy_j - h * force * speed;
+        if !energy.is_finite() || force * speed > 0. {
             return Err(
                 "Invalid viscous damper work. Check the device solve and time step.".into(),
             );
         }
+        if self.peak_time_s == 0. || force.abs() > self.peak_force_n.abs() {
+            self.peak_force_n = force;
+            self.peak_time_s = time;
+        }
+        self.dissipated_energy_j = energy;
         Ok(())
     }
 }
@@ -204,6 +247,11 @@ impl DamperResponse {
 #[serde(rename_all = "camelCase")]
 pub struct DamperSummary {
     pub device: Damper,
+    /// At least one retained mode projects onto this device axis. The event
+    /// may still leave the device at rest or inside its velocity deadband.
+    pub modal_motion: bool,
+    /// Same test on the actual smaller basis. None when no such basis exists.
+    pub reduced_modal_motion: Option<bool>,
     pub full: DamperResponse,
     pub reduced: Option<DamperResponse>,
     /// Magnitude comparison only. None when a smaller basis is unavailable.
@@ -223,14 +271,23 @@ pub struct DamperDifference {
 }
 
 impl DamperDifference {
-    fn include(&mut self, time_s: f64, reduced_n: f64, full_n: f64) {
+    fn include(&mut self, time_s: f64, reduced_n: f64, full_n: f64) -> Result<(), String> {
+        // Two finite forces of opposite sign can overflow their difference.
         let magnitude_n = (full_n - reduced_n).abs();
+        if !time_s.is_finite()
+            || !reduced_n.is_finite()
+            || !full_n.is_finite()
+            || !magnitude_n.is_finite()
+        {
+            return Err("Non-finite transient damper force difference or time".into());
+        }
         if self.time_s == 0. || magnitude_n > self.magnitude_n {
             self.time_s = time_s;
             self.reduced_n = reduced_n;
             self.full_n = full_n;
             self.magnitude_n = magnitude_n;
         }
+        Ok(())
     }
 }
 
@@ -266,18 +323,61 @@ pub struct LegHistory<'a> {
 /// clock intact even when the probe set is too large to record.
 pub const MAX_PROBE_SAMPLES: usize = 250_000;
 
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingQuantity {
+    ProbeMotion,
+    SupportHistory,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum RecordingOmissionReason {
+    /// The cap applies independently to each requested quantity.
+    SampleLimit,
+    /// The probe has no unique structural station in every retained mode.
+    StationUnavailable,
+    NonFiniteMotion,
+    /// No dynamic reaction row was recovered. A free probe is a common case.
+    NoReaction,
+    IncompleteHistory,
+}
+
+/// A requested trace that was not recorded. This is neither a zero sample
+/// nor a verdict on stress or on the independently computed support peaks.
+#[derive(Debug, Clone, Copy, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RecordingOmission {
+    pub node_id: NodeId,
+    pub quantity: RecordingQuantity,
+    pub reason: RecordingOmissionReason,
+}
+
 fn probe_slots<T>(
     nodes: &[NodeId],
     samples: usize,
-    quantity: &str,
+    quantity: RecordingQuantity,
     warnings: &mut Vec<String>,
+    omissions: &mut Vec<RecordingOmission>,
     init: impl Fn(NodeId) -> T,
 ) -> Result<BTreeMap<NodeId, T>, String> {
     let mut slots = BTreeMap::new();
     if nodes.len().saturating_mul(samples) > MAX_PROBE_SAMPLES {
+        let label = match quantity {
+            RecordingQuantity::ProbeMotion => "Probe motion",
+            RecordingQuantity::SupportHistory => "Support history",
+        };
         warnings.push(format!(
-            "{quantity} omitted above {MAX_PROBE_SAMPLES} node-time samples. Choose fewer probes or a shorter simulation."
+            "{label} omitted above {MAX_PROBE_SAMPLES} node-time samples. Choose fewer probes or a shorter simulation."
         ));
+        // Preserve the cap check before slot allocation or duplicate validation.
+        // Direct Rust callers may repeat an ID in a request over the limit.
+        let unique: std::collections::BTreeSet<_> = nodes.iter().copied().collect();
+        omissions.extend(unique.into_iter().map(|node_id| RecordingOmission {
+            node_id,
+            quantity,
+            reason: RecordingOmissionReason::SampleLimit,
+        }));
     } else {
         for &id in nodes {
             if slots.insert(id, init(id)).is_some() {
@@ -310,12 +410,29 @@ pub struct SupportHistory {
     pub moment_knm: Vec<[f64; 3]>,
 }
 
+/// Cumulative translational mass fractions of this retained basis.
+/// The target drives a warning, independently of stress and load checks.
+#[derive(Serialize)]
+pub struct ModalMass {
+    pub x: f64,
+    pub y: f64,
+    pub z: f64,
+    pub target: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct History {
+    pub modal_mass: ModalMass,
     /// Stress only. This does not validate reaction or damper loads.
     pub verified: bool,
     pub verification_issues: Vec<VerificationIssue>,
+    /// Junctions with unverified stress intensification factors on this mesh.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unverified_sif_nodes: Vec<NodeId>,
+    /// Requested bend radii replaced by straight corners on this mesh.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub ignored_bend_nodes: Vec<NodeId>,
     pub support_mode_check: LoadModeCheck,
     pub damper_mode_check: LoadModeCheck,
     pub edge_peaks: Vec<EdgePeak>,
@@ -329,6 +446,9 @@ pub struct History {
     pub support_moment_peaks: Vec<SupportPeak>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub support_history: Vec<SupportHistory>,
+    /// One entry per omitted (node, quantity). Older results lack this field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub recording_omissions: Vec<RecordingOmission>,
     /// One row per support when a reduced basis exists. Empty means no comparison.
     pub support_sensitivity: Vec<SupportSensitivity>,
     pub frequencies_hz: Vec<f64>,
@@ -347,7 +467,10 @@ pub enum VerificationIssue {
     BilinearInitialStiffness,
     SustainedContactFallback,
     SpanMeshLimit,
+    UnverifiedSif,
+    IgnoredBend,
     ModeSensitive,
+    ModeNotCompared,
     CoarseTimeStep,
 }
 
@@ -369,6 +492,12 @@ struct Device {
     b: Vec<f64>,
     c: f64,
     threshold: f64,
+}
+
+// The reduced solve uses the prefix of the same normalized projections.
+fn damper_modal_motion(b: &[f64], reduced: usize) -> (bool, Option<bool>) {
+    let projects = |basis: &[f64]| basis.iter().any(|&x| x != 0.);
+    (projects(b), (reduced > 0).then(|| projects(&b[..reduced])))
 }
 
 // Implicit midpoint. Eliminate displacement, then solve each device's
@@ -487,7 +616,14 @@ pub fn solve_with_recording(
         return Err("Invalid transient samples".into());
     }
     let (compiled, input, rho, raw, mut warnings) = run_modal_on(net, cond, opts, modal)?;
-    summarize_modal(&raw, modal, compiled.span_mesh_limited, &mut warnings);
+    let summary = summarize_modal(&raw, modal, compiled.span_mesh_limited, &mut warnings);
+    let modal_mass = ModalMass {
+        x: summary.cumulative_mass_ratio_x,
+        y: summary.cumulative_mass_ratio_y,
+        z: summary.cumulative_mass_ratio_z,
+        target: modal.min_mass_participation,
+    };
+    drop(summary);
     let dofs = DofNumbering::build_3d(&input);
     let mass = assemble_mass_matrix_3d_sparse_block(&input, &dofs, &rho, dofs.n_total);
     let prepared = prepare_static_3d(&input)?;
@@ -497,12 +633,21 @@ pub fn solve_with_recording(
     }
     // Each slot records the next expected mode. A structural station missing
     // from any mode must not inherit the zero-filled projection used elsewhere.
-    let mut recorded = probe_slots(motion_nodes, t.len(), "Probe motion", &mut warnings, |_| 0usize)?;
+    let mut recording_omissions = Vec::new();
+    let mut recorded = probe_slots(
+        motion_nodes,
+        t.len(),
+        RecordingQuantity::ProbeMotion,
+        &mut warnings,
+        &mut recording_omissions,
+        |_| 0usize,
+    )?;
     let mut support_history = probe_slots(
         support_nodes,
         t.len() - 1,
-        "Support history",
+        RecordingQuantity::SupportHistory,
         &mut warnings,
+        &mut recording_omissions,
         |node_id| SupportHistory {
             node_id,
             times_s: Vec::new(),
@@ -584,6 +729,11 @@ pub fn solve_with_recording(
             warnings.push(format!(
                 "Probe motion unavailable at N{id}: no unique station in every retained mode."
             ));
+            recording_omissions.push(RecordingOmission {
+                node_id: id,
+                quantity: RecordingQuantity::ProbeMotion,
+                reason: RecordingOmissionReason::StationUnavailable,
+            });
             continue;
         };
         *slot = Some(probe_motion.len());
@@ -639,6 +789,12 @@ pub fn solve_with_recording(
     if occasional::uses_initial_stop_stiffness(net) {
         verification_issues.push(VerificationIssue::BilinearInitialStiffness);
         warnings.push(crate::BILINEAR_LIMITATION.into());
+    }
+    if !compiled.unverified_sif_nodes.is_empty() {
+        verification_issues.push(VerificationIssue::UnverifiedSif);
+    }
+    if !compiled.ignored_bend_nodes.is_empty() {
+        verification_issues.push(VerificationIssue::IgnoredBend);
     }
     if compiled.span_mesh_limited {
         verification_issues.push(VerificationIssue::SpanMeshLimit);
@@ -724,6 +880,9 @@ pub fn solve_with_recording(
     let mut device_full = vec![DamperResponse::default(); devices.len()];
     let mut device_small = device_full.clone();
     let mut differences = vec![DamperDifference::default(); devices.len()];
+    let device_error = |i: usize, err: String| {
+        format!("Damper {} at N{}: {err}", i + 1, dampers[i].node_id)
+    };
     let mut max_step: f64 = 0.;
     for (j, pair) in t.windows(2).enumerate() {
         let h = pair[1] - pair[0];
@@ -754,8 +913,12 @@ pub fn solve_with_recording(
             } else {
                 &mut device_small
             };
-            for ((response, device), &force) in responses.iter_mut().zip(&devices).zip(&forces) {
-                response.include(force, dot(&device.b, &velocity), pair[0] + h / 2., h)?;
+            for (i, ((response, device), &force)) in
+                responses.iter_mut().zip(&devices).zip(&forces).enumerate()
+            {
+                response
+                    .include(force, dot(&device.b, &velocity), pair[0] + h / 2., h)
+                    .map_err(|err| device_error(i, err))?;
             }
             sample(q, pair[1], &mut state)?;
             // R_mode already subtracts omega² M_r phi. Restore the projected
@@ -833,8 +996,12 @@ pub fn solve_with_recording(
                 continue;
             }
             if let Some(smaller) = small_forces.take() {
-                for ((delta, low), &full) in differences.iter_mut().zip(smaller).zip(&forces) {
-                    delta.include(pair[0] + h / 2., low, full);
+                for (i, ((delta, low), &full)) in
+                    differences.iter_mut().zip(smaller).zip(&forces).enumerate()
+                {
+                    delta
+                        .include(pair[0] + h / 2., low, full)
+                        .map_err(|err| device_error(i, err))?;
                 }
             }
             for (node_id, (force_kn, moment_knm)) in current {
@@ -844,11 +1011,7 @@ pub fn solve_with_recording(
                     force_kn,
                     moment_knm,
                 };
-                if let Some(row) = support_history.get_mut(&node_id) {
-                    row.times_s.push(r.time_s);
-                    row.force_kn.push(r.force_kn);
-                    row.moment_knm.push(r.moment_knm);
-                }
+                Envelope::include(&mut supports, r)?;
                 if let Some(step) = &small_step {
                     let &(force_kn, moment_knm) = step
                         .get(&node_id)
@@ -861,15 +1024,13 @@ pub fn solve_with_recording(
                             ..r
                         },
                         r,
-                    );
+                    )?;
                 }
-                supports
-                    .entry(node_id)
-                    .and_modify(|peaks| peaks.include(r))
-                    .or_insert(Envelope {
-                        force: r,
-                        moment: r,
-                    });
+                if let Some(row) = support_history.get_mut(&node_id) {
+                    row.times_s.push(r.time_s);
+                    row.force_kn.push(r.force_kn);
+                    row.moment_knm.push(r.moment_knm);
+                }
             }
             for (row, f) in reactions.iter_mut().zip(forces) {
                 row.push(f);
@@ -895,19 +1056,36 @@ pub fn solve_with_recording(
             return true;
         }
         warnings.push(format!("Non-finite probe motion at N{} omitted.", probe.node_id));
+        recording_omissions.push(RecordingOmission {
+            node_id: probe.node_id,
+            quantity: RecordingQuantity::ProbeMotion,
+            reason: RecordingOmissionReason::NonFiniteMotion,
+        });
         false
     });
     support_history.retain(|id, row| {
         if row.times_s.is_empty() {
-            return false; // A motion probe may be a free node.
+            recording_omissions.push(RecordingOmission {
+                node_id: *id,
+                quantity: RecordingQuantity::SupportHistory,
+                reason: RecordingOmissionReason::NoReaction,
+            });
+            return false;
         }
-        if row.times_s.len() == t.len() - 1
-            && row.times_s.iter().all(|v| v.is_finite())
-            && row.force_kn.iter().chain(&row.moment_knm).flatten().all(|v| v.is_finite())
+        // Every sample was checked before recording. Only lengths remain to check.
+        let expected = t.len() - 1;
+        if row.times_s.len() == expected
+            && row.force_kn.len() == expected
+            && row.moment_knm.len() == expected
         {
             return true;
         }
-        warnings.push(format!("Incomplete or non-finite support history at N{id} omitted."));
+        warnings.push(format!("Incomplete support history at N{id} omitted."));
+        recording_omissions.push(RecordingOmission {
+            node_id: *id,
+            quantity: RecordingQuantity::SupportHistory,
+            reason: RecordingOmissionReason::IncompleteHistory,
+        });
         false
     });
     let peak_ratio = ratios.iter().copied().fold(0., f64::max);
@@ -916,6 +1094,11 @@ pub fn solve_with_recording(
             verification_issues.push(VerificationIssue::ModeSensitive);
             warnings.push(format!("Mode-sensitive stress: peak utilization {:.2}% with {reduced} modes and {:.2}% with {n}. Increase mode count and refine the time grid before using these results.",100.*low,100.*peak_ratio));
         }
+    } else {
+        verification_issues.push(VerificationIssue::ModeNotCompared);
+        warnings.push(format!(
+            "No reduced basis for the stress comparison with {n} retained mode(s). Request more modes and check the time grid before using these estimates."
+        ));
     }
     let damper_summaries: Vec<_> = dampers
         .iter()
@@ -925,6 +1108,7 @@ pub fn solve_with_recording(
         .zip(differences)
         .enumerate()
         .map(|(i, (((device, full), small), mut delta))| {
+            let (modal_motion, reduced_modal_motion) = damper_modal_motion(&devices[i].b, reduced);
             let reduced = (reduced > 0).then_some(small);
             // The existing sensitivity threshold uses kN. Devices report N.
             let force_sensitive = reduced.map(|r| {
@@ -937,7 +1121,9 @@ pub fn solve_with_recording(
             if force_sensitive == Some(true) || delta.sensitive {
                 warnings.push(format!("Mode-sensitive damper {} at N{}. Refine the mode count and time grid before using this force.", i + 1, device.node_id));
             }
-            DamperSummary { device, full, reduced, force_sensitive, force_difference }
+            DamperSummary {
+                device, modal_motion, reduced_modal_motion, full, reduced, force_sensitive, force_difference,
+            }
         }).collect();
     let support_sensitivity: Vec<_> = paired
         .iter()
@@ -950,8 +1136,11 @@ pub fn solve_with_recording(
     }
     warnings.push("Linear supports, viscous dampers with velocity deadband. Forces sampled at interval midpoints. Static occasional stresses exclude transient response.".into());
     Ok(History {
+        modal_mass,
         verified: verify_peaks(&mut edge_peaks, &verification_issues),
         verification_issues,
+        unverified_sif_nodes: compiled.unverified_sif_nodes.iter().copied().collect(),
+        ignored_bend_nodes: compiled.ignored_bend_nodes.iter().copied().collect(),
         support_mode_check: LoadModeCheck::summarize(support_sensitivity.iter().map(|row| {
             row.force_sensitive
                 || row.moment_sensitive
@@ -971,6 +1160,7 @@ pub fn solve_with_recording(
         support_peaks: supports.values().map(|r| r.force).collect(),
         support_moment_peaks: supports.into_values().map(|r| r.moment).collect(),
         support_history: support_history.into_values().collect(),
+        recording_omissions,
         frequencies_hz: w.iter().map(|o| o / (2. * PI)).collect(),
         times_s: t.to_vec(),
         max_displacement_m: peaks,
@@ -992,6 +1182,88 @@ fn sensitivity_uses_the_full_peak_and_a_noise_floor() {
 }
 
 #[test]
+fn recording_limit_is_per_quantity_and_reports_each_node_once() {
+    let mut warnings = Vec::new();
+    let mut omissions = Vec::new();
+    let mut slots = |ids: &[NodeId], quantity| {
+        probe_slots(ids, MAX_PROBE_SAMPLES / 2, quantity, &mut warnings, &mut omissions, |_| ())
+            .unwrap()
+    };
+    assert_eq!(slots(&[2, 1], RecordingQuantity::SupportHistory).len(), 2);
+    assert!(slots(&[1, 2, 1], RecordingQuantity::ProbeMotion).is_empty());
+    assert_eq!(warnings.len(), 1);
+    assert_eq!(omissions.len(), 2);
+    for (i, entry) in omissions.iter().enumerate() {
+        assert_eq!(entry.node_id, i + 1);
+        assert_eq!(entry.quantity, RecordingQuantity::ProbeMotion);
+        assert_eq!(entry.reason, RecordingOmissionReason::SampleLimit);
+    }
+}
+
+#[test]
+fn invalid_support_samples_never_enter_or_hide_behind_an_envelope() {
+    let zero = SupportPeak {
+        node_id: 7,
+        time_s: 0.1,
+        force_kn: [0.; 3],
+        moment_knm: [0.; 3],
+    };
+    let mut peaks = BTreeMap::new();
+    let mut paired = BTreeMap::new();
+    for occupied in [false, true] {
+        if occupied {
+            Envelope::include(&mut peaks, zero).unwrap();
+            PairedEnvelope::include(&mut paired, zero, zero).unwrap();
+        }
+        for bad in [
+            SupportPeak { time_s: f64::INFINITY, ..zero },
+            SupportPeak { force_kn: [0., f64::NAN, 0.], ..zero },
+            SupportPeak { moment_knm: [0., 0., f64::NEG_INFINITY], ..zero },
+            SupportPeak { force_kn: [1e154, 1e154, 0.], ..zero },
+            SupportPeak { moment_knm: [0., 0., 1e157], ..zero },
+        ] {
+            assert!(Envelope::include(&mut peaks, bad).is_err());
+            assert!(PairedEnvelope::include(&mut paired, bad, zero).is_err());
+            assert!(PairedEnvelope::include(&mut paired, zero, bad).is_err());
+            // Equal finite components can give zero difference despite
+            // invalid individual norms.
+            assert!(PairedEnvelope::include(&mut paired, bad, bad).is_err());
+        }
+        assert_eq!(peaks.is_empty(), !occupied);
+        assert_eq!(paired.is_empty(), !occupied);
+    }
+    assert_eq!(peaks[&7].force.force_kn, zero.force_kn);
+    assert_eq!(peaks[&7].moment.moment_knm, zero.moment_knm);
+}
+
+#[test]
+fn opposite_finite_support_vectors_can_overflow_the_difference_norm() {
+    let a = SupportPeak {
+        node_id: 2,
+        time_s: 0.1,
+        force_kn: [1e154, 0., 0.],
+        moment_knm: [0., 1e154, 0.],
+    };
+    let mut paired = BTreeMap::new();
+    for occupied in [false, true] {
+        if occupied {
+            PairedEnvelope::include(&mut paired, a, a).unwrap();
+        }
+        for b in [
+            SupportPeak { force_kn: [-1e154, 0., 0.], ..a },
+            SupportPeak { moment_knm: [0., -1e154, 0.], ..a },
+        ] {
+            b.validate().unwrap();
+            let err = PairedEnvelope::include(&mut paired, a, b).unwrap_err();
+            assert!(err.contains("difference") && err.contains("N2"), "{err}");
+            assert_eq!(paired.is_empty(), !occupied);
+        }
+    }
+    assert_eq!(paired[&2].force.magnitude, 0.);
+    assert_eq!(paired[&2].moment.magnitude, 0.);
+}
+
+#[test]
 fn moment_alone_can_require_review_at_a_different_time() {
     let a = SupportPeak {
         node_id: 2,
@@ -1006,7 +1278,7 @@ fn moment_alone_can_require_review_at_a_different_time() {
         ..a
     };
     let mut paired = BTreeMap::new();
-    PairedEnvelope::include(&mut paired, a, a);
+    PairedEnvelope::include(&mut paired, a, a).unwrap();
     PairedEnvelope::include(
         &mut paired,
         SupportPeak {
@@ -1014,13 +1286,13 @@ fn moment_alone_can_require_review_at_a_different_time() {
             ..b
         },
         b,
-    );
-    let mut full = Envelope {
-        force: a,
-        moment: a,
-    };
-    full.include(b);
-    full.include(SupportPeak { time_s: 0.3, ..b });
+    )
+    .unwrap();
+    let mut peaks = BTreeMap::new();
+    for r in [a, b, SupportPeak { time_s: 0.3, ..b }] {
+        Envelope::include(&mut peaks, r).unwrap();
+    }
+    let full = &peaks[&a.node_id];
     let mut warnings = vec![];
     let result = full.compare(&paired[&2], 1, 3, &mut warnings);
     assert!(!result.force_sensitive && result.moment_sensitive);
@@ -1046,12 +1318,13 @@ fn equal_peak_norms_can_hide_reversal_and_rotated_moments() {
         ..a
     };
     let mut paired = BTreeMap::new();
-    PairedEnvelope::include(&mut paired, a, b);
+    PairedEnvelope::include(&mut paired, a, b).unwrap();
     PairedEnvelope::include(
         &mut paired,
         SupportPeak { time_s: 0.2, ..a },
         SupportPeak { time_s: 0.2, ..b },
-    );
+    )
+    .unwrap();
     let mut warnings = Vec::new();
     let result = Envelope {
         force: b,
@@ -1064,6 +1337,74 @@ fn equal_peak_norms_can_hide_reversal_and_rotated_moments() {
     assert_eq!(result.force_difference.magnitude, 2.);
     assert_eq!(result.moment_difference.magnitude, 8_f64.sqrt());
     assert_eq!(warnings.len(), 1);
+}
+
+#[test]
+fn invalid_damper_samples_never_change_the_peak_or_work() {
+    for occupied in [false, true] {
+        let mut r = DamperResponse::default();
+        if occupied {
+            r.include(-2., 1., 0.1, 0.2).unwrap();
+        }
+        let before = (r.peak_force_n, r.peak_time_s, r.dissipated_energy_j);
+        for (f, v, t, h) in [
+            (f64::NAN, 1., 0.3, 0.2),
+            (f64::NEG_INFINITY, 1., 0.3, 0.2),
+            (-3., f64::INFINITY, 0.3, 0.2),
+            (-3., 1., f64::NAN, 0.2),
+            (-1., 1., f64::INFINITY, 0.2),
+            (-3., 1., 0.3, f64::NAN),
+            (-1e308, 10., 0.3, 0.2), // work overflows
+            (3., 1., 0.3, 0.2),      // positive work
+        ] {
+            assert!(r.include(f, v, t, h).is_err());
+            assert_eq!((r.peak_force_n, r.peak_time_s, r.dissipated_energy_j), before);
+        }
+    }
+}
+
+#[test]
+fn invalid_damper_differences_cannot_hide_behind_a_finite_peak() {
+    for occupied in [false, true] {
+        let mut d = DamperDifference::default();
+        if occupied {
+            d.include(0.1, 1., -2.).unwrap();
+        }
+        let before = (d.time_s, d.reduced_n, d.full_n, d.magnitude_n);
+        for (time, low, full) in [
+            (0.3, f64::NAN, 1.),
+            (0.3, 1., f64::NAN),
+            (0.3, f64::INFINITY, f64::INFINITY),
+            (f64::INFINITY, 0., 0.),
+            (f64::NAN, 1., -4.),
+            (0.3, -1e308, 1e308), // individually finite, difference overflows
+        ] {
+            let err = d.include(time, low, full).unwrap_err();
+            assert!(err.contains("difference"), "{err}");
+            assert_eq!((d.time_s, d.reduced_n, d.full_n, d.magnitude_n), before);
+        }
+    }
+}
+
+#[test]
+fn finite_damper_ties_keep_the_first_signed_samples_and_accumulate_work() {
+    let mut r = DamperResponse::default();
+    let mut d = DamperDifference::default();
+    for (time, force) in [(0.125, 0.), (0.375, -4.), (0.625, 4.)] {
+        r.include(force, -force, time, 0.25).unwrap();
+        d.include(time, -force, force).unwrap();
+    }
+    assert_eq!((r.peak_force_n, r.peak_time_s, r.dissipated_energy_j), (-4., 0.375, 8.));
+    assert_eq!((d.time_s, d.reduced_n, d.full_n, d.magnitude_n), (0.375, 4., -4., 8.));
+}
+
+#[test]
+fn damper_projection_uses_the_actual_reduced_basis_without_a_threshold() {
+    let b = [0., -0., f64::MIN_POSITIVE, 0.];
+    assert_eq!(damper_modal_motion(&b, 2), (true, Some(false)));
+    assert_eq!(damper_modal_motion(&b, 3), (true, Some(true)));
+    assert_eq!(damper_modal_motion(&b, 0), (true, None));
+    assert_eq!(damper_modal_motion(&b[..2], 1), (false, Some(false)));
 }
 
 #[test]
@@ -1145,7 +1486,10 @@ fn unverified_history_preserves_stresses_but_never_returns_passing_edges() {
         VerificationIssue::BilinearInitialStiffness,
         VerificationIssue::SustainedContactFallback,
         VerificationIssue::SpanMeshLimit,
+        VerificationIssue::UnverifiedSif,
+        VerificationIssue::IgnoredBend,
         VerificationIssue::ModeSensitive,
+        VerificationIssue::ModeNotCompared,
         VerificationIssue::CoarseTimeStep,
     ] {
         let mut edges = [peak(0.5), peak(1.0), peak(1.1)];

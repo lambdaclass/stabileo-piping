@@ -2,7 +2,7 @@ import { expansionTable, expansionNote } from "./commercial-expansion.ts";
 import { bendingDifference, stressReview, members, endCoverage } from "./commercial-ends.ts";
 import { guideTable, guideBasis, guideNotice, locationLabel, reducerTable, reducerNotice, reducerBasis } from "./commercial-benchmark.ts";
 import { describeTrial } from "./commercial-trial.ts";
-import { allowableDetails, basis, exportReport, scope, units, type Limits, type Report } from "./commercial-benchmark.ts";
+import { replayEvidence, allowableDetails, basis, exportReport, scope, units, type Limits, type Report } from "./commercial-benchmark.ts";
 const esc = (v: string) =>
   v
     .replaceAll("&", "&amp;")
@@ -14,6 +14,7 @@ const list = (lines: string[]) =>
 const format = (v: number) => Number(v.toPrecision(5)).toString();
 export function printable(r: Report, limits: Limits) {
   const { cases, coverage, endScreen } = exportReport(r, limits);
+  const evidence = replayEvidence(r);
   const t = endScreen.totals;
   let review = "";
   const expansion = r.trial?.expansion;
@@ -103,6 +104,7 @@ export function printable(r: Report, limits: Limits) {
  </style><body><header><b>STABILEO PIPING &nbsp; / &nbsp; CAESAR II</b>
  <h1>Load case comparison</h1><strong class="warn">ON HOLD · ${r.synthetic ? "Synthetic example · Invented reference values" : "Local XML exports"}</strong> · ${r.trial ? "Trial · " + esc(describeTrial(r.trial.settings)) : "Base model"} · ${r.vertical} up
  <p>${scope}</p>${r.plainSingleJunction ? `<p class="warn">Single junction trial · N${r.plainSingleJunction}. Baseline retains the original junction and all other trial settings. Short transitions split in both models · ${r.splitTransitions?.length ?? 0}.</p>` : r.trial?.baselineSettings ? `<p class="warn">Unconfirmed short transitions · ${r.splitTransitions?.length ?? 0} split and re-solved. Baseline with the same settings and off-table bodies intact · ${esc(describeTrial(r.trial.baselineSettings))}</p>` : ""}<div class="warn">${list(r.notes.filter((n) => n.startsWith("Large rotation ·")))}</div>${r.trial?.baselineError ? list(["Base withheld · " + r.trial.baselineError]) : ""}</header><aside>Comparisons ${coverage.rows} &nbsp; · &nbsp; Skipped cases ${coverage.skipped} &nbsp; · &nbsp; Unmatched entries ${coverage.unmatched}</aside>
+ ${evidence ? `<h2>${esc(evidence.title)}</h2>${list(evidence.lines)}` : ""}
  <p>${basis} Each row identifies the largest error in that quantity. See the JSON export for individual locations.</p>
  ${t.ends?`<aside>SUS / EXP · ${t.complete} of ${t.ends} recorded ends matched · ${t.flagged} above screen · ${t.rigid} rigid without stress · ${t.otherMissing} other incomplete</aside><p>${endScreen.rule}</p>`:""}
  ${review}

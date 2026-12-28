@@ -1,0 +1,842 @@
+{
+ "generator": "mixed.py",
+ "program": "CalculiX CrunchiX 2.24",
+ "perM": [
+  4,
+  8
+ ],
+ "cases": {
+  "closed": {
+   "heat": 0.6186775755283775,
+   "travel": 0.6186775755283775,
+   "externalZ7N": 1072.47,
+   "springs": [
+    2,
+    4
+   ],
+   "closed": [
+    7
+   ],
+   "meshChange": 0.00179,
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      -102.01,
+      60.63,
+      320.53
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00383185,
+      -0.01000419,
+      0.00267893
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      1366.05
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00766369,
+      -0.03577399,
+      0.00701081
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.03312806,
+      -0.0329013,
+      -0.01465328
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2232.66
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.05926119,
+      -0.03002861,
+      -0.05282831
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.00051896,
+      0.01901333,
+      -0.04803964
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00235493,
+      0.00492141,
+      0.0
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      427.53
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00618678,
+      -0.00309339,
+      0.03093388
+     ],
+     "supportForce": [
+      102.01,
+      -60.63,
+      769.89
+     ]
+    }
+   ]
+  },
+  "open": {
+   "heat": 1.0,
+   "travel": 1.0,
+   "externalZ7N": 1072.47,
+   "springs": [
+    2,
+    4
+   ],
+   "closed": [],
+   "meshChange": 0.0017,
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "supportForce": [
+      -108.41,
+      74.12,
+      337.95
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00619306,
+      -0.01145268,
+      0.00291921
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      1354.04
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      0.01238612,
+      -0.04061979,
+      0.00899452
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.04086617,
+      -0.03597633,
+      -0.01534938
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2267.47
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.07001744,
+      -0.03133288,
+      -0.05638846
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.00083786,
+      0.0204374,
+      -0.04864884
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00380694,
+      0.00428014,
+      0.00855048
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      0.0
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.01,
+      -0.005,
+      0.05
+     ],
+     "supportForce": [
+      108.41,
+      -74.12,
+      1157.21
+     ]
+    }
+   ]
+  },
+  "spring": {
+   "heat": 0.5043544074576476,
+   "travel": 0.5043544074576476,
+   "externalZ7N": 0.0,
+   "springs": [
+    7
+   ],
+   "closed": [
+    2,
+    4
+   ],
+   "meshChange": 0.00067,
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      -0.0
+     ],
+     "supportForce": [
+      -60.89,
+      80.45,
+      748.08
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00312356,
+      -0.00972102,
+      0.0
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      639.34
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00624711,
+      -0.03323614,
+      0.01370851
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.027924,
+      -0.0308945,
+      -0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2801.12
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.04981953,
+      -0.02855288,
+      -0.03682877
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.00042268,
+      0.01955263,
+      -0.03292824
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00191999,
+      0.00574537,
+      0.00301566
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      1349.22
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00504354,
+      -0.00252177,
+      0.02521772
+     ],
+     "supportForce": [
+      60.89,
+      -80.45,
+      651.38
+     ]
+    }
+   ]
+  },
+  "heat": {
+   "heat": 1.0,
+   "travel": 0.0,
+   "externalZ7N": 500.0,
+   "springs": [
+    7
+   ],
+   "closed": [
+    2,
+    4
+   ],
+   "meshChange": 0.00057,
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      60.75,
+      136.75,
+      686.36
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      0.00619141,
+      -0.00868532,
+      0.0
+     ],
+     "supportForce": [
+      0.0,
+      -0.0,
+      743.26
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      0.01238281,
+      -0.02510082,
+      0.01117508
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.02251299,
+      -0.02045782,
+      0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2754.0
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.0315397,
+      -0.01581483,
+      -0.03219452
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.01083496,
+      0.02150999,
+      -0.02445764
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      -0.00619141,
+      0.00882977,
+      -0.00274322
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      1637.16
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      -60.75,
+      -136.75,
+      -131.64
+     ]
+    }
+   ]
+  },
+  "movement": {
+   "heat": 0.0,
+   "travel": 1.0,
+   "externalZ7N": 500.0,
+   "springs": [
+    7
+   ],
+   "closed": [
+    2,
+    4
+   ],
+   "meshChange": 0.00097,
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      -196.17,
+      -8.62,
+      659.78
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      1.92e-06,
+      -0.00863092,
+      -0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      796.37
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      3.83e-06,
+      -0.03517886,
+      0.01023252
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.03064957,
+      -0.0351788,
+      -0.0
+     ],
+     "supportForce": [
+      -0.0,
+      -0.0,
+      2507.33
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.06309229,
+      -0.03517874,
+      -0.03171253
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00999665,
+      0.01239311,
+      -0.03171297
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      0.00999808,
+      0.00055874,
+      0.01568178
+     ],
+     "supportForce": [
+      0.0,
+      0.0,
+      715.91
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.01,
+      -0.005,
+      0.05
+     ],
+     "supportForce": [
+      196.17,
+      8.62,
+      1009.74
+     ]
+    }
+   ]
+  },
+  "weight": {
+   "heat": 0.0,
+   "travel": 0.0,
+   "externalZ7N": 500.0,
+   "springs": [
+    7
+   ],
+   "closed": [
+    2,
+    4
+   ],
+   "meshChange": 0.00049,
+   "operating": [
+    {
+     "position": [
+      0,
+      0,
+      0
+     ],
+     "displacement": [
+      0.0,
+      -0.0,
+      0.0
+     ],
+     "supportForce": [
+      -61.92,
+      45.02,
+      613.76
+     ]
+    },
+    {
+     "position": [
+      4,
+      0,
+      0
+     ],
+     "displacement": [
+      6e-07,
+      -0.00676854,
+      0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      844.38
+     ]
+    },
+    {
+     "position": [
+      8,
+      0,
+      0
+     ],
+     "displacement": [
+      1.21e-06,
+      -0.02392061,
+      0.00782203
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      3,
+      0
+     ],
+     "displacement": [
+      0.01666064,
+      -0.02392094,
+      0.0
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      2543.14
+     ]
+    },
+    {
+     "position": [
+      8,
+      6,
+      0
+     ],
+     "displacement": [
+      0.03369254,
+      -0.02392128,
+      -0.02834169
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      8,
+      6,
+      5
+     ],
+     "displacement": [
+      -1.06e-06,
+      0.01506684,
+      -0.02834259
+     ],
+     "supportForce": null
+    },
+    {
+     "position": [
+      11,
+      6,
+      5
+     ],
+     "displacement": [
+      -6e-07,
+      0.00551148,
+      -0.00513397
+     ],
+     "supportForce": [
+      -0.0,
+      0.0,
+      1756.7
+     ]
+    },
+    {
+     "position": [
+      15,
+      6,
+      5
+     ],
+     "displacement": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "supportForce": [
+      61.92,
+      -45.02,
+      -68.84
+     ]
+    }
+   ]
+  }
+ }
+}

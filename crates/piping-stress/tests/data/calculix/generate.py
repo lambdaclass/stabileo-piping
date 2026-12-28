@@ -95,7 +95,7 @@ def frame(ccx, kind, per_m):
     return frame_solve(ccx, kind, per_m, SUPPORTS)
 
 
-def frame_solve(ccx, kind, per_m, held):
+def frame_mesh(per_m):
     nodes, legs = [tuple(map(float, CORNERS[0]))], []
     for a, b in zip(CORNERS, CORNERS[1:]):
         n = round(math.dist(a, b)) * per_m * 2
@@ -121,6 +121,11 @@ def frame_solve(ccx, kind, per_m, held):
     for j, (a, b, _) in enumerate(legs):
         normal = "1,0,0" if a[2] != b[2] else "0,0,1"
         deck += [f"*BEAM SECTION,ELSET=L{j},MATERIAL=S,SECTION=PIPE", f"{OD / 2},{WALL}", normal]
+    return deck, at, last, el
+
+
+def frame_solve(ccx, kind, per_m, held):
+    deck, at, last, el = frame_mesh(per_m)
     ends = ["*BOUNDARY", "1,1,6", f"{last},1,6"]
 
     if kind == "modes":
@@ -152,8 +157,12 @@ def frame_solve(ccx, kind, per_m, held):
     deck += step + ends + ["*DLOAD", f"ALL,GRAV,{G},0,0,-1"] + loads + out
     deck += step + ["*TEMPERATURE", f"PIPE,{T_HOT}", "*BOUNDARY"]
     deck += [f"{last},{k + 1},{k + 1},{v}" for k, v in enumerate(ANCHOR_MOVEMENT)] + out
-    dat = run(ccx, deck)
+    cases = frame_rows(run(ccx, deck), at, per_m)
+    return {"sustained": cases[0], "operating": cases[1]}
 
+
+def frame_rows(dat, at, per_m, applied_z_n=None):
+    """Subtract independent point loads from RF, leaving the force on the pipe."""
     cases = []
     for u, rf in zip(tables(dat, "displacements"), tables(dat, "forces")):
         rows = []
@@ -162,11 +171,13 @@ def frame_solve(ccx, kind, per_m, held):
             # it (1/6 of each quadratic element that ends there).
             force = list(rf[at[p]])
             force[2] += MASS_PER_M * G / per_m / 6 * (1 if p in (POINTS[0], POINTS[-1]) else 2)
+            if applied_z_n:
+                force[2] -= applied_z_n.get(p, 0.0)
             supported = p in SUPPORTS or p in (POINTS[0], POINTS[-1])
             rows.append({"position": p, "displacement": [round(x, 8) for x in u[at[p]]],
                          "supportForce": [round(x, 2) for x in force] if supported else None})
         cases.append(rows)
-    return {"sustained": cases[0], "operating": cases[1]}
+    return cases
 
 
 def frame_change(coarse, fine):

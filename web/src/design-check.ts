@@ -1,4 +1,10 @@
-import type { EvaluationResult, Issue } from "./types.ts";
+import { isReviewSource, type EvaluationResult, type Issue } from "./types.ts";
+
+export function ignoredBendReview(nodes: readonly number[] = []): string {
+  if (!nodes.length) return "";
+  const ids = nodes.map(id => "N" + id).join(", ");
+  return `Ignored bend ${nodes.length === 1 ? "radius" : "radii"} at ${ids}. Review the straight-corner model and recalculate.`;
+}
 
 // Report the coupled decision. A case ratio, a linear error certificate and
 // a project design check answer different questions.
@@ -32,7 +38,8 @@ export function designSummary(evaluation: EvaluationResult) {
     reasons.push(`Support span exceeded on ${spans} ${spans === 1 ? "run" : "runs"}.`);
   if (failures.some(i => i.source === "range")) reasons.push("Review the operating range.");
   if (failures.some(i => i.source === "npsh")) reasons.push("Required NPSH margin unavailable. Check the pump operating point.");
-  const other = new Set(failures.filter(i => i.source !== "range" && i.source !== "npsh" &&
+  if (stress.ignoredBendNodes?.length) reasons.push(ignoredBendReview(stress.ignoredBendNodes));
+  const other = new Set(failures.filter(i => !isReviewSource(i.source) &&
     !(i.source === "supports" && spans) && !(i.source === "stress" && i.stressLimitCheck && explained)).map(i => i.source));
   if (other.size) reasons.push(`Failed checks · ${[...other].join(", ")}.`);
   const label = `Design ${(designVerdict ?? "incomplete").toUpperCase()}`;

@@ -1,8 +1,9 @@
+import { importedReducers } from "./imported-reducer.ts";
 import { ReportWindow } from "./report-window.ts";
 import { editStrainer } from "./strainer-view.ts";
 import { recordMismatch } from "./calculation-record.ts";
 import { moveAlongAxis } from "./pump-position.ts";
-import { designSummary } from "./design-check.ts";
+import { designSummary, ignoredBendReview } from "./design-check.ts";
 import { issueRuns } from "./issue-runs.ts";
 import { openCommercialBenchmark } from "./commercial-benchmark-view.ts";
 import { bindNavigationTiming } from "./viewer-timing.ts";
@@ -65,7 +66,7 @@ import { rackReport } from "./rack-report.ts";
 import { ClearanceReview } from "./clearance.ts";
 import { ViewReview } from "./view-review.ts";
 import { editEdgeHydraulics, editFluid } from "./process-hydraulics.ts";
-import { isArcPiece, joinStressData, pointReference, pruneStressData, sameStressData, splitStressData } from "./stress-data";
+import { importedBendEdits, isArcPiece, joinStressData, pointReference, pruneStressData, sameStressData, splitStressData } from "./stress-data";
 import { previewSupports, type SupportPreview } from "./support-preview.ts";
 import "./styles.css";
 import "./workbench.css";
@@ -102,6 +103,7 @@ import {
   caseGoverning,
   defaultCaseKey,
   parseOccasional,
+  hydrotestReview,
   type LoadCase,
   type LoadCaseSet,
   type OccasionalKind,
@@ -121,6 +123,7 @@ import {
   type ElementStressResult,
   type HydrotestResult,
   type Issue,
+  isReviewSource,
   type McpToolDefinition,
   type ObstacleBox,
   type OccasionalStressResult,
@@ -199,7 +202,7 @@ function readStoredUnits(): UnitSystem {
 /** Display name of the check that raised an issue. */
 function issueSourceLabel(source: string): string {
   const labels: Record<string, string> = {
-    stress: "B31.3", range: "Operating range", api610: "API 610", supports: "Supports", hydraulics: "Hydraulics",
+    stress: "B31.3", ignoredbend: "Bend geometry", range: "Operating range", api610: "API 610", supports: "Supports", hydraulics: "Hydraulics",
     thermal: "Thermal", contact: "Supports · contact", clearance: "Clearance",
   };
   return labels[source.toLowerCase()] ?? source;
@@ -681,7 +684,12 @@ class PipingWorkbenchApp {
       this.bundle.network = network;
       this.renderedEditorKey = "";
       void this.resolveCurrentNetwork(true);
-    }, () => this.solveState === "solved" ? this.bundle.network : undefined, () => importNotes(this.bundle), downloadText, () => this.visibleRack());
+    }, () => this.solveState === "solved" ? this.bundle.network : undefined, () => importNotes(this.bundle), downloadText, () => this.visibleRack(), () => {
+      const ref=this.reference;
+      if (ref?.source==="file" && ref.layer.visible && this.pendingReference!==this.referenceRead &&
+          ref.layer.matrixWorld.equals(ref.layer.matrixWorld.clone().identity()))
+        return {model:ref.text,preview:ref.layer.data};
+    });
     populateSelects(["add-dn", "rt-dn"], STANDARD_DNS, 150);
     populateSelects(["add-schedule", "rt-sched"], STANDARD_SCHEDULES, "40");
     byId<HTMLTextAreaElement>("rt-obs-json").value = JSON.stringify(DEFAULT_ROUTE_OBSTACLES, null, 2);
@@ -1612,7 +1620,8 @@ class PipingWorkbenchApp {
       this.handleAddObstacle();
     });
 
-    // Report actions in the Edit disclosure
+    // Populate the disclosure from the current solve only while it is open.
+    byId("report-preview").closest("details")?.addEventListener("toggle", () => this.renderReport());
     byId<HTMLButtonElement>("btn-dl-md-2").addEventListener("click", () => this.exportMarkdown());
     byId<HTMLButtonElement>("btn-dl-html-2").addEventListener("click", () => void this.exportHtml());
     byId<HTMLButtonElement>("btn-copy-md").addEventListener("click", () => {
@@ -2064,7 +2073,7 @@ class PipingWorkbenchApp {
       title = "API 610 · Pump review";
       body = pump ? row("Equipment", pump.label) + row("Condition", pump.conditionId ?? "—")
         + row("Governing", pumpCriterion(pump)) + row("Ratio / limit", (pump.ratio?.toFixed(3) ?? "—") + " / 1.000")
-        + row("Check", pump.passed == null ? "Not evaluated" : !pump.passed ? "Fail" : pump.requiresPurchaserApproval ? "Purchaser approval required" : "Pass")
+        + row("Check", pump.passed == null ? "Not evaluated" : !pump.passed ? "Fail" : evaluation.stress.ignoredBendNodes?.length ? "Incomplete (ignored bend)" : pump.requiresPurchaserApproval ? "Purchaser approval required" : "Pass")
         + (pump.cases?.length ? row("Load", (pump.cases[0].operating ? "OPE" : "SUS")+" · "+pump.cases[0].supportBasis) : "")
         : row("Checks", "None available");
     } else if (this.resultGrid === "hydraulics") {
@@ -2635,16 +2644,29 @@ class PipingWorkbenchApp {
     }
   }
 
+  private sizingCurrent(network: PipingNetwork, snapshot: string, generation: number): boolean {
+    if (this.bundle.network === network && generation === this.solveGeneration &&
+        snapshotNetwork(network) === snapshot && !this.pendingDesign && !this.importController) return true;
+    this.toast("warn", "Sizing proposal discarded", "Review the current inputs before sizing the line.");
+    return false;
+  }
+
   private async runOptimizeDn(): Promise<void> {
     try {
-      const res = await engine.optimizeDiameters(this.bundle.network);
+      const network = this.bundle.network;
+      const before = snapshotNetwork(network);
+      const generation = this.solveGeneration;
+      const res = await engine.optimizeDiameters(network);
+      if (!this.sizingCurrent(network, before, generation)) return;
+      const summary = `${res.summary} (${res.trials} trials · ${Math.round(res.solveMs)} ms)`;
+      const geometry = ignoredBendReview(res.bundle.evaluation.stress.ignoredBendNodes);
+      if (!res.improved || geometry) {
+        this.toast("warn", "Diameters unchanged", geometry || summary);
+        return;
+      }
       this.renderedEditorKey = "";
       this.loadBundle(res.bundle, true, res.solveMs);
-      this.toast(
-        res.improved ? "ok" : "warn",
-        "Optimize DN",
-        `${res.summary} (${res.trials} trials · ${Math.round(res.solveMs)} ms)`,
-      );
+      this.toast(res.bundle.evaluation.designVerdict === "pass" ? "ok" : "warn", "Optimize DN", summary);
     } catch (err) {
       this.toast("fail", "Optimize DN", err instanceof Error ? err.message : String(err));
     }
@@ -2778,11 +2800,29 @@ class PipingWorkbenchApp {
 
   private async runAddExpansionLoop(edgeId: number, side: Vec3): Promise<void> {
     try {
-      const res = await engine.sizeExpansionLoop(this.bundle.network, edgeId, side);
+      const network = this.bundle.network;
+      const before = snapshotNetwork(network);
+      const generation = this.solveGeneration;
+      const res = await engine.sizeExpansionLoop(network, edgeId, side);
+      if (!this.sizingCurrent(network, before, generation)) return;
+      if (!res.improved) {
+        this.toast("warn", "Line unchanged", res.summary);
+        return;
+      }
+      const next = res.bundle.network;
+      if (next.nodes.length !== network.nodes.length + 4 || next.edges.length !== network.edges.length + 4) {
+        throw Error("The returned model does not contain the expected five-leg loop.");
+      }
+      if (res.bundle.evaluation.stress.ignoredBendNodes?.length) {
+        this.toast("warn", "Line unchanged", ignoredBendReview(res.bundle.evaluation.stress.ignoredBendNodes));
+        return;
+      }
       this.selection = null;
       this.renderedEditorKey = "";
       this.loadBundle(res.bundle, true, res.solveMs);
-      this.toast("ok", "U-Loop Added", `${res.summary} (${Math.round(res.solveMs)} ms)`);
+      const pass = res.bundle.evaluation.designVerdict === "pass";
+      this.toast(pass ? "ok" : "warn", "U-Loop Added" + (pass ? "" : " · Review required"),
+        `${res.summary} (${Math.round(res.solveMs)} ms)`);
     } catch (err) {
       this.toast("fail", "U-Loop Error", err instanceof Error ? err.message : String(err));
     }
@@ -2877,7 +2917,8 @@ class PipingWorkbenchApp {
       save.onclick = async () => {
         const hash = await fingerprint(snapshot);
         if (outEl.contains(save) && current())
-          downloadText("load-trace.json",loadTraceJson(traces,engine.version,hash,this.bundle.evaluation.stress.unverifiedSifNodes),"application/json");
+          downloadText("load-trace.json",loadTraceJson(traces,engine.version,hash,this.bundle.evaluation.stress.unverifiedSifNodes,
+            this.bundle.evaluation.stress.ignoredBendNodes),"application/json");
       };
       this.upsertOccasional({ source: "checks-seismic", kind: "U", title: occ.result.caseName, result: occ.result });
       this.hydroResult = hydro.result;
@@ -2958,39 +2999,48 @@ class PipingWorkbenchApp {
   }
 
   private renderHydrotestCard(r: HydrotestResult, ms: number): string {
+    const review = hydrotestReview(r);
+    const label = (passed: boolean | null) => passed === null ? "Review" : passed ? "Pass" : "Fail";
+    const origin = r.recommendedPressureUsed === true ? "solver recommendation"
+      : r.recommendedPressureUsed === false ? "entered pressure" : "pressure source unreported";
     const rows = r.edges
-      .slice(0, 8)
+      .slice().sort((a,b) => b.governingRatio - a.governingRatio).slice(0, 8)
       .map(
-        (e) => `
+        (e) => {
+          const row = review.byEdge.get(e.edgeId)!;
+          return `
           <tr>
             <td>E${e.edgeId}</td>
-            <td class="num">${(e.slRatio * 100).toFixed(1)}%</td>
-            <td class="num">${(e.hoopRatio * 100).toFixed(1)}%</td>
+            <td class="num">${(e.slRatio * 100).toFixed(1)}% · ${label(row.sl)}</td>
+            <td class="num">${(e.hoopRatio * 100).toFixed(1)}% · ${label(row.hoop)}</td>
             <td class="num">${(e.governingRatio * 100).toFixed(1)}%</td>
-            <td class="center">${this.stressDot(e.edgeId, e.passed)}</td>
-          </tr>`,
+            <td class="center">${row.verdict}</td>
+          </tr>`;
+        },
       )
       .join("");
 
     return `
-      <div class="check-card">
+      <div class="check-card" data-check="hydrotest">
         <div class="check-card-head">
           <h3>Hydrostatic Leak Test</h3>
-          ${this.stressBadge(r.passed)}
+          <span class="verdict-badge ${review.verdict.toLowerCase()}">${review.verdict}</span>
         </div>
+        ${review.reason ? `<p class="issue-row warn">${escapeHtml(review.reason)}</p>` : ""}
         <div class="kv-grid">
           <div class="kv-item"><span>Test Pressure</span><strong>${(r.testPressurePa / 1e5).toFixed(2)} bar g</strong></div>
           <div class="kv-item"><span>Governing Ratio</span><strong>${(r.governingRatio * 100).toFixed(1)}% · ${ms.toFixed(1)} ms</strong></div>
           <div class="kv-item"><span>Max S<sub>L</sub> / Hoop</span><strong>${(r.maxSlRatio * 100).toFixed(1)}% / ${(r.maxHoopRatio * 100).toFixed(1)}%</strong></div>
           <div class="kv-item"><span>Max Disp.</span><strong>${(r.maxDisplacementM * 1000).toFixed(2)} mm</strong></div>
         </div>
+        ${r.edges.length > 8 ? `<p class="empty-hint">Highest 8 of ${r.edges.length} runs. See the load trace for all checks.</p>` : ""}
         <div class="table-wrap">
           <table class="data-table">
-            <thead><tr><th>Edge</th><th class="num">S<sub>L</sub>%</th><th class="num">Hoop%</th><th class="num">Gov%</th><th class="center">OK</th></tr></thead>
+            <thead><tr><th>Edge</th><th class="num">S<sub>L</sub>%</th><th class="num">Hoop%</th><th class="num">Gov%</th><th class="center">Check</th></tr></thead>
             <tbody>${rows || `<tr><td colspan="5" class="empty-hint">No edge data</td></tr>`}</tbody>
           </table>
         </div>
-        <div class="provenance-note">ASME B31.3 §345.4.2 — Water-filled test at ${r.recommendedPressureUsed ? "auto 1.5·P·(S_T/S)" : "custom pressure"}</div>
+        <div class="provenance-note">Water-filled test · ${origin}. Confirm the required pressure separately.</div>
       </div>
     `;
   }
@@ -3051,7 +3101,9 @@ class PipingWorkbenchApp {
     runButton.className = "btn btn-primary";
     runButton.textContent = command === "evaluateExpansionJoints" ? "Calculate thrust" : "Run";
     let revision = 0;
-    if (command === "evaluateExpansionJoints") form.addEventListener("input", () => {
+    const usesModes = command === "solveModal" || command === "solveResponseSpectrum" || command === "solveCirsocResponseSpectrum";
+    if (usesModes || command === "evaluateExpansionJoints") form.addEventListener("input", () => {
+      if (usesModes) this.viewer.clearMode();
       revision++;
       clearActions();
       results.replaceChildren();
@@ -3200,7 +3252,7 @@ class PipingWorkbenchApp {
         <label class="field"><span>Minimum pipe reaches</span><input type="number" id="surge-reaches" min="1" placeholder="4" title="Subdivisions in the pipe with the shortest travel time. Double to check the peaks." /></label>
         <label class="field"><span>Duration (s)</span><input type="number" id="surge-duration" min="0.000001" step="any" placeholder="Automatic" /></label>
         <label class="field"><span>Head probes · node IDs</span><input id="surge-probes" type="text" placeholder="Event endpoints" title="Enter up to three node numbers separated by commas or spaces." /></label>
-        <label class="field"><span>Target samples</span><input id="surge-points" type="number" min="1" placeholder="800" title="Approximate sample count for exported histories. This does not change the solver time step." /></label>
+        <label class="field"><span>Target samples</span><input id="surge-points" type="number" min="1" placeholder="800" title="Approximate sample count for hydraulic heads. Motion and recorded support loads retain every solver interval." /></label>
       </fieldset>
       <label class="field"><span>Pipe stress DLF</span><input type="number" id="surge-dlf" min="0" step="any" value="2" title="Dynamic load factor on the peak leg forces for the B31.3 occasional check; 0 skips the check." /></label>
       <label class="field field-check"><input type="checkbox" id="surge-wave" checked /><span>Record 3D wave</span></label>
@@ -3296,7 +3348,7 @@ class PipingWorkbenchApp {
     };
     const modalInput = form.querySelector<HTMLInputElement>("#surge-dlf-modal")!;
     modalInput.title =
-      "Compute each leg's load factor from its force history: peak response of a 3 % damped oscillator at each of the first 20 natural frequencies of the piping, never below 1.";
+      "Compute each leg's load factor from its force history: peak oscillator response at the extracted frequencies, never below 1. Uses 20 modes and 3 % damping unless time history settings are active.";
     const protectSelect = form.querySelector<HTMLSelectElement>("#surge-protect")!;
     const areaInput = form.querySelector<HTMLInputElement>("#surge-tank-area")!;
     const gasInput = form.querySelector<HTMLInputElement>("#surge-gas")!;
@@ -3394,13 +3446,20 @@ class PipingWorkbenchApp {
           if (generation !== surgeGeneration || !results.isConnected) return;
           const run = submission && resolveSurgeRun(submission, data);
           renderSurge(results, data, nodeName, trace, downloadText, run);
-          if (captured && dynamic) offerRefinement(results, data, dynamic.modes,
-            () => engine.analyzeSurge(JSON.parse(captured), event, options, { ...dynamic, modes: 2 * dynamic.modes }));
+          if (captured && trace && run) offerRefinement(results, data, run, trace,
+            async settings => {
+              const [secondTrace, second] = await Promise.all([
+                surgeTrace(captured, trace.condition, settings.event),
+                engine.analyzeSurge(JSON.parse(captured), settings.event, settings.options, settings.stress),
+              ]);
+              return { secondTrace, second };
+            },
+            report => downloadText("mode-refinement.json", JSON.stringify(report, null, 2), "application/json"));
           if (captured && dynamic && trace && run) offerTimeGrid(results, data, Number(options.minReaches),
             minReaches => engine.analyzeSurge(JSON.parse(captured), event, { ...options, minReaches }, dynamic),
             report => downloadText("time-grid.json", JSON.stringify({
-              ...report, original: trace, settings: run.settings
-            }, null, 2), "application/json"));
+              ...report, original: trace, settings: run.settings, requested_supports:run.requested_supports
+            }, null, 2), "application/json"), run);
           if (trace && captured && supportIds.length) offerSupportHistory(results,data,trace,supportIds,nodeName,downloadText,captured);
           waveControls(results, data, this.viewer, network, downloadText, () => {
             if (this.layout === "table") this.setLayout("split");
@@ -3800,7 +3859,6 @@ class PipingWorkbenchApp {
     this.syncOperatingInputs();
 
     this.viewer.setSelection(this.selection);
-    if (!preserveCamera) this.viewer.setVesselNozzles([]);
     this.validateCatalog(bundle.network);
     this.viewer.setBundle(bundle, preserveCamera, !solveError);
     if (restoringHistory && !this.catalog && this.history.current?.snapshot === snapshotNetwork(bundle.network)) {
@@ -4347,7 +4405,7 @@ class PipingWorkbenchApp {
   }
 
   private rowButton(identifier: string, detail?: string): string {
-    return `<button type="button" class="row-select"><strong>${escapeHtml(identifier)}</strong>${detail
+    return `<button type="button" class="row-select" aria-pressed="false"><strong>${escapeHtml(identifier)}</strong>${detail
       ? `<span class="row-detail">${escapeHtml(detail)}</span>` : ""}</button>`;
   }
 
@@ -4422,7 +4480,8 @@ class PipingWorkbenchApp {
     const approval = (stress.pumpChecks ?? []).filter(p => p.requiresPurchaserApproval);
     const pending = stress.unverifiedSifNodes;
     const warning = baseResultWarning(this.bundle.evaluation);
-    const notes = [this.solveState === "preview" ? "Static preview" : "", warning, design.reason,
+    const notes = [this.solveState === "preview" ? "Static preview" : "",
+      design.reason.includes(warning) ? "" : warning, design.reason,
       pumps.length ? `API 610: ${pumps.map(p => p.label).join(", ")} — see Pump loads` : "",
       approval.length ? "API 610 purchaser approval required for " + approval.map(p=>p.label).join(", ") : "",
       pending.length ? `${this.rangeReviewOnly || warning ? "INCOMPLETE" : stressVerdict(stress.pass, pending)}: ${sifReview(pending)}` : "",
@@ -5830,7 +5889,7 @@ class PipingWorkbenchApp {
     const stamp = new Date().toISOString().slice(0, 16).replace("T", " ");
     root.innerHTML = `<h1>${escapeHtml(this.bundle.network.name)} — ASME B31.3 stress report</h1>
       <p class="print-meta">Stabileo Piping (engine ${escapeHtml(engine.version)}) · ${stamp} · units ${this.units.system} (${escapeHtml(this.units.describe())})
-        · ${designSummary(this.bundle.evaluation).label} ${sifReview(stress.unverifiedSifNodes)}</p>
+        · ${designSummary(this.bundle.evaluation).label} ${sifReview(stress.unverifiedSifNodes)} ${ignoredBendReview(stress.ignoredBendNodes)}</p>
       ${REPORTS.flatMap((r) => buildReport(r.id, this.bundle, this.caseSet, this.units, keys, this.currentSupportSheets(), this.scheduledVessels, this.strokeReview.limits)).map((t) => tableToHtml(t, stressRatioColor, "h2")).join("")}`;
     document.body.classList.add("printing-report");
     window.print();
@@ -5973,7 +6032,10 @@ class PipingWorkbenchApp {
     const hydDot = hydUnknown ? "warn" : balance ? "ok" : "fail";
     const pending = evaluation.stress.unverifiedSifNodes;
     const failedStress = evaluation.issues?.some(i => i.severity === "fail" && i.source === "stress");
-    const stressDot = failedStress ? "fail" : this.rangeReviewOnly || evaluation.evidenceIncomplete ? "warn" : !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
+    const bendReview = ignoredBendReview(evaluation.stress.ignoredBendNodes);
+    const stressDot = failedStress ? "fail"
+      : this.rangeReviewOnly || evaluation.evidenceIncomplete || (bendReview && evaluation.designVerdict === "incomplete") ? "warn"
+      : !evaluation.stress.pass ? "fail" : sc.certified && !pending.length ? "ok" : "warn";
     const clrDot =
       clr.collisionCount > 0 ? "fail" : evaluation.longSpanEdges.length > 0 ? "warn" : "ok";
 
@@ -6011,7 +6073,7 @@ class PipingWorkbenchApp {
           <span class="cert-dot ${stressDot}"></span>
         </div>
         <div class="cert-tile-main">${(evaluation.stress.maxRatio * 100).toFixed(1)}%</div>
-        <div class="cert-tile-sub">S<sub>L</sub> ${(evaluation.stress.maxSlRatio * 100).toFixed(0)}% · S<sub>E</sub> ${(evaluation.stress.maxSeRatio * 100).toFixed(0)}% · ${certText} ${sifReview(pending)}</div>
+        <div class="cert-tile-sub">S<sub>L</sub> ${(evaluation.stress.maxSlRatio * 100).toFixed(0)}% · S<sub>E</sub> ${(evaluation.stress.maxSeRatio * 100).toFixed(0)}% · ${certText} ${sifReview(pending)} ${bendReview}</div>
       </div>
 
       <div class="cert-tile">
@@ -6075,7 +6137,7 @@ class PipingWorkbenchApp {
 
     const runs = new Set(this.bundle.network.edges.map(e => e.id));
     for (const [severity, label] of [["fail", "Fail"], ["range", "Incomplete"], ["warn", "Warning"], ["info", "Info"]] as const) {
-      const group = issues.filter(issue => ((issue.source === "range" || issue.source === "npsh") ? "range" : issue.severity) === severity);
+      const group = issues.filter(issue => (isReviewSource(issue.source) ? "range" : issue.severity) === severity);
       if (!group.length) continue;
       const section = document.createElement("details");
       section.className = `issue-group ${severity === "range" ? "warn" : severity}`;
@@ -6110,7 +6172,7 @@ class PipingWorkbenchApp {
     const network = this.bundle.network;
     const target = issueTarget(issue, network);
     const row = target ? document.createElement("button") : document.createElement("div");
-    row.className = `issue-item ${(issue.source === "range" || issue.source === "npsh") ? "warn" : issue.severity}`;
+    row.className = `issue-item ${isReviewSource(issue.source) ? "warn" : issue.severity}`;
     const cell = (className: string, text: string) => {
       const span = document.createElement("span");
       span.className = className;
@@ -6141,7 +6203,7 @@ class PipingWorkbenchApp {
     message = message.charAt(0).toUpperCase() + message.slice(1);
     const severityLabel = { fail: "Fail", warn: "Warning", info: "Info" }[issue.severity];
     row.append(
-      cell("issue-sev", (issue.source === "range" || issue.source === "npsh") ? "Review" : severityLabel),
+      cell("issue-sev", isReviewSource(issue.source) ? "Review" : severityLabel),
       cell("issue-source", issueSourceLabel(issue.source)),
       cell("issue-element", element || "—"),
       cell("issue-message", message),
@@ -6165,6 +6227,12 @@ class PipingWorkbenchApp {
 
     const stressBody = byId<HTMLTableElement>("stress-table").tBodies[0];
     const pending = new Set(evaluation.stress.unverifiedSifNodes);
+    const ignored = new Set(evaluation.stress.ignoredBendNodes);
+    const bendNote = (edge?: PipingEdge) => {
+      if (!edge || !ignored.size) return "";
+      const nodes = [edge.from, edge.to].filter(id => ignored.has(id));
+      return nodes.length ? `<span class="row-detail" title="${ignoredBendReview(nodes)}">Ignored bend · ${nodes.map(n => "N"+n).join(", ")}</span>` : "";
+    };
     const review = (id: number) => {
       const edge = edgeMap.get(id);
       return edge ? sifReview([edge.from, edge.to].filter(node => pending.has(node))) : "";
@@ -6196,7 +6264,7 @@ class PipingWorkbenchApp {
         const over = e.ratio > 1;
         const basis = e.note || lc?.combo || "—";
         return `<tr class="clickable${over || result?.temperatureWithinLimits === false || result?.pressureThicknessOk === false ? " row-fail" : ""}" data-select-edge="${e.edgeId}">
-          <td>${this.rowButton(`E${e.edgeId}`,edge?.name)}${result?.temperatureWithinLimits === false ? '<span class="row-detail">Temperature outside material limits (line)</span>' : ""}${result?.pressureThicknessOk === false ? '<span class="row-detail">Wall thickness flagged (line)</span>' : ""}</td>
+          <td>${this.rowButton(`E${e.edgeId}`,edge?.name)}${lc?.type === "OCC" || lc?.type === "HYD" ? "" : bendNote(edge)}${result?.temperatureWithinLimits === false ? '<span class="row-detail">Temperature outside material limits (line)</span>' : ""}${result?.pressureThicknessOk === false ? '<span class="row-detail">Wall thickness flagged (line)</span>' : ""}</td>
           <td>${edge ? `N${edge.from} → N${edge.to}` : "—"}</td>
           <td class="num">${u.fmt("stress",e.stressMpa)}</td><td class="num">${u.fmt("stress",e.allowableMpa)}</td>
           <td class="num ratio-cell governs${over ? " over" : ""}" title="${escapeHtml(lc?.codeCheck ?? "")}"><span class="swatch" style="background:${stressRatioColor(e.ratio)}"></span> ${(e.ratio * 100).toFixed(1)}%</td>
@@ -6229,7 +6297,7 @@ class PipingWorkbenchApp {
         const failing = el.governingRatio > 1 || !el.pass;
         return `
           <tr class="clickable${failing ? " row-fail" : ""}" data-select-edge="${el.edgeId}">
-            <td>${this.rowButton(`E${el.edgeId}`, label)}${el.temperatureWithinLimits === false
+            <td>${this.rowButton(`E${el.edgeId}`, label)}${bendNote(edge)}${el.temperatureWithinLimits === false
               ? '<span class="row-detail">Temperature outside material limits</span>' : ""}</td>
             <td class="num">${el.slMpa.toFixed(1)}</td>
             <td class="num">${el.shMpa.toFixed(1)}</td>
@@ -7007,6 +7075,8 @@ class PipingWorkbenchApp {
     const ref = pointReference(net, nodeId);
     if (ref) return refuse(ref);
     if (node.hydraulic.kind !== "junction" || node.hydraulic.demandM3S !== 0) return refuse("is a hydraulic boundary or draws flow.");
+    const reducerEnd = importedReducers(net).ends.get(nodeId);
+    if (reducerEnd) return refuse(reducerEnd);
     const [e1, e2] = incident;
     if (e1.strainer || e2.strainer) return refuse("would move a strainer. Remove it before joining the runs.");
     if (e1.kind.kind !== "pipe" || e2.kind.kind !== "pipe") return refuse("joins a pump or valve.");
@@ -7027,7 +7097,8 @@ class PipingWorkbenchApp {
     const bendAtFar = (e: PipingEdge) => (e.to !== nodeId && e.kind.kind === "pipe" ? e.kind.bendRadiusM : undefined);
     if (bendAtFar(e1) && bendAtFar(e2)) return refuse("lies between two bends that cannot both be kept on one run.");
     if (isArcPiece(net, e1.id) || isArcPiece(net, e2.id)) return refuse("is a station of an elbow arc.");
-    const problem = liquidJoinProblem(e1, e2);
+    const { joinIssue } = importedBendEdits(net, new Map(net.nodes.map(n => [n.id, n])));
+    const problem = joinIssue(nodeId, a, b) ?? liquidJoinProblem(e1, e2);
     if (problem) return refuse(problem);
     if (!sameStressData(net, e1.id, e2.id)) return refuse("joins runs of different wall, allowance, contents or design conditions.");
     const [from, to, bend] = bendAtFar(e1) ? [b, a, bendAtFar(e1)] : [a, b, bendAtFar(e2)];
@@ -7089,6 +7160,8 @@ class PipingWorkbenchApp {
     const liquidProblem = splitLiquidProblem(edge);
     if (liquidProblem) return liquidProblem;
     if (isArcPiece(net, edge.id)) return `E${edge.id} is part of an elbow arc and cannot be split.`;
+    const reducerHalf = importedReducers(net).halves.get(edge.id);
+    if (reducerHalf) return reducerHalf;
     if (!Number.isFinite(atM)) return "Enter the distance from the start of the run, in metres.";
     const [startElbow, endElbow] = [this.elbowSetback(a.id, edge), this.elbowSetback(b.id, edge)];
     const lo = startElbow + halfWidthM + 0.05;
@@ -7366,6 +7439,12 @@ class PipingWorkbenchApp {
         const forces = node.externalLoadKn ?? [0, 0, 0, 0, 0, 0];
         const value = number(forces[k], true);
         if (value === undefined) return;
+        const midpoint = value !== 0 && importedReducers(net).midpoints.get(nodeId);
+        if (midpoint) {
+          el.value = String(forces[k]);
+          this.toast("warn", "Load kept", midpoint + ".");
+          return;
+        }
         forces[k] = value;
         if (forces.some(v => v !== 0)) node.externalLoadKn = forces;
         else delete node.externalLoadKn;
@@ -7384,6 +7463,12 @@ class PipingWorkbenchApp {
         else delete node.imposedDisplacementM;
       } else if (id.startsWith("ed-n-snb-")) {
         const k = Number(id.at(-1));
+        const midpoint = (el as HTMLInputElement).checked && importedReducers(net).midpoints.get(nodeId);
+        if (midpoint) {
+          (el as HTMLInputElement).checked = false;
+          this.toast("warn", "Snubber", midpoint + ".");
+          return;
+        }
         const all = { ...(net.stressData?.snubbers ?? {}) };
         const list = (all[String(nodeId)] ?? []).filter(s => axisOf(s) !== k);
         if ((el as HTMLInputElement).checked) list.push({ direction: [0, 1, 2].map(i => i === k ? 1 : 0) as Vec3 });
@@ -7487,6 +7572,11 @@ class PipingWorkbenchApp {
     const fromId = Number(byId<HTMLSelectElement>("add-from-node").value);
     const fromNode = net.nodes.find((n) => n.id === fromId);
     if (!fromNode) return;
+    const midpoint = importedReducers(net).midpoints.get(fromId);
+    if (midpoint) {
+      this.toast("warn", "Append pipe", midpoint + ".");
+      return;
+    }
 
     const dx = Number(byId<HTMLInputElement>("add-dx").value) || 0;
     const dy = Number(byId<HTMLInputElement>("add-dy").value) || 0;
@@ -7610,8 +7700,15 @@ class PipingWorkbenchApp {
   }
 
   private renderReport(): void {
-    const md = this.reportMarkdown() ?? "# No report available";
-    byId<HTMLElement>("report-preview").innerHTML = renderMarkdownLite(md);
+    if (this.solveState !== "solved" && this.solveState !== "preview") return;
+    const preview = byId("report-preview");
+    // Export and copy read reportMarkdown() directly. A large report can
+    // otherwise leave tens of thousands of table cells in the hidden panel.
+    if (preview.closest("details")?.open === false) {
+      preview.replaceChildren();
+      return;
+    }
+    preview.innerHTML = renderMarkdownLite(this.reportMarkdown() ?? "# No report available");
   }
 
   /** Lengths and diameters in the 3D callouts and selection card follow the unit system. */
@@ -7735,13 +7832,22 @@ class PipingWorkbenchApp {
 
   private syncTableSelection(): void {
     const sel = this.selection;
-    for (const row of document.querySelectorAll<HTMLTableRowElement>("tr.clickable")) {
+    // New buttons start unpressed. Visit every occurrence of the picked
+    // item and any previous highlights, including rows in reused grids.
+    let rows = "tr.clickable.selected";
+    if (sel?.kind === "edge" || sel?.kind === "node")
+      rows += `,tr.clickable[data-select-${sel.kind}="${sel.id}"]`;
+    for (const row of document.querySelectorAll<HTMLTableRowElement>(rows)) {
       const selected = (sel?.kind === "edge" && Number(row.dataset.selectEdge) === sel.id) ||
         (sel?.kind === "node" && Number(row.dataset.selectNode) === sel.id);
-      row.classList.toggle("selected", selected);
-      row.querySelector(".row-select")?.setAttribute("aria-pressed", String(selected));
+      if (row.classList.contains("selected") !== selected) {
+        row.classList.toggle("selected", selected);
+        row.querySelector(".row-select")?.setAttribute("aria-pressed", String(selected));
+      }
       // Bring the row into view in the visible table, without moving the page or stealing focus.
-      if (selected && row.offsetParent !== null && !row.contains(document.activeElement)) {
+      // [hidden] ancestors already exclude a row. Reading offsetParent on
+      // those result grids would flush layout before the Line grid switches.
+      if (selected && !row.closest("[hidden]") && row.offsetParent !== null && !row.contains(document.activeElement)) {
         row.scrollIntoView({ block: "nearest", inline: "nearest" });
       }
     }

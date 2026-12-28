@@ -95,6 +95,9 @@ pub struct ModalAnalysisResult {
     pub cumulative_mass_ratio_x: f64,
     pub cumulative_mass_ratio_y: f64,
     pub cumulative_mass_ratio_z: f64,
+    /// Actual target for this basis. Legacy summaries did not record it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_mass_participation: Option<f64>,
     pub meets_90_percent_mass_x: bool,
     pub meets_90_percent_mass_y: bool,
     pub meets_90_percent_mass_z: bool,
@@ -946,6 +949,7 @@ fn summarize_modal(
         cumulative_mass_ratio_x: raw.cumulative_mass_ratio_x,
         cumulative_mass_ratio_y: raw.cumulative_mass_ratio_y,
         cumulative_mass_ratio_z: raw.cumulative_mass_ratio_z,
+        min_mass_participation: Some(threshold),
         meets_90_percent_mass_x,
         meets_90_percent_mass_y,
         meets_90_percent_mass_z,

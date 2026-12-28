@@ -330,3 +330,49 @@ test("a failed pump keeps conditional checks in the detail without an approval b
     assert.doesNotMatch(text, /API 610 Annex F requires purchaser approval/);
   }
 });
+
+test("a remote ignored radius holds both pumps and their friction repeats", () => {
+  const net = stationExample("-table5");
+  const paths = [[3, 32, 40, 33, 7, 34, 35], [5, 36, 41, 37, 9, 38, 39]];
+  const read = bundle => readings(bundle, search.pumps, 0, paths);
+  const clear = read(solve(net));
+  net.edges.find(e => e.id === 14).kind.bendRadiusM = 0.24;
+  for (const trial of [net, zeroFriction(net)]) {
+    const bundle = solve(trial);
+    const stress = bundle.evaluation.stress;
+    assert.deepEqual(stress.ignoredBendNodes, [14]);
+    assert.ok(stress.pumpChecks.every(p => p.cases.every(c => c.passed)));
+    const held = read(bundle);
+    assert.equal(held.verdict, "incomplete");
+    assert.equal(held.decision, "Incomplete");
+    assert.equal(held.dutyNeedsReview, true);
+    assert.deepEqual(held.ignoredBendNodes, [14]);
+    assert.ok(held.reasons.some(n => /ignored bend radii at N14/i.test(n)));
+    assert.equal(held.cases.length, 8);
+    assert.ok(held.cases.every(c => c.geometryHeld && c.passed === null));
+    assert.equal(held.nozzle, Math.max(...stress.pumpChecks.flatMap(p => p.cases.map(c => c.table5))));
+    assert.ok(stress.pumpChecks.every(p => p.cases.every(c => c.passed)));
+    const good = { pattern: plan, metrics: clear };
+    const cheap = { pattern: plan, metrics: clear, frictionless: { ...held, cost: 0 } };
+    assert.equal(rank([cheap, good], "cost")[0], good);
+  }
+});
+
+test("the original station keeps API 610 failures and purchaser conditions with the geometry hold", () => {
+  const net = stationExample("");
+  net.edges.find(e => e.id === 14).kind.bendRadiusM = 0.24;
+  const bundle = solve(net);
+  const read = () => readings(bundle, search.pumps, 0, connections(net, search.pumps));
+  const over = read();
+  assert.deepEqual(over.ignoredBendNodes, [14]);
+  assert.equal(over.verdict, "fail");
+  assert.equal(over.decision, "Fail");
+  assert.ok(over.nozzle > 1);
+  assert.ok(over.cases.some(c => c.passed === false));
+  assert.ok(over.cases.some(c => c.requiresPurchaserApproval && c.geometryHeld));
+  assert.ok(over.cases.every(c => c.passed !== true));
+  delete bundle.evaluation.stress.pumpChecks[0].cases;
+  const partial = read();
+  assert.equal(partial.decision, "Fail");
+  assert.equal(partial.nozzle, undefined);
+});

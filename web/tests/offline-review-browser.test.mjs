@@ -1,10 +1,10 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { chromium } from "playwright";
-import { open, download } from "./workbench.mjs";
+import { open, download, save } from "./workbench.mjs";
 import { embedJson, offlinePackageHtml } from "../src/offline/snapshot.ts";
 
 // OFFLINE_SHOTS=<absolute dir> also writes the example HTML and the screenshots there.
@@ -395,4 +395,70 @@ test("the author opens the reviewer's comments in the workbench and restores ite
   assert.match(await page.locator(".review-comments").getByRole("status").innerText(), /belong to revision .* The open model is/);
   assert.equal(await page.locator(".review-comments").getByRole("button", { name: "Show in 3D" }).count(), 0);
   assert.equal(await page.locator(".review-comments .review-comment-reason").count(), 3);
+});
+
+test("ignored bend evidence follows a public model through live results, offline review and correction", async t => {
+  const page = await open(t);
+  await page.setViewportSize({width:1536,height:1000});
+  const {network} = JSON.parse(await readFile(new URL("../../docs/examples/rotation-bend.json",import.meta.url),"utf8"));
+  const load = async name => {
+    network.name=name;
+    await page.setInputFiles("#file-upload",{name:"rotation.json",mimeType:"application/json",
+      buffer:Buffer.from(JSON.stringify({network}))});
+    await page.waitForFunction(title=>document.querySelector("#network-title").textContent===title,name);
+    await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+    return save(page);
+  };
+  const held = await load("Public bend with terminal radius");
+  assert.equal(held.evaluation.designVerdict,"incomplete");
+  assert.deepEqual(held.evaluation.stress.ignoredBendNodes,[3]);
+  assert.match(held.report,/Design Check:\*\* INCOMPLETE/);
+  assert.match(await page.textContent("#stress-verdict"),/INCOMPLETE/);
+  await page.click("#tab-button-results");
+  assert.match(await page.locator('#stress-table [data-select-edge="2"]').first().innerText(),/Ignored bend.*N3/i);
+  const csv = await download(page,()=>page.evaluate(()=>document.querySelector("#btn-report-csv-all").click()));
+  assert.match(csv,/INCOMPLETE/);
+  assert.match(csv,/Ignored bend/i);
+  const html = await download(page,()=>page.evaluate(()=>document.querySelector("#btn-export-offline").click()));
+  const dir = await mkdtemp(join(tmpdir(),"bend-review-"));
+  const file = join(dir,"bend.html");
+  t.after(() => rm(dir,{recursive:true,force:true}));
+  await writeFile(file,html);
+  const viewer = await openOffline(t,file);
+  assert.equal(await viewer.locator(".verdict-value").innerText(),"INCOMPLETE");
+  await viewer.locator(".ignored-bend button").filter({hasText:"N3"}).click();
+  await viewer.getByText(/Ignored bend radius at N3/).first().waitFor();
+  if (shots) {
+    await page.screenshot({path:join(shots,"corner-live.png")});
+    await viewer.screenshot({path:join(shots,"corner-offline.png")});
+  }
+  delete network.edges.find(e=>e.id===2).kind.bend_radius_m;
+  const fixed=await load("Public bend without terminal radius");
+  assert.equal(fixed.evaluation.designVerdict,"pass");
+  assert.equal(fixed.evaluation.stress.maxRatio,held.evaluation.stress.maxRatio);
+  assert.match(fixed.report,/Design Check:\*\* PASS/);
+  assert.ok(!fixed.evaluation.stress.ignoredBendNodes?.length);
+});
+
+test("pump dock retains the computed limits but withholds approval after a remote bend was ignored", async t => {
+  const page = await open(t);
+  const {network} = await save(page);
+  network.name = "Public line with N2 resting";
+  network.nodes.find(n => n.id === 2).support = {kind:"rest",friction:0};
+  network.conditions[0].temperatureC = network.installTemperatureC;
+  for (const n of network.nodes) if (n.id >= 13) n.position[0] -= n.id === 17 ? 4 : 2;
+  await page.setInputFiles("#file-upload",{name:"cold.json",mimeType:"application/json",
+    buffer:Buffer.from(JSON.stringify({network}))});
+  await page.waitForFunction(name=>document.querySelector("#network-title").textContent===name,network.name);
+  await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
+  const {evaluation} = await save(page);
+  assert.deepEqual(evaluation.stress.ignoredBendNodes,[2]);
+  assert.ok(evaluation.stress.pumpChecks.length && evaluation.stress.pumpChecks.every(p => p.passed));
+  await page.click('[data-workspace="results"]');
+  await page.click('[data-result-grid="pumps"]');
+  const panel = page.locator("#pump-result-grid");
+  await panel.getByText(/All load cases/).click();
+  assert.match(await panel.innerText(),/INCOMPLETE/);
+  assert.match(await panel.innerText(),/ignored bend radii at N2/);
+  assert.doesNotMatch(await panel.innerText(),/\bPASS\b/i);
 });

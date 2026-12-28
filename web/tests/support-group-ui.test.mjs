@@ -60,6 +60,13 @@ test("combined supports use a common point, shared cursor and independently veri
   const result=verify(["0","0","0"]);
   assert.equal(result.status,0,result.stderr);
   assert.equal(JSON.parse(result.stdout).network_matched,true);
+  assert.equal(JSON.parse(result.stdout).modal_mass_source,"runAndCsv");
+  for (const id of [5,7]) {
+    const name="n"+id+".csv";
+    await writeFile(join(dir,name),files[name].replace(/,0\.9\r\n$/,",0.85\r\n"));
+    assert.equal(verify(["0","0","0"]).status,2,"The last row of N"+id+" contradicts this run");
+    await writeFile(join(dir,name),files[name]);
+  }
   const base=JSON.parse(files["group.json"]);
   assert.equal(base.transferApproved,false);
   assert.equal(base.peaks[1].timeS,base.samples[Number(await cursor.inputValue())][0]);

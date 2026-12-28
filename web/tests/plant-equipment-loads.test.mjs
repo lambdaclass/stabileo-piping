@@ -1,3 +1,6 @@
+import { lineSchedule, lineGroups } from "../src/line-schedule.ts";
+import { buildLineReview } from "../src/line-review.ts";
+import { checkPipingClasses, pipingClassRules } from "../src/piping-class.ts";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -225,4 +228,49 @@ test("a compressor compares only explicitly entered plant components",()=>{
   assert.ok(rows.length>0 && rows.every(r=>r.load));
   assert.deepEqual(rows.map(r=>r.load),before.map(r=>r.load));
   assert.match(equipmentLoadsCsv(bundle),/Machine axes and interaction unchecked/);
+});
+
+test("an ignored bend holds every nozzle, keeps component exceedances and never invents missing loads", async () => {
+  const { network } = JSON.parse(json);
+  network.plantEquipment[1].limits = edited().network.plantEquipment[1].limits;
+  // N4 is a rest, remote from both vessel terminals and the pump.
+  network.edges.find(e => e.id === 3).kind.bend_radius_m = 0.229;
+  const { bundle } = await engine.importText(JSON.stringify({ network }));
+  assert.deepEqual(bundle.evaluation.stress.ignoredBendNodes, [4]);
+  const rows = equipmentLoads(bundle);
+  assert.equal(rows.length, 4);
+  assert.deepEqual(rows.map(r => r.ratios), equipmentLoads(edited()).map(r => r.ratios));
+  assert.deepEqual(rows[2].exceeded, ["fx"]);
+  for (const row of rows) assert.match(row.note, /ignored bend radii at N4/i);
+  const csv = equipmentLoadsCsv(bundle);
+  assert.match(csv, /Over FX · 2\/6 · Ignored bend radii at N4/);
+  assert.match(csv, /Incomplete · 2\/6 · Ignored bend radii at N4/);
+  assert.doesNotMatch(csv, /Within entered limits/);
+
+  const net = bundle.network;
+  const line = lineGroups(lineSchedule(net, () => undefined))
+    .find(g => g.schedule.rows.some(r => r.id === rows[2].port.edgeId)).schedule;
+  const classes = new Map(checkPipingClasses(net, pipingClassRules(net.pipingClasses), undefined,
+    () => undefined).map(c => [c.id, c]));
+  const info = {project: net.name, title:"Nozzle review", warningCount:1, networkSha256:"a".repeat(64)};
+  const html = buildLineReview(net, line, [], info, false, classes, [], rows, []);
+  assert.match(html, /Over FX · 2\/6 · Ignored bend radii at N4/);
+  assert.match(html, /Incomplete · 2\/6 · Ignored bend radii at N4/);
+  assert.doesNotMatch(html, /Within entered limits/);
+
+  const report = b => nozzleSchedule(b, new Units("SI"), new Map([[1, "V-101"], [18, "HX-201"]]));
+  const schedule = report(bundle);
+  const control = report(original);
+  assert.equal(schedule.columns.at(-1), "Review");
+  assert.equal(schedule.rows.length, 8);
+  for (const [i, row] of schedule.rows.entries()) {
+    assert.deepEqual(row.slice(0, 12), control.rows[i].slice(0, 12));
+    assert.match(row.at(-1).text, /ignored bend radii at N4/i);
+  }
+  delete bundle.evaluation.stress.nozzleLoadSets;
+  for (const row of report(bundle).rows) {
+    assert.ok(row.slice(6, 12).every(cell => cell.text === "—"));
+    assert.match(row.at(-1).text, /Unavailable.*N4/);
+  }
+  assert.doesNotMatch(equipmentLoadsCsv(bundle), /Within entered limits|Over FX/);
 });

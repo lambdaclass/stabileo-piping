@@ -19,8 +19,9 @@
 // on_pipe_sha256 of run.json. The mapping is then recomputed from the CSV,
 // independently of web/src/receiver-placement.ts.
 //
-// Exit 0: every observation matched. Exit 1: an observation differs; read the
-// report. Exit 2: refused (origin, limits) or could not run (toolchain, engine).
+// Exit 0 means matching observations and no source review flags.
+// Exit 1 reports differences, missing legacy evidence or source checks needing review.
+// Exit 2 means refused input or an unavailable prerequisite.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync, rmSync } from "node:fs";
@@ -63,12 +64,22 @@ need(trace.run === run.run_id && trace.revision === run.network_sha256 && trace.
   "review and run.json come from different solves");
 const plain = typeof trace.condition === "string" && /^[\w.-]+$/.test(trace.condition);
 need(plain && trace.condition === run.condition_id, "review and run.json name different conditions");
+need(typeof trace.run === "string" && /^[0-9a-f]{32}$/.test(trace.run) &&
+  typeof trace.revision === "string" && /^[0-9a-f]{64}$/.test(trace.revision) &&
+  ["valveClosure", "pumpTrip"].includes(trace.event) && Number.isSafeInteger(trace.edge) && trace.edge >= 0,
+  "invalid run identity");
 const support = review.support ?? {};
 // Old records lack the submission. A partial new record cannot fall back to that format.
 const receipts = run.support_histories;
 const ids = receipts.map(r => r?.node_id);
 need(!("support_history_error" in run) && new Set(ids).size === ids.length &&
   ids.every(id => Number.isSafeInteger(id) && id >= 0), "invalid or duplicate support receipts");
+need(receipts.every(r => Number.isSafeInteger(r.rows) && r.rows > 0 && r.rows === receipts[0].rows &&
+  (run.timeline_samples === undefined || r.rows + 1 === run.timeline_samples) &&
+  Number.isSafeInteger(r.full_modes) && r.full_modes > 0 && r.full_modes === receipts[0].full_modes &&
+  ["withinThreshold", "review", "notCompared", "unknown"].includes(r.load_mode_check) &&
+  r.load_mode_check === receipts[0].load_mode_check && typeof r.on_pipe_sha256 === "string" &&
+  /^[0-9a-f]{64}$/.test(r.on_pipe_sha256)), "invalid support receipts");
 const hasSettings = ["settings", "requested_supports", "resolved"].some(k => k in run);
 if (hasSettings) {
   const { event, options, stress } = run.settings ?? {};
@@ -86,11 +97,89 @@ if (hasSettings) {
     grid.steps === Math.max(1, Math.ceil(grid.durationS / grid.timeStepS)) &&
     grid.steps * grid.timeStepS === grid.lastSampleS, "inconsistent structural clock");
   need(Number.isSafeInteger(stress.modes) && Number.isSafeInteger(grid.retainedModes) &&
-    grid.retainedModes > 0 && grid.retainedModes <= stress.modes && receipts.every(r => r.rows === grid.steps &&
-      r.full_modes === grid.retainedModes && r.load_mode_check === receipts[0].load_mode_check &&
-      typeof r.on_pipe_sha256 === "string" && /^[0-9a-f]{64}$/.test(r.on_pipe_sha256)),
+    grid.retainedModes > 0 && grid.retainedModes <= stress.modes &&
+    receipts.every(r => r.rows === grid.steps && r.full_modes === grid.retainedModes),
     "inconsistent support settings");
+  // A placed review always requires the complete set of requested
+  // support receipts. Motion has one more sample per probe than reactions.
+  need(probes.length * grid.steps <= 250_000, "support receipts exceed recording limit");
+  if ("recordingOmissions" in grid) {
+    const rows = grid.recordingOmissions;
+    need(Array.isArray(rows) && rows.length, "invalid recording omissions");
+    const supports = new Set(ids), motion = new Set(), selected = new Set(probes);
+    const limited = probes.length * (grid.steps + 1) > 250_000;
+    for (const row of rows) {
+      need(row && Object.keys(row).length === 3 && selected.has(row.nodeId), "invalid recording omission");
+      const { nodeId, quantity, reason } = row;
+      if (quantity === "probeMotion") {
+        need(stress.recordProbeMotion === true && !motion.has(nodeId) &&
+          (limited ? reason === "sampleLimit" : ["stationUnavailable", "nonFiniteMotion"].includes(reason)),
+          "invalid or duplicate motion omission");
+        motion.add(nodeId);
+      } else {
+        need(quantity === "supportHistory" && !supports.has(nodeId) &&
+          ["noReaction", "incompleteHistory"].includes(reason), "invalid or conflicting support omission");
+        supports.add(nodeId);
+      }
+    }
+    need(supports.size === selected.size && (!limited || stress.recordProbeMotion !== true ||
+      motion.size === selected.size), "incomplete recording coverage");
+  }
 }
+// The surge command uses a fixed target. A missing result in an older
+// record still permits the mapping check, with a separate review flag.
+const mass = run.resolved?.modalMass;
+const axes = ["x", "y", "z"];
+need(mass == null || (typeof mass === "object" && Object.keys(mass).length === 4 && mass.target === 0.9 &&
+  axes.every(axis => Number.isFinite(mass[axis]) && mass[axis] >= 0 && mass[axis] <= 1)),
+  "invalid resolved.modalMass");
+const belowTarget = mass == null ? null : axes.filter(axis => mass[axis] < mass.target).map(axis => axis.toUpperCase());
+const modalMass = { reported: mass ?? null, belowTarget, reviewRequired: belowTarget === null || belowTarget.length > 0 };
+// The saved CSV contains support reactions, not damper forces. Only the
+// retained run can say which damper axes are represented by the modal bases.
+function damperEvidence() {
+  const count = run.load_rows?.dampers;
+  const reported = run.resolved?.damperMotion;
+  if (hasSettings || count !== undefined)
+    need(Number.isSafeInteger(count) && count >= 0, "invalid damper row count");
+  if (hasSettings) {
+    const devices = run.settings.stress.dampers;
+    const { reducedModes: reduced, retainedModes } = run.resolved;
+    need(Array.isArray(devices) && devices.every(d => Number.isSafeInteger(d?.nodeId) && d.nodeId >= 0 &&
+      Array.isArray(d.axis) && d.axis.length === 3 && d.axis.every(Number.isFinite) && d.axis.some(x => x !== 0) &&
+      Number.isFinite(d.dampingNsM) && d.dampingNsM > 0 && Number.isFinite(d.deadbandMS) && d.deadbandMS >= 0),
+      "invalid damper settings");
+    need(count === devices.length || count === 2 * devices.length, "inconsistent damper count");
+    if (reduced !== undefined || (devices.length && reported !== undefined)) {
+      need(Number.isSafeInteger(reduced) && reduced >= 0 && reduced < retainedModes &&
+        count === devices.length * (reduced ? 2 : 1), "inconsistent damper basis count");
+    }
+    if (reported !== undefined) {
+      need(Array.isArray(reported) && reported.length === devices.length && reported.every((item, i) =>
+        item && Object.keys(item).length === 3 && item.nodeId === devices[i].nodeId &&
+        typeof item.modalMotion === "boolean" &&
+        (reduced ? typeof item.reducedModalMotion === "boolean" : item.reducedModalMotion === null) &&
+        (!item.reducedModalMotion || item.modalMotion)), "invalid resolved.damperMotion");
+    }
+  }
+  const check = count === 0 ? "noDampers" : reported === undefined ? "unknown" :
+    reported.some(item => !item.modalMotion || item.reducedModalMotion === false) ? "unprojected" : "projected";
+  return { reported: reported ?? null, check, reviewRequired: check === "unknown" || check === "unprojected" };
+}
+const damperMotion = damperEvidence();
+// A support CSV cannot reconstruct the independent device force comparison.
+const comparison = run.resolved?.damperModeCheck;
+if (comparison !== undefined) {
+  const reduced = run.resolved.reducedModes;
+  need(run.load_rows.dampers > 0 && Number.isSafeInteger(reduced) &&
+    (reduced ? ["withinThreshold", "review"].includes(comparison) : comparison === "notCompared"),
+    "invalid resolved.damperModeCheck");
+}
+const damperModeCheck = run.load_rows?.dampers === 0 ? "noDampers" : comparison ?? "unknown";
+const recordingOmissions = run.resolved?.recordingOmissions;
+const recordingReview = recordingOmissions?.some(row => row.reason !== "noReaction");
+const exitCode = changed => changed.length || recordingReview || supportChecks.reviewRequired || modalMass.reviewRequired || damperMotion.reviewRequired ||
+  !["noDampers", "withinThreshold"].includes(damperModeCheck) ? 1 : 0;
 const receipt = receipts.find(s => s.node_id === support.node_id);
 need(receipt && ["rows", "full_modes", "load_mode_check", "on_pipe_sha256"].every(k => receipt[k] === support[k]),
   "support record differs from run.json");
@@ -99,23 +188,130 @@ const lines = csvText.split("\r\n");
 need(lines.pop() === "", "history.csv does not end with CRLF");
 const header = (lines.shift() ?? "").split(",");
 need(new Set(header).size === header.length, "duplicate history column");
+const hasMassColumns = "modal_mass_columns" in run;
+need(!hasMassColumns || run.modal_mass_columns === true, "invalid modal_mass_columns marker");
+const massKeys = [...axes, "target"];
+const massColumns = massKeys.map(key => "modal_mass_" + key);
+need(header.filter(key => key.startsWith("modal_mass_")).length === (hasMassColumns ? massColumns.length : 0),
+  "unexpected number of modal mass columns");
+const suffix = ["run_id", "network_sha256", "condition_id", "event", "event_edge_id"];
+if (hasMassColumns) suffix.push(...massColumns);
 need(header.slice(0, 13).join() === "node_id,sample,time_s,fx_kn,fy_kn,fz_kn,mx_knm,my_knm,mz_knm,load_side,axes,scope,clock" &&
-  header.slice(-5).join() === "run_id,network_sha256,condition_id,event,event_edge_id", "unexpected history.csv columns");
-const col = name => header.indexOf(name);
+  header.slice(13).join() === "full_modes,history_rows,export_rows,hydraulic_pass,column_separation,separation_time_s," +
+    "stress_verified,stress_issues,load_mode_check,review_only," + suffix.join(), "unexpected history.csv columns");
+const col = Object.fromEntries(header.map((name, index) => [name, index]));
+const massStart = header.length - massKeys.length;
+function matchesMass(cell, key) {
+  if (mass == null) return cell === "";
+  // Empty cells and nonzero decimals that underflow to zero must not stand
+  // in for a reported zero. Compare raw fractions without a display tolerance.
+  return /^\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(cell) && Number(cell) === mass[key] &&
+    (mass[key] !== 0 || !/[1-9]/.test(cell.split(/e/i)[0]));
+}
 need(lines.length === support.rows, "history.csv has " + lines.length + " rows, expected " + support.rows);
+// Reactions are hashed, but the flags beside them are not. Cross-check the
+// first row against the run and placement, then require identical evidence
+// on every subsequent row. A missing legacy block cannot clear review.
+const nonnegative = x => Number.isFinite(x) && x >= 0;
+const countValue = x => Number.isSafeInteger(x) && x >= 0;
+const decimal = cell => /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(cell) && Number.isFinite(Number(cell)) &&
+  (Number(cell) !== 0 || !/[1-9]/.test(cell.split(/e/i)[0]));
+function supportEvidence(c) {
+  const missing = [];
+  const flag = key => {
+    need(["true", "false"].includes(c[col[key]]), "invalid " + key);
+    return c[col[key]] === "true";
+  };
+  const hydraulicPass = flag("hydraulic_pass"), columnSeparation = flag("column_separation");
+  const onset = c[col.separation_time_s], separationTimeS = onset === "" ? null : Number(onset);
+  need(columnSeparation ? decimal(onset) && nonnegative(separationTimeS) && separationTimeS <= review.durationS :
+    onset === "", "invalid separation time");
+  const h = run.hydraulics;
+  if (h === undefined) missing.push("hydraulics");
+  else need(h?.pass === hydraulicPass && h.column_separation === columnSeparation &&
+    h.separation_time_s === separationTimeS && countValue(h.warnings) && countValue(h.violations),
+    "invalid or inconsistent hydraulic evidence");
+
+  const stressVerified = flag("stress_verified"), issues = c[col.stress_issues];
+  const codes = issues ? issues.split("|") : [];
+  const known = ["bilinearInitialStiffness", "sustainedContactFallback", "spanMeshLimit", "unverifiedSif",
+    "ignoredBend", "modeSensitive", "modeNotCompared", "coarseTimeStep", "unknownIssue", "unverified"];
+  need(stressVerified === !issues && codes.every(code => known.includes(code)) &&
+    new Set(codes).size === codes.length && (!codes.includes("unverified") || codes.length === 1),
+    "invalid stress evidence");
+  if (!("stress_verified" in run) && !("stress_issues" in run)) missing.push("stress");
+  else need(run.stress_verified === stressVerified && run.stress_issues === issues,
+    "inconsistent stress evidence");
+  const ratio = run.network_peak_stress_ratio;
+  need(ratio == null || nonnegative(ratio), "invalid network peak stress ratio");
+  if (ratio == null) missing.push("network_peak_stress_ratio");
+
+  const grid = run.resolved ?? {};
+  for (const [code, nodes, label] of [
+    ["unverifiedSif", grid.unverifiedSifNodes, "SIF"],
+    ["ignoredBend", grid.ignoredBendNodes, "ignored bend"],
+  ]) {
+    if (nodes === undefined && !(hasSettings && codes.includes(code))) continue;
+    need(codes.includes(code) && Array.isArray(nodes) && nodes.length > 0 &&
+      nodes.every((n, i) => countValue(n) && (!i || n > nodes[i - 1])), "inconsistent " + label + " evidence");
+  }
+  const modeCheck = receipt.load_mode_check, noComparison = codes.includes("modeNotCompared");
+  need(c[col.full_modes] === String(receipt.full_modes) && c[col.load_mode_check] === modeCheck &&
+    c[col.review_only] === "true", "inconsistent support history checks");
+  need(noComparison ? !codes.includes("modeSensitive") && ["notCompared", "unknown"].includes(modeCheck) :
+    receipt.full_modes > 1 && modeCheck !== "notCompared", "inconsistent support mode check");
+  if (run.load_rows === undefined) missing.push("load_rows");
+  else {
+    const n = run.load_rows?.supports;
+    need(countValue(n) && n % 2 === 0 && (noComparison ? n === 0 : modeCheck === "unknown" || n >= 2 * receipts.length),
+      "inconsistent support row count");
+  }
+  const { reducedModes: reduced, reducedPeakRatio: peak } = grid;
+  if (reduced === undefined && peak === undefined) missing.push("reducedModes");
+  else need(countValue(reduced) && reduced < receipt.full_modes && (reduced === 0) === noComparison &&
+    (reduced === 0 ? peak === null : nonnegative(peak)), "inconsistent reduced stress basis");
+
+  const checks = review.checks;
+  if (checks === undefined) missing.push("checks");
+  else {
+    const listed = checks?.stressIssues;
+    need(checks?.hydraulicPass === hydraulicPass && checks.columnSeparation === columnSeparation &&
+      checks.separationTimeS === separationTimeS && checks.stressVerified === stressVerified &&
+      checks.modeCheck === modeCheck && (issues === "unverified" && listed === null ||
+        Array.isArray(listed) && (issues === "unverified" ? !listed.length :
+          listed.length === codes.length && listed.every((code, i) => code === codes[i]))),
+      "inconsistent placement checks");
+  }
+  const overLimit = ratio == null ? null : ratio > 1;
+  const reviewRequired = missing.length > 0 || !stressVerified || overLimit !== false ||
+    modeCheck !== "withinThreshold" || !hydraulicPass || columnSeparation || !!(h?.warnings || h?.violations);
+  return { hydraulicPass, columnSeparation, separationTimeS, warnings: h?.warnings ?? null,
+    violations: h?.violations ?? null, stressVerified, stressIssues: codes,
+    unverifiedSifNodes: grid.unverifiedSifNodes ?? null, ignoredBendNodes: grid.ignoredBendNodes ?? null,
+    networkPeakStressRatio: ratio ?? null, overLimit, modeCheck, missing, reviewRequired };
+}
+const first = lines[0].split(",");
+need(first.length === header.length, "unexpected columns in first history row");
+const supportChecks = supportEvidence(first);
 // Plant axes, onStructure: [time, Fx, Fy, Fz, Mx, My, Mz] in kN and kN·m.
 const plant = lines.map((line, i) => {
   const c = line.split(",");
   // This probe deliberately accepts the simple, unquoted public fixture only.
-  need(c.length === header.length && c.at(-3) === trace.condition, "unexpected columns or condition");
-  need(c.slice(2, 9).every(v => /^-?\d+(?:\.\d+)?(?:e[+-]?\d+)?$/i.test(v)), "missing or invalid numeric field");
+  need(c.length === header.length && c[col.condition_id] === trace.condition, "unexpected columns or condition");
+  if (hasMassColumns) need(massKeys.every((key, j) => matchesMass(c[massStart + j], key)),
+    "history.csv row " + (i + 1) + " has inconsistent modal mass");
+  need(c.slice(2, 9).every(decimal), "missing or invalid numeric field");
+  need(c.slice(col.full_modes, col.run_id).every((v, j) => v === first[col.full_modes + j]),
+    "history.csv row " + (i + 1) + " has inconsistent support checks");
   need(c[0] === String(support.node_id) && c[1] === String(i + 1), "history.csv row " + (i + 1) + " is another node or out of order");
   need(c.slice(9, 13).join() === "onStructure,plantXYZ,dynamicOnly,midpoint", "history.csv row " + (i + 1) + " is not onStructure, plantXYZ, dynamicOnly, midpoint");
-  need(c[col("history_rows")] === String(support.rows) && c[col("export_rows")] === String(support.rows), "history.csv is not a full export");
-  need(c.at(-5) === trace.run && c.at(-4) === trace.revision && c.at(-2) === trace.event && c.at(-1) === String(trace.edge),
+  need(c[col.history_rows] === String(support.rows) && c[col.export_rows] === String(support.rows), "history.csv is not a full export");
+  need(c[col.run_id] === trace.run && c[col.network_sha256] === trace.revision &&
+    c[col.event] === trace.event && c[col.event_edge_id] === String(trace.edge),
     "history.csv row " + (i + 1) + " comes from a different solve");
   const v = c.slice(2, 9).map(Number);
-  need(v.every(Number.isFinite), "history.csv row " + (i + 1) + " is not numeric");
+  need(v[0] > 0 && [1, 4].every(k => Number.isFinite(v[k] ** 2 + v[k + 1] ** 2 + v[k + 2] ** 2)),
+    "invalid history clock or vector norm");
   return v;
 });
 if (hasSettings) {
@@ -166,14 +362,14 @@ const sourcePeaks = labels.map((_, i) => extreme(sampleTimes, sampleLoads, i));
 const sourcePeakLabels = labels.filter((_, i) => !samePeak(sourcePeaks[i], review.metrics?.[i]?.source) || review.metrics[i].label !== labels[i]);
 
 const origin = { run: trace.run, revision: trace.revision, event: trace.event, edge: trace.edge, supportNode: support.node_id,
-  rows: plant.length, onPipeSha256: "reproduced from history.csv", conditionCompared: plain,
-  externalVerifier: "not run; origin is checked by this script" };
+  rows: plant.length, onPipeSha256: "reproduced from history.csv", conditionCompared: plain, modalMass, damperMotion, damperModeCheck,
+  supportChecks, recordingOmissions, externalVerifier: "not run; origin is checked by this script" };
 const placement = { nodeId, rotationZDeg, receiverToSupportM: arm };
 if (originOnly) {
   const changed = [...(mappingRows === samples.length ? [] : ["mappedRows"]), ...(sourcePeakLabels.length ? ["sourcePeaks"] : [])];
   console.log(JSON.stringify({ ran: true, native: false, origin, placement, mappedRows: mappingRows, sourcePeakDifferences: sourcePeakLabels,
     changed, transferAuthorized: false }, null, 2));
-  process.exit(changed.length ? 1 : 0);
+  process.exit(exitCode(changed));
 }
 
 // ---- 4. The native receiver, built by receiver-probe.mjs --------------------
@@ -282,4 +478,4 @@ console.log(JSON.stringify({ ran: true, receiver: "engine solve_time_history_3d 
     peakMotion: peaks(motion), peakMotionWithoutCouple: peaks(bareMotion) },
   errors: Object.fromEntries(Object.entries(out).filter(([, v]) => v.error).map(([k, v]) => [k, v.error.slice(0, 160)])),
   observed, changed, syntheticFixtureOnly: true, transferAuthorized: false }, null, 2));
-process.exit(changed.length ? 1 : 0);
+process.exit(exitCode(changed));

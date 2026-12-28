@@ -3,7 +3,7 @@
 //! velocity pressure profile, liquid slug bend momentum, relief/PSV thrust) and
 //! ASME B31.3 §302.3.5 / §345 hydrostatic test verification.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::f64::consts::PI;
 
 use dedaliano_engine::element::compute_local_axes_3d;
@@ -150,11 +150,17 @@ pub struct OccasionalStressResult {
     pub k_factor: f64,
     /// Every edge within its allowable and the case [`Self::verified`].
     pub passed: bool,
-    /// False for contact fallback, initial-stiffness-only bilinear stops or
-    /// a dynamic mesh that missed the target for these occasional forces.
+    /// False for unresolved junction SIFs, ignored bends, contact fallback, initial-stiffness-only
+    /// bilinear stops or a dynamic mesh that missed the target for these occasional forces.
     /// An older result without this field carries no evidence of verification.
     #[serde(default)]
     pub verified: bool,
+    /// Junctions with unresolved stress factors in this case's compiled model.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
+    /// Requested bend radii replaced by straight corners in this case's compiled model.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored_bend_nodes: BTreeSet<NodeId>,
     pub governing_ratio: f64,
     /// Maximum nodal displacement magnitude under combined `SUS + OCC` loading (m).
     pub max_displacement_m: f64,
@@ -239,6 +245,11 @@ pub struct HydrotestEdgeResult {
     pub hoop_ratio: f64,
     /// Governing ratio `max(sl_ratio, hoop_ratio)`.
     pub governing_ratio: f64,
+    /// The hydrotest model supports the longitudinal check on this run.
+    /// Hoop stress uses pressure and minimum wall independently of the beam model.
+    #[serde(default)]
+    pub longitudinal_verified: bool,
+    /// Both ratios within limit and the longitudinal check verified.
     pub passed: bool,
 }
 
@@ -257,7 +268,17 @@ pub struct HydrotestReactionResult {
 #[serde(rename_all = "camelCase")]
 pub struct HydrotestResult {
     pub test_pressure_pa: f64,
+    /// Both checks within limit on every run and this case verified.
     pub passed: bool,
+    /// Geometry evidence for the longitudinal screen. Older results lack this evidence.
+    #[serde(default)]
+    pub verified: bool,
+    /// Radii replaced with straight corners in the water-filled model.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub ignored_bend_nodes: BTreeSet<NodeId>,
+    /// Pending junction factors in this solve, independent of the operating cases.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub unverified_sif_nodes: BTreeSet<NodeId>,
     pub max_sl_ratio: f64,
     pub max_hoop_ratio: f64,
     pub governing_ratio: f64,
@@ -1517,6 +1538,13 @@ pub fn solve_hydrotest(
     let mut max_sl_ratio = 0.0_f64;
     let mut max_hoop_ratio = 0.0_f64;
 
+    // Straightening a requested bend can redistribute the forces in the whole model.
+    // The sustained bending index uses the compiled SIFs of the member being checked.
+    let pending_sif: BTreeSet<EdgeId> = hydro_net.edges.iter()
+        .filter(|e| compiled.unverified_sif_nodes.contains(&e.from)
+            || compiled.unverified_sif_nodes.contains(&e.to))
+        .map(|e| e.id)
+        .collect();
     for edge_meta in &compiled.edges {
         let mat = hydro_net
             .materials
@@ -1579,6 +1607,8 @@ pub fn solve_hydrotest(
         max_sl_ratio = max_sl_ratio.max(sl_ratio);
         max_hoop_ratio = max_hoop_ratio.max(hoop_ratio);
 
+        let longitudinal_verified = compiled.ignored_bend_nodes.is_empty()
+            && !pending_sif.contains(&edge_meta.edge_id);
         edge_results.push(HydrotestEdgeResult {
             edge_id: edge_meta.edge_id,
             sl_hydro_mpa: best_sl,
@@ -1588,7 +1618,8 @@ pub fn solve_hydrotest(
             hoop_allowable_mpa: hoop_allowable,
             hoop_ratio,
             governing_ratio: edge_gov,
-            passed: sl_ratio <= 1.0 && hoop_ratio <= 1.0,
+            longitudinal_verified,
+            passed: longitudinal_verified && sl_ratio <= 1.0 && hoop_ratio <= 1.0,
         });
     }
 
@@ -1617,11 +1648,15 @@ pub fn solve_hydrotest(
         })
         .collect();
     let governing_ratio = max_sl_ratio.max(max_hoop_ratio);
-    let passed = edge_results.iter().all(|e| e.passed);
+    let verified = compiled.ignored_bend_nodes.is_empty() && compiled.unverified_sif_nodes.is_empty();
+    let passed = verified && edge_results.iter().all(|e| e.passed);
 
     Ok(HydrotestResult {
         test_pressure_pa,
         passed,
+        verified,
+        ignored_bend_nodes: compiled.ignored_bend_nodes,
+        unverified_sif_nodes: compiled.unverified_sif_nodes,
         max_sl_ratio,
         max_hoop_ratio,
         governing_ratio,
@@ -2367,9 +2402,12 @@ pub(crate) fn evaluate_occasional_results(
     if initial_only {
         warnings.push(crate::BILINEAR_LIMITATION.into());
     }
-    let verified = !initial_only && !warnings
-        .iter()
-        .any(|w| w.starts_with(LINEAR_FALLBACK) || w.starts_with(SUSTAINED_FALLBACK));
+    let verified = compiled.unverified_sif_nodes.is_empty()
+        && compiled.ignored_bend_nodes.is_empty()
+        && !initial_only
+        && !warnings
+            .iter()
+            .any(|w| w.starts_with(LINEAR_FALLBACK) || w.starts_with(SUSTAINED_FALLBACK));
     let passed = edge_results.iter().all(|e| e.passed);
 
     let mut result = OccasionalStressResult {
@@ -2377,6 +2415,8 @@ pub(crate) fn evaluate_occasional_results(
         k_factor,
         passed,
         verified,
+        unverified_sif_nodes: compiled.unverified_sif_nodes.clone(),
+        ignored_bend_nodes: compiled.ignored_bend_nodes.clone(),
         governing_ratio,
         max_displacement_m,
         max_occ_displacement_m,

@@ -1,6 +1,6 @@
 import { engine } from "./engine.ts";
-import { importNotes } from "./history.ts";
-import { parseReportInfo } from "./report-info.ts";
+import { importNotes, type ImportNotes } from "./history.ts";
+import { parseReportInfo, type ReportInfo } from "./report-info.ts";
 import type { SolveRequest } from "./worksheet-solve.ts";
 
 // Keep the source and any previous evaluation off the UI thread. Only carry
@@ -10,24 +10,27 @@ async function readProject({ file, reducerElements, preview }: Extract<SolveRequ
   const content = await file.text();
   self.postMessage({stage:"solving"});
   const ciiName = file.name.replace(/\.(xml|cii)$/i, "");
-  const res = await engine.importText(content, {ciiName, reducerElements});
-  const saved = content.trimStart().startsWith("{") ? JSON.parse(content) : undefined;
-  if (saved) {
-    const notes = importNotes(saved);
-    if (!res.bundle.teeConditionId && notes.teeConditionId &&
-        res.bundle.network.conditions.some(c => c.id === notes.teeConditionId)) {
-      res.bundle.teeConditionId = notes.teeConditionId;
-    }
-    if (notes.importWarnings && !preview) {
-      res.bundle.importFormat = notes.importFormat;
-      const previous = new Set(notes.importWarnings);
-      res.bundle.importWarnings = [...notes.importWarnings, ...res.warnings.filter(w => !previous.has(w))];
-      if (notes.importWarningRecords) {
-        res.bundle.importWarningRecords = [...notes.importWarningRecords, ...(res.bundle.importWarningRecords ?? [])];
-      }
+  const xml = content.trimStart().startsWith("<");
+  let notes: ImportNotes = {};
+  let reportInfo: ReportInfo | undefined;
+  const res = await engine.importText(content, {ciiName, reducerElements}, source => {
+    notes = importNotes(source);
+    reportInfo = parseReportInfo(source.reportInfo);
+  });
+  const { teeConditionId } = notes;
+  if (!res.bundle.teeConditionId && teeConditionId &&
+      res.bundle.network.conditions.some(c => c.id === teeConditionId)) {
+    res.bundle.teeConditionId = teeConditionId;
+  }
+  if (notes.importWarnings && !preview) {
+    res.bundle.importFormat = notes.importFormat;
+    const previous = new Set(notes.importWarnings);
+    res.bundle.importWarnings = [...notes.importWarnings, ...res.warnings.filter(w => !previous.has(w))];
+    if (notes.importWarningRecords) {
+      res.bundle.importWarningRecords = [...notes.importWarningRecords, ...(res.bundle.importWarningRecords ?? [])];
     }
   }
-  return {...res, reportInfo:parseReportInfo(saved?.reportInfo), xml:content.trimStart().startsWith("<")};
+  return {...res, reportInfo, xml};
 }
 
 // One worker per attempt. Termination interrupts even a synchronous WASM solve.

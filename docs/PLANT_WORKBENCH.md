@@ -119,3 +119,456 @@ A separate set of alternating browser runs used the same generated 640-run netwo
 All three trials saved one layout. Solve elapsed ranged from 931.2 to 1131.5 ms on the new build. The timings are too variable for an overall speed claim. Every cancellation preserved the project. The example retained its failing engineering verdict.
 
 Run the browser probe above against separate builds. The regression in `web/tests/plant-edit-refresh.test.mjs` observes the visibility of both tabs at each scroll reset for stress, hydraulic, pump and report views. It also checks the saved project after all four transitions.
+
+## Filtering a 640-run draft
+
+From `web`, run `node tests/worksheet-filter.mjs` with the local WASM and
+Chromium installed. The probe uses the synthetic 640-run line with eight
+rests. Both versions keep the last schedule. The control disables only
+the early return on an unchanged draft and line assignment. Both check for
+a changed model before returning. A different edit or assignment map
+requires a fresh schedule.
+
+On macOS arm64 (Node 26.13.1, Chromium 159.0.8154.6), one excluded warm-up
+pair and five alternating measured pairs gave these medians.
+
+| Synchronous work | Recompute | Reuse |
+|---|---:|---:|
+| Open, paste 640 tags and switch to the schedule | 22.1 ms | 22.0 ms |
+| Six filter inputs from C through CW-001, summed | 18.2 ms | 5.5 ms |
+
+No long tasks overlapped those intervals. The timings include DOM updates and
+exclude later paint, frame waits and checks. They measure worksheet work only.
+In three separate pairs with forced collection, the median V8 heap increase
+on opening was 553,376 vs 552,648 bytes. This does not establish a memory
+saving or measure peak RSS or WASM memory.
+
+All ten trials produced identical displayed row states and the same
+151,698-byte CSV after undo, including rows outside the active filter.
+Export of pending edits stayed blocked. The unit tests also exercise stale
+models and replacement of either map.
+
+## Reopening a project with saved results
+
+A live import recomputes the network. A file written by the workbench may
+also carry a long report and evaluation. The live path now parses it once
+in JS and excludes those two fields from the text sent to the solver when
+the original encoding can be reproduced exactly. Arbitrary number tokens
+such as `1e400` or `7000.0` must still reach the existing input checks.
+Legacy node conversion and removal of drawing declarations remain separate
+transformations. The original file still supplies the notes, drawings and
+static preview with its calculation record.
+
+Build the control at `04fc19c` and the candidate with identical WASM and
+dependencies. Keep the two production output directories separate. From
+`web/` in the candidate run
+
+```sh
+node tests/saved-reopen.mjs --control /path/to/control/dist --optimized dist --rounds 3 --memory > reopen.json
+```
+
+The probe generates two public synthetic lines with eight rests. It
+compares worker output against a fresh inputs-only solve, checks the saved
+calculation record and compares saved project digests. It alternates order
+after a warm-up pair, with a fresh browser context per import. Memory
+instrumentation runs in a separate pair. Use `--smoke` for a single timed
+pair without warm-up. The JSON includes individual samples and build hashes.
+
+26 December 2026, macOS arm64, Node 26.13.1, headless Chromium 159.0.8154.6
+with SwiftShader. Each cell gives control → candidate. Times are medians
+in ms over three measured pairs per line.
+
+| Runs × conditions | Input to WASM (bytes) | Worker WASM memory (MiB) | Import solve | Solving to receipt | Change to title update | Largest frame gap |
+|---|---:|---:|---:|---:|---:|---:|
+| 240 × 2 | 2,141,527 → 82,619 | 14.125 → 13.5 | 151.5 → 146.1 | 156.5 → 151.2 | 457.4 → 450.6 | 212.7 → 215.8 |
+| 120 × 5 | 2,482,069 → 41,804 | 16.3125 → 14 | 197.1 → 190.3 | 202.8 → 196.1 | 473.9 → 473.7 | 201.0 → 204.2 |
+
+All 20 reopens agreed, including the failing and incomplete verdicts.
+Memory is linear memory at worker response time. Peak process RSS and
+JS heap savings remain unmeasured here. The solve time includes import
+and normalization. The title update measures DOM publication before paint.
+Both builds still recorded nine main-thread long tasks per line over three
+timed imports (maximum 111 → 110 ms and 120 → 105 ms respectively). These
+samples show a smaller solver input and memory footprint. They do not
+establish a perceptible improvement in time to display or responsiveness.
+
+### Rebuilding the incoming scene once
+
+For the next comparison, build `03de38c` as control and use the same
+reopen command with `--rounds 5 --memory`. The probe records the number
+of scene builds from file selection to the second animation frame. A fresh
+project now clears any vessel nozzle drawings during the incoming scene
+build. Recalculating the current model retains the drawings. The browser
+test opens two projects with the same node IDs and checks both transitions.
+
+The 26 December run used the same browser and host as above. All 28
+imports, including warm-ups and memory passes, reproduced the calculation
+and resaved project. Each timed import went from two scene builds to one.
+Times are medians in ms over five measured pairs.
+
+| Runs × conditions | Receipt to title update | Change to title update | Change to second frame | Largest frame gap |
+|---|---:|---:|---:|---:|
+| 240 × 2 | 107.0 → 80.1 | 448.3 → 424.8 | 511.6 → 548.4 | 215.7 → 207.1 |
+| 120 × 5 | 81.3 → 55.7 | 469.3 → 444.5 | 576.7 → 569.1 | 202.1 → 202.6 |
+
+This removes work before the DOM update. It leaves worker linear memory
+unchanged at 13.5 and 14 MiB. Both versions recorded 15 main-thread long
+tasks per model. The longest rose from 110 and 111 ms respectively to 126 ms.
+The second frame arrived later for the 240-run case. No consistent benefit
+in frame latency or peak browser memory has been established.
+
+## Opening a project with the Markdown preview closed
+
+The workstation now renders the Markdown preview on opening its panel and
+releases the generated table cells on close. Copy and download read the
+current report directly. An open panel tracks title-block edits and is
+cleared immediately when the model needs a new solve.
+
+Build the control at `b00995b` and the updated workbench with the same
+WASM file. From `web/` run the following with local Chromium.
+
+```sh
+node tests/saved-reopen.mjs --control /path/to/control/dist --optimized dist --report --rounds 3 --memory > reopen-report.json
+node --test tests/markdown-preview.test.mjs
+```
+
+The optional report check uses a 640-run line with two conditions and a
+120-run line with five. Each import downloads Markdown with the panel closed
+and inspects the rendered HTML after opening. Those actions take place after
+the second animation frame and after any memory measurements. The probe
+compares the hashes of the Markdown, HTML, saved project and calculation,
+and verifies the new build starts with zero descendants in the preview.
+
+All 20 imports on 26 December passed these comparisons, including the
+warm-up and separate memory passes. Chromium 159.0.8154.6 used software
+rendering. Each timed import built one scene. Values below are medians
+over three alternating pairs. Receipt means the page received the worker
+response. Publication means the title changed in the DOM.
+
+| Runs × conditions | Closed preview elements | Receipt to publication (ms) | Selection to publication (ms) | Selection to second frame (ms) | Largest frame gap (ms) |
+|---|---:|---:|---:|---:|---:|
+| 640 × 2 | 65,770 → 0 | 180.1 → 142.1 | 750.5 → 715.1 | 805.1 → 808.7 | 271.1 → 248.2 |
+| 120 × 5 | 22,513 → 0 | 55.7 → 42.2 | 442.8 → 432.6 | 574.9 → 563.9 | 201.2 → 201.5 |
+
+The longest main-thread tasks were 198 → 200 ms and 142 → 133 ms.
+Worker linear memory after import stayed at 29.69 and 14 MiB respectively.
+One separate post-collection main JS heap sample per build gave 15.77 →
+15.45 MiB and 10.89 → 10.88 MiB. That measurement excludes much of the
+browser's native DOM storage. Peak process memory and consistent gains in
+frame latency remain unproven. Opening the preview still incurs its full
+rendering cost.
+
+## Check the first Line interaction
+
+Run the same production build twice to establish local variation, then
+substitute the candidate build for the second path. Run on an otherwise idle
+host with the identical WASM and local browser in both builds. From `web/` run
+
+```sh
+node tests/saved-reopen.mjs --control dist --optimized dist --rounds 3 --report --line --memory > reopen.json
+```
+
+The `--line` probe starts after the saved-file and optional report checks.
+It opens the closed dock using the Line button. `lineOpen` measures the
+synchronous handler, and `lineSecondFrame` runs from the same click through
+the second animation frame. Both are in milliseconds. The probe rejects
+an unopened grid or missing rows and compares a digest of both table bodies
+plus the current values of all inputs and selectors across both builds.
+The tab opening is measured separately from file loading and heap sampling.
+
+For each timed import, pair `samples[build][i].mainLongTasks` with
+`longTaskStartOffsets` by index. Each pair gives the entire observed task
+duration and start offset in milliseconds from the file change. Both lists
+are null without browser support. A long task can cross the worker receipt
+or DOM publication timestamp. These observations cannot attribute the
+entire task to a single function. The two frames are a responsiveness probe,
+not a measurement of when a physical monitor displays pixels.
+
+### Rejected experiments
+
+Two local experiments on the synthetic 640-run line with two conditions
+illustrate why earlier DOM publication alone is inadequate. Each comparison
+used three alternating timed pairs plus separate warm-up and memory pairs
+on Chromium 159 with software rendering. All timings below are medians in ms.
+
+| Experimental change | Receipt to publication | Selection to second frame | Click Line to second frame |
+|---|---:|---:|---:|
+| Replace the explorer in one fragment and skip the scroll read | 142.5 → 103.4 | 769.1 → 810.4 | 250.6 → 249.1 |
+| Also defer both input tables while the dock is closed | 141.6 → 61.8 | 767.0 → 784.3 | 249.0 → 304.7 |
+
+The second experiment removed 39,694 elements before opening Line.
+It left the worker's final linear memory at 31,129,600 bytes and increased
+the first Line opening time. Neither experiment improved the second-frame
+measurement on the large line. Both production changes were discarded.
+The new probe and the regression checks for project selection, filtering,
+focus and scroll remain available.
+
+A repeat of the explorer-only trial with offset recording reproduced the
+second-frame delay on 640 runs (772.3 → 806.9 ms). In all six timed imports
+the first overlapping task lasted 197–202 ms but began 192.3–196.5 ms
+**before** the file change. Only 4.6–5.9 ms of that task followed the
+change. This interval includes the automated file handoff. Treating the
+entire duration as work performed by the importer would overstate the
+stall. Later tasks also exceeded 100 ms. Measure physical file selection
+and browser rendering separately before drawing conclusions about plant use.
+
+## Check selection after reopening
+
+From `web/`, compare two production builds of the workbench with the same WASM.
+
+```sh
+node tests/saved-reopen.mjs --control /tmp/control/dist --optimized dist --report --memory --line --select --rounds 5
+```
+
+After opening Line, the probe uses the quick selector to pick the last
+run, pick N2 and clear the selection. For each change it measures the
+synchronous handler and the time through the second animation frame,
+then verifies the highlight and pressed state of every row across grids.
+The validation scan is outside both timers. Memory samples and long tasks
+here describe reopening only, before these selections.
+
+A trial against ef16ab7 limited accessible button writes to changed
+highlights. Two batches with three and five timed pairs used Chromium
+159.0.8154.6 with software rendering on macOS arm64. Each batch had
+separate warm-up and memory pairs for each line. These are pooled medians
+in ms over the eight timed samples per build and size.
+
+| Runs × conditions | Change to second frame on import | First Line to second frame | Three synchronous handlers, total | Pick last run to second frame | Pick N2 to second frame | Clear to second frame |
+|---|---:|---:|---:|---:|---:|---:|
+| 640 × 2 | 771.15 → 767.75 | 250.60 → 250.05 | 240.40 → 237.30 | 151.55 → 151.20 | 150.30 → 148.50 | 132.55 → 162.60 |
+| 120 × 5 | 561.65 → 566.25 | 134.70 → 133.45 | 51.00 → 50.55 | 127.10 → 127.50 | 35.15 → 37.90 | 195.50 → 182.40 |
+
+All 48 imports reproduced the worker result, saved project, report,
+editable line and selection checks. The 640-run case retained 29.69 MiB
+of WASM linear memory and 15.44–15.45 MiB of sampled JS heap. The eight
+timed imports per build still overlapped 24 long tasks per build.
+Unchanged rows now avoid repeated accessibility mutations. The timings
+do not establish a visible speedup. In particular, clearing selection
+on the larger line took longer through the second frame in both batches
+despite slightly less synchronous work. Keep that interaction in future
+comparisons.
+
+### Skip layout reads in hidden grids
+
+With the same command and environment as above, compare 23b1def against
+a build that checks for a hidden ancestor before reading a row's
+`offsetParent`. The normal scroll path still runs in a visible table.
+The five timed pairs per size, a warm-up pair and a separate memory pair
+passed all project, report and selection checks (28 imports).
+
+| Runs × conditions | Last run handler | N2 handler | Three handlers, total | Last run to second frame | N2 to second frame | Clear to second frame |
+|---|---:|---:|---:|---:|---:|---:|
+| 640 × 2 | 85.1 → 79.9 | 118.5 → 111.1 | 236.6 → 223.6 | 150.4 → 138.6 | 144.0 → 135.7 | 145.4 → 161.9 |
+| 120 × 5 | 19.5 → 18.8 | 24.3 → 22.8 | 50.6 → 48.4 | 126.4 → 123.6 | 35.0 → 34.3 | 194.9 → 184.6 |
+
+Times are medians in milliseconds. On the larger model, all five N2
+handlers finished in 110.8–111.6 ms compared with 117.8–119.1 ms in the
+control. Clearing the selection still varied from 132.9 to 164.5 ms to
+the second frame (131.0–164.1 ms in the control). The handler itself took
+32.9 vs 33.0 ms. Clearing has no selected row to measure. The median
+regression in frame time remains open. The larger import still overlapped
+15 long tasks per build across the five timed samples, with 29.69 MiB of
+WASM memory and 15.45 MiB of main JS heap on the separate memory pair.
+
+## Reuse the parsed project in the import worker
+
+On 27 December 2026 the worker was changed to take the import notes and
+title block from the parsed source. Live calculation still replaces
+the old results. A static preview still checks the original record.
+This removes a second parse of the whole project after calculation.
+
+Build the control at `140e942` and the candidate with the same release
+WASM (SHA-256 prefix `e3b2497064b3`). Run the candidate's
+`tests/saved-reopen.mjs` command above with three rounds and `--memory`,
+without the optional report or line views. The separate instrumentation
+pair counts exact matches to the file text passed to `JSON.parse`.
+Timing pairs run without this instrumentation.
+
+Medians in milliseconds on macOS arm64, Chromium 159.0.8154.6 with
+SwiftShader, Node 26.13.1. Each pair lists control → candidate.
+
+| Runs × conditions | Full parses | Solving to receipt | Change to title | Change to second frame | Largest frame gap | Long tasks, count and longest (ms) |
+|---|---:|---:|---:|---:|---:|---:|
+| 240 × 2 | 2 → 1 | 149.6 → 148.7 | 411.7 → 409.2 | 514.8 → 519.0 | 210.8 → 213.0 | 9 (108) → 9 (111) |
+| 120 × 5 | 2 → 1 | 196.2 → 194.6 | 428.9 → 429.6 | 547.3 → 564.1 | 203.6 → 200.8 | 6 (132) → 6 (138) |
+
+All 20 opens preserved the worker replies and saved project digests,
+including the failing and incomplete verdicts. Worker linear memory
+at reply stayed at 13.5 and 14 MiB respectively. Main page JS heap
+after collection differed by less than 2 KiB between builds per fixture.
+The instrumented process holds the original text for comparison, so
+`workerHeapMaxBytes` is null. Neither peak worker heap nor process RSS
+can be inferred from these readings. This removes duplicate work.
+The second frame was later on both lines and the long tasks remain.
+
+## Form the envelope of several conditions
+
+The stress solver used a fresh linear search for every edge in every
+condition. For unique IDs it now checks the row at the same position
+first. The existing per-condition range maps detect duplicates. When
+a row is missing, reordered or ambiguous, the original lookup preserves
+first-match semantics. This changes neither range construction nor the
+order in which the solver compares conditions.
+
+To measure only `envelope_conditions`, run this command on the candidate.
+In a second copy, keep the benchmark in `lib.rs` and use `check.rs` from
+control `24150aa`. Use the same release profile in each copy.
+
+```sh
+cargo test --offline -p piping-stress --release --lib bench_condition_envelope -- --ignored --nocapture --test-threads=1
+```
+
+The benchmark builds synthetic DN150 lines with eight rests and prescribed
+conditions. It prepares the static solutions and sustained floors outside
+the timed interval. Each process alternates normal row order with reversed
+rows in the other conditions. Two warm-up pairs precede 21 timed pairs.
+The test restores the input order of the source tables for comparison
+and checks the full result each time. The printed fingerprint allows
+comparison between processes. It is a regression check only.
+
+On 27 December 2026 on macOS arm64, the two release test binaries ran
+in control, candidate, candidate, control order with one test thread.
+These are medians of 42 samples per cell, in microseconds.
+
+| Runs × conditions | Other conditions | Control | Candidate | Result fingerprint |
+|---|---|---:|---:|---|
+| 120 × 5 | Aligned | 809.5 | 794.5 | d0676c7d2510b7ff |
+| 120 × 5 | Reversed | 809.9 | 799.1 | d0676c7d2510b7ff |
+| 640 × 2 | Aligned | 933.6 | 803.6 | bd74cde2b1c11230 |
+| 640 × 2 | Reversed | 932.9 | 845.0 | bd74cde2b1c11230 |
+
+Maximum process RSS from `/usr/bin/time -l` was 38.7–40.5 MB for the
+control and 38.8–38.9 MB for the candidate, including model preparation,
+both sizes and verification. These ranges overlap.
+
+For a complete solve, build each checkout with `wasm-pack build crates/piping-wasm
+--target web --out-dir /absolute/path/to/output` in release mode. Keep the two
+outputs separate, then run from the candidate root.
+
+```sh
+node web/tests/condition-envelope.mjs /absolute/path/to/control /absolute/path/to/candidate
+```
+
+Node 26.13.1, same host, no concurrent test suite. For each model the
+script warms each module once, then alternates the order over five timed
+pairs. The clock includes the JSON call. It excludes fixture creation,
+response parsing and comparison. Each of the 48 replies was checked against
+the first reply for its model, including warnings and a converged stress
+solution. All four examples were infeasible, as in the control.
+
+| Model × conditions | Control median (ms) | Candidate median (ms) | Linear memory after model, both builds (bytes) |
+|---|---:|---:|---:|
+| 24, nonsequential IDs × 3 | 43.73 | 43.86 | 3,604,480 |
+| 23, branch header × 2 | 95.70 | 96.96 | 3,604,480 |
+| 120 × 5 | 151.91 | 150.38 | 14,680,064 |
+| 640 × 2 | 279.89 | 279.39 | 31,326,208 |
+
+The modules are reused in table order, so memory includes earlier growth.
+The isolated envelope improved most for the longer line. Whole-solve
+differences were small in either direction and do not demonstrate a general
+speedup. Browser responsiveness and larger operating plants remain open.
+
+## Preview a group translation
+
+A preview now indexes final point positions once for groups of at least
+32 changed points in models of at least 128 nodes. A nearby cell is only
+a candidate. The distance check still uses the same 1 µm limit and the
+first conflict in model order wins. Unsafe integer cell coordinates use
+the original scan. The preview reuses the existing coordinate cells while
+typing and empties the table on an invalid edit. No index survives the
+preview.
+
+From `web/`, compare the baseline source with this build. The second
+command runs outside the browser. Then run the same workbench script
+separately on each production build with the same release WASM, local
+Chromium and test files. Keep other tests and builds idle.
+
+```sh
+git show db1756d:web/src/group-transform.ts > /tmp/group-control.ts
+node --single-threaded tests/group-transform-scale.mjs /tmp/group-control.ts
+npm run build
+GROUP_RUNS=640 node --test --test-isolation=none tests/group-transform-workbench.mjs
+GROUP_RUNS=1800 node --test --test-isolation=none tests/group-transform-workbench.mjs
+```
+
+On 27 December 2026, Node 26.13.1 compared seven alternating pairs after
+two warm-ups. The harness checks deep equality of previews and unchanged
+inputs. Another 76 comparisons gave identical answers including 54
+rejections. Counts of Math.hypot calls come from separate untimed runs.
+
+| Selection | Median before / after (ms) | Calls before / after |
+|---|---:|---:|
+| 120 runs | 3.548 / 2.616 | 15,361 / 15,361 |
+| One run of 640 | 3.622 / 3.309 | 2,570 / 2,570 |
+| 640 runs | 15.841 / 3.948 | 414,721 / 4,481 |
+| 640 runs with turns | 17.861 / 4.814 | 414,721 / 4,481 |
+| 1,800 runs | 69.900 / 10.738 | 3,254,401 / 12,601 |
+
+The first two rows use the same search in both builds. Treat those
+differences as timing variation.
+
+The browser test starts with a line derived from the public pressure tee
+and translates all nodes. It measures the input event from capture through
+bubbling, then separately to the second animation callback. The latter is
+a responsiveness proxy, including other work in the page. Each build gets
+two warm-ups and seven timed edits in Chromium 159.0.8154.6 with SwiftShader.
+The order was control first at 640, candidate first at 1,800 and on the
+640 repeat. Each cell gives control / candidate.
+
+| Runs | Median input (ms) | Median to frame 2 (ms) | Overlapping long tasks | Preview page heap (MiB) |
+|---|---:|---:|---:|---:|
+| 640 | 13.4 / 3.8 | 178.9 / 177.3 | 0 / 0 | 23.4 / 27.5 |
+| 1,800 | 90.0 / 10.4 | 334.4 / 333.3 | 7 / 0 | 46.6 / 49.2 |
+| 640 repeat | 13.3 / 3.7 | 176.5 / 179.4 | 0 / 0 | 23.2 / 27.5 |
+
+The longest overlap at 1,800 was 144.8 ms. The browser reported no long
+task overlapping those seven edits after indexing. Frame latency remains
+high. At 1,800 the full Apply took 2,722 / 2,724 ms and Undo took
+2,263 / 2,175 ms, one sample per build. Page heap snapshots after preview
+were higher on the candidate. They depend on garbage collection and
+exclude workers and graphics. They cannot establish a peak or a memory
+saving. The JSON includes each timing, hashes and four memory samples.
+
+All displayed coordinates, the translated model, autosave and undo were
+checked. The input, SVG paths, saved network digests and design verdicts
+agreed across builds. Both solves converged and both designs still failed
+their checks. Performance measurements do not qualify a plant design.
+
+## Keep the view behind the group dialog
+
+The group transform uses its own drawing. After the main 3D view settles,
+the viewer can keep its last frame behind that modal for selections of at
+least 32 runs. Active playback, deformation animation, camera changes,
+navigation timing, measurement, movement and split views still redraw.
+The frame belongs to that open dialog. Scene changes, recoloring, resizing,
+export or context restoration require a fresh draw. Closing the dialog
+resumes normal rendering.
+
+Repeat the group translation procedure with the same script and helper on
+both builds. The control is 7578fb7 with indexed previews. Set
+`GROUP_GL=control` there and `GROUP_GL=held` on the candidate. Outside
+the timed edits, the script counts real scene draw calls across four frames
+in the dialog and again after Apply. The lifecycle test also checks canvas
+pixels after a resize and WebGL context loss and restoration, then presses
+Escape and checks that drawing resumes without a model change.
+
+```sh
+GROUP_GL=held GROUP_RUNS=1800 node --test --test-isolation=none tests/group-transform-workbench.mjs
+node --test tests/group-frame-ui.test.mjs
+```
+
+Same Chromium and seven-edit method as above, 27 December 2026.
+Numbers in each cell are control / candidate.
+
+| Runs | Median input to second callback (ms) | Scene draws in dialog | Scene draws after Apply | Heap after preview (MiB) |
+|---|---:|---:|---:|---:|
+| 640 | 179.2 / 107.4 | 24 / 0 | 24 / 24 | 27.6 / 30.8 |
+| 640 repeat | 179.1 / 112.0 | 24 / 0 | 24 / 24 | 27.4 / 27.4 |
+| 1,800 | 326.4 / 198.7 | 16 / 0 | 16 / 16 | 68.8 / 39.8 |
+| 1,800 repeat | 333.3 / 199.0 | 16 / 0 | 16 / 16 | 39.8 / 39.7 |
+
+The two 1,800-run pairs reverse the execution order. There were no
+overlapping long tasks. The SVG paths, network digests, verdicts and WASM
+hash agreed. These results measure a software renderer. A visible delay
+remains, and these samples cannot establish an improvement in memory
+use, solver cost or hardware GPU performance.

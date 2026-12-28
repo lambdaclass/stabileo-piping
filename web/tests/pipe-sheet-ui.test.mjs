@@ -46,3 +46,41 @@ test("paste, reject, fill a filtered column, undo draft then apply all pipes as 
   await page.waitForSelector("#btn-redo:enabled");
   assert.deepEqual((await save(page)).network,net);
 });
+
+test("worksheet undo and redo follow typed cells and a paste after the inputs are replaced",async t=>{
+  const p=await open(t);
+  await p.click("#tab-button-line");
+  await p.click("#btn-sheet");
+  const d=p.locator("#pipe-sheet");
+  const cell=name=>d.getByLabel(name,{exact:true});
+  const tag=cell("E1 Tag"),loss=cell("E2 Loss K");
+  const initial=await tag.inputValue();
+  await tag.focus();
+  await p.keyboard.type("New pipe");
+  await loss.focus();
+  await loss.evaluate(el=>{
+    const clipboardData=new DataTransfer();
+    clipboardData.setData("text/plain","0.46\n0.28");
+    el.dispatchEvent(new ClipboardEvent("paste",{clipboardData,cancelable:true,bubbles:true}));
+  });
+  const menu=async inputType=>assert.equal(await loss.evaluate((el,inputType)=>
+    el.dispatchEvent(new InputEvent("beforeinput",{inputType,bubbles:true,cancelable:true})),inputType),false);
+  await p.keyboard.press("Control+z");
+  assert.equal(await tag.inputValue(),"New pipe");
+  assert.notEqual(await loss.inputValue(),"0.46");
+  await menu("historyRedo");
+  assert.equal(await loss.inputValue(),"0.46");
+  assert.equal(await cell("E3 Loss K").inputValue(),"0.28");
+  await menu("historyUndo");
+  await p.keyboard.press("Meta+z");
+  assert.equal(await tag.inputValue(),initial);
+  await p.keyboard.press("Control+y");
+  assert.equal(await tag.inputValue(),"New pipe");
+  const filter=cell("Filter pipes");
+  await filter.focus();
+  await p.keyboard.type("SUCT");
+  await p.keyboard.press("ControlOrMeta+z");
+  assert.notEqual(await filter.inputValue(),"SUCT");
+  await filter.fill("");
+  assert.equal(await tag.inputValue(),"New pipe");
+});

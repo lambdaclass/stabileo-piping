@@ -112,6 +112,12 @@ test("mapped midpoints, peaks, sign and safety flags survive browser download an
     const result = JSON.parse(passed.stdout);
     assert.equal(result.transfer_authorized, false);
     assert.equal(result.review_required, true);
+    assert.equal(result.modal_mass_source, "runAndCsv");
+    const changed = JSON.parse(run);
+    changed.resolved.modalMass.z = changed.resolved.modalMass.z === 1 ? 0 : 1;
+    await writeFile(join(dir, "run.json"), JSON.stringify(changed));
+    assert.equal(check(5).status, 2, "Mapped history must preserve the original modal mass");
+    await writeFile(join(dir, "run.json"), run);
     assert.equal(check(7).status, 2);
     await keep(steps === 940 ? "review.json" : "oblique.json", raw);
     // Change one intermediate, non-peak value and keep the signed source unchanged.

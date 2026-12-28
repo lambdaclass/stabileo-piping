@@ -106,7 +106,7 @@ class GroupTest(unittest.TestCase):
             self.assertTrue(result["review_required"] and result["over_limit"])
             self.assertFalse(result["transfer_authorized"])
 
-    def test_consistent_without_warning_flags_never_approves_transfer(self):
+    def test_legacy_without_modal_mass_still_requires_review(self):
         ex = Example()
         ex.run.update(stress_verified=True, stress_issues="", network_peak_stress_ratio=.8,
                       hydraulics={"pass": True, "column_separation": False, "separation_time_s": None,
@@ -120,7 +120,8 @@ class GroupTest(unittest.TestCase):
         ex.review["checks"].update(hydraulicPass=True, columnSeparation=False, separationTimeS=None,
                                     stressVerified=True, stressIssues=[], modeCheck="withinThreshold")
         result = ex.check()
-        self.assertFalse(result["review_required"])
+        self.assertTrue(result["review_required"])
+        self.assertEqual(result["modal_mass_check"], "unknown")
         self.assertTrue(result["review_only"])
         self.assertFalse(result["transfer_authorized"])
 
