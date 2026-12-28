@@ -15,5 +15,9 @@
   "verticalMembersLocalY": [0, -1, 0],
   "seat": { "model": "weightless stiff arm", "offsetM": [0, 0, 0.24], "armStiffnessFactor": 100 },
   "mesh": { "segmentsPerFrameMember": 4, "checkSegments": 8 },
+  "loadStudies": [
+    { "pipe": 1.2, "steel": 1 },
+    { "pipe": 1, "steel": 1.2 }
+  ],
   "secondOrder": { "maxIterations": 50, "tolerance": 1e-8 }
 }

@@ -459,9 +459,12 @@ export function openLineDrawings(
           if (!canClose()) return;
           d.close();
           locateSupport?.(id);
+        }, () => {
+          if (!valid()) return error("Project changed. Reopen Line sheets.");
+          download(file + "-totals.csv", registerCsv(review.totalsCsv, info), "text/csv;charset=utf-8");
         });
         content = registerCsv(review.csv, info);
-        status.textContent = "CSV includes both cases, all six components and network warnings.";
+        status.textContent = "Export CSV includes both totals per support, candidate beam moments and network warnings.";
       } else {
         const data =
           tab === 1

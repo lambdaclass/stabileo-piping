@@ -1,5 +1,6 @@
 import { equipmentSpec } from "./plant-equipment.ts";
-import type { PipingNetwork, PipingNode } from "./types.ts";
+import type { PipingNetwork, PipingNode, Vec3 } from "./types.ts";
+import type { PathRole } from "./support-transfer.ts";
 import type { RouteRack } from "./bypass-rack.ts";
 import { exactPipeOdM } from "./pipe-od.ts";
 import { sha256Hex } from "./offline/snapshot.ts";
@@ -33,24 +34,27 @@ export function pathReview(net: PipingNetwork, points: PipingNode[], rack?: Rout
       if (!incident.has(id)) incident.set(id, []);
       incident.get(id)!.push(e);
     }
-  const rows = points.map((node) => {
+  const targets = new Map<number, Vec3>();
+  const rows = points.map((node): [PathRole, ...(string | number)[]] => {
     const [x, y, z] = node.position;
     const edges = incident.get(node.id) ?? [];
     const equipment = nozzles.filter((e) => e.nodeId === node.id).map((e) => e.tag + " / " + e.nozzle);
     for (const e of edges)
       if (e.kind.kind === "pump")
         equipment.push((e.name || "E" + e.id) + (e.from === node.id ? " suction" : " discharge"));
-    const beams = (rack?.beams ?? []).filter(({ a, b }) => {
+    const beams = (rack?.beams ?? []).flatMap(({ a, b, id, top }) => {
       const dx = b[0] - a[0],
         dy = b[1] - a[1];
       const fraction = ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy);
+      const point: Vec3 = [a[0] + fraction * dx, a[1] + fraction * dy, a[2] + fraction * (b[2] - a[2])];
       return (
+        Math.abs(b[2] - a[2]) <= 1e-7 &&
         fraction >= 0 &&
         fraction <= 1 &&
         Math.hypot(x - a[0] - fraction * dx, y - a[1] - fraction * dy) <= 1e-6 &&
-        z >= a[2] &&
-        z - a[2] <= maxDropM + 1e-9
-      );
+        z >= point[2] &&
+        z - point[2] <= maxDropM + 1e-9
+      ) ? [{ id, top, point }] : [];
     });
     const candidates = [...equipment, ...beams.map((b) => "M" + b.id)];
     const none = ["", "", ""];
@@ -65,7 +69,8 @@ export function pathReview(net: PipingNetwork, points: PipingNode[], rack?: Rout
         rack ? "Check steel, pedestal or foundation" : "Show a steel reference to check beams",
       ];
     const beam = beams[0],
-      drop = mm(z - beam.a[2]);
+      drop = mm(z - beam.point[2]);
+    targets.set(node.id, beam.point);
     const pipes = edges.flatMap((e) => {
       if (e.kind.kind !== "pipe") return [];
       const section = net.stressData?.sections?.[e.id];
@@ -73,7 +78,7 @@ export function pathReview(net: PipingNetwork, points: PipingNode[], rack?: Rout
       const insulation = section?.insulationThicknessM ?? e.kind.insulationThicknessM ?? 0;
       return [{ r: (od ?? NaN) / 2, insulation }];
     });
-    const fields = ["Beam candidate", candidates[0], drop];
+    const fields = ["Beam candidate", candidates[0], drop] as const;
     if (
       !pipes.length ||
       pipes.some((p) => !(p.r > 0 && p.insulation >= 0 && Number.isFinite(p.r + p.insulation)))
@@ -89,5 +94,5 @@ export function pathReview(net: PipingNetwork, points: PipingNode[], rack?: Rout
       bare < 0 ? "Pipe overlaps steel" : insulated < 0 ? "Check insulation at shoe" : "Confirm seat detail",
     ];
   });
-  return { basis, rows };
+  return { basis, rows, targets };
 }

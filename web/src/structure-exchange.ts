@@ -1,3 +1,4 @@
+import { checkSheetBasis } from "./support-transfer.ts";
 import type { LoadCase } from "./load-cases.ts";
 import type { PipingNetwork, StabileoExport, SupportLoadSheet, Vec3 } from "./types.ts";
 import { fingerprint } from "./offline/snapshot.ts";
@@ -30,6 +31,7 @@ export async function prepareExchange(source: ExchangeSource) {
     const out = transfers[i];
     if (!sheet.converged || sheet.initialStiffnessOnly !== false || sheet.transferIssue || !out.mergedModel || !out.fragment)
       throw Error("The placed support export is unavailable for " + sheet.conditionId + ".");
+    checkSheetBasis(sheet);
     const mergedSha256 = await fingerprint(out.mergedModel);
     const placed = new Map(out.supports.map(s=>[s.nodeId,s]));
     if (!placed.size || placed.size !== out.supports.length || placed.size !== sheet.supports.length ||

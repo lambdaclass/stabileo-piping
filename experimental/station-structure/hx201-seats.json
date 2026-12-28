@@ -1,0 +1,12 @@
+{
+  "format": "hx201-seat-option/1",
+  "frameSha256": "1882fdabfb2836692a8a58c1e130a5f408a77481dc5b1d2bdea3429894ed39ee",
+  "bracedSha256": "98c0db486daaeb6b909cfc7502c8793fb8e0771b5e1d4de511e3adfff780c3c7",
+  "additionalBases": [102, 103, 106, 107, 110, 111, 112],
+  "headerBoundary": 1,
+  "newSeats": {"3": 121, "10": 122, "14": 125, "40": 129, "41": 130},
+  "strength": {"yieldMPa": 250, "columnK": 2, "otherK": 1},
+  "platform": {"deckKPa": 0.5, "liveKPa": [0, 2.5, 5]},
+  "lateral": {"windSpeedMS": 30, "steelWindKPa": 0.5, "accelerationG": 0.10},
+  "loadStudies": [{"pipe": 1.2, "steel": 1.2}, {"pipe": 1.5, "steel": 1.2}]
+}

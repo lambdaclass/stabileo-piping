@@ -42,3 +42,25 @@ From the web directory, run the integration checks with a built WASM module and 
 npm run build
 node --test tests/industrial-station-ui.test.mjs tests/line-supports*.test.mjs
 ```
+
+## Compare a support layout
+
+Open **Model → Examples → HX-201 · proposed seats**. It loads the same pipe network, pump duties and equipment records with an alternative steel reference. The original **Twin pumps & exchanger** example remains available for comparison.
+
+- In **Structure → Check clearances**, select **All declared geometry**, enable **Insulation**, set the margin to 0 mm and scan. The 54 pipe runs and six component envelopes give zero overlap pairs with the 130 profiles. No handwheel rim dimensions are available for the seven valves. A positive installation or maintenance margin is a separate check.
+- In **All runs → Supports → Load paths**, inspect N3, N10, N14, N40 and N41. The 20 proposed beam seats have a 25.85 mm nominal gap to insulation. Open **Path totals** to see which loads go to steel. N10 is open in both cases. The model retains the seat for other load states.
+- N1 remains **Unassigned**. The [structural report](STATION_STEEL_SCENARIO.md#proposed-seat-alternative) lists all six components for the header designer. Its anchor and the six equipment connections are outside the steel solve.
+
+The structural reference is separate from a saved piping project. Reopen the example to restore its reference. The browser displays geometry candidates. The experimental runner separately solves the steel with assumed material, foundations and arms.
+
+## Compare the platform braces
+
+Open **Model → Examples → HX-201 · braced platform** to inspect the [seven diagonal struts](examples/industrial-station.braces.txt) below the platform. The example retains the proposed seats, pipe network and equipment. Its 137 steel members clear the 54 insulated runs and six declared envelopes in the zero-margin scan. The scan omits seven valve handwheel rims and the space a worker needs to use the platform.
+
+For the [platform load comparison](STATION_STEEL_SCENARIO.md#platform-comparison), run the following from the repository root with WASM built.
+
+```sh
+node experimental/station-structure/report.mjs --seats > hx201-review.html
+```
+
+The report compares the two steel layouts with the same operating pipe loads and three illustrative platform loads. Review M60, the anchors and the shoe contact states before drawing any conclusions about the layout. The steel model remains on hold.

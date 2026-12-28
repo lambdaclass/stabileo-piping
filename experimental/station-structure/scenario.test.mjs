@@ -132,3 +132,40 @@ test("the CLI prints the same compact JSON each time", () => {
   assert.equal(text.trim(), compact(result));
   assert.ok(text.length < 120000);
 });
+
+test("the two sensitivity studies scale separate actions and keep every equilibrium check", () => {
+  assert.deepEqual(result.loadStudies.map((s) => s.factors), [{ pipe: 1.2, steel: 1 }, { pipe: 1, steel: 1.2 }]);
+  for (const { factors, cases } of result.loadStudies) {
+    assert.deepEqual(cases.map((c) => c.id), ["OPE", "SUS"]);
+    for (const [i, c] of cases.entries()) {
+      const base = result.cases[i];
+      near(c.applied.steelWeightKn, factors.steel * baseline.totalWeightKn, 1e-8);
+      c.applied.pipeKn.forEach((v, k) => near(v, baseline.balance[c.id].steel[k] * factors.pipe));
+      assert.ok(c.equilibrium.maxComponentResidual < 1e-6);
+      assert.ok(c.checks.transferLinearMm < 1e-6);
+      near(c.checks.refinedMeshFactor / c.buckling.factor, 1, 1e-3);
+      assert.notEqual(c.peak.mm, base.peak.mm);
+    }
+  }
+});
+
+test("uniform scaling multiplies linear movement and divides the elastic factor", async () => {
+  const scaled = await changed((s) => { s.loadStudies = [{ pipe: 1.25, steel: 1.25 }]; });
+  assert.deepEqual(scaled.notApplied, result.notApplied);
+  assert.deepEqual(scaled.holds, result.holds);
+  assert.deepEqual(scaled.cases, result.cases);
+  for (const [i, c] of scaled.loadStudies[0].cases.entries()) {
+    const base = result.cases[i];
+    near(c.peak.linearMm / base.peak.linearMm, 1.25, 1e-7);
+    near(c.buckling.factor / base.buckling.factor, 1 / 1.25, 1e-6);
+    assert.ok(Math.abs(c.peak.mm - 1.25 * base.peak.mm) > 1e-5);
+  }
+});
+
+test("load factors must be distinct positive numeric pairs", async () => {
+  for (const row of [{ pipe: 1, steel: 1 }, { pipe: "1.2", steel: 1 }, { pipe: 1, steel: 0 },
+    { pipe: NaN, steel: 1 }, { pipe: -1, steel: 1 }, { pipe: 2, steel: 2, wind: 1 },
+    { pipe: 1.2, steel: 1 }, { pipe: 1.2 }]) {
+    await assert.rejects(changed((s) => s.loadStudies.push(row)), /load factors/);
+  }
+});

@@ -28,7 +28,13 @@ Open **Supports** to calculate a support sheet for each operating condition. The
 
 The gaps are measured from the top of the beam to the bottom of the largest adjoining bare and insulated pipe envelopes at the node. Negative values indicate overlap. Check actual insulation cutbacks and shoe details separately. Choose a category to filter the table. Exports retain all categories in the selected scope, including the placed geometry fingerprint when available.
 
-**Export CSV** on this tab includes both totals and the warnings. **Line package HTML** includes the support register for the full numbered line. If the sheet is incomplete or the records do not match the model, the workbench withholds the support CSV and gives a reason in the package. A reported load does not establish support capacity. See [axial stop stiffness](PRESSURE_STOP_VALIDATION.md) and the [HX-201 structural assessment](STATION_STRUCTURE.md).
+**Path totals** groups the selected supports by beam candidate, equipment, unassigned or ambiguous. Each condition has separate SUS and OPE rows. Select a group to see its supports, then select a node to find it in 3D. Down and Up show positive magnitudes so opposing actions stay visible. Signed FZ equals Up minus Down. Moments are summed about the plant origin after adding the lever arm of each force. These are resultants of the selected node actions. A shared support carries its entire load on each line that touches it. Use **All runs** to count each support once.
+
+**Export totals CSV** keeps the unrounded resultants, model fingerprint, scope, geometry basis and solver notes. The **All paths** row already includes every group.
+
+**Beam actions** shows only points with a single beam candidate and no conflicting equipment connection. At beam point B below pipe node P, the force stays the same and the moment is M + (P − B) × F. The coordinates are in the plant frame and use metres throughout the calculation. The table displays the drop in mm. The structural exporter independently selects its own targets and rotates into rack axes. It already includes this moment when it transfers a load.
+
+**Export CSV** on this tab includes both totals and the warnings. The beam point and beam moment columns stay empty without a unique candidate. **Line package HTML** includes the support register for the full numbered line. If the sheet is incomplete or the records do not match the model, the workbench withholds the support CSV and gives a reason in the package. A reported load does not establish support capacity. See [axial stop stiffness](PRESSURE_STOP_VALIDATION.md) and the [HX-201 structural assessment](STATION_STRUCTURE.md).
 
 ### Axial stiffness of a line stop
 

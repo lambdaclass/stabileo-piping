@@ -64,8 +64,8 @@ fn sheet(points: &[[f64; 3]], load: [f64; 6]) -> SupportLoadSheet {
             up: [0.0, 0.0, 1.0],
             description: String::new(),
         },
-        units: BTreeMap::new(),
-        sign_convention: String::new(),
+        units: BTreeMap::from([("force".into(), "kN".into()), ("moment".into(), "kN·m".into()), ("length".into(), "m".into())]),
+        sign_convention: piping_stress::support_loads::SUPPORT_LOAD_SIGN.into(),
         cases: vec![
             case("Do", SheetCategory::OperatingDead, false, Some("permanent")),
             case("Af", SheetCategory::ThermalAnchor, false, Some("thermal")),
@@ -479,4 +479,37 @@ fn both_files_retain_sheet_warnings_and_explain_offset_moments() {
         assert!(!text.lines().any(|line| line.starts_with("node 42 ")));
         assert!(text.contains("include offset x force"));
     }
+}
+
+#[test]
+fn edited_sheets_cannot_change_load_basis_or_count_reference_totals_twice() {
+    use piping_stress::support_loads::support_load_envelope;
+    let original = sheet(&[[3., 0., 5.]], [1., 2., 3., 4., 5., 6.]);
+    let reject = |edit: fn(&mut SupportLoadSheet)| {
+        let mut bad = original.clone();
+        edit(&mut bad);
+        assert!(stabileo_export(&bad, &with_model()).is_err());
+        assert!(support_load_envelope(&[bad]).is_err());
+    };
+    reject(|s| s.units.get_mut("moment").unwrap().push('m'));
+    reject(|s| s.axes.up = [0., 1., 0.]);
+    reject(|s| s.sign_convention = "support on pipe".into());
+    reject(|s| s.cases[2].reference = false);
+    reject(|s| s.cases[0].reference = true);
+    reject(|s| s.cases[1].id = "OPE".into());
+    reject(|s| s.cases[0].action_category = Some("wind".into()));
+    reject(|s| s.supports.push(s.supports[0].clone()));
+    reject(|s| s.supports[0].loads.clear());
+    reject(|s| s.supports[0].loads[0][0] = f64::NAN);
+    reject(|s| s.supports[0].position_m[0] = f64::INFINITY);
+    reject(|s| {
+        s.cases.push(s.cases[0].clone());
+        s.supports[0].loads.push([0.; 6]);
+    });
+    let mut other = original.clone();
+    assert!(support_load_envelope(&[original.clone(), other.clone()]).is_err());
+    other.condition_id = "SECOND".into();
+    assert!(support_load_envelope(&[original.clone(), other.clone()]).is_ok());
+    other.supports[0].position_m[1] += 0.1;
+    assert!(support_load_envelope(&[original, other]).is_err());
 }

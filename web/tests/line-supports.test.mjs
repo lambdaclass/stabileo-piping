@@ -69,6 +69,7 @@ test("Inconsistent positions, loads, units, totals or convergence withhold suppo
     (s) => (s.units.force = "N"),
     (s) => (s.supports[0].operatingReactionFactor = NaN),
     (s) => s.supports.push(s.supports[0]),
+    (s) => s.supports.push({ ...s.supports[0], nodeId: 99999 }),
     (s) => s.supports.shift(),
     (s) => (s.supports[0].positionM[0] += 0.1),
     (s) => s.cases.push(s.cases.find((c) => c.id === "OPE")),
@@ -179,4 +180,74 @@ test("HX-201 N31 exports raw pipe loads and the unapplied factor for the held SU
   assert.ok(Math.abs(held - reaction.susForceKn[2]) > 1);
   assert.ok(Math.abs(load[13] + 2.556793) < 1e-6);
   assert.ok(Math.abs(held + factor * (-load[13] - held) - reaction.opeForceKn[2]) < 1e-8);
+});
+
+test("Path totals and all 30 seat actions agree with the independent station transfer", async () => {
+  const { assess, readFrame, stationFrame } = await import("../../experimental/station-structure/assess.mjs");
+  const { StructuralLayer } = await import("../src/structure.ts");
+  const { routeRack } = await import("../src/bypass-rack.ts");
+  const layer = new StructuralLayer(readFrame(stationFrame()).preview);
+  layer.place();
+  const station = await assess();
+  const review = lineSupports(network, all, [sheet], routeRack(layer, "HX-201"));
+  const near = (a, b) => assert.ok(Math.abs(a - b) < 1e-9, a + " vs " + b);
+  assert.equal(review.beamRows.length - 1, 30);
+  for (const id of ["OPE", "SUS"]) {
+    for (const [role, key] of [["All paths", "all"], ["Beam candidate", "steel"], ["Equipment", "equipment"], ["Unassigned", "ambiguous"]]) {
+      const row = review.totalsCsv.find((r) => r[1] === id && r[2] === role);
+      assert.equal(row[3], key === "all" ? 27 : key === "steel" ? 15 : 6);
+      near(row[5] - row[4], row[8]);
+      station.balance[id][key].forEach((v, i) => near(v, row[6 + i]));
+    }
+    for (const s of station.supports) {
+      const row = review.csv.find((r) => r[0] === "N" + s.node && r[8] === id);
+      const index = review.csv[0].indexOf("Beam X m");
+      if (s.role !== "steel") assert.deepEqual(row.slice(index, index + 7), Array(7).fill(""));
+      else {
+        s.footM.forEach((v, i) => near(v, row[index + i]));
+        s.arm[id].forEach((v, i) => near(v + s.loads[id][i + 3], row[index + 3 + i]));
+      }
+    }
+  }
+});
+
+test("Opposed loads retain uplift and downward magnitudes, and moments about a common origin", async () => {
+  const { pathTotals, momentAt } = await import("../src/support-transfer.ts");
+  const load = [2, -3, 4, 5, 6, 7];
+  assert.deepEqual(momentAt(load, [4, 6, 8], [3, 4, 5]), [22, 8, 0]);
+  const rows = pathTotals([
+    { role: "Unassigned", position: [1, 0, 0], load: [0, 0, -3, 0, 0, 0] },
+    { role: "Ambiguous", position: [2, 0, 0], load: [0, 0, 3, 0, 0, 0] },
+  ]);
+  assert.deepEqual(rows.at(-1).sums, [3, 3, 0, 0, 0, 0, -3, 0]);
+  assert.throws(() => momentAt(load, [1e308, 1, 1], [0, 0, 0]), /Invalid moment/);
+});
+
+test("An ambiguous seat has no axis action, and a sub-millimetre offset is never rounded before transfer", () => {
+  const [x, y, z] = network.nodes.find((n) => n.id === 31).position;
+  const beam = { id: 1, a: [x, y - 1, z - 0.2399998], b: [x, y + 1, z - 0.2399998], top: z - 0.12 };
+  const examine = (beams) => lineSupports(network, all, [sheet], { name: "A", beams, boxes: [], omitted: 0 });
+  const result = examine([beam]);
+  const ope = result.csv.find((r) => r[0] === "N31" && r[8] === "OPE");
+  assert.ok(Math.abs(ope[result.csv[0].indexOf("Beam MX kN·m")] - (ope[14] - 0.2399998 * ope[12])) < 1e-12);
+  const other = examine([beam, { ...beam, id: 2 }]);
+  assert.equal(other.pathRows.find((r) => r[0] === "N31")[4], "Ambiguous");
+  assert.ok(!other.beamRows.some((r) => r[0] === "N31"));
+});
+
+test("A changed load basis or diagnostic-only sheet cannot reach line review or structural export", () => {
+  for (const edit of [
+    s => s.axes.up = [0, 1, 0],
+    s => s.signConvention = "forces on pipe",
+    s => s.units.length = "mm",
+    s => s.cases.find((c) => c.id === "OPE").reference = false,
+    s => s.cases.find((c) => c.id === "SUS").category = "operatingTotal",
+  ]) {
+    const bad = structuredClone(sheet);
+    edit(bad);
+    assert.throws(() => lineSupports(network, all, [bad]));
+    const reply = JSON.parse(execute_command_json(JSON.stringify({ command: "exportStabileoLoads", sheet: bad })));
+    assert.equal(reply.status, "error");
+  }
+  assert.throws(() => lineSupports(network, all, [{ ...sheet, transferIssue: "Held by engine" }]), /Held by engine/);
 });

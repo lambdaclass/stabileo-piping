@@ -1,3 +1,4 @@
+import { checkSheetBasis, momentAt, pathTotals, transferBasis, totalsBasis } from "./support-transfer.ts";
 import { pathColumns, pathReview } from "./line-load-path.ts";
 import type { RouteRack } from "./bypass-rack.ts";
 import type { PipingNetwork, SupportLoadSheet, SupportSheetRow } from "./types.ts";
@@ -12,20 +13,14 @@ const factorTitle = "OPE factor (unapplied)";
 const cases = ["SUS", "OPE"] as const;
 const vectorLabels = ["FX kN", "FY kN", "FZ kN", "MX kN·m", "MY kN·m", "MZ kN·m"];
 const fmt = (v?: number) => (v == null ? "—" : String(Number(v.toPrecision(7))));
+// Keep small nonzero loads visible. The CSV retains unrounded numbers.
+const display = (value: number) =>
+  value !== 0 && Math.abs(value) < 0.0005 ? value.toExponential(1) : value.toFixed(3);
 const mm = (v?: number) => (v == null ? "—" : fmt(1000 * v));
 const good = (v: number[] | undefined, n: number) => v?.length === n && v.every(Number.isFinite);
 
 function referencePair(sheet: SupportLoadSheet, points: PipingNetwork["nodes"]) {
-  if (
-    sheet.schema !== "piping-support-loads/2" ||
-    !sheet.converged ||
-    sheet.initialStiffnessOnly !== false ||
-    sheet.axes.verticalAxis !== "Z" ||
-    sheet.units.force !== "kN" ||
-    sheet.units.moment !== "kN·m" ||
-    sheet.units.length !== "m"
-  )
-    throw Error("Unsupported or incomplete support sheet for " + sheet.conditionId);
+  checkSheetBasis(sheet);
   const indices = cases.map((id) => {
     const columns = sheet.cases.map((c) => c.id);
     const index = columns.indexOf(id);
@@ -71,6 +66,9 @@ export function lineSupports(
 ) {
   const ends = new Set(scope.rows.flatMap((r) => [r.from.id, r.to.id]));
   const included = new Set(sheets.flatMap((s) => s.supports.map((r) => r.nodeId)));
+  const ids = new Set(net.nodes.map((n) => n.id));
+  if (ids.size !== net.nodes.length || [...included].some((id) => !ids.has(id)))
+    throw Error("Duplicate or unknown support node in network or sheet.");
   const points = net.nodes
     .filter((n) => ends.has(n.id) && (n.support.kind !== "free" || included.has(n.id)))
     .sort((a, b) => a.id - b.id);
@@ -117,6 +115,9 @@ export function lineSupports(
   ];
   const paths = pathReview(net, points, rack);
   const pathRows = [["Node", "Condition", "SUS FZ kN", "OPE FZ kN", ...pathColumns]];
+  const totals = [["Condition", "Case", "Load path", "Nodes", "Down kN", "Up kN", ...vectorLabels]];
+  const totalsCsv: (string | number)[][] = [[...totals[0], "Basis", "Path basis", "Solver warnings", "Solver notes"]];
+  const beamRows = [["Node", "Condition", "Case", "Beam", "Drop mm", ...vectorLabels, "Review"]];
   const warnings = [["Condition", "Support sheet warning"]];
   const method = [["Condition", "Solver note"]];
   const csv: (number | string)[][] = [
@@ -130,6 +131,7 @@ export function lineSupports(
       "Path basis",
       "operatingReactionFactor",
       "Solver notes",
+      "Beam X m", "Beam Y m", "Beam Z m", "Beam MX kN·m", "Beam MY kN·m", "Beam MZ kN·m", "Moment basis",
     ],
   ];
   for (const sheet of sheets) {
@@ -137,7 +139,18 @@ export function lineSupports(
     for (const note of sheet.notes) method.push([sheet.conditionId, note]);
     const notes = [...sheet.warnings, ...(sheet.transferIssue ? [sheet.transferIssue] : [])];
     for (const note of notes) warnings.push([sheet.conditionId, note]);
-    for (const [i, { row, loads }] of referencePair(sheet, points).entries()) {
+    const pairs = referencePair(sheet, points);
+    for (const [j, id] of cases.entries()) {
+      const entries = pairs.map(({ row, loads }, i) => ({
+        position: row.positionM, load: loads[j], role: paths.rows[i][0],
+      }));
+      for (const { role, count, sums } of pathTotals(entries)) {
+        const label = [sheet.conditionId, id, role];
+        totals.push([...label, String(count), ...sums.map(display)]);
+        totalsCsv.push([...label, count, ...sums, totalsBasis, paths.basis, notes.join(" | "), sheet.notes.join(" | ")]);
+      }
+    }
+    for (const [i, { row, loads }] of pairs.entries()) {
       const [node, tag, , , , , connected] = locations[i + 1];
       const { change, openings, states } = seatInfo(row.verticalSeat);
       pathRows.push([
@@ -160,6 +173,13 @@ export function lineSupports(
         const action = [sheet.conditionId, c, states[j], openings[j], ...loads[j].map(fmt)];
         actions.push([node, ...action, fmt(row.operatingReactionFactor)]);
         const opening = c === "SUS" ? row.verticalSeat?.sustainedOpeningM : row.verticalSeat?.operatingOpeningM;
+        const target = paths.targets.get(row.nodeId);
+        const moment = target && momentAt(loads[j], row.positionM, target);
+        if (moment) {
+          const [, member, drop, , , review] = paths.rows[i];
+          beamRows.push([node, sheet.conditionId, c, String(member), String(drop),
+            ...loads[j].slice(0, 3).map(display), ...moment.map(display), String(review)]);
+        }
         csv.push([
           node,
           tag,
@@ -178,11 +198,12 @@ export function lineSupports(
           paths.basis,
           row.operatingReactionFactor,
           sheet.notes.join(" | "),
+          ...(target && moment ? [...target, ...moment, transferBasis] : Array(7).fill("")),
         ]);
       });
     }
   }
-  return { locations, rows, actions, warnings, method, csv, pathRows, pathBasis: paths.basis };
+  return { locations, rows, actions, warnings, method, csv, pathRows, totals, totalsCsv, beamRows, pathBasis: paths.basis };
 }
 
 export type SupportReview = ReturnType<typeof lineSupports>;

@@ -1,3 +1,4 @@
+import { transferBasis, totalsBasis } from "./support-transfer.ts";
 import { spoolDetailSheets } from "./spool-detail.ts";
 import { supportBasis, type SupportReview } from "./line-supports.ts";
 import type { PipingNetwork } from "./types.ts";
@@ -175,7 +176,10 @@ export function buildLineReview(
       { title: supportBasis, rows: supports.actions },
       { title: "Support calculation notes", rows: supports.method },
       { title: "Load paths · " + supports.pathBasis, rows: supports.pathRows },
+      { title: "Path totals · " + totalsBasis, rows: supports.totals },
     );
+    if (supports.beamRows.length > 1)
+      tables.push({ title: "Beam actions · " + transferBasis, rows: supports.beamRows });
     if (supports.warnings.length > 1)
       tables.push({ title: "Support warnings · full network", rows: supports.warnings });
   }

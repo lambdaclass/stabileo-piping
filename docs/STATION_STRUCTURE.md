@@ -45,6 +45,16 @@ Forces are those of the pipe on its supports, in kN. Each case is a separate tot
 
 The horizontal forces and the moment about Z sum to zero. The vertical force and the moments about X and Y are the same in both cases, as they must be for the same weight. In operation, 43% of the vertical load does not reach the modelled steel. The report keeps that share visible.
 
+## Reconcile the line sheets with the steel assessment
+
+Open **Twin pumps & exchanger → Deliverables → Line sheets → All runs → Supports → Path totals**. In OPE the six unassigned points carry 14.659 kN downward. Choose **Unassigned** to inspect them. The assessment calls these six points ambiguous because their physical load paths are unknown. The workbench reserves **Ambiguous** for multiple geometric candidates.
+
+The [workbench test](../web/tests/line-supports.test.mjs) compares signed forces and moments for each group and the whole station against this assessment. It also checks all 30 candidate beam actions across SUS and OPE against the independently located seat offsets. Agreement applies to this geometry. The 250 mm search in the workbench considers beams below the node, while the export searches nodes and members around it.
+
+## Saved load sheets
+
+Both `exportStabileoLoads` and `supportLoadEnvelope` now reject inconsistent axes, units, load signs, case identities, reference flags, action categories, duplicate support nodes, nonfinite values and mismatched load counts. Use the unedited `piping-support-loads/2` result from `supportLoadSheet`, including its original `signConvention` text. A reference total cannot be relabelled as a category to add to the steel. Envelopes also require distinct condition IDs and matching support positions, types and entered line-stop stiffnesses. Recalculate legacy or edited sheets. These checks establish consistency of the recorded fields. They cannot detect every change to the underlying pipe model.
+
 ## What the engine confirms
 
 - **Connectivity.** The 118 members form 16 separate frames. With no supports, the engine finds 96 zero-stiffness modes: six rigid motions for each frame and no internal mechanism. This probe sets E to 1 MPa only to scale the matrix. The count is the same at 200,000 MPa.

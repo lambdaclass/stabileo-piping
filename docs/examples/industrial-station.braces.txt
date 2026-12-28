@@ -1,0 +1,8 @@
+# Synthetic platform alternative. Three direct struts and two pairs of inclined struts.
+member 131 truss 1 33 sectionId=3
+member 132 truss 1 37 sectionId=3
+member 133 truss 3 37 sectionId=3
+member 134 truss 3 40 sectionId=3
+member 135 truss 3 44 sectionId=3
+member 136 truss 5 44 sectionId=3
+member 137 truss 5 47 sectionId=3
