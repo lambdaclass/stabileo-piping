@@ -756,11 +756,15 @@ fn frictionless_case(
     for r in &case.restraints {
         rows.entry(r.node).or_default().push(r);
     }
-    // An incomplete gravity table can remove the axis. Keep the missing
-    // rough-rest diagnostic, but never infer zero without a confirmed axis.
+    // Missing or repeated rows can withhold the gravity axis. Name the
+    // affected rest even when we cannot check its direction.
     let Some(vertical) = vertical else {
-        if let Some(node) = rough_rests.iter().find(|&&node| !rows.contains_key(&node)) {
-            return Err(format!("missing restraint row at N{node}"));
+        for &node in rough_rests {
+            match rows.get(&node).map(Vec::len) {
+                None => return Err(format!("missing restraint row at N{node}")),
+                Some(1) => {}
+                Some(_) => return Err(format!("multiple restraint rows at N{node}")),
+            }
         }
         return Err("vertical axis unconfirmed".into());
     };
