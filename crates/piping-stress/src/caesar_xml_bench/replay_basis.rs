@@ -78,6 +78,8 @@ pub(super) struct BendBasis {
     pub edition: Option<u16>,
     declared_cases: Vec<u32>,
     undated_cases: Vec<u32>,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub mechanical_only_codes: BTreeSet<&'static str>,
 }
 
 /// How much CAESAR II's straight pipe stretches in its cases of weight and pressure alone
@@ -619,21 +621,34 @@ pub(super) fn prepare(
     })
 }
 
-// Retain the distinction between an undated table and an explicit 2018
-// table even though both would select the same default bend options.
-fn edition(code: &str) -> Result<Option<u16>, String> {
+#[derive(Debug, PartialEq)]
+enum Code {
+    Undated,
+    Supported(u16),
+    MechanicalOnly(&'static str),
+}
+
+// Match the complete printed label. A comma can introduce the CAESAR
+// publication date, but must never hide another code or an unknown suffix.
+fn edition(code: &str) -> Result<Code, String> {
     let label = code.trim().to_ascii_uppercase();
     let standard = label.strip_prefix("ASME ").unwrap_or(&label).trim_start();
     let Some(tail) = standard.strip_prefix("B31.3") else {
         return Err("Unsupported stress CODE. Only B31.3 can be replayed.".into());
     };
     if tail.is_empty() {
-        return Ok(None);
+        return Ok(Code::Undated);
     }
+    let (chapter_ix, tail) = match tail.trim_start().strip_prefix("CHAPTER IX") {
+        Some(rest) if tail.starts_with(char::is_whitespace) => (true, rest),
+        _ => (false, tail),
+    };
     let year = tail.trim_start().strip_prefix('-').map(str::trim_start);
-    match year {
-        Some("2018") => Ok(Some(2018)),
-        Some("2022") => Ok(Some(2022)),
+    match (chapter_ix, year) {
+        (false, Some("2018" | "2018, AUG 30, 2019")) => Ok(Code::Supported(2018)),
+        (false, Some("2022" | "2022, JANUARY 31, 2023")) => Ok(Code::Supported(2022)),
+        (false, Some("2020" | "2020, JUNE 18, 2021")) => Ok(Code::MechanicalOnly("B31.3-2020")),
+        (true, Some("2018" | "2018, AUG 30, 2019")) => Ok(Code::MechanicalOnly("B31.3 Chapter IX-2018")),
         _ => Err("Unsupported B31.3 stress CODE or edition. Check the 2018 or 2022 label.".into()),
     }
 }
@@ -654,9 +669,16 @@ pub(super) fn bend_basis(out: &CaesarOutput, plan: &CasePlan) -> Result<BendBasi
         let mut dated = false;
         let mut undated = case.stress_codes.is_empty();
         for code in &case.stress_codes {
-            let Some(year) = edition(code).map_err(|e| format!("Case {n}. {e}"))? else {
-                undated = true;
-                continue;
+            let year = match edition(code).map_err(|e| format!("Case {n}. {e}"))? {
+                Code::Undated => {
+                    undated = true;
+                    continue;
+                }
+                Code::MechanicalOnly(label) => {
+                    basis.mechanical_only_codes.insert(label);
+                    continue;
+                }
+                Code::Supported(year) => year,
             };
             if printed.is_some_and(|prior| prior != year) {
                 return Err(
@@ -677,26 +699,44 @@ pub(super) fn bend_basis(out: &CaesarOutput, plan: &CasePlan) -> Result<BendBasi
             basis.undated_cases.push(n);
         }
     }
+    // No global edition can describe a mixed model. Do not apply one
+    // member's code to bends on another part of the network.
+    if !basis.mechanical_only_codes.is_empty() {
+        basis.edition = None;
+        basis.declared_cases.clear();
+    }
     Ok(basis)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::edition;
+    use super::{edition, Code};
 
     #[test]
     fn bend_code_requires_a_supported_standard_and_unambiguous_year() {
-        assert_eq!(edition("B31.3").unwrap(), None);
+        assert_eq!(edition("B31.3").unwrap(), Code::Undated);
         for label in ["B31.3 -2022", "B31.3-2022", " ASME B31.3 - 2022 "] {
-            assert_eq!(edition(label).unwrap(), Some(2022));
+            assert_eq!(edition(label).unwrap(), Code::Supported(2022));
         }
-        assert_eq!(edition("B31.3-2018").unwrap(), Some(2018));
+        assert_eq!(edition("B31.3-2018").unwrap(), Code::Supported(2018));
+        for (label, code) in [
+            ("B31.3 -2018, Aug 30, 2019", Code::Supported(2018)),
+            ("B31.3 -2022, January 31, 2023", Code::Supported(2022)),
+            ("B31.3 -2020, June 18, 2021", Code::MechanicalOnly("B31.3-2020")),
+            ("B31.3 Chapter IX -2018, Aug 30, 2019", Code::MechanicalOnly("B31.3 Chapter IX-2018")),
+        ] {
+            assert_eq!(edition(label).unwrap(), code);
+        }
         for label in [
             "B31.1",
             "EN-13480",
             "B31.3 -2014",
             "B31.3 -2024",
             "B31.3 -2022-2018",
+            "B31.3 -2022, 2018",
+            "B31.3 -2022, January 31, 2023 B31.1",
+            "B31.3 -2018, June 18, 2021",
+            "B31.3 Chapter IX -2022",
             "B31.30",
             "B31.3 -",
         ] {

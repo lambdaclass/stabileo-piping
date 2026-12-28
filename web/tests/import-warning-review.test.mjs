@@ -1,5 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { open, download, save } from './workbench.mjs';
 import { sourceWarnings, warningText, warningGroup } from '../src/import-warnings.ts';
@@ -13,6 +14,8 @@ test('source codes require matched messages and locations, old text remains uncl
   assert.deepEqual(sourceWarnings([text,text],[warning]),[warning,legacy]);
   assert.equal(warningGroup(warning.code),'Supports');
   assert.equal(warningGroup('ciiStiffnessLoss'),'Supports');
+  assert.equal(warningGroup('ciiFreeRotation'),'Supports');
+  assert.equal(warningGroup('ciiInvalidDimensions'),'Dimensions');
   assert.equal(warningGroup('pcfMissingBore'),'Omissions');
   for (const code of ['assumedSchedule','pcfScheduleRead','pcfScheduleUnresolved','pcfAssumedUnits','ciiPipeNotExact'])
     assert.equal(warningGroup(code),'Dimensions');
@@ -216,4 +219,18 @@ SUPPORT
   await page.waitForFunction(()=>document.querySelector("#network-title").textContent==="CW-206 reopened");
   await page.waitForSelector("#btn-export-md:enabled",{state:"attached"});
   assert.deepEqual((await save(page)).network.stressData.inlineComponents, project.network.stressData.inlineComponents);
+});
+
+test('CAESAR diagnostics identify the source endpoints without solving an invalid model', async t => {
+  const p = await open(t);
+  const before = await save(p);
+  const xml = readFileSync('../docs/examples/commercial-review/DEMO_INPUT.XML', 'utf8');
+  const upload = text => p.setInputFiles('#file-upload', {name:'input.xml', mimeType:'text/xml', buffer:Buffer.from(text)});
+  await upload(xml.replace('FROM_NODE="70"', 'FROM_NODE="71"').replace('NODE="80" TYPE="0"', 'NODE="80" TYPE="2"'));
+  await p.locator('#toast-stack').getByText(/N71, N80.*rotation about the pipe axis/).first().waitFor();
+  assert.deepEqual((await save(p)).network, before.network);
+  await upload(xml.replace('DIAMETER="168.3"', 'DIAMETER="0"'));
+  await p.waitForFunction(() => document.querySelector('#solve-status-text').textContent.includes('Geometry only'));
+  assert.match(await p.textContent('#issues-list'), /N10 to N20 has OD 0 mm.*line 4/);
+  assert.equal((await save(p)).evaluation, undefined);
 });

@@ -2470,6 +2470,17 @@ pub(crate) fn import_records(
             length_m(e.delta[1]),
             length_m(e.delta[2]),
         ]);
+        let od = diameter_mm(e.od);
+        let wall = wall_mm(e.wall);
+        // Identify the source endpoints before splitting a reducer or bend.
+        // The nearest catalog label must not stand in for missing dimensions.
+        if !(wall > 0.0 && od > 2.0 * wall) {
+            warnings.push(ImportWarning::new(
+                "ciiInvalidDimensions",
+                format!("N{} to N{} has OD {od} mm and wall {wall} mm. Check the source dimensions and units before solving.", e.from, e.to),
+                Some(e.line),
+            ));
+        }
         let (dn, schedule) = resolve_pipe(e.od, e.wall, e.line, &mut warnings);
         let ins_thk = if e.insulation > 0.0 {
             length_m(e.insulation)
@@ -5272,6 +5283,49 @@ mod tests {
         ));
         let data = serde_json::to_value(result.network).unwrap();
         assert_eq!(data["stressData"]["guideStops"]["31"], 0.007);
+    }
+
+    #[test]
+    fn invalid_reducer_inlet_keeps_original_endpoints_in_diagnostic() {
+        let file = build_cii(
+            &[TestEl {
+                from: 10, to: 30, d: [500., 0., 0.],
+                od: Some(0.), wall: Some(4.), reducer: Some((168.3, 7.)),
+                ..Default::default()
+            }],
+            true, None, &[], 1, 0.,
+        );
+        let imported = import_cii(&file).unwrap();
+        let problem = imported.warnings.iter().find(|w| w.code == "ciiInvalidDimensions").unwrap();
+        assert!(problem.message.contains("N10 to N30 has OD 0 mm"));
+        assert!(problem.line.is_some());
+        assert!(imported.network.stress_data.sections.values().any(|s| s.od_m == 0.));
+    }
+
+    #[test]
+    fn disconnected_straight_run_needs_a_rotation_check_but_stays_separate() {
+        for anchored in [false, true] {
+            let file = build_cii(
+                &[
+                    TestEl { from: 10, to: 20, d: [1000., 0., 0.], restraints: vec![anc(10)], ..Default::default() },
+                    TestEl {
+                        from: 70, to: 80, d: [0., 500., 0.],
+                        restraints: vec![if anchored { anc(80) } else {
+                            [80., 15., 1.7512e12, 0., 0., 0., 0., 0., 0.]
+                        }],
+                        ..Default::default()
+                    },
+                ],
+                true, None, &[], 1, 0.,
+            );
+            let imported = import_cii(&file).unwrap();
+            assert_eq!(imported.network.edges.len(), 2);
+            let review = imported.warnings.iter().find(|w| w.code == "ciiFreeRotation");
+            assert_eq!(review.is_some(), !anchored);
+            if let Some(w) = review {
+                assert!(w.message.contains("N70, N80"));
+            }
+        }
     }
 
     #[test]

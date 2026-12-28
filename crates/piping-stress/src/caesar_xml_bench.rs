@@ -1604,6 +1604,11 @@ fn compare_text(
     } = replay_basis::prepare(input, raw, &out, &loads, trial, &reducers, &mut notes)?;
     let bends = replay_basis::bend_basis(&out, &plan)?;
     let withheld = plan.retain_comparable_tables(&mut out.cases);
+    let mechanical_only = !bends.mechanical_only_codes.is_empty();
+    if mechanical_only {
+        let codes = bends.mechanical_only_codes.iter().copied().collect::<Vec<_>>().join(", ");
+        notes.push(format!("Stress comparison withheld for the entire replay ({codes}). Mechanical quantities use default bend options. Confirm flexibility before interpreting the differences."));
+    }
     let mut net = imported.network;
     reducer_ends::verify_splits(&net, &split_transitions)?;
     let ids: HashSet<_> = net
@@ -1702,6 +1707,7 @@ fn compare_text(
     let edition_2022 = bends.edition == Some(2022);
     notes.push(match bends.edition {
         Some(year) => format!("B31.3-{year} bend options applied across the replay, including any undated tables."),
+        None if mechanical_only => "Default bend options for mechanical comparison only.".into(),
         None => "No explicit B31.3 edition in the compared stress tables. Using default bend options.".into(),
     });
     opts.bend_k_90deg_note3 = edition_2022;
@@ -1775,7 +1781,7 @@ fn compare_text(
     }
     let mut actions = actions::Actions::default();
     let mut end_stresses = end_stresses::EndStresses::default();
-    let record_stress = out.cases.iter().any(|case| {
+    let record_stress = !mechanical_only && out.cases.iter().any(|case| {
         matches!(case.kind.as_str(), "SUS" | "EXP") && !case.stresses.is_empty()
     });
     let record = out
@@ -1787,7 +1793,7 @@ fn compare_text(
     let result = crate::solve_observed(&net, &opts, bilinear, &mut |sols| {
         stations.resolve(&net, sols);
         for sol in sols {
-            if plan.alternate.values().any(|id| id == &sol.cond.id) {
+            if !mechanical_only && plan.alternate.values().any(|id| id == &sol.cond.id) {
                 held.insert(
                     sol.cond.id.clone(),
                     crate::check::held_sustained_by_edge(&net, &opts, sol),
@@ -1799,6 +1805,9 @@ fn compare_text(
             if record_stress {
                 end_stresses.collect(&net, &opts, sol, &stations);
             }
+        }
+        if !record_stress {
+            return;
         }
         let by_id: HashMap<_, _> = sols.iter().map(|s| (&s.cond.id, s)).collect();
         for case in out
@@ -1971,6 +1980,13 @@ fn compare_text(
         if springs.is_empty() && parse_terms(&case.definition).hanger {
             report.notes.push("H named but no spring hangers in the input or design report. No hanger preset applied.".into());
         }
+        if mechanical_only {
+            report.notes.push("Stress comparison withheld for this model. See the code labels in Replay settings.".into());
+            if plan.alternate.contains_key(&number) {
+                cases.push(report);
+                continue;
+            }
+        }
         if let Some(id) = plan.alternate.get(&number) {
             let stresses = ours
                 .held
@@ -2000,22 +2016,24 @@ fn compare_text(
             continue;
         };
         report.withheld_stress = withheld.contains(&number);
-        let (count, motion) = compare_case(
-            case,
-            &name,
-            source,
-            &ours,
-            &points,
-            &common,
-            &our_runs,
-            &stations,
-            &opts,
-            &mut report,
+        let (count, motion) = compare_motion_and_reactions(
+            case, &name, source, &ours, &points, &mut report,
         );
         compared += count;
         matched_motion |= motion;
+        // Preserve the source tables for coverage and station matching even
+        // when the code labels rule out every stress comparison.
+        if !mechanical_only {
+            compared += compare_stresses(
+                case, &name, source, &ours, &common, &our_runs, &stations, &opts, &mut report, None,
+            );
+        }
         actions.compare(&net, &ours, &out, case, source, &mut report);
         report.primary_sustained = plan.primary_sustained.contains(&number);
+        if mechanical_only {
+            cases.push(report);
+            continue;
+        }
         end_stresses.compare(&net, &ours, &out, case, source, &mut report);
         if matches!(case.kind.as_str(), "SUS" | "EXP") {
             let mut seen = BTreeSet::new();
@@ -2079,17 +2097,12 @@ fn compare_text(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
-fn compare_case(
+fn compare_motion_and_reactions(
     case: &CaesarCase,
     name: &str,
     source: &Source,
     ours: &Ours,
     points: &HashMap<usize, (usize, Option<BendPoint>)>,
-    common: &HashSet<usize>,
-    our_runs: &BTreeMap<(usize, usize), Vec<usize>>,
-    stations: &Stations,
-    opts: &StressOptions,
     report: &mut CaseReport,
 ) -> (usize, bool) {
     let mut translation = Stat::default();
@@ -2200,11 +2213,7 @@ fn compare_case(
             restraints_unmatched.join(", ")
         );
     }
-    let count = translation.items.len()
-        + force.items.len()
-        + compare_stresses(
-            case, name, source, ours, common, our_runs, stations, opts, report, None,
-        );
+    let count = translation.items.len() + force.items.len();
     (count, !translation.items.is_empty())
 }
 

@@ -12,6 +12,24 @@ async function start(p) {
   await p.click("#btn-commercial-benchmark");
   return p.locator("#commercial-benchmark");
 }
+test("A mechanical-only comparison explains its scope on screen and in the printable report", async t => {
+  const p = await open(t);
+  const d = await start(p);
+  const file = kind => "../docs/examples/commercial-review/DEMO_" + kind + ".XML";
+  await d.locator("[data-input]").setInputFiles(file("INPUT"));
+  const xml = readFileSync(file("OUTPUT"), "utf8").replace('CODE="B31.3"', 'CODE="B31.3 Chapter IX -2018, Aug 30, 2019"');
+  await d.locator("[data-output]").setInputFiles({name:"dated.xml", mimeType:"application/xml", buffer:Buffer.from(xml)});
+  await d.locator("[data-confirm] input").check();
+  await d.locator("[data-run]").click();
+  await d.locator(".cb-replay[open]").waitFor();
+  const html = await download(p, () => d.locator("[data-html]").click());
+  for (const text of [await d.locator(".cb-replay").innerText(), html]) {
+    assert.match(text, /Stress comparison withheld for all cases .*B31.3 Chapter IX-2018/);
+    assert.doesNotMatch(text, /No explicit edition/);
+  }
+  assert.ok(await d.locator('[data-display] option[value="stress"]').isDisabled());
+});
+
 test("Synthetic benchmark locates nodes, shows signed components, separates tolerances and records skipped cases", async (t) => {
   const p = await open(t),
     before = await save(p),

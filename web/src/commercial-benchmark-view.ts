@@ -123,7 +123,7 @@ function render(root: HTMLElement, r: Report, limits: Limits, saveCsv: (csv: str
   if (evidence) {
     const review = document.createElement("details");
     review.className = "cb-replay";
-    review.open = evidence.conflicting || evidence.gravityWithheld || evidence.checkGravity;
+    review.open = evidence.mechanicalOnly || evidence.conflicting || evidence.gravityWithheld || evidence.checkGravity;
     el(review, "summary", evidence.title + (evidence.conflicting ? " · Case conflict" : ""));
     const list = el(review, "ul");
     for (const line of evidence.lines) el(list, "li", line);

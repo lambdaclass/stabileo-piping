@@ -134,7 +134,7 @@ type ReplayBasis = {
     conflicting: boolean;
   };
   bourdonEnabled: boolean;
-  bends: { edition: number | null; declaredCases: number[]; undatedCases: number[] };
+  bends: { edition: number | null; declaredCases: number[]; undatedCases: number[]; mechanicalOnlyCodes?: string[] };
 };
 
 // The comparison with these reference quantities cannot independently
@@ -148,7 +148,10 @@ export function replayEvidence(r: Report) {
   const axis = r.vertical + "-up" + (gravity.some(g => g.axis) ? " inferred" : " assumed");
   const bourdon = "Bourdon " + (bourdonEnabled ? "on" : "off") +
     (stretch.pooledRatio === null ? " by default" : " inferred");
-  const code = bends.edition === null ? "Default bend options" : "B31.3-" + bends.edition + " bends";
+  const excluded = bends.mechanicalOnlyCodes ?? [];
+  const mechanicalOnly = excluded.length > 0;
+  const code = mechanicalOnly ? "Mechanical comparison only · Stress withheld" :
+    bends.edition === null ? "Default bend options" : "B31.3-" + bends.edition + " bends";
   const withheld = r.notes.filter(n => n.startsWith("Gravity inference withheld for L"));
   // Show the affected support beside the axis, even if the omitted reaction
   // also disappeared from the reference and there are no unmatched rows.
@@ -191,12 +194,14 @@ export function replayEvidence(r: Report) {
         " × closed-cylinder strain. Above 0.5 selects on. This does not establish the original setting.",
     ...stretch.cases.map(c => "L" + c.caseNumber + " · P" + c.pressureSlot + " · " + c.samples +
       " straight spans · upper median " + fmt(c.medianRatio) + " ×"),
+    mechanicalOnly ? "Stress comparison withheld for all cases (" + excluded.join(", ") +
+      "). Mechanical results use default bend options. Check flexibility against the source job." :
     bends.edition === null ? "No explicit edition on the compared stress tables. Confirm the bend options." :
       code + " applied throughout. Explicit edition in " + numbers(bends.declaredCases) + ".",
   ];
   if (bends.undatedCases.length) lines.push("Missing or undated CODE in " + numbers(bends.undatedCases) + ".");
   if (stretch.conflicting) lines.unshift("Pressure cases disagree on Bourdon. Check the source job before interpreting differences.");
-  return { title, lines, checkGravity, conflicting: stretch.conflicting, gravityWithheld: withheld.length > 0 };
+  return { title, lines, mechanicalOnly, checkGravity, conflicting: stretch.conflicting, gravityWithheld: withheld.length > 0 };
 }
 
 export type Report = {
